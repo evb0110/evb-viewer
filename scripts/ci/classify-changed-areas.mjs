@@ -173,7 +173,6 @@ const RUST_EXTERNAL_INPUT_PATTERNS = Object.freeze([
     'public/fonts/annotation/**',
     'tests/fixtures/**',
     'scripts/fixtures/**',
-    'scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs',
     'scripts/lib/cli-error.mjs',
 ]);
 
@@ -223,7 +222,6 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     'scripts/deployVercelPrivate.*',
     'scripts/deployYandex.ts',
     'scripts/worktrees-prune.mjs',
-    'scripts/devLogs.ts',
     'scripts/checkLocales.ts',
     'scripts/checkProductionDependencyAudit.ts',
     'scripts/checkGithubActionsSyntax.ts',

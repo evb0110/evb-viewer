@@ -38,6 +38,23 @@ impl PilotEdit {
         self.history.metadata().current()
     }
 
+    /// Whether recovered labels, bookmarks or an opening page still wait for a read of the PDF that
+    /// holds them. No Save writes them until then.
+    pub fn metadata_waits(&self) -> bool {
+        self.history.metadata().waiting().is_some()
+    }
+
+    /// Whether those recovered parts are all this document has unsaved.
+    pub fn only_metadata_waits(&self) -> bool {
+        !self.unpublished && self.history.only_metadata_waits()
+    }
+
+    /// What a crash left unsaved, as `recover` puts it before the read.
+    #[cfg(test)]
+    pub(crate) fn recover_metadata_for_test(&mut self, parts: crate::history::metadata::Recovered) {
+        Arc::make_mut(&mut self.history).recover_metadata(parts);
+    }
+
     /// Makes `next` the metadata as one undoable edit; false when nothing changes.
     pub fn set_metadata(&mut self, next: Metadata) -> Result<bool, Error> {
         if !self.editable() {

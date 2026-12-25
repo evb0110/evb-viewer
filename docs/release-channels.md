@@ -130,6 +130,37 @@ to it and the Microsoft Store package are described in
   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f filter=<version>`.
   An installed macOS app refuses unsigned updates.
 
+### Update drills on a private feed
+
+A drill uses packages that trust only a feed on the same computer. They carry
+versions `0.1.60000` to `0.1.65535`, which every release path refuses, and
+released apps contain neither the address nor the certificate. Run these from a
+checkout with `node_modules` and `openssl`:
+
+1. Create the certificate once. It lasts 14 days and prints its public half:
+   `CA=$(node --import tsx scripts/release/rehearsal/privateFeed.ts --tls <tls-dir>)`.
+   Keep `<tls-dir>` private and outside the checkout.
+2. Build each version against it:
+   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f target=<win-x64|win-arm64|linux-x64|linux-arm64> -f filter=0.1.60001 -f drill_ca="$CA"`.
+   Runs for the same target cancel each other, so wait for one before the next.
+   Download the artifact into a directory of its own.
+3. Write `catalog.json`, with directories relative to it:
+   `{"releases":[{"tag":"v0.1.60001","dir":"60001","publishedAt":"2026-12-25T10:00:00Z"}],"policy":{"stableTags":["v0.1.60001"]}}`.
+4. Start the feed:
+   `node --import tsx scripts/release/rehearsal/privateFeed.ts --work <new-dir> --tls <tls-dir> --catalog catalog.json --http-port 47311 --https-port 47312 --seconds 14400`.
+   It listens on `127.0.0.1` only. For a test computer without a checkout, run
+   it elsewhere and forward both ports under the same numbers:
+   `ssh -N -R 47311:127.0.0.1:47311 -R 47312:127.0.0.1:47312 <test-host>`.
+5. Change the percentage, withdraw a release or break a source while it runs:
+   `curl -H "Authorization: Bearer $(cat <new-dir>/control.token)" -H 'Content-Type: application/json' -d '{"policy":{"canaryTag":"v0.1.60002","canaryPercent":100}}' http://127.0.0.1:47311/control/state`.
+   `{"policy":{"withdrawnTags":["v0.1.60002"]}}` withdraws one. `requests.json`
+   in `<new-dir>` lists every request after the feed stops.
+
+An Electron version takes part over port 47311. Build one with
+`scripts/release/rehearsal/predecessorFeedConfig.mjs build --sha v0.1.637 --version <x.y.z> --origin http://127.0.0.1:47311 --target win-x64 --work-dir <new-dir>`
+on a computer of that platform: `0.1.637` as the installed version, or a higher
+drill version to test the way back.
+
 ## Standalone EVB Viewer Next
 
 Next installs alongside EVB Viewer. It has its own profile and accepts
@@ -268,3 +299,22 @@ again, in one line.
   headroom under 10 GiB (Linux-only if both don't fit), and three hosted proof
   runs before enabling PR restores (7a cold-vs-warm neutral PR, 7b deliberate
   type-error PR failing cleanly, 7c `build.rs` input edit rebuilding cleanly).
+
+## Updates of the native app on Linux
+
+The native app installs its own deb after an administrator password (D18 in
+`docs/gpui-migration.md`). It needs no update file, signing key or repository:
+the release entry on GitHub must hold the asset
+`EVB-Viewer-<version>-<amd64|arm64>.deb` (`EVB-Viewer-Next-` for Next) with its
+size and SHA-256 digest, as every release already does. The Debian version must
+be the release version with `~` for the first `-`.
+
+GitHub must be reachable. Unlike macOS and Windows, Linux never uses the digests
+that the website relays, because root would install a deb on their word alone.
+
+Electron versions, up to and including 0.1.637, have no updater on Linux. Their
+users install the first native deb by hand once. Say so in its release notes.
+
+A new dependency is installed with the update. The update never removes a
+package, so a deb that conflicts with an installed package leaves the old
+version in place and asks for an install by hand.

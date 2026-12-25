@@ -582,7 +582,12 @@ jobs:
         env:
           WIN_CSC_LINK: ${{ runner.os == 'Windows' && secrets.WIN_CSC_LINK || '' }}
           WIN_CSC_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+          SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
         run: |
+          if [ "$EVB_RELEASE_DESKTOP" = native ] && [ -z "$SENTRY_DESKTOP_DSN" ]; then
+            echo '::error::Native releases require the desktop crash report key.'
+            exit 1
+          fi
           command=(node --import tsx scripts/release/rehearsal/nativeDrill.ts)
           if [ "$RUNNER_OS" = Linux ] && [ "$EVB_RELEASE_DESKTOP" = rehearsal ]; then
             exec dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1200x24' "${command[@]}"

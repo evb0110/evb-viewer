@@ -54,6 +54,7 @@ overrides:
   '@electron/asar@3.4.1>glob': 14.0.6
   rimraf@2.6.3>glob: 14.0.6
   '@electron/asar@3.4.1>minimatch': 11.0.10
+  '@electron/asar@4.3.0>minimatch': 11.0.10
   '@electron/universal@2.0.3>minimatch': 11.0.10
   '@eslint/config-array@0.21.2>minimatch': 11.0.10
   '@eslint/eslintrc@3.3.7>minimatch': 11.0.10
@@ -141,6 +142,9 @@ importers:
       '@capacitor/cli':
         specifier: 8.6.3
         version: 8.6.3
+      '@electron/asar':
+        specifier: ^4.3.0
+        version: 4.3.0
       '@iconify-json/circle-flags':
         specifier: ^1.2.11
         version: 1.2.11
@@ -645,6 +649,11 @@ packages:
   '@electron/asar@3.4.1':
     resolution: {integrity: sha512-i4/rNPRS84t0vSRa2HorerGRXWyF4vThfHesw0dmcWHp+cspK743UanA0suA5Q5y8kzY2y6YKrvbIUn69BCAiA==}
     engines: {node: '>=10.12.0'}
+    hasBin: true
+
+  '@electron/asar@4.3.0':
+    resolution: {integrity: sha512-k/FFC/NQoTykGBi/Ga4L4KorsAKDdkK0LfNVG90eUG6vPVpJaL3iR9V1ZLbzBAF3QpojK5DcaGOdQOheKZv4JQ==}
+    engines: {node: '>=22.12.0'}
     hasBin: true
 
   '@electron/fuses@1.8.0':
@@ -6510,6 +6519,11 @@ snapshots:
   '@electron/asar@3.4.1(patch_hash=f8e19f073eba63bc25a6b761e1beb7904415a96cc5d7f4f140bfd9a449fc79f3)':
     dependencies:
       commander: 5.1.0
+      glob: 14.0.6
+      minimatch: 11.0.10
+
+  '@electron/asar@4.3.0':
+    dependencies:
       glob: 14.0.6
       minimatch: 11.0.10
 

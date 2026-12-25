@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import * as v from 'valibot';
 import { stringify } from 'yaml';
-import { isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
+import { isPrivateDrillVersion, isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
 import { compareNumericVersions, extractRequiredGlibcVersions } from '../../scripts/release/assert-linux-glibc-baseline.mjs';
 import { nativeInstallerNames, windowsFloor } from '../../scripts/release/nativeArtifacts.ts';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
@@ -39,11 +39,12 @@ export function reserveOutput(directory) {
     mkdirSync(directory);
 }
 
-export function hostPackagePlan({ identity, version, unsigned }) {
+export function hostPackagePlan({ identity, version, unsigned, drill }) {
     return packagePlan({
         identity,
         version,
         unsigned,
+        drill,
         platform: process.platform,
         arch: process.arch,
         env: process.env,
@@ -51,7 +52,7 @@ export function hostPackagePlan({ identity, version, unsigned }) {
     });
 }
 
-export function packagePlan({ identity = 'next', version, unsigned = false, platform, arch, developmentVersion, env }) {
+export function packagePlan({ identity = 'next', version, unsigned = false, drill = false, platform, arch, developmentVersion, env }) {
     const preview = identity === 'next';
     const store = identity === 'store';
     const rehearsal = identity === 'rehearsal';
@@ -63,6 +64,9 @@ export function packagePlan({ identity = 'next', version, unsigned = false, plat
     }
     if (unsigned && !stable) {
         throw new Error('Only a stable trial build may skip signing');
+    }
+    if (drill && !unsigned) {
+        throw new Error('A private feed drill of EVB Viewer is always unsigned');
     }
     if (preview) {
         version ??= developmentVersion;
@@ -76,6 +80,9 @@ export function packagePlan({ identity = 'next', version, unsigned = false, plat
     } else if (stable) {
         if (!isReleaseTagForChannel(`v${version}`, 'stable')) {
             throw new Error('EVB Viewer requires a numeric version');
+        }
+        if (isPrivateDrillVersion(version) !== drill) {
+            throw new Error('Versions 0.1.60000 to 0.1.65535 are for private feed drills only');
         }
         if (!unsigned) {
             requireSigningRunner(env, mac ? 'macOS' : windows ? 'Windows' : 'Linux', identity, version);
@@ -99,7 +106,7 @@ export function packagePlan({ identity = 'next', version, unsigned = false, plat
     const packageName = shipping ? 'evb-viewer' : 'evb-viewer-next';
     const executable = shipping && (windows || mac) ? productName : packageName;
     const extension = windows ? '.exe' : '';
-    const helper = direct && (windows || mac) ? (windows ? 'evb-update-launcher' : 'evb-update-helper') : undefined;
+    const helper = direct ? (windows ? 'evb-update-launcher' : 'evb-update-helper') : undefined;
     // Installed Electron versions start the updated app through this.
     const legacyLauncher = stable && mac ? 'evb-shipit' : undefined;
     const files = [
@@ -147,7 +154,7 @@ export function packagePlan({ identity = 'next', version, unsigned = false, plat
             platform: mac ? 'macos' : windows ? 'windows' : 'linux',
             arch: arch === 'arm64' ? 'aarch64' : 'x86_64',
             release: !preview,
-            rehearsal: rehearsal && Boolean(helper),
+            rehearsal: drill || (rehearsal && Boolean(helper)),
             macTeam,
             windowsPublisher,
         },

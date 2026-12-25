@@ -44,4 +44,3 @@ app/assets/css/annotation-fonts.css
 app/platform/generated/
 packages/contracts/annotationFontCoverage.json
 packages/contracts/firstUnsupportedAnnotationCharacter.ts
-scripts/release/generated-release-targets.cjs

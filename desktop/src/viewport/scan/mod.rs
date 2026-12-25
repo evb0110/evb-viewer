@@ -10,6 +10,7 @@
 //! A preview shows the choices it was rendered with; while a newer one renders the older stays,
 //! marked as updating, and a preview of other choices, bytes or detection never replaces a newer one.
 use super::Viewer;
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     ocr::session::fill,
     scan::{
@@ -20,7 +21,10 @@ use crate::{
             PictureZoneLayer, Rect,
         },
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl as _, Theme},
+    },
     ui::{self, Kept, TooltipExt as _, tokens},
 };
 use gpui::{
@@ -38,10 +42,7 @@ mod rail;
 
 use controls::NARROW_SETTINGS_HEIGHT;
 use overlays::nudge_alignment;
-use preview::{
-    NARROW_PREVIEW_HEIGHT, PREVIEW_CACHE_LIMIT, PREVIEW_ZOOM_FIT, RAW_CACHE_LIMIT,
-    step_preview_zoom,
-};
+use preview::{NARROW_PREVIEW_HEIGHT, PREVIEW_ZOOM_FIT, step_preview_zoom};
 use rail::{PAGE_LIST_DEFAULT, PAGE_LIST_MAX, PAGE_LIST_MIN, ScanRail};
 
 /// Under Stable's 40rem the settings go below the preview, beside an 8rem page
@@ -179,40 +180,51 @@ pub(super) struct ScanPreview {
     pub(super) error: Option<String>,
 }
 
-/// Bounded LRU cache keyed by `K` (most recently used at the back, PR-S13).
+impl Rendered {
+    /// Pixel bytes this preview keeps alive. An original shared with the raw
+    /// cache counts in both, so the two limits together are never exceeded.
+    fn bytes(&self) -> u64 {
+        self.outputs
+            .iter()
+            .map(|output| preview::image_bytes(&output.image))
+            .sum::<u64>()
+            + preview::image_bytes(&self.original)
+    }
+}
+
+/// LRU cache keyed by `K` and limited by the bytes of its values (most
+/// recently used at the back, PR-S13).
 pub(super) struct LruCache<K, V> {
-    pub(super) limit: usize,
-    pub(super) entries: Vec<(K, V)>,
+    pub(super) entries: Vec<(K, V, u64)>,
 }
 
 impl<K: PartialEq, V: Clone> LruCache<K, V> {
-    pub(super) fn new(limit: usize) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            limit,
             entries: Vec::new(),
         }
     }
 
     pub(super) fn get(&mut self, key: &K) -> Option<V> {
-        let idx = self.entries.iter().position(|(k, _)| k == key)?;
+        let idx = self.entries.iter().position(|(k, ..)| k == key)?;
         let entry = self.entries.remove(idx);
         let value = entry.1.clone();
         self.entries.push(entry);
         Some(value)
     }
 
-    pub(super) fn insert(&mut self, key: K, value: V) {
-        if let Some(idx) = self.entries.iter().position(|(k, _)| k == &key) {
-            self.entries.remove(idx);
-        }
-        self.entries.push((key, value));
-        while self.entries.len() > self.limit {
-            self.entries.remove(0);
+    /// Keeps `value` and drops the oldest others until all fit in `limit` bytes.
+    pub(super) fn insert(&mut self, key: K, value: V, bytes: u64, limit: u64) {
+        self.entries.retain(|(k, ..)| k != &key);
+        self.entries.push((key, value, bytes));
+        let mut held: u64 = self.entries.iter().map(|(.., bytes)| bytes).sum();
+        while held > limit && self.entries.len() > 1 {
+            held -= self.entries.remove(0).2;
         }
     }
 
     pub(super) fn retain(&mut self, mut predicate: impl FnMut(&K) -> bool) {
-        self.entries.retain(|(k, _)| predicate(k));
+        self.entries.retain(|(k, ..)| predicate(k));
     }
 }
 
@@ -341,7 +353,7 @@ pub(super) struct Workspace {
     /// while keeping the previously rendered frame painted.
     preview_retry: u64,
     /// Per-page raw original cache keyed by file edition and sampling policy (PR-S13, R2.4, R24.1).
-    raw_cache: LruCache<RawKey, Arc<image::RgbaImage>>,
+    raw_cache: LruCache<RawKey, Arc<RenderImage>>,
     /// Per-page rendered preview cache across page navigation & undo (PR-S13).
     preview_cache: LruCache<Key, Arc<Rendered>>,
     /// Preview zoom factor (`1.0` = Fit, up to `4.0`) and normalized pan offset (PR-S12).
@@ -403,8 +415,8 @@ impl Default for Workspace {
             scope: EditScope::Page,
             preview: Kept::new(),
             preview_retry: 0,
-            raw_cache: LruCache::new(RAW_CACHE_LIMIT),
-            preview_cache: LruCache::new(PREVIEW_CACHE_LIMIT),
+            raw_cache: LruCache::new(),
+            preview_cache: LruCache::new(),
             zoom: PREVIEW_ZOOM_FIT,
             pan: (0.0, 0.0),
             pan_slack: Default::default(),
@@ -468,8 +480,8 @@ impl Workspace {
 
     /// Empties rebuildable scan preview and raw page image caches.
     pub(super) fn clear_caches(&mut self) {
-        self.raw_cache = LruCache::new(RAW_CACHE_LIMIT);
-        self.preview_cache = LruCache::new(PREVIEW_CACHE_LIMIT);
+        self.raw_cache = LruCache::new();
+        self.preview_cache = LruCache::new();
     }
 
     /// Satisfies `key` from `preview` or `preview_cache` when possible, retiring any in-flight
@@ -1076,6 +1088,17 @@ impl Viewer {
             })
             .unwrap_or((None, None, false, None, None));
 
+        let estimate = self.shared().and_then(|shared| {
+            let rev = &shared.read(cx).scan;
+            match (&rev.run, &rev.detecting) {
+                (Some(run), _) => run.estimate.left(),
+                (None, detecting) => detecting.as_ref()?.estimate.left(),
+            }
+        });
+        let time_left = estimate
+            .filter(|_| !self.scan_narrow())
+            .map(|left| crate::jobs::eta::phrase(left, &strings));
+
         let is_running = running.is_some() || queued;
         let can_run = self.scan_has_included_page(cx);
         let back_label = strings.text("common.back").to_owned();
@@ -1111,6 +1134,7 @@ impl Viewer {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text)
                     .map(crate::ui::navigation_cursor)
+                    .keyboard_control(*theme)
                     .hover(move |st| st.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
@@ -1184,8 +1208,7 @@ impl Viewer {
             let trigger = div()
                 .id("scan-status")
                 .debug_selector(|| "scan-status".into())
-                .role(Role::Status)
-                .aria_label(SharedString::from(status_aria.clone()))
+                .message(Voice::Quiet, status_aria.clone())
                 .flex()
                 .flex_col()
                 .w_full()
@@ -1231,6 +1254,17 @@ impl Viewer {
                                             .text_color(theme.muted)
                                             .whitespace_nowrap()
                                             .child(format!("· {cnt}")),
+                                    )
+                                })
+                                .when_some(time_left, |el, time| {
+                                    el.child(
+                                        div()
+                                            .debug_selector(|| "scan-time-left".into())
+                                            .flex_none()
+                                            .text_size(s(tokens::TEXT_SIZE_KICKER))
+                                            .text_color(theme.muted)
+                                            .whitespace_nowrap()
+                                            .child(format!("· {time}")),
                                     )
                                 }),
                         )
@@ -1425,8 +1459,7 @@ impl Viewer {
                         div()
                             .id("scan-status")
                             .debug_selector(|| "scan-status".into())
-                            .role(Role::Alert)
-                            .aria_label(SharedString::from(err.clone()))
+                            .message(Voice::Alert, err.clone())
                             .app_tooltip(err.clone(), "")
                             .min_w_0()
                             .text_size(s(tokens::TEXT_SIZE_KICKER))
@@ -1461,8 +1494,7 @@ impl Viewer {
                     div()
                         .id("scan-status")
                         .debug_selector(|| "scan-status".into())
-                        .role(Role::Alert)
-                        .aria_label(SharedString::from(err.clone()))
+                        .message(Voice::Alert, err.clone())
                         .app_tooltip(err.clone(), "")
                         .min_w_0()
                         .text_size(s(tokens::TEXT_SIZE_KICKER))
@@ -1475,8 +1507,7 @@ impl Viewer {
                     div()
                         .id("scan-status")
                         .debug_selector(|| "scan-status".into())
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(est.clone()))
+                        .message(Voice::Status, est.clone())
                         .min_w_0()
                         .text_size(s(tokens::TEXT_SIZE_KICKER))
                         .text_color(theme.muted)
@@ -1517,6 +1548,7 @@ impl Viewer {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.strong)
                     .whitespace_nowrap()
+                    .keyboard_control(*theme)
                     .hover(move |st| st.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
@@ -1549,7 +1581,8 @@ impl Viewer {
                     .text_color(primary_fg)
                     .whitespace_nowrap()
                     .when(can_run, |el| {
-                        el.hover(move |st| st.bg(primary_hover))
+                        el.keyboard_control(*theme)
+                            .hover(move |st| st.bg(primary_hover))
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()
                             })
@@ -2098,7 +2131,8 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 let ws = &mut viewer.scan;
                 ws.set_shown_rendered(dummy(&key_a));
-                ws.preview_cache.insert(key_a.clone(), dummy(&key_a));
+                ws.preview_cache
+                    .insert(key_a.clone(), dummy(&key_a), 64, 1024);
 
                 // User edits to key_b -> key_b becomes pending.
                 let stop_b = crate::jobs::Stop::default();
@@ -2156,15 +2190,82 @@ mod tests {
 
     #[test]
     fn lru_cache_evicts_oldest_and_drops_stale_generations() {
-        let mut cache = LruCache::new(2);
-        cache.insert((1u64, 1u32), "p1");
-        cache.insert((1u64, 2u32), "p2");
+        let mut cache = LruCache::new();
+        cache.insert((1u64, 1u32), "p1", 10, 20);
+        cache.insert((1u64, 2u32), "p2", 10, 20);
         assert_eq!(cache.get(&(1, 1)), Some("p1")); // promotes (1, 1)
-        cache.insert((1u64, 3u32), "p3"); // evicts (1, 2)
+        cache.insert((1u64, 3u32), "p3", 10, 20); // evicts (1, 2)
         assert_eq!(cache.get(&(1, 2)), None);
         assert_eq!(cache.get(&(1, 1)), Some("p1"));
+        // Asking for a page again counts it once.
+        cache.insert((1u64, 3u32), "p3", 10, 20);
+        assert_eq!(cache.get(&(1, 1)), Some("p1"));
+        // A page over the limit replaces all others and still stays itself.
+        cache.insert((1u64, 4u32), "p4", 30, 20);
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.get(&(1, 4)), Some("p4"));
         cache.retain(|(gen_, _)| *gen_ == 2);
-        assert_eq!(cache.get(&(1, 1)), None);
+        assert_eq!(cache.get(&(1, 4)), None);
+    }
+
+    #[test]
+    fn an_unturned_preview_shares_the_cached_original() {
+        let key = Key {
+            page: 1,
+            settings: String::new(),
+            records: 0,
+            generation: 0,
+        };
+        let mut page = image::RgbaImage::new(3, 2);
+        page.put_pixel(0, 0, image::Rgba([1, 2, 3, 255]));
+        let raw = image_of(page.clone(), 0);
+        let build = |degrees: u16| {
+            Rendered::from_parts(
+                key.clone(),
+                &raw,
+                &json!({"rotationDegrees": degrees}),
+                Vec::new(),
+                true,
+            )
+        };
+        assert!(Arc::ptr_eq(&build(0).original, &raw));
+        for degrees in [90, 180, 270] {
+            let turned = build(degrees);
+            let expected = image_of(page.clone(), degrees);
+            assert_eq!(turned.original.size(0), expected.size(0));
+            assert_eq!(turned.original.as_bytes(0), expected.as_bytes(0));
+            assert_eq!(turned.bytes(), 3 * 2 * 4);
+        }
+    }
+
+    #[gpui::test]
+    fn a_hidden_scan_tab_keeps_only_the_shown_preview(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, _| {
+            let key = Key {
+                page: 1,
+                settings: String::new(),
+                records: 0,
+                generation: 0,
+            };
+            let raw = image_of(image::RgbaImage::new(4, 4), 0);
+            let shown = Arc::new(Rendered::from_parts(
+                key.clone(),
+                &raw,
+                &json!({}),
+                Vec::new(),
+                true,
+            ));
+            viewer.scan.set_shown_rendered(shown.clone());
+            viewer
+                .scan
+                .preview_cache
+                .insert(key, shown.clone(), 64, 1024);
+
+            viewer.set_pane_visible(false);
+
+            assert!(viewer.scan.preview_cache.entries.is_empty());
+            assert!(Arc::ptr_eq(viewer.scan.shown_rendered().unwrap(), &shown));
+        });
     }
 
     #[test]
@@ -2723,7 +2824,7 @@ mod tests {
             "foldClipLeftPx": 25,
             "foldClipRightPx": 50,
         });
-        let raw = image::RgbaImage::from_pixel(1600, 1000, image::Rgba([255, 255, 255, 255]));
+        let raw = image_of(image::RgbaImage::new(1600, 1000), 0);
         let out_img = image::RgbaImage::from_pixel(800, 1000, image::Rgba([255, 255, 255, 255]));
         let rendered = Rendered::from_parts(
             Key {
@@ -4685,8 +4786,8 @@ mod tests {
                 };
                 let r1 = make(key1.clone());
                 let r2 = make(key2.clone());
-                viewer.scan.preview_cache.insert(key1, r1.clone());
-                viewer.scan.preview_cache.insert(key2, r2);
+                viewer.scan.preview_cache.insert(key1, r1.clone(), 64, 1024);
+                viewer.scan.preview_cache.insert(key2, r2, 64, 1024);
                 viewer.scan.set_shown_rendered(r1);
             });
         });

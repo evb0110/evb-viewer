@@ -107,6 +107,7 @@ actions!(
         CloseTabsToRight,
         RevealInFolder,
         CopyPath,
+        CopyAsParagraphs,
         NewPaneRight,
         NewPaneDown,
         SplitRight,
@@ -162,6 +163,8 @@ pub enum Action {
     Menu,
     ClearRecent,
     Copy,
+    /// Copies the selected text with its broken lines joined into paragraphs.
+    CopyAsParagraphs,
     CopyPath,
     /// Selects the text of the pages in view (M16).
     SelectAll,
@@ -309,6 +312,8 @@ pub struct State {
     pub enabled: bool,
     pub visible: bool,
     pub selected: bool,
+    /// The command has an on and an off state; the others only run.
+    pub toggles: bool,
 }
 
 impl Action {
@@ -370,6 +375,7 @@ impl Action {
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
             Self::ClearRecent => ("clear-recent", "emptyState.clearHistory", "ph:trash"),
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
+            Self::CopyAsParagraphs => ("copy-as-paragraphs", "textReview.paragraphs", "ph:copy"),
             Self::CopyPath => ("copy-path", "tabs.copyPath", "ph:copy"),
             Self::SelectAll => ("select-all", "menu.selectAll", "ph:selection-all"),
             Self::Find => ("search", "menu.find", "ph:magnifying-glass"),
@@ -558,6 +564,7 @@ impl Action {
             Reader(FitHeight) => mod_key(false, "2"),
             Action::Close => mod_key(false, "W"),
             Action::Copy => mod_key(false, "C"),
+            Action::CopyAsParagraphs => mod_key(true, "C"),
             Action::SelectAll => mod_key(false, "A"),
             Action::Find => mod_key(false, "F"),
             Action::Highlight => mod_key(true, "H"),
@@ -717,32 +724,32 @@ impl Action {
         };
         let editing = focus.editable && !composing && !focus.saving;
         let annotating = (focus.editable || focus.can_annotate) && !composing && !focus.saving;
-        let selected = match self {
-            Reader(Fullscreen) => focus.fullscreen,
-            Reader(ContinuousScroll) => focus.continuous,
-            Reader(ActualSize) => focus.actual_size,
-            Reader(FitWidth) => focus.fit_width,
-            Reader(FitHeight) => focus.fit_height,
-            Reader(DragMode) => focus.hand && focus.tool.is_none() && !focus.zoom_area,
-            Reader(TextSelect) => !focus.hand && focus.tool.is_none() && !focus.zoom_area,
-            Reader(ViewMode) => focus.facing,
-            ViewModeSingle => focus.view_mode == crate::layout::ViewMode::Single,
-            ViewModeFacing => focus.view_mode == crate::layout::ViewMode::Facing,
+        let pressed = match self {
+            Reader(Fullscreen) => Some(focus.fullscreen),
+            Reader(ContinuousScroll) => Some(focus.continuous),
+            Reader(ActualSize) => Some(focus.actual_size),
+            Reader(FitWidth) => Some(focus.fit_width),
+            Reader(FitHeight) => Some(focus.fit_height),
+            Reader(DragMode) => Some(focus.hand && focus.tool.is_none() && !focus.zoom_area),
+            Reader(TextSelect) => Some(!focus.hand && focus.tool.is_none() && !focus.zoom_area),
+            Reader(ViewMode) => Some(focus.facing),
+            ViewModeSingle => Some(focus.view_mode == crate::layout::ViewMode::Single),
+            ViewModeFacing => Some(focus.view_mode == crate::layout::ViewMode::Facing),
             ViewModeFacingFirstSingle => {
-                focus.view_mode == crate::layout::ViewMode::FacingFirstSingle
+                Some(focus.view_mode == crate::layout::ViewMode::FacingFirstSingle)
             }
-            EqualizePageWidths => focus.equalize_widths,
-            ZoomToArea => focus.zoom_area,
-            Reader(ToggleSidebar) => focus.sidebar,
-            Reader(ToggleTextReview) => focus.review,
-            Reader(ScanCleanup) => focus.scan,
-            MaximizePane => focus.pane_maximized,
-            ToggleAssistant => focus.assistant_open,
-            PenTabletMode => focus.pen_tablet_mode,
-            Edit => focus.annotations_open,
+            EqualizePageWidths => Some(focus.equalize_widths),
+            ZoomToArea => Some(focus.zoom_area),
+            Reader(ToggleSidebar) => Some(focus.sidebar),
+            Reader(ToggleTextReview) => Some(focus.review),
+            Reader(ScanCleanup) => Some(focus.scan),
+            MaximizePane => Some(focus.pane_maximized),
+            ToggleAssistant => Some(focus.assistant_open),
+            PenTabletMode => Some(focus.pen_tablet_mode),
+            Edit => Some(focus.annotations_open),
             Reader(QuickNote) | Highlight | Underline | StrikeOut | Squiggly | TextBox | Draw
-            | Rectangle | Circle | Line | Arrow => focus.tool == Some(self),
-            _ => false,
+            | Rectangle | Circle | Line | Arrow => Some(focus.tool == Some(self)),
+            _ => None,
         };
         let (visible, available) = match self {
             Reader(OpenFile | Settings) | Menu => (true, true),
@@ -767,9 +774,9 @@ impl Action {
                 (focus.pdf, annotating)
             }
             DeleteAnnotation => (focus.pdf, annotating && focus.annotation),
-            Copy => (open, !composing && focus.has_selection),
+            Copy | CopyAsParagraphs => (open, !composing && focus.has_selection),
             CopyPath => (open && focus.has_path, !focus.moving),
-            SelectAll => (focus.pdf, !composing),
+            SelectAll => (open, !composing),
             Find => (open, !composing),
             Reader(Undo) => (focus.pdf, annotating && focus.undo),
             Reader(Redo) => (focus.pdf, annotating && focus.redo),
@@ -843,7 +850,8 @@ impl Action {
         State {
             target: focus.document,
             visible,
-            selected,
+            selected: pressed == Some(true),
+            toggles: pressed.is_some(),
             enabled: visible
                 && available
                 && !focus.modal
@@ -912,6 +920,7 @@ impl Action {
             Self::Menu => Box::new(AppMenu),
             Self::ClearRecent => Box::new(ClearRecent),
             Self::Copy => Box::new(field::Copy),
+            Self::CopyAsParagraphs => Box::new(CopyAsParagraphs),
             Self::CopyPath => Box::new(CopyPath),
             Self::SelectAll => Box::new(field::SelectAll),
             Self::Find => Box::new(Find),
@@ -1073,6 +1082,8 @@ impl Action {
             Some(Self::ClearRecent)
         } else if any.is::<field::Copy>() {
             Some(Self::Copy)
+        } else if any.is::<CopyAsParagraphs>() {
+            Some(Self::CopyAsParagraphs)
         } else if any.is::<CopyPath>() {
             Some(Self::CopyPath)
         } else if any.is::<field::SelectAll>() {
@@ -1169,6 +1180,7 @@ const SHORTCUT_ORDER: &[&str] = &[
     "zoom.actualSize",
     "menu.cut",
     "menu.copy",
+    "textReview.paragraphs",
     "menu.paste",
     "menu.selectAll",
     "menu.maximizePane",
@@ -1354,6 +1366,7 @@ fn install_key_bindings(cx: &mut App) {
         // when no `TextField` is focused; `field::install` binds them in
         // `TextField` and handles them first when a field has focus.
         load_binding(secondary!("c"), field::Copy, context, cx),
+        load_binding(secondary!("shift-c"), CopyAsParagraphs, context, cx),
         load_binding(secondary!("x"), field::Cut, context, cx),
         load_binding(secondary!("v"), field::Paste, context, cx),
         load_binding(secondary!("a"), field::SelectAll, context, cx),
@@ -1680,6 +1693,7 @@ mod tests {
             Reader(DragMode),
             Reader(TextSelect),
             Copy,
+            CopyAsParagraphs,
             SelectAll,
             Reader(ToggleSidebar),
             Find,
@@ -1776,6 +1790,7 @@ mod tests {
                 (secondary!("shift-i"), Action::Image),
                 (secondary!("shift-v"), Action::PasteImage),
                 (secondary!("c"), Action::Copy),
+                (secondary!("shift-c"), Action::CopyAsParagraphs),
                 (secondary!("a"), Action::SelectAll),
                 (secondary!("shift-h"), Action::Highlight),
                 (secondary!("shift-n"), Action::Reader(Command::QuickNote)),
@@ -2026,6 +2041,7 @@ mod tests {
             Menu,
             ClearRecent,
             Copy,
+            CopyAsParagraphs,
             CopyPath,
             SelectAll,
             Find,
@@ -2097,6 +2113,7 @@ mod tests {
                 | Menu
                 | ClearRecent
                 | Copy
+                | CopyAsParagraphs
                 | CopyPath
                 | SelectAll
                 | Find

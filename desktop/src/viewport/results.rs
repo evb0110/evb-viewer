@@ -3,6 +3,7 @@
 //! matches under page headers that fold. Rows have one height per kind, so
 //! only the ones in view are built.
 use super::{Viewer, find::Found};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     search::{self, Hit},
     shell::{catalog::Strings, settings::Settings, theme::Theme},
@@ -308,15 +309,11 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let (scale, strings) = (active.scale(), active.strings.clone());
-        let status = |label: String| {
-            div()
-                .id("search-status")
-                .role(Role::Status)
-                .aria_label(label)
-        };
-        let empty = |icon, title: &str, description: String| {
+        let empty = |voice, icon, title: &str, description: String| {
             Some(
-                status(title.to_owned())
+                div()
+                    .id("search-status")
+                    .message(voice, format!("{title}. {description}"))
                     .debug_selector(|| "search-status".into())
                     .flex_1()
                     .min_h_0()
@@ -327,6 +324,7 @@ impl Viewer {
         };
         let Some(found) = found else {
             return empty(
+                Voice::Quiet,
                 "ph:magnifying-glass",
                 strings.text("searchResults.enterSearchTerm"),
                 strings.text("searchResults.enterSearchHint").to_owned(),
@@ -336,6 +334,7 @@ impl Viewer {
             && let Some(error) = &found.error
         {
             return empty(
+                Voice::Alert,
                 "ph:warning",
                 strings.text("searchResults.error"),
                 error.clone(),
@@ -353,6 +352,7 @@ impl Viewer {
                 "searchResults.noResults"
             };
             return empty(
+                Voice::Status,
                 "ph:magnifying-glass",
                 strings.text(title),
                 incomplete
@@ -398,7 +398,16 @@ impl Viewer {
                     .replace("{start}", &(first.match_index + 1).to_string())
                     .replace("{end}", &(last.match_index + 1).to_string())
             });
-        let header = status(summary.clone())
+        // The count grows while the search runs. Only the final one is spoken, and its own
+        // id makes it a new message on every system.
+        let (id, voice) = if found.searching {
+            ("search-status-running", Voice::Quiet)
+        } else {
+            ("search-status", Voice::Status)
+        };
+        let header = div()
+            .id(id)
+            .message(voice, summary.clone())
             .flex()
             .flex_none()
             .items_center()
@@ -458,8 +467,7 @@ impl Viewer {
                     panel.child(
                         div()
                             .id("search-incomplete")
-                            .role(Role::Status)
-                            .aria_label(text.clone())
+                            .message(Voice::Status, text.clone())
                             .debug_selector(|| "search-incomplete".into())
                             .child(caption(text, theme.muted)),
                     )
@@ -497,6 +505,7 @@ impl Viewer {
         let Some(sidebar) = self.tab.sidebar.as_ref() else {
             return div().into_any_element();
         };
+        sidebar.focuses.rows_scale.set(scale);
         let handle = sidebar.focuses.scroll.clone();
         let list_focus = sidebar.focuses.list.clone();
         let (rows, total) = rows(&found.results, &found.folded);
@@ -777,7 +786,7 @@ impl Viewer {
             found.header = Some(page);
         }
         if !fold {
-            self.reveal_rows(cx, |row, results| match row {
+            self.reveal_rows(|row, results| match row {
                 Row::Page { page: p, .. } => p == page,
                 Row::Hit(index) => results[index].page_number == page,
             });
@@ -787,11 +796,11 @@ impl Viewer {
 
     /// Scrolls the list the least that shows the rows `wanted` picks, or their
     /// start when they are taller than the list.
-    pub(super) fn reveal_rows(&self, cx: &gpui::App, wanted: impl Fn(Row, &[Hit]) -> bool) {
+    pub(super) fn reveal_rows(&self, wanted: impl Fn(Row, &[Hit]) -> bool) {
         let (Some(found), Some(sidebar)) = (self.found(), self.tab.sidebar.as_ref()) else {
             return;
         };
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = sidebar.focuses.rows_scale.get();
         let (rows, _) = rows(&found.results, &found.folded);
         let mut span = rows.iter().filter(|(row, _)| wanted(*row, &found.results));
         let Some(&(first, start)) = span.next() else {
@@ -922,6 +931,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_match_found_while_another_window_was_drawn_is_scrolled_to(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-two-displays", cx);
+        panel(&view, cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let select = |index, cx: &mut VisualTestContext| {
+            view.update(cx, |viewer, cx| {
+                viewer.select_match(index, cx);
+                let sidebar = viewer.tab.sidebar.as_ref().unwrap();
+                sidebar.focuses.scroll.offset().y
+            })
+        };
+        let own = select(3000, cx);
+        assert!(own < px(-1000.));
+        select(0, cx);
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>().active.follow_display_for_test();
+        });
+        let other = cx.add_window(|_, _| gpui::Empty);
+        let mut other = VisualTestContext::from_window(other.into(), cx);
+        other.simulate_scale_factor_change(2.0);
+        other.update(|window, cx| Settings::follow_display(window, cx));
+        assert_eq!(select(3000, cx), own);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn page_keys_turn_pages_from_the_results(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-page-keys", cx);
         panel(&view, cx);
@@ -1001,10 +1037,26 @@ mod tests {
             });
             cx.run_until_parked();
         };
+        let status = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let nodes = cx.update(|window, _| crate::ui::a11y_nodes(window));
+            let ids: Vec<_> = nodes
+                .values()
+                .filter(|node| node["aria"]["role"] == "Status")
+                .map(|node| node["element_id"].to_string())
+                .filter(|id| id.contains("search-status"))
+                .collect();
+            ids.concat()
+        };
+        cx.simulate_accessibility_activation();
         // Not while the search still runs.
         show(cx, coverage, true);
         assert!(cx.debug_bounds("search-incomplete").is_none());
+        assert!(status(cx).contains("search-status-running"));
         show(cx, coverage, false);
+        // The final count is a new message, so Linux speaks it too.
+        let settled = status(cx);
+        assert!(settled.contains("search-status") && !settled.contains("running"));
         let warning = cx.debug_bounds("search-incomplete").expect("the warning");
         let list = cx.debug_bounds("search-results-rows").unwrap();
         assert!(warning.bottom() <= list.top());

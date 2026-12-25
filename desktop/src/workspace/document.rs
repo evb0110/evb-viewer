@@ -6,7 +6,10 @@
 //!
 //! Unsaved work is kept for a crash as drafts in the document's directory, written on a worker after
 //! each change and coalesced while one write runs.
-use super::session;
+use super::{
+    close::{Job, JobKind},
+    session,
+};
 use crate::{
     application::grant::Grant,
     engine::Error,
@@ -66,8 +69,16 @@ pub struct SharedDocument {
     pub generation: u64,
     /// The working revision a view reads while it holds edits the destination lacks.
     working: Option<std::sync::Arc<ReadLease>>,
+    /// The version of the destination's file the edits were made on.
+    version: Option<String>,
     pub saving: bool,
     saving_intent: Option<FailedSave>,
+    /// The last Save could not write recovered metadata that waits for a read of the PDF, and the reader
+    /// was told so.
+    saved_without_waiting: bool,
+    /// How many Saves ended so. A caller that started one knows by it that the Save was written, though
+    /// the document still counts as unsaved.
+    partial_saves: u64,
     /// Set while the most recent save attempt on this document failed (C5).
     pub failed_save: Option<FailedSave>,
     pub requires_save_as: bool,
@@ -141,6 +152,7 @@ impl SharedDocument {
                 directory: None,
                 requires_save_as: false,
                 working: None,
+                version: None,
             },
             PilotEdit::projection,
         );
@@ -152,12 +164,15 @@ impl SharedDocument {
             directory: projection.directory,
             revision,
             working: projection.working.map(std::sync::Arc::new),
+            version: projection.version,
             requires_save_as: projection.requires_save_as,
             protected: edits.as_ref().is_some_and(PilotEdit::opened_decrypted),
             edits,
             generation: 0,
             saving: false,
             saving_intent: None,
+            saved_without_waiting: false,
+            partial_saves: 0,
             failed_save: None,
             views: 0,
             notes: NoteDrafts::new(),
@@ -238,6 +253,36 @@ impl SharedDocument {
             || self.ocr.active()
             || self.scan.detecting.is_some()
             || self.scan.run.is_some()
+    }
+
+    /// The long jobs that closing the document would stop, and the pages each has done of how many
+    /// once it counts them. Guesses made in advance, such as box detection, are not among them.
+    pub fn running_jobs(&self) -> Vec<(Job, Option<(u32, u32)>)> {
+        use crate::ocr::{run::Phase, session::Status};
+        let job = |kind, run| Job {
+            document: self.key,
+            kind,
+            run,
+        };
+        let ocr = (self.ocr.active() && !self.ocr.stopping).then(|| {
+            let pages = match self.ocr.status {
+                Status::Running(Phase::Processing { done, total }) => Some((done, total)),
+                _ => None,
+            };
+            (job(JobKind::Ocr, self.ocr.generation), pages)
+        });
+        let cleanup = match self.scan.run.as_ref().filter(|run| !run.stop.stopped()) {
+            Some(run) => Some((
+                job(JobKind::Cleanup, run.serial),
+                run.converts().then_some((run.done, run.total)),
+            )),
+            None => self
+                .scan
+                .queued_run
+                .as_ref()
+                .map(|queued| (job(JobKind::Cleanup, queued.serial), None)),
+        };
+        ocr.into_iter().chain(cleanup).collect()
     }
 
     pub fn importing_annotations(&self) -> bool {
@@ -403,6 +448,7 @@ impl SharedDocument {
         self.directory = projection.directory;
         self.requires_save_as = projection.requires_save_as;
         self.working = projection.working.map(std::sync::Arc::new);
+        self.version = projection.version;
     }
 
     pub fn lease(&self) -> Option<std::sync::Arc<ReadLease>> {
@@ -453,6 +499,7 @@ impl SharedDocument {
         if self.views > 0 || self.saving || self.paging || self.ocr.applying() || self.correcting {
             return;
         }
+        let discarded = discarded && !self.leaves_waiting();
         if !discarded && (self.dirty() || !self.notes.is_empty()) {
             return;
         }
@@ -470,9 +517,31 @@ impl SharedDocument {
         session::forget(cx.entity_id(), cx);
     }
 
+    /// Whether the last Save left out recovered metadata, whatever else was edited since.
+    pub fn saved_without_waiting(&self) -> bool {
+        self.saved_without_waiting
+    }
+
+    pub fn partial_saves(&self) -> u64 {
+        self.partial_saves
+    }
+
+    /// Whether all that is unsaved is recovered metadata the last Save could not write. A close asks
+    /// nothing more about it and leaves it for the next start.
+    pub fn leaves_waiting(&self) -> bool {
+        self.saved_without_waiting
+            && self
+                .edits
+                .as_ref()
+                .is_some_and(PilotEdit::only_metadata_waits)
+    }
+
     /// Retires explicitly discarded unsaved edits right before an irrevocable
     /// update restart so the reopened tab comes back clean from disk.
     pub fn discard_for_restart(&mut self, cx: &mut Context<Self>) {
+        if self.leaves_waiting() {
+            return;
+        }
         self.cancel_import(cx);
         self.ocr.cancel();
         self.scan.stop_all();
@@ -938,6 +1007,8 @@ impl SharedDocument {
         let kept_originals = std::mem::take(&mut done.kept_originals);
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
+        self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
+        self.partial_saves += u64::from(self.saved_without_waiting);
         self.failed_save = if result.is_err() {
             intent.or(Some(FailedSave::Save))
         } else {
@@ -970,16 +1041,16 @@ impl SharedDocument {
             self.refresh_previews(cx);
         }
         // ED-24: persist kept-original notices and surface them until dismissed.
-        for (original, kept) in kept_originals {
+        for notice in kept_originals {
             if let Some(profile) = session::profile(cx)
-                && let Err(error) = crate::store::kept_notices::remember(&profile, &original, &kept)
+                && let Err(error) = crate::store::kept_notices::remember(&profile, &notice)
             {
                 stderr_line!(
                     "evb-viewer-next: could not persist kept-original notice for {}: {error}",
-                    original.display()
+                    notice.original.display()
                 );
             }
-            session::add_kept_notice(original, kept, cx);
+            session::add_kept_notice(notice, cx);
         }
         cx.notify();
         result

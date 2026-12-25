@@ -110,6 +110,7 @@
   "devDependencies": {
     "@capacitor/android": "8.6.3",
     "@capacitor/cli": "8.6.3",
+    "@electron/asar": "^4.3.0",
     "@iconify-json/circle-flags": "^1.2.11",
     "@iconify-json/ph": "^1.2.2",
     "@iconify/utils": "3.1.7",
@@ -208,6 +209,7 @@
       "@electron/asar@3.4.1>glob": "14.0.6",
       "rimraf@2.6.3>glob": "14.0.6",
       "@electron/asar@3.4.1>minimatch": "11.0.10",
+      "@electron/asar@4.3.0>minimatch": "11.0.10",
       "@electron/universal@2.0.3>minimatch": "11.0.10",
       "@eslint/config-array@0.21.2>minimatch": "11.0.10",
       "@eslint/eslintrc@3.3.7>minimatch": "11.0.10",

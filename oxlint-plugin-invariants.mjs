@@ -544,7 +544,6 @@ const architectureRules = {
             'app/utils/getSearchCapability.ts',
             'app/utils/platformUpdates.ts',
             'app/utils/platformWindowTabs.ts',
-            'app/utils/getAgentCapability.ts',
             'app/utils/getHostCapability.ts',
             'app/utils/getSystemCapability.ts',
         ]);

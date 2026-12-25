@@ -1,0 +1,29 @@
+name: Microsoft Store Package
+run-name: Microsoft Store Package ${{ inputs.ref }}
+
+# The Store package is still the Electron app, so its build lives in the file of
+# this name on the `electron` branch, which checks out the release tag it
+# packages (docs/electron-way-back.md). GitHub offers a workflow for dispatch
+# only while the default branch has it too; that is all this one is for:
+#   gh workflow run store-appx.yml --ref electron -f ref=v1.2.3
+# Keep the inputs equal to the ones on `electron`.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Release tag to package (for example v1.2.3).
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  wrong_branch:
+    name: Dispatch this on electron
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Refuse to build from main
+        run: |
+          echo '::error::The Store package is built on the electron branch: gh workflow run store-appx.yml --ref electron -f ref=<release tag>'
+          exit 1

@@ -72,9 +72,15 @@ gh workflow run store-appx.yml --ref electron -f ref=<Electron release tag>
 ```
 
 GitHub offers a workflow for dispatch only while the file is also on the default
-branch. After the removal it is not, so check this command when the branch is
-created. If GitHub refuses it, keep a small `store-appx.yml` on `main` with the
-same inputs and dispatch it with `--ref electron`.
+branch. `main` therefore keeps a small `store-appx.yml` with the same inputs. It
+builds nothing and refuses a run from `main`.
+
+## Updates from an old Electron version
+
+The release drill still checks an installed Electron app that updates to the
+native one. `scripts/release/rehearsal/predecessorFeedConfig.mjs` stays on `main`
+for it, together with `@electron/asar`. See
+[Release channels](release-channels.md).
 
 ## Prove once before the removal merges
 

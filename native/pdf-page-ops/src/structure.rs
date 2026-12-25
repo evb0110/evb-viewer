@@ -13,6 +13,7 @@ use std::io::{self, Write};
 
 mod pages;
 mod write;
+pub(crate) use write::write_packed_document;
 
 type Reals = std::collections::HashMap<ObjectId, crate::RealSpellings>;
 const MAX_EAGER_BYTES: u64 = MAX_ENCODED_PDF_BYTES as u64;
@@ -1294,7 +1295,9 @@ pub(super) fn recompress_stream_bytes(
         }
         RecompressStreamKind::Flate => {
             let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-            inflate(raw, &mut encoder).map_err(|e| e.to_string())?;
+            if inflate(raw, &mut encoder).is_err() {
+                return Ok(None);
+            }
             encoder.finish().map_err(|e| e.to_string())?
         }
         RecompressStreamKind::AsciiWrapped(filters) => {
@@ -1347,7 +1350,10 @@ fn recompress_source_stream<S: ByteSource + ?Sized>(
         }
         [name] if canonical_filter_name(name) == b"FlateDecode" => {
             let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-            inflate_from_source(source, offset, raw_len, &mut encoder)?;
+            // A damaged stream, or one over the limit, stays as it is.
+            if inflate_from_source(source, offset, raw_len, &mut encoder).is_err() {
+                return Ok(None);
+            }
             encoder.finish()?
         }
         _ => {
