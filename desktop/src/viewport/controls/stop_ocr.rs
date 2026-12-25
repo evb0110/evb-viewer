@@ -596,6 +596,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn save_as_during_ocr_asks_only_when_the_file_is_chosen(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-save-as", cx);
+        read_text(&view, cx);
+        for choice in [None, Some(dir.join("copy.pdf"))] {
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.save_guarded(Saving::SaveAs, window, cx)
+            });
+            cx.run_until_parked();
+            assert!(cx.did_prompt_for_new_path());
+            assert!(untouched(&view, cx));
+            cx.simulate_new_path_selection(|_| choice.clone());
+            cx.run_until_parked();
+            view.update_in(cx, |viewer, window, cx| viewer.show_stop_ocr(window, cx));
+            assert_eq!(asking(&view, cx), choice.is_some());
+            assert!(untouched(&view, cx), "{choice:?}");
+        }
+        click("dialog-button-1", cx);
+        cx.read(|cx| assert!(!view.read(cx).ocr_reading(cx)));
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn ocr_begun_during_the_unprotected_warning_is_asked_about(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("ocr-during-warning", cx);
         highlight(&view, cx);
