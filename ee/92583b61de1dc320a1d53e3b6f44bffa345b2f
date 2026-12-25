@@ -1,0 +1,9 @@
+desktop/src/pilot_edit/ocr.rs
+  ai_agent 85,92
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "ee92583b61de1dc320a1d53e3b6f44bffa345b2f",
+  "prompts": {}
+}
