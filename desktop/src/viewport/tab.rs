@@ -2075,6 +2075,11 @@ impl Viewer {
                                             div()
                                                 .id("sidebar-opening-page-reset")
                                                 .role(Role::Button)
+                                                .aria_label(
+                                                    strings
+                                                        .text("pageNumbering.resetOpeningPage")
+                                                        .to_owned(),
+                                                )
                                                 .keyboard_control(theme)
                                                 .text_xs()
                                                 .text_color(theme.primary)

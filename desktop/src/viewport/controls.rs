@@ -29,6 +29,8 @@ use gpui::{
 use serde_json::json;
 use std::path::PathBuf;
 
+#[cfg(test)]
+mod a11y_tests;
 mod combine;
 mod crop;
 mod equalize;
@@ -1195,9 +1197,9 @@ impl Viewer {
         self.controls.menu_open(cx)
     }
 
-    fn select_first_menu_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_first_menu_row(&mut self, cx: &mut Context<Self>) {
         if let Some((menu, _)) = &self.controls.menu {
-            menu.update(cx, |menu, cx| menu.select_first(window, cx));
+            menu.update(cx, |menu, cx| menu.select_first(cx));
         }
     }
 
@@ -1214,7 +1216,7 @@ impl Viewer {
             self.close_menu(window, cx);
         } else {
             self.app_menu_from(button, window, cx);
-            self.select_first_menu_row(window, cx);
+            self.select_first_menu_row(cx);
         }
     }
 
@@ -1258,7 +1260,7 @@ impl Viewer {
             window,
             cx,
         );
-        self.select_first_menu_row(window, cx);
+        self.select_first_menu_row(cx);
         true
     }
 
@@ -1284,7 +1286,7 @@ impl Viewer {
             }
             _ => None,
         });
-        // Open the real anchored menu so PopupMenu takes focus, just like clicking the left button.
+        // Open the real anchored menu so the menu takes focus, just like clicking the left button.
         self.app_menu_from(gpui::Bounds::default(), window, cx);
         let (choice, shortcut) = found?;
         self.chosen(choice, window, cx);
@@ -3259,8 +3261,12 @@ fn annotation_parity_tooltip_description_and_one_active_button_after_a_click(
             assert!(state["selected"].is_null());
         }
         let annotate = control("mobile.annotate");
-        assert_eq!(annotate["toggled"], "False");
-        assert!(annotate["selected"].is_null());
+        // It opens a menu; it is no toggle. A command that only runs has no state either.
+        assert_eq!(annotate["expanded"], false);
+        for plain in [annotate, control("pageDropdown.nextPage")] {
+            assert!(plain["toggled"].is_null(), "{plain}");
+            assert!(plain["selected"].is_null(), "{plain}");
+        }
     });
     let _ = std::fs::remove_dir_all(dir);
 }
