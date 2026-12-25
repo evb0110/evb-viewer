@@ -1702,6 +1702,99 @@ mod tests {
             .collect()
     }
 
+    /// macOS writes the date of the last use on a file just after it handed the file to the app.
+    #[gpui::test]
+    fn a_file_touched_after_it_opened_keeps_its_choices(cx: &mut gpui::TestAppContext) {
+        for (case, rewritten) in [
+            ("before the workspace", false),
+            ("after the workspace", false),
+            ("before the workspace", true),
+            ("after the workspace", true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = dir.path().join("profile");
+            fs::create_dir_all(&profile).unwrap();
+            let pdf = dir.path().join("scan.pdf");
+            fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+            cx.update(|cx| install_test_session(profile.clone(), cx));
+            let open = |cx: &mut gpui::TestAppContext| {
+                let document = cx.update(|cx| {
+                    let revision = crate::engine::file_revision(&pdf).unwrap();
+                    let grant = Grant::acquire(pdf.clone()).unwrap();
+                    let edits = PilotEdit::new(pdf.clone(), None);
+                    // As `import` does when a document opens.
+                    edits.remember_content(u64::MAX);
+                    cx.new(|cx| {
+                        let mut document =
+                            SharedDocument::new(pdf.clone(), revision, Some(edits), cx);
+                        document.adopt_grant(&grant);
+                        document
+                    })
+                });
+                document
+            };
+            let touch = || {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let (fact, version) = (
+                    witness::path_fact(&pdf).unwrap(),
+                    witness::approval(&pdf).unwrap(),
+                );
+                let time = fs::metadata(&pdf).unwrap().modified().unwrap();
+                let mut bytes = fs::read(&pdf).unwrap();
+                *bytes.last_mut().unwrap() ^= u8::from(rewritten);
+                let mut file = fs::File::options().write(true).open(&pdf).unwrap();
+                if rewritten {
+                    std::io::Write::write_all(&mut file, &bytes).unwrap();
+                }
+                file.set_modified(time).unwrap();
+                drop(file);
+                assert_eq!(witness::path_fact(&pdf).unwrap(), fact);
+                assert_ne!(witness::approval(&pdf).unwrap(), version);
+            };
+            let show = |document: &gpui::Entity<SharedDocument>, cx: &mut gpui::TestAppContext| {
+                cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+                cx.run_until_parked();
+            };
+            let document = open(cx);
+            if case == "before the workspace" {
+                touch();
+            }
+            show(&document, cx);
+            if case == "after the workspace" {
+                touch();
+            }
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.edit_scan(
+                        3,
+                        |options| options.edit_page(2, |page| page.excluded = true),
+                        cx,
+                    );
+                    doc.flush_scan_preferences_sync(cx);
+                });
+            });
+            cx.run_until_parked();
+            let reason = rewritten.then_some(NotStored::FileChanged);
+            cx.read(|cx| assert_eq!(document.read(cx).scan.not_stored, reason, "{case}"));
+            let stored = if rewritten { vec![] } else { vec![2] };
+            assert_eq!(stored_exclusions(&profile, &pdf), stored, "{case}");
+            drop(document);
+            if rewritten {
+                continue;
+            }
+            // Opened again and touched once more, it finds them.
+            let document = open(cx);
+            touch();
+            show(&document, cx);
+            cx.read(|cx| {
+                assert!(
+                    document.read(cx).scan.options.page(2).excluded,
+                    "{case}: read"
+                );
+            });
+        }
+    }
+
     #[gpui::test]
     fn moved_choices_are_stored_for_the_pages_of_the_file(cx: &mut gpui::TestAppContext) {
         use crate::history::pages::PageMap;
