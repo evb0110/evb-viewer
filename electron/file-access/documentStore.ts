@@ -570,6 +570,10 @@ export function reopenStoredDocument(id: string, options: { ownerWebContentsId?:
                 return existingAfterHold;
             }
             const doc = await openDocument(getDocumentStore(), id);
+            if (doc.snapshot().discarded) {
+                await doc.close();
+                throw Object.assign(new Error('Document was discarded'), { code: 'ENOENT' });
+            }
             const { destination } = doc.state();
             const originalPath = destination ?? options.originalPath;
             // A clean document without bytes of its own reads its destination again from here on.
@@ -1438,12 +1442,17 @@ export async function discardOpenDocument(entry: IOpenDocument) {
     await endPins((pin) => pin.entry === entry);
     const current = entry.doc.state().current;
     const quarantined = isWorkingCopyQuarantined(entry.ref) || Boolean(current && isWorkingCopyQuarantined(revisionPath(entry, current)));
-    const settled = await entry.doc.settleForDiscard().catch((error: unknown) => {
+    let settled: boolean;
+    try {
+        settled = await entry.doc.settleForDiscard();
+    } catch (error) {
+        // The discard may not be durable. Preserve the complete directory and do not acknowledge success.
         log.warn('Retained interrupted publication while closing', { errorMessage: getErrorMessage(error) });
+        await entry.doc.close();
         return false;
-    });
+    }
     if (!settled) {
-        // Keep the publication record and its witness until the destination is accessible.
+        // Keep the publication journal and every witness until the destination is accessible.
         await entry.doc.close();
         return true;
     }

@@ -588,9 +588,10 @@ describe('desktop document store', () => {
         const { port } = entry.doc.store;
         entry.doc.store.port = {
             ...port,
-            writeAtomic: (path, bytes) => path === entry.doc.path('manifest.json')
-                ? Promise.reject(new Error('manifest unavailable'))
-                : port.writeAtomic(path, bytes),
+            writeAtomic: (path, bytes) =>
+                path === entry.doc.path('manifest.json')
+                    ? Promise.reject(new Error('manifest unavailable'))
+                    : port.writeAtomic(path, bytes),
         };
         await expect(store.discardOpenDocument(entry)).resolves.toBe(false);
         await restart();

@@ -1184,7 +1184,7 @@ export class DocumentDirectory {
                 ...record,
                 baseline: undefined,
             }));
-            await this.commit({ ...this.manifest, pendingPublish: undefined, unsettled: records });
+            await this.commit({ ...this.manifest, discarded: true, pendingPublish: undefined, unsettled: records });
             await this.resolvePending();
             return this.manifest.unsettled === undefined;
         });
@@ -1241,7 +1241,9 @@ export class DocumentDirectory {
             ).catch(() => undefined);
         const left: IPendingPublish[] = [];
         for (const record of unsettled) {
-            if ((await settle(record, record.baseline)) === undefined) {
+            const result = await settle(record, record.baseline);
+            // A missing volume looks like a missing file. Do not forget where its only displaced original may still be.
+            if (result === undefined || (manifest.discarded && result === null)) {
                 left.push(record);
             }
         }
