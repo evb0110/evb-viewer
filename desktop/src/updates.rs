@@ -3,6 +3,7 @@
 //! and mutation admission through the same owner. A worker can prepare a
 //! cancellable handoff. Only the owner can charge it and release it.
 
+use std::fs::{File, TryLockError};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -1538,25 +1539,40 @@ fn staging_name() -> &'static str {
 }
 
 /// Holds the staging lock and the handoff lock, which has one name on every
-/// system. `None` while a handoff has either. A lock file that does not exist
-/// was never taken.
+/// system. `None` while a handoff has either.
 fn handoff_locks(dir: &Path) -> Option<Vec<StageLock>> {
     let mut locks = Vec::new();
     for name in [STAGE_LOCK_FILE, evb_updater::windows::LOCK_FILE] {
-        match std::fs::File::open(dir.join(name)) {
-            Ok(file) => locks.push(StageLock::try_lock(file).ok()?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return None,
+        match lock(&dir.join(name)) {
+            Ok(lock) => locks.push(lock),
+            Err(error) if is_held(&error) => return None,
+            Err(_) => {}
         }
     }
     Some(locks)
 }
 
 fn lock_held(path: &Path) -> bool {
-    match std::fs::File::open(path) {
-        Ok(file) => StageLock::try_lock(file).is_err(),
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-    }
+    lock(path).is_err_and(|error| is_held(&error))
+}
+
+/// NFS gives an exclusive lock only to a file opened for writing. A lock that
+/// somebody else holds can also be seen without the right to write.
+fn lock(path: &Path) -> Result<StageLock, TryLockError> {
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .open(path)
+        .or_else(|_| File::open(path))
+        .map_err(TryLockError::Error)?;
+    StageLock::try_lock(file)
+}
+
+/// Only an answer that somebody has the lock counts. A file that is missing or
+/// may not be opened, or a file system without locks, never gives that answer,
+/// and whoever waited for another one would wait for ever.
+fn is_held(error: &TryLockError) -> bool {
+    matches!(error, TryLockError::WouldBlock)
 }
 
 #[cfg(test)]

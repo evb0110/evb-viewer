@@ -329,7 +329,10 @@ fn handoff_lock(staging: &Path) -> io::Result<StageLock> {
         .truncate(false)
         .write(true)
         .open(staging.join(HANDOFF_LOCK_FILE))?;
-    Ok(StageLock::try_lock(file)?)
+    let mut held = file.try_clone()?;
+    let lock = StageLock::try_lock(file)?;
+    held.write_all(&boot())?;
+    Ok(lock)
 }
 
 fn keep_result(staging: &Path, mut file: File, answers: &[u8]) -> io::Result<()> {
