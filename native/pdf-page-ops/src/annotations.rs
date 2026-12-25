@@ -524,6 +524,7 @@ pub(crate) fn upsert_text_boxes_with_counter(
         let appearance =
             build_text_box_appearance(document, editor, rect, page_rotation, &mut fonts, frame)?;
         if let Some(annotation_ref) = target {
+            take_in_contents(document, annotation_ref)?;
             let dict = document.dictionary_mut(annotation_ref)?;
             set_text_box_fields(
                 dict,
@@ -1407,6 +1408,7 @@ pub(crate) fn update_annotation_text_by_ref_with_listing(
     if target.target_is_popup {
         set_annotation_object_contents(document, target.annotation_id, text, modified_at)?;
     }
+    take_in_contents(document, target_id)?;
     {
         let target_dict = document.dictionary_mut(target_id)?;
         set_annotation_dict_contents(target_dict, text, modified_at);
@@ -1437,6 +1439,7 @@ pub(crate) fn set_annotation_object_contents(
         document.stored_object(object_id),
         Some(Object::Dictionary(_))
     ) {
+        take_in_contents(document, object_id)?;
         set_annotation_dict_contents(document.dictionary_mut(object_id)?, text, modified_at);
     }
     Ok(())
@@ -1448,15 +1451,24 @@ pub(crate) fn set_annotation_dict_contents(dict: &mut Dictionary, text: &str, mo
     set_annotation_modified_at(dict, modified_at);
 }
 
+/// Replaces the reference to a `/Contents` stored as an object of its own by the text there, so that a
+/// new text can be compared with it. The object itself stays as it is.
+fn take_in_contents(document: &mut impl PdfObjectStore, object_id: ObjectId) -> Result<()> {
+    let old = match document.dictionary(object_id)?.get(b"Contents") {
+        Ok(contents @ Object::Reference(_)) => {
+            document.resolved(contents).cloned().unwrap_or(Object::Null)
+        }
+        _ => return Ok(()),
+    };
+    document.dictionary_mut(object_id)?.set("Contents", old);
+    Ok(())
+}
+
 /// Drops the formatted copy (`/RC`) of an annotation's text when `text` replaces another one: a program
 /// that prefers it would go on showing the old text. The same text, as a move sends it, keeps the
-/// formatting, and so does a `/Contents` stored as an object of its own, which cannot be read here.
+/// formatting. A text that cannot be read counts as another one.
 fn drop_stale_rich_text(dict: &mut Dictionary, text: &str) {
-    let old = match dict.get(b"Contents") {
-        Ok(Object::Reference(_)) => return,
-        Ok(contents) => pdf_string_to_text(contents).unwrap_or_default(),
-        Err(_) => String::new(),
-    };
+    let old = dict.get(b"Contents").ok().and_then(pdf_string_to_text).unwrap_or_default();
     let lines = |text: &str| {
         text.trim_matches('\0')
             .replace("\r\n", "\n")
