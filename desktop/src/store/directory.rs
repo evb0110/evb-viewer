@@ -1618,9 +1618,13 @@ impl DocumentDirectory {
                 return Err(error.into());
             }
         };
-        // A program can write other bytes and put the time back: a baseline that names its content tells.
+        // A program can write other bytes and put the time back: what is known of the baseline's tells.
+        let known = baseline
+            .as_deref()
+            .and_then(witness::content_fact)
+            .or_else(|| self.manifest.opened_content());
         let unchanged = witness::same(after.as_deref(), baseline.as_deref())
-            && match baseline.as_deref().and_then(witness::content_fact) {
+            && match known {
                 Some(content) => {
                     match witness::content_of_path(&self.dir.join(name), created.length) {
                         Ok(copied) => copied == content,

@@ -1743,6 +1743,8 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
         (Known::Baseline, false, false),
         // Not even another file: its bytes written over, and the time put back.
         (Known::Baseline, false, true),
+        (Known::Content, false, true),
+        (Known::Copy, false, true),
         (Known::Copy, true, false),
         (Known::Copy, false, false),
     ] {
@@ -1810,6 +1812,11 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
             );
             let mut slot = edits.document.directory.lock().unwrap();
             let directory = slot.as_mut().unwrap();
+            assert_eq!(
+                edits.document.working_lease(directory).is_some(),
+                known == Known::Copy && !same,
+                "the pages on screen: {case}"
+            );
             let _ = edits.document.destination(directory);
             let _ = edits.document.destination_by_content(directory);
             let baseline = directory.snapshot().baseline.clone().unwrap();
@@ -1831,10 +1838,54 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
                     ..SaveOptions::default()
                 })
                 .unwrap();
+            if known == Known::Copy && in_place {
+                // The store compares only the numbers here, and keeps the bytes it replaced.
+                let SaveResult::Saved {
+                    kept_original: Some(kept),
+                    ..
+                } = saved
+                else {
+                    panic!("{case}: {saved:?}");
+                };
+                assert_eq!(std::fs::read(kept).unwrap(), bytes, "{case}");
+                continue;
+            }
             assert!(matches!(saved, SaveResult::Conflict { .. }), "{case}");
             assert_eq!(std::fs::read(&source).unwrap(), bytes, "{case}");
         }
     }
+}
+
+/// Another program writes over the open file and puts the time back. Once the bytes were compared, its size,
+/// time and id must not bring the other pages back on screen.
+#[test]
+fn a_file_found_to_hold_other_bytes_stays_out_of_view() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, _store, edits) = with_stored_note(root.path(), Copy::Background);
+    let opened = std::fs::read(&source).unwrap();
+    let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
+    let write = |bytes: &[u8]| {
+        std::fs::write(&source, bytes).unwrap();
+        let file = File::options().write(true).open(&source).unwrap();
+        file.set_modified(modified).unwrap();
+    };
+    let mut other = opened.clone();
+    other[10] ^= 1;
+    write(&other);
+    let slot = &edits.document;
+    let mut directory = slot.directory.lock().unwrap();
+    let directory = directory.as_mut().unwrap();
+    assert!(slot.destination_by_content(directory).unwrap().is_none());
+    for _ in 0..2 {
+        assert!(slot.destination(directory).unwrap().is_none());
+        let shown = slot.working_lease(directory).expect("the store's copy");
+        assert_eq!(std::fs::read(&shown.path).unwrap(), opened);
+    }
+    // The opened bytes come back: a comparison takes the file again.
+    write(&opened);
+    assert!(slot.destination_by_content(directory).unwrap().is_some());
+    assert!(slot.destination(directory).unwrap().is_some());
+    assert!(slot.working_lease(directory).is_none());
 }
 
 /// Another program replaces, rewrites or only touches the open PDF. Save never overwrites other bytes.

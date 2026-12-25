@@ -1,7 +1,7 @@
 //! Changes another program makes around a Save without changing the size, the time or the file id, and the
 //! attributes a reader gives a file.
 
-use super::super::publication::Expected;
+use super::super::publication::{Destination, Expected};
 use super::*;
 
 /// Changes `path` in place and puts its time back. No metadata the store compares tells.
@@ -141,6 +141,34 @@ fn a_save_never_replaces_other_bytes_than_a_baseline_names() {
         assert_eq!(fs::read(&copy).unwrap(), concat(&[EXTERNAL, EDIT_A]));
         assert_eq!(fs::read(&path).unwrap(), present, "{case}");
     }
+}
+
+/// The baselines of this app name no content, but the directory describes the opened version beside them.
+/// That proof decides also where size, time and file number are the same.
+#[test]
+fn a_described_version_is_judged_by_its_bytes() {
+    let fixture = Fixture::new("foreign-described");
+    let path = fixture.file("a.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&path);
+    let baseline = doc.snapshot().baseline.clone().unwrap();
+    assert_eq!(witness::content_fact(&baseline), None);
+    let content = witness::content_of_path(&path, ORIGINAL.len() as u64).unwrap();
+    doc.describe_opened(&content, None).unwrap();
+    assert_eq!(
+        doc.judge_destination().unwrap(),
+        Destination::Same(baseline)
+    );
+    let other = change_in_place(&path).unwrap();
+    assert_eq!(doc.judge_destination().unwrap(), Destination::Other);
+    // Nor does a Save take those bytes for the opened version and put them under the edits.
+    let result = doc
+        .save(SaveOptions {
+            commit: Some(Mutation::new(Change::Append(EDIT_A))),
+            ..SaveOptions::default()
+        })
+        .unwrap();
+    assert!(matches!(result, SaveResult::Conflict { .. }), "{result:?}");
+    assert_eq!(fs::read(&path).unwrap(), other);
 }
 
 #[test]

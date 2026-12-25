@@ -107,18 +107,16 @@ pub enum Destination {
 }
 
 /// Judges the file at `path` by what was known of the baseline's bytes before: the content its witness
-/// carries, or `original`. Only `Same` allows naming the baseline anew. Reads the whole file where the
-/// metadata does not settle it, and always when the baseline names its content.
+/// carries, or `original`. Only `Same` allows naming the baseline anew. Bytes that are known always decide,
+/// by a read of the whole file: equal metadata counts only where nothing is known of them.
 pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Result<Destination> {
     let Some(fact) = witness::path_fact(path)? else {
         return Ok(Destination::Missing);
     };
-    let named = Original::of_version(Some(baseline));
-    if named.is_none() && witness::same(Some(&fact), Some(baseline)) {
-        return Ok(Destination::Same(fact));
-    }
-    let Some(known) = named.or(original) else {
-        return Ok(if witness::same_version(Some(&fact), Some(baseline)) {
+    let Some(known) = Original::of_version(Some(baseline)).or(original) else {
+        return Ok(if witness::same(Some(&fact), Some(baseline)) {
+            Destination::Same(fact)
+        } else if witness::same_version(Some(&fact), Some(baseline)) {
             Destination::Unproven
         } else {
             Destination::Other

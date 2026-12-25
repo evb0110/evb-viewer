@@ -189,6 +189,9 @@ struct Slot {
     changed_since_crash: bool,
     /// The destination does not hold the version the edits were made on: the views show the store's copy.
     replaced: AtomicBool,
+    /// The fact of the file whose bytes were compared and are another version's. While the file keeps it,
+    /// its size, time and id prove nothing.
+    disproved: Mutex<Option<String>>,
     /// Whether a private copy was tried since the directory was made; one try is enough.
     copied: AtomicBool,
 }
@@ -284,7 +287,7 @@ impl Slot {
 
     /// As `destination`, but the same size, date and file id do not settle it: the bytes are compared
     /// with the store's copy of that version, or with what is known of the opened ones. Without either
-    /// the metadata decides. Reads whole files: only for a worker.
+    /// the metadata decides, unless the bytes were found to differ before. Reads whole files: only for a worker.
     fn destination_by_content(
         &self,
         directory: &mut DocumentDirectory,
@@ -308,24 +311,26 @@ impl Slot {
                 revision.as_file().is_none()
                     && store::witness::same(revision.witness(), Some(&baseline))
             });
+        let now = store::witness::path_fact(&path)?;
         let held = holds(&path, &baseline);
         // The same bytes copied to a new file, or a volume that renumbers: the store refuses to replace a
         // file with another id, so the contents settle it now and the baseline follows.
-        let renumbered = held
-            && !store::witness::same(
-                store::witness::path_fact(&path)?.as_deref(),
-                Some(&baseline),
-            );
-        let by_content = by_content || renumbered;
-        let found = if held && (!by_content || self.changed_since_crash) {
+        let renumbered = held && !store::witness::same(now.as_deref(), Some(&baseline));
+        let mut disproved = self.disproved.lock().unwrap();
+        let differs = now.is_some() && *disproved == now;
+        let found = if self.changed_since_crash {
+            if held { Some(baseline) } else { now }
+        } else if differs && !by_content {
+            None
+        } else if held && !by_content && !renumbered {
             Some(baseline)
-        } else if self.changed_since_crash {
-            store::witness::path_fact(&path)?
         } else {
+            let by_content = by_content || renumbered;
             let same = match directory.baseline_copy() {
                 Some(copy) => holds_copy(&path, &copy),
                 None => match self.opened_content(directory).filter(|_| as_opened) {
                     Some(opened) if by_content => holds_content(&path, &opened),
+                    _ if differs => None,
                     _ if held && !(renumbered && as_opened) => Some(baseline.clone()),
                     _ => as_opened.then(|| self.unchanged(&path)).flatten(),
                 },
@@ -333,6 +338,9 @@ impl Slot {
             if let Some(fact) = same.as_ref().filter(|fact| **fact != baseline) {
                 directory.rebaseline(fact.clone()).map_err(store_error)?;
             }
+            // Equal numbers and other bytes. A file that cannot be read now is not judged.
+            let differs = same.is_none() && held && !renumbered && File::open(&path).is_ok();
+            *disproved = now.filter(|_| differs);
             same
         };
         self.replaced.store(found.is_none(), Ordering::Relaxed);
@@ -1144,6 +1152,7 @@ impl PilotEdit {
                 revision_bytes: Default::default(),
                 changed_since_crash: false,
                 replaced: Default::default(),
+                disproved: Default::default(),
                 copied: Default::default(),
                 opened: opened.map(Mutex::new),
                 originals: Default::default(),
@@ -1350,14 +1359,22 @@ impl PilotEdit {
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         // Only what was known before the crash can tell that the file is still the one the edits were made
         // on. The bytes read now would always agree with themselves.
-        let now = directory.judge_destination();
-        let opened = match now {
+        let fact = directory
+            .snapshot()
+            .destination
+            .as_ref()
+            .and_then(|path| store::witness::path_fact(Path::new(path)).ok().flatten());
+        let opened = match directory.judge_destination() {
             Ok(Destination::Same(fact)) if slot.fact.as_ref() == Some(&fact) => {
                 store::witness::same(directory.snapshot().baseline.as_deref(), Some(&fact))
                     || directory
                         .rebaseline(fact)
                         .inspect_err(|error| log::warn!("Could not name a touched file: {error}"))
                         .is_ok()
+            }
+            Ok(Destination::Other) => {
+                slot.disproved = Mutex::new(fact);
+                false
             }
             Ok(_) => false,
             Err(error) => {
