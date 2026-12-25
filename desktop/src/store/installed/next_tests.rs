@@ -1492,7 +1492,7 @@ fn a_backup_of_next_that_was_used_again_moves() {
 
 #[test]
 fn a_backup_of_next_moves_again_when_the_store_is_gone_or_its_record_is_torn() {
-    for torn in [false, true] {
+    for (torn, dated) in [(false, true), (true, true), (false, false)] {
         let pair = Pair::filled();
         let backup = pair.base.join("backup");
         copy_tree(&pair.next, &backup);
@@ -1505,15 +1505,50 @@ fn a_backup_of_next_moves_again_when_the_store_is_gone_or_its_record_is_torn() {
         } else {
             fs::remove_dir_all(&pair.root).unwrap();
         }
+        if !dated {
+            put(&pair.board(), DRAWN, SystemTime::now());
+        }
         copy_tree(&backup, &pair.next);
         assert!(pair.run().unwrap());
         let ids = fsio::list(&pair.root.join("documents")).unwrap();
         assert_eq!(ids.len(), if torn { 5 } else { 2 });
-        // The board of the first move is still here with its date, so the draft opens on it.
-        assert!(pair.refused().is_empty());
+        let refused = pair.refused();
         let records = pair.records();
-        assert!(records.iter().all(|record| record["left"] == json!([])));
+        let left: Vec<_> = records.iter().map(|record| &record["left"]).collect();
+        if dated {
+            // The board of the first move is still here with its date, so the draft opens on it.
+            assert!(refused.is_empty());
+            assert!(left.iter().all(|left| **left == json!([])));
+        } else {
+            // This board is another version of the file, so the draft is kept but not opened.
+            assert_eq!(refused.len(), 1);
+            assert!(left.contains(&&json!([format!("documents/{}", refused[0])])));
+        }
     }
+}
+
+const DRAWN: &[u8] = b"%PDF-1.7 drawn by hand";
+
+/// A new file with this date in the place of the one at `path`.
+fn put(path: &Path, bytes: &[u8], date: SystemTime) {
+    fs::remove_file(path).unwrap();
+    fs::write(path, bytes).unwrap();
+    let file = File::options().write(true).open(path).unwrap();
+    file.set_modified(date).unwrap();
+}
+
+#[test]
+fn a_draft_opens_on_no_whiteboard_of_another_size_or_date() {
+    let pair = Pair::filled();
+    pair.run().unwrap();
+    let board = pair.board();
+    let date = fs::metadata(&board).unwrap().modified().unwrap();
+    put(&board, DRAWN, date);
+    assert!(pair.refused().is_empty());
+    put(&board, DRAWN, date - Duration::from_secs(2));
+    assert_eq!(pair.refused(), ["board"]);
+    put(&board, b"%PDF-1.7 drawn by hand, and more", date);
+    assert_eq!(pair.refused(), ["board"]);
 }
 
 /// Recovery compares the identity of a large file with the journal, and a copy has another one.
