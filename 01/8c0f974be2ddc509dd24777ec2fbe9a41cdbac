@@ -1,0 +1,9 @@
+desktop/src/workspace/session/tests/update_restart.rs
+  ai_agent 670-711
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "018c0f974be2ddc509dd24777ec2fbe9a41cdbac",
+  "prompts": {}
+}
