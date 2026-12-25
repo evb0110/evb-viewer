@@ -1911,8 +1911,10 @@ mod tests {
         };
         // 72.36 pt is 1.005 in, which a binary product rounds down to 1.
         assert_eq!(format_unit_number(72.36, Unit::In, "."), "1.01");
+        // 594 pt is 209.55 mm, which the division leaves just below the half.
+        assert_eq!(crop(594.0, Unit::Mm), "209.6");
         for unit in [Unit::Mm, Unit::In, Unit::Pt] {
-            for pt in [0.04, 72.0, 72.36, 595.28, 841.89] {
+            for pt in [0.04, 72.0, 72.36, 594.0, 595.28, 841.89] {
                 assert_eq!(format_unit_number(pt, unit, "."), crop(pt, unit), "{pt}");
             }
         }
