@@ -19,6 +19,8 @@ const TAKEN_CONTENT: &str = "evbTakenContent";
 const TAKING: &str = "evbTaking";
 const OPENED_PAGES: &str = "evbOpenedPages";
 const OPENED_MARKS: &str = "evbOpenedMarks";
+/// The `approval` of the destination when it became the baseline.
+const BASELINE_APPROVAL: &str = "evbBaselineApproval";
 
 #[derive(Clone, Copy)]
 pub enum PreparedOpen {
@@ -269,6 +271,22 @@ impl Manifest {
 
     pub fn opened_marks(&self) -> Option<&str> {
         self.extra.get(OPENED_MARKS)?.as_str()
+    }
+
+    /// Notes when the system last saw the destination change, as it became the baseline.
+    pub(super) fn note_approval(&mut self, approval: Option<String>) {
+        match approval {
+            Some(approval) => self.extra.insert(BASELINE_APPROVAL.into(), approval.into()),
+            None => self.extra.remove(BASELINE_APPROVAL),
+        };
+    }
+
+    /// The `approval` of the destination as it became the baseline. The predecessor keeps the note when it
+    /// names another baseline, which this one then does not belong to.
+    pub(super) fn baseline_approval(&self) -> Option<&str> {
+        let approval = self.extra.get(BASELINE_APPROVAL)?.as_str()?;
+        witness::same(witness::approved_fact(approval), self.baseline.as_deref())
+            .then_some(approval)
     }
 
     /// Record why the working copy was made before its first revision can be recovered.
