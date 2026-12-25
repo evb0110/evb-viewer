@@ -1,0 +1,9 @@
+desktop/tests/roundtrip/work.rs
+  ai_agent 338,344
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "b5a46562d327a4eb8deed61b2bf80b2aa23b6f3b",
+  "prompts": {}
+}
