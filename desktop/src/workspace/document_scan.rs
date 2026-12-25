@@ -80,9 +80,11 @@ impl SharedDocument {
             "scanCleanup.errors.toolsUnavailable"
         })?;
         let options = self.scan.options.clone();
+        let serial = self.scan.admit_run();
         let Some(records) = self.scan.records_for(self.generation, &options).cloned() else {
             self.scan.retry();
             self.scan.queue_run(QueuedRun {
+                serial,
                 pages: pages.clone(),
                 source,
                 options,
@@ -105,6 +107,7 @@ impl SharedDocument {
             return Ok(());
         };
         self.launch_scan_run(
+            serial,
             pages,
             source,
             options,
@@ -122,6 +125,7 @@ impl SharedDocument {
     #[allow(clippy::too_many_arguments)]
     fn launch_scan_run(
         &mut self,
+        serial: u64,
         pages: Option<Vec<u32>>,
         source: gpui::WeakEntity<crate::viewport::Viewer>,
         options: Options,
@@ -147,8 +151,10 @@ impl SharedDocument {
         let partial = pages.is_some();
         let total = run_pages.len() as u32;
         let name = output::path(&self.destination(), partial);
-        let running = self.scan.begin_run(run_pages, options.clone());
-        let (serial, stop) = (running.serial, running.stop.clone());
+        let running = self
+            .scan
+            .begin_admitted_run(serial, run_pages, options.clone());
+        let stop = running.stop.clone();
         let generation = basis.generation;
         let owner = self.key;
         session::log(
@@ -464,6 +470,7 @@ impl SharedDocument {
                                 return Err("scanCleanup.documentChangedBeforeRun");
                             }
                             self.launch_scan_run(
+                                queued.serial,
                                 queued.pages,
                                 queued.source,
                                 queued.options,
@@ -1145,7 +1152,9 @@ mod tests {
                 let edits = doc.edits.clone().unwrap();
                 let output_edits = edits.output_edits([].into());
                 // Queue a run while detection has not finished yet.
+                let serial = doc.scan.admit_run();
                 doc.scan.queue_run(QueuedRun {
+                    serial,
                     pages: None,
                     source: weak.clone(),
                     options: doc.scan.options.clone(),
@@ -1445,8 +1454,10 @@ mod tests {
                         vec![sample_record(1), sample_record(2)],
                     )
                 };
+                let queued = doc.running_jobs()[0].0;
                 assert!(doc.finish_scan_detection(detect_serial, Ok(frozen_records()), cx));
                 let run = doc.scan.run.as_ref().expect("queued run launched");
+                assert_eq!(doc.running_jobs()[0].0, queued, "it is still the same job");
                 assert_eq!(run.options, frozen_options);
                 assert_eq!(run.pages, vec![1, 2]);
                 // Live panel choices remain what the user edited.

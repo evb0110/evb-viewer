@@ -3,14 +3,19 @@
 //!
 //! Live annotations are ordered by page, creation time, then PDF reference or annotation ID
 //! (`compareAnnotationCommentSummaries`). Each row shows its kind, page, colour
-//! chip, shape style preview (for shapes without text), text, author, formatted
+//! chip, shape style preview (for shapes without text), text, marked words, author, formatted
 //! timestamp, replies, and search-match highlights. Edits keep the list's scroll
 //! position while changing the filter resets it to the top.
-use super::{Viewer, tab::Panel};
+use super::{
+    Viewer,
+    controls::Choice,
+    export::annotations::{TakeOut, TakenOut},
+    tab::Panel,
+};
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     history::annotations::{Entity, Kind},
-    pilot_edit::{InventoryOmission, kinds},
+    pilot_edit::{InventoryOmission, geometry::Rect, kinds},
     shell::{
         catalog::Strings,
         settings::Settings,
@@ -24,7 +29,12 @@ use gpui::{
     canvas, div, list, prelude::*, px, rgba,
 };
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ops::Range,
+    rc::Rc,
+};
 
 type RowFocusMap = Rc<RefCell<HashMap<String, (gpui::FocusHandle, gpui::FocusHandle)>>>;
 
@@ -63,10 +73,14 @@ struct Row {
     color: Option<[u8; 3]>,
     shape_style: Option<ShapeStyle>,
     text: String,
+    marks_text: bool,
+    /// The words of the page under a text mark, once they are read.
+    words: String,
     author: String,
     created_at_ms: i64,
     display_ms: Option<i64>,
     sort_key: String,
+    /// Author and text. The text of a reply begins with its review status.
     replies: Vec<(String, String)>,
     deletable: bool,
 }
@@ -80,12 +94,19 @@ pub(super) struct NoteList {
     language: usize,
     /// Uncommitted sticky-note draft key `(id, text, color)` when not yet in `edits`.
     draft_key: Option<(String, String, Option<[u8; 3]>)>,
+    /// The marked words the rows were prepared with.
+    words: Option<super::marked_words::Key>,
     rows: Rc<Vec<Row>>,
     focuses: RowFocusMap,
     state: ListState,
 }
 
 impl Row {
+    /// Whether it says something outside the document. A drawing without a note does not.
+    fn can_be_taken_out(&self) -> bool {
+        self.marks_text || !self.text.is_empty() || !self.replies.is_empty()
+    }
+
     // Selection only changes the paint. Keep it out of the list's layout key
     // so a press on a scrolled row doesn't jump back to the top.
     fn selected(&self, selection: Option<&str>) -> bool {
@@ -121,14 +142,19 @@ impl Row {
     /// separate accessibility nodes, including the lines hidden by clamping.
     fn accessible_name(&self, heading: &str, time_label: &str) -> String {
         let mut name = heading.to_owned();
-        for part in [self.text.as_str(), self.author.as_str(), time_label]
-            .into_iter()
-            .chain(
-                self.replies
-                    .iter()
-                    .flat_map(|(author, text)| [author.as_str(), text.as_str()]),
-            )
-            .filter(|part| !part.is_empty())
+        for part in [
+            self.text.as_str(),
+            self.words.as_str(),
+            self.author.as_str(),
+            time_label,
+        ]
+        .into_iter()
+        .chain(
+            self.replies
+                .iter()
+                .flat_map(|(author, text)| [author.as_str(), text.as_str()]),
+        )
+        .filter(|part| !part.is_empty())
         {
             name.push_str(" · ");
             name.push_str(part);
@@ -307,7 +333,22 @@ fn shape_style(entity: &Entity, text: &str) -> Option<ShapeStyle> {
     })
 }
 
-fn row(entity: &Entity) -> Row {
+/// The status another program gave an annotation with a reply (`replyDisplayText`).
+fn reply_status(model: &str, state: &str, strings: &Strings) -> String {
+    let key = match (model, state) {
+        ("Review", "Accepted") => "annotations.replyStatus.accepted",
+        ("Review", "Rejected") => "annotations.replyStatus.rejected",
+        ("Review", "Cancelled") => "annotations.replyStatus.cancelled",
+        ("Review", "Completed") => "annotations.replyStatus.completed",
+        ("Review", "None") => "annotations.replyStatus.none",
+        ("Marked", "Marked") => "annotations.replyStatus.marked",
+        ("Marked", "Unmarked") => "annotations.replyStatus.unmarked",
+        _ => return state.to_owned(),
+    };
+    strings.text(key).to_owned()
+}
+
+fn row(entity: &Entity, strings: &Strings) -> Row {
     let field_text = |key: &str| {
         entity
             .fields
@@ -336,9 +377,19 @@ fn row(entity: &Entity) -> Row {
                             .trim()
                             .to_owned()
                     };
-                    (part("author"), part("contents"))
+                    let status = reply_status(&part("stateModel"), &part("state"), strings);
+                    let text = [status, part("contents")]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let mut author = part("author");
+                    if author.is_empty() {
+                        author = strings.text("annotations.unknownAuthor").to_owned();
+                    }
+                    (author, text)
                 })
-                .filter(|(_, contents)| !contents.is_empty())
+                .filter(|(_, text)| !text.is_empty())
                 .collect()
         })
         .unwrap_or_default();
@@ -359,6 +410,8 @@ fn row(entity: &Entity) -> Row {
         })),
         shape_style,
         text,
+        marks_text: entity.kind == Kind::TextMarkup,
+        words: String::new(),
         author: entity.author.clone().unwrap_or_default().trim().to_owned(),
         created_at_ms,
         display_ms: display_timestamp_ms(entity),
@@ -371,6 +424,15 @@ fn row(entity: &Entity) -> Row {
         replies,
         deletable: entity.fields.get("readOnly") != Some(&Value::Bool(true)),
     }
+}
+
+/// Where an annotation starts on its page: the first line of a text mark, the bounds of any other.
+fn first_line(entity: &Entity) -> Option<Rect> {
+    if entity.kind != Kind::TextMarkup {
+        return kinds::bounds(entity);
+    }
+    let lines: Vec<Rect> = serde_json::from_value(entity.fields.get("quadPoints")?.clone()).ok()?;
+    lines.into_iter().min_by(|a, b| a.top.total_cmp(&b.top))
 }
 
 /// Stable's summaries have no sortIndex. For saved annotations the key is
@@ -391,6 +453,7 @@ fn matches(row: &Row, query: &str, kind: &str, strings: &Strings) -> bool {
         .as_ref()
         .is_some_and(|style| has(&style.label(strings)));
     has(&row.text)
+        || has(&row.words)
         || shape_matches
         || row
             .replies
@@ -467,13 +530,21 @@ impl Viewer {
             && list.generation == generation
             && list.language == language
             && list.draft_key == draft_key
+            && list.words.as_ref() == sidebar.marked_words.shown_key()
         {
             return Some((list.rows.clone(), list.focuses.clone(), list.state.clone()));
         }
+        let words = sidebar.marked_words.shown();
         let mut rows: Vec<Row> = edits
             .live()
-            .map(row)
-            .chain(live_draft.as_ref().map(|(_, entity)| row(entity)))
+            .map(|entity| {
+                let mut row = row(entity, strings);
+                if let Some(words) = words.and_then(|words| words.get(&row.id)) {
+                    words.clone_into(&mut row.words);
+                }
+                row
+            })
+            .chain(live_draft.as_ref().map(|(_, entity)| row(entity, strings)))
             .filter(|row| matches(row, query, strings.text(row.kind), strings))
             .collect();
         rows.sort_by(compare_rows);
@@ -505,12 +576,78 @@ impl Viewer {
             query: query.to_owned(),
             language,
             draft_key,
+            words: sidebar.marked_words.shown_key().copied(),
             rows: rows.clone(),
             focuses: focuses.clone(),
             state: state.clone(),
         });
         self.clear_note_bounds();
         Some((rows, focuses, state))
+    }
+
+    /// The annotations the list shows that say something outside the document.
+    pub(super) fn annotations_to_take_out(&mut self, cx: &mut Context<Self>) -> Vec<TakenOut> {
+        let Some(sidebar) = self.tab.sidebar.as_mut() else {
+            return Vec::new();
+        };
+        let query = sidebar.notes_filter(cx).read(cx).text(cx);
+        let query = query.trim().to_lowercase();
+        let Some((rows, _, _)) = self.note_rows(&query, cx) else {
+            return Vec::new();
+        };
+        let Some(document) = self.document.as_ref() else {
+            return Vec::new();
+        };
+        let edits = document.edits.as_ref();
+        rows.iter()
+            .filter(|row| row.can_be_taken_out())
+            .map(|row| TakenOut {
+                id: row.id.clone(),
+                page: row.page,
+                printed: document.labels.label(row.page as usize),
+                start: edits
+                    .and_then(|edits| edits.get(&row.id))
+                    .and_then(first_line),
+                marks_text: row.marks_text,
+                note: row.text.clone(),
+                replies: row.replies.clone(),
+            })
+            .collect()
+    }
+
+    /// The menu of the list's "Copy or save" button.
+    fn open_take_out_menu(
+        &mut self,
+        below: Bounds<Pixels>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = self.annotations_to_take_out(cx).len();
+        let sidebar = self.tab.sidebar.as_mut();
+        let filtered = sidebar.is_some_and(|sidebar| {
+            let filter = sidebar.notes_filter(cx);
+            !filter.read(cx).text(cx).trim().is_empty()
+        });
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let copy = if filtered {
+            strings.count("annotations.copyShown", count)
+        } else {
+            strings.text("annotations.copyAll").to_owned()
+        };
+        let item = |form, label: String| ui::MenuItem::new(Choice::TakeOut(form), label).into();
+        let entries = vec![
+            item(TakeOut::Copy, copy),
+            item(TakeOut::Text, strings.text("annotations.saveAsText").into()),
+            item(TakeOut::Word, strings.text("annotations.saveAsWord").into()),
+        ];
+        self.open_menu(
+            strings.text("annotations.copyOrSave").to_owned(),
+            entries,
+            ui::MenuAnchor::BelowEnd(below),
+            tokens::CONTEXT_MENU_PREFERRED_WIDTH,
+            window,
+            cx,
+        );
     }
 
     /// Activates an annotation list row, committing any other open note first.
@@ -671,9 +808,20 @@ impl Viewer {
         };
         let field = sidebar.notes_filter(cx);
         let normalized_query = field.read(cx).text(cx).trim().to_lowercase();
+        self.read_marked_words(cx);
         let rows = self.note_rows(&normalized_query, cx);
         let count = rows.as_ref().map_or(0, |(rows, _, _)| rows.len());
         let filtered = !normalized_query.is_empty();
+        let nothing_to_take = self.exporting()
+            || self.reopening()
+            || self
+                .shared()
+                .is_none_or(|shared| shared.read(cx).importing_annotations())
+            || rows
+                .as_ref()
+                .is_none_or(|(rows, _, _)| !rows.iter().any(Row::can_be_taken_out));
+        let take_out_bounds = Rc::new(Cell::new(Bounds::default()));
+        let measured = take_out_bounds.clone();
         let header = div()
             .flex()
             .flex_none()
@@ -710,7 +858,32 @@ impl Viewer {
                         .text_color(theme.muted)
                         .child(format!("({count})")),
                 )
-            });
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        ui::IconButton::new(
+                            "notes-take-out",
+                            "ph:export",
+                            strings.text("annotations.copyOrSave").to_owned(),
+                        )
+                        // As high as the search field: the row takes nothing from the list.
+                        .size(px(tokens::CONTROL_HEIGHT_SM * scale))
+                        .disabled(nothing_to_take)
+                        .on_click(cx.listener(
+                            move |viewer, _, window, cx| {
+                                viewer.open_take_out_menu(take_out_bounds.get(), window, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0(),
+                    ),
+            );
         let mut panel = div()
             .flex()
             .flex_col()
@@ -1069,11 +1242,25 @@ impl Viewer {
                                 )),
                         ),
                 );
-            } else if !row.text.is_empty() {
-                let mut preview = div().text_sm().line_clamp(3);
-                row.decorate_preview(preview.text_style(), theme.text);
+            }
+            // The user's own note comes first, then the words it is about, drawn as they are marked.
+            for (text, lines, marked) in
+                [(&row.text, 3, row.words.is_empty()), (&row.words, 2, true)]
+            {
+                if text.is_empty() {
+                    continue;
+                }
+                let mut preview = div()
+                    .text_sm()
+                    .line_clamp(lines)
+                    .when(crate::ocr::review::paragraph_rtl(text, false), |d| {
+                        d.text_right()
+                    });
+                if marked {
+                    row.decorate_preview(preview.text_style(), theme.text);
+                }
                 body = body.child(preview.child(highlighted_text(
-                    row.text.clone(),
+                    text.clone(),
                     &query_for_rows,
                     highlight_bg,
                 )));
@@ -1116,19 +1303,17 @@ impl Viewer {
                             .flex()
                             .flex_col()
                             .text_sm()
-                            .when(!author.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted)
-                                        .when(!matching, |d| d.truncate())
-                                        .child(highlighted_text(
-                                            author.clone(),
-                                            &query_for_rows,
-                                            highlight_bg,
-                                        )),
-                                )
-                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted)
+                                    .when(!matching, |d| d.truncate())
+                                    .child(highlighted_text(
+                                        author.clone(),
+                                        &query_for_rows,
+                                        highlight_bg,
+                                    )),
+                            )
                             .child(div().when(!matching, |d| d.line_clamp(3)).child(
                                 highlighted_text(text.clone(), &query_for_rows, highlight_bg),
                             )),
@@ -1295,6 +1480,13 @@ impl Viewer {
             .id("sidebar-tabs")
             .debug_selector(|| "sidebar-tabs".into())
             .role(Role::TabList)
+            .aria_label(
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text("sidebar.panelLabel")
+                    .to_owned(),
+            )
             .flex()
             .flex_none()
             .items_center()
@@ -1462,12 +1654,10 @@ mod tests {
 
     #[test]
     fn annotation_card_labels_inline_text_and_decorates_markup() {
-        let textbox = row(&entity(
-            "text",
-            0,
-            Kind::TextBox,
-            json!({"text": "Example"}),
-        ));
+        let textbox = row(
+            &entity("text", 0, Kind::TextBox, json!({"text": "Example"})),
+            &Strings::default(),
+        );
         assert_eq!(Strings::default().text(textbox.kind), "Text");
         let color: gpui::Hsla = gpui::rgb(0xab1234).into();
         for (subtype, highlight, underline, strikeout) in [
@@ -1476,14 +1666,17 @@ mod tests {
             ("Squiggly", None, Some(true), None),
             ("StrikeOut", None, None, Some(color)),
         ] {
-            let markup = row(&entity(
-                "mark",
-                0,
-                Kind::TextMarkup,
-                json!({
-                    "subtype": subtype, "contents": "Example", "color": "#ab1234"
-                }),
-            ));
+            let markup = row(
+                &entity(
+                    "mark",
+                    0,
+                    Kind::TextMarkup,
+                    json!({
+                        "subtype": subtype, "contents": "Example", "color": "#ab1234"
+                    }),
+                ),
+                &Strings::default(),
+            );
             let mut style = TextStyleRefinement::default();
             markup.decorate_preview(&mut style, gpui::rgb(0).into());
             assert_eq!(
@@ -1559,7 +1752,11 @@ mod tests {
                 "position": {"left":0.2,"top":0.2,"width":0.05,"height":0.05}
             }),
         );
-        let expected = time_label(row(&note).display_ms, &Strings::default()).unwrap();
+        let expected = time_label(
+            row(&note, &Strings::default()).display_ms,
+            &Strings::default(),
+        )
+        .unwrap();
         let draft = crate::pilot_edit::NoteDraft::editing(&note).unwrap();
         cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.edit_draft(draft, window, cx)));
         cx.run_until_parked();
@@ -1610,6 +1807,57 @@ mod tests {
                 viewer.commit_edits(edits, cx);
                 assert_eq!(viewer.note_rows("absent", cx).unwrap().0.len(), 1);
             })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_highlight_shows_the_words_it_marks_and_the_filter_finds_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("marked-words", cx);
+        cx.simulate_accessibility_activation();
+        let mark = |id: &str, contents: &str, left: f64| {
+            let quad = json!({"left": left, "top": 0.08, "width": 0.1, "height": 0.05});
+            let mut mark = entity(
+                id,
+                0,
+                Kind::TextMarkup,
+                json!({"subtype": "Highlight", "contents": contents, "color": "#ffd400",
+                    "opacity": 0.5, "quadPoints": [quad]}),
+            );
+            mark.identity.pdf_ref = Some(format!("{} 0 R", id.len()));
+            mark
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                // The page reads "A😀".
+                let marks = vec![mark("noted", "Check", 0.15), mark("bare", "", 0.18)];
+                edits.import(marks, "rev-1").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.document.as_mut().unwrap().text =
+                    crate::selection::tests::linked_page(json!([]));
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.read_marked_words(cx);
+                let words = |viewer: &mut Viewer, query: &str, cx: &gpui::App| {
+                    let (rows, _, _) = viewer.note_rows(query, cx).unwrap();
+                    let words = |row: &Row| (row.id.clone(), row.text.clone(), row.words.clone());
+                    let mut words: Vec<_> = rows.iter().map(words).collect();
+                    words.sort();
+                    words
+                };
+                let bare = ("bare".to_owned(), String::new(), "😀".to_owned());
+                let noted = ("noted".to_owned(), "Check".to_owned(), "A😀".to_owned());
+                assert_eq!(words(viewer, "", cx), [bare, noted.clone()]);
+                assert_eq!(words(viewer, "a😀", cx), [noted]);
+            })
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("Page 1 · Highlight · Check · A😀"), "{tree}");
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1931,25 +2179,40 @@ mod tests {
             Kind::TextMarkup,
             json!({"subtype": "Highlight", "contents": "Check this", "color": "#ffd400",
                 "createdAt": "2026-04-12T09:30:00Z",
-                "replies": [{"author": "Editor", "contents": "Done", "state": "Accepted"},
+                "replies": [{"author": "Editor", "contents": "Done",
+                    "state": "Accepted", "stateModel": "Review"},
+                    {"contents": "", "state": "Marked", "stateModel": "Marked"},
+                    {"author": "Other", "contents": "", "state": "Deferred", "stateModel": "Own"},
                     {"author": "Nobody", "contents": "  "}]}),
         );
-        let found = row(&highlight);
+        let found = row(&highlight, &strings);
         assert_eq!(found.kind, "annotations.highlightLabel");
         assert_eq!(found.page, 3);
         assert_eq!(found.color, Some([0xff, 0xd4, 0x00]));
         assert_eq!(found.display_ms, Some(1775986200000));
         let label = time_label(found.display_ms, &strings).unwrap();
-        assert_eq!(found.replies, vec![("Editor".into(), "Done".into())]);
+        assert_eq!(
+            found.replies,
+            [
+                ("Editor", "Accepted\nDone"),
+                ("Unknown author", "Marked"),
+                ("Other", "Deferred"),
+            ]
+            .map(|(author, text)| (author.to_owned(), text.to_owned()))
+        );
         assert_eq!(
             found.accessible_name("Page 3 · Highlight", &label),
-            format!("Page 3 · Highlight · Check this · Reviewer · {label} · Editor · Done")
+            format!(
+                "Page 3 · Highlight · Check this · Reviewer · {label} · Editor · Accepted\nDone · Unknown author · Marked · Other · Deferred"
+            )
         );
         assert!(found.selected(Some("a")) && found.deletable);
         for query in [
             "",
             "check",
             "done",
+            "accepted",
+            "unknown",
             "editor",
             "reviewer",
             "highlight",
@@ -1966,14 +2229,17 @@ mod tests {
             },
             ..highlight
         };
-        assert!(row(&restored).replies.is_empty(), "no object, no replies");
+        assert!(
+            row(&restored, &strings).replies.is_empty(),
+            "no object, no replies"
+        );
         let ink = entity(
             "b",
             2,
             Kind::Shape,
             json!({"tool": "draw", "strokeColor": "#e11d48", "strokeWidth": 2.5, "fill": "#fde047", "readOnly": true}),
         );
-        let found = row(&ink);
+        let found = row(&ink, &strings);
         assert_eq!(found.kind, "annotations.freehandLineLabel");
         assert!(!found.deletable && !found.selected(None));
         let style = found.shape_style.as_ref().expect("shape style preview");
@@ -1987,7 +2253,7 @@ mod tests {
         let saved = |id, page, reference: &str, fields| {
             let mut annotation = entity(id, page, Kind::Note, fields);
             annotation.identity.pdf_ref = Some(reference.into());
-            row(&annotation)
+            row(&annotation, &Strings::default())
         };
         let mut rows = [
             saved(
@@ -2048,7 +2314,7 @@ mod tests {
     fn annotation_highlights_follow_the_filter_for_final_sigma_and_expanded_letters() {
         let text = "İXabcX · ΟΔΟΣ · İİ";
         let note = entity("note", 0, Kind::Note, json!({"contents": text}));
-        let found = row(&note);
+        let found = row(&note, &Strings::default());
         for (query, expected) in [
             ("οδος", vec!["ΟΔΟΣ"]),
             ("x", vec!["X", "X"]),

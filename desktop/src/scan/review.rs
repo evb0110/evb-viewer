@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     history::pages::{PageMap, Slot},
-    jobs::Stop,
+    jobs::{Stop, eta::Estimate},
 };
 use futures::channel::oneshot;
 use std::{
@@ -42,6 +42,7 @@ pub struct Detecting {
     pub stop: Stop,
     pub done: u32,
     pub total: u32,
+    pub estimate: Estimate,
 }
 
 /// Why no records fit, when detection ended without them.
@@ -58,6 +59,7 @@ pub struct Running {
     pub stop: Stop,
     pub done: u32,
     pub total: u32,
+    pub estimate: Estimate,
     /// Ordered 1-based source pages participating in this cleanup run (PR-S14).
     pub pages: Vec<u32>,
     /// Analysis has its own counts and does not convert a page.
@@ -66,6 +68,13 @@ pub struct Running {
     hide_receipts: bool,
     /// Frozen settings snapshot captured when this cleanup run was requested.
     pub options: Options,
+}
+
+impl Running {
+    /// The counts are pages of the new file, not of the measuring before it.
+    pub fn converts(&self) -> bool {
+        self.converting && self.total > 0
+    }
 }
 
 /// Per-page status shown in the scan-cleanup thumbnail rail (PR-S14).
@@ -89,6 +98,8 @@ pub enum RunEnd {
 
 /// A cleanup run queued while detection is in flight (PR-S04).
 pub struct QueuedRun {
+    /// From `Review::admit_run`; the run keeps it when it starts.
+    pub serial: u64,
     pub pages: Option<Vec<u32>>,
     pub source: gpui::WeakEntity<crate::viewport::Viewer>,
     /// Frozen settings snapshot captured when Run was requested.
@@ -572,6 +583,7 @@ impl Review {
             stop: Stop::default(),
             done: 0,
             total,
+            estimate: Default::default(),
         })
     }
 
@@ -580,6 +592,7 @@ impl Review {
         match &mut self.detecting {
             Some(d) if d.serial == serial => {
                 (d.done, d.total) = (done, total);
+                d.estimate.observe(done, total);
                 true
             }
             _ => false,
@@ -739,18 +752,35 @@ impl Review {
         self.stop_run();
     }
 
-    /// Starts tracking a cleanup of `pages` with its frozen `options`.
-    pub fn begin_run(&mut self, pages: Vec<u32>, options: Options) -> &Running {
+    /// The number of a cleanup that was just accepted. It names that run, queued or started.
+    pub fn admit_run(&mut self) -> u64 {
         self.serial += 1;
+        self.serial
+    }
+
+    #[cfg(test)]
+    pub fn begin_run(&mut self, pages: Vec<u32>, options: Options) -> &Running {
+        let serial = self.admit_run();
+        self.begin_admitted_run(serial, pages, options)
+    }
+
+    /// Starts tracking the admitted cleanup `serial` of `pages` with its frozen `options`.
+    pub fn begin_admitted_run(
+        &mut self,
+        serial: u64,
+        pages: Vec<u32>,
+        options: Options,
+    ) -> &Running {
         self.queued_run = None;
         self.ran = None;
         self.processed_pages.clear();
         let total = pages.len() as u32;
         self.run.insert(Running {
-            serial: self.serial,
+            serial,
             stop: Stop::default(),
             done: 0,
             total,
+            estimate: Default::default(),
             pages,
             converting: !options.preserve_original_quality,
             hide_receipts: false,
@@ -767,7 +797,13 @@ impl Review {
             return false;
         };
         (run.done, run.total) = (progress.completed, progress.total);
-        run.converting = progress.phase.as_deref() == Some("converting");
+        let converting = progress.phase.as_deref() == Some("converting");
+        if run.converting != converting {
+            // Measuring and converting a page do not take the same time.
+            run.estimate = Default::default();
+        }
+        run.converting = converting;
+        run.estimate.observe(run.done, run.total);
         if run.converting
             && let Some(page) = progress.page
             && run.pages.binary_search(&page).is_ok()

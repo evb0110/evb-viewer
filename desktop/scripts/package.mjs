@@ -26,6 +26,7 @@ const { values } = parseArgs({
         identity: { type: 'string' },
         version: { type: 'string' },
         unsigned: { type: 'boolean', default: false },
+        drill: { type: 'boolean', default: false },
         'check-only': { type: 'boolean', default: false },
         'viewer-only': { type: 'boolean', default: false },
         'allow-debug': { type: 'boolean', default: false },
@@ -33,7 +34,7 @@ const { values } = parseArgs({
 });
 if (!values.bin || !values.out) {
     throw new Error(
-        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|rehearsal|nightly|stable|store --version V] [--unsigned] [--check-only [--viewer-only] [--allow-debug]]',
+        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|rehearsal|nightly|stable|store --version V] [--unsigned [--drill]] [--check-only [--viewer-only] [--allow-debug]]',
     );
 }
 const checkOnly = values['check-only'];
