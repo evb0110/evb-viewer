@@ -9,6 +9,7 @@
 //! focus to the page). Copy and Apply feedback routes to the workspace toast stack without shifting
 //! the paragraph list.
 use super::Viewer;
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::Field,
     ocr::{
@@ -2015,7 +2016,7 @@ impl Viewer {
                 Some(
                     div()
                         .id("review-export-only")
-                        .role(Role::Status)
+                        .message(Voice::Status, text(cx, "textReview.exportOnly"))
                         .text_size(px(tokens::FONT_SIZE_XS))
                         .text_color(theme.muted)
                         .whitespace_normal()
@@ -2171,7 +2172,7 @@ impl Viewer {
                 };
                 div()
                     .id("review-empty")
-                    .role(Role::Status)
+                    .message(Voice::Status, key.map(|k| text(cx, k)).unwrap_or_default())
                     .flex_1()
                     .min_h_0()
                     .p(px(tokens::SPACE_9XL))
