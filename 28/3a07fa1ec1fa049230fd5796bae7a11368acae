@@ -1,0 +1,50 @@
+desktop/tests/roundtrip/reader.rs
+  s_b23b612bb230f1::t_0c940fd7ac754a 8,48-52,54-55,61-62,89,128-137,140,143-156,164-165
+scripts/release/roundtrip/verdict.ts
+  s_b23b612bb230f1::t_0c940fd7ac754a 12,29,42-43,49-50,113-120
+tests/fixtures/release/roundtrip/legacyWriter.ts
+  s_b23b612bb230f1::t_0c940fd7ac754a 1,8,157-185,240-245,248-266
+scripts/release/roundtrip/scenarios.ts
+  s_b23b612bb230f1::t_0c940fd7ac754a 16-19,38-41,76-86
+desktop/tests/roundtrip/writer.rs
+  s_b23b612bb230f1::t_0c940fd7ac754a 15,32,91-131,226-229,250,273,275-299
+  s_b23b612bb230f1::t_ca9d1f838db3e2 5
+.oxlintrc.json
+  s_b23b612bb230f1::t_0c940fd7ac754a 17
+tests/fixtures/release/roundtrip/hooks.mjs
+  s_b23b612bb230f1::t_0c940fd7ac754a 2,12-13
+scripts/release/roundtrip/README.md
+  s_b23b612bb230f1::t_ca9d1f838db3e2 14,20-21,32,53
+tests/fixtures/release/roundtrip/legacyReader.ts
+  s_b23b612bb230f1::t_0c940fd7ac754a 83-84,113-121,152,165
+scripts/release/roundtrip/payloads.ts
+  s_b23b612bb230f1::t_0c940fd7ac754a 40-45
+scripts/release/roundtrip/runChild.ts
+  s_b23b612bb230f1::t_0c940fd7ac754a 5,10-13,32,45,48,52-54,117,135,143
+desktop/scripts/old-reader/generated/older.mjs
+  s_b23b612bb230f1::t_0c940fd7ac754a 1-2985
+scripts/release/roundtrip/contract.ts
+  s_b23b612bb230f1::t_0c940fd7ac754a 32,34-35,42-45
+tests/unit/scripts/releaseRoundtrip.test.ts
+  s_b23b612bb230f1::t_ca9d1f838db3e2 130-151
+desktop/scripts/old-reader/freeze.mjs
+  s_b23b612bb230f1::t_0c940fd7ac754a 6,9-10,16-18,63
+scripts/release/roundtrip/roundtrip.ts
+  s_b23b612bb230f1::t_0c940fd7ac754a 3,16,25-26,29,42-46,50,62,67-73,94,97-101,104,107,111
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "283a07fa1ec1fa049230fd5796bae7a11368acae",
+  "prompts": {},
+  "sessions": {
+    "s_b23b612bb230f1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "91608946-1568-48ca-9b1a-fcd50d53900e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
