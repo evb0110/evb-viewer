@@ -22,6 +22,8 @@ use std::{
 const MAX_REPLY_BYTES: u64 = 64 << 20;
 /// How long a `run` engine may take to exit after its result.
 pub const RUN_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long an engine that closed its pipe may take to leave its exit status.
+const CRASH_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -246,7 +248,7 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         return Err(Error::new("cancelled", "Cancelled"));
     }
     let (sender, events) = mpsc::channel();
-    let process = RunProcess::spawn_typed_with_budget::<R>(
+    let mut process = RunProcess::spawn_typed_with_budget::<R>(
         &engine_path()?,
         inputs,
         &scratch.0,
@@ -278,6 +280,7 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         Ok(_) => process.finish(RUN_EXIT_TIMEOUT)?,
         Err(error) => {
             log_failed_job(&job, error);
+            process.report_failure(&job_name(&job), error);
             process.kill()?;
         }
     }
@@ -290,15 +293,23 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
 
 /// Writes why a job failed to the app's log, whichever way it was run and whatever its caller shows.
 pub(crate) fn log_failed_job(job: &Value, error: &Error) {
-    let options = &job["options"];
-    let detail = options["operation"].as_str().or(options["kind"].as_str());
     log::warn!(
-        "Engine job {}{} failed: {}: {}",
-        job["kind"].as_str().unwrap_or("unknown"),
-        detail.map(|name| format!(" {name}")).unwrap_or_default(),
+        "Engine job {} failed: {}: {}",
+        job_name(job),
         error.code,
         error.message
     );
+}
+
+/// The kind of a job and its operation, both names of ours.
+pub(crate) fn job_name(job: &Value) -> String {
+    let options = &job["options"];
+    let detail = options["operation"].as_str().or(options["kind"].as_str());
+    format!(
+        "{}{}",
+        job["kind"].as_str().unwrap_or("unknown"),
+        detail.map(|name| format!(" {name}")).unwrap_or_default()
+    )
 }
 
 struct TypedOutcome<R> {
@@ -325,6 +336,7 @@ fn run_typed<R: DeserializeOwned + Send>(
     let result = parse_job_reply::<R>(reader, &mut |_| (), catalog_job(&job));
     if let Err(error) = &result {
         log_failed_job(&job, error);
+        engine.report_failure(&job_name(&job), error);
     }
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
@@ -490,6 +502,11 @@ impl RunProcess {
 
     pub fn id(&self) -> u32 {
         self.engine.child.id()
+    }
+
+    /// See [`Engine::report_failure`].
+    pub fn report_failure(&mut self, work: &str, error: &Error) {
+        self.engine.report_failure(work, error);
     }
 
     /// Kills the engine and returns once it is gone, with its whole job on
@@ -678,6 +695,20 @@ impl Engine {
             child: piped(command).spawn()?,
             job: Some(control),
         })
+    }
+
+    /// Reports a crash if `error`, before anything ends the engine, comes from one.
+    /// An engine that closed its pipe is given a moment to be gone.
+    fn report_failure(&mut self, work: &str, error: &Error) {
+        let mut status = None;
+        if error.code == "exited" {
+            let deadline = Instant::now() + CRASH_TIMEOUT;
+            while status.is_none() && Instant::now() < deadline {
+                status = self.child.try_wait().ok().flatten();
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        crate::crash_report::record_engine(work, error, status);
     }
 
     /// Ends the engine and returns once it is gone. On Windows the launcher
@@ -1096,6 +1127,26 @@ impl ViewProcess {
         Ok(self.stdin.flush()?)
     }
 
+    /// Ends a process that failed, and reports a crash. A process that closed
+    /// its pipe is ending by itself. How it ended is awaited on a thread, as
+    /// the caller may draw the window.
+    pub fn fail(mut self, error: &Error) {
+        let error = error.clone();
+        let exited = error.code == "exited";
+        let mut end = move || {
+            self.engine.report_failure("view", &error);
+            let _ = self.engine.kill();
+        };
+        if exited {
+            // Without a thread the process is dropped, which kills it.
+            let _ = thread::Builder::new()
+                .name("evb-view-failed".into())
+                .spawn(end);
+        } else {
+            end();
+        }
+    }
+
     /// Kills the process and returns once it is gone.
     pub fn kill(mut self) -> Result<(), Error> {
         Ok(self.engine.kill()?)
@@ -1170,6 +1221,30 @@ mod tests {
         let scratch = Scratch::create().unwrap();
         let mode = fs::metadata(scratch.path()).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    /// The caller draws the window, so it must not wait for the process.
+    #[cfg(unix)]
+    #[test]
+    fn a_view_process_that_closed_its_pipe_is_ended_without_holding_the_caller() {
+        let mut child = Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as libc::pid_t;
+        let process = ViewProcess {
+            stdin: BufWriter::new(child.stdin.take().unwrap()),
+            engine: Engine { child },
+        };
+        let start = Instant::now();
+        process.fail(&Error::new("exited", "closed"));
+        assert!(start.elapsed() < CRASH_TIMEOUT / 2);
+        // SAFETY: signal 0 only asks whether the process is there.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[cfg(unix)]

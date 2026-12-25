@@ -16,6 +16,7 @@
 //! A crash at any point leaves state `open` recovers: it cuts unfinished appends, removes files the manifest
 //! does not name, and settles a publish whose outcome is unknown.
 
+use super::kept_notices::{KeptCause, KeptOriginal};
 use super::lease::{self, Leases, ReadLease};
 use super::manifest::{
     self, DOCUMENTS_DIR, Foreign, HistoryRevision, MANIFEST_NAME, Manifest, PendingPublish,
@@ -230,7 +231,7 @@ pub struct DocumentDirectory {
     leases: Leases,
     protected: Option<Protected>,
     /// Pairs of `(destination, kept_path)` produced when settling interrupted publishes (ED-24).
-    kept_originals: Vec<(PathBuf, PathBuf)>,
+    kept_originals: Vec<KeptOriginal>,
 }
 
 fn extension_of(name: &str) -> String {
@@ -270,8 +271,8 @@ impl DocumentDirectory {
         }
     }
 
-    /// Takes any `(destination, kept_path)` pairs created while settling interrupted publishes (ED-24).
-    pub fn take_kept_originals(&mut self) -> Vec<(PathBuf, PathBuf)> {
+    /// Takes what was kept beside a destination by interrupted and failed publishes (ED-24).
+    pub fn take_kept_originals(&mut self) -> Vec<KeptOriginal> {
         std::mem::take(&mut self.kept_originals)
     }
 
@@ -893,6 +894,31 @@ impl DocumentDirectory {
         self.commit(next)
     }
 
+    /// Names the baseline by the destination's present fact when the file was only numbered anew while the
+    /// app was away, so a Save knows it. What is known of the baseline's bytes must be there.
+    pub fn follow_renumbered(&mut self) -> Result<(), StoreError> {
+        let (Some(path), Some(baseline)) = (&self.manifest.destination, &self.manifest.baseline)
+        else {
+            return Ok(());
+        };
+        let path = PathBuf::from(path);
+        let Some(fact) = witness::path_fact(&path)? else {
+            return Ok(());
+        };
+        if witness::same(Some(&fact), Some(baseline))
+            || !witness::same_version(Some(&fact), Some(baseline))
+        {
+            return Ok(());
+        }
+        let known = publication::Original::of_version(Some(baseline)).or_else(|| self.original());
+        if known.is_some_and(|known| !known.is_at(&path))
+            || witness::path_fact(&path)?.as_deref() != Some(&*fact)
+        {
+            return Ok(());
+        }
+        self.rebaseline(fact)
+    }
+
     /// Records what a start after a crash needs to judge the destination without a copy of it.
     pub fn describe_opened(
         &mut self,
@@ -1064,7 +1090,12 @@ impl DocumentDirectory {
         if store.refused.contains(id) {
             return Ok(());
         }
-        fsio::remove(&store.root().join(DOCUMENTS_DIR).join(id))?;
+        let dir = store.root().join(DOCUMENTS_DIR).join(id);
+        // A file with the name of a document is not the app's.
+        if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+            return Ok(());
+        }
+        fsio::remove(&dir)?;
         signed::clear(store.root(), id);
         Ok(())
     }
@@ -1273,6 +1304,7 @@ impl DocumentDirectory {
         });
         let source_path = self.dir.join(&current.file);
         let destination_text = destination.to_string_lossy().into_owned();
+        let mut kept_originals = Vec::new();
         let published = {
             let this = RefCell::new(&mut *self);
             let record = |next: PendingPublish, revision: Revision| -> Result<(), StoreError> {
@@ -1336,8 +1368,14 @@ impl DocumentDirectory {
                         Ok(())
                     },
                 },
+                &mut kept_originals,
             )
         };
+        self.kept_originals.extend(
+            kept_originals
+                .into_iter()
+                .map(|kept| KeptOriginal::new(&destination, kept, KeptCause::FailedSave)),
+        );
         let Progress {
             own,
             attempted,
@@ -1369,6 +1407,14 @@ impl DocumentDirectory {
                         Some(surviving) == own.as_ref() || Some(surviving) == attempted.as_ref()
                     });
                     return Err(StoreError::publication(error, Some(false), pending_publish));
+                }
+                // The replaced version may still have its hidden name: no later start may remove it.
+                let mut next = self.manifest.clone();
+                if let Some(record) = &mut next.pending_publish {
+                    record.mark_reported_failed();
+                    if let Err(error) = self.commit(next) {
+                        log::warn!("Could not record that a Save failed: {error}");
+                    }
                 }
                 let pending = self.manifest.pending_publish.clone().or(own);
                 return Err(StoreError::publication(error, None, pending));
@@ -1635,7 +1681,7 @@ impl DocumentDirectory {
         };
         // `None`: the destination could not be read, so the record stays.
         let original = self.original();
-        let settle = |record: &PendingPublish, baseline: Option<&str>, with_expected: bool| {
+        let settle = |record: &PendingPublish, baseline: Option<&str>, is_pending: bool| {
             // The document knows the bytes of its own destination's present baseline only.
             let original = original.as_ref().filter(|_| {
                 self.is_destination(Path::new(&record.destination))
@@ -1646,10 +1692,13 @@ impl DocumentDirectory {
             });
             let mut expected = expected_content;
             let expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)> =
-                match (&expected_source, with_expected) {
+                match (&expected_source, is_pending) {
                     (Some((_, length)), true) => Some((*length, &mut expected)),
                     _ => None,
                 };
+            // The document went on to another file after a Save to this one did not finish: what that Save
+            // replaced may be the only copy, so it always stays.
+            let keep_replaced = keep_replaced || !is_pending;
             publication::settle(record, baseline, original, keep_replaced, expected).ok()
         };
         let mut kept_originals = Vec::new();
@@ -1658,7 +1707,11 @@ impl DocumentDirectory {
             match settle(record, record.baseline.as_deref(), false) {
                 Some(settled) => {
                     for kept in settled.kept_originals {
-                        kept_originals.push((PathBuf::from(&record.destination), kept));
+                        kept_originals.push(KeptOriginal::new(
+                            Path::new(&record.destination),
+                            kept,
+                            KeptCause::FailedSave,
+                        ));
                     }
                 }
                 None => left.push(record.clone()),
@@ -1669,7 +1722,7 @@ impl DocumentDirectory {
             .map(|pending| settle(pending, manifest.baseline.as_deref(), true));
         if let (Some(pending), Some(Some(settled))) = (&pending, &settled) {
             for kept in &settled.kept_originals {
-                kept_originals.push((PathBuf::from(&pending.destination), kept.clone()));
+                kept_originals.push(kept_original(pending, kept.clone()));
             }
         }
         self.kept_originals.extend(kept_originals);
@@ -2017,6 +2070,15 @@ impl DocumentDirectory {
         }
         Ok(created?)
     }
+}
+
+fn kept_original(record: &PendingPublish, kept: PathBuf) -> KeptOriginal {
+    let cause = if record.is_reported_failed() {
+        KeptCause::FailedSave
+    } else {
+        KeptCause::OtherProgram
+    };
+    KeptOriginal::new(Path::new(&record.destination), kept, cause)
 }
 
 fn saved_result(revision: Option<Revision>) -> SaveResult {

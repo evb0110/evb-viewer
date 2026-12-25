@@ -153,6 +153,52 @@ fn png_palette_transparency_expands_without_flattening() {
     assert_png_saved_graph(&document, &bytes);
 }
 
+/// Next placed these pictures and kept them in its drafts. A refusal here ends the whole Save.
+#[test]
+fn an_animated_png_is_saved_as_its_still_picture() {
+    // The still picture is the first of the animation, or stands apart from it.
+    for apart in [false, true] {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_animated(2, 0).unwrap();
+            encoder.set_sep_def_img(apart).unwrap();
+            let mut writer = encoder.write_header().unwrap();
+            writer
+                .write_image_data(&[255, 0, 0, 255, 0, 0, 255, 0])
+                .unwrap();
+            for _ in 0..if apart { 2 } else { 1 } {
+                writer.write_image_data(&[9; 8]).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        for append in [false, true] {
+            let (mut document, _) = create_test_document();
+            let mutations = inline_raster_mutations(&bytes, "image/png");
+            let saved = if append {
+                let mut original = Vec::new();
+                document.save_to(&mut original).unwrap();
+                append_native_mutations_to_bytes(&original, &mutations, "D:20260908120000Z")
+                    .map(|result| result.data)
+            } else {
+                apply_native_mutations(&mut document, &mutations, "D:20260908120000Z").map(|_| {
+                    let mut saved = Vec::new();
+                    document.save_to(&mut saved).unwrap();
+                    saved
+                })
+            };
+            assert!(
+                saved.is_ok(),
+                "apart: {apart}, append: {append}: {}",
+                saved.unwrap_err()
+            );
+            assert_png_saved_graph(&Document::load_mem(&saved.unwrap()).unwrap(), &bytes);
+        }
+    }
+}
+
 #[test]
 fn inline_raster_rejects_corruption_ambiguous_sources_and_bombs() {
     let bytes = raster_png_bytes(png::ColorType::Rgb, &[255, 0, 0, 0, 0, 255]);
