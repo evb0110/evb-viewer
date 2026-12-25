@@ -77,9 +77,17 @@ fn style_of(style: Option<&str>) -> Option<String> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread normalized ranges: each time walks all of them.
+    pub(crate) static NORMALIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `normalizePageLabelRanges`: ranges inside the document, one per start page (the last wins), page 1
 /// always covered, and a range that only continues the one before it dropped.
 pub fn normalize(ranges: &[LabelRange], total: u32) -> Vec<LabelRange> {
+    #[cfg(test)]
+    NORMALIZED.set(NORMALIZED.get() + 1);
     canonical(ranges, total).into_owned()
 }
 
@@ -173,7 +181,7 @@ pub fn replace(
 }
 
 /// `continuePageLabelRange`: `range`'s numbering carried on from `page`, a page it covers.
-fn continued(range: &LabelRange, page: u32) -> LabelRange {
+pub(crate) fn continued(range: &LabelRange, page: u32) -> LabelRange {
     LabelRange {
         start_page: page,
         start_number: if range.style.is_none() {
