@@ -84,14 +84,18 @@ fn tabs(handle: WorkspaceHandle, cx: &mut TestAppContext) -> usize {
     handle.update(cx, |w, _, _| w.agent_tabs().1.len()).unwrap()
 }
 
-/// Brings the first tab of `document` to the front.
+/// Brings each tab of `document` to the front of its pane.
 fn show(handle: WorkspaceHandle, document: &Entity<SharedDocument>, cx: &mut TestAppContext) {
     handle
         .update(cx, |w, window, cx| {
-            let found = (w.agent_tabs().1.into_iter())
-                .find(|tab| tab.3.read(cx).shared() == Some(document))
-                .map(|tab| tab.0.clone());
-            assert!(w.activate_tab(&found.unwrap(), window, cx));
+            let found: Vec<_> = (w.agent_tabs().1.into_iter())
+                .filter(|tab| tab.3.read(cx).shared() == Some(document))
+                .map(|tab| tab.0.clone())
+                .collect();
+            assert!(!found.is_empty());
+            for tab in found {
+                assert!(w.activate_tab(&tab, window, cx));
+            }
         })
         .unwrap();
     cx.run_until_parked();
@@ -150,7 +154,8 @@ fn the_disk_version_beside_unsaved_edits_is_the_one_on_the_disk_now(cx: &mut Tes
     let (_, earlier) = front_document(handle, cx);
     assert!(earlier != *edited, "the disk version has its own document");
 
-    // The same file with other content: neither tab shows it.
+    // The same file with other content: neither document is this version. Both panes show the
+    // edits again, so this is another request for the disk version.
     std::fs::write(&book, b"%PDF-1.4\n%another program wrote this\n").unwrap();
     show(handle, edited, cx);
     present_path(&book, None, cx);
