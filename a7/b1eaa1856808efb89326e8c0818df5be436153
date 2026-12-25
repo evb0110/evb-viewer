@@ -1,0 +1,9 @@
+desktop/src/application/getting_ready.rs
+  ai_agent 24,427,480-481
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "a7b1eaa1856808efb89326e8c0818df5be436153",
+  "prompts": {}
+}
