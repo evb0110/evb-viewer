@@ -4365,7 +4365,7 @@ impl Viewer {
             dropped.extend(document.tiles.frame_painted(&mut self.ledger));
             if self.zoom_settles.is_some() && !seen && document.tiles.viewport_shown() {
                 // The size before it is done with, and the next one can be asked for.
-                document.tiles.retire_other_scales(&mut self.ledger);
+                document.tiles.retire_passed_scales(&mut self.ledger);
             }
             dropped.append(&mut document.dropped_stand_ins);
         }
@@ -4401,22 +4401,18 @@ impl Viewer {
             .collect();
         // Those the GPU has are painted again: GPUI evicts pictures no frame uses.
         pictures.sort_by_key(|(_, _, warm)| !warm);
-        let mut warmed = Vec::new();
-        let mut left = false;
-        window.with_content_mask(Some(gpui::ContentMask::default()), |window| {
-            for (key, image, warm) in pictures {
-                if !warm && !warmed.is_empty() && started.elapsed() >= WARM_BUDGET {
-                    left = true;
-                    break;
-                }
-                let painted = window.paint_image(area, area, Corners::default(), image, 0, false);
-                // A failure is reported by the frame that shows the picture.
-                if !warm {
-                    let _ = painted;
-                    warmed.push(key);
-                }
-            }
-        });
+        let (warmed, left) =
+            window.with_content_mask(Some(gpui::ContentMask::default()), |window| {
+                warm(
+                    pictures,
+                    || started.elapsed(),
+                    |image| {
+                        window
+                            .paint_image(area, area, Corners::default(), image, 0, false)
+                            .is_ok()
+                    },
+                )
+            });
         if warmed.is_empty() {
             return;
         }
@@ -4966,6 +4962,32 @@ fn paint_page_picture(
     window
         .paint_image(bounds, outer, corners, image, 0, false)
         .map_err(|error| format!("{error:#}"))
+}
+
+/// Paints `pictures`, those the GPU has first, then new ones while the dearest so far still
+/// fits into `WARM_BUDGET`. Returns the new ones the GPU has now, and whether some are left.
+/// One it cannot take stays cold, and the frame that shows it reports the failure.
+fn warm<K, I>(
+    pictures: Vec<(K, I, bool)>,
+    spent: impl Fn() -> Duration,
+    mut paint: impl FnMut(I) -> bool,
+) -> (Vec<K>, bool) {
+    let mut warmed = Vec::new();
+    let mut dearest = None;
+    for (key, image, warm) in pictures {
+        let before = spent();
+        if !warm && dearest.is_some_and(|dearest| before + dearest > WARM_BUDGET) {
+            return (warmed, true);
+        }
+        let painted = paint(image);
+        if !warm {
+            dearest = dearest.max(Some(spent() - before));
+            if painted {
+                warmed.push(key);
+            }
+        }
+    }
+    (warmed, false)
 }
 
 /// Clones a BGRA `RenderImage` into a fresh `RenderImage` with its own
@@ -8240,6 +8262,29 @@ mod tests {
             assert!(keys.any(|key| key.scale == sharp), "not only an underlay");
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn warming_keeps_its_budget_and_counts_only_what_was_painted() {
+        // Picture 0 is on the GPU already, each other one takes 1.2 ms, 3 cannot be painted.
+        let run = |first: u32, last: u32| {
+            let spent = std::cell::Cell::new(Duration::ZERO);
+            let pictures = (first..=last).map(|n| (n, n, n == 0)).collect();
+            let (warmed, left) = warm(
+                pictures,
+                || spent.get(),
+                |n| {
+                    if n > 0 {
+                        spent.set(spent.get() + Duration::from_micros(1200));
+                    }
+                    n != 3
+                },
+            );
+            (warmed, left, spent.get() <= WARM_BUDGET)
+        };
+        assert_eq!(run(0, 6), (vec![1, 2], true, true), "within the budget");
+        assert_eq!(run(3, 6), (vec![4], true, true), "a failure is not warm");
+        assert_eq!(run(3, 3), (vec![], false, true), "and asks for no frames");
     }
 
     #[gpui::test]
