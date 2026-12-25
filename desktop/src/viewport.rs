@@ -44,7 +44,7 @@ pub(crate) use reader::Readers;
 mod tab;
 pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;
 pub use tab::{
-    TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, WorkspaceContext,
+    LostWork, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, WorkspaceContext,
     resolve_tab_lifecycle,
 };
 pub(crate) mod pilot;

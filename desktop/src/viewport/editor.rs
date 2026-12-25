@@ -1056,7 +1056,7 @@ impl Viewer {
 
     pub(super) fn sync_note(&self, cx: &mut Context<Self>) {
         if let Some(shared) = self.shared() {
-            let note = self.unsaved_note_draft(cx);
+            let note = self.editor.note_draft(cx);
             shared.update(cx, |shared, cx| shared.set_note(&self.tab.id, note, cx));
         }
     }

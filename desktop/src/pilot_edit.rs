@@ -201,6 +201,7 @@ impl Slot {
             return DocumentProjection {
                 destination: source.to_owned(),
                 published_destination: true,
+                version: self.fact.clone(),
                 directory: None,
                 requires_save_as: false,
                 working: None,
@@ -214,6 +215,7 @@ impl Slot {
                 .destination
                 .map_or_else(|| source.to_owned(), PathBuf::from),
             published_destination,
+            version: state.baseline,
             directory: Some(state.id),
             requires_save_as: !published_destination || state.protected_original.is_some(),
             working,
@@ -553,6 +555,8 @@ impl Shaped {
 pub(crate) struct DocumentProjection {
     pub destination: PathBuf,
     pub published_destination: bool,
+    /// The witness of the destination's bytes this document was opened from or last wrote.
+    pub version: Option<String>,
     pub directory: Option<String>,
     pub requires_save_as: bool,
     pub working: Option<store::lease::ReadLease>,
@@ -885,6 +889,12 @@ impl NoteDraft {
     pub(crate) fn touched(&self) -> bool {
         !self.style.is_empty()
             || Self::editing(&self.base).is_none_or(|original| original.text != self.text)
+    }
+
+    /// Whether a crash must not lose this editor: also an emptied label, for its style. A label that
+    /// was only placed holds nothing of the reader's.
+    pub(crate) fn worth_recovering(&self) -> bool {
+        self.has_local_changes() || !self.style.is_empty() || (self.existing && self.touched())
     }
 
     /// Whether this draft has uncommitted local edits relative to its own

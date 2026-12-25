@@ -821,6 +821,7 @@ impl Viewer {
             let page = self.document.as_ref().unwrap().pages[carry.page_index as usize];
             if let Some(patch) = carry.patch(draft, page) {
                 draft.fields.extend(patch);
+                self.sync_picture(cx);
             }
             return true;
         }

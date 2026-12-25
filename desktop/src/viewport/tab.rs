@@ -89,6 +89,17 @@ pub struct TabSeed {
     pub preview_seed: Option<PreviewSeed>,
     /// Export toast outcome carried across a tab transfer to another window.
     pub export_outcome: Option<super::export::ExportOutcome>,
+    /// How many windows took this tab from another one (`TabState::holders`).
+    pub holders: u64,
+    pub lost_work: Option<LostWork>,
+}
+
+/// Unsaved work of this tab that the last start could not open. A later start brings it back into the
+/// tab, as long as the tab still shows the same file without work of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LostWork {
+    pub directory: String,
+    pub source_ref: Option<String>,
 }
 
 pub struct PreviewSeed {
@@ -432,6 +443,8 @@ pub(super) struct Tab {
     pub sidebar: Option<Sidebar>,
     settled: bool,
     opened_ok: bool,
+    holders: u64,
+    lost_work: Option<LostWork>,
     page_seen: usize,
     /// The reading position the settle debounce last saw (document, page, scroll, zoom).
     settle_mark: Option<(u64, usize, i64, i64, u64)>,
@@ -513,9 +526,13 @@ impl Viewer {
             stand_ins,
             preview_seed,
             export_outcome,
+            holders,
+            lost_work,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         viewer.export.outcome = export_outcome;
+        viewer.tab.holders = holders;
+        viewer.tab.lost_work = lost_work;
         let path = match &shared {
             Some(shared) => Some(shared.read(cx).view_path()),
             None => path,
@@ -941,6 +958,7 @@ impl Viewer {
             let mut seed = self.document_seed(true, cx)?;
             seed.tab_id = Some(self.tab.id.clone());
             seed.export_outcome = self.export.outcome.clone();
+            seed.holders = self.tab.holders;
             return Some(seed);
         }
         let shared = self.shared().cloned();
@@ -959,6 +977,8 @@ impl Viewer {
             generation: Some(self.tab.generation),
             view,
             export_outcome: self.export.outcome.clone(),
+            holders: self.tab.holders,
+            lost_work: self.tab.lost_work.clone(),
             ..TabSeed::default()
         })
     }
@@ -1043,6 +1063,7 @@ impl Viewer {
             note: self.editor.note_draft(cx),
             stand_ins: self.clone_visible_stand_ins(),
             preview_seed: self.clone_preview_seed(),
+            lost_work: self.tab.lost_work.clone(),
             ..TabSeed::default()
         })
     }
@@ -1062,6 +1083,18 @@ impl Viewer {
 
     /// The view as the window's checkpoint records it.
     pub fn checkpoint_tab(&self, tab: &str, pane: &str, cx: &gpui::App) -> TabState {
+        let mut state = self.shown_state(tab, pane, cx);
+        state.holders = self.tab.holders;
+        state.lost_directory = self
+            .tab
+            .lost_work
+            .as_ref()
+            .filter(|lost| lost.source_ref == state.source_ref)
+            .map(|lost| lost.directory.clone());
+        state
+    }
+
+    fn shown_state(&self, tab: &str, pane: &str, cx: &gpui::App) -> TabState {
         let Some(document) = &self.document else {
             if let Some(cold) = &self.tab.cold {
                 let shared = self.shared().map(|shared| shared.read(cx));
@@ -1311,6 +1344,10 @@ impl Viewer {
         };
         let (edits, generation, path, moved) = {
             let shared = shared.read(cx);
+            if shared.directory().is_some() {
+                // The tab has work of its own now; the lost work is offered beside it.
+                self.tab.lost_work = None;
+            }
             self.editor.release_moved_note(&self.tab.id, shared);
             let moved = if shared.generation == self.tab.generation {
                 Ok(None)
@@ -1395,7 +1432,7 @@ impl Viewer {
 
     /// The generation of the document's bytes this view shows. It moves when the view has read new bytes,
     /// so page commands chosen before then name the pages where they were (T3).
-    pub(super) fn shown_generation(&self) -> u64 {
+    pub(crate) fn shown_generation(&self) -> u64 {
         self.tab.generation
     }
 
@@ -1408,6 +1445,19 @@ impl Viewer {
     pub(super) fn finish_reopen_for_test(&mut self, generation: u64) {
         self.tab.reopening = false;
         self.tab.generation = generation;
+    }
+
+    /// The document has newer bytes than this view shows, and nothing reads them: a reopen failed.
+    pub(super) fn missed_reopen(&self, cx: &gpui::App) -> bool {
+        !self.tab.reopening
+            && self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).generation != self.tab.generation)
+    }
+
+    pub(super) fn retry_reopen(&mut self, cx: &mut Context<Self>) {
+        self.editor.feedback_key("");
+        self.shared_changed(cx);
     }
 
     /// The document's bytes changed (a Save, or a working revision after a refused publication): this
@@ -1624,16 +1674,20 @@ impl Viewer {
         if self.geometry.is_none() || !session::persists(cx) {
             return;
         }
-        let Some(path) = self
-            .shared()
-            .map_or(Some(document.grant.path.as_path()), |s| {
-                s.read(cx).published_path()
-            })
-        else {
+        let opened = || Some(document.grant.version());
+        let (path, version) = match self.shared().map(|shared| shared.read(cx)) {
+            Some(shared) => (
+                shared.published_path(),
+                shared.version().map(str::to_owned).or_else(opened),
+            ),
+            None => (Some(document.grant.path.as_path()), opened()),
+        };
+        let (Some(path), Some(version)) = (path, version) else {
             return;
         };
         session::remember_view(
             path,
+            &version,
             ReadingView {
                 current_page: self.page,
                 page_count: self.pages().len().max(1),
@@ -2627,6 +2681,7 @@ pub(super) mod tests {
         view.update_in(cx, |viewer, _, cx| {
             session::remember_view(
                 &source,
+                &Grant::acquire(source.clone()).unwrap().version(),
                 ReadingView {
                     current_page: 3,
                     page_count: 4,
@@ -4844,11 +4899,17 @@ pub(super) mod tests {
         assert!(!sidebar_is_overlay(1280.0));
     }
 
-    #[gpui::test]
-    async fn view_mode_persists_through_recent_reading_view_and_hot_cold_checkpoints(
-        cx: &mut gpui::TestAppContext,
+    /// A drawn tab on a six-page file, in a session that remembers reading positions.
+    fn open_remembering<'a>(
+        name: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        PathBuf,
+        PathBuf,
+        Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
     ) {
-        let dir = crate::store::testing::scratch("view-mode-persist");
+        let dir = crate::store::testing::scratch(name);
         let path = dir.join("book.pdf");
         let page = crate::layout::PageBox {
             view_box: [0.0, 0.0, 612.0, 792.0],
@@ -4892,7 +4953,53 @@ pub(super) mod tests {
         cx.update(|_, cx| viewer.update(cx, |v, cx| v.commit_open_for_test(cx)));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|_, cx| viewer.update(cx, |v, _| v.viewport = (1000.0, 760.0)));
+        (dir, path, viewer, cx)
+    }
 
+    /// A01.03: another program put a different PDF at the path while the view still shows the old one.
+    #[gpui::test]
+    fn a_position_in_a_replaced_file_is_not_remembered_for_the_new_one(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, path, viewer, cx) = open_remembering("replaced-position", cx);
+        let remember = |mode: ViewMode, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                viewer.update(cx, |v, cx| {
+                    v.view_mode = mode;
+                    v.remember(cx);
+                })
+            });
+            cx.run_until_parked();
+        };
+        remember(ViewMode::FacingFirstSingle, cx);
+        assert!(
+            cx.update(|_, cx| session::reading_view(&path, cx))
+                .is_some()
+        );
+        let shown = fs::read(&path).unwrap();
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, b"%PDF-1.4\n% another document\n%%EOF\n").unwrap();
+        remember(ViewMode::Single, cx);
+        assert!(
+            cx.update(|_, cx| session::reading_view(&path, cx))
+                .is_none()
+        );
+        // Nor did it displace the position in the file the reader did read.
+        fs::write(&path, shown).unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(time).unwrap();
+        drop(file);
+        let kept = cx.update(|_, cx| session::reading_view(&path, cx)).unwrap();
+        assert_eq!(kept.view_mode, "facing-first-single");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    async fn view_mode_persists_through_recent_reading_view_and_hot_cold_checkpoints(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, path, viewer, cx) = open_remembering("view-mode-persist", cx);
         let (hot_cp, cold_cp) = cx.update(|_, cx| {
             viewer.update(cx, |v, cx| {
                 v.viewport = (1000.0, 760.0);

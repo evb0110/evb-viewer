@@ -141,6 +141,15 @@ impl Stat {
     }
 }
 
+/// The size and modification time in nanoseconds a witness names, if it names a file version.
+pub fn size_and_mtime(witness: &str) -> Option<(u64, i128)> {
+    let fact = witness
+        .split(' ')
+        .find_map(|fact| fact.strip_prefix("file-v2:"))?;
+    let mut parts = fact.split(':');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
 #[cfg(unix)]
 pub fn stat(file: &File) -> io::Result<Stat> {
     use std::os::unix::fs::MetadataExt;

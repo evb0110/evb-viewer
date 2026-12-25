@@ -1,13 +1,14 @@
 //! The history file has one writer. Preserve request order across opens, settled
 //! reading positions and Clear History, and publish a read-only view to the UI.
 use super::{App, Path, PathBuf, ReadingView, Recent, Session, oneshot};
-use crate::workspace::recent::{Entry, LIMIT, is_missing};
+use crate::workspace::recent::{self, Entry, LIMIT, Version, is_missing};
 use futures::{FutureExt, StreamExt, channel::mpsc, future::Fuse};
 use std::{collections::HashSet, sync::Arc};
 
 enum Request {
     Opened(PathBuf),
-    Position(PathBuf, ReadingView),
+    /// Where the reader left the version of a file with this size and time.
+    Position(PathBuf, Version, ReadingView),
     /// A recent file was chosen and is gone.
     Missing(PathBuf),
     Remove(PathBuf),
@@ -94,13 +95,15 @@ impl History {
                                 continue;
                             }
                         },
-                        Request::Position(path, view) => match recent.remember(&path, view) {
-                            Ok(false) => continue,
-                            Ok(true) => {}
-                            Err(error) => {
-                                stderr_line!("Cannot save recent reading position: {error}")
+                        Request::Position(path, left, view) => {
+                            match recent.remember(&path, left, view) {
+                                Ok(false) => continue,
+                                Ok(true) => {}
+                                Err(error) => {
+                                    stderr_line!("Cannot save recent reading position: {error}")
+                                }
                             }
-                        },
+                        }
                         Request::Missing(path) => {
                             let answer = match recent.remove(&path) {
                                 // Cleared or removed since the click.
@@ -316,12 +319,14 @@ pub fn reading_views(cx: &App) -> Option<Arc<[Entry]>> {
         .then(|| cx.global::<Session>().recent.entries.clone())
 }
 
-pub fn remember_view(path: &Path, view: ReadingView, cx: &App) {
+/// Remembers where the reader left `path`. `witness` names the version of it the view showed.
+pub fn remember_view(path: &Path, witness: &str, view: ReadingView, cx: &App) {
     if cx
         .global::<crate::shell::settings::Settings>()
         .active
         .remember_view
+        && let Some(left) = recent::version_of(witness)
     {
-        enqueue(Request::Position(path.to_owned(), view), cx);
+        enqueue(Request::Position(path.to_owned(), left, view), cx);
     }
 }

@@ -612,14 +612,25 @@ impl Viewer {
         }
         self.editor.image = None;
         self.editor.picture_left = false;
-        let released = self.editor.picture_lease.take().is_some();
-        if released && let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |_, cx| cx.notify());
-        }
-        if released {
+        if let Some(lease) = self.editor.picture_lease.take() {
+            if let Some(shared) = self.shared().cloned() {
+                shared.update(cx, |doc, cx| doc.set_picture(&lease, None, cx));
+            }
             self.sync_loading_delays(cx);
         }
         cx.notify();
+    }
+
+    /// The document's recovery record follows the picture being placed.
+    pub(super) fn sync_picture(&self, cx: &mut Context<Self>) {
+        if let (Some(shared), Some(lease), Some(image)) = (
+            self.shared(),
+            self.editor.picture_lease.as_ref(),
+            self.editor.image.as_ref(),
+        ) {
+            let placed = Some(image.clone());
+            shared.update(cx, |doc, cx| doc.set_picture(lease, placed, cx));
+        }
     }
 
     fn complete_picture(
@@ -667,6 +678,7 @@ impl Viewer {
         self.editor.annotation_select = false;
         self.editor.select(None);
         self.editor.image = Some(image);
+        self.sync_picture(cx);
         self.sync_loading_delays(cx);
         self.record(json!({"event":"image-draft","page":request.page_index+1}));
         if self.editor.picture_left {

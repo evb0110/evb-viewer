@@ -9,9 +9,14 @@
 //! process that owns every window: all checkpoints belong to the session that
 //! ended, so each comes back as a window, oldest first. Two native rules join it:
 //! - A transfer writes the destination's copy of the tab, marked with its
-//!   source, before the source drops it. A marked copy whose tab another
-//!   checkpoint still holds is dropped: the move never committed. Otherwise
-//!   it is the tab. Either way exactly one copy comes back.
+//!   source, before the source drops it. A marked copy whose tab its source
+//!   still holds is dropped: the move never committed. Otherwise it is the
+//!   tab. Every window that takes a tab counts one more holder, so a file its
+//!   window could not rewrite or delete loses the tab to the newer holder.
+//!   Either way exactly one copy comes back.
+//! - A tab whose working copy a start could not open shows its file from disk
+//!   and names that directory as `lostDirectory`. Only that name brings the
+//!   work back into the tab; the same path proves nothing.
 //! - A claimed checkpoint is rewritten marked `restoring` until its documents
 //!   opened. Found marked, the last start ended while it was restoring: its
 //!   clean shown documents are not reopened (`closeRestoreDocuments`), so a
@@ -69,9 +74,19 @@ pub struct TabState {
     /// Native: the window this tab is moving from, until the move commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer_from: Option<String>,
+    /// Native: how many windows took this tab from another one. The highest count holds it now.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub holders: u64,
+    /// Native: the directory of this tab's unsaved work, which the last start could not open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_directory: Option<String>,
     /// `reader` or `scan-cleanup`: the workspace the tab shows (M21, `workspaceCheckpoint.ts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_mode: Option<String>,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 impl TabState {
@@ -233,6 +248,7 @@ impl Checkpoints {
     }
 
     pub fn remove(&self, window: &str) -> io::Result<()> {
+        crate::store::drill::point("workspace-remove")?;
         match fs::remove_file(self.path(window)?) {
             Err(error) if !fsio::is_missing(&error) => Err(error),
             _ => Ok(()),
@@ -532,13 +548,33 @@ fn plan(
         }
     }
     windows.sort_by_key(|stored| stored.workspace.captured_at);
-    // A tab that some window holds without a pending move.
-    let settled: BTreeSet<String> = windows
-        .iter()
-        .flat_map(|stored| &stored.workspace.tabs)
-        .filter(|tab| tab.transfer_from.is_none() && tab.has_document())
-        .map(|tab| tab.tab_id.clone())
-        .collect();
+    // The newest holder of each tab, among the windows that hold it without a pending move.
+    let mut held = BTreeMap::<String, u64>::new();
+    let mut with_document = BTreeMap::<String, u64>::new();
+    for tab in windows.iter().flat_map(|stored| &stored.workspace.tabs) {
+        if tab.transfer_from.is_some() {
+            continue;
+        }
+        for (newest, counts) in [(&mut held, true), (&mut with_document, tab.has_document())] {
+            if counts {
+                let count = newest.entry(tab.tab_id.clone()).or_default();
+                *count = tab.holders.max(*count);
+            }
+        }
+    }
+    // While the window a tab moves from still holds it, the move did not happen. Without that window the
+    // tab is the destination's, and any older holder is a file that stayed behind.
+    let stays = |tab: &TabState| {
+        with_document
+            .get(&tab.tab_id)
+            .is_some_and(|holders| holders + 1 >= tab.holders)
+    };
+    for tab in windows.iter().flat_map(|stored| &stored.workspace.tabs) {
+        if tab.transfer_from.is_some() && !stays(tab) {
+            let count = held.entry(tab.tab_id.clone()).or_default();
+            *count = tab.holders.max(*count);
+        }
+    }
     let mut seen = BTreeSet::new();
     for stored in &mut windows {
         let restoring = std::mem::take(&mut stored.workspace.restoring);
@@ -554,7 +590,8 @@ fn plan(
         let tabs = std::mem::take(&mut stored.workspace.tabs);
         for mut tab in tabs {
             let directory = directories.get(&tab.tab_id);
-            if tab.transfer_from.take().is_some() && settled.contains(&tab.tab_id) {
+            let returns = tab.transfer_from.take().is_some() && stays(&tab);
+            if returns || held[&tab.tab_id] > tab.holders {
                 dropped.insert(tab.tab_id.clone());
                 continue;
             }
@@ -604,21 +641,22 @@ fn plan(
         .flat_map(|stored| stored.directories.values().cloned())
         .collect();
     let mut unshown = unshown(&shown);
-    // A tab whose working copy a start could not find opened its file as last saved, and the next
-    // checkpoint no longer named the directory. The work comes back in that file's tabs (one, or the
-    // linked views of one document), not beside them.
+    // Work a tab lost comes back in the tab that names its directory (one, or the linked views of one
+    // document). Anything else is offered in a tab of its own: a tab that shows the same file may have
+    // been opened from disk on purpose.
     unshown.retain(|recovered| {
-        let Some(source) = &recovered.source_ref else {
-            return true;
-        };
         let mut owned = false;
         for stored in &mut windows {
             for tab in &mut stored.workspace.tabs {
-                if tab.source_ref.as_ref() != Some(source)
+                if tab.lost_directory.as_ref() != Some(&recovered.directory)
                     || stored.directories.contains_key(&tab.tab_id)
                 {
                     continue;
                 }
+                if recovered.source_ref.is_some() {
+                    tab.source_ref = recovered.source_ref.clone();
+                }
+                tab.file_name = Some(recovered.file_name.clone());
                 if recovered.requires_save_as {
                     tab.requires_save_as_on_first_save = Some(true);
                 }
@@ -888,13 +926,14 @@ mod tests {
     }
 
     /// E023/E136: a start that lost a tab's working copy opened its file as last saved and wrote a
-    /// checkpoint without the directory. The start that finds it again restores it in that file's tabs only.
+    /// checkpoint that names the directory as lost. The start that finds it again restores it there only.
     #[test]
     fn a_lost_working_copy_found_again_comes_back_in_its_own_tab() {
         let mut stored = window(
             1,
             &[("tab-lost", None, None), ("tab-other", Some("doc-o"), None)],
         );
+        stored.workspace.tabs[0].lost_directory = Some("doc-l".into());
         // A linked view of the same document.
         let mut view = stored.workspace.tabs[0].clone();
         view.tab_id = "tab-view".into();
@@ -931,6 +970,69 @@ mod tests {
         assert_eq!(tabs.len(), 4, "{tabs:?}");
         assert_eq!(tabs[3].as_deref(), Some("/books/new.pdf"));
         assert_eq!(window.workspace.panes[0].tab_ids.len(), 4);
+    }
+
+    /// A08.01: a tab that shows the same file from disk is no evidence that it owns the orphaned edits.
+    #[test]
+    fn an_orphan_never_takes_over_a_tab_that_only_shows_the_same_file() {
+        for hint in [None, Some("doc-other")] {
+            let mut stored = window(1, &[("tab-disk", None, None)]);
+            stored.workspace.tabs[0].lost_directory = hint.map(str::to_owned);
+            let claim = plan(vec![("w1".into(), Ok(Some(stored)))], &|_| true, |_| {
+                vec![Recovered {
+                    directory: "doc-orphan".into(),
+                    file_name: "tab-disk.pdf".into(),
+                    source_ref: Some("/books/tab-disk.pdf".into()),
+                    requires_save_as: false,
+                }]
+            });
+            let window = &claim.windows[0];
+            assert!(!window.directories.contains_key("tab-disk"));
+            assert_eq!(window.workspace.tabs.len(), 2, "the edits are offered too");
+            assert_eq!(
+                window.directories[&window.workspace.tabs[1].tab_id],
+                "doc-orphan"
+            );
+        }
+    }
+
+    /// A08.02: a source whose file could not be rewritten or deleted still names the moved tab.
+    #[test]
+    fn the_window_that_took_a_tab_last_keeps_it_whatever_files_stay_behind() {
+        let held = |at, window_tabs: &[(&str, Option<&str>, Option<&str>)], holders| {
+            let mut stored = window(at, window_tabs);
+            stored.workspace.tabs[0].holders = holders;
+            stored
+        };
+        let first = held(
+            1,
+            &[("tab-m", Some("doc-m"), None), ("tab-s", None, None)],
+            0,
+        );
+        let second = held(2, &[("tab-m", Some("doc-m"), None)], 1);
+        let third = held(3, &[("tab-m", Some("doc-m"), Some("w2"))], 2);
+        let place = |files: &[&Stored]| {
+            let found = files
+                .iter()
+                .enumerate()
+                .map(|(i, stored)| (format!("w{i}"), Ok(Some((*stored).clone()))))
+                .collect();
+            let claim = plan(found, &|_| true, |shown| {
+                assert!(shown.contains("doc-m"));
+                Vec::new()
+            });
+            let places: Vec<_> = claim
+                .windows
+                .iter()
+                .filter(|w| w.workspace.tabs.iter().any(|tab| tab.tab_id == "tab-m"))
+                .map(|w| w.workspace.captured_at)
+                .collect();
+            assert_eq!(places.len(), 1, "exactly one copy");
+            places[0]
+        };
+        assert_eq!(place(&[&first, &second]), 2, "the move committed");
+        assert_eq!(place(&[&first, &second, &third]), 2, "the next one did not");
+        assert_eq!(place(&[&first, &third]), 3, "the next one did");
     }
 
     #[test]

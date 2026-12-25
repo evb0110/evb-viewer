@@ -115,7 +115,15 @@ fn now_ms() -> i64 {
 }
 
 /// The source version a view belongs to: size, and modification time in fractional milliseconds.
-fn version(path: &Path) -> Option<(u64, f64)> {
+pub type Version = (u64, f64);
+
+/// The version a store witness names.
+pub fn version_of(witness: &str) -> Option<Version> {
+    let (size, modified) = crate::store::witness::size_and_mtime(witness)?;
+    Some((size, modified as f64 / 1e6))
+}
+
+fn version(path: &Path) -> Option<Version> {
     let meta = fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some((meta.len(), modified.as_nanos() as f64 / 1e6))
@@ -295,11 +303,14 @@ impl Recent {
     }
 
     /// Remembers where a reader left a file already in the list; never adds one.
-    pub fn remember(&mut self, path: &Path, view: ReadingView) -> io::Result<bool> {
+    /// `left` is the version the reader saw: a position in bytes another program has replaced since
+    /// says nothing about the file now.
+    pub fn remember(&mut self, path: &Path, left: Version, view: ReadingView) -> io::Result<bool> {
         let original = path.to_string_lossy();
-        let Some((size, modified)) = version(path) else {
+        if version(path) != Some(left) {
             return Ok(false);
-        };
+        }
+        let (size, modified) = left;
         let Some(entry) = self
             .entries
             .iter_mut()
@@ -492,7 +503,11 @@ mod tests {
             recent.entries()[1].location(recent.entries()),
             "first/Fixtures/Synthetic PDFs"
         );
-        assert!(recent.remember(&second, view(7)).unwrap());
+        assert!(
+            recent
+                .remember(&second, version(&second).unwrap(), view(7))
+                .unwrap()
+        );
         assert!(!is_missing(&first));
         fs::remove_file(&first).unwrap();
         assert!(recent.mark_unavailable(&first.to_string_lossy()));
@@ -588,15 +603,27 @@ mod tests {
         assert_eq!(recent.entries().len(), 12);
         assert_eq!(recent.entries()[0].file_name, "book 11.pdf");
         // Reading position is still remembered past the 10-item visible Recent Files cap.
-        assert!(recent.remember(&files[0], view(3)).unwrap());
+        assert!(
+            recent
+                .remember(&files[0], version(&files[0]).unwrap(), view(3))
+                .unwrap()
+        );
         assert_eq!(
             Recent::view(recent.entries(), &files[0])
                 .unwrap()
                 .current_page,
             3
         );
-        assert!(recent.remember(&files[5], view(17)).unwrap());
-        assert!(!recent.remember(&files[5], view(17)).unwrap());
+        assert!(
+            recent
+                .remember(&files[5], version(&files[5]).unwrap(), view(17))
+                .unwrap()
+        );
+        assert!(
+            !recent
+                .remember(&files[5], version(&files[5]).unwrap(), view(17))
+                .unwrap()
+        );
         recent.opened(&files[5]).unwrap();
         let reloaded = Recent::load(Some(&dir), true).unwrap();
         assert_eq!(reloaded.entries()[0].file_name, "book 5.pdf");

@@ -497,7 +497,7 @@ pub(super) fn encode(
                 changes.insert(id, json!(entity.changed_since(None)));
             }
             let mut value = json!(entity);
-            if entity.identity.pdf_ref.is_some() {
+            if entity.identity.pdf_ref.is_some() || !style.is_empty() {
                 value["identity"][DRAFT_STYLE] = json!(style);
             }
             entities.push(value);
@@ -945,9 +945,9 @@ pub(crate) fn decode(
             ] {
                 if !valid {
                     entity.fields.insert(key.into(), fallback);
-                } else if entity.identity.pdf_ref.is_some()
-                    && explicit.map_or(native, |patch| patch.contains_key(key))
-                {
+                } else if explicit.map_or(native && entity.identity.pdf_ref.is_some(), |patch| {
+                    patch.contains_key(key)
+                }) {
                     style.insert(key.into(), entity.fields[key].clone());
                     if explicit.is_none() {
                         fallback_style_keys.insert(key.to_owned());

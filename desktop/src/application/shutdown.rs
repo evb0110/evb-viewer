@@ -513,6 +513,22 @@ fn process_exit(exit: Exit, finish_quit: Option<bool>) {
     }
 }
 
+/// The last request of a shutdown. The windows of a system end stay usable while jobs stop, so what
+/// the reader did there since the first preservation is written too. The exit thread bounds it.
+pub(crate) fn leave(finish_quit: Option<bool>, cx: &mut App) {
+    if let Some(clean) = finish_quit {
+        session::finish_quit(clean, cx);
+        cx.quit();
+        return;
+    }
+    let preserved = session::preserve(cx);
+    cx.spawn(async move |cx| {
+        preserved.await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
 /// Becomes the shutdown owner of this process and installs the system's end-session handlers.
 pub fn install(cx: &mut App) {
     let (requests, mut receiver) = mpsc::unbounded();
@@ -583,12 +599,7 @@ pub fn install(cx: &mut App) {
                 }
                 Request::Quit => session::quit(cx),
                 Request::QuitHeld { attempt } => session::quit_held(attempt, cx),
-                Request::Exit { finish_quit } => {
-                    if let Some(clean) = finish_quit {
-                        session::finish_quit(clean, cx);
-                    }
-                    cx.quit();
-                }
+                Request::Exit { finish_quit } => leave(finish_quit, cx),
             });
         }
     })
