@@ -2390,9 +2390,11 @@ fn unsaved_work_on_the_persons_file_counts_only_while_its_known_bytes_are_there(
     let fixture = Fixture::new("held-own-file");
     let path = fixture.file("a.pdf", ORIGINAL);
     let mut doc = fixture.open_from(&path);
-    doc.set_drafts(Some(1), Some(json!({"note": 1})), DraftGuard::default())
-        .unwrap();
-    assert!(doc.state().current.is_none(), "there is no private copy");
+    let stored = doc.set_drafts(None, Some(json!({"note": 1})), DraftGuard::default());
+    assert!(
+        matches!(stored, Ok(DraftResult::Stored(None))),
+        "there is no private copy"
+    );
     assert!(doc.holds_unsaved_work());
     let content = witness::content_of_path(&path, ORIGINAL.len() as u64).unwrap();
     doc.describe_opened(&content, None).unwrap();
