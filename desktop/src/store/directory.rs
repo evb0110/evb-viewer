@@ -1161,6 +1161,11 @@ impl DocumentDirectory {
         self.commit(next)
     }
 
+    /// Whether a commit ended and nobody can tell how; see `commit_with`.
+    pub fn uncertain(&self) -> bool {
+        self.lost.is_some()
+    }
+
     /// Whether the directory can go now that its last view closed: the reader `discarded` its unsaved work, or
     /// it holds nothing unsettled. After a lost commit the disk decides, read again: while it shows neither
     /// version the directory stays, and so does one that got the change. The next start then offers it. The

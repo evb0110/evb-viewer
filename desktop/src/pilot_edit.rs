@@ -199,6 +199,8 @@ struct Slot {
     disproved: AtomicBool,
     /// Whether a private copy was tried since the directory was made; one try is enough.
     copied: AtomicBool,
+    /// What `DocumentDirectory::uncertain` last answered, for the UI thread while a worker holds `directory`.
+    uncertain: AtomicBool,
     /// The file is a result in the old app's own folder that the store could not take over. The reader
     /// never chose that place, so it is unsaved and only Save As writes it.
     unplaced: AtomicBool,
@@ -1240,6 +1242,7 @@ impl PilotEdit {
                 replaced: Default::default(),
                 disproved: Default::default(),
                 copied: Default::default(),
+                uncertain: Default::default(),
                 unplaced: Default::default(),
                 opened: opened.map(Mutex::new),
                 originals: Default::default(),
@@ -2271,6 +2274,17 @@ impl PilotEdit {
 
     pub fn dirty(&self) -> bool {
         self.unpublished || !self.late.is_empty() || self.unplaced() || self.history.dirty()
+    }
+
+    /// Whether the disk did not confirm the last change, so that nobody can call the document saved. It is
+    /// not `dirty`: there is nothing a Save could write.
+    pub fn uncertain(&self) -> bool {
+        let known = &self.document.uncertain;
+        if let Ok(slot) = self.document.directory.try_lock() {
+            let uncertain = slot.as_ref().is_some_and(DocumentDirectory::uncertain);
+            known.store(uncertain, Ordering::Relaxed);
+        }
+        known.load(Ordering::Relaxed)
     }
 
     /// Whether the document waits in the old app's own folder for a place of its own.
