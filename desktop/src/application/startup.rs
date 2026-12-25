@@ -106,8 +106,8 @@ fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
     use std::process::Command;
     let ask = |program: &str, args: &[&str]| {
         let code = Command::new(program).args(args).status().ok()?.code()?;
-        // Any other code is a helper that failed, not an answer.
-        (code <= 1).then_some(code == 0)
+        // Escape ends kdialog with 2. Any other code is a helper that failed.
+        (code <= 2).then_some(code == 0)
     };
     ask(
         "kdialog",
