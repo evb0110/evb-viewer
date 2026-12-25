@@ -3166,22 +3166,25 @@ impl Viewer {
         frame
     }
 
-    /// The page area as last drawn, and its scale factor.
+    /// The page area as last drawn, and its scale factor, once the first page is in it.
     pub(crate) fn drawn_area(&self) -> Option<(Bounds<Pixels>, f32)> {
-        let area = self.page_hitbox.as_ref()?;
+        let area = (self.page_hitbox.as_ref()).filter(|_| matches!(self.status, Status::Open))?;
         Some((area.bounds, self.scale_factor))
     }
 
     /// Draws the first view of a document that opened behind another tab, in the area that tab has,
-    /// so that the first switch to it shows the page. Memory pressure takes it back
-    /// (`release_if_hidden`).
+    /// so that the first switch to it shows the page. It is read-ahead: a host whose policy has none
+    /// goes without, and memory pressure takes it back (`release_if_hidden`).
     pub(crate) fn draw_behind(
         &mut self,
         bounds: Bounds<Pixels>,
         scale_factor: f32,
         cx: &mut Context<Self>,
     ) {
-        if self.geometry.is_none() && matches!(self.status, Status::Open) {
+        if self.geometry.is_none()
+            && matches!(self.status, Status::Open)
+            && self.ledger.policy().read_ahead
+        {
             self.prepare(bounds, scale_factor, false, cx);
         }
     }

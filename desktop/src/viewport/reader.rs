@@ -1,7 +1,6 @@
-//! One engine per open revision, and a second one for the previews of a PDF
-//! while they are drawn. A view owns a subscription, not the request which
-//! happened to start a decode. Only its worker touches a pipe, and it never
-//! holds the queue lock across IO, pixel copies or a restart.
+//! One engine per open revision. A view owns a subscription, not the
+//! request which happened to start a decode. Only the worker touches the
+//! pipe. It never holds the queue lock across IO, pixel copies or a restart.
 use super::{Error, Grant, PageBox, Reply, Session, TileKey, TileRequest};
 use crate::{
     djvu::recheck as recheck_djvu,
@@ -32,8 +31,6 @@ const CANCEL_DRAIN: Duration = Duration::from_millis(150);
 /// The grace while nobody waits for another page. Then a restart gains
 /// nothing, and it costs the prepared page the next zoom step asks for.
 const IDLE_CANCEL_DRAIN: Duration = Duration::from_secs(2);
-/// How long the preview process waits for more work before it ends.
-const PREVIEW_IDLE: Duration = Duration::from_secs(30);
 
 /// Pinned DjVu identity carried across a cancel-triggered process restart so
 /// indirect DjVu siblings are verified and the view's epoch stays unbroken.
@@ -62,63 +59,20 @@ pub(super) struct Reader {
     viewport_pages: Arc<[u32]>,
     pub catalog: Option<crate::engine::PdfCatalog>,
     pub djvu: Option<Djvu>,
-    lane: Lane,
-    /// A slow thumbnail would hold up the page in view for as long as it
-    /// takes, because the engine answers one request at a time.
-    previews: Option<Lane>,
-    /// A page was asked for, so none is prepared ahead any more.
-    asked: AtomicBool,
-}
-
-/// The asking side of one worker and its engine process. Lock the previews
-/// before the document's own queue, never the other way round.
-struct Lane {
     queue: Arc<Mutex<Queue>>,
     wake: mpsc::SyncSender<()>,
     pid: Arc<AtomicU32>,
     restart_requested: Arc<AtomicBool>,
+    /// A page was asked for, so none is prepared ahead any more.
+    asked: AtomicBool,
 }
 
-/// The other side of a `Lane`.
-struct Worker {
-    queue: Arc<Mutex<Queue>>,
-    wake: mpsc::Receiver<()>,
-    pid: Arc<AtomicU32>,
-    restart_requested: Arc<AtomicBool>,
-}
-
-impl Lane {
-    fn new(pid: u32) -> (Self, Worker) {
-        let (wake, receiver) = mpsc::sync_channel(1);
-        let lane = Self {
-            queue: Arc::default(),
-            wake,
-            pid: Arc::new(AtomicU32::new(pid)),
-            restart_requested: Arc::default(),
-        };
-        let worker = Worker {
-            queue: lane.queue.clone(),
-            wake: receiver,
-            pid: lane.pid.clone(),
-            restart_requested: lane.restart_requested.clone(),
-        };
-        (lane, worker)
-    }
-
-    fn restart(&self) {
-        self.restart_requested.store(true, Ordering::Release);
-        let _ = self.wake.try_send(());
-    }
-}
-
-/// Nobody can ask for a page again. A worker ends a request under way with
+/// Nobody can ask for a page again. The worker ends a request under way with
 /// its process instead of waiting for it.
 impl Drop for Reader {
     fn drop(&mut self) {
-        for lane in self.lanes() {
-            if let Ok(mut queue) = lane.queue.lock() {
-                queue.closed = true;
-            }
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.closed = true;
         }
     }
 }
@@ -197,7 +151,7 @@ impl Readers {
         inner.revision = revision;
         inner.catalog = catalog;
         // The registry skips retired readers (pid zero).
-        reader.lane.pid.store(INERT_PID, Ordering::Release);
+        reader.pid.store(INERT_PID, Ordering::Release);
         self.entries.lock().unwrap().push(Arc::downgrade(&reader));
         super::Opened::open(path, None, self.clone(), None).unwrap()
     }
@@ -231,9 +185,10 @@ impl Readers {
         {
             return Ok(reader);
         }
-        let (lane, worker) = Lane::new(session.process_id().unwrap_or_default());
-        // A DjVu reader keeps its page decoded for the tiles and thumbnails.
-        let (previews, preview_worker) = djvu.is_none().then(|| Lane::new(0)).unzip();
+        let (wake, receiver) = mpsc::sync_channel(1);
+        let queue = Arc::new(Mutex::new(Queue::default()));
+        let pid = Arc::new(AtomicU32::new(session.process_id().unwrap_or_default()));
+        let restart_requested = Arc::new(AtomicBool::new(false));
         let page_count = pages.len();
         let reader = Arc::new(Reader {
             grant: grant.clone(),
@@ -242,8 +197,10 @@ impl Readers {
             viewport_pages,
             catalog,
             djvu,
-            lane,
-            previews,
+            queue: queue.clone(),
+            wake,
+            pid: pid.clone(),
+            restart_requested: restart_requested.clone(),
             asked: AtomicBool::new(false),
         });
         let djvu_restart = reader.djvu.as_ref().map(|view| DjvuRestart {
@@ -251,26 +208,18 @@ impl Readers {
             page_count,
             components: view.components.clone(),
         });
-        if let Some(worker) = preview_worker {
-            let (reader, lease) = (Arc::downgrade(&reader), lease.clone());
-            thread::Builder::new()
-                .name("evb-preview-reader".into())
-                .spawn(move || {
-                    draw_previews(&reader, &worker, PREVIEW_IDLE);
-                    drop(lease);
-                })?;
-        }
         thread::Builder::new()
             .name("evb-document-reader".into())
             .spawn(move || {
-                if let Err(error) = run(session, &grant, djvu_restart, &worker, None) {
-                    worker.pid.store(0, Ordering::Release);
-                    let mut guard = worker.queue.lock().unwrap();
-                    let queue = &mut *guard;
-                    for batch in queue.active.drain(..).chain(queue.pending.drain(..)) {
-                        deliver(batch.views, Err(error.clone()), None);
-                    }
-                }
+                run(
+                    session,
+                    &grant,
+                    djvu_restart,
+                    &queue,
+                    receiver,
+                    &pid,
+                    &restart_requested,
+                );
                 drop(lease);
             })?;
         readers.push(Arc::downgrade(&reader));
@@ -287,34 +236,26 @@ impl Reader {
         &self.viewport_pages
     }
 
-    fn lanes(&self) -> impl Iterator<Item = &Lane> {
-        self.previews.iter().chain([&self.lane])
-    }
-
     pub(super) fn page_count(&self) -> usize {
         self.pages.read().unwrap().len()
     }
 
-    /// Live OS process ID of the document's own `evb-engine view` process, if active.
+    /// Live OS process ID of the backing `evb-engine view` process, if active.
     pub(crate) fn pid(&self) -> Option<u32> {
-        let pid = self.lane.pid.load(Ordering::Acquire);
+        let pid = self.pid.load(Ordering::Acquire);
         (pid != 0).then_some(pid)
     }
 
     /// Count of in-flight and pending tile/text requests on this reader.
     pub(crate) fn active_requests(&self) -> usize {
-        self.lanes()
-            .map(|lane| {
-                let queue = lane.queue.lock().unwrap();
-                queue.active.len() + queue.pending.len()
-            })
-            .sum()
+        let guard = self.queue.lock().unwrap();
+        guard.active.len() + guard.pending.len()
     }
 
     /// The pages of queued PDF tiles, and whether each is a preview.
     #[cfg(test)]
     pub(super) fn queued_tiles(&self) -> Vec<(u32, bool)> {
-        let queue = self.lane.queue.lock().unwrap();
+        let queue = self.queue.lock().unwrap();
         queue
             .pending
             .iter()
@@ -325,10 +266,11 @@ impl Reader {
             .collect()
     }
 
-    /// Requests a clean restart of the `evb-engine view` processes on their
-    /// threads without disturbing the document's edits, page, or zoom.
+    /// Requests a clean restart of the backing `evb-engine view` process on the
+    /// reader thread without disturbing the document's edits, page, or zoom.
     pub(crate) fn restart(&self) {
-        self.lanes().for_each(Lane::restart);
+        self.restart_requested.store(true, Ordering::Release);
+        let _ = self.wake.try_send(());
     }
 
     /// Starts reading `page` before a view can ask for its tiles, which then
@@ -339,7 +281,7 @@ impl Reader {
         }
         // The reader itself wants the page, so no view leaving can cancel it.
         let (sender, _) = mpsc::channel();
-        self.lane.queue.lock().unwrap().submit(
+        self.queue.lock().unwrap().submit(
             Demand {
                 key: None,
                 work: Work::Prepare(page, slice),
@@ -351,25 +293,7 @@ impl Reader {
                 wanted: true,
             },
         );
-        let _ = self.lane.wake.try_send(());
-    }
-
-    /// Moves the previews to the document's own process, for good.
-    fn take_over_previews(&self) {
-        let Some(lane) = &self.previews else { return };
-        let mut previews = lane.queue.lock().unwrap();
-        previews.closed = true;
-        previews.requeue_active();
-        let mut queue = self.lane.queue.lock().unwrap();
-        if self.pid().is_none() {
-            let error = Error::new("ended", "The document reader stopped");
-            for batch in previews.pending.drain(..) {
-                deliver(batch.views, Err(error.clone()), None);
-            }
-            return;
-        }
-        queue.pending.append(&mut previews.pending);
-        let _ = self.lane.wake.try_send(());
+        let _ = self.wake.try_send(());
     }
 
     fn matches(&self, grant: &Grant, revision: &str) -> bool {
@@ -377,7 +301,7 @@ impl Reader {
             && self.djvu.is_some() == crate::djvu::is_djvu(&grant.path)
             // An indirect index grants siblings relative to its own directory.
             && (self.djvu.is_none() || self.grant.path == grant.path)
-            && self.lane.pid.load(Ordering::Acquire) != 0
+            && self.pid.load(Ordering::Acquire) != 0
     }
 
     pub fn subscribe(self: &Arc<Self>) -> (Client, mpsc::Receiver<Message>) {
@@ -394,6 +318,7 @@ impl Reader {
     /// Inert reader without an engine process for headless viewport tests.
     #[cfg(test)]
     pub(super) fn inert(grant: Grant, pages: Vec<PageBox>) -> Arc<Self> {
+        let (wake, _) = mpsc::sync_channel(1);
         Arc::new(Self {
             grant,
             revision: "test".into(),
@@ -401,8 +326,10 @@ impl Reader {
             viewport_pages: Arc::from([]),
             catalog: None,
             djvu: None,
-            lane: Lane::new(0).0,
-            previews: None,
+            queue: Arc::new(Mutex::new(Queue::default())),
+            wake,
+            pid: Arc::new(AtomicU32::new(0)),
+            restart_requested: Arc::new(AtomicBool::new(false)),
             asked: AtomicBool::new(false),
         })
     }
@@ -452,13 +379,6 @@ impl Demand {
         }
     }
 
-    /// Whether the preview process can draw it. The document's process holds
-    /// the drafts a tile can name, and an underlay waits for its idle time.
-    fn only_preview(&self) -> bool {
-        !self.optional_base
-            && matches!(&self.work, Work::Pdf(tile, drafts) if tile.preview && drafts.is_empty())
-    }
-
     fn shared_with(&self, other: &Self) -> bool {
         self.optional_base == other.optional_base
             && self.key.is_some()
@@ -488,8 +408,7 @@ impl Batch {
 struct Queue {
     active: VecDeque<Batch>,
     pending: VecDeque<Batch>,
-    /// The reader is gone, and with it everybody who could want a reply. Or
-    /// this is the preview queue, and the document's process draws them.
+    /// The reader is gone, and with it everybody who could want a reply.
     closed: bool,
 }
 
@@ -656,18 +575,15 @@ fn same_tile(current: &TileKey, key: &TileKey) -> bool {
 
 impl Client {
     pub fn process_id(&self) -> u32 {
-        self.reader.lane.pid.load(Ordering::Acquire)
-    }
-
-    fn withdraw(&self, plan: Option<&[TileKey]>) {
-        // Previews first: they can move to the document's queue meanwhile.
-        for lane in self.reader.lanes() {
-            lane.queue.lock().unwrap().withdraw(&self.sender, plan);
-        }
+        self.reader.pid.load(Ordering::Acquire)
     }
 
     pub fn plan(&self, plan: &[TileKey]) {
-        self.withdraw(Some(plan));
+        self.reader
+            .queue
+            .lock()
+            .unwrap()
+            .withdraw(&self.sender, Some(plan));
     }
 
     fn submit(&self, work: Work, key: Option<TileKey>, generation: u64) -> Result<(), Error> {
@@ -687,6 +603,10 @@ impl Client {
             key.document = 0;
         }
         self.reader.asked.store(true, Ordering::Release);
+        let mut queue = self.reader.queue.lock().unwrap();
+        if self.process_id() == 0 {
+            return Err(Error::new("ended", "The document reader stopped"));
+        }
         let demand = Demand {
             key,
             work,
@@ -697,20 +617,6 @@ impl Client {
             generation,
             wanted: true,
         };
-        if demand.only_preview()
-            && let Some(lane) = &self.reader.previews
-        {
-            let mut queue = lane.queue.lock().unwrap();
-            if !queue.closed {
-                queue.submit(demand, view);
-                let _ = lane.wake.try_send(());
-                return Ok(true);
-            }
-        }
-        let mut queue = self.reader.lane.queue.lock().unwrap();
-        if self.process_id() == 0 {
-            return Err(Error::new("ended", "The document reader stopped"));
-        }
         if optional_base {
             if !queue.try_submit_base(demand, view) {
                 return Ok(false);
@@ -718,7 +624,7 @@ impl Client {
         } else {
             queue.submit(demand, view);
         }
-        match self.reader.lane.wake.try_send(()) {
+        match self.reader.wake.try_send(()) {
             Ok(()) | Err(mpsc::TrySendError::Full(())) => Ok(true),
             Err(mpsc::TrySendError::Disconnected(())) => {
                 Err(Error::new("ended", "The document reader stopped"))
@@ -769,7 +675,11 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        self.withdraw(None);
+        self.reader
+            .queue
+            .lock()
+            .unwrap()
+            .withdraw(&self.sender, None);
     }
 }
 
@@ -914,25 +824,19 @@ fn reply_matches(demand: &Demand, serial: u64, reply: &Reply) -> bool {
 /// pipelines up to 1/2/4 renders by tier (B1, B4 SB-T4).
 const PIPELINE_DEPTH: usize = 4;
 
-/// Answers the queue until nobody can ask, or for `idle` nobody did. After an
-/// error the process is gone and the queue still holds what it owed.
 fn run(
     mut session: Session,
     grant: &Grant,
     djvu_restart: Option<DjvuRestart>,
-    worker: &Worker,
-    idle: Option<Duration>,
-) -> Result<(), Error> {
-    let Worker {
-        queue,
-        wake,
-        pid,
-        restart_requested,
-    } = worker;
+    queue: &Mutex<Queue>,
+    wake: mpsc::Receiver<()>,
+    pid: &AtomicU32,
+    restart_requested: &AtomicBool,
+) {
     let max_in_flight = PIPELINE_DEPTH;
     let mut serial = 0u64;
     let mut in_flight: VecDeque<InFlight> = VecDeque::new();
-    loop {
+    while wake.recv().is_ok() {
         loop {
             // Only a file that is still the one opened can be opened again.
             // Otherwise the running process and what it drew stay.
@@ -948,9 +852,18 @@ fn run(
                     Some(djvu) => restart_djvu(&mut session, grant, djvu),
                 };
                 in_flight.clear();
-                restarted?;
+                let mut guard = queue.lock().unwrap();
+                let q = &mut *guard;
+                if let Err(error) = restarted {
+                    drop(session);
+                    pid.store(0, Ordering::Release);
+                    for batch in q.active.drain(..).chain(q.pending.drain(..)) {
+                        deliver(batch.views, Err(error.clone()), None);
+                    }
+                    return;
+                }
                 pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
-                queue.lock().unwrap().requeue_active();
+                q.requeue_active();
             }
             // Fill the pipeline with eligible tile requests up to max_in_flight.
             let mut send_error: Option<Error> = None;
@@ -1003,8 +916,6 @@ fn run(
                     let error = error.clone();
                     let restarted = match &djvu_restart {
                         _ if error.code == "closed" => false,
-                        // Only the document's own process reports a crash.
-                        None if idle.is_some() && error.code != "cancelled" => false,
                         None => grant.recheck().and_then(|()| session.restart()).is_ok(),
                         Some(djvu) if error.code == "cancelled" => {
                             restart_djvu(&mut session, grant, djvu).is_ok()
@@ -1012,7 +923,15 @@ fn run(
                         Some(_) => false,
                     };
                     if !restarted {
-                        return Err(error);
+                        drop(session);
+                        pid.store(0, Ordering::Release);
+                        in_flight.clear();
+                        let mut guard = queue.lock().unwrap();
+                        let q = &mut *guard;
+                        for batch in q.active.drain(..).chain(q.pending.drain(..)) {
+                            deliver(batch.views, Err(error.clone()), None);
+                        }
+                        return;
                     }
                     pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
                     let _ = in_flight.pop_front();
@@ -1062,56 +981,22 @@ fn run(
                     Some(_) => false,
                 };
                 if !restarted {
-                    return Err(error.clone());
+                    drop(session);
+                    pid.store(0, Ordering::Release);
+                    let mut guard = queue.lock().unwrap();
+                    let q = &mut *guard;
+                    for batch in q.active.drain(..).chain(q.pending.drain(..)) {
+                        deliver(batch.views, Err(error.clone()), None);
+                    }
+                    return;
                 }
                 pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
             }
             let batch = queue.lock().unwrap().active.pop_front().unwrap();
             deliver(batch.views, result, rejected);
         }
-        let more = match idle {
-            Some(idle) => wake.recv_timeout(idle).is_ok(),
-            None => wake.recv().is_ok(),
-        };
-        if !more {
-            break;
-        }
     }
     let _ = session.close();
-    Ok(())
-}
-
-/// Draws previews in a process of their own, which runs only while there are
-/// some. When it cannot, the document's process draws them from then on.
-fn draw_previews(reader: &Weak<Reader>, worker: &Worker, idle: Duration) {
-    while worker.wake.recv().is_ok() {
-        // There is no process to restart yet.
-        worker.restart_requested.store(false, Ordering::Release);
-        if worker.queue.lock().unwrap().pending.is_empty() {
-            continue;
-        }
-        let Some((grant, revision)) = reader
-            .upgrade()
-            .map(|reader| (reader.grant.clone(), reader.revision.clone()))
-        else {
-            return;
-        };
-        let drawn = grant
-            .recheck()
-            .and_then(|()| Session::open(grant.path.clone(), revision))
-            .and_then(|session| {
-                let pid = session.process_id().unwrap_or_default();
-                worker.pid.store(pid, Ordering::Release);
-                run(session, &grant, None, worker, Some(idle))
-            });
-        worker.pid.store(0, Ordering::Release);
-        if drawn.is_err() {
-            if let Some(reader) = reader.upgrade() {
-                reader.take_over_previews();
-            }
-            return;
-        }
-    }
 }
 
 /// Collects serials from `in_flight` that can safely be cancelled via the
@@ -1662,116 +1547,6 @@ mod tests {
         assert!(matches!(reply, Ok(Reply::Tile(Tile { reused: true, .. }))));
         drop((client, opened));
         assert!(readers.entries.lock().unwrap()[0].upgrade().is_none());
-    }
-
-    fn preview() -> (TileKey, TileRequest) {
-        let Work::Pdf(tile, _) = demand().work else {
-            unreachable!()
-        };
-        let mut key = key(1);
-        key.page = 1;
-        let tile = TileRequest {
-            generation: 7,
-            page: 1,
-            preview: true,
-            ..tile
-        };
-        (key, tile)
-    }
-
-    /// An open document without processes, its file and both workers.
-    fn idle_reader(dir: &std::path::Path, file: &[u8]) -> (Arc<Reader>, Worker, Worker) {
-        let path = dir.join("previews.pdf");
-        std::fs::write(&path, file).unwrap();
-        let mut reader = Reader::inert(Grant::acquire(path.clone()).unwrap(), Vec::new());
-        let inner = Arc::get_mut(&mut reader).unwrap();
-        inner.revision = crate::engine::file_revision(&path).unwrap();
-        let (lane, worker) = Lane::new(INERT_PID);
-        let (previews, preview_worker) = Lane::new(0);
-        (inner.lane, inner.previews) = (lane, Some(previews));
-        (reader, worker, preview_worker)
-    }
-
-    #[test]
-    fn a_preview_never_waits_in_the_queue_of_the_page_in_view() {
-        let dir = tempfile::tempdir().unwrap();
-        let (reader, worker, previews) = idle_reader(dir.path(), b"one");
-        let (client, _replies) = reader.subscribe();
-        let (key, tile) = preview();
-        client.render(key.clone(), tile, Vec::new()).unwrap();
-        let page = TileRequest {
-            preview: false,
-            ..preview().1
-        };
-        client.render(key, page, Vec::new()).unwrap();
-        assert_eq!(reader.queued_tiles(), [(1, false)]);
-        assert_eq!(worker.queue.lock().unwrap().pending.len(), 1);
-        assert_eq!(previews.queue.lock().unwrap().pending.len(), 1);
-        assert_eq!(reader.active_requests(), 2);
-        // A view that moves away or closes withdraws both.
-        client.plan(&[]);
-        assert_eq!(reader.active_requests(), 0);
-    }
-
-    #[test]
-    fn the_document_process_draws_previews_that_have_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let (reader, _worker, previews) = idle_reader(dir.path(), b"one");
-        let (client, replies) = reader.subscribe();
-        let (key, tile) = preview();
-        client.render(key, tile, Vec::new()).unwrap();
-        // No process may open a file that is not the one opened any more.
-        std::fs::write(&reader.grant.path, b"changed").unwrap();
-        draw_previews(&Arc::downgrade(&reader), &previews, Duration::ZERO);
-        assert_eq!(reader.queued_tiles(), [(1, true)]);
-        let (mut key, mut tile) = preview();
-        (key.page, tile.page) = (2, 2);
-        client.render(key, tile, Vec::new()).unwrap();
-        assert_eq!(reader.queued_tiles(), [(1, true), (2, true)]);
-        assert!(replies.try_recv().is_err(), "nothing was reported lost");
-    }
-
-    #[test]
-    #[ignore = "requires evb-engine beside the test executable"]
-    fn real_engine_draws_a_preview_beside_the_page_and_ends_when_idle() {
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../tests/fixtures/release/packaged-core-smoke.pdf");
-        let file = std::fs::read(&fixture).unwrap();
-        let opened =
-            crate::viewport::Opened::open(fixture, None, Readers::default(), None).unwrap();
-        let reader = opened.reader.clone();
-        let (client, replies) = reader.subscribe();
-        let previews = reader.previews.as_ref().unwrap();
-        assert_eq!(previews.pid.load(Ordering::Acquire), 0, "none yet");
-        for _ in 0..2 {
-            let (key, tile) = preview();
-            client.render(key, tile, Vec::new()).unwrap();
-            let reply = replies.recv_timeout(Duration::from_secs(30)).unwrap().reply;
-            assert!(matches!(reply, Ok(Reply::Tile(Tile { generation: 7, .. }))));
-            let pid = previews.pid.load(Ordering::Acquire);
-            assert!(pid != 0 && Some(pid) != reader.pid());
-            reader.restart();
-        }
-        // The same worker with no patience ends its process and starts another.
-        let dir = tempfile::tempdir().unwrap();
-        let (reader, _worker, worker) = idle_reader(dir.path(), &file);
-        let running = reader.previews.as_ref().unwrap().pid.clone();
-        let weak = Arc::downgrade(&reader);
-        let ended = thread::spawn(move || draw_previews(&weak, &worker, Duration::ZERO));
-        let (client, replies) = reader.subscribe();
-        for _ in 0..2 {
-            let (key, tile) = preview();
-            client.render(key, tile, Vec::new()).unwrap();
-            let reply = replies.recv_timeout(Duration::from_secs(30)).unwrap().reply;
-            assert!(matches!(reply, Ok(Reply::Tile(_))));
-            let since = Instant::now();
-            while running.load(Ordering::Acquire) != 0 {
-                assert!(since.elapsed() < Duration::from_secs(10), "still running");
-                thread::sleep(POLL_STEP);
-            }
-        }
-        drop((client, reader));
-        ended.join().unwrap();
     }
 
     /// Killing the engine drops its prepared pages, so an abandoned decode is

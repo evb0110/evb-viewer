@@ -2407,7 +2407,7 @@ impl WorkspaceWindow {
             }
             TabEvent::FileOpened(path) => {
                 self.clear_open_failure(path, cx);
-                // The tab in front shows its page: those kept warm behind it draw theirs.
+                // Once the tab in front shows its page, those kept warm behind it draw theirs.
                 self.reconcile_tab_lifecycle(cx);
             }
             TabEvent::Workspace(action) => self.run(*action, window, cx),
