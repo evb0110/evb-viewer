@@ -526,6 +526,7 @@ fn window_options(
             show: !(cfg!(windows) && matches!(bounds, gpui::WindowBounds::Maximized(_))),
             window_bounds: Some(bounds),
             window_min_size: Some(size(px(MIN_WINDOW_SIZE.0), px(MIN_WINDOW_SIZE.1))),
+            app_id: Some(crate::version::APP_ID.into()),
             ..Default::default()
         },
     )

@@ -4,6 +4,10 @@ pub use evb_updater::{APP_VERSION, build_info};
 
 pub const NEXT_NAME: &str = "EVB Viewer Next";
 
+/// The name of the installed desktop file without its ending. Windows carry it on Linux, so that
+/// a dock or taskbar finds the program's name and icon.
+pub const APP_ID: &str = "evb-viewer-next";
+
 // Product identity and packaging are independent. Only local development
 // builds accept diagnostic overrides for the store, traces and crash drills.
 pub fn is_packaged() -> bool {

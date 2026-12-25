@@ -226,7 +226,10 @@ mod platform {
 mod platform {
     use super::Request;
     use crate::engine::Error;
-    use futures_lite::{StreamExt, future::block_on};
+    use futures_lite::{
+        StreamExt,
+        future::{block_on, or, pending},
+    };
     use serde_json::{Value, json};
     use std::{collections::HashMap, fs::File, os::fd::AsFd, path::Path, process::Command};
     use zbus::{
@@ -373,7 +376,9 @@ mod platform {
             .await?;
             match code {
                 0 => {}
-                1 => return Err(Error::new("cancelled", "the print dialog was dismissed")),
+                // GNOME's portal answers "other" when the dialog is closed with Escape or its
+                // close button. Nothing has been printed at this step.
+                1 | 2 => return Err(Error::new("cancelled", "the print dialog was dismissed")),
                 _ => return Err(Error::new("portal", "the print dialog failed")),
             }
             let token = prepared
@@ -432,12 +437,31 @@ mod platform {
             .call_method(method, body)
             .await
             .map_err(portal_error)?;
-        let response = responses
-            .next()
+        let response = or(responses.next(), stopped(connection))
             .await
             .ok_or_else(|| Error::new("portal", "the portal closed the request"))?
             .map_err(portal_error)?;
         response.body().deserialize().map_err(portal_error)
+    }
+
+    /// Completes when the portal leaves the bus. It then answers no open request.
+    async fn stopped<T>(connection: &Connection) -> Option<T> {
+        let watch = async {
+            let bus = zbus::fdo::DBusProxy::new(connection).await?;
+            let mut changes = bus
+                .receive_name_owner_changed_with_args(&[(0, "org.freedesktop.portal.Desktop")])
+                .await?;
+            while let Some(change) = changes.next().await {
+                if change.args()?.new_owner().is_none() {
+                    return zbus::Result::Ok(());
+                }
+            }
+            pending().await
+        };
+        if watch.await.is_err() {
+            pending::<()>().await;
+        }
+        None
     }
 
     fn cups(path: &Path, title: &str, queue: Option<&str>) -> Result<Value, Error> {
