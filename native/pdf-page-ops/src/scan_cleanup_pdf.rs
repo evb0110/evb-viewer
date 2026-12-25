@@ -6678,6 +6678,13 @@ mod tests {
             render_scan_cleanup_raster(&with_intent, scan_request_72()),
             Ok(ScanRaster::Unsupported("document has output intents"))
         ));
+        // A page cut out of the file has lost the intent, so the file answers.
+        let allowed = |document: &Document| {
+            let mut bytes = Vec::new();
+            document.clone().save_to(&mut bytes).unwrap();
+            ScanSource::open(&bytes).unwrap().allows_native_samples()
+        };
+        assert!(!allowed(&with_intent));
 
         // Empty /OutputIntents [] still renders exact.
         let mut empty_intent = with_intent;
@@ -6686,6 +6693,7 @@ mod tests {
         empty_intent
             .objects
             .insert(catalog_id, Object::Dictionary(catalog));
+        assert!(allowed(&empty_intent));
         assert!(matches!(
             render_scan_cleanup_raster(&empty_intent, scan_request_72()),
             Ok(ScanRaster::Raster {
@@ -9804,6 +9812,11 @@ impl<'a> ScanSource<'a> {
                 )?)?)
             })
             .collect()
+    }
+    /// Whether `raster` can answer at all: a catalog output intent rules out every page.
+    /// A page cut out of the file no longer carries the intent, so ask the file.
+    pub fn allows_native_samples(&self) -> bool {
+        !catalog_has_non_device_output_intent(&self.session.source().document)
     }
     pub fn slice(&mut self, page: u32, max: usize) -> Result<Vec<u8>> {
         use evb_pdf_reader::pdf_source::{

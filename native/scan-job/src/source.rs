@@ -1204,13 +1204,34 @@ pub fn point(v: &V, w: f64, h: f64, x: f64, y: f64) -> (f64, f64) {
 /// A page's pixels, or all that a worker needs to draw them without the source.
 pub enum PageRaster {
     Pixels(Vec<u8>),
-    Slice(SliceRegion),
+    Slice {
+        region: SliceRegion,
+        native: Option<NativeSamples>,
+    },
+}
+/// The page's own image samples, to be used before drawing when the page allows it.
+pub struct NativeSamples {
+    dpi: f64,
+    media: bool,
+    max_pixels: u64,
 }
 impl PageRaster {
     pub fn pixels(self) -> Result<Vec<u8>> {
         match self {
             Self::Pixels(bytes) => Ok(bytes),
-            Self::Slice(region) => region.draw(),
+            Self::Slice { region, native } => {
+                if let Some(native) = native {
+                    if let Some(bytes) = ScanSource::open(&region.slice)?.raster(
+                        1,
+                        native.dpi,
+                        native.media,
+                        native.max_pixels,
+                    )? {
+                        return Ok(bytes);
+                    }
+                }
+                region.draw()
+            }
         }
     }
 }
@@ -1233,23 +1254,33 @@ pub fn raster(
     // Analysis of a reduced tonal page uses the desktop renderer's sampling
     // kernel. Native sample extraction remains valuable on the source grid
     // and for aligned bilevel layers.
-    if s.binary || dpi as f64 >= s.dpi {
-        if let Some(bytes) = source.raster(number, dpi as f64, media, max_pixels)? {
-            return Ok(PageRaster::Pixels(bytes));
-        }
-    }
+    let native = (s.binary || dpi as f64 >= s.dpi) && source.allows_native_samples();
     let scale = dpi as f64 / 72.;
     let width = (size.0 * scale).round().max(1.) as u64;
     let height = (size.1 * scale).round().max(1.) as u64;
-    region(
+    match region(
         source,
         number,
         v,
         (width, height),
         (0, 0, width, height),
         uncrop,
-    )
-    .map(PageRaster::Slice)
+    ) {
+        Ok(region) => Ok(PageRaster::Slice {
+            region,
+            native: native.then_some(NativeSamples {
+                dpi: dpi as f64,
+                media,
+                max_pixels,
+            }),
+        }),
+        // A page too large to cut out may still have samples to read in place.
+        Err(error) if native => source
+            .raster(number, dpi as f64, media, max_pixels)?
+            .map(PageRaster::Pixels)
+            .ok_or(error),
+        Err(error) => Err(error),
+    }
 }
 
 /// One page cut out of the source, and the rectangle of it to draw.
