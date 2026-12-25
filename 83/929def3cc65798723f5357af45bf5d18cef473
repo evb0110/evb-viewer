@@ -1,0 +1,55 @@
+desktop/src/default_app/macos.rs
+  s_ccca6e8737f894::t_46aed7fe7fa29f 4-5,280
+desktop/src/viewport/controls/protected.rs
+  s_ccca6e8737f894::t_46aed7fe7fa29f 35-36,68-69,73,273,948-955,972,1159-1178
+desktop/src/engine.rs
+  s_46c21a6026d8e9::t_148cfccbc6d523 1242-1246
+desktop/src/app_log.rs
+  s_43a584262b707a::t_3092ee73afc258 364,882-892,899,919,1049-1060
+desktop/src/default_app/linux.rs
+  s_ccca6e8737f894::t_46aed7fe7fa29f 3-4,143,162,198
+desktop/src/main.rs
+  s_ccca6e8737f894::t_46aed7fe7fa29f 40
+desktop/src/task_manager/mod.rs
+  s_ccca6e8737f894::t_46aed7fe7fa29f 6,11-12,95-119,122,129-130,213-214,224,252-254,425,617-649,765
+desktop/src/viewport/tab.rs
+  s_ccca6e8737f894::t_46aed7fe7fa29f 49-50,828-837,2083-2092,2461
+desktop/src/bounded_command.rs
+  s_ccca6e8737f894::t_46aed7fe7fa29f 1-113
+desktop/src/viewport/annotations_panel.rs
+  s_ccca6e8737f894::t_545137c4c90741 1569
+desktop/src/ui/dialog.rs
+  s_ccca6e8737f894::t_46aed7fe7fa29f 370-372
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "83929def3cc65798723f5357af45bf5d18cef473",
+  "prompts": {},
+  "sessions": {
+    "s_43a584262b707a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fa395f50-499c-4f72-bfb7-cff664c0a17e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_46c21a6026d8e9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86170dd8-987c-4b0b-b620-e9bb56eed0d5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_ccca6e8737f894": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "77e54318-1142-4a3b-86d3-a95b9c7295ff",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
