@@ -427,6 +427,7 @@ fn page_boxes_from_sizes(sizes: &engine::PageSizes) -> Vec<PageBox> {
         .collect()
 }
 
+#[derive(Clone)]
 pub struct Opened {
     grant: Grant,
     path: PathBuf,
@@ -1284,9 +1285,17 @@ impl Viewer {
             .readers
             .clone();
         let lease = self.owner().and_then(|owner| owner.read(cx).lease());
-        let task = cx
-            .background_executor()
-            .spawn(async move { Opened::open(path, edits, readers, lease) });
+        #[cfg(test)]
+        let gate = readers.take_open_gate();
+        let task = cx.background_executor().spawn(async move {
+            #[cfg(test)]
+            if let Some(gate) = gate
+                && let Ok(Err(error)) = gate.await
+            {
+                return Err(error);
+            }
+            Opened::open(path, edits, readers, lease)
+        });
         cx.spawn(async move |this, cx| {
             let opened = task.await;
             let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
@@ -9113,7 +9122,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         assert!(cx.debug_bounds("start-page").is_some());
-        assert!(cx.read(|cx| view.read(cx).can_reuse_for_open()));
+        assert!(cx.read(|cx| view.read(cx).vacant()));
         let hint = cx.debug_bounds("start-hint").expect("hint line");
         let search = cx.debug_bounds("recent-search");
 

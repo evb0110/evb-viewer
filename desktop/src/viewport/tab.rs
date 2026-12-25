@@ -8,6 +8,7 @@
 //! holds its anchor through that as through any resize.
 use super::{Document, Error, Opened, PilotEdit, Status, Viewer, Zoom};
 use crate::{
+    application::grant::{Grant, Standing},
     field::{self, Field},
     layout::{Anchor, ViewMode},
     ledger::Tier,
@@ -212,6 +213,19 @@ impl ViewState {
     pub(super) fn go_to(&mut self, anchor: Anchor) {
         self.page = anchor.page;
         self.anchor = Some(anchor);
+    }
+
+    /// Stays within a file that has `count` pages by now. `true` when the page it showed is gone.
+    fn fit(&mut self, count: usize) -> bool {
+        let last = count.max(1);
+        self.history.follow(&|page| page.clamp(1, last));
+        let is_lost = self.page > last;
+        if is_lost {
+            self.go_to(Anchor::page_start(last));
+        } else if self.anchor.is_some_and(|anchor| anchor.page > last) {
+            self.anchor = Some(Anchor::page_start(self.page));
+        }
+        is_lost
     }
 }
 
@@ -442,6 +456,10 @@ pub(super) struct Tab {
     cold: Option<ColdTab>,
     /// The version a cold tab was released at, until its reopen has compared it.
     slept_at: Option<std::sync::Arc<str>>,
+    /// The page this tab showed is gone from the file it reads anew.
+    lost_pages: bool,
+    /// The search to run in the file this tab reads anew. Its results named the old pages.
+    search_anew: Option<crate::search::Query>,
     /// The generation of the pages an opening view reads, until it joins their document.
     joins_at: Option<u64>,
     pub history: History,
@@ -791,12 +809,13 @@ impl Viewer {
         self.tab.shared = Some(shared);
     }
 
-    pub fn shows(&self, grant: &crate::application::grant::Grant, cx: &gpui::App) -> bool {
+    pub fn shows(&self, grant: &Grant, cx: &gpui::App) -> bool {
         if let Some(shared) = self.owner() {
             return shared.read(cx).shows(grant);
         }
         if let Some(cold) = &self.tab.cold {
-            return crate::store::fsio::same_file(&cold.path, &grant.path);
+            // It reads the file as it is now when it wakes.
+            return grant.names(&cold.path);
         }
         !self.tab.settled
             && self
@@ -804,9 +823,80 @@ impl Viewer {
                 .restoring
                 .as_ref()
                 .and_then(|tab| tab.source_ref.as_deref())
-                .is_some_and(|path| {
-                    crate::store::fsio::same_file(std::path::Path::new(path), &grant.path)
-                })
+                .is_some_and(|path| grant.names(std::path::Path::new(path)))
+    }
+
+    /// Whether this tab shows only what it read from the chosen file, which can have changed since without
+    /// a trace. It then reads the file anew. One in the middle of something keeps what it shows.
+    pub(crate) fn is_unproved(&self, grant: &Grant, cx: &gpui::App) -> bool {
+        self.tab.attached
+            && !self.is_eviction_protected(cx)
+            && self.owner().is_some_and(|shared| {
+                let shared = shared.read(cx);
+                shared.is_only_opened() && shared.standing(grant) == Standing::Unproven
+            })
+    }
+
+    /// Shows the file as `opened` has just read it, at the same place. What belonged to the pages read
+    /// before goes with them: the selection, the results of a search and the undo history.
+    pub(crate) fn read_anew(&mut self, opened: super::Opened, cx: &mut Context<Self>) {
+        let count = opened.pages.len();
+        let query = self.query_to_repeat();
+        let mut view = match self.tab.cold.take() {
+            Some(cold) => {
+                self.ledger.set_hidden(false);
+                cold.view
+            }
+            None => self.capture_view(true),
+        };
+        let lost_pages = view.fit(count);
+        let history = std::mem::take(&mut view.history);
+        self.close(cx);
+        self.rail.selection = Default::default();
+        self.tab.history = history;
+        self.tab.pending_view = Some(view);
+        self.tab.lost_pages = lost_pages;
+        self.tab.search_anew = query;
+        self.options.file = Some(opened.path.clone());
+        self.next_document += 1;
+        self.record(json!({"event": "read-anew", "pages": count}));
+        self.opened(self.next_document, Ok(opened), cx);
+        cx.notify();
+    }
+
+    fn query_to_repeat(&self) -> Option<crate::search::Query> {
+        let found = self.found()?;
+        (!found.cancelled && !found.query.text.is_empty()).then(|| found.query.clone())
+    }
+
+    pub(crate) fn tell_unreadable(&mut self, cx: &mut Context<Self>) {
+        self.editor.feedback_key("errors.file.noLongerReadable");
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn go_and_select_for_test(&mut self, page: usize) {
+        self.jump(page);
+        self.rail.selection.pages = [page].into();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_for_test(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_search(window, cx);
+        self.run_search(text, cx);
+    }
+
+    /// The page shown, how many are selected, and what the tab says.
+    #[cfg(test)]
+    pub(crate) fn place_and_notice_for_test(&self) -> (usize, usize, Option<String>) {
+        let notice = self.editor.notice_json();
+        let said = notice["key"].as_str().map(str::to_owned);
+        (self.page, self.rail.selection.pages.len(), said)
     }
 
     pub fn settled(&self) -> bool {
@@ -1200,9 +1290,21 @@ impl Viewer {
         };
         // Another program changed the file while this tab was cold. The annotations and the undo
         // history of the old version do not fit the new pages, so the file opens as a new document.
-        let replaced = slept_at.is_some_and(|revision| revision != document.revision);
+        let unproved = || {
+            self.shared().is_some_and(|shared| {
+                let shared = shared.read(cx);
+                shared.is_only_opened() && shared.standing(&document.grant) != Standing::Same
+            })
+        };
+        let replaced = slept_at.is_some_and(|revision| revision != document.revision || unproved());
         if replaced {
-            let history = std::mem::take(&mut self.tab.history);
+            let count = document.pages.len();
+            self.tab.search_anew = self.query_to_repeat();
+            let mut history = std::mem::take(&mut self.tab.history);
+            history.follow(&|page| page.clamp(1, count.max(1)));
+            if let Some(view) = &mut self.tab.pending_view {
+                self.tab.lost_pages = view.fit(count);
+            }
             self.detach(false, cx);
             self.tab.history = history;
             self.reset_editor(cx);
@@ -1218,12 +1320,7 @@ impl Viewer {
                 .tab
                 .shared
                 .clone()
-                .or_else(|| {
-                    // A linked view can still show the old version.
-                    (!replaced)
-                        .then(|| document::find(&grant, from_disk, cx))
-                        .flatten()
-                })
+                .or_else(|| document::find(&grant, from_disk, cx))
                 .unwrap_or_else(|| {
                     let edits = document.edits.clone();
                     let revision = document.revision.to_string();
@@ -1319,6 +1416,12 @@ impl Viewer {
             self.editor.restore_note(note, cx);
             self.follow_note_draft(None, cx);
             self.hide_edited_label();
+        }
+        if let Some(query) = self.tab.search_anew.take() {
+            self.search_from(query, None, cx);
+        }
+        if std::mem::take(&mut self.tab.lost_pages) {
+            self.editor.feedback_key("errors.file.fewerPages");
         }
         self.tab.restoring = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);

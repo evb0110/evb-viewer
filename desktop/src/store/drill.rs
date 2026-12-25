@@ -85,6 +85,7 @@ pub mod testing {
         static HOOKS: RefCell<HashMap<String, Hook>> = RefCell::new(HashMap::new());
         static SEEN: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
         static CLOCK_STANDS: Cell<bool> = const { Cell::new(false) };
+        static IS_NOW: Cell<bool> = const { Cell::new(false) };
         static READ: Cell<u64> = const { Cell::new(0) };
         static HAS_NO_IDS: Cell<bool> = const { Cell::new(false) };
         static LATER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
@@ -127,6 +128,16 @@ pub mod testing {
     /// Every change of a file falls into one step of the volume's clock, until `clear`.
     pub fn stop_clock() {
         CLOCK_STANDS.set(true);
+    }
+
+    /// As `stop_clock`, and that step is now.
+    pub fn stop_clock_now() {
+        stop_clock();
+        IS_NOW.set(true);
+    }
+
+    pub fn is_now() -> bool {
+        IS_NOW.get()
     }
 
     /// The volume gives its files no id, until `clear`.
@@ -179,6 +190,7 @@ pub mod testing {
 
     pub fn clear() {
         CLOCK_STANDS.set(false);
+        IS_NOW.set(false);
         HAS_NO_IDS.set(false);
         LATER.set(Duration::ZERO);
         CLOCK_IS_SLOW.set(false);

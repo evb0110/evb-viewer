@@ -1063,6 +1063,11 @@ impl DocumentDirectory {
         self.baseline_copy().map(Original::Copy)
     }
 
+    /// What is known of the baseline's bytes, to tell a file that only looks like it.
+    pub fn known_bytes(&self) -> Option<publication::Original> {
+        publication::Original::of_version(self.manifest.baseline.as_deref()).or(self.original())
+    }
+
     /// The `content-v2` fact of the baseline's bytes, where it was noted.
     fn known_content(&self) -> Option<&str> {
         let baseline = self.manifest.baseline.as_deref();
