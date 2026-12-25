@@ -202,7 +202,9 @@ fn labels_from_catalog(value: &Value, total: u32) -> Option<Vec<LabelRange>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Opening(pub Option<u32>);
 
-#[derive(Clone, Debug, PartialEq, Default)]
+/// `Eq` lets two `Arc`s of the same state compare by pointer: every tab asks on each frame whether it is
+/// unsaved, and a bookmark tree can be large.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Metadata {
     pub labels: Option<Vec<LabelRange>>,
     pub bookmarks: Option<Vec<Value>>,
@@ -542,6 +544,15 @@ mod tests {
             .mutations(&read, 4, "Untitled")
             .is_empty()
         );
+    }
+
+    #[test]
+    fn shared_states_compare_by_pointer() {
+        // `Arc` skips the comparison of its contents only for a type that is `Eq`.
+        fn compares_by_pointer<T: Eq>(_: &std::sync::Arc<T>) {}
+        let store = MetadataStore::default();
+        compares_by_pointer(&store.current);
+        assert!(!store.dirty());
     }
 
     #[test]

@@ -979,12 +979,12 @@ impl Layer {
     /// True once a non-empty selection is ready to copy, either completely in
     /// memory or backed by deferred/whole-document pages streamed on Copy.
     pub fn has_selection(&self) -> bool {
-        if !self.selected().is_empty() {
-            return true;
-        }
         let Some((a, b)) = self.range.filter(|(a, b)| a != b) else {
             return false;
         };
+        if self.holds_selected_text(a.min(b), a.max(b)) {
+            return true;
+        }
         if self.streamed_all {
             return true;
         }
@@ -992,6 +992,34 @@ impl Layer {
         let has_deferred = self.deferred.iter().any(|p| span.contains(p))
             || self.retained_text_bytes() >= RETAINED_TEXT_BYTES;
         has_deferred && self.missing().next().is_none()
+    }
+
+    /// Whether `selected` finds text. The controls ask on every frame, so the pages between the ends,
+    /// which are selected whole, are not sliced and get no quads.
+    fn holds_selected_text(&self, first: End, last: End) -> bool {
+        let mut found = false;
+        for number in first.page..=last.page {
+            let Some(text) = self.resident(number) else {
+                return false;
+            };
+            found |= if number == first.page || number == last.page {
+                let Some(selected) = self.slice_page(text, number, first, last) else {
+                    return false;
+                };
+                !selected.text.is_empty()
+            } else {
+                text.end_offset() > 0
+            };
+        }
+        found
+    }
+
+    /// The text of a page, while it is placed or the selection keeps it.
+    fn resident(&self, number: usize) -> Option<&Inventory> {
+        match self.pages.get(&number).map(|p| &p.state) {
+            Some(State::Ready(text)) => Some(text.as_ref()),
+            _ => self.retained.get(&number).map(Arc::as_ref),
+        }
     }
 
     /// Selects the text of every page whose text is here, in order.
@@ -1101,12 +1129,8 @@ impl Layer {
         let (first, last) = (a.min(b), a.max(b));
         let mut result = Vec::new();
         for number in first.page..=last.page {
-            let text = match self.pages.get(&number).map(|p| &p.state) {
-                Some(State::Ready(text)) => text,
-                _ => match self.retained.get(&number) {
-                    Some(text) => text,
-                    None => return Vec::new(),
-                },
+            let Some(text) = self.resident(number) else {
+                return Vec::new();
             };
             let Some(selected) = self.slice_page(text, number, first, last) else {
                 return Vec::new();
@@ -1125,12 +1149,7 @@ impl Layer {
             return CopyPlan::Empty;
         };
         let (first, last) = (a.min(b), a.max(b));
-        let lookup = |number: usize| -> Option<&Inventory> {
-            match self.pages.get(&number).map(|p| &p.state) {
-                Some(State::Ready(text)) => Some(text.as_ref()),
-                _ => self.retained.get(&number).map(Arc::as_ref),
-            }
-        };
+        let lookup = |number: usize| self.resident(number);
 
         let needs_stream = self.streamed_all
             || (first.page..=last.page).any(|number| {
