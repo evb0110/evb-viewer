@@ -1041,7 +1041,7 @@ impl DocumentDirectory {
     /// Fails where it cannot, and when the destination no longer holds the baseline.
     pub fn clone_destination(&mut self) -> Result<(), StoreError> {
         self.admit()?;
-        if self.manifest.current.is_some() || self.commit_finished_copy()?.is_some() {
+        if self.manifest.current.is_some() || self.commit_finished_copy(false)?.is_some() {
             return Ok(());
         }
         let name = format!("r1.{}", self.manifest.ext);
@@ -1054,7 +1054,7 @@ impl DocumentDirectory {
     /// As `clone_destination`, with a copy of the baseline's bytes the caller made at `copy_path`.
     pub fn adopt_copy(&mut self, copy: &Path) -> Result<(), StoreError> {
         self.admit()?;
-        if self.manifest.current.is_some() || self.commit_finished_copy()?.is_some() {
+        if self.manifest.current.is_some() || self.commit_finished_copy(false)?.is_some() {
             return Ok(());
         }
         let name = format!("r1.{}", self.manifest.ext);
@@ -1552,9 +1552,11 @@ impl DocumentDirectory {
     }
 
     /// A document that still waits for its takeover uses that copy where it needs one of the opened bytes.
-    /// On a failure the copy stays.
-    fn commit_finished_copy(&mut self) -> Result<Option<Revision>, StoreError> {
-        let copy = self.finished_copy().filter(|copy| copy.witness.is_some());
+    /// `as_it_is`: bytes the destination got after the document was opened serve too. On a failure the copy stays.
+    fn commit_finished_copy(&mut self, as_it_is: bool) -> Result<Option<Revision>, StoreError> {
+        let copy = self
+            .finished_copy()
+            .filter(|copy| as_it_is || copy.witness.is_some());
         if let Some(copy) = &copy {
             self.commit(self.manifest.with_taken_copy(copy.clone()))?;
         }
@@ -1563,17 +1565,20 @@ impl DocumentDirectory {
 
     /// Copies the destination after a note of its bytes. A destination that cannot be read changes nothing.
     fn copy_noted(&mut self, destination: &Path) -> Result<Revision, StoreError> {
+        let content = witness::content_of_path(destination, file_len(destination)?)?;
+        // After the read, so bytes that changed meanwhile do not count as the opened ones.
         let fact = publication::witness(destination, false)?;
         let opened = witness::same(fact.as_deref(), self.manifest.baseline.as_deref());
-        let content = witness::content_of_path(destination, file_len(destination)?)?;
         if self.manifest.being_taken() != Some((content.as_str(), opened)) {
             self.commit(self.manifest.taking(&content, opened))?;
         }
         let file = format!("r1.{}", self.manifest.ext);
-        let created = self.create_from_destination(&file, true, false)?;
-        let created = created.ok_or_else(|| {
-            StoreError::Invalid("the destination changed while it was copied".into())
-        })?;
+        // The destination is not looked at again: it can be gone, and the note alone tells whether the copy
+        // is whole. On a failure the copy stays for the next start.
+        let created = Created {
+            witness: self.manifest.baseline.clone().filter(|_| opened),
+            ..self.create_revision_file(&file, Source::Path(destination), false)?
+        };
         Ok(self.first_revision(file, created))
     }
 
@@ -1660,7 +1665,7 @@ impl DocumentDirectory {
             )));
         }
         let name = format!("r1.{}", self.manifest.ext);
-        if let Some(copy) = self.commit_finished_copy()? {
+        if let Some(copy) = self.commit_finished_copy(as_it_is)? {
             return Ok(Some(copy));
         }
         let Some(created) = self.create_from_destination(&name, as_it_is, false)? else {
@@ -1694,7 +1699,7 @@ impl DocumentDirectory {
         };
         let result = self.commit(next);
         if self.manifest.current.is_none() {
-            let _ = fsio::remove(&self.dir.join(&current.file));
+            self.discard_copy(&current.file);
         }
         result?;
         Ok(current)
@@ -1721,13 +1726,10 @@ impl DocumentDirectory {
             Source::Path(&destination)
         };
         let created = self.create_revision_file(name, source, false)?;
-        let discard = |this: &Self| {
-            let _ = fsio::remove(&this.dir.join(name));
-        };
         let after = match publication::witness(&destination, false) {
             Ok(after) => after,
             Err(error) => {
-                discard(self);
+                self.discard_copy(name);
                 return Err(error.into());
             }
         };
@@ -1738,8 +1740,16 @@ impl DocumentDirectory {
                 witness: if unchanged { baseline } else { None },
             }));
         }
-        discard(self);
+        self.discard_copy(name);
         Ok(None)
+    }
+
+    /// Deletes the unfinished revision file `name`. While a takeover is open its copy stays: it can be the
+    /// only one, and the note tells whether it is whole.
+    fn discard_copy(&self, name: &str) {
+        if self.manifest.taken_file().as_deref() != Some(name) {
+            let _ = fsio::remove(&self.dir.join(name));
+        }
     }
 
     /// Recovery step 3, also run before every Save: settles each publish whose outcome is unknown, adopting
@@ -2176,6 +2186,8 @@ impl DocumentDirectory {
                     file.sync_all()?;
                 }
             }
+            #[cfg(test)]
+            drill::point("revision-directory-sync")?;
             fsio::sync_dir(&self.dir)?;
             let length = file_len(&path)?;
             let witness = match (with_witness, hashed) {
@@ -2186,7 +2198,7 @@ impl DocumentDirectory {
             Ok(Created { length, witness })
         })();
         if created.is_err() {
-            let _ = fsio::remove(&path);
+            self.discard_copy(name);
         }
         Ok(created?)
     }

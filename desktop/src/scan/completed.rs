@@ -278,7 +278,11 @@ impl Takeover<'_> {
         )
         .and_then(|mut document| document.leave_destination());
         if let Err(error) = made {
-            if path.is_file() {
+            if holds_unsaved_work(self.store.root(), &id) {
+                // Its bytes are here already, and the old file can be gone by the next start. From now on it is
+                // like a copy the old app had open.
+                self.copies.entry(path.to_path_buf()).or_default().push(id);
+            } else if path.is_file() {
                 let _ = DocumentDirectory::remove_leftover(self.store, &id);
             }
             return Err(error);
@@ -299,9 +303,16 @@ impl Takeover<'_> {
             // It counts once it has left its destination.
             return Ok(id.clone());
         }
-        let id = self.create(path)?;
-        self.brought.insert(path.to_path_buf());
-        Ok(id)
+        match self.create(path) {
+            Ok(id) => {
+                self.brought.insert(path.to_path_buf());
+                Ok(id)
+            }
+            Err(error) => {
+                let kept = self.copies.get(path).and_then(|ids| ids.first());
+                kept.cloned().ok_or(error)
+            }
+        }
     }
 
     /// Gives every tab that shows a result without a sound copy of its own a document of the store. After a

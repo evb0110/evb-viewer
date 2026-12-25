@@ -451,6 +451,72 @@ fn a_copy_a_stopped_start_did_not_commit_comes_back_without_the_old_file() {
     }
 }
 
+/// The old file goes right after the copy, or the store's folder cannot be flushed. The copy is whole, so it
+/// stays, and the document needs the old file no more.
+#[test]
+fn a_whole_copy_stays_when_the_start_goes_wrong_right_after_it() {
+    for case in ["open", "drafts", "quit"] {
+        for gone in [true, false] {
+            let name = format!("{case} {gone}");
+            let old = old(case, false);
+            let file = old.file.clone();
+            hooks::on("revision-directory-sync", move || {
+                if gone {
+                    let _ = std::fs::remove_file(&file);
+                    return Ok(());
+                }
+                Err(std::io::Error::other("the folder cannot be flushed"))
+            });
+            bring_in_from(&old.profile, &old.temp, &old.checkpoints);
+            hooks::clear();
+            if !gone {
+                std::fs::remove_file(&old.file).unwrap();
+            }
+            for _ in 0..2 {
+                old.assert_unsaved(&old.start(), 1, &name);
+            }
+        }
+    }
+}
+
+/// Another program writes the old file between the note and the copy, and then the file goes. Nobody knows
+/// whose bytes the copy has: it stays and is never shown.
+#[test]
+fn a_copy_of_a_file_that_changed_meanwhile_stays_and_is_not_shown() {
+    for case in ["open", "quit"] {
+        let old = old(case, false);
+        let other = crate::whiteboard::build_blank_pdf(7);
+        let (file, bytes) = (old.file.clone(), other.clone());
+        // The document of a result without one is made first.
+        let mut before_note = usize::from(case == "quit");
+        hooks::on("commit", move || {
+            if before_note == 0 && file.exists() {
+                std::fs::write(&file, &bytes).unwrap();
+            }
+            before_note = before_note.saturating_sub(1);
+            Ok(())
+        });
+        let file = old.file.clone();
+        hooks::on("revision-directory-sync", move || {
+            let _ = std::fs::remove_file(&file);
+            Ok(())
+        });
+        bring_in_from(&old.profile, &old.temp, &old.checkpoints);
+        hooks::clear();
+        assert!(!old.file.exists(), "{case}");
+        let documents = old.checkpoints.store.root().join("documents");
+        let id = fsio::list(&documents).unwrap().remove(0);
+        for _ in 0..2 {
+            let restore = old.start();
+            for recovered in restore.recovered.into_values().flatten() {
+                assert!(recovered.edits.working().is_none(), "{case}");
+            }
+            let copy = std::fs::read(documents.join(&id).join("r1.pdf")).unwrap();
+            assert_eq!(copy, other, "{case}");
+        }
+    }
+}
+
 /// Bytes that are not those the note names are never shown as the result. They stay while nothing else
 /// holds it, and the old file replaces them.
 #[test]
