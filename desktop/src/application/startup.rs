@@ -200,11 +200,18 @@ const UNSEEN: Duration = Duration::from_secs(3);
 /// Asks with a desktop helper. None if the user saw nothing, as the helper is
 /// missing, hangs, crashed or has no display: then it cannot even tell its version.
 /// Escape also ends with an error, but is an answer.
+/// Without a `bus` that answers it is told of none: it would wait for it before its window.
 #[cfg(target_os = "linux")]
-fn helper(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Option<i32> {
+fn helper(program: impl AsRef<std::ffi::OsStr>, args: &[&str], bus: bool) -> Option<i32> {
     use std::process::{Command, Stdio};
-    let program = program.as_ref();
-    let mut version = Command::new(program)
+    let command = || {
+        let mut command = Command::new(program.as_ref());
+        if !bus {
+            command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null");
+        }
+        command
+    };
+    let mut version = command()
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -222,11 +229,14 @@ fn helper(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Option<i32> {
             None => thread::sleep(Duration::from_millis(10)),
         }
     };
-    works.then(|| Command::new(program).args(args).status().ok()?.code())?
+    works.then(|| command().args(args).status().ok()?.code())?
 }
 
 #[cfg(target_os = "linux")]
 fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
+    let bus = zbus::connection::Builder::session()
+        .and_then(session_bus)
+        .is_ok();
     // Return presses kdialog's "yes" button, so that one has to be Quit.
     let answer = helper(
         "kdialog",
@@ -240,6 +250,7 @@ fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
             "--warningyesno",
             question,
         ],
+        bus,
     );
     if let Some(code) = answer {
         return code == 1;
@@ -259,6 +270,7 @@ fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
             "--text",
             question,
         ],
+        bus,
     ) == Some(0)
 }
 
@@ -294,11 +306,17 @@ fn dialog(title: &str, description: &str) {
         "--text",
         description,
     ];
+    let bus = zbus::connection::Builder::session().and_then(session_bus);
+    let answers = bus.is_ok();
     // All helpers are optional. The first one that the user saw is the last.
-    if helper("kdialog", &["--title", title, "--error", description]).is_none()
-        && helper("zenity", &zenity).is_none()
-        && let Err(error) =
-            zbus::connection::Builder::session().and_then(|bus| notify(bus, title, description))
+    if helper(
+        "kdialog",
+        &["--title", title, "--error", description],
+        answers,
+    )
+    .is_none()
+        && helper("zenity", &zenity, answers).is_none()
+        && let Err(error) = bus.and_then(|bus| notify(bus, title, description))
     {
         stderr_line!("Could not show the message: {error}");
         crate::app_log::flush();
@@ -309,47 +327,52 @@ fn dialog(title: &str, description: &str) {
     }
 }
 
-/// A desktop notification that stays until the user closes it. A session bus or
-/// service that does not answer is left behind on its thread.
+/// A bus or service that does not answer is left behind on its thread.
 #[cfg(target_os = "linux")]
-fn notify(
-    bus: zbus::connection::Builder<'static>,
-    title: &str,
-    description: &str,
-) -> zbus::Result<()> {
-    use std::{collections::HashMap, sync::mpsc};
+fn answer<T: Send + 'static>(
+    call: impl Future<Output = zbus::Result<T>> + Send + 'static,
+) -> zbus::Result<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || tx.send(futures_lite::future::block_on(call)));
+    rx.recv_timeout(UNSEEN)
+        .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut).into()))
+}
+
+#[cfg(target_os = "linux")]
+fn session_bus(address: zbus::connection::Builder<'static>) -> zbus::Result<zbus::Connection> {
+    answer(async { address.build().await })
+}
+
+/// A desktop notification that stays until the user closes it.
+#[cfg(target_os = "linux")]
+fn notify(bus: zbus::Connection, title: &str, description: &str) -> zbus::Result<()> {
+    use std::collections::HashMap;
     use zbus::zvariant::Value;
     let title = title.to_owned();
     // The text may hold markup.
     let text = description.replace('&', "&amp;").replace('<', "&lt;");
-    let call = async move {
+    answer(async move {
         let critical = HashMap::from([("urgency", Value::from(2_u8))]);
         let name = "org.freedesktop.Notifications";
-        bus.build()
-            .await?
-            .call_method(
-                Some(name),
-                "/org/freedesktop/Notifications",
-                Some(name),
-                "Notify",
-                &(
-                    crate::version::product_name(),
-                    0_u32,
-                    "evb-viewer",
-                    title.as_str(),
-                    text.as_str(),
-                    [""; 0].as_slice(),
-                    critical,
-                    0_i32,
-                ),
-            )
-            .await?;
+        bus.call_method(
+            Some(name),
+            "/org/freedesktop/Notifications",
+            Some(name),
+            "Notify",
+            &(
+                crate::version::product_name(),
+                0_u32,
+                "evb-viewer",
+                title.as_str(),
+                text.as_str(),
+                [""; 0].as_slice(),
+                critical,
+                0_i32,
+            ),
+        )
+        .await?;
         Ok(())
-    };
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || tx.send(futures_lite::future::block_on(call)));
-    rx.recv_timeout(UNSEEN)
-        .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut).into()))
+    })
 }
 
 /// On a thread of its own, as the modal call would otherwise run the messages of
@@ -510,9 +533,9 @@ mod tests {
                 .arg(&program)
                 .status();
             assert!(written.unwrap().success());
-            assert_eq!(helper(&program, &["--error"]), answer, "{name}");
+            assert_eq!(helper(&program, &["--error"], true), answer, "{name}");
         }
-        assert_eq!(helper(folder.path().join("missing"), &[]), None);
+        assert_eq!(helper(folder.path().join("missing"), &[], true), None);
     }
 
     #[cfg(target_os = "linux")]
@@ -525,7 +548,7 @@ mod tests {
         let address = format!("unix:path={}", socket.display());
         let bus = zbus::connection::Builder::address(address.as_str()).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        thread::spawn(move || tx.send(notify(bus, "title", "description").is_err()));
+        thread::spawn(move || tx.send(session_bus(bus).is_err()));
         assert_eq!(rx.recv_timeout(UNSEEN * 3), Ok(true));
     }
 
