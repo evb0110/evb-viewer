@@ -1,0 +1,20 @@
+desktop/src/pilot_edit/page_process_tests.rs
+  s_82d9e1180e1f86::t_273ae62810a811 4606-4607,4609-4665,4673-4760
+  s_82d9e1180e1f86::t_a390eca41f8956 4608,4666-4670
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "b2943d6669872873c933fad7f5df0e11a217cc75",
+  "prompts": {},
+  "sessions": {
+    "s_82d9e1180e1f86": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c9a97621-9b0d-4611-a0f0-91dbc82713c5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
