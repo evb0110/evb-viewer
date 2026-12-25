@@ -1,0 +1,59 @@
+packages/i18n-app/messages/ru.ts
+  ai_agent 2708,2750-2752
+packages/i18n-app/messages/it.ts
+  ai_agent 2660-2661,2702-2704
+desktop/src/store/mod.rs
+  s_fb7e263c258a8e::t_52240de3a3593f 129-130,152,154,156-157,160,172,178
+packages/i18n-app/messages/pt.ts
+  ai_agent 2665-2666,2707-2709
+desktop/src/store/installed/tests.rs
+  s_fb7e263c258a8e::t_52240de3a3593f 53-59,61,65,155,162-235
+desktop/src/profile_inspect.rs
+  s_fb7e263c258a8e::t_52240de3a3593f 604
+packages/i18n-app/messages/de.ts
+  ai_agent 2697-2698,2741-2743
+desktop/src/application/instance.rs
+  s_fb7e263c258a8e::t_f683bd8fd32252 156,163-169,177,231-235
+desktop/src/store/installed/left_out.rs
+  s_fb7e263c258a8e::t_52240de3a3593f 5-6,37-38,77,83,87-90,111,129-134,140,159-163,173-175
+packages/i18n-app/messages/nl.ts
+  ai_agent 2662-2663,2705-2707
+desktop/src/application/instance/predecessor.rs
+  ai_agent 18-22,50-55,78,81,99,110,117,238-240,242,247,250-295,300-302,305,308,310-312,314-318,321-328,332-350,361,364-377,387-389,402,493-571,575,634,643,651,653,658,688,728,738,747
+desktop/tests/startup.rs
+  ai_agent 40-71
+desktop/src/store/installed.rs
+  ai_agent 77
+  s_fb7e263c258a8e::t_52240de3a3593f 6,10-15,23,27,75-76,78-134,140-144,146,158,174-181,188-189,231,236,240-242,321-324,333-338,340-345
+packages/i18n-app/messages/en.ts
+  ai_agent 2609,2650-2652
+packages/i18n-app/messages/es.ts
+  ai_agent 2646-2647,2688-2690
+desktop/src/application/startup.rs
+  s_fb7e263c258a8e::t_52240de3a3593f 44-45,85
+  s_fb7e263c258a8e::t_f683bd8fd32252 82-84,86-167
+desktop/Cargo.toml
+  s_fb7e263c258a8e::t_f683bd8fd32252 79
+desktop/src/store/installed/lock.rs
+  s_fb7e263c258a8e::t_52240de3a3593f 1-54
+packages/i18n-app/messages/fr.ts
+  ai_agent 2679-2680,2723-2725
+packages/i18n-app/messages/ptBr.ts
+  ai_agent 2659-2660,2702-2704
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "be2a4a8bb51e0691f5df8f22a7a725eed6ac4e8e",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
