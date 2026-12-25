@@ -78,8 +78,8 @@ fn resolve(profile: &Path, state: &Path) -> io::Result<PathBuf> {
     fsio::assert_no_symlink(&root)?;
     match fs::symlink_metadata(&marker) {
         Ok(meta) if meta.is_file() && meta.len() <= 64 * 1024 => {
-            // A power cut can leave this late hint empty. Then it says nothing,
-            // as when it is missing.
+            // A power cut can leave this late hint empty. One that does not name
+            // a profile says nothing, as when it is missing.
             let stored = serde_json::from_slice::<Owner>(&fs::read(&marker)?);
             if stored.is_ok_and(|stored| {
                 stored.namespace != namespace
@@ -165,12 +165,15 @@ fn prepare_in(
         Channel::Nightly => "nightly",
         Channel::Stable => "stable",
     };
-    let existing = match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.is_file() && meta.len() <= 64 * 1024 => {
-            // It never lets a start skip the inspection, so a damaged or
-            // foreign one is only replaced.
-            serde_json::from_slice::<Receipt>(&fs::read(&path)?)
-                .ok()
+    // It never lets a start skip the inspection. One that is damaged, foreign
+    // or not even a file is set aside below and written again.
+    let (existing, unusable) = match fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            let bytes = (meta.is_file() && meta.len() <= 64 * 1024)
+                .then(|| fs::read(&path))
+                .transpose()?;
+            let receipt = bytes
+                .and_then(|bytes| serde_json::from_slice::<Receipt>(&bytes).ok())
                 .filter(|previous| {
                     previous.schema == 1
                         && previous.store_format == 1
@@ -179,10 +182,11 @@ fn prepare_in(
                         && previous.channel == channel
                         && previous.product == "EVB Viewer"
                         && previous.exclusive
-                })
+                });
+            let unusable = receipt.is_none();
+            (receipt, unusable)
         }
-        Ok(_) => return Err(fsio::invalid("invalid profile activation record")),
-        Err(error) if fsio::is_missing(&error) => None,
+        Err(error) if fsio::is_missing(&error) => (None, false),
         Err(error) => return Err(error),
     };
     let checked = inspection::inspect(&root)?;
@@ -210,6 +214,9 @@ fn prepare_in(
         checkpoints_checked: checked.checkpoints,
         restored_documents: None,
     });
+    if unusable {
+        crate::shell::settings::quarantine_corrupt_file(&path)?;
+    }
     if !recorded {
         fsio::write_atomic(&path, &serde_json::to_vec(&receipt)?)?;
     }
@@ -294,7 +301,7 @@ mod namespace_tests {
             assert!(!root.exists());
         }
         // Cut short by a power cut, or filled with zeros.
-        for damaged in [&b""[..], b"{", b"\0\0\0\0"] {
+        for damaged in [&b""[..], b"{", b"\0\0\0\0", b"{}"] {
             fs::write(&marker, damaged).unwrap();
             assert_eq!(resolve(&profile, &state).unwrap(), root);
             assert_eq!(fs::read(&marker).unwrap(), damaged);

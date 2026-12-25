@@ -387,17 +387,35 @@ fn a_window_naming_a_directory_that_is_gone_carries_the_rest_over() {
 }
 
 #[test]
-fn a_damaged_activation_record_is_replaced_and_never_stops_a_start() {
+fn an_unusable_activation_record_is_set_aside_and_never_stops_a_start() {
     let copy = Copy::new();
     copy.document("book");
     copy.window("one", &["book"]);
-    fs::create_dir_all(copy.record.parent().unwrap()).unwrap();
+    let folder = copy.record.parent().unwrap();
+    fs::create_dir_all(folder).unwrap();
+    let aside = || {
+        let mut kept = Vec::new();
+        for name in fsio::list(folder).unwrap() {
+            if name.ends_with(".corrupt") {
+                kept.push(folder.join(name));
+            }
+        }
+        kept
+    };
     for damaged in [&b""[..], b"\0\0\0\0", br#"{"schema":9}"#] {
         fs::write(&copy.record, damaged).unwrap();
         copy.open().unwrap().unwrap().ready(1).unwrap();
         let receipt: Receipt = serde_json::from_slice(&fs::read(&copy.record).unwrap()).unwrap();
         assert_eq!(receipt.restored_documents, Some(1));
+        let kept = aside();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read(&kept[0]).unwrap(), damaged);
+        fs::remove_file(&kept[0]).unwrap();
     }
+    fs::remove_file(&copy.record).unwrap();
+    fs::create_dir(&copy.record).unwrap();
+    copy.open().unwrap().unwrap().ready(1).unwrap();
+    assert!(copy.record.is_file() && aside()[0].is_dir());
 }
 
 #[test]
