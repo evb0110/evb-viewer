@@ -1,5 +1,10 @@
-//! Separately signed macOS update helper (docs/gpui-migration.md D18, 13.1
-//! "Native to native on macOS").
+//! The process that replaces the app's own files on macOS and Linux
+//! (docs/gpui-migration.md D18, 13.1 "Native to native on macOS").
+//!
+//! On Linux it lies beside the app in the package. polkit starts it as root
+//! with `--install`, and the app starts it as the user with `--relaunch` and
+//! its staging directory; [`evb_updater::linux`] describes both. The rest of
+//! this text is about macOS, where it is signed separately.
 //!
 //! The app copies this executable out of `Contents/MacOS` into the selector's
 //! staging directory, writes `handoff.json` beside it and starts it as
@@ -74,6 +79,12 @@ mod embedded {
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     match (args.next(), args.next()) {
+        #[cfg(target_os = "linux")]
+        (Some(flag), None) if flag == "--install" => evb_updater::linux::install(),
+        #[cfg(target_os = "linux")]
+        (Some(flag), Some(staging)) if flag == "--relaunch" => {
+            evb_updater::linux::relaunch(staging.as_ref())
+        }
         (Some(flag), None) if flag == "--handoff" => run(Mode::Handoff),
         (Some(flag), None) if flag == "--recover" => run(Mode::Recover),
         (Some(flag), None) if flag == "--build-info" => {
@@ -94,7 +105,7 @@ fn main() -> ExitCode {
 #[cfg(target_os = "macos")]
 const HANDOFF_SCHEMA: u32 = evb_updater::macos::HANDOFF_SCHEMA;
 #[cfg(not(target_os = "macos"))]
-const HANDOFF_SCHEMA: u32 = 1;
+const HANDOFF_SCHEMA: u32 = evb_updater::linux::HANDOFF_SCHEMA;
 
 enum Mode {
     Handoff,
@@ -207,6 +218,6 @@ fn run(mode: Mode) -> ExitCode {
 
 #[cfg(not(target_os = "macos"))]
 fn run(_mode: Mode) -> ExitCode {
-    eprintln!("evb-update-helper only runs on macOS.");
+    eprintln!("evb-update-helper has no such handoff on this system.");
     ExitCode::from(USAGE)
 }

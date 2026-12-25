@@ -351,10 +351,14 @@ impl Document {
         width: u32,
         height: u32,
         pixels: Vec<u8>,
+        partial: bool,
         ledger: &mut Ledger,
     ) -> Result<Option<TileKey>, Error> {
         match self.tiles.delivered(generation, true, ledger) {
             Delivery::Ready(key) => {
+                if partial {
+                    self.tiles.note_damaged(&key);
+                }
                 let prepared = if key.rect[2] == width && key.rect[3] == height {
                     image::RgbaImage::from_raw(width, height, pixels)
                         .ok_or_else(|| {
@@ -575,6 +579,8 @@ struct Frame {
     /// so a page waiting on tiles is never mistaken for a blank book page.
     shell_labels: Vec<(Bounds<Pixels>, gpui::SharedString)>,
     refused: Vec<(u32, Bounds<Pixels>)>,
+    /// Pages that are painted, but miss rows of a damaged picture.
+    damaged: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
     /// `images` show the page before a turn. Everything placed by the new
     /// page's geometry (marks, annotations, notices) waits for its picture.
@@ -1496,7 +1502,9 @@ impl Viewer {
                 {
                     // GPUI images are BGRA; the engine sends straight RGBA.
                     match &mut reply {
-                        Ok(Reply::Tile(tile)) => rgba_to_bgra(&mut tile.pixels),
+                        Ok(Reply::Tile(tile) | Reply::PartialTile(tile)) => {
+                            rgba_to_bgra(&mut tile.pixels)
+                        }
                         Ok(Reply::DjvuTile(tile)) => rgba_to_bgra(&mut tile.pixels),
                         _ => {}
                     }
@@ -1601,6 +1609,20 @@ impl Viewer {
                 }
                 return;
             }
+            // The disk cache cannot say that rows are missing.
+            Ok(Reply::PartialTile(tile))
+                if document
+                    .idle_preview_in_flight
+                    .as_ref()
+                    .is_some_and(|(gen_id, _)| *gen_id == tile.generation) =>
+            {
+                let (_, key) = document.idle_preview_in_flight.take().expect("matched");
+                document.preview_warm_failed_pages.insert(key.page);
+                if self.can_warm_preview_cache(cx) {
+                    self.schedule_preview_warm(crate::preview_cache::PAGE_PACE_DELAY, cx);
+                }
+                return;
+            }
             Ok(Reply::Failed {
                 generation: Some(gen_id),
                 error,
@@ -1623,8 +1645,11 @@ impl Viewer {
         }
         let mut tile_reply = false;
         let mut uploaded_tile: Option<TileKey> = None;
+        let partial = matches!(reply, Ok(Reply::PartialTile(_)));
         let result = match reply {
-            Ok(Reply::Tile(tile)) if matches!(document.source, Source::Pdf(_)) => {
+            Ok(Reply::Tile(tile) | Reply::PartialTile(tile))
+                if matches!(document.source, Source::Pdf(_)) =>
+            {
                 tile_reply = true;
                 document
                     .upload(
@@ -1632,6 +1657,7 @@ impl Viewer {
                         tile.width,
                         tile.height,
                         tile.pixels,
+                        partial,
                         &mut self.ledger,
                     )
                     .map(|key| {
@@ -1651,6 +1677,7 @@ impl Viewer {
                             tile.rect[2],
                             tile.rect[3],
                             tile.pixels,
+                            false,
                             &mut self.ledger,
                         )
                     })
@@ -1751,7 +1778,9 @@ impl Viewer {
                 }
                 Ok(())
             }
-            Ok(Reply::Tile(_)) => Err(Error::new("protocol", "unexpected PDF tile")),
+            Ok(Reply::Tile(_) | Reply::PartialTile(_)) => {
+                Err(Error::new("protocol", "unexpected PDF tile"))
+            }
             Ok(_) => Ok(()),
             Err(error) => Err(error),
         };
@@ -4149,6 +4178,9 @@ impl Viewer {
                 cannot_draw = true;
                 frame.refused.push((probe.page, page_bounds));
                 continue;
+            }
+            if document.tiles.damaged(&probe) {
+                frame.damaged.push((probe.page, page_bounds));
             }
             // D33 complete reveal: paint a visible page's sharp raster only as
             // a complete set; otherwise keep its stretched/rotated stand-ins
@@ -6603,6 +6635,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_page_with_a_cut_picture_is_painted_and_says_so(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("cut-picture", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("page-notice").is_none());
+        view.update(cx, |viewer, cx| {
+            let mut generation = 1000;
+            while let Some(key) = {
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                tiles.next_visible_request(generation, &viewer.ledger)
+            } {
+                let [_, _, width, height] = key.rect;
+                let tile = crate::engine::Tile {
+                    generation,
+                    width,
+                    height,
+                    reused: false,
+                    pixels: vec![200; (width * height * 4) as usize],
+                };
+                viewer.reply(key.document, None, Ok(Reply::PartialTile(tile)), None, cx);
+                generation += 1;
+            }
+            assert!(generation > 1000);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+            let frame = viewer.prepare(bounds, 1.0, false, cx);
+            assert!(!frame.damaged.is_empty());
+            assert!(frame.refused.is_empty());
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("page-notice").is_some());
+        assert!(cx.read(|cx| {
+            let doc = view.read(cx).document.as_ref().unwrap();
+            doc.tiles.counts.delivered > 0 && !doc.tiles.has_refusal_for_page(1)
+        }));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn refused_pdf_stops_requesting_sibling_tiles_and_the_next_page_still_renders(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -8204,7 +8273,8 @@ mod tests {
             assert_eq!(doc.tiles.next_request(9001, ledger), Some(key.clone()));
             let pixels: Vec<u8> = (0..24).collect();
             assert_eq!(
-                doc.upload(9001, 2, 3, pixels.clone(), ledger).unwrap(),
+                doc.upload(9001, 2, 3, pixels.clone(), false, ledger)
+                    .unwrap(),
                 Some(key.clone())
             );
             let image = doc.tiles.image(&key).unwrap();
@@ -8521,6 +8591,31 @@ mod tests {
                 let key = doc.idle_preview_key(1).unwrap();
                 assert!(!doc.tiles.refused(&key));
             });
+        });
+
+        // A page with a cut picture is never stored, and not asked for again.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.idle_preview_in_flight = Some((601, doc.idle_preview_key(3).unwrap()));
+                let tile = crate::engine::Tile {
+                    generation: 601,
+                    width: 128,
+                    height: 166,
+                    reused: false,
+                    pixels: bgra.clone(),
+                };
+                viewer.reply(doc_id, None, Ok(Reply::PartialTile(tile)), None, cx);
+                let doc = viewer.document.as_mut().unwrap();
+                assert!(!doc.preview_writing_pages.contains(&3));
+                assert!(doc.preview_skip_warm(3));
+                doc._preview_warm_task = None;
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let doc = view.read(cx).document.as_ref().unwrap();
+            assert!(!doc.preview_cached_pages.contains(&3));
         });
 
         // 2. Successful write publishes membership and resumes pacing only after acknowledgement.
