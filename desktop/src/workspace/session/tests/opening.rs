@@ -152,9 +152,10 @@ fn a_merge_does_not_drop_an_opening_tab(cx: &mut TestAppContext) {
         .unwrap();
     cx.run_until_parked();
     assert!(
-        viewers(handle, cx).contains(&opening),
-        "the merge dropped the tab still opening"
+        cx.read(workspaces).contains(&handle),
+        "the merge dropped the tab still opening and closed its window"
     );
+    assert!(viewers(handle, cx).contains(&opening));
     arrives(&opening, "gamma.pdf", gate, cx);
     std::fs::remove_dir_all(root).unwrap();
 }
