@@ -1761,9 +1761,31 @@ pub(crate) fn ocr_text_visibility_from_source<S: ByteSource>(
     page_numbers: &[u32],
     with_evb_ocr_text: bool,
 ) -> Result<Vec<u8>> {
-    let sparse: Option<Result<_>> = match crate::pdf_source::open_append_base_index(&source, len) {
-        Ok((reader, index)) => {
-            let mut target = crate::pdf_source::TargetedLoader::new(&reader, &index);
+    let opened = crate::pdf_source::open_append_base_index(&source, len).ok();
+    ocr_text_visibility_from_index(
+        &source,
+        len,
+        opened.as_ref(),
+        page_numbers,
+        with_evb_ocr_text,
+    )
+}
+
+/// [`ocr_text_visibility_from_source`] for a caller that asks more than once and
+/// keeps the opened index of `source`. No index means the file has no usable one.
+pub(crate) fn ocr_text_visibility_from_index<'a, S: ByteSource>(
+    source: &'a S,
+    len: u64,
+    opened: Option<&(
+        crate::pdf_source::Reader<'a, S>,
+        crate::pdf_source::XrefIndex,
+    )>,
+    page_numbers: &[u32],
+    with_evb_ocr_text: bool,
+) -> Result<Vec<u8>> {
+    let sparse: Option<Result<_>> = match opened {
+        Some((reader, index)) => {
+            let mut target = crate::pdf_source::TargetedLoader::new(reader, index);
             if target.document.is_encrypted() {
                 None
             } else {
@@ -1799,7 +1821,7 @@ pub(crate) fn ocr_text_visibility_from_source<S: ByteSource>(
                 }
             }
         }
-        Err(_) => None,
+        None => None,
     };
     let Some(sparse_result) = sparse else {
         let mut session = OcrTextVisibilitySession::open(source, len)?;

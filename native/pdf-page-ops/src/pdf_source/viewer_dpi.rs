@@ -8,7 +8,7 @@
 
 use super::{PageRead, ViewerSourceSession};
 use crate::page_sizes::FULL_PAGE_EDGE_FRACTION;
-use crate::pdf_source::ByteSource;
+use crate::pdf_source::{open_append_base_index, ByteSource, Reader, XrefIndex};
 use crate::scan_cleanup_pdf::{
     inspect_page_for_source_dpi, placement_bounds, SourceDpiPageInspection, SourceDpiRasterUse,
 };
@@ -16,6 +16,7 @@ use crate::types::Result;
 use crate::PdfRect;
 use evb_native_support::{NativeError, NativeErrorCode};
 use serde_json::{json, Value};
+use std::cell::OnceCell;
 
 const MAX_SAFE_JS_INTEGER: f64 = 9_007_199_254_740_991.0;
 
@@ -277,20 +278,45 @@ pub fn page_export_dpi<S: ByteSource>(
         .map(|inspected| export_dpi_evidence(&inspected, view)))
 }
 
-/// Existing clipped image coverage, for an ambiguous external-image page only.
-/// Incomplete inspection conservatively keeps the old export choice.
-pub fn export_page_is_mixed<S: ByteSource>(source: S, len: u64, page: u32) -> Result<bool> {
-    let bytes =
-        crate::ocr_layer::visibility::ocr_text_visibility_from_source(source, len, &[page], false)?;
-    let report: crate::ocr_layer::visibility::OcrTextVisibilityReport =
-        serde_json::from_slice(&bytes)?;
-    Ok(report.pages.first().is_some_and(|p| {
-        p.page_number == page
-            && p.uncertain.is_none()
-            && p.unsupported.is_none()
-            && p.image_coverage > 0.0
-            && p.image_coverage < FULL_PAGE_EDGE_FRACTION.powi(2)
-    }))
+/// Existing clipped image coverage, for ambiguous external-image pages only.
+/// Every such page of a document reads the same index, opened for the first one.
+pub struct ClippedPageCoverage<'a, S> {
+    source: &'a S,
+    len: u64,
+    index: OnceCell<Option<(Reader<'a, S>, XrefIndex)>>,
+}
+
+impl<'a, S: ByteSource> ClippedPageCoverage<'a, S> {
+    pub fn new(source: &'a S, len: u64) -> Self {
+        Self {
+            source,
+            len,
+            index: OnceCell::new(),
+        }
+    }
+
+    /// Incomplete inspection conservatively keeps the old export choice.
+    pub fn is_mixed(&self, page: u32) -> Result<bool> {
+        let index = self
+            .index
+            .get_or_init(|| open_append_base_index(self.source, self.len).ok());
+        let bytes = crate::ocr_layer::visibility::ocr_text_visibility_from_index(
+            self.source,
+            self.len,
+            index.as_ref(),
+            &[page],
+            false,
+        )?;
+        let report: crate::ocr_layer::visibility::OcrTextVisibilityReport =
+            serde_json::from_slice(&bytes)?;
+        Ok(report.pages.first().is_some_and(|p| {
+            p.page_number == page
+                && p.uncertain.is_none()
+                && p.unsupported.is_none()
+                && p.image_coverage > 0.0
+                && p.image_coverage < FULL_PAGE_EDGE_FRACTION.powi(2)
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -1138,5 +1164,36 @@ mod tests {
             }
         }
         assert!(compared >= 150, "compared only {compared} pages");
+    }
+
+    #[test]
+    fn a_second_clipped_page_reads_the_index_of_the_file_no_second_time() {
+        let mut doc = Document::with_version("1.7");
+        let image = add_image_xobject(&mut doc, 365, 473, 8, false);
+        let mut bytes = build_single_page_pdf(
+            &mut doc,
+            "q 72 72 72 72 re W n 612 0 0 792 0 0 cm /Im Do Q",
+            dictionary! { "Im" => image },
+            Vec::new(),
+            None,
+        );
+        // Put the pointer to the index far away from every object.
+        let pointer = bytes
+            .windows(9)
+            .rposition(|window| window == b"startxref")
+            .unwrap();
+        let pointer = bytes[pointer..].to_vec();
+        bytes.extend(vec![b'\n'; 1 << 20]);
+        bytes.extend(pointer);
+        let len = bytes.len() as u64;
+        let tail = len - 9;
+        let source = RecordingSource::new(&bytes);
+        let clipped = super::ClippedPageCoverage::new(&source, len);
+        assert!(clipped.is_mixed(1).unwrap());
+        assert!(source.overlaps(tail, len));
+        source.reads.borrow_mut().clear();
+        assert!(clipped.is_mixed(1).unwrap());
+        assert!(!source.reads.borrow().is_empty());
+        assert!(!source.overlaps(tail, len));
     }
 }
