@@ -2257,3 +2257,253 @@ fn a_share_without_a_full_sync_takes_a_save_and_a_disk_error_stops_it() {
     );
     hooks::clear();
 }
+
+/// Every file of a document directory with its bytes.
+fn contents(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    super::fsio::list(dir)
+        .unwrap()
+        .into_iter()
+        .map(|name| (name.clone(), fs::read(dir.join(name)).unwrap()))
+        .collect()
+}
+
+/// The disk lost the file of the current revision, or its end. The directory says so, refuses every change
+/// and stays as it is, so the work is back when the file is.
+#[test]
+fn a_document_whose_working_copy_is_missing_or_cut_short_is_never_changed() {
+    for missing in [true, false] {
+        let fixture = Fixture::new("damaged");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        let current = append(&mut doc, EDIT_A);
+        let drafts = json!({"note": "unsaved"});
+        doc.set_drafts(
+            Some(current.id),
+            Some(drafts.clone()),
+            DraftGuard::default(),
+        )
+        .unwrap();
+        let file = doc.path(&current.file);
+        drop(doc);
+        let whole = fs::read(&file).unwrap();
+        if missing {
+            fs::remove_file(&file).unwrap();
+        } else {
+            fs::write(&file, &whole[..whole.len() - 1]).unwrap();
+        }
+        // An intact directory loses such a file at the next open.
+        fs::write(fixture.doc_dir().join("unnamed.pdf"), b"unnamed").unwrap();
+        let before = contents(&fixture.doc_dir());
+
+        let mut doc = fixture.reopen();
+        let state = doc.state();
+        assert!(state.damaged && state.dirty, "missing: {missing}");
+        let copy = fixture.files.join("Copy.pdf");
+        let refused = [
+            doc.mutate(None, Mutation::new(Change::Append(EDIT_B)))
+                .err(),
+            doc.set_drafts(None, None, DraftGuard::default()).err(),
+            doc.retain(&[]).err(),
+            doc.restore(None, 1, DraftsAfter::Clear).err(),
+            doc.leave_destination().err(),
+            doc.save(SaveOptions::default()).err(),
+            save_as(&mut doc, &copy).err(),
+        ];
+        for (call, error) in refused.iter().enumerate() {
+            assert!(
+                matches!(error, Some(StoreError::Damaged(_))),
+                "missing: {missing}, call {call}: {error:?}"
+            );
+        }
+        drop(doc);
+        assert_eq!(contents(&fixture.doc_dir()), before, "missing: {missing}");
+        assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+        assert_eq!(fixture.beside(), ["Book.pdf"]);
+
+        fs::write(&file, &whole).unwrap();
+        let doc = fixture.reopen();
+        assert!(!doc.state().damaged);
+        assert_eq!(current_bytes(&doc), whole);
+        assert_eq!(doc.drafts().unwrap(), Some(drafts));
+    }
+}
+
+/// A crash after an Undo cut an append short. Only the unfinished bytes go: the redo revision is a longer
+/// part of the same file.
+#[test]
+fn cutting_an_unfinished_append_keeps_the_redo() {
+    let fixture = Fixture::new("cut-redo");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let first = append(&mut doc, EDIT_A);
+    doc.retain(&[first.id]).unwrap();
+    let second = append(&mut doc, EDIT_B);
+    assert_eq!(first.file, second.file, "one file holds both");
+    doc.retain(&[first.id, second.id]).unwrap();
+    doc.restore(Some(second.id), first.id, DraftsAfter::Clear)
+        .unwrap();
+    let file = doc.path(&first.file);
+    drop(doc);
+    let mut longer = fs::read(&file).unwrap();
+    longer.extend(b"unfinished");
+    fs::write(&file, longer).unwrap();
+
+    let mut doc = fixture.reopen();
+    assert_eq!(fs::metadata(&file).unwrap().len(), second.length);
+    assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(
+        doc.restore(Some(first.id), second.id, DraftsAfter::Clear)
+            .unwrap(),
+        RestoreResult::Committed(Some(second))
+    );
+    assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A, EDIT_B]));
+}
+
+/// The commit failed and the disk shows neither the old manifest nor the new one. Nothing is deleted and
+/// nothing more is written until the document is opened again.
+#[test]
+fn a_document_that_lost_its_manifest_refuses_everything_until_it_is_opened_again() {
+    let fixture = Fixture::new("lost-manifest");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let current = append(&mut doc, EDIT_A);
+    let path = fixture.doc_dir().join(manifest::MANIFEST_NAME);
+    let whole = fs::read(&path).unwrap();
+    let torn = path.clone();
+    hooks::on("commit", move || {
+        fs::write(&torn, b"{ torn")?;
+        Err(io::Error::other(drill::Forced))
+    });
+    let drafts = json!({"note": 1});
+    let failed = doc.set_drafts(Some(current.id), Some(drafts), DraftGuard::default());
+    hooks::clear();
+    assert!(failed.is_err());
+    let before = contents(&fixture.doc_dir());
+    let refused = [
+        doc.mutate(Some(current.id), Mutation::new(Change::Append(EDIT_B)))
+            .err(),
+        doc.set_drafts(Some(current.id), None, DraftGuard::default())
+            .err(),
+        doc.save(SaveOptions {
+            expected: Some(current.id),
+            ..SaveOptions::default()
+        })
+        .err(),
+    ];
+    for error in refused {
+        assert!(matches!(error, Some(StoreError::Refused(_))), "{error:?}");
+    }
+    assert_eq!(contents(&fixture.doc_dir()), before);
+    assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+    drop(doc);
+    fs::write(&path, whole).unwrap();
+    let mut doc = fixture.reopen();
+    assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+    assert_saved(&save(&mut doc));
+}
+
+/// A damaged draft stops the open. It stays on the disk with the working copy.
+#[test]
+fn an_unreadable_draft_is_not_deleted() {
+    let fixture = Fixture::new("unreadable-draft");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let current = append(&mut doc, EDIT_A);
+    let drafts = json!({"note": "unsaved"});
+    doc.set_drafts(
+        Some(current.id),
+        Some(drafts.clone()),
+        DraftGuard::default(),
+    )
+    .unwrap();
+    let file = doc.path(doc.snapshot().drafts.as_deref().unwrap());
+    drop(doc);
+    let whole = fs::read(&file).unwrap();
+    fs::write(&file, &whole[..whole.len() / 2]).unwrap();
+    let before = contents(&fixture.doc_dir());
+    for _ in 0..2 {
+        assert!(DocumentDirectory::open(&fixture.store, "doc").is_err());
+        assert_eq!(contents(&fixture.doc_dir()), before);
+    }
+    fs::write(&file, whole).unwrap();
+    assert_eq!(fixture.reopen().drafts().unwrap(), Some(drafts));
+}
+
+/// Two views, or a view and a job: the one that speaks of an older revision changes nothing.
+#[test]
+fn a_caller_with_an_older_revision_changes_nothing() {
+    let fixture = Fixture::new("stale");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let first = append(&mut doc, EDIT_A);
+    doc.retain(&[first.id]).unwrap();
+    let second = append(&mut doc, EDIT_B);
+    let before = contents(&fixture.doc_dir());
+    let current = Some(second);
+    let old = Some(first.id);
+    assert_eq!(
+        doc.mutate(old, Mutation::new(Change::Append(EXTERNAL)))
+            .unwrap(),
+        MutationResult::Stale {
+            current: current.clone()
+        }
+    );
+    assert_eq!(
+        doc.restore(old, first.id, DraftsAfter::Clear).unwrap(),
+        RestoreResult::Stale {
+            current: current.clone()
+        }
+    );
+    for commit in [None, Some(Mutation::new(Change::Append(EXTERNAL)))] {
+        let result = doc.save(SaveOptions {
+            expected: old,
+            commit,
+            ..SaveOptions::default()
+        });
+        assert_eq!(
+            result.unwrap(),
+            SaveResult::Stale {
+                current: current.clone()
+            }
+        );
+    }
+    assert_eq!(contents(&fixture.doc_dir()), before);
+    assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+    assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A, EDIT_B]));
+}
+
+/// A replacement journal is a file beside the reader's own files. Recovery overwrites no file it does not
+/// know and deletes only a backup of its own name.
+#[test]
+fn a_replacement_journal_never_costs_a_file_it_does_not_own() {
+    const THIRD: &[u8] = b"%PDF-1.7\n% written while the app was closed\n%%EOF\n";
+    let (fixture, book) = drill("journal-other", "save-as-journaled", "s4-journal-displaced");
+    let other = fixture.files.join("Other.pdf");
+    let journal = replace::journal_path(&other);
+    let recorded = fs::read(&journal).unwrap();
+    let mut value: Value = serde_json::from_slice(&recorded).unwrap();
+    let backup = PathBuf::from(value["backupPath"].as_str().unwrap());
+
+    fs::write(&other, THIRD).unwrap();
+    let doc = fixture.reopen();
+    assert!(doc.snapshot().pending_publish.is_some(), "not settled");
+    assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+    drop(doc);
+    assert_eq!(fs::read(&other).unwrap(), THIRD);
+    assert_eq!(fs::read(&backup).unwrap(), EXTERNAL);
+    assert_eq!(fs::read(&journal).unwrap(), recorded);
+
+    fs::remove_file(&other).unwrap();
+    value["backupPath"] = json!(book);
+    fs::write(&journal, value.to_string()).unwrap();
+    let refused = replace::recover(&other).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
+    assert!(!other.exists());
+    assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+    assert_eq!(fs::read(&backup).unwrap(), EXTERNAL);
+
+    fs::write(&journal, &recorded).unwrap();
+    let doc = fixture.reopen();
+    assert!(doc.snapshot().pending_publish.is_none());
+    assert_eq!(fs::read(&other).unwrap(), EXTERNAL);
+}
