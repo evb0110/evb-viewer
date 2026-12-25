@@ -106,10 +106,18 @@ impl Outline {
 
     /// `countKeptExistingTextPages`.
     pub fn kept_pages(&self) -> usize {
+        self.kept().count()
+    }
+
+    /// The pages that were read and seen to have text of their own.
+    pub fn pages_with_text(&self) -> impl Iterator<Item = u32> {
+        self.kept().filter_map(|d| d.page)
+    }
+
+    fn kept(&self) -> impl Iterator<Item = &Diagnostic> {
         self.diagnostics
             .iter()
             .filter(|d| d.info && d.code == "OCR_EXISTING_TEXT_SKIPPED")
-            .count()
     }
 
     /// Warnings worth showing after a run that wrote text: a page read without words is not one.

@@ -1091,10 +1091,12 @@ mod tests {
             let second = Handle::default();
             shared.update(cx, |document, _| {
                 document.ocr.cancel();
-                document.ocr.end(Outcome::Failed {
+                let run = document.ocr.run.clone().unwrap();
+                let outcome = Outcome::Failed {
                     code: "first-run".into(),
                     outline: Default::default(),
-                });
+                };
+                document.ocr.end(&run, outcome);
                 document.ocr.begin(OcrRun::new(
                     document.ocr.settings.clone(),
                     Pages::All { count: 1 },
@@ -1112,7 +1114,10 @@ mod tests {
             // The first request has not heard its end: its cancel is not for the run after it.
             assert_eq!(cancel(cx)["ok"], false);
             assert!(!second.cancelled());
-            shared.update(cx, |document, _| document.ocr.end(Outcome::Cancelled));
+            shared.update(cx, |document, _| {
+                let run = document.ocr.run.clone().unwrap();
+                document.ocr.end(&run, Outcome::Cancelled);
+            });
             let answer = (first.poll)(cx).unwrap().unwrap();
             assert_eq!(answer["error"], "first-run", "{answer}");
 

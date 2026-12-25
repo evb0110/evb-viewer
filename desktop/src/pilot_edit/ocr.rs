@@ -38,6 +38,13 @@ pub struct OcrBasis {
     pub lease: Option<ReadLease>,
 }
 
+impl OcrBasis {
+    /// The store revision read. The file as opened becomes revision 1.
+    pub fn revision(&self) -> u64 {
+        self.expected.unwrap_or(1)
+    }
+}
+
 impl PilotEdit {
     /// The bytes an OCR run reads now: what the views show.
     pub fn ocr_basis(&self) -> Result<OcrBasis, Error> {
@@ -95,7 +102,7 @@ impl PilotEdit {
         let state = document.state();
         // The run can have read the destination before its private copy became revision 1.
         let expected = state.current.as_ref().map(|current| current.id);
-        if expected.unwrap_or(1) != basis.expected.unwrap_or(1) {
+        if expected.unwrap_or(1) != basis.revision() {
             return Err(changed());
         }
         if let Some(read) = &basis.file_revision {
@@ -136,7 +143,7 @@ impl PilotEdit {
             MutationResult::Committed(revision) => {
                 // Undo needs both sides: keep them with every revision history already names.
                 let mut kept = self.history.file_revisions();
-                kept.extend([basis.expected.unwrap_or(1), revision.id]);
+                kept.extend([basis.revision(), revision.id]);
                 self.document.keep_revisions(document, kept);
                 Ok(Adopted { after: revision.id })
             }
@@ -178,6 +185,11 @@ impl PilotEdit {
         self.generation += 1;
         self.bytes += 1;
         self.moved = Some((self.bytes, super::PageChange::SameOrder));
+    }
+
+    /// The store revision of the bytes the edits are on. Undo and Redo of a file entry return to it.
+    pub fn file_revision(&self) -> u64 {
+        self.history.revision()
     }
 
     /// Which bytes are current, as a count of the file entries' changes: views reopen when it moves.

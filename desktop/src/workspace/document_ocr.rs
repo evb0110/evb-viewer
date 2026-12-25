@@ -55,10 +55,12 @@ impl SharedDocument {
         crate::shell::settings::Settings::remember_ocr_languages(&self.ocr.settings.languages, cx);
         let run = Run::new(self.ocr.settings.clone(), pages, handle.clone());
         self.ocr.begin(run.clone());
+        let admitted = run.clone();
         session::log(
             json!({"event": "ocr-started", "languages": self.ocr.settings.languages}),
             cx,
         );
+        let read = basis.revision();
         let basis = Arc::new(basis);
         cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
@@ -93,8 +95,9 @@ impl SharedDocument {
                 let candidate = match finish {
                     Finish::Written(candidate, outline) => (candidate, outline),
                     Finish::Cancelled => {
-                        let _ =
-                            this.update(cx, |document, cx| document.end_ocr(Finish::Cancelled, cx));
+                        let _ = this.update(cx, |document, cx| {
+                            document.finish_ocr(&run, Outcome::Cancelled, cx)
+                        });
                         return;
                     }
                     // Without a copy to commit, the verdict still speaks of the admitted bytes only.
@@ -111,11 +114,11 @@ impl SharedDocument {
                             .await;
                         let _ = this.update(cx, |document, cx| {
                             if handle.cancelled() {
-                                document.end_ocr(Finish::Cancelled, cx);
+                                document.finish_ocr(&run, Outcome::Cancelled, cx);
                             } else if current {
-                                document.end_ocr(other, cx);
+                                document.end_ocr(&run, other, read, cx);
                             } else {
-                                document.finish_ocr(Outcome::Changed, cx);
+                                document.finish_ocr(&run, Outcome::Changed, cx);
                             }
                         });
                         return;
@@ -146,15 +149,16 @@ impl SharedDocument {
                     })
                     .await;
                 let _ = this.update(cx, |document, cx| match committed {
-                    Ok(adopted) => document.ocr_committed(adopted, outline, cx),
+                    Ok(adopted) => document.ocr_committed(&run, adopted, outline, cx),
                     Err(error) if error.code == "cancelled" => {
-                        document.end_ocr(Finish::Cancelled, cx)
+                        document.finish_ocr(&run, Outcome::Cancelled, cx)
                     }
                     Err(error) if error.code == "revision" => {
-                        document.finish_ocr(Outcome::Changed, cx)
+                        document.finish_ocr(&run, Outcome::Changed, cx)
                     }
-                    Err(error) => document.end_ocr(
-                        Finish::Failed {
+                    Err(error) => document.finish_ocr(
+                        &run,
+                        Outcome::Failed {
                             code: format!("adopt:{}", error.code),
                             outline: Default::default(),
                         },
@@ -166,7 +170,7 @@ impl SharedDocument {
         })
         .detach();
         cx.notify();
-        Ok(run)
+        Ok(admitted)
     }
 
     /// A25 Apply: the review's word corrections become one undoable working revision. The task
@@ -221,7 +225,7 @@ impl SharedDocument {
             edits.ocr_adopted(adopted);
             self.working = edits.working().map(Arc::new);
         }
-        self.advance_generation();
+        self.advance_generation(None);
         self.drafts.stored = None;
         self.persist_drafts(cx);
         cx.notify();
@@ -236,8 +240,9 @@ impl SharedDocument {
         }
     }
 
-    fn ocr_committed(
+    pub(crate) fn ocr_committed(
         &mut self,
+        run: &Arc<Run>,
         adopted: crate::pilot_edit::Adopted,
         outline: run::Outline,
         cx: &mut Context<Self>,
@@ -245,24 +250,66 @@ impl SharedDocument {
         let content = |document: &Self| document.edits.as_ref().map_or(0, PilotEdit::content);
         let before = content(self);
         self.bytes_committed(adopted, cx);
-        if let Some(run) = &self.ocr.run {
-            let after = content(self);
-            let _ = run.commit.set(Committed { before, after });
+        let _ = run.commit.set(Committed {
+            before,
+            after: content(self),
+        });
+        if let Some(offer) = &mut self.scan.ocr_offer {
+            let revision = self.edits.as_ref().map_or(1, PilotEdit::file_revision);
+            offer.cover(revision, outline.pages_with_text());
+            // The errors name no page that a later run could be asked for: such a run covers none.
+            if outline.errors.is_empty() {
+                match &run.pages {
+                    Pages::All { count } => offer.cover(revision, 1..=*count),
+                    Pages::Ranges(ranges) => offer.cover(
+                        revision,
+                        ranges.iter().flat_map(|&(first, last)| first..=last),
+                    ),
+                }
+            }
         }
-        self.finish_ocr(Outcome::Applied { outline }, cx);
+        self.finish_ocr(run, Outcome::Applied { outline }, cx);
     }
 
-    fn end_ocr(&mut self, finish: Finish, cx: &mut Context<Self>) {
+    /// Admits a run without an engine behind it.
+    #[cfg(test)]
+    pub(crate) fn admit_ocr_for_test(&mut self, pages: Pages) -> Arc<Run> {
+        let run = Run::new(self.ocr.settings.clone(), pages, Default::default());
+        self.ocr.begin(run.clone());
+        run
+    }
+
+    /// Ends a run that wrote nothing. `read` is the file revision whose pages it names.
+    pub(crate) fn end_ocr(
+        &mut self,
+        run: &Arc<Run>,
+        finish: Finish,
+        read: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Finish::NothingToDo(outline) = &finish
+            && let Some(offer) = &mut self.scan.ocr_offer
+        {
+            offer.cover(read, outline.pages_with_text());
+        }
         let outcome = match finish {
             Finish::Cancelled => Outcome::Cancelled,
             Finish::NothingToDo(outline) => Outcome::NothingToDo { outline },
             Finish::Failed { code, outline } => Outcome::Failed { code, outline },
             Finish::Written(..) => unreachable!("a written result is adopted"),
         };
-        self.finish_ocr(outcome, cx);
+        self.finish_ocr(run, outcome, cx);
     }
 
-    fn finish_ocr(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
+    /// Whether the notice of the cleanup that made this document offers OCR.
+    pub fn offers_ocr(&self) -> bool {
+        self.scan
+            .ocr_offer
+            .as_ref()
+            .is_some_and(|offer| offer.stands(self.total_pages as u32))
+    }
+
+    fn finish_ocr(&mut self, run: &Arc<Run>, outcome: Outcome, cx: &mut Context<Self>) {
         let event = match &outcome {
             Outcome::Cancelled => "cancelled".to_owned(),
             Outcome::Applied { .. } => "applied".to_owned(),
@@ -279,7 +326,7 @@ impl SharedDocument {
             }
         };
         session::log(json!({"event": "ocr-finished", "outcome": event}), cx);
-        self.ocr.end(outcome);
+        self.ocr.end(run, outcome);
         ocr_session::models_changed(cx);
         cx.notify();
     }
@@ -410,7 +457,7 @@ mod tests {
     fn undo_of_ocr_keeps_review_drafts_on_other_pages(cx: &mut gpui::TestAppContext) {
         use crate::history::ledger::Direction;
         use crate::ocr::{catalog, layout, review};
-        use crate::pilot_edit::{NoteDrafts, PilotEdit};
+        use crate::pilot_edit::NoteDrafts;
         use crate::store::Store;
 
         let make_page = |number: u32, text: &str| {
@@ -532,7 +579,6 @@ mod tests {
     #[gpui::test]
     fn an_ocr_run_knows_its_bytes_and_its_own_commit(cx: &mut gpui::TestAppContext) {
         use crate::{
-            ocr::run::Handle,
             pilot_edit::{NoteDrafts, PilotEdit},
             store::Store,
         };
@@ -575,11 +621,9 @@ mod tests {
             .unwrap();
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
-                let pages = Pages::All { count: 1 };
-                let run = Run::new(doc.ocr.settings.clone(), pages, Handle::default());
-                doc.ocr.begin(run.clone());
+                let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
                 let before = doc.edits.as_ref().unwrap().content();
-                doc.ocr_committed(adopted, run::Outline::default(), cx);
+                doc.ocr_committed(&run, adopted, run::Outline::default(), cx);
                 let edits = doc.edits.as_ref().unwrap();
                 let after = edits.content();
                 assert_ne!(before, after);
@@ -588,6 +632,148 @@ mod tests {
                 assert!(matches!(run.outcome(), Some(Outcome::Applied { .. })));
             });
         });
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Both readings read the same bytes, so only the run tells them apart.
+    #[gpui::test]
+    fn a_late_result_of_an_older_reading_does_not_end_the_newer_one(cx: &mut gpui::TestAppContext) {
+        let (root, document) = cleaned("late-older-reading", cx);
+        cx.update(|cx| {
+            document.update(cx, |document, cx| {
+                let older = document.admit_ocr_for_test(Pages::Ranges(vec![(1, 1)]));
+                let newer = document.admit_ocr_for_test(Pages::Ranges(vec![(2, 2)]));
+                let nothing = || Finish::NothingToDo(run::Outline::default());
+                document.end_ocr(&older, nothing(), 1, cx);
+                assert!(matches!(older.outcome(), Some(Outcome::NothingToDo { .. })));
+                assert!(newer.outcome().is_none(), "the newer reading goes on");
+                assert!(document.ocr.active());
+                document.end_ocr(&newer, nothing(), 1, cx);
+                assert!(newer.outcome().is_some());
+                assert!(!document.ocr.active());
+            })
+        });
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A cleanup's two-page output in a real store, whose notice offers OCR.
+    fn cleaned(
+        name: &str,
+        cx: &mut gpui::TestAppContext,
+    ) -> (std::path::PathBuf, gpui::Entity<SharedDocument>) {
+        let root = crate::store::testing::scratch(name);
+        let pdf = root.join("cleaned.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7 cleaned\n%%EOF\n").unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let store = crate::store::Store::open(&root.join("store")).unwrap();
+        let edits = PilotEdit::new(pdf.clone(), Some(store));
+        let document = cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            let options = crate::viewport::Options {
+                pilot: false,
+                file: None,
+                tile: 512,
+                log: None,
+                cycles: None,
+                script: Vec::new(),
+                pause: std::time::Duration::ZERO,
+                edits: None,
+                memory: None,
+            };
+            session::install(
+                None,
+                None,
+                Recent::load(None, false).unwrap(),
+                options,
+                (800., 600.),
+                cx,
+            );
+            cx.new(|cx| {
+                let mut document = SharedDocument::new(pdf, revision, Some(edits), cx);
+                document.set_total_pages(2);
+                document.scan.ocr_offer = Some(crate::scan::review::OcrOffer::new(1));
+                document
+            })
+        });
+        (root, document)
+    }
+
+    #[gpui::test]
+    fn undo_of_ocr_brings_back_the_offer_for_its_pages(cx: &mut gpui::TestAppContext) {
+        use crate::history::ledger::Direction;
+        let (root, document) = cleaned("undo-ocr-offer", cx);
+        let candidate = root.join("recognized.pdf");
+        let recognize = |page: u32, cx: &mut gpui::TestAppContext| {
+            std::fs::write(&candidate, format!("%PDF-1.7 page {page}\n%%EOF\n")).unwrap();
+            cx.update(|cx| {
+                document.update(cx, |document, cx| {
+                    let edits = document.edits.clone().unwrap();
+                    let basis = edits.ocr_basis().unwrap();
+                    let adopted = edits
+                        .adopt_ocr(
+                            &basis,
+                            &document.revision,
+                            &candidate,
+                            &Default::default(),
+                            &|| false,
+                        )
+                        .unwrap();
+                    let pages = Pages::Ranges(vec![(page, page)]);
+                    let run = document.admit_ocr_for_test(pages);
+                    document.ocr_committed(&run, adopted, Default::default(), cx);
+                    document.offers_ocr()
+                })
+            })
+        };
+        let step = |direction: Direction, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                document.update(cx, |document, cx| {
+                    let mut edits = document.edits.clone().unwrap();
+                    assert!(edits.step(direction, false).unwrap());
+                    document.set_edits("tab-1", edits, cx);
+                    document.offers_ocr()
+                })
+            })
+        };
+        assert!(recognize(1, cx), "page 2 is left");
+        assert!(step(Direction::Undo, cx));
+        assert!(recognize(2, cx), "the Undo took the text of page 1 away");
+        assert!(!recognize(1, cx), "both pages have text");
+        assert!(step(Direction::Undo, cx), "page 1 has none again");
+        assert!(!step(Direction::Redo, cx), "the Redo brought it back");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn a_run_with_nothing_to_do_covers_the_pages_seen_to_have_text(cx: &mut gpui::TestAppContext) {
+        let (root, document) = cleaned("nothing-to-do-offer", cx);
+        let nothing_to_do = |page: u32, info: bool, read: u64| {
+            let outline = run::Outline {
+                diagnostics: vec![run::Diagnostic {
+                    code: "OCR_EXISTING_TEXT_SKIPPED".into(),
+                    info,
+                    page: Some(page),
+                }],
+                ..Default::default()
+            };
+            cx.update(|cx| {
+                document.update(cx, |document, cx| {
+                    let run = document.admit_ocr_for_test(Pages::Ranges(vec![(page, page)]));
+                    document.end_ocr(&run, Finish::NothingToDo(outline), read, cx);
+                    document.offers_ocr()
+                })
+            })
+        };
+        assert!(nothing_to_do(1, true, 1), "page 2 is left");
+        assert!(
+            nothing_to_do(2, false, 1),
+            "the text of page 2 could not be read"
+        );
+        assert!(
+            nothing_to_do(2, true, 7),
+            "the run read other bytes than the document has now"
+        );
+        assert!(!nothing_to_do(2, true, 1));
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -144,10 +144,11 @@ impl Session {
         self.estimate = Estimate::default();
     }
 
-    /// Ends the current run on its receipt and in the document's status.
-    pub fn end(&mut self, outcome: Outcome) {
-        if let Some(run) = &self.run {
-            let _ = run.outcome.set(outcome.clone());
+    /// Ends `run` on its receipt, and in the document's status unless a newer run has it.
+    pub fn end(&mut self, run: &Arc<Run>, outcome: Outcome) {
+        let _ = run.outcome.set(outcome.clone());
+        if !self.run.as_ref().is_some_and(|last| Arc::ptr_eq(last, run)) {
+            return;
         }
         self.unseen = true;
         self.status = Status::Finished(outcome);
@@ -178,7 +179,7 @@ pub fn fill(template: &str, values: &[(&str, String)]) -> String {
         })
 }
 
-fn megabytes(bytes: u64, strings: &Strings) -> String {
+pub fn megabytes(bytes: u64, strings: &Strings) -> String {
     strings.format_fixed(bytes as f64 / 1_000_000.0, 1)
 }
 
