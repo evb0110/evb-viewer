@@ -1,0 +1,23 @@
+native/pdf-page-ops/src/annotation_threads.rs
+  s_c5fec3ffb6e042::t_295561f7709cf4 121
+native/evb-image-codecs/src/jpeg.rs
+  s_c5fec3ffb6e042::t_ea00074087261f 1737
+native/evb-image-codecs/src/pdf_image_samples.rs
+  s_c5fec3ffb6e042::t_ea00074087261f 17,101-104,106-124,161-165,379-384,396,409-410,415-419,428-429,438
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "37ae1777a40a1ca4119d1b98791908b23604e995",
+  "prompts": {},
+  "sessions": {
+    "s_c5fec3ffb6e042": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c7cb7106-9f1e-43d5-a324-a66ed75b6c30",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
