@@ -1107,19 +1107,13 @@ switch ($Part) {
         foreach ($name in 'EVB Viewer.exe', 'evb-engine.exe', 'Uninstall EVB Viewer.exe') {
             Assert (Test-Path -LiteralPath (Join-Path $app $name)) "setup beside a client that connects again has no $name"
         }
-        # A proxy that started right before the move runs on in the folder set aside.
-        # Windows does not delete a program that runs, so the next setup clears it.
+        # The proxy that runs from the new version by now does not keep setup from its end.
         $running = @(Get-Process -Name 'EVB Viewer' -ErrorAction SilentlyContinue | ForEach-Object Path)
-        foreach ($folder in Get-Leftovers $app) {
-            Write-Host "set aside: $($folder.Name), running: $($running -join ', ')"
-            Assert ($folder.Name -match '\.old-') "setup beside a client that connects again left $($folder.Name)"
-            Assert ($running -contains (Join-Path $folder.FullName 'EVB Viewer.exe')) "nothing runs in $($folder.Name)"
-        }
+        Write-Host "beside the app: $((Get-Leftovers $app).Name -join ', '), record: $(Test-Path -LiteralPath "HKCU:\$record"), entry: $($null -ne (Value $runOnce "!$id-setup")), running: $($running -join ', ')"
+        Assert-Installed $app 'Setup beside a client that connects again'
         New-Item -ItemType File -Path $stop | Out-Null
         $starts = $client | Wait-Job -Timeout 30 | Receive-Job
         Assert ($starts -ge 2) "the client did not connect again: $starts"
-        Invoke-Setup $Setup '--updated /S /currentuser'
-        Assert-Installed $app 'The setup after a client that connects again'
         Write-Host "ok: a client that started its proxy $starts times"
 
         $proxy = Start-Proxy '--mcp-proxy'
