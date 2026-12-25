@@ -175,8 +175,14 @@ fn windows_without_work(root: &Path) -> io::Result<Option<Vec<(String, Stored)>>
                 WORKSPACES_DIR => {
                     let (stored, _) = inspection::window(&place)?;
                     let mut shown = stored.workspace.tabs.iter().filter(|t| t.has_document());
-                    // A tab without a file shows a document that only the store can hold.
-                    let clean = shown.clone().all(|tab| tab.source_ref.is_some());
+                    // A tab without a file shows a document that only the store can hold. A directory
+                    // that is missing can be one an interrupted import still brings.
+                    let documents = root.join(DOCUMENTS_DIR);
+                    let clean = shown.clone().all(|tab| tab.source_ref.is_some())
+                        && stored
+                            .directories
+                            .values()
+                            .all(|id| documents.join(id).is_dir());
                     if shown.next().is_some() || stored.workspace.not_reopened.is_some() {
                         windows.push((entry, stored));
                     }

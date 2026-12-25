@@ -891,7 +891,14 @@ fn a_window_not_carried_over_is_named_once() {
 
 #[test]
 fn a_store_set_aside_never_returns_over_new_work() {
-    for work in ["draft", "revision", "unreadable", "unsaved", "unknown"] {
+    for work in [
+        "draft",
+        "revision",
+        "unreadable",
+        "unsaved",
+        "missing",
+        "unknown",
+    ] {
         let (copy, before) = set_aside_store();
         let dir = copy.root.join("documents/plain");
         match work {
@@ -913,6 +920,11 @@ fn a_store_set_aside_never_returns_over_new_work() {
             }
             "unsaved" => {
                 showing(&copy, "two", None, None);
+            }
+            // An import cut between its windows and its documents leaves this.
+            "missing" => {
+                let source = copy.base.join("plain.pdf");
+                showing(&copy, "two", Some(&source), Some("gone"));
             }
             _ => {
                 unchanged_document(&copy, "plain");
