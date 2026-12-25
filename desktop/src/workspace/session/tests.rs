@@ -4800,7 +4800,7 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
         test_support::confirm_by_quit(cx);
         assert!(!test_support::launched(cx));
     });
-    let (_root, _handle, mut view) = window_of("quit-start", &[], cx);
+    let (root, _handle, mut view) = window_of("quit-start", &[], cx);
     let paint = |view: &mut gpui::VisualTestContext| {
         view.update(|window, cx| {
             test_support::install_mock(StateSummary::Idle, cx);
@@ -4839,6 +4839,22 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
     paint(&mut view);
     assert!(!launched(None, Reason::Graceful, cx), "no engine");
     crate::engine::ANSWERED_HERE.set(true);
+
+    // The work did not reach the disk: the reader quits anyway, or the last write fails.
+    paint(&mut view);
+    assert!(
+        !launched(Some(false), Reason::Graceful, cx),
+        "accepted loss"
+    );
+    paint(&mut view);
+    let checkpoints = Checkpoints::new(Store::open(&root.join("failing-store")).unwrap());
+    let writer = Writer {
+        sender: mpsc::channel().0,
+        ledger: Ledger::new(checkpoints),
+    };
+    let before = cx.update(|cx| cx.global_mut::<Session>().writer.replace(writer));
+    assert!(!launched(None, Reason::Graceful, cx), "failed write");
+    cx.update(|cx| cx.global_mut::<Session>().writer = before);
 
     // Traces that hang use up the time of the end. The start was confirmed before.
     for finish_quit in [None, Some(true)] {
@@ -11118,6 +11134,100 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
     cx.run_until_parked();
     assert!(cx.read(workspaces).is_empty());
     assert!(checkpoint::holds_unsaved_work(store.root(), "late-dir"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The time of a quit can end while its traces hang. What the reader discarded is gone by then.
+#[gpui::test]
+fn discarded_work_does_not_come_back_after_a_quit_whose_traces_hang(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        application::{
+            shutdown,
+            update::{StateSummary, test_support},
+        },
+        jobs::shutdown::Reason,
+        store::directory::{Change, Init, Mutation, Name},
+    };
+
+    let root = crate::store::testing::scratch("quit-discard-hanging-traces");
+    let store = Store::open(&root.join("document-store")).unwrap();
+    let (sender, _writes) = mpsc::channel();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("discarded.pdf");
+    std::fs::write(&path, b"%PDF-1.7\n% orig\n%%EOF\n").unwrap();
+    let mut directory = DocumentDirectory::create(
+        &store,
+        Name::File("discarded.pdf"),
+        Some("discarded-dir".into()),
+        Init::Destination(&path),
+    )
+    .unwrap();
+    directory
+        .mutate(None, Mutation::new(Change::Append(b"\n% edit\n%%EOF\n")))
+        .unwrap();
+    drop(directory);
+    let reopened = DocumentDirectory::open(&store, "discarded-dir").unwrap();
+    let (edits, _) = PilotEdit::recover(path.clone(), &store, reopened, "tab", |_| None).unwrap();
+    crate::engine::ANSWERED_HERE.set(true);
+    cx.update(|cx| {
+        test_support::install_mock(StateSummary::Idle, cx);
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            ledger: Ledger::new(Checkpoints::new(store.clone())),
+        });
+        let shared = document::recovered(path.clone(), edits, Default::default(), cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared);
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    assert!(checkpoint::holds_unsaved_work(
+        store.root(),
+        "discarded-dir"
+    ));
+
+    // The reader has answered Don't Save and quits although the disk failed.
+    cx.update(|cx| {
+        let viewer = workspaces(cx)[0]
+            .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+            .unwrap();
+        let shared = viewer.read(cx).shared().unwrap().clone();
+        let doc = shared.read(cx);
+        let mut answers = Confirmations::default();
+        answers.record(&crate::workspace::close::Changes {
+            document: Some((doc.key, doc.edits.as_ref().unwrap().generation())),
+            ..Default::default()
+        });
+        cx.global_mut::<Session>().quitting = Some(Quitting {
+            attempt: 1,
+            answers,
+            allow_unpreserved: true,
+            preserving: true,
+            windowless: false,
+            ended: false,
+        });
+    });
+    let (saw, seen) = mpsc::channel();
+    let (go_on, hanging) = mpsc::channel::<()>();
+    let folder = store.root().to_owned();
+    let traces = move || {
+        let _ = saw.send(checkpoint::holds_unsaved_work(&folder, "discarded-dir"));
+        let _ = hanging.recv();
+    };
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    cx.update(|cx| shutdown::leave(Some(false), || Reason::Graceful, until, traces, cx));
+    cx.run_until_parked();
+    assert!(
+        !seen.recv_timeout(Duration::from_secs(20)).unwrap(),
+        "the traces came before the reader's decision"
+    );
+    drop(go_on);
     std::fs::remove_dir_all(root).unwrap();
 }
 
