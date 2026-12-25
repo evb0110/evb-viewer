@@ -16,6 +16,9 @@
 //!   relaunches through LaunchServices and swaps back if the new version never
 //!   acknowledges its launch. Every step is journaled, so an interruption is
 //!   resolved by [`acknowledge_launch`] or [`recover`].
+//! - The way back: EVB Viewer also accepts its Electron edition at a higher
+//!   version. That bundle has no helper and never acknowledges, so the helper
+//!   is finished once LaunchServices has started it, and it is never undone.
 //!
 //! Nothing here asks for elevation, strips quarantine, terminates a process
 //! or bypasses LaunchServices. A bundle the user cannot replace is left in place.

@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::bundle::{self, BundleInfo};
 use super::process::run_tool;
 use super::{Error, HELPER_EXECUTABLE, HELPER_IDENTIFIER, Reason};
-use crate::{PublisherPolicy, PublisherVerifier};
+use crate::{Arch, Identity, Os, PublisherPolicy, PublisherVerifier, ReleaseTag, Target};
 
 const CODESIGN: &str = "/usr/bin/codesign";
 const SPCTL: &str = "/usr/sbin/spctl";
@@ -96,6 +96,15 @@ impl Trust {
     pub(super) fn assesses(self) -> bool {
         matches!(self, Self::DeveloperId { .. })
     }
+
+    /// Only EVB Viewer itself has an Electron edition to go back to.
+    fn has_electron_edition(self) -> bool {
+        match self {
+            Self::DeveloperId { bundle_id, .. } => bundle_id == Identity::Stable.bundle_id(),
+            #[cfg(feature = "fixture")]
+            Self::Fixture { bundle_id } => bundle_id == super::fixture::BUNDLE_ID,
+        }
+    }
 }
 
 /// The macOS [`PublisherVerifier`]. It reads the installed bundle's signature
@@ -165,6 +174,8 @@ impl MacVerifier {
 
     /// Full check of an app bundle: identity, the pinned and the installed
     /// requirement, nested code, hardened runtime and, in production, Gatekeeper.
+    /// Every bundle must bring its own update helper, except the Electron
+    /// edition of EVB Viewer, which updates itself without one.
     pub(crate) fn verify_bundle(
         &self,
         candidate: &Path,
@@ -193,7 +204,10 @@ impl MacVerifier {
         })?;
         let main = candidate.join("Contents/MacOS").join(&info.executable);
         let helper = candidate.join("Contents/MacOS").join(HELPER_EXECUTABLE);
-        self.verify_helper(&helper, trust)?;
+        let brings_helper = !(trust.has_electron_edition() && bundle::is_electron(candidate));
+        if brings_helper {
+            self.verify_helper(&helper, trust)?;
+        }
         if !hardened_arm64(&main)? {
             return Err(Error::new(
                 Reason::Untrusted,
@@ -204,7 +218,7 @@ impl MacVerifier {
         for code in bundle::macho_files(candidate)
             .map_err(|error| Error::io("listing bundle code", error))?
         {
-            if code == main || code == helper {
+            if code == main || (brings_helper && code == helper) {
                 continue;
             }
             verify_code(&code, nested.as_deref(), false).map_err(|detail| {
@@ -260,12 +274,22 @@ impl PublisherVerifier for MacVerifier {
         let info = self
             .verify_bundle(&staged, trust, &installed)
             .map_err(|error| error.to_string())?;
-        let expected = format!("EVB-Viewer-Next-{}-arm64.zip", info.version);
-        if artifact.file_name() != Some(OsStr::new(&expected)) {
+        let expected = artifact_name(&info.version);
+        if expected.is_none() || artifact.file_name() != expected.as_deref().map(OsStr::new) {
             return Err("bundle version does not match the authenticated ZIP name".into());
         }
         Ok(trust.subject())
     }
+}
+
+/// The update ZIP that a release publishes for the bundle `version`.
+pub(super) fn artifact_name(version: &str) -> Option<String> {
+    let target = Target {
+        os: Os::MacOs,
+        arch: Arch::Arm64,
+    };
+    let feed = target.feed(&ReleaseTag::parse_version(version)?).ok()?;
+    Some(feed.artifact)
 }
 
 /// `codesign --verify --strict [--deep] [-R=requirement]`. Returns codesign's
@@ -410,6 +434,30 @@ mod tests {
             Some(developer_id("ABCDE12345").as_str())
         );
         assert!(trust.assesses());
+    }
+
+    #[test]
+    fn only_evb_viewer_itself_has_an_electron_edition() {
+        let trust = |bundle_id| Trust::DeveloperId {
+            team: "ABCDE12345",
+            bundle_id,
+        };
+        assert!(trust("com.evb.viewer").has_electron_edition());
+        assert!(!trust("com.evb.viewer.next").has_electron_edition());
+    }
+
+    #[test]
+    fn the_zip_is_named_after_the_app_and_its_version() {
+        for (version, name) in [
+            ("0.1.639", "EVB-Viewer-0.1.639-arm64.zip"),
+            (
+                "0.1.639-nightly.20261225.1",
+                "EVB-Viewer-Next-0.1.639-nightly.20261225.1-arm64.zip",
+            ),
+        ] {
+            assert_eq!(artifact_name(version).as_deref(), Some(name));
+        }
+        assert_eq!(artifact_name("latest"), None);
     }
 
     #[test]

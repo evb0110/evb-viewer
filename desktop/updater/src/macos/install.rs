@@ -109,7 +109,8 @@ impl Error {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "kebab-case")]
 pub enum Outcome {
-    /// The new version runs and acknowledged its launch.
+    /// The new version runs and acknowledged its launch. The Electron edition
+    /// cannot acknowledge, so for it the start alone counts.
     Installed { version: String },
     /// The new version was installed, then the previous one put back.
     RolledBack { reason: Reason, detail: String },
@@ -488,6 +489,11 @@ impl Session {
         let _ = self.record(Phase::Launched, None, None);
         #[cfg(feature = "fixture")]
         fixture::checkpoint("launched");
+        // Electron knows nothing of this helper and never acknowledges. It was
+        // verified in place and LaunchServices started it: that is the end.
+        if bundle::is_electron(&target) {
+            return self.installed();
+        }
         let started = Instant::now();
         loop {
             if ack_matches(&self.dir, &self.journal.new_version) {
@@ -684,6 +690,14 @@ fn recover_with(
                     "the new version acknowledged its launch",
                 );
             }
+            if bundle::is_electron(&journal.target) {
+                return resolve(
+                    &mut journal,
+                    Phase::Installed,
+                    None,
+                    "the Electron edition is installed and never acknowledges",
+                );
+            }
             if !bundle_idle(&journal.target) {
                 return Ok(Recovery::Pending {
                     phase: journal.phase,
@@ -733,6 +747,21 @@ fn recover_with(
                 Phase::RolledBack,
                 interrupted,
                 "the new version never acknowledged its launch",
+            )
+        }
+        // Electron or the user has replaced the app since, so neither the
+        // rollback copy nor this transaction matters any more.
+        _ if at_target.as_deref().is_some_and(|installed| {
+            ReleaseTag::parse_version(installed)
+                .zip(ReleaseTag::parse_version(&journal.new_version))
+                .is_some_and(|(installed, new)| installed > new)
+        }) =>
+        {
+            resolve(
+                &mut journal,
+                Phase::Installed,
+                None,
+                "a later version is installed",
             )
         }
         _ => Err(Error::new(
@@ -804,12 +833,18 @@ pub mod fixture {
         team_id: "FIXTURE001",
         bundle_id: BUNDLE_ID,
     };
+    /// An app without an Electron edition, like EVB Viewer Next.
+    pub const NEXT_BUNDLE_ID: &str = "com.evb.viewer.updater-fixture.next";
+    pub const NEXT_POLICY: PublisherPolicy = PublisherPolicy::MacDeveloperId {
+        team_id: "FIXTURE001",
+        bundle_id: NEXT_BUNDLE_ID,
+    };
     /// Set on a helper process to stop it right after the named step.
     pub const STOP_ENV: &str = "EVB_UPDATE_HELPER_FIXTURE_STOP";
     pub const STOP_EXIT_CODE: i32 = 86;
 
     pub fn artifact_name(version: &str) -> String {
-        format!("EVB-Viewer-Next-{version}-arm64.zip")
+        crate::macos::signature::artifact_name(version).expect("a release version")
     }
 
     pub(crate) fn checkpoint(step: &str) {
@@ -819,7 +854,7 @@ pub mod fixture {
     }
 
     /// The selector's recheck without the network: takes the staging lock and
-    /// verifies `EVB-Viewer-Next-<version>-arm64.zip` through the verifier.
+    /// verifies the version's update ZIP through the verifier.
     pub struct LocalRecheck;
 
     impl Recheck for LocalRecheck {

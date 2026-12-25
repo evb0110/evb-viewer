@@ -125,7 +125,10 @@ inputs. The Store edition stays on Electron.
 - Release: `pnpm release -- --native`, or `cut-release.yml` with
   `desktop=native`. To resume an unpublished native tag, pass `desktop=native`
   again; the default would rebuild it with Electron.
-- Way back: publish a higher version with `desktop=electron`.
+- Way back: publish a higher version with `desktop=electron`. Installed native
+  apps take it from the same update files on Windows and macOS. On macOS the
+  native helper installs it once and does not wait for a confirmation, which
+  Electron cannot give. From then on Electron updates itself.
 - Unsigned packages of a topic branch, for layout and Windows or Linux tests:
   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f filter=<version>`.
   An installed macOS app refuses unsigned updates.

@@ -3,9 +3,9 @@
 
 use evb_updater::macos::{
     HANDOFF_SCHEMA, HELPER_EXECUTABLE, HELPER_IDENTIFIER, HandoffChannel, HandoffManifest, Journal,
-    MacVerifier, Phase, Recovery, acknowledge_launch, fixture, prepare_helper, recover,
+    MacVerifier, Outcome, Phase, Recovery, acknowledge_launch, fixture, prepare_helper, recover,
 };
-use evb_updater::{PublisherVerifier, Refusal, Updater};
+use evb_updater::{PublisherPolicy, PublisherVerifier, Refusal, Updater};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 const OLD: &str = "0.1.1";
 const NEW: &str = "0.1.2-nightly.20261219.1";
+const HIGHER: &str = "0.1.2";
 const FIXTURE: &str = "EVB_UPDATE_HELPER_FIXTURE";
 
 fn run(command: &mut Command) {
@@ -32,7 +33,53 @@ fn sign(path: &Path, id: &str) {
         .arg(path));
 }
 
-fn make_bundle(path: &Path, version: &str, helper: &str) {
+/// What the bundle holds besides its main executable.
+#[derive(Clone, Copy)]
+enum Edition<'a> {
+    Native { helper: &'a str },
+    NativeWithoutHelper,
+    Electron,
+}
+
+const NATIVE: Edition = Edition::Native {
+    helper: "/usr/bin/true",
+};
+
+fn make_bundle(path: &Path, version: &str, edition: Edition) {
+    make_app(path, version, edition, fixture::BUNDLE_ID);
+}
+
+/// A versioned framework like Electron's, with signed code of its own.
+fn make_electron_parts(app: &Path) {
+    use std::os::unix::fs::symlink;
+    let framework = app.join("Contents/Frameworks/Electron Framework.framework");
+    let version = framework.join("Versions/A");
+    fs::create_dir_all(version.join("Resources")).unwrap();
+    fs::copy("/usr/bin/true", version.join("Electron Framework")).unwrap();
+    fs::write(
+        version.join("Resources/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.evb.viewer.updater-fixture.framework</string>
+<key>CFBundleExecutable</key><string>Electron Framework</string>
+<key>CFBundlePackageType</key><string>FMWK</string>
+</dict></plist>"#,
+    )
+    .unwrap();
+    symlink("A", framework.join("Versions/Current")).unwrap();
+    for name in ["Electron Framework", "Resources"] {
+        symlink(
+            Path::new("Versions/Current").join(name),
+            framework.join(name),
+        )
+        .unwrap();
+    }
+    sign(&framework, "com.evb.viewer.updater-fixture.framework");
+    fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+    fs::write(app.join("Contents/Resources/app.asar"), b"archive").unwrap();
+}
+
+fn make_app(path: &Path, version: &str, edition: Edition, id: &str) {
     let bin = path.join("Contents/MacOS");
     fs::create_dir_all(&bin).unwrap();
     fs::write(
@@ -45,14 +92,49 @@ fn make_bundle(path: &Path, version: &str, helper: &str) {
 <key>CFBundleShortVersionString</key><string>{version}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>"#,
-            fixture::BUNDLE_ID
+            id
         ),
     )
     .unwrap();
     fs::copy("/usr/bin/true", bin.join("fixture")).unwrap();
-    fs::copy(helper, bin.join(HELPER_EXECUTABLE)).unwrap();
-    sign(&bin.join(HELPER_EXECUTABLE), HELPER_IDENTIFIER);
-    sign(path, fixture::BUNDLE_ID);
+    match edition {
+        Edition::Native { helper } => {
+            fs::copy(helper, bin.join(HELPER_EXECUTABLE)).unwrap();
+            sign(&bin.join(HELPER_EXECUTABLE), HELPER_IDENTIFIER);
+        }
+        Edition::NativeWithoutHelper => {}
+        Edition::Electron => make_electron_parts(path),
+    }
+    sign(path, id);
+}
+
+fn zip_app(app: &Path, zip: &Path) {
+    run(Command::new("/usr/bin/ditto")
+        .args(["-c", "-k", "--keepParent"])
+        .arg(app)
+        .arg(zip));
+}
+
+/// The verifier alone, on a candidate of the app `policy` names.
+fn verify_candidate(
+    version: &str,
+    edition: Edition,
+    zip: &str,
+    policy: &PublisherPolicy,
+) -> Result<String, String> {
+    let PublisherPolicy::MacDeveloperId { bundle_id, .. } = *policy else {
+        unreachable!()
+    };
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap();
+    let (installed, candidate) = (path.join("Old.app"), path.join("New.app"));
+    make_app(&installed, OLD, NATIVE, bundle_id);
+    make_app(&candidate, version, edition, bundle_id);
+    let zip = path.join(zip);
+    zip_app(&candidate, &zip);
+    let scratch = path.join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    MacVerifier::fixture(installed).verify(&zip, &scratch, policy)
 }
 
 struct Case {
@@ -60,27 +142,35 @@ struct Case {
     target: PathBuf,
     stage: PathBuf,
     zip: PathBuf,
+    new: &'static str,
 }
 
 impl Case {
     fn new() -> Self {
+        Self::updating_to(NEW, NATIVE)
+    }
+
+    fn updating_to(new: &'static str, edition: Edition) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
         let target = path.join("Old install.app");
         let stage = path.join("stage");
         let candidate = path.join("New copy.app");
         fs::create_dir(&stage).unwrap();
-        make_bundle(&target, OLD, env!("CARGO_BIN_EXE_evb-update-helper"));
-        make_bundle(&candidate, NEW, "/usr/bin/true");
-        let zip = stage.join(fixture::artifact_name(NEW));
-        run(Command::new("/usr/bin/ditto")
-            .args(["-c", "-k", "--keepParent"])
-            .arg(&candidate)
-            .arg(&zip));
+        make_bundle(
+            &target,
+            OLD,
+            Edition::Native {
+                helper: env!("CARGO_BIN_EXE_evb-update-helper"),
+            },
+        );
+        make_bundle(&candidate, new, edition);
+        let zip = stage.join(fixture::artifact_name(new));
+        zip_app(&candidate, &zip);
         let manifest = HandoffManifest {
             schema: HANDOFF_SCHEMA,
             target: target.clone(),
-            version: NEW.to_owned(),
+            version: new.to_owned(),
             channel: HandoffChannel::Nightly,
             cohort: None,
         };
@@ -96,6 +186,7 @@ impl Case {
             stage,
             target,
             zip,
+            new,
         }
     }
 
@@ -119,7 +210,7 @@ impl Case {
             .read_line(&mut ready)
             .unwrap();
         assert!(
-            ready.contains("\"event\":\"ready\"") && ready.contains(NEW),
+            ready.contains("\"event\":\"ready\"") && ready.contains(self.new),
             "{ready}"
         );
         assert_eq!(recover(&self.stage).unwrap(), Recovery::HelperRunning);
@@ -314,5 +405,146 @@ fn stale_ack_and_a_journal_pointing_outside_staging_are_rejected() {
         fixture::recover(&case.stage).unwrap(),
         Recovery::Resolved(_)
     ));
+    case.version(&case.target, OLD);
+}
+
+/// The way back: Electron has no helper and never acknowledges its launch.
+#[test]
+fn a_higher_electron_edition_stays_installed_without_an_acknowledgement() {
+    let case = Case::updating_to(HIGHER, Edition::Electron);
+    let mut child = case.start("");
+    decide(&mut child, "commit");
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("\"outcome\":\"installed\""));
+    assert_eq!(case.phase(), Phase::Installed);
+    case.version(&case.target, HIGHER);
+    assert!(!case.stage.join("swap.app").exists());
+    // A native copy elsewhere shares the staging directory and must not undo it.
+    for _ in 0..2 {
+        assert!(matches!(
+            acknowledge_launch(&case.stage, &case.target, OLD).unwrap(),
+            Recovery::Resolved(Outcome::Installed { .. })
+        ));
+        case.version(&case.target, HIGHER);
+    }
+}
+
+#[test]
+fn an_interrupted_way_back_never_puts_native_back() {
+    for stop in ["exchanged", "swapped", "launched"] {
+        let case = Case::updating_to(HIGHER, Edition::Electron);
+        let mut child = case.start(stop);
+        decide(&mut child, "commit");
+        assert_eq!(child.wait().unwrap().code(), Some(fixture::STOP_EXIT_CODE));
+        case.version(&case.target, HIGHER);
+        let result = case.helper().arg("--recover").output().unwrap();
+        assert_eq!(result.status.code(), Some(0), "{stop}");
+        assert_eq!(case.phase(), Phase::Installed);
+        case.version(&case.target, HIGHER);
+        assert!(!case.stage.join("swap.app").exists());
+    }
+}
+
+/// Forward again: Electron installs a later native version by its own means,
+/// which finds whatever the first helper left behind.
+#[test]
+fn a_native_version_after_electron_starts_clean_and_can_update_again() {
+    let later = "0.1.3";
+    let case = Case::updating_to(HIGHER, Edition::Electron);
+    let mut child = case.start("swapped");
+    decide(&mut child, "commit");
+    assert_eq!(child.wait().unwrap().code(), Some(fixture::STOP_EXIT_CODE));
+    fs::remove_dir_all(&case.target).unwrap();
+    make_bundle(
+        &case.target,
+        later,
+        Edition::Native {
+            helper: env!("CARGO_BIN_EXE_evb-update-helper"),
+        },
+    );
+    assert!(matches!(
+        acknowledge_launch(&case.stage, &case.target, later).unwrap(),
+        Recovery::Resolved(Outcome::Installed { .. })
+    ));
+    case.version(&case.target, later);
+    assert!(!case.stage.join("swap.app").exists());
+    Updater::discard(&case.stage).unwrap();
+
+    let next = case.target.with_file_name("Next copy.app");
+    make_bundle(&next, "0.1.4", NATIVE);
+    zip_app(&next, &case.stage.join(fixture::artifact_name("0.1.4")));
+    let manifest = HandoffManifest {
+        schema: HANDOFF_SCHEMA,
+        target: case.target.clone(),
+        version: "0.1.4".to_owned(),
+        channel: HandoffChannel::Stable,
+        cohort: None,
+    };
+    prepare_helper(
+        &case.stage,
+        &manifest,
+        &MacVerifier::fixture(case.target.clone()),
+        &fixture::POLICY,
+    )
+    .unwrap();
+    let mut child = case
+        .helper()
+        .arg("--handoff")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    decide(&mut child, "cancel");
+    let output = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("\"event\":\"ready\""), "{said}");
+}
+
+#[test]
+fn only_the_electron_edition_of_evb_viewer_may_lack_the_helper() {
+    let own = "EVB-Viewer-0.1.2-arm64.zip";
+    let check = |edition, policy| verify_candidate(HIGHER, edition, own, policy);
+    check(Edition::Electron, &fixture::POLICY).unwrap();
+    check(NATIVE, &fixture::POLICY).unwrap();
+    for (edition, policy) in [
+        (Edition::NativeWithoutHelper, &fixture::POLICY),
+        (Edition::Electron, &fixture::NEXT_POLICY),
+    ] {
+        let error = check(edition, policy).unwrap_err();
+        assert!(error.contains("missing update helper"), "{error}");
+    }
+    let error = verify_candidate(
+        HIGHER,
+        Edition::Electron,
+        "EVB-Viewer-Next-0.1.2-arm64.zip",
+        &fixture::POLICY,
+    )
+    .unwrap_err();
+    assert!(error.contains("authenticated ZIP name"), "{error}");
+}
+
+#[test]
+fn the_way_back_moves_forward_and_refuses_changed_code() {
+    let case = Case::updating_to("0.1.0", Edition::Electron);
+    let output = case.helper().arg("--handoff").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("does not move"), "{said}");
+    case.version(&case.target, OLD);
+
+    let case = Case::updating_to(HIGHER, Edition::Electron);
+    let mut child = case.start("");
+    fs::write(
+        case.stage.join(
+            "swap.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+        ),
+        b"damaged",
+    )
+    .unwrap();
+    decide(&mut child, "commit");
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(10));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("untrusted"));
     case.version(&case.target, OLD);
 }
