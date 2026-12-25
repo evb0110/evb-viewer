@@ -546,6 +546,42 @@ fn provider_error_keeps_its_original_text() {
 }
 
 #[test]
+fn codex_network_error_settles_once_and_the_next_turn_answers() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let codex = instance("codex", Driver::Codex);
+    let send = |rig: &mut Rig, text: &str| {
+        rig.chats
+            .send(&key, &codex, 1, rig.guard("tab-a"), say(text, None))
+            .unwrap();
+    };
+    send(&mut rig, "[network-failure]");
+    rig.settle(&key);
+    assert!(
+        rig.chats
+            .get(&key)
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| { m.role == Role::Assistant && m.text == "Partial answer" })
+    );
+    assert_eq!(rig.last(&key), "Network unavailable.");
+    send(&mut rig, "next");
+    rig.settle(&key);
+    assert!(rig.last(&key).ends_with("you said: next"));
+    let notices = rig
+        .chats
+        .get(&key)
+        .unwrap()
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Notice && m.text == "Network unavailable.")
+        .count();
+    assert_eq!(notices, 1);
+    rig.chats.shutdown();
+}
+
+#[test]
 fn provider_failures_are_reported_and_leave_no_process() {
     let _ = fake_provider();
     let cases: &[(Driver, &str, &str)] = &[
