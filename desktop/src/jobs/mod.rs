@@ -527,13 +527,15 @@ impl Supervisor {
         rx
     }
 
+    /// Whether a job runs that a user may leave alone. Reads and previews for a view are short.
     pub fn prevents_idle_sleep(&self) -> bool {
         self.shared.lock().jobs.values().any(|job| {
             matches!(job.phase, Phase::Running | Phase::Stopping)
                 && match job.spec.job["kind"].as_str() {
-                    Some("ocr" | "images-to-pdf" | "djvu-to-pdf" | "optimize" | "scan-detect") => {
-                        true
-                    }
+                    Some(
+                        "ocr" | "images-to-pdf" | "djvu-to-pdf" | "image-export" | "optimize"
+                        | "scan-detect",
+                    ) => true,
                     Some("scan-convert") => job.spec.job["options"]["preview"].is_null(),
                     _ => false,
                 }

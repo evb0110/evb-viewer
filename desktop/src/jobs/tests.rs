@@ -639,7 +639,7 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
     let fixture = Fixture::new("idle-sleep");
     let supervisor = fixture.supervisor(3);
     cx.update(|cx| {
-        crate::application::start_jobs(std::future::ready(Some(supervisor.clone())), cx)
+        crate::application::stay_awake_for_jobs(std::future::ready(Some(supervisor.clone())), cx)
     });
     cx.run_until_parked();
     assert_eq!(cx.active_idle_sleep_preventions(), 0);
