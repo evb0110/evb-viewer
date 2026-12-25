@@ -3252,6 +3252,26 @@ mod tests {
         assert_eq!(key_event_state.key_get_utf8(keycode), "7");
     }
 
+    #[test]
+    fn ctrl_reaches_the_digits_a_french_layout_types_with_shift() {
+        let keymap = test_keymap("fr");
+        let server_state = xkbc::State::new(&keymap);
+        let key = |name, held| {
+            let keycode = keymap
+                .key_by_name(name)
+                .expect("test key should exist in the keymap");
+            let state = xkb_state_for_key_event(&server_state, held);
+            keystroke_from_xkb(&state, modifiers_from_state(held), keycode).key
+        };
+        let control = xproto::KeyButMask::CONTROL;
+        assert_eq!(key("AE01", control), "1");
+        assert_eq!(key("AE02", control), "2");
+        assert_eq!(key("AE10", control), "0");
+        // Ctrl and minus zooms out, and typing is not changed.
+        assert_eq!(key("AE06", control), "-");
+        assert_eq!(key("AE01", xproto::KeyButMask::default()), "&");
+    }
+
     // https://github.com/zed-industries/zed/issues/26468
     // https://github.com/zed-industries/zed/issues/16667
     #[test]

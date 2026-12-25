@@ -610,7 +610,7 @@ fn docx_reads_one_revision_even_if_the_pdf_changes_between_catalog_windows() {
     assert_eq!(other.len(), check.original.len());
     let result = request
         .run(
-            &path,
+            request.choose(&path, &Default::default()).unwrap(),
             &Stop::default(),
             &Default::default(),
             &|done, total| {
@@ -839,12 +839,14 @@ fn page_one_is_index_zero_and_page_three_index_two() {
     assert_eq!(numbers(&rotated), ["1", "2", "3"]);
     // Extraction writes a new file of the chosen pages and leaves the document as it is.
     let root = check.source.parent().unwrap().to_owned();
+    let extract = |pages: Vec<u32>, path: PathBuf| -> Result<PathBuf, engine::Error> {
+        let source = output_source(&check);
+        let strings = Default::default();
+        let copy = source.choose_copy(path, &strings)?;
+        source.extract(pages, copy, &strings)
+    };
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
-    assert!(
-        output_source(&check)
-            .extract(vec![0], root.join("occupied"), &Default::default())
-            .is_err()
-    );
+    assert!(extract(vec![0], root.join("occupied")).is_err());
     assert_eq!(
         fs::read(root.join("occupied.pdf")).unwrap(),
         b"not approved"
@@ -854,19 +856,13 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         (vec![2], "last", vec!["3"]),
         (vec![2, 0], "both.pdf", vec!["1", "3"]),
     ] {
-        let written = output_source(&check)
-            .extract(pages, root.join(name), &Default::default())
-            .unwrap();
+        let written = extract(pages, root.join(name)).unwrap();
         assert_eq!(written.extension().unwrap(), "pdf");
         assert_eq!(numbers(&written), expected);
     }
     assert_eq!(rotations(&current(&check)), [90, 0, 270]);
     // The document itself cannot be the extraction's destination.
-    assert!(
-        output_source(&check)
-            .extract(vec![0], check.source.clone(), &Default::default())
-            .is_err()
-    );
+    assert!(extract(vec![0], check.source.clone()).is_err());
     assert_eq!(fs::read(&check.source).unwrap(), check.original);
     // Undo steps back one rotation at a time, without a copy.
     assert!(check.edits.undo());
@@ -901,7 +897,13 @@ fn image_export_active_job_summary_names_the_actual_document() {
         let mut saw_active = false;
         let result = export.run(
             &source,
-            &check.source.with_extension("png"),
+            export
+                .choose(
+                    &source,
+                    &check.source.with_extension("png"),
+                    &Default::default(),
+                )
+                .unwrap(),
             &Stop::default(),
             &Default::default(),
             &mut |_, _| {

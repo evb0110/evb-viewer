@@ -326,8 +326,8 @@ export default {
         saveOptions: 'Save options',
         print: 'Print',
         printCurrentPage: 'Print Current Page',
-        exportDocx: 'Export DOCX',
-        cancelDocxExport: 'Cancel DOCX export',
+        exportDocx: 'Export Word document',
+        cancelDocxExport: 'Cancel Word export',
         undo: 'Undo',
         redo: 'Redo',
         navigateBack: 'Back',
@@ -747,8 +747,9 @@ export default {
         partialComplete: 'OCR complete with warnings',
         existingTextKept: 'Pages that kept their existing text: {count}',
         noPagesToProcess: 'No pages needed OCR',
-        exportDocx: 'Export DOCX',
+        exportDocx: 'Export Word document',
         start: 'Start OCR',
+        keepReading: 'You can close this and keep reading or adding notes.',
         cancel: 'Cancel OCR',
         stillRunning: {
             title: 'OCR is still running',
@@ -1224,6 +1225,7 @@ export default {
         },
         completedTitle: 'Scan cleanup complete',
         completedPartialTitle: 'Selected pages cleaned',
+        notSavedYet: 'Not saved yet.',
         openResultFailed: 'The cleaned PDF could not be opened',
         outputClosedBeforeSaveAs:
             'Save As is no longer available from this notification. Use Save As in the cleaned PDF tab, or reopen the PDF.',
@@ -2499,12 +2501,15 @@ export default {
             readingAnnotations: 'Finish reading the annotations before saving.',
             applyingOperation: 'An operation is still applying changes. Save again in a moment.',
             signedOriginal: 'That file is a signed original. Choose another name. Your edits are still open.',
+            incompleteOriginal:
+                'That file is damaged and may still hold pages that are missing here. Choose another name. Your edits are still open.',
             reservedTarget: 'The file cannot be saved there. Choose another folder. Your edits are still open.',
             chooseName: 'Choose a new file name to save a copy.',
             noPendingEdits: 'There are no pending edits to save.',
             reopenFailed: 'The file was saved but could not reopen. Your edits are still open.',
             savedWithoutRecovered:
                 'Saved, except for recovered changes to bookmarks, page labels or the opening page. This PDF could not be read fully. These changes are kept and tried again on the next start.',
+            savedWithoutLeftOut: 'Saved, except for recovered changes that could not be read. A full copy of them is kept in {path}.',
             savedLostRights: 'Saved. The access rights of this file could not be kept. It now has the access rights of its folder.',
             savedOtherKept: 'Saved. Another program changed the file meanwhile; its version was kept as {fileName}.',
             savedUnacknowledged: 'Saved. Recording the save failed; it is checked again on the next start.',
@@ -2678,6 +2683,7 @@ export default {
             }),
             sessionRestoreDescription: 'The tabs from your last session could not be reopened. Their recovery data was kept.',
             documentLeftOut: 'One document from an earlier session could not be brought over. Its files are kept in {path}.',
+            changesLeftOut: 'Some unsaved changes could not be read. The others are open, and a full copy is kept in {path}.',
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
             folderLeftOut: 'Some recovery data from earlier sessions could not be read. It is kept in {path}.',
             protectionLeftOut:
@@ -2687,6 +2693,8 @@ export default {
             graphicsDriverFailed:
                 'The graphics driver failed, so the app now draws without it. Your documents are not affected, but scrolling can be slower. Updating the graphics driver often helps.',
             documentNotReopenedTitle: 'Document not reopened',
+            pagesMissingDescription:
+                '{fileName} is damaged or incomplete. A repaired copy is open, and pages may be missing from it. Save it under a new name; the original file stays as it is.',
             documentNotReopenedDescription:
                 '{fileName} stopped the viewer while it was opening, so it was not reopened. You can open it again from Recent Files.',
             workingCopyLostTitle: 'Unsaved changes not found',

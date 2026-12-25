@@ -1574,3 +1574,35 @@ fn identified_tool_results_settle_only_the_matching_call() {
     );
     assert_eq!(conversation.tool, None);
 }
+
+#[test]
+fn a_retry_shows_until_the_provider_goes_on() {
+    let mut rig = rig("");
+    let key = rig.key("claude", "tab-a");
+    rig.chats.open(&key, Driver::Claude).turn = Some(1);
+    let retry = Retry {
+        attempt: 1,
+        max: 10,
+        status: Some(529),
+    };
+    for next in [
+        Event::Retrying(None),
+        Event::Delta {
+            item_id: None,
+            text: "Hello".into(),
+        },
+        Event::Done,
+    ] {
+        for (event, shown) in [
+            (Event::Retrying(Some(retry.clone())), Some(&retry)),
+            (next, None),
+        ] {
+            assert!(rig.chats.apply_event(Tagged {
+                key: key.clone(),
+                generation: 0,
+                event: Ok(event)
+            }));
+            assert_eq!(rig.chats.get(&key).unwrap().retry.as_ref(), shown);
+        }
+    }
+}

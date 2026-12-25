@@ -768,7 +768,7 @@ impl HealthStore {
         };
         // Never unlink a colliding file if exclusive creation failed.
         let mut file = fs::File::create_new(&temporary).map_err(|source| fail("stage", source))?;
-        let staged = file.write_all(bytes).and_then(|()| file.sync_all());
+        let staged = file.write_all(bytes).and_then(|()| crate::sync_file(&file));
         drop(file);
         let staged = staged
             .map_err(|source| fail("stage", source))
@@ -843,7 +843,7 @@ fn is_staged_write(name: &str) -> bool {
 fn sync_directory(directory: &Path) {
     #[cfg(unix)]
     {
-        let _ = fs::File::open(directory).and_then(|handle| handle.sync_all());
+        let _ = fs::File::open(directory).and_then(|handle| crate::sync_file(&handle));
     }
     #[cfg(not(unix))]
     {
