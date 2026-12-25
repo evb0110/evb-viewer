@@ -8,8 +8,9 @@ use serde_json::{Map, Value};
 /// The manifest key that marks a working revision an open made itself (M18): a protected PDF's decrypted
 /// copy or a damaged PDF's repaired one. The predecessor keeps unknown keys.
 const PREPARED_OPEN: &str = "evbPreparedOpen";
-/// A prepared open has been saved since: the destination is a file this app wrote.
-const PREPARED_SAVED: &str = "evbPreparedSaved";
+/// The baseline of the file whose decrypted or repaired copy was asked at the open and is not signed. Without
+/// it nothing is known of a signature.
+const UNSIGNED_ORIGINAL: &str = "evbUnsignedOriginal";
 const DECRYPTED_OPEN: &str = "evbDecryptedOpen";
 /// The working copy may lack pages of the damaged destination.
 const PAGES_MISSING: &str = "evbPagesMissing";
@@ -328,9 +329,7 @@ impl Manifest {
     pub(super) fn acknowledge_publication(&mut self, destination: String, witness: String) {
         self.destination = Some(destination);
         self.baseline = Some(witness);
-        if self.extra.contains_key(PREPARED_OPEN) {
-            self.extra.insert(PREPARED_SAVED.into(), Value::Bool(true));
-        }
+        self.extra.remove(UNSIGNED_ORIGINAL);
         self.extra.remove(DECRYPTED_OPEN);
         self.extra.remove(TAKING);
         self.extra.remove(PAGES_MISSING);
@@ -418,6 +417,7 @@ impl Manifest {
             ..self.clone()
         };
         next.extra.remove(PREPARED_OPEN);
+        next.extra.remove(UNSIGNED_ORIGINAL);
         next.extra.remove(DECRYPTED_OPEN);
         next.extra.remove(TAKING);
         next.forget_opened();
@@ -429,10 +429,17 @@ impl Manifest {
         self.extra.get(PREPARED_OPEN) == Some(&Value::Bool(true)) && self.has_no_user_edits()
     }
 
-    /// The working copy came from an open that decrypted or repaired the destination, which is still that file.
-    pub(super) fn is_first_prepared_open(&self) -> bool {
-        self.extra.get(PREPARED_OPEN) == Some(&Value::Bool(true))
-            && !self.extra.contains_key(PREPARED_SAVED)
+    /// The file of the baseline is not signed.
+    pub(super) fn mark_unsigned_original(&mut self) {
+        if let Some(baseline) = self.baseline.clone() {
+            self.extra.insert(UNSIGNED_ORIGINAL.into(), baseline.into());
+        }
+    }
+
+    /// Whether the file of the baseline was found to be not signed.
+    pub(super) fn is_original_unsigned(&self) -> bool {
+        let asked = self.extra.get(UNSIGNED_ORIGINAL).and_then(Value::as_str);
+        witness::same(asked, self.baseline.as_deref())
     }
 
     /// `hasNoUserEdits`.

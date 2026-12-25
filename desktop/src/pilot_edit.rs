@@ -3242,6 +3242,7 @@ pub(crate) fn should_optimize_save_as(
 /// (matching Stable `getPdfLosslessOptimizationSkipReason`).
 pub(crate) fn conformance_allows_lossless_save_as(facts: &Value) -> bool {
     facts["isSigned"] != true
+        && facts["hasUnreadableSignature"] != true
         && facts["isEncrypted"] != true
         && facts["hasXfa"] != true
         && facts["pdfaLevel"].as_str().is_none_or(str::is_empty)
@@ -3344,12 +3345,18 @@ fn keep_signed_original(
     if save_as.is_some_and(|target| !signed::is_same(target, &own())) {
         return Ok(());
     }
+    if state.protected_original.is_some() && document.snapshot().pages_missing() {
+        // The store refuses that file for its missing pages, which is the reason to name.
+        return Ok(());
+    }
     let original = save_as.unwrap_or(&destination);
-    let found = witness::path_fact(original);
     // What is known is of the version the document was opened from or saved to last. The store lets a plain
     // Save replace no other, but a Save As may.
     let is_known = save_as.is_none()
-        || matches!(&found, Ok(Some(found)) if witness::same(Some(found), baseline));
+        || matches!(
+            witness::path_fact(original),
+            Ok(Some(found)) if witness::same(Some(&found), baseline)
+        );
     let unsigned = if is_known {
         slot.unsigned.load(Ordering::Relaxed)
     } else {
@@ -3361,8 +3368,8 @@ fn keep_signed_original(
     let mut answer = protected::signed(input);
     // Without a baseline the store lets no plain Save write there.
     let is_replaced = save_as.is_some() || baseline.is_some();
-    if answer == Some(false) && unsigned == 0 && original != input && is_replaced {
-        if matches!(found, Ok(None)) {
+    if matches!(answer, Ok(Some(false))) && unsigned == 0 && original != input && is_replaced {
+        if matches!(witness::path_fact(original), Ok(None)) {
             // The store would refuse a file that is gone, but not one that is back by then. For a Save As
             // it is approved as gone.
             return if save_as.is_some() {
@@ -3377,19 +3384,23 @@ fn keep_signed_original(
         answer = protected::signed(original);
     }
     let (reason, message) = match answer {
-        Some(false) => return Ok(()),
-        Some(true) => {
+        Ok(Some(false)) => return Ok(()),
+        Ok(Some(true)) => {
             document
                 .protect_signed_original(&destination)
                 .map_err(store_error)?;
             (
                 UserReason::SignedOriginal,
-                "The file is signed. Choose a new file name to save a copy.",
+                "The file is signed. Choose a new file name to save a copy.".to_owned(),
             )
         }
-        None => (
+        Ok(None) => (
             UserReason::SignatureUnknown,
-            "The file may be signed. Choose a new file name to save a copy.",
+            "The file may be signed. Choose a new file name to save a copy.".to_owned(),
+        ),
+        Err(cause) => (
+            UserReason::SignatureUnknown,
+            format!("The file could not be asked for a signature: {cause}"),
         ),
     };
     let code = if save_as.is_some() {

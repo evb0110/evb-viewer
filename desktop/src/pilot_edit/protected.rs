@@ -89,19 +89,21 @@ thread_local! {
     pub static NO_SIGNATURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether the PDF at `path` is signed; `None` where that cannot be told. Another program can hold a file for
-/// a moment, as a virus scanner does, so for about a second it is asked again: call it on a worker.
-pub(super) fn signed(path: &Path) -> Option<bool> {
-    for pause in [0, 150, 300, 500] {
-        std::thread::sleep(Duration::from_millis(pause));
-        match ask_signed(path) {
-            Ok(signed) => return signed,
-            // The file itself is the reason.
-            Err(error) if opens_prepared(&error.code) => return None,
+/// Whether the PDF at `path` is signed; `None` where the file itself does not tell, and an error where it could
+/// not be asked. Another program can hold a file for a moment, as a virus scanner does, so for about a second
+/// it is asked again: call it on a worker.
+pub(super) fn signed(path: &Path) -> Result<Option<bool>, Error> {
+    let mut answer = ask_signed(path);
+    for pause in [150, 300, 500] {
+        match &answer {
+            Ok(_) => break,
+            Err(error) if opens_prepared(&error.code) => return Ok(None),
             Err(_) => {}
         }
+        std::thread::sleep(Duration::from_millis(pause));
+        answer = ask_signed(path);
     }
-    None
+    answer
 }
 
 fn ask_signed(path: &Path) -> Result<Option<bool>, Error> {
@@ -115,12 +117,10 @@ fn ask_signed(path: &Path) -> Result<Option<bool>, Error> {
     let job =
         json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 0}});
     let result = engine::run(&[path], &scratch, job)?;
-    Ok(result.report["data"]["isSigned"].as_bool())
-}
-
-/// `isSourceSignedOrInconclusive`: a signature, or a probe that could not tell, protects the original.
-fn signed_or_inconclusive(path: &Path) -> bool {
-    signed(path).unwrap_or(true)
+    let facts = &result.report["data"];
+    Ok(facts["isSigned"]
+        .as_bool()
+        .filter(|signed| *signed || facts["hasUnreadableSignature"] != true))
 }
 
 /// What one attempt to open a protected PDF found.
@@ -230,16 +230,20 @@ impl PilotEdit {
         match committed {
             Ok(MutationResult::Committed(_)) => {
                 // A plain Save rewrites the whole file: a signed original, or one with pages the copy
-                // may lack, needs Save As.
-                let protected = if matches!(kind, PreparedOpen::Incomplete) {
+                // may lack, needs Save As. An unclear answer is not kept: each Save asks again.
+                let noted = if matches!(kind, PreparedOpen::Incomplete) {
                     directory.protect_incomplete_original(source)
-                } else if signed_or_inconclusive(prepared) {
-                    directory.protect_signed_original(source)
                 } else {
-                    unsigned = true;
-                    Ok(())
+                    match signed(prepared) {
+                        Ok(Some(true)) => directory.protect_signed_original(source),
+                        Ok(Some(false)) => {
+                            unsigned = true;
+                            directory.note_unsigned_original()
+                        }
+                        Ok(None) | Err(_) => Ok(()),
+                    }
                 };
-                if let Err(error) = protected {
+                if let Err(error) = noted {
                     let _ = directory.remove();
                     return Err(store_error(error));
                 }
@@ -403,8 +407,9 @@ mod secret_tests {
                 .join(directory.state().current.unwrap().file);
             let answer =
                 super::super::keep_signed_original(directory, &edits.document, &input, None);
-            // An unclear answer is never kept as "not signed".
-            assert_eq!(directory.state().protected_original.is_some(), unclear);
+            // An unclear answer is never kept, neither as "signed" nor as "not signed".
+            assert!(directory.state().protected_original.is_none());
+            assert_eq!(directory.opened_unsigned(), !unclear);
             assert_eq!(answer.is_ok(), !unclear);
             drop(slot);
             hooks::clear();
@@ -421,7 +426,8 @@ mod secret_tests {
         let dir = crate::store::testing::scratch("prepared-recovered");
         let store = Store::open(&dir.join("store")).unwrap();
         let (source, copy) = (dir.join("locked.pdf"), dir.join("copy.pdf"));
-        for signed in [false, true] {
+        // Without the record of a signature, or in a store of an older version, nothing is known.
+        for (signed, lost) in [(false, false), (true, false), (true, true), (false, true)] {
             let original = b"%PDF-1.4\n% locked\n";
             std::fs::write(&source, original).unwrap();
             let bytes: &[u8] = if signed {
@@ -451,6 +457,21 @@ mod secret_tests {
                 )
                 .unwrap();
             drop(directory);
+            if lost && signed {
+                let record = store.root().join(crate::store::signed::DIR);
+                std::fs::remove_file(record.join(format!("{id}.json"))).unwrap();
+            } else if lost {
+                let file = store
+                    .root()
+                    .join(crate::store::manifest::DOCUMENTS_DIR)
+                    .join(&id)
+                    .join(crate::store::manifest::MANIFEST_NAME);
+                let mut manifest: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+                let known = manifest.as_object_mut().unwrap();
+                assert!(known.remove("evbUnsignedOriginal").is_some());
+                std::fs::write(&file, manifest.to_string()).unwrap();
+            }
             let directory = DocumentDirectory::open(&store, &id).unwrap();
             let (mut edits, _) =
                 PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
@@ -466,9 +487,16 @@ mod secret_tests {
             });
             let saved = edits.save(None, "", &[]);
             hooks::clear();
-            let wanted = if signed { &original[..] } else { edited };
-            assert_eq!(saved.is_ok(), !signed);
+            let kept = signed || lost;
+            let wanted = if kept { &original[..] } else { edited };
+            assert_eq!(saved.is_ok(), !kept);
             assert_eq!(std::fs::read(&source).unwrap(), wanted);
+            if kept {
+                let copy = dir.join(format!("copy-{signed}-{lost}.pdf"));
+                edits.save(Some(&copy), "", &[]).unwrap();
+                assert_eq!(std::fs::read(&copy).unwrap(), edited);
+                assert_eq!(std::fs::read(&source).unwrap(), original);
+            }
             edits.retire(true).unwrap();
         }
         std::fs::remove_dir_all(dir).unwrap();

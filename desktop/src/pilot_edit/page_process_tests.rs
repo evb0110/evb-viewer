@@ -4894,7 +4894,7 @@ fn the_signature_check_of_a_large_file() {
             let signed = super::protected::signed(&path);
             let took = started.elapsed().as_millis();
             println!("SIGNATURE CHECK {size} MB, {pages} pages: {took} ms");
-            assert_eq!(signed, Some(false));
+            assert_eq!(signed, Ok(Some(false)));
         }
         fs::remove_file(path).unwrap();
     }

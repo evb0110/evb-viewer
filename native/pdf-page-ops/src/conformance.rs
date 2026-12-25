@@ -43,6 +43,10 @@ pub(crate) enum PdfaMetadataReason {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PdfConformanceFacts {
     pub(crate) is_signed: bool,
+    /// A signature field is filled with something that cannot be read, so without another signature
+    /// `is_signed` is not a proof that there is none. Only told where it is so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) has_unreadable_signature: bool,
     pub(crate) is_encrypted: bool,
     pub(crate) is_tagged: bool,
     pub(crate) has_acro_form: bool,
@@ -610,6 +614,41 @@ fn dictionary_is_signature(document: &Document, dictionary: &Dictionary) -> bool
             .and_then(|value| resolved_object(document, value).ok())
             .and_then(|value| value.as_dict().ok())
             .is_some_and(is_signature_dictionary)
+}
+
+/// Whether `dictionary` is a signature field whose value cannot be read: `/V` leads to nothing, in a circle,
+/// or to something that is no signature. A field without a value waits for its signature.
+fn is_unreadable_signature_field(document: &Document, dictionary: &Dictionary) -> bool {
+    match dictionary.get(b"V") {
+        Err(_) | Ok(Object::Null) => false,
+        Ok(_) => {
+            !dictionary_is_signature(document, dictionary)
+                && is_signature_field(document, dictionary)
+        }
+    }
+}
+
+/// Whether the `/FT` of the field, its own or that of a parent, is `/Sig`.
+fn is_signature_field(document: &Document, dictionary: &Dictionary) -> bool {
+    let mut field = dictionary;
+    for _ in 0..PDF_REFERENCE_LIMIT {
+        if let Ok(kind) = field.get(b"FT") {
+            return resolved_object(document, kind)
+                .ok()
+                .and_then(|kind| kind.as_name().ok())
+                .is_some_and(|kind| kind == b"Sig");
+        }
+        let Some(parent) = field
+            .get(b"Parent")
+            .ok()
+            .and_then(|parent| resolved_object(document, parent).ok())
+            .and_then(|parent| parent.as_dict().ok())
+        else {
+            return false;
+        };
+        field = parent;
+    }
+    false
 }
 
 fn required_dictionary<'a>(
@@ -1745,6 +1784,11 @@ fn pdf_conformance_facts_with_reader<'d>(
             Object::Dictionary(dictionary) => dictionary_is_signature(document, dictionary),
             Object::Stream(stream) => dictionary_is_signature(document, &stream.dict),
             _ => false,
+        }),
+        has_unreadable_signature: document.objects.values().any(|object| {
+            object
+                .as_dict()
+                .is_ok_and(|dictionary| is_unreadable_signature_field(document, dictionary))
         }),
         is_encrypted: document
             .trailer

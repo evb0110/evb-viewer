@@ -964,7 +964,11 @@ impl DocumentDirectory {
             fact = format!("{fact} {content}");
         }
         let mut next = self.manifest.clone();
+        let is_unsigned = next.is_original_unsigned();
         let before = next.baseline.replace(fact.clone());
+        if is_unsigned {
+            next.mark_unsigned_original();
+        }
         let held = |witness: &Option<String>| witness::same(witness.as_deref(), before.as_deref());
         for revision in next.current.iter_mut().chain(
             next.history
@@ -1177,12 +1181,16 @@ impl DocumentDirectory {
         Ok(())
     }
 
-    /// Whether the open found no signature in the file it decrypted or repaired, which cannot answer itself. A
-    /// signed one, or one that could not be judged, was protected then. A Save has put another file there.
+    /// The open asked its copy of the destination, which cannot answer itself: it is not signed.
+    pub fn note_unsigned_original(&mut self) -> Result<(), StoreError> {
+        let mut next = self.manifest.clone();
+        next.mark_unsigned_original();
+        self.commit(next)
+    }
+
+    /// Whether the open found the destination, which is still that file, to be not signed.
     pub fn opened_unsigned(&self) -> bool {
-        self.manifest.is_first_prepared_open()
-            && self.protected.is_none()
-            && !signed::is_recorded(&self.root, &self.id)
+        self.manifest.is_original_unsigned() && self.protected.is_none()
     }
 
     /// Protects the damaged file at `path` like a signed original: the working copy may lack pages it
