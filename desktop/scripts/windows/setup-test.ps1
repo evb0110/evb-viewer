@@ -1129,22 +1129,43 @@ switch ($Part) {
         Assert (-not (Test-Path -LiteralPath (Join-Path $app 'EVB Viewer.exe'))) 'the uninstaller left the app beside a proxy'
         Write-Host 'ok: the proxies of the new version'
 
-        # A client that starts its proxy again the moment it has ended, without end.
+        # A client that starts its proxy again the moment it has ended, without end. Setup
+        # gets past it or gives up, and then the old version stays whole, starts, and is
+        # updated once the client is gone.
         if (Test-Path -LiteralPath $app) { Remove-Item -LiteralPath $app -Recurse -Force }
         Invoke-Setup $old "/S /currentuser /D=$app"
         Add-UserFiles $app
+        $whole = Get-Whole $app
+        $oldSize = Value "HKCU:\$uninstall" EstimatedSize
         [Client]::Start((Join-Path $app 'EVB Viewer.exe'), $script)
         Start-Sleep -Seconds 3
-        Invoke-Setup $Setup '--updated /S /currentuser'
+        $setupRun = Start-Setup $Setup '--updated /S /currentuser'
+        $null = $setupRun.Handle
+        Assert ($setupRun.WaitForExit(180000)) 'setup beside a client without a pause did not end'
         $starts = [Client]::Starts
-        Start-Sleep -Seconds 2
-        Assert ([Client]::Running) 'the client has no proxy after setup'
-        [Client]::End()
         Assert ($starts -gt 1) 'setup ended no proxy of the client'
-        Assert ([Client]::Beside) 'no proxy ran from the new version before the old one was cleared'
+        if ($setupRun.ExitCode -eq 32) {
+            Assert-Old 'An update that gave up beside a client'
+            $window = Start-Process -FilePath (Join-Path $app 'EVB Viewer.exe') -PassThru
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            do { Start-Sleep -Milliseconds 500; $window.Refresh() } while (-not $window.HasExited -and $window.MainWindowHandle -eq 0 -and $watch.Elapsed.TotalSeconds -lt 60)
+            Assert (-not $window.HasExited -and $window.MainWindowHandle -ne 0) 'the old app does not open after an update that gave up'
+            $window.Kill($true)
+            $window.WaitForExit()
+            [Client]::End()
+            Start-Sleep -Seconds 2
+            Invoke-Setup $Setup '--updated /S /currentuser'
+            Write-Host "gave up cleanly: a client that starts its proxy again without a pause ($starts times)"
+        } else {
+            Assert ($setupRun.ExitCode -eq 0) "setup beside a client without a pause ended with $($setupRun.ExitCode)"
+            Start-Sleep -Seconds 2
+            Assert ([Client]::Running) 'the client has no proxy after setup'
+            [Client]::End()
+            Assert ([Client]::Beside) 'no proxy ran from the new version before the old one was cleared'
+            Write-Host "installed: beside a client that starts its proxy again without a pause ($starts times)"
+        }
         Assert-Installed $app 'The update beside a client'
         Assert-UserFiles $app 'The update beside a client'
-        Write-Host "ok: a client that starts its proxy again ($starts times)"
     }
 
     'damaged' {
