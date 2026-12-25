@@ -430,6 +430,7 @@ export default {
             inkPlacementTooLarge:
                 'Die Tintenplatzierung ist für Dokumente mit mehr als 20.000 Seiten nicht verfügbar. Wählen Sie einen begrenzten Seitenbereich oder eine andere Ausrichtung.',
             corruptXref: 'Der PDF-Index ist beschädigt und konnte nicht gelesen werden.',
+            damagedImage: 'Ein Bild in dieser PDF ist beschädigt und konnte nicht gelesen werden.',
             unsupportedFilter: 'Diese PDF-Datei verwendet einen nicht unterstützten Bildfilter.',
             invalidRequest:
                 'Die Anfrage zur Scanbereinigung ist ungültig. Prüfen Sie Dokument und Einstellungen und versuchen Sie es erneut.',
@@ -1403,6 +1404,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF-Seite {page}',
         pageRenderFailed: 'Diese Seite konnte nicht dargestellt werden',
+        pageImageIncomplete: 'Ein Bild auf dieser Seite ist beschädigt. Es wird nur teilweise angezeigt.',
         pageInteractionFailed: 'Links und Annotationsfunktionen auf Seite {page} konnten nicht geladen werden.',
     },
     print: {

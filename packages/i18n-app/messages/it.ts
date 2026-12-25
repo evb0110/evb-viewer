@@ -427,6 +427,7 @@ export default {
             inkPlacementTooLarge:
                 'Il posizionamento a inchiostro non è disponibile per documenti con più di 20.000 pagine. Seleziona un intervallo limitato o un altro allineamento.',
             corruptXref: 'L’indice del PDF è danneggiato e non può essere letto.',
+            damagedImage: 'Un’immagine di questo PDF è danneggiata e non può essere letta.',
             unsupportedFilter: 'Questo PDF usa un filtro immagine non supportato.',
             invalidRequest: 'La richiesta di pulizia della scansione non è valida. Controlla il documento e le impostazioni, poi riprova.',
             io: 'Non è stato possibile leggere il PDF o scrivere il risultato pulito.',
@@ -1395,6 +1396,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'Pagina PDF {page}',
         pageRenderFailed: 'Impossibile visualizzare questa pagina',
+        pageImageIncomplete: 'Un’immagine di questa pagina è danneggiata. Ne viene mostrata solo una parte.',
         pageInteractionFailed: 'Impossibile caricare i collegamenti e le interazioni con le annotazioni della pagina {page}.',
     },
     print: {

@@ -429,6 +429,7 @@ export default {
             inkPlacementTooLarge:
                 'O posicionamento por tinta não está disponível para documentos com mais de 20.000 páginas. Selecione um intervalo limitado ou outro alinhamento.',
             corruptXref: 'O índice do PDF está corrompido e não pôde ser lido.',
+            damagedImage: 'Uma imagem deste PDF está danificada e não pôde ser lida.',
             unsupportedFilter: 'Este PDF usa um filtro de imagem não compatível.',
             invalidRequest:
                 'A solicitação de limpeza da digitalização é inválida. Revise o documento e as configurações e tente novamente.',
@@ -1397,6 +1398,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'Página {page} do PDF',
         pageRenderFailed: 'Não foi possível exibir esta página',
+        pageImageIncomplete: 'Uma imagem desta página está danificada. Só uma parte é exibida.',
         pageInteractionFailed: 'Não foi possível carregar os links e as interações com as anotações da página {page}.',
     },
     print: {

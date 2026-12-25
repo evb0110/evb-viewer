@@ -1189,6 +1189,7 @@ export default {
             inkPlacementTooLarge:
                 'Ink placement is unavailable for documents over 20,000 pages. Select a bounded page range or choose another alignment.',
             corruptXref: 'The PDF index is corrupt and could not be read.',
+            damagedImage: 'A picture in this PDF is damaged and could not be read.',
             unsupportedFilter: 'This PDF uses an unsupported image filter.',
             invalidRequest: 'The scan cleanup request is invalid. Review the document and settings, then try again.',
             io: 'The PDF could not be read or the cleaned result could not be written.',
@@ -1381,6 +1382,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF page {page}',
         pageRenderFailed: 'Unable to render this page',
+        pageImageIncomplete: 'A picture on this page is damaged. Only part of it is shown.',
         pageInteractionFailed: 'Page {page} links and annotation interactions could not be loaded.',
     },
     print: {
