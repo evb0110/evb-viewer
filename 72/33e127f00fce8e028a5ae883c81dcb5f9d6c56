@@ -1,0 +1,21 @@
+drill/old.ts
+  s_5324c16b6c698e::t_9a4adde5ed3eb1 313-314,316-317,319-330,333,335
+drill/ui.swift
+  s_5324c16b6c698e::t_9a4adde5ed3eb1 50,52-55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "7233e127f00fce8e028a5ae883c81dcb5f9d6c56",
+  "prompts": {},
+  "sessions": {
+    "s_5324c16b6c698e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8de0e67c-b964-40b5-8a2e-417914360269",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
