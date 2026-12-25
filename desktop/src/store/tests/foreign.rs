@@ -153,7 +153,7 @@ fn a_described_version_is_judged_by_its_bytes() {
     let baseline = doc.snapshot().baseline.clone().unwrap();
     assert_eq!(witness::content_fact(&baseline), None);
     let content = witness::content_of_path(&path, ORIGINAL.len() as u64).unwrap();
-    doc.describe_opened(&content, None).unwrap();
+    doc.describe_opened(&content, None, None).unwrap();
     assert_eq!(
         doc.judge_destination().unwrap(),
         Destination::Same(baseline)
