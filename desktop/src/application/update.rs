@@ -37,7 +37,7 @@ pub(crate) enum StateSummary {
     Downloading { version: String, percent: u8 },
     Ready { version: String },
     Preserving { version: String },
-    Held { version: String },
+    Held { version: String, refusal: bool },
     Rechecking { version: String },
     Exiting { version: String },
     Suppressed,
