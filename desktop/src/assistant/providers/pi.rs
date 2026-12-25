@@ -12,7 +12,6 @@
 use super::{Event, Events, Session, Start};
 use crate::assistant::process::{Line, Provider, Spec, receive_before};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -94,17 +93,13 @@ pub fn refuse_reserved(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes the extension into the profile unless the same bytes are there.
 pub fn extension(profile: &Path) -> std::io::Result<PathBuf> {
     let source = crate::assistant::mcp::contract().pi_extension.as_bytes();
-    let dir = profile.join("assistant").join("pi");
-    crate::store::fsio::ensure_dir(&dir)?;
-    let path = dir.join("evb-pi-mcp-extension.mjs");
-    let current = std::fs::read(&path).ok();
-    if current.as_deref().map(Sha256::digest) != Some(Sha256::digest(source)) {
-        crate::store::fsio::write_atomic(&path, source)?;
-    }
-    Ok(path)
+    super::keep_file(
+        profile,
+        Path::new("pi").join("evb-pi-mcp-extension.mjs"),
+        source,
+    )
 }
 
 #[derive(Default)]
@@ -131,6 +126,8 @@ pub fn start(start: Start, events: Events) -> Result<Pi, String> {
         .ok_or("Pi needs a profile for its EVB extension.")?;
     let extension = extension(profile)
         .map_err(|e| format!("The EVB Pi extension could not be written: {e}"))?;
+    let role = super::role_prompt_file(profile)
+        .map_err(|e| format!("The instructions for Pi could not be written: {e}"))?;
     let tools = crate::assistant::mcp::contract().assistant_tools.join(",");
     let nonce = crate::assistant::token::generate().map_err(|e| e.to_string())?;
     let mut args: Vec<std::ffi::OsString> = [
@@ -150,7 +147,7 @@ pub fn start(start: Start, events: Events) -> Result<Pi, String> {
     ]
     .map(Into::into)
     .into();
-    args.push(super::role_prompt().into());
+    args.push(role.into());
     args.push("-e".into());
     args.push(extension.into());
     args.push("--tools".into());

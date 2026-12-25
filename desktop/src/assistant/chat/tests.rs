@@ -199,8 +199,16 @@ fn each_driver_chats_through_scoped_tools_and_reports_its_bound_document() {
                 .iter()
                 .any(|a| a.len() >= 64 && a.chars().all(|c| c.is_ascii_hexdigit()))
         );
+        // A command file on Windows is given nothing after a line break.
+        assert!(!args.iter().any(|a| a.contains('\n')), "{driver:?}");
+        let role = |flag: &str| {
+            let at = args.iter().position(|a| a == flag).expect(flag);
+            std::fs::read_to_string(&args[at + 1]).unwrap()
+        };
+        let role_prompt = crate::assistant::providers::role_prompt();
         match driver {
             Driver::Claude => {
+                assert_eq!(role("--append-system-prompt-file"), role_prompt);
                 for flag in [
                     "--strict-mcp-config",
                     "--tools",
@@ -210,10 +218,13 @@ fn each_driver_chats_through_scoped_tools_and_reports_its_bound_document() {
                     assert!(args.contains(&flag.to_owned()), "{flag}");
                 }
             }
-            Driver::Pi => assert!(
-                args.contains(&"--no-session".to_owned())
-                    && args.contains(&"--no-builtin-tools".to_owned())
-            ),
+            Driver::Pi => {
+                assert_eq!(role("--system-prompt"), role_prompt);
+                assert!(
+                    args.contains(&"--no-session".to_owned())
+                        && args.contains(&"--no-builtin-tools".to_owned())
+                );
+            }
             Driver::Codex => assert!(args.iter().any(|a| a == "features.shell_tool=false")),
         }
         rig.chats.shutdown();

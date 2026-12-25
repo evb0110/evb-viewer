@@ -988,6 +988,35 @@ mod tests {
         assert_eq!(error.raw_os_error(), Some(6));
     }
 
+    /// What a command file installed by npm is given.
+    fn command_file_arguments(name: &str, arguments: &[&str]) -> String {
+        let dir = env::temp_dir().join(format!("evb-launcher-{name}-{}", process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("client.cmd");
+        std::fs::write(&script, "@echo %*> \"%~dp0arguments.txt\"\r\n").unwrap();
+        let mut command = vec![script.into_os_string()];
+        command.extend(arguments.iter().map(Into::into));
+        let job = handle(unsafe { CreateJobObjectW(null(), null()) }).unwrap();
+        let (root, thread) = super::launch_suspended(job.as_raw_handle(), &command, true).unwrap();
+        unsafe {
+            ResumeThread(thread.as_raw_handle());
+            WaitForSingleObject(root.as_raw_handle(), 20_000);
+        }
+        let given = std::fs::read_to_string(dir.join("arguments.txt")).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        given
+    }
+
+    #[test]
+    fn a_command_file_is_given_the_arguments_after_a_line_break() {
+        let plain = command_file_arguments("plain", &["--prompt", "one two", "--after", "last"]);
+        println!("plain: {plain:?}");
+        let broken = command_file_arguments("broken", &["--prompt", "one\ntwo", "--after", "last"]);
+        println!("line break: {broken:?}");
+        assert!(plain.contains("last"));
+        assert!(broken.contains("last"));
+    }
+
     #[test]
     fn reads_current_process_start_time_and_identity() {
         let pid = process::id();

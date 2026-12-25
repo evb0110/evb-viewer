@@ -697,6 +697,22 @@ pub fn role_prompt() -> &'static str {
     &crate::assistant::mcp::contract().role_prompt
 }
 
+/// The role prompt as a file in the profile, for a CLI that takes it with its arguments. On Windows
+/// npm installs a CLI as a command file, and `cmd.exe` drops everything after the first line break.
+fn role_prompt_file(profile: &Path) -> std::io::Result<PathBuf> {
+    keep_file(profile, "role-prompt.md", role_prompt().as_bytes())
+}
+
+/// Writes a file for a CLI into the profile unless the same bytes are there.
+fn keep_file(profile: &Path, name: impl AsRef<Path>, source: &[u8]) -> std::io::Result<PathBuf> {
+    let path = profile.join("assistant").join(name);
+    crate::store::fsio::ensure_dir(path.parent().expect("a file in the profile"))?;
+    if std::fs::read(&path).ok().as_deref() != Some(source) {
+        crate::store::fsio::write_atomic(&path, source)?;
+    }
+    Ok(path)
+}
+
 #[cfg(all(test, unix))]
 pub mod double;
 #[cfg(test)]

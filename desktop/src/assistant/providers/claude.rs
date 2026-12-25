@@ -14,6 +14,8 @@ use super::{Event, Events, Session, Start};
 use crate::assistant::process::{Line, Provider, Spec, receive_before};
 use serde_json::{Value, json};
 use std::{
+    ffi::OsString,
+    path::Path,
     sync::{Arc, Mutex, mpsc},
     thread,
     time::Duration,
@@ -42,10 +44,10 @@ pub fn disallowed_tools() -> Vec<String> {
         .collect()
 }
 
-pub fn args(start: &Start) -> Vec<String> {
+pub fn args(start: &Start, role: &Path) -> Vec<OsString> {
     let config = json!({"mcpServers": {SERVER: {"type": "http", "url": start.mcp_url,
         "headers": {"Authorization": "Bearer ${EVB_MCP_TOKEN}"}}}});
-    let mut args: Vec<String> = [
+    let mut args: Vec<OsString> = [
         "--print",
         "--input-format",
         "stream-json",
@@ -61,40 +63,40 @@ pub fn args(start: &Start) -> Vec<String> {
         "--tools",
         "",
     ]
-    .map(str::to_owned)
+    .map(Into::into)
     .into();
     args.push("--mcp-config".into());
-    args.push(config.to_string());
+    args.push(config.to_string().into());
     args.push("--allowedTools".into());
-    args.push(allowed_tools().join(","));
+    args.push(allowed_tools().join(",").into());
     // Electron's SDK session lists the server's other tools and denies them
     // at use (`canUseTool`); the CLI removes them from the session instead.
     args.push("--disallowedTools".into());
-    args.push(disallowed_tools().join(","));
+    args.push(disallowed_tools().join(",").into());
     // As the SDK's `claude_code` preset with `append`.
-    args.push("--append-system-prompt".into());
-    args.push(super::role_prompt().into());
+    args.push("--append-system-prompt-file".into());
+    args.push(role.into());
     // Model, effort and Fast mode are fixed for the process, as for the
     // SDK query; a change starts a new process that resumes the session.
     let settings = &start.settings;
     if let Some(model) = &settings.model {
         args.push("--model".into());
-        args.push(model.clone());
+        args.push(model.into());
     }
     if let Some(effort) = &settings.effort {
         args.push("--effort".into());
-        args.push(effort.clone());
+        args.push(effort.into());
     }
     if settings.tier.as_deref() == Some("fast") {
         args.push("--settings".into());
-        args.push(json!({"fastMode": true}).to_string());
+        args.push(json!({"fastMode": true}).to_string().into());
     }
     if let Some(resume) = &start.resume {
         args.push("--resume".into());
-        args.push(resume.clone());
+        args.push(resume.into());
     }
     // Instance flags that would undo a restriction are refused at setup.
-    args.extend(start.launch.launch_args.iter().cloned());
+    args.extend(start.launch.launch_args.iter().map(Into::into));
     args
 }
 
@@ -164,13 +166,18 @@ pub struct Claude {
 
 pub fn start(start: Start, events: Events) -> Result<Claude, String> {
     refuse_reserved(&start.launch.launch_args)?;
+    let profile = start
+        .profile
+        .ok_or("Claude needs a profile for its instructions.")?;
+    let role = super::role_prompt_file(profile)
+        .map_err(|e| format!("The instructions for Claude could not be written: {e}"))?;
     let mut env = start.launch.env.clone();
     env.push(("EVB_MCP_TOKEN".into(), start.mcp_token.clone().into()));
     let (lines, received) = mpsc::channel();
     let provider = Provider::spawn(
         Spec {
             program: &start.launch.program,
-            args: args(&start).into_iter().map(Into::into).collect(),
+            args: args(&start, &role),
             env,
             cwd: start.cwd,
         },
