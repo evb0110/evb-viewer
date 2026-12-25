@@ -57,6 +57,13 @@ for line in sys.stdin:
         reply("data", generation=g, data={"kind":"text","content":{"items":[item],"styles":{}}})
 "#;
 
+/// The view waits a minute for the first page of a file that opens slowly. Copy, which opens the file
+/// again, must not give up on one the view shows.
+#[test]
+fn copy_waits_for_a_file_that_opens_slowly() {
+    assert!(super::OPEN_TIMEOUT > Duration::from_secs(60));
+}
+
 #[test]
 fn copy_uses_only_the_current_terminal_reply() {
     if let Ok(case) = std::env::var("EVB_COPY_CASE") {
