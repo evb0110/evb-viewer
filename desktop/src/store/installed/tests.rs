@@ -216,6 +216,81 @@ fn an_interrupted_create_or_a_changed_source_does_not_stop_the_start() {
     copy.refuses_only("changed");
 }
 
+/// A backup, a sync program or a move to another computer keeps the bytes, size and time of a PDF, but not
+/// its device and file id. The predecessor restores the unsaved changes then, and so does this app; a file
+/// with another size or time is still left alone.
+#[test]
+fn a_draft_comes_back_on_a_pdf_that_only_got_another_device_or_file_id() {
+    for (case, opens) in [
+        ("device", true),
+        ("id", true),
+        ("both", true),
+        ("time", false),
+        ("size", false),
+    ] {
+        let copy = Copy::new();
+        let source = copy.base.join("source.pdf");
+        fs::write(&source, b"%PDF-1.4\n").unwrap();
+        let fact = witness::path_fact(&source).unwrap().unwrap();
+        let mut parts: Vec<String> = fact.split(':').map(str::to_owned).collect();
+        for (index, cases) in [
+            (1, ["size", ""]),
+            (2, ["time", ""]),
+            (3, ["device", "both"]),
+            (4, ["id", "both"]),
+        ] {
+            if cases.contains(&case) {
+                parts[index].push('1');
+            }
+        }
+        let dir = copy.root.join("documents/moved");
+        fs::create_dir_all(&dir).unwrap();
+        let mut manifest = Manifest::new("pdf".into(), Some("source.pdf".into()));
+        manifest.destination = Some(source.to_string_lossy().into());
+        manifest.baseline = Some(parts.join(":"));
+        manifest.drafts = Some("drafts-abc.json".into());
+        fs::write(dir.join("manifest.json"), manifest::encode_bytes(&manifest)).unwrap();
+        // As the predecessor writes a changed opening page.
+        let drafts = json!({"annotationRecovery": {
+            "artifactId": "document-drafts",
+            "documentInstanceId": "session",
+            "workingCopyRef": dir.join("document.pdf"),
+            "workingByteRevision": "1",
+            "annotationMutationGeneration": 0,
+            "payload": {
+                "version": 3,
+                "annotationReadRevision": null,
+                "annotationMutationGeneration": 0,
+                "changedFields": {},
+                "entities": [],
+                "drafts": [],
+                "metadata": {"openingPage": {"revision": 1, "dirty": true, "page": 3}},
+            },
+        }});
+        fs::write(dir.join("drafts-abc.json"), drafts.to_string()).unwrap();
+        if !opens {
+            copy.refuses_only("moved");
+            continue;
+        }
+        let (refused, _) = copy.start().unwrap();
+        assert!(refused.is_empty(), "{case}: {refused:?}");
+        let store = Store {
+            root: copy.root.clone(),
+            refused: refused.into(),
+            owner: None,
+        };
+        let directory = DocumentDirectory::open(&store, "moved").unwrap();
+        let (edits, _) =
+            crate::pilot_edit::PilotEdit::recover(source, &store, directory, "tab", |_| None)
+                .unwrap();
+        assert!(edits.dirty() && !edits.changed_since_crash(), "{case}");
+        drop(edits);
+        // The next Save compares the PDF with this.
+        let found = manifest::decode_bytes(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(found.baseline, Some(fact), "{case}");
+    }
+}
+
 #[test]
 fn activation_records_renderer_exclusions_without_importing_or_resetting_electron_data() {
     let copy = Copy::new();

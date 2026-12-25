@@ -1714,6 +1714,83 @@ fn a_start_without_a_copy_judges_the_file_by_its_content_and_pages() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Where the opened bytes are known, the same size and time under another device and file id do not pass for
+/// the opened file: the bytes decide.
+#[test]
+fn a_renumbered_file_is_the_opened_one_only_with_its_known_bytes() {
+    use crate::store::{manifest, witness};
+    let root = crate::store::testing::scratch("renumbered");
+    let page = |index: u32| {
+        (index < 3).then_some(PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        })
+    };
+    for (index, (copy, same)) in [
+        (Copy::Absent, true),
+        (Copy::Absent, false),
+        (Copy::Background, true),
+        (Copy::Background, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case = format!("{copy:?}, same bytes {same}");
+        let dir = root.join(index.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let (source, store, edits) = with_stored_note(&dir, copy);
+        if copy == Copy::Absent {
+            crate::store::fsio::NO_CLONE.set(true);
+            edits
+                .document
+                .copied
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            edits.keep_copy_with(|_, _| false, page);
+            crate::store::fsio::NO_CLONE.set(false);
+        }
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        if !same {
+            let modified = source.metadata().unwrap().modified().unwrap();
+            let mut bytes = std::fs::read(&source).unwrap();
+            *bytes.last_mut().unwrap() = b'!';
+            std::fs::write(&source, bytes).unwrap();
+            let file = File::options().write(true).open(&source).unwrap();
+            file.set_modified(modified).unwrap();
+        }
+        let fact = witness::path_fact(&source).unwrap().unwrap();
+        // The store wrote the fact the file had on the other disk, in every place.
+        let elsewhere = {
+            let parts: Vec<_> = fact.split(':').collect();
+            [parts[0], parts[1], parts[2], "1", "2"].join(":")
+        };
+        let path = dir.join("store/documents").join(&id).join("manifest.json");
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains(&fact), "{case}");
+        std::fs::write(&path, written.replace(&fact, &elsewhere)).unwrap();
+
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (edits, _) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", page).unwrap();
+        assert!(edits.dirty(), "{case}");
+        let found = manifest::decode_bytes(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(found.baseline == Some(fact), same, "{case}");
+        if copy == Copy::Absent {
+            assert_eq!(edits.changed_since_crash(), !same, "{case}");
+        } else {
+            let mut slot = edits.document.directory.lock().unwrap();
+            let directory = slot.as_mut().unwrap();
+            assert_eq!(
+                edits.document.destination(directory).unwrap().is_some(),
+                same,
+                "{case}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Another program replaces, rewrites or only touches the open PDF. Save never overwrites other bytes.
 /// Save As, Save, a page command and OCR apply to the pages that were opened, or say why they cannot. For
 /// a file with the same bytes nothing has changed.

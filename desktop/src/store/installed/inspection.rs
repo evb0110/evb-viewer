@@ -263,7 +263,9 @@ fn document(dir: &Path) -> io::Result<()> {
             let baseline = manifest.baseline.as_deref();
             let fact =
                 witness::file_witness(path, baseline.and_then(witness::content_fact).is_some())?;
-            if !witness::same(fact.as_deref(), baseline) {
+            if !witness::same(fact.as_deref(), baseline)
+                && !witness::same_version(fact.as_deref(), baseline)
+            {
                 return Err(fsio::invalid("draft source has changed"));
             }
         }

@@ -1333,6 +1333,10 @@ impl PilotEdit {
             Self::with_opened(source, Some(store.clone()), None)
         };
         edits.unpublished = directory.snapshot().needs_publication();
+        // On a failure the file counts as changed, and the edits still come back.
+        if let Err(error) = directory.follow_renumbered() {
+            log::warn!("Could not follow a renumbered file: {error}");
+        }
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         slot.changed_since_crash = directory.snapshot().current.is_none()
             && slot.fact.as_deref().is_some_and(|fact| {
