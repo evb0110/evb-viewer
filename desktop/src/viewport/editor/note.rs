@@ -556,7 +556,7 @@ impl Viewer {
                             .icon_color(note_theme.delete_fg)
                             .bg(note_theme.delete_bg)
                             .border_color(note_theme.delete_border)
-                            .hover_bg(note_theme.delete_bg)
+                            .states(theme.row)
                             .hover_fg(note_theme.delete_fg)
                             .on_click(move |_, window, cx| {
                                 delete_view.update(cx, |viewer, cx| {
@@ -575,7 +575,7 @@ impl Viewer {
                         .icon_color(note_theme.button_fg)
                         .bg(note_theme.button_bg)
                         .border_color(note_theme.button_border)
-                        .hover_bg(note_theme.button_bg)
+                        .states(theme.row)
                         .hover_fg(note_theme.button_fg)
                         .on_click(move |_, window, cx| {
                             minimize_view.update(cx, |viewer, cx| {
