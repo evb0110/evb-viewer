@@ -40,6 +40,9 @@ impl SharedDocument {
     pub(super) fn moved(&mut self, map: Option<Arc<PageMap>>, checkpoint: Option<u64>) {
         self.review.moved(map.as_deref(), checkpoint);
         if let Some(map) = map {
+            // An emptied label does not stop a page operation, and its page may be gone now. Its view
+            // sends it again once it knows where the pages went.
+            self.notes.retain(|_, note| note.has_local_changes());
             let carried = self.scan.moved(&map, checkpoint);
             self.moves.push((self.generation, map, carried));
             if self.moves.len() > KEPT_MOVES {
@@ -354,7 +357,7 @@ mod draft_receipts {
 
     struct Receipt {
         permit: Weak<()>,
-        wanted: (u64, NoteDrafts),
+        wanted: super::super::Drafting,
         result: Result<Option<String>, Error>,
         projection: Option<DocumentProjection>,
     }
@@ -362,7 +365,7 @@ mod draft_receipts {
     struct QueuedDraft {
         edits: PilotEdit,
         revision: String,
-        wanted: (u64, NoteDrafts),
+        wanted: super::super::Drafting,
         permit: Weak<()>,
     }
 
@@ -373,7 +376,7 @@ mod draft_receipts {
                 assert!(!doc.drafts.writing);
                 doc.drafts.writing = true;
                 QueuedDraft {
-                    wanted: (edits.generation(), doc.notes.clone()),
+                    wanted: doc.drafting(&edits),
                     edits,
                     revision: doc.revision.clone(),
                     permit: Arc::downgrade(&doc.drafts.permit),
@@ -398,7 +401,7 @@ mod draft_receipts {
             } = self;
             // The actual draft writer runs to completion; only its app-thread reply is held.
             let (result, projection) =
-                edits.store_drafts_with_projection(&revision, &wanted.1, &permit);
+                edits.store_drafts_with_projection(&revision, &wanted.notes, &permit);
             Receipt {
                 permit,
                 wanted,
@@ -470,6 +473,26 @@ mod draft_receipts {
                     Paged::Done { .. }
                 ));
             })
+        });
+    }
+
+    /// An emptied label is kept for its style and stops no page operation. A record that names its
+    /// deleted page could not be opened after a crash, and all other work in it would be lost too.
+    #[gpui::test]
+    fn a_page_move_drops_the_emptied_label_whose_page_may_be_gone(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let rect =
+            crate::pilot_edit::geometry::Rect::from_pdf(PAGE, [30., 100., 130., 130.]).unwrap();
+        let mut label = NoteDraft::label(1, rect, 12., 0);
+        label.restyle_label("fontSize", json!(20.));
+        cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.set_note("other", Some(label), cx);
+                assert!(doc.notes.contains_key("other") && !doc.has_open_note());
+                doc.commit_moved(PageMap::delete(2, &[1]).unwrap(), cx);
+                assert!(doc.notes.is_empty());
+            });
         });
     }
 
@@ -825,7 +848,7 @@ mod draft_receipts {
             let doc = shared.read(cx);
             assert_eq!(doc.generation, generation);
             assert_eq!(doc.view_path(), before);
-            assert_eq!(doc.drafts.stored.as_ref().unwrap().0, wanted);
+            assert_eq!(doc.drafts.stored.as_ref().unwrap().generation, wanted);
             assert!(!doc.drafts.writing);
         });
     }
@@ -861,6 +884,13 @@ mod draft_receipts {
             // Windows temp folders are spelled `RUNNER~1`; the app gives the full name.
             let named = crate::store::fsio::resolve_destination(&target).unwrap();
             assert_eq!(doc.published_path(), Some(named.as_path()));
+            // Reading positions after this Save As belong to the file it wrote.
+            let written = crate::store::witness::path_fact(&named).unwrap().unwrap();
+            assert_eq!(
+                doc.version()
+                    .and_then(crate::store::witness::size_and_mtime),
+                crate::store::witness::size_and_mtime(&written)
+            );
             assert!(!doc.requires_save_as);
         });
         assert_eq!(
