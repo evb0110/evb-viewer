@@ -922,6 +922,22 @@ mod tests {
     }
 
     #[gpui::test]
+    fn page_keys_turn_pages_from_the_results(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-page-keys", cx);
+        panel(&view, cx);
+        view.update(cx, |viewer, cx| {
+            viewer.jump(1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(cx.read(|cx| view.read(cx).page), 2);
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn the_keyboard_folds_pages_and_moves_over_what_shows(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-folds", cx);

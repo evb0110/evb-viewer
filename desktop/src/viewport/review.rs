@@ -1541,7 +1541,7 @@ impl Viewer {
                         .max_w(px(tokens::REVIEW_POPOVER_MAX_WIDTH))
                         .p(px(tokens::SPACE_9XL))
                         .text_size(crate::ui::scaled(tokens::FONT_SIZE_SM))
-                        .line_height(relative(tokens::LINE_HEIGHT_SM))
+                        .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
                         .text_color(theme.text)
                         .child(div().min_w_0().whitespace_normal().child(draft_text)),
                     cx,
