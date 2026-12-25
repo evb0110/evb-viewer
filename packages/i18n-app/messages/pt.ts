@@ -2648,6 +2648,7 @@ export default {
             alreadyRunning: 'Já existe uma exportação em curso',
             permissionDenied:
                 'O EVB Viewer não tem permissão para escrever nessa pasta. Escolha outra pasta ou verifique as respetivas permissões.',
+            whiteboardName: 'Nomes como este estão reservados para quadros brancos. Escolha outro nome.',
             fileBusy: 'Um ficheiro nessa pasta está em uso por outro programa. Feche esse programa e exporte novamente.',
             diskFull: 'O disco está cheio. Liberte espaço ou exporte para outro disco.',
             writeFailed: 'Não foi possível escrever os ficheiros. Verifique a pasta e o espaço livre e exporte novamente.',

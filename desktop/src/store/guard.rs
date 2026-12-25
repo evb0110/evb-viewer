@@ -130,7 +130,8 @@ fn inside(path: &[String], root: &[String]) -> bool {
 }
 
 /// User-chosen output files must also stay outside the running native app's own state. The folder of
-/// the user's whiteboards lies there too, but what is made of a drawing may lie beside it.
+/// the user's whiteboards lies there too: what is made of a drawing may lie beside it, but never in the
+/// place of one, which can be open with strokes that are not saved.
 pub(crate) fn reserved_for_output(path: &Path, store: &Path) -> std::io::Result<bool> {
     let target = folded(&resolved(path));
     if inside(&target, &folded(&resolved(store))) {
@@ -145,10 +146,55 @@ pub(crate) fn reserved_for_output(path: &Path, store: &Path) -> std::io::Result<
         )));
     let boards: Vec<_> = boards.collect();
     if target.len() == boards.len() + 1 && inside(&target, &boards) {
+        if replaces_whiteboard(&resolved(path))? {
+            return Err(std::io::Error::other(WhiteboardRefusal));
+        }
         return Ok(false);
     }
     Ok(inside(&target, &folded(&resolved(&profile)))
         || live_root_of(path, &Environment::current()).is_some())
+}
+
+#[derive(Debug)]
+struct WhiteboardRefusal;
+
+impl std::fmt::Display for WhiteboardRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("An output cannot take the place or the name of a whiteboard")
+    }
+}
+
+impl std::error::Error for WhiteboardRefusal {}
+
+pub(crate) fn is_whiteboard_refusal(error: &std::io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<WhiteboardRefusal>())
+}
+
+/// Whether `target`, resolved and directly in the folder of the whiteboards, has the name of a whiteboard,
+/// free or not, or is one under another name. A file whose identity the volume does not tell counts as one.
+fn replaces_whiteboard(target: &Path) -> std::io::Result<bool> {
+    use crate::{store::witness, whiteboard::has_whiteboard_name};
+    if has_whiteboard_name(target) {
+        return Ok(true);
+    }
+    let Some(own) = witness::path_stat(target)? else {
+        return Ok(false);
+    };
+    if own.ino == 0 {
+        return Ok(true);
+    }
+    for entry in std::fs::read_dir(target.parent().unwrap_or(target))? {
+        let path = entry?.path();
+        if has_whiteboard_name(&path)
+            && let Some(board) = witness::path_stat(&path)?
+            && (board.dev, board.ino) == (own.dev, own.ino)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The live folder `root` lies in, if any.
