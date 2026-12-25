@@ -38,6 +38,8 @@ pub struct TabView {
     pub saving: bool,
     /// Counts the Saves that left out recovered metadata: the tab stays `dirty` after those.
     pub partial_saves: u64,
+    /// Counts the Saves that wrote the file.
+    pub saves: u64,
     pub opening: bool,
     pub open_error: bool,
     pub current_page: Option<u64>,
@@ -424,6 +426,7 @@ pub mod double {
             dirty: false,
             saving: false,
             partial_saves: 0,
+            saves: 0,
             opening: false,
             open_error: false,
             current_page: Some(1),

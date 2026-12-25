@@ -253,6 +253,61 @@ fn an_ordinary_edit_or_the_users_own_deletion_saves_without_a_question(cx: &mut 
     assert!(!case.dirty());
 }
 
+fn remark(text: &str) -> NoteDraft {
+    let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+    note.text = text.into();
+    note
+}
+
+/// As the user's own Save does.
+#[gpui::test]
+fn a_save_takes_what_an_open_note_says(cx: &mut TestAppContext) {
+    let mut case = open("assistant-save-open-note", cx);
+    let viewer = case.viewer.clone();
+    case.cx.update(|_, cx| {
+        viewer.update(cx, |viewer, cx| {
+            viewer.restore_note_for_test(remark("Still open"), cx)
+        });
+    });
+    case.cx.run_until_parked();
+    assert!(!case.dirty(), "the note is only in its card");
+    let mut save = case.save();
+    let saved = case.answer(&mut save).unwrap();
+    assert_eq!(saved.result["saved"], true);
+    assert!(!case.dirty());
+    case.cx.read(|cx| {
+        let edits = case.shared.read(cx).edits.as_ref().unwrap();
+        let texts: Vec<_> = edits.live().map(|note| &note.fields["contents"]).collect();
+        assert_eq!(texts, ["Still open"]);
+        assert_eq!(case.shared.read(cx).saves(), 1);
+    });
+}
+
+#[gpui::test]
+fn a_save_that_lands_during_a_newer_edit_says_so(cx: &mut TestAppContext) {
+    let mut case = open("assistant-save-newer", cx);
+    case.delete_pages(false);
+    let mut edited = false;
+    case.cx.update(|_, cx| {
+        cx.observe(&case.shared, move |shared, cx| {
+            if shared.read(cx).saving && !edited {
+                edited = true;
+                shared.update(cx, |document, cx| {
+                    let mut edits = document.edits.clone().unwrap();
+                    edits.accept_sticky(remark("Newer")).unwrap();
+                    document.set_edits("user", edits, cx);
+                });
+            }
+        })
+        .detach();
+    });
+    let mut save = case.save();
+    let saved = case.answer(&mut save).unwrap();
+    assert!(case.dirty(), "the newer note is not in the file");
+    assert_eq!(saved.result["saved"], true);
+    assert_eq!(saved.result["pendingChangesAfterSave"], true);
+}
+
 #[gpui::test]
 fn a_question_ends_with_its_turn(cx: &mut TestAppContext) {
     let mut case = open("assistant-save-turn", cx);

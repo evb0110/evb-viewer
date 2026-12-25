@@ -29,13 +29,13 @@ pub struct AgentTab {
     pub saving: bool,
     /// Counts the Saves that left out recovered metadata: the document stays `dirty` after those.
     pub partial_saves: u64,
+    /// Counts the Saves that wrote the document.
+    pub saves: u64,
     pub current_page: Option<u64>,
     pub page_count: Option<u64>,
     pub page_labels: Option<crate::page_labels::PageLabels>,
     /// The shared document's key: a replaced document has another.
     pub instance: Option<u64>,
-    /// Changes with every edit, undo, Save or reopen of the document.
-    pub revision: Option<String>,
     /// What the document says (`PilotEdit::content`): a Save leaves it alone, the user's edits do not.
     pub content: Option<String>,
     /// The view is reading new bytes of the same document, as after a Save.
@@ -59,6 +59,13 @@ pub fn saved_in_part(mut answer: Value) -> Value {
     answer["pendingChangesAfterSave"] = true.into();
     answer["recoveredChangesNotWritten"] = true.into();
     answer["message"] = "The Save was written, except for recovered changes to bookmarks, page labels or the opening page: this PDF could not be read fully. EVB Viewer keeps these changes and tries them again on the next start. Do not repeat the Save.".into();
+    answer
+}
+
+/// The answer of a Save that landed while the user edited on.
+pub fn saved_before_newer_edits(mut answer: Value) -> Value {
+    answer["pendingChangesAfterSave"] = true.into();
+    answer["message"] = "The Save was written. The document has newer edits that are not in the file yet. Do not repeat the Save unless the user asks for it.".into();
     answer
 }
 
@@ -190,9 +197,6 @@ impl Viewer {
     pub fn agent_tab(&self, cx: &App) -> AgentTab {
         let shared = self.shared().map(|s| s.read(cx));
         let document = self.document.as_ref();
-        let generation = document
-            .and_then(|d| d.edits.as_ref())
-            .map_or(0, |e| e.generation());
         let path = shared.map(|s| s.destination());
         AgentTab {
             file_name: Some(self.shown_title(cx)).filter(|t| !t.is_empty()),
@@ -201,8 +205,10 @@ impl Viewer {
             opening: matches!(self.status, Status::Opening),
             failed: matches!(self.status, Status::Failed(_)),
             dirty: self.unsaved(cx),
-            saving: shared.is_some_and(|s| s.saving),
+            // A Save first applies the open label, off this thread.
+            saving: shared.is_some_and(|s| s.saving) || self.editor.applying(),
             partial_saves: shared.map_or(0, |s| s.partial_saves()),
+            saves: shared.map_or(0, |s| s.saves()),
             current_page: document.map(|_| self.page as u64),
             page_count: document.map(|_| self.pages().len() as u64),
             page_labels: document.map(|d| {
@@ -210,7 +216,6 @@ impl Viewer {
                 d.labels.clone().with_dirty(dirty)
             }),
             instance: shared.map(|s| s.key),
-            revision: document.map(|d| format!("{}#{generation}", d.revision)),
             content: shared.map(|s| s.edits.as_ref().map_or(0, PilotEdit::content).to_string()),
             reopening: self.reopening(),
             read: document
@@ -253,12 +258,12 @@ impl Viewer {
                 .is_some_and(|shared| shared.read(cx).asks_before_save(false, cx))
     }
 
-    /// The Save command, as the toolbar runs it. Its outcome shows in
-    /// `agent_tab`: `saving` while it runs, a new `revision` when it lands.
+    /// The Save command, as the toolbar runs it, with what an open note says. Its outcome shows in
+    /// `agent_tab`: `saving` while it runs, one more in `saves` when it lands.
     pub fn agent_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_inline_editors(window, cx);
         if self.finish_image(true, cx) {
-            self.save(cx);
+            self.keep_note_open_then(window, cx, |viewer, _, cx| viewer.save(cx));
         }
     }
 

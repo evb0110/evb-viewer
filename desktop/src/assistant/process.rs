@@ -78,7 +78,7 @@ struct Roster {
 
 impl Children {
     /// Kills every running tree without waiting and refuses later children. One that is starting now
-    /// is ended by the thread that starts it (`spawn_with`).
+    /// is ended by the thread that starts it (`start`).
     pub fn end(&self) {
         self.0.ended.store(true, Ordering::SeqCst);
         let trees = std::mem::take(&mut *self.0.trees.lock().unwrap());
@@ -98,13 +98,39 @@ impl Children {
     }
 }
 
+/// Starts a child of `within`. `spawn` also gives what ends it, and can take as long as the program's
+/// drive takes to answer.
+pub(super) fn start(
+    within: Option<&Children>,
+    spawn: impl FnOnce() -> io::Result<(Child, Option<Root>)>,
+) -> io::Result<(Child, Arc<Tree>)> {
+    let closing = || io::Error::other("the assistant is closing");
+    if within.is_some_and(Children::ended) {
+        return Err(closing());
+    }
+    let (mut child, root) = spawn()?;
+    let tree = Arc::new(Tree(Mutex::new(root)));
+    if let Some(children) = within {
+        children.add(&tree);
+        // `end` came while the child started. Listed first, checked then: one of the two sees it.
+        if children.ended() {
+            tree.kill();
+            let _ = child.kill();
+            let _ = child.wait();
+            *tree.0.lock().unwrap() = None;
+            return Err(closing());
+        }
+    }
+    Ok((child, tree))
+}
+
 /// What ends a child and everything it started, from any thread: its process
 /// group on Unix, the launcher's control pipe on Windows. `None` once reaped.
-struct Tree(Mutex<Option<Root>>);
+pub(super) struct Tree(Mutex<Option<Root>>);
 #[cfg(unix)]
-type Root = libc::pid_t;
+pub(super) type Root = libc::pid_t;
 #[cfg(windows)]
-type Root = std::fs::File;
+pub(super) type Root = std::fs::File;
 
 impl Tree {
     /// Asks for the end of the tree; never waits for it.
@@ -145,41 +171,27 @@ impl Provider {
         Self::spawn_with(spec, lines, Command::spawn)
     }
 
-    /// `start` can take as long as the program's drive takes to answer.
     fn spawn_with(
         spec: Spec,
         lines: mpsc::Sender<Line>,
-        start: impl FnOnce(&mut Command) -> io::Result<Child>,
+        spawn: impl FnOnce(&mut Command) -> io::Result<Child>,
     ) -> io::Result<Self> {
-        let closing = || io::Error::other("the assistant is closing");
-        if spec.within.is_some_and(Children::ended) {
-            return Err(closing());
-        }
-        let (mut command, _job) = command(spec.program, &spec.args)?;
-        command
-            .env_clear()
-            .envs(spec.env.iter().map(|(k, v)| (k, v)))
-            .current_dir(spec.cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = start(&mut command)?;
-        #[cfg(unix)]
-        let root = Some(child.id() as libc::pid_t);
-        #[cfg(windows)]
-        let root = _job;
-        let tree = Arc::new(Tree(Mutex::new(root)));
-        if let Some(children) = spec.within {
-            children.add(&tree);
-            // `end` came while the child started. Listed first, checked then: one of the two sees it.
-            if children.ended() {
-                tree.kill();
-                let _ = child.kill();
-                let _ = child.wait();
-                *tree.0.lock().unwrap() = None;
-                return Err(closing());
-            }
-        }
+        let (mut child, tree) = start(spec.within, || {
+            let (mut command, _job) = command(spec.program, &spec.args)?;
+            command
+                .env_clear()
+                .envs(spec.env.iter().map(|(k, v)| (k, v)))
+                .current_dir(spec.cwd)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let child = spawn(&mut command)?;
+            #[cfg(unix)]
+            let root = Some(child.id() as libc::pid_t);
+            #[cfg(windows)]
+            let root = _job;
+            Ok((child, root))
+        })?;
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
         thread::Builder::new()

@@ -1610,6 +1610,17 @@ mod tests {
                 );
             }
         }
+        // Under a long provider notice the input still comes first.
+        visual.update(|_, cx| {
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.instances = Some(Vec::new());
+            assistant.instances_error = Some("The provider list cannot be read. ".repeat(20));
+            cx.refresh_windows();
+        });
+        for height in [350., 320., 300.] {
+            visual.simulate_resize(size(px(480.), px(height)));
+            assert_visible(&mut visual);
+        }
     }
 
     #[gpui::test]
