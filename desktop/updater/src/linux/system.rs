@@ -3,11 +3,12 @@
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek as _, Write as _};
+use std::os::fd::{AsFd, AsRawFd as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::process::{Child, Command, ExitCode, ExitStatus, Output, Stdio};
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,13 @@ const ENVIRONMENT: [(&str, &str); 5] = [
 pub const PATIENCE: Duration = Duration::from_secs(15 * 60);
 /// How long a tool may take that only asks or tells something.
 const ANSWER: Duration = Duration::from_secs(5);
+/// How long a tool may take that reads a package or dpkg's records.
+const READING: Duration = Duration::from_secs(60);
+/// How long apt may resolve and download while the user looks at the app.
+const DOWNLOADING: Duration = Duration::from_secs(10 * 60);
+/// How long the user waits for an earlier installation to be finished. It goes
+/// on after that.
+const SETTLING: Duration = Duration::from_secs(5 * 60);
 /// For an app that did not hand the message over in the user's language.
 const STILL_INSTALLING: &str = "The last update is not finished: your system is still installing it. Wait a few minutes, then open the app again. If this does not end, restart the computer.";
 /// dpkg's journal. It holds numbered files only while dpkg works, or after it
@@ -54,6 +62,7 @@ pub fn install() -> ExitCode {
     let system = System {
         package,
         log: dir.join(LOG_FILE),
+        gone: || let_go(&io::stdin()),
     };
     let site = Site {
         package,
@@ -179,23 +188,84 @@ fn tell(notice: &str) {
     }
 }
 
-/// Ends a tool that takes longer than `limit`.
-fn status_within(command: &mut Command, limit: Duration) -> io::Result<ExitStatus> {
+/// Whether the other end of a pipe that is read here was closed, no matter what
+/// is still in it. An app that cancels cannot kill a process of root, and one
+/// that crashes tells nobody.
+fn let_go(input: &impl AsFd) -> bool {
+    let mut pipe = libc::pollfd {
+        fd: input.as_fd().as_raw_fd(),
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: one valid descriptor, borrowed for the call, which does not wait.
+    unsafe { libc::poll(&mut pipe, 1, 0) == 1 }
+}
+
+/// How a process ended, or `None` if it still runs after `limit` or when nobody
+/// wants its answer any more.
+fn wait_within(
+    child: &mut Child,
+    limit: Duration,
+    unwanted: &dyn Fn() -> bool,
+) -> io::Result<Option<ExitStatus>> {
     let deadline = Instant::now() + limit;
-    let mut child = command.spawn()?;
     loop {
-        if let Some(status) = child.try_wait()? {
+        let status = child.try_wait()?;
+        if status.is_some() || Instant::now() >= deadline || unwanted() {
             return Ok(status);
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            // It is gone at once unless the kernel holds it, and then nobody
-            // may wait for it either.
-            thread::spawn(move || child.wait());
-            return Err(io::ErrorKind::TimedOut.into());
         }
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The same for a tool that changes nothing, which is then ended.
+fn ask(mut child: Child, limit: Duration, unwanted: &dyn Fn() -> bool) -> io::Result<ExitStatus> {
+    if let Some(status) = wait_within(&mut child, limit, unwanted)? {
+        return Ok(status);
+    }
+    let _ = child.kill();
+    // It is gone at once unless the kernel holds it, and then nobody may wait
+    // for it either.
+    thread::spawn(move || child.wait());
+    Err(io::ErrorKind::TimedOut.into())
+}
+
+fn status_within(command: &mut Command, limit: Duration) -> io::Result<ExitStatus> {
+    ask(command.spawn()?, limit, &|| false)
+}
+
+fn output_within(
+    command: &mut Command,
+    limit: Duration,
+    unwanted: &dyn Fn() -> bool,
+) -> io::Result<Output> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().map(collect);
+    let stderr = child.stderr.take().map(collect);
+    let status = ask(child, limit, unwanted)?;
+    // Something it left behind may hold its pipes for ever.
+    let said = |pipe: Option<Receiver<Vec<u8>>>| {
+        pipe.and_then(|pipe| pipe.recv_timeout(ANSWER).ok())
+            .ok_or(io::ErrorKind::TimedOut)
+    };
+    Ok(Output {
+        status,
+        stdout: said(stdout)?,
+        stderr: said(stderr)?,
+    })
+}
+
+fn collect(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (finished, all) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        finished.send(bytes)
+    });
+    all
 }
 
 /// The lock, and the file for the result with its room on the disk.
@@ -260,14 +330,19 @@ fn private_directory(dir: &Path) -> io::Result<()> {
 struct System {
     package: &'static str,
     log: PathBuf,
+    /// Whether the app has let go of the installer. Before the commit that
+    /// cancels the install, after it the app has only closed.
+    gone: fn() -> bool,
 }
 
 impl Packages for System {
     fn installed(&self) -> Result<Option<Installed>, String> {
-        let output = tool("dpkg-query")
-            .args(["-W", "-f=${db:Status-Status}\\t${Version}", self.package])
-            .output()
-            .map_err(|error| format!("dpkg-query: {error}"))?;
+        let output = output_within(
+            tool("dpkg-query").args(["-W", "-f=${db:Status-Status}\\t${Version}", self.package]),
+            READING,
+            &|| false,
+        )
+        .map_err(|error| format!("dpkg-query: {error}"))?;
         // An unknown package is an error exit, a removed one another status.
         let text = String::from_utf8_lossy(&output.stdout);
         Ok(output.status.success().then(|| state(&text)).flatten())
@@ -275,27 +350,29 @@ impl Packages for System {
 
     fn settle(&self) -> Result<(), String> {
         if installing(self.package) {
-            return Err("the last update is still being installed".into());
+            return Err(UNSETTLED.into());
         }
         if !interrupted(Path::new(DPKG_JOURNAL)) && self.installed()?.is_none_or(|it| it.complete) {
             return Ok(());
         }
         let log = self.log()?;
         // Everything that was cut off, because apt works on nothing before.
-        if run(self.detached("dpkg").args(CONFIGURE).arg("--pending"), &log)? {
+        let mut dpkg = start(self.detached("dpkg").args(CONFIGURE).arg("--pending"), &log)?;
+        if settled(&mut dpkg, SETTLING, &self.gone)? {
             return Ok(());
         }
         Err(self.logged())
     }
 
     fn fields(&self, deb: &Path) -> Result<Fields, String> {
-        let output = tool("dpkg-deb")
+        let mut command = tool("dpkg-deb");
+        command
             .args([
                 "--showformat=${Package}\\n${Version}\\n${Architecture}\\n${Installed-Size}\\n",
                 "--show",
             ])
-            .arg(deb)
-            .output()
+            .arg(deb);
+        let output = output_within(&mut command, READING, &self.gone)
             .map_err(|error| format!("dpkg-deb: {error}"))?;
         if !output.status.success() {
             return Err(said(&output.stderr));
@@ -318,11 +395,11 @@ impl Packages for System {
 
     fn free_bytes(&self) -> Option<u64> {
         let app = std::env::current_exe().ok()?;
-        let output = tool("df")
+        let mut command = tool("df");
+        command
             .args(["--output=avail", "--block-size=1"])
-            .arg(app.parent()?)
-            .output()
-            .ok()?;
+            .arg(app.parent()?);
+        let output = output_within(&mut command, ANSWER, &self.gone).ok()?;
         String::from_utf8_lossy(&output.stdout)
             .lines()
             .nth(1)?
@@ -333,11 +410,14 @@ impl Packages for System {
 
     fn prepare(&self, deb: &Path) -> Result<(), String> {
         // Short, because the user is looking at the app.
-        let output = apt(tool("apt-get"), 5)
-            .arg("--download-only")
-            .arg(deb)
-            .output()
-            .map_err(|error| format!("apt-get: {error}"))?;
+        let mut command = apt(tool("apt-get"), 5);
+        command.arg("--download-only").arg(deb);
+        let output = output_within(&mut command, DOWNLOADING, &self.gone).map_err(|error| {
+            match error.kind() {
+                io::ErrorKind::TimedOut => "apt-get: Unable to fetch in time".into(),
+                _ => format!("apt-get: {error}"),
+            }
+        })?;
         if output.status.success() {
             return Ok(());
         }
@@ -377,14 +457,32 @@ impl System {
 /// Settings the user changed stay as they are.
 const CONFIGURE: [&str; 3] = ["--force-confdef", "--force-confold", "--configure"];
 
-fn run(command: &mut Command, log: &File) -> Result<bool, String> {
+/// What `Problem::Busy` is recognised by.
+const UNSETTLED: &str = "the last update is still being installed";
+
+fn start(command: &mut Command, log: &File) -> Result<Child, String> {
     let output = || log.try_clone().map_err(|error| error.to_string());
-    let status = command
+    command
         .stdout(output()?)
         .stderr(output()?)
-        .status()
+        .spawn()
+        .map_err(|error| error.to_string())
+}
+
+fn run(command: &mut Command, log: &File) -> Result<bool, String> {
+    let status = start(command, log)?
+        .wait()
         .map_err(|error| error.to_string())?;
     Ok(status.success())
+}
+
+/// Whether dpkg succeeded. It changes packages, so without an answer in time it
+/// is left to finish.
+fn settled(dpkg: &mut Child, limit: Duration, unwanted: &dyn Fn() -> bool) -> Result<bool, String> {
+    wait_within(dpkg, limit, unwanted)
+        .map_err(|error| error.to_string())?
+        .map(|status| status.success())
+        .ok_or_else(|| UNSETTLED.to_owned())
 }
 
 fn systemd() -> bool {
@@ -546,6 +644,68 @@ mod tests {
             looks += 1;
             looks < 2
         }));
+    }
+
+    #[test]
+    fn a_tool_that_only_reads_is_ended_when_it_hangs_or_nobody_wants_it() {
+        let hangs = || {
+            let mut command = tool("sh");
+            command.args(["-c", "echo $$; exec sleep 60"]);
+            command
+        };
+        let (soon, late) = (Duration::from_millis(100), Duration::from_secs(50));
+        let start = Instant::now();
+        assert!(output_within(&mut hangs(), soon, &|| false).is_err());
+        assert!(output_within(&mut hangs(), late, &|| true).is_err());
+        // It ends, but something it started keeps the pipe.
+        let mut leaves = tool("sh");
+        leaves.args(["-c", "sleep 60 & exit 0"]);
+        assert!(output_within(&mut leaves, late, &|| false).is_err());
+        assert!(start.elapsed() < Duration::from_secs(40));
+
+        let mut child = hangs().stdout(Stdio::null()).spawn().unwrap();
+        let process = PathBuf::from(format!("/proc/{}", child.id()));
+        assert!(wait_within(&mut child, soon, &|| false).unwrap().is_none());
+        assert!(process.exists());
+        assert!(ask(child, soon, &|| false).is_err());
+        assert!(ended(Instant::now() + late, || process.exists()));
+
+        let mut works = tool("sh");
+        works.args(["-c", "echo yes; echo no >&2; exit 3"]);
+        let output = output_within(&mut works, late, &|| false).unwrap();
+        assert_eq!(output.stdout, b"yes\n");
+        assert_eq!(output.stderr, b"no\n");
+        assert_eq!(output.status.code(), Some(3));
+    }
+
+    #[test]
+    fn a_package_change_goes_on_when_nobody_waits_for_it() {
+        let place = tempfile::tempdir().unwrap();
+        let log = File::create(place.path().join("log")).unwrap();
+        for (name, limit, unwanted) in [
+            ("late", Duration::from_millis(50), false),
+            ("gone", Duration::from_secs(60), true),
+        ] {
+            let done = place.path().join(name);
+            let mut command = tool("sh");
+            command.args(["-c", "sleep 1; : > \"$1\"", "sh"]).arg(&done);
+            let mut dpkg = start(&mut command, &log).unwrap();
+            let said = settled(&mut dpkg, limit, &|| unwanted).unwrap_err();
+            assert_eq!(super::super::apt_problem(&said), Problem::Busy);
+            assert!(!done.exists());
+            assert!(dpkg.wait().unwrap().success());
+            assert!(done.exists());
+        }
+    }
+
+    #[test]
+    fn an_app_that_lets_go_is_noticed_before_its_bytes_are_read() {
+        let (input, mut app) = io::pipe().unwrap();
+        assert!(!let_go(&input));
+        app.write_all(b"half a package").unwrap();
+        assert!(!let_go(&input));
+        drop(app);
+        assert!(let_go(&input));
     }
 
     #[test]

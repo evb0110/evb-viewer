@@ -9,8 +9,9 @@ use evb_updater::linux::{
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt as _;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -105,7 +106,7 @@ fn command(line: &[OsString]) -> Command {
 
 /// A process that ends with its owner. For pkexec that takes the password dialog
 /// away. The helper of root, which takes its place after the password, cannot be
-/// killed: it ends when its input does.
+/// killed: it ends when its input does, which is why [`send`] lets go of that.
 struct Started(Option<Child>);
 
 impl Drop for Started {
@@ -120,14 +121,18 @@ impl Drop for Started {
 impl Started {
     /// Why pkexec ended without starting the helper.
     fn refusal(mut self) -> Blocked {
-        let Some(mut child) = self.0.take() else {
+        let Some(child) = self.0.as_mut() else {
             return "the installer is gone".into();
         };
-        let mut said = String::new();
-        if let Some(stderr) = child.stderr.take() {
-            let _ = stderr.take(4096).read_to_string(&mut said);
-        }
-        let code = child.wait().ok().and_then(|status| status.code());
+        let deadline = Instant::now() + CONFIRMATION;
+        let code = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.code(),
+                Ok(None) if Instant::now() < deadline => thread::sleep(POLL),
+                _ => return "the installer stopped answering".into(),
+            }
+        };
+        let said = child.stderr.take().map(written).unwrap_or_default();
         let reason = format!("pkexec ended with {code:?}: {}", said.trim());
         match code {
             Some(126) => Blocked::new(Problem::NotAuthorized, reason),
@@ -140,6 +145,69 @@ impl Started {
             _ => Blocked::from(reason),
         }
     }
+}
+
+/// What a process that has ended wrote. One that it left behind may hold the
+/// pipe for ever, so this takes only what is there.
+fn written(mut pipe: ChildStderr) -> String {
+    let mut said = [0; 4096];
+    let mut length = 0;
+    if unblock(&pipe).is_ok() {
+        while let Ok(more @ 1..) = pipe.read(&mut said[length..]) {
+            length += more;
+        }
+    }
+    String::from_utf8_lossy(&said[..length]).into_owned()
+}
+
+/// Reads and writes on this end of a pipe no longer wait for the other one.
+fn unblock(pipe: &impl AsRawFd) -> io::Result<()> {
+    // SAFETY: the descriptor is open while its owner is borrowed.
+    match unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } {
+        -1 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// Sends everything and hands the pipe back for the commit. A Cancel closes it
+/// even while nobody reads, and so tells the installer.
+pub(super) fn send(
+    mut pipe: ChildStdin,
+    mut content: impl Read,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<ChildStdin> {
+    unblock(&pipe)?;
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let length = match content.read(&mut buffer) {
+            Ok(0) => return Ok(pipe),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            length => length?,
+        };
+        let mut rest = &buffer[..length];
+        while !rest.is_empty() {
+            if cancelled() {
+                return Err(io::Error::other("the install was cancelled"));
+            }
+            match pipe.write(rest) {
+                Ok(written) => rest = &rest[written..],
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => room(&pipe),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+/// Returns when the pipe takes more, or after a moment.
+fn room(pipe: &ChildStdin) {
+    let mut fd = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: one valid descriptor, borrowed for the call.
+    unsafe { libc::poll(&mut fd, 1, POLL.as_millis() as libc::c_int) };
 }
 
 /// The first line of a process and the rest of its output.
@@ -314,16 +382,16 @@ impl Installer for Linux {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(failed)?;
-        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err("the installer has no pipes".into());
         };
         let installing = Started(Some(child));
         // Nobody reads the bytes before the password is right. A refusal ends
         // the pipe, and the answer below says why.
-        let sent = thread::spawn(move || -> io::Result<ChildStdin> {
-            stdin.write_all(&line)?;
-            io::copy(&mut deb.take(size), &mut stdin)?;
-            Ok(stdin)
+        let sender = attempt.clone();
+        let sent = thread::spawn(move || {
+            let content = io::Cursor::new(line).chain(deb.take(size));
+            send(stdin, content, || sender.cancelled())
         });
         let (line, stdout) = first_line(stdout, &|| attempt.cancelled())?;
         let Ok(line) = line else {
