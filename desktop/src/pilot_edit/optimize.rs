@@ -297,7 +297,7 @@ fn inspect_file(path: &Path) -> Result<Inspection, Error> {
 
 /// The engine draws no whole pages of a larger file (`MAX_ENCODED_PDF_BYTES`), so it refuses every
 /// lossy preset. Custom settings for embedded images only still work.
-const WHOLE_PAGES_LIMIT: u64 = 512 << 20;
+pub const WHOLE_PAGES_LIMIT: u64 = 512 << 20;
 
 /// Why a run made no candidate (`describeDeclined`), as a message key with what to try instead.
 pub fn declined(

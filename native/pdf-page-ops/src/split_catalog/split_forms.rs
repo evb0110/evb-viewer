@@ -10,15 +10,15 @@ pub(crate) fn split_form(
 ) -> Result<Option<Dictionary>> {
     let mut form = split_form_with_copy(source, target, annotations, &mut |object| Ok(object))?;
     if let Some(form) = &mut form {
-        drop_signatures(source, target, form);
+        drop_signatures(target, form);
     }
     Ok(form)
 }
 
 /// A signature covers the bytes of the file it was made in, so a rebuilt file
 /// would only show it as broken. The field and its picture on the page stay.
-/// Only a signature field has a dictionary as its value.
-fn drop_signatures(source: &Document, target: &mut Document, form: &mut Dictionary) {
+/// The field type decides: a value can be a number of another file here.
+fn drop_signatures(target: &mut Document, form: &mut Dictionary) {
     form.remove(b"SigFlags");
     let references = |field: &Dictionary, key: &[u8]| {
         field
@@ -29,18 +29,20 @@ fn drop_signatures(source: &Document, target: &mut Document, form: &mut Dictiona
             .filter_map(|child| child.as_reference().ok())
             .collect::<Vec<_>>()
     };
-    let mut pending = references(form, b"Fields");
-    while let Some(id) = pending.pop() {
+    let mut pending: Vec<_> = references(form, b"Fields")
+        .into_iter()
+        .map(|id| (id, false))
+        .collect();
+    while let Some((id, inherited)) = pending.pop() {
         let Ok(field) = target.get_dictionary_mut(id) else {
             continue;
         };
-        pending.extend(references(field, b"Kids"));
-        let signed = field
-            .get(b"V")
-            .ok()
-            .and_then(|value| source.resolved(value).ok())
-            .is_some_and(|value| matches!(value, Object::Dictionary(_)));
-        if signed {
+        let signature = field
+            .get(b"FT")
+            .and_then(Object::as_name)
+            .map_or(inherited, |kind| kind == b"Sig");
+        pending.extend(references(field, b"Kids").into_iter().map(|id| (id, signature)));
+        if signature {
             field.remove(b"V");
         }
     }

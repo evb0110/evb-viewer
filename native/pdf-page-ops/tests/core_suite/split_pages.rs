@@ -3046,6 +3046,60 @@ fn split_pages_leave_the_signature_of_the_source_behind() {
     }
 }
 
+/// In an overlay the widgets come from the output, so their object numbers mean nothing in the source.
+#[test]
+fn an_overlay_keeps_a_field_value_that_is_an_object_of_its_own() {
+    let mut source = review_catalog_source();
+    let value = source.add_object(Object::string_literal("typed"));
+    let widget = source.get_dictionary_mut((27, 0)).unwrap();
+    widget.set("FT", "Tx");
+    widget.set("T", Object::string_literal("name"));
+    widget.set("V", value);
+    let form = dictionary! {"Fields" => vec![Object::Reference((27, 0))]};
+    source.catalog_mut().unwrap().set("AcroForm", form);
+    let mut split = review_split(&mut source, &[0, 1, 2], true, false);
+    let input = path("value-overlay-source", "pdf");
+    let output = path("value-overlay-output", "pdf");
+    let instructions = path("value-overlay", "json");
+    // The number the value has in the output is a dictionary in the source.
+    let moved = split.add_object(Object::string_literal("typed"));
+    source.set_object(moved, dictionary! {"Unrelated" => true});
+    let field = |document: &Document| {
+        let form = document.catalog().unwrap().get(b"AcroForm").unwrap();
+        let form = document.dereference(form).unwrap().1.as_dict().unwrap();
+        form.get(b"Fields").unwrap().as_array().unwrap()[0]
+            .as_reference()
+            .unwrap()
+    };
+    let id = field(&split);
+    split.get_dictionary_mut(id).unwrap().set("V", moved);
+    source.save(&input).unwrap();
+    split.save(&output).unwrap();
+    let pages = (0..3)
+        .map(|index| {
+            serde_json::json!({"sourcePageIndex": index, "outputPageIndex": index,
+                "matrix": [1, 0, 0, 1, 0, 0], "linkOnly": true})
+        })
+        .collect::<Vec<_>>();
+    write(&instructions, serde_json::json!({ "pages": pages }).to_string()).unwrap();
+    let result = requests::run(
+        Op::OverlayTextFile,
+        &[&output, &input],
+        Some(&output),
+        0,
+        &[],
+        &requests::payload(&instructions),
+    );
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+    let saved = Document::load(&output).unwrap();
+    let field = saved.get_dictionary(field(&saved)).unwrap();
+    let value = saved.dereference(field.get(b"V").unwrap()).unwrap().1;
+    assert_eq!(value.as_str().unwrap(), b"typed");
+    for file in [input, output, instructions] {
+        let _ = remove_file(file);
+    }
+}
+
 #[test]
 fn split_pages_never_publishes_disconnected_tags_as_a_marked_document() {
     let mut source = review_catalog_source();
