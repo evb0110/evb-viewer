@@ -591,7 +591,9 @@ fn exit_reason() -> Reason {
 /// The last request of a shutdown. The windows of a system end stay usable while jobs stop, so what
 /// the reader did there since the first preservation is written too, before the traces of the end.
 /// Only the reader's own quit can stand in for a usable page (`update::confirm_by_quit`). `reason`
-/// is asked right then, because the system can end the session while the last write is awaited.
+/// is asked right then, because the system can end the session while the last write is awaited. The
+/// traces come after that: a disk that does not answer would use up the time, and a good start would
+/// count as failed.
 pub(crate) fn leave(
     finish_quit: Option<bool>,
     reason: impl Fn() -> Reason + 'static,
@@ -605,6 +607,11 @@ pub(crate) fn leave(
     };
     cx.spawn(async move |cx| {
         preserved.await;
+        cx.update(|cx| {
+            if reason() == Reason::Graceful && !LOG_OFF.get() {
+                super::update::confirm_by_quit(cx);
+            }
+        });
         cx.background_executor()
             .spawn(async move {
                 let left = until.saturating_duration_since(Instant::now());
@@ -614,9 +621,6 @@ pub(crate) fn leave(
         cx.update(|cx| {
             if let Some(clean) = finish_quit {
                 session::finish_quit(clean, cx);
-            }
-            if reason() == Reason::Graceful && !LOG_OFF.get() {
-                super::update::confirm_by_quit(cx);
             }
             cx.quit();
         });
