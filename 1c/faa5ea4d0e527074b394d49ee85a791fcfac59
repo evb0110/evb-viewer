@@ -1,0 +1,64 @@
+desktop/src/viewport/controls/equalize.rs
+  s_8a3809da10e7ee::t_87862e0776026e 18
+desktop/src/scan/review.rs
+  s_8a3809da10e7ee::t_612f9d804345b9 74-80
+desktop/src/viewport/controls/view.rs
+  s_8a3809da10e7ee::t_409f087354d7f5 3787
+  s_8a3809da10e7ee::t_ef2ff24795e56a 3781
+  s_8a3809da10e7ee::t_612f9d804345b9 3698-3712,3780,3782-3786,3788-3802,3804-3815
+packages/i18n-app/messages/fr.ts
+  s_8a3809da10e7ee::t_87862e0776026e 967-973,1312-1318
+packages/i18n-app/messages/it.ts
+  s_8a3809da10e7ee::t_87862e0776026e 964-970,1308-1314
+packages/i18n-app/messages/ru.ts
+  s_8a3809da10e7ee::t_87862e0776026e 404-410,748-754
+desktop/src/viewport/controls/protected.rs
+  s_8a3809da10e7ee::t_87862e0776026e 7
+desktop/src/workspace/close.rs
+  s_8a3809da10e7ee::t_612f9d804345b9 4,21-34,41-49,56,67,78,90,117,131-148
+packages/i18n-app/messages/de.ts
+  s_8a3809da10e7ee::t_87862e0776026e 972-978,1316-1322
+packages/i18n-app/messages/ptBr.ts
+  s_8a3809da10e7ee::t_87862e0776026e 967-973,1311-1317
+packages/i18n-app/messages/es.ts
+  s_8a3809da10e7ee::t_87862e0776026e 960-966,1305-1311
+desktop/src/viewport/controls/stop_ocr.rs
+  s_8a3809da10e7ee::t_87862e0776026e 67
+  s_8a3809da10e7ee::t_ef2ff24795e56a 105-308
+desktop/src/viewport/controls/ocr.rs
+  s_8a3809da10e7ee::t_184a8f842a3f0a 2343-2347
+packages/i18n-app/messages/pt.ts
+  s_8a3809da10e7ee::t_87862e0776026e 969-975,1312-1318
+desktop/src/viewport/controls.rs
+  s_8a3809da10e7ee::t_87862e0776026e 46,142-143,239-240,290
+  s_8a3809da10e7ee::t_612f9d804345b9 950-954,964-968,1014,1586,2005,2687-2688,2697-2699,2706,2757,2759
+desktop/src/viewport/controls/optimize.rs
+  s_8a3809da10e7ee::t_87862e0776026e 12
+desktop/src/workspace/session/tests.rs
+  s_8a3809da10e7ee::t_612f9d804345b9 9694
+packages/i18n-app/messages/en.ts
+  s_8a3809da10e7ee::t_87862e0776026e 396-402,735-741
+desktop/src/viewport/pages.rs
+  s_8a3809da10e7ee::t_87862e0776026e 4-7
+desktop/src/workspace/document.rs
+  s_8a3809da10e7ee::t_612f9d804345b9 246-272
+  s_8a3809da10e7ee::t_fdbfc65d17e6e3 9-12
+packages/i18n-app/messages/nl.ts
+  s_8a3809da10e7ee::t_87862e0776026e 965-971,1309-1315
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "1cfaa5ea4d0e527074b394d49ee85a791fcfac59",
+  "prompts": {},
+  "sessions": {
+    "s_8a3809da10e7ee": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "718e8c04-2de8-41dc-a3bc-8ce2f3c52780",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
