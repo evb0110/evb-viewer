@@ -303,7 +303,7 @@ fn a_file_changed_while_away_names_what_became_of_the_edits(cx: &mut TestAppCont
         let id = stored.directories.values().next().unwrap().clone();
         // Whether a copy was made at once depends on this disk and its room.
         let mut directory = DocumentDirectory::open(&disk.store, &id).unwrap();
-        let place = directory.path("");
+        let place = directory.path("manifest.json").parent().unwrap().to_owned();
         if own_version && directory.snapshot().current.is_none() {
             let copy = directory.copy_path();
             std::fs::copy(root.join("Book.pdf"), &copy).unwrap();
