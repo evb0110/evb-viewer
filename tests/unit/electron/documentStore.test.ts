@@ -555,6 +555,7 @@ describe('desktop document store', () => {
         await store.collectStaleDocuments();
         expect(await readFile(pdf)).toEqual(Buffer.from(ORIGINAL));
         expect(existsSync(displaced(pdf))).toBe(false);
+        await expect(store.reopenStoredDocument(entry.doc.id, { ownerWebContentsId: 8 })).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('retains the only displaced original when the destination folder disappears during Discard', async () => {

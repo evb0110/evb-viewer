@@ -1449,7 +1449,7 @@ export async function discardOpenDocument(entry: IOpenDocument) {
         // The discard may not be durable. Preserve the complete directory and do not acknowledge success.
         log.warn('Retained interrupted publication while closing', { errorMessage: getErrorMessage(error) });
         await entry.doc.close();
-        return false;
+        throw error;
     }
     if (!settled) {
         // Keep the publication journal and every witness until the destination is accessible.
