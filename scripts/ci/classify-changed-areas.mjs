@@ -295,6 +295,7 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     'scripts/promote-ci-browser-wasm.*',
     'scripts/stage-browser-wasm.*',
     'scripts/verify.mjs',
+    'scripts/share-worktree-files.mjs',
     'scripts/worktree-ready.mjs',
     'scripts/test-rust.mjs',
     'scripts/ensure-python-env.mjs',

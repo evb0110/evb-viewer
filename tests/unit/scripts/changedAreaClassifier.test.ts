@@ -2564,6 +2564,7 @@ describe('changed-area classifier', () => {
                 'scripts/wasm-transfer.mjs',
                 'scripts/run-wasm-transfer.mjs',
                 'scripts/verify.mjs',
+                'scripts/share-worktree-files.mjs',
                 'scripts/worktree-ready.mjs',
                 'scripts/run-nuxt-typecheck.mjs',
                 'scripts/test-rust.mjs',

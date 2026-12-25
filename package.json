@@ -111,7 +111,7 @@
     "check:build-artifacts:hygiene": "node scripts/check-build-artifacts-hygiene.mjs",
     "check:architecture": "pnpm exec depcruise --cache .devkit/cache/depcruise --cache-strategy content --config .dependency-cruiser.cjs app electron landing packages scripts server",
     "preversion": "pnpm run fetch:runtime-binaries",
-    "prepare": "pnpm run fetch:runtime-binaries --if-published && pnpm run generate:build-artifacts && husky",
+    "prepare": "pnpm run fetch:runtime-binaries --if-published && node scripts/share-worktree-files.mjs && pnpm run generate:build-artifacts && husky",
     "android:test": "node scripts/android/gradle.mjs :app:testDebugUnitTest",
     "android:build": "node scripts/build-android-web.mjs && node scripts/android/gradle.mjs :app:assembleDebug"
   },
