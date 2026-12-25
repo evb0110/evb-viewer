@@ -2536,6 +2536,91 @@ fn a_file_unreadable_after_a_crash_stays_out_of_view_until_it_is_compared() {
     assert!(slot.working_lease(directory).is_none());
 }
 
+/// The file is away for a moment when the app starts after a crash. Nobody compared the one that is there
+/// later, so the edits stay stored until a start finds the opened file.
+#[test]
+fn edits_whose_file_is_away_at_the_start_wait_for_it() {
+    for known in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (source, store, id) = if known {
+            with_known_bytes(root.path(), Copy::Absent)
+        } else {
+            let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+            (source, store, edits.directory_id().unwrap())
+        };
+        let recover = || {
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            assert!(directory.snapshot().drafts.is_some());
+            PilotEdit::recover(source.clone(), &store, directory, "tab", |index| {
+                (index < 3).then(page)
+            })
+            .map(|(edits, _)| (edits.dirty(), edits.changed_since_crash()))
+        };
+        let away = root.path().join("away.pdf");
+        std::fs::rename(&source, &away).unwrap();
+        for _ in 0..2 {
+            let found = recover();
+            assert!(matches!(found, Err(Unrecovered::Failed(_))), "{found:?}");
+        }
+        std::fs::rename(&away, &source).unwrap();
+        assert_eq!(recover(), Ok((true, false)), "known: {known}");
+    }
+}
+
+/// The pages are read from the path after the content was. A sync program that puts another file of the same
+/// size and time there, before or during that read, must not lend its pages to the opened content.
+#[test]
+fn pages_of_another_file_never_describe_the_opened_one() {
+    for swapped_before in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+        edits.remember_content(u64::MAX);
+        let [other, away] = ["other.pdf", "away.pdf"].map(|name| root.path().join(name));
+        let mut bytes = std::fs::read(&source).unwrap();
+        bytes[10] ^= 1;
+        std::fs::write(&other, bytes).unwrap();
+        let file = File::options().write(true).open(&other).unwrap();
+        file.set_modified(std::fs::metadata(&source).unwrap().modified().unwrap())
+            .unwrap();
+        drop(file);
+        let swap = |from: &Path| {
+            std::fs::rename(&source, &away).unwrap();
+            std::fs::rename(from, &source).unwrap();
+        };
+        if swapped_before {
+            swap(&other);
+            std::fs::rename(&away, &other).unwrap();
+        }
+        // The file at the path changes while its pages are read: to the other one, or back to the opened one.
+        let is_swapped = std::cell::Cell::new(false);
+        edits
+            .document
+            .copied
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        crate::store::fsio::NO_CLONE.set(true);
+        edits.keep_copy_with(
+            |_, _| false,
+            |index| {
+                if !is_swapped.replace(true) {
+                    swap(&other);
+                }
+                (index < 3).then(page)
+            },
+        );
+        crate::store::fsio::NO_CLONE.set(false);
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let record = directory.snapshot();
+        assert!(record.current.is_none() && record.opened_content().is_some());
+        assert_eq!(
+            (record.opened_pages(), record.opened_marks()),
+            (None, None),
+            "swapped before: {swapped_before}"
+        );
+    }
+}
+
 /// Where the opened bytes are known, the same size and time under another device and file id do not pass for
 /// the opened file: the bytes decide.
 #[test]

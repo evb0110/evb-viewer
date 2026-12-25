@@ -1445,13 +1445,16 @@ impl PilotEdit {
         let Some(content) = slot.content.get() else {
             return;
         };
-        let described = page_fingerprint(page, u32::MAX)
+        // The pages are read from the path. Another file there, even of the same size and time, has other ones.
+        let is_opened = || {
+            slot.fact.is_some()
+                && store::witness::path_fact(&self.source).ok().flatten() == slot.fact
+        };
+        let described = is_opened()
+            .then(|| page_fingerprint(page, u32::MAX))
+            .flatten()
             .map(|pages| (pages, page_marks(&self.source)))
-            .filter(|_| {
-                slot.fact
-                    .as_ref()
-                    .is_some_and(|fact| store::witness::holds_version(&self.source, fact))
-            });
+            .filter(|_| is_opened());
         let (pages, marks) = described.unzip();
         if let Some(directory) = slot.directory.lock().unwrap().as_mut()
             && directory.snapshot().current.is_none()
@@ -1602,8 +1605,12 @@ impl PilotEdit {
                 false
             }
         };
-        slot.changed_since_crash =
-            !opened && slot.fact.is_some() && directory.snapshot().current.is_none();
+        let on_the_file = !opened
+            && directory.snapshot().destination.is_some()
+            && directory.snapshot().current.is_none();
+        // Without a look at the file nothing tells which one a view opens later.
+        let unseen = on_the_file && slot.fact.is_none();
+        slot.changed_since_crash = on_the_file && !unseen;
         if !opened && !slot.changed_since_crash {
             // The store has the version the edits are on. What was opened now is not that one.
             slot.fact = None;
@@ -1643,6 +1650,9 @@ impl PilotEdit {
         }
         let mut notes = NoteDrafts::new();
         if let Some(drafts) = directory.drafts().map_err(|error| error.to_string())? {
+            if unseen {
+                return Err("the file cannot be compared now".into());
+            }
             edits.baseline = Baseline::Recovering;
             let recovered = recovery::decode(
                 &drafts,
