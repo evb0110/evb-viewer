@@ -936,7 +936,7 @@ fn a_store_set_aside_never_returns_over_new_work() {
         for _ in 0..2 {
             copy.start().unwrap();
             assert_eq!(copy.files(), new, "{work}");
-            assert_eq!(stores_beside(&copy), [aside.clone()], "{work}");
+            assert_eq!(stores_beside(&copy), std::slice::from_ref(&aside), "{work}");
             assert!(replaced(&copy).is_empty(), "{work}");
             // The notice stays, however often it was shown.
             let notices = told_folders(&copy);
