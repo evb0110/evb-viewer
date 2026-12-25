@@ -2173,6 +2173,136 @@ fn edits_without_a_record_of_their_file_wait_for_its_size_and_time() {
     }
 }
 
+/// The document of `with_stored_note` with a page check, and what its store knows of the opened bytes.
+fn with_known_bytes(root: &Path, copy: Copy) -> (PathBuf, Store, String) {
+    let (source, store, edits) = with_stored_note(root, copy);
+    if copy == Copy::Absent {
+        crate::store::fsio::NO_CLONE.set(true);
+        edits
+            .document
+            .copied
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        edits.keep_copy_with(|_, _| false, |index| (index < 3).then(page));
+        crate::store::fsio::NO_CLONE.set(false);
+    }
+    let id = edits.directory_id().unwrap();
+    (source, store, id)
+}
+
+/// The first window waits for a start after a crash. A file the system has not seen change is not read,
+/// any other one once.
+#[test]
+fn a_start_after_a_crash_reads_an_unchanged_file_not_at_all_and_another_once() {
+    use crate::store::drill::testing as drill;
+    for copy in [Copy::Background, Copy::Absent] {
+        for saved in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let (source, store, id) = with_known_bytes(root.path(), copy);
+            if saved {
+                let mut directory = DocumentDirectory::open(&store, &id).unwrap();
+                let saved = directory
+                    .save(SaveOptions {
+                        expected: directory.state().current.map(|current| current.id),
+                        commit: Some(Mutation::new(Change::Append(b"an edit\n"))),
+                        ..SaveOptions::default()
+                    })
+                    .unwrap();
+                assert!(matches!(saved, SaveResult::Saved { .. }), "{copy:?}");
+            }
+            let length = std::fs::metadata(&source).unwrap().len();
+            let recover = |case: &str, read: u64, same: bool| {
+                let case = format!("{copy:?}, saved {saved}, {case}");
+                drill::take_read();
+                let directory = DocumentDirectory::open(&store, &id).unwrap();
+                let (edits, _) =
+                    PilotEdit::recover(source.clone(), &store, directory, "tab", |index| {
+                        (index < 3).then(page)
+                    })
+                    .unwrap();
+                assert_eq!(drill::take_read(), read, "{case}");
+                assert!(!edits.changed_since_crash(), "{case}");
+                assert_eq!(edits.on_earlier_version(), !same, "{case}");
+            };
+            recover("unchanged", 0, true);
+            touch(&source);
+            recover("touched", length, true);
+            recover("touched, again", 0, true);
+            if copy == Copy::Background || saved {
+                let mut bytes = std::fs::read(&source).unwrap();
+                bytes[10] ^= 1;
+                std::fs::write(&source, &bytes).unwrap();
+                touch(&source);
+                recover("other bytes", length, false);
+                std::fs::write(&source, b"%PDF-1.7\n").unwrap();
+                recover("another length", 0, false);
+            }
+        }
+    }
+}
+
+/// A start after a crash can show a document over a change that no number tells. No command goes on from
+/// those bytes, and a Save does not lose them.
+#[test]
+fn a_save_after_a_crash_still_compares_the_bytes() {
+    use crate::store::drill::testing as drill;
+    for (copy, named) in [
+        (Copy::Background, false),
+        (Copy::Absent, false),
+        (Copy::Absent, true),
+    ] {
+        let case = format!("{copy:?}, named by the baseline: {named}");
+        let root = tempfile::tempdir().unwrap();
+        drill::stop_clock();
+        let (source, store, id) = with_known_bytes(root.path(), copy);
+        if named {
+            let witness = store::witness::file_witness(&source, true).unwrap();
+            DocumentDirectory::open(&store, &id)
+                .unwrap()
+                .rebaseline(witness.unwrap())
+                .unwrap();
+        }
+        let fact = store::witness::path_fact(&source).unwrap();
+        let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
+        let mut other = std::fs::read(&source).unwrap();
+        other[10] ^= 1;
+        let mut file = File::options().write(true).open(&source).unwrap();
+        std::io::Write::write_all(&mut file, &other).unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
+        assert_eq!(store::witness::path_fact(&source).unwrap(), fact, "{case}");
+
+        drill::take_read();
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (edits, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |index| {
+            (index < 3).then(page)
+        })
+        .unwrap();
+        assert_eq!(drill::take_read(), 0, "{case}");
+        let mut slot = edits.document.directory.lock().unwrap();
+        let directory = slot.as_mut().unwrap();
+        // What a page command and Undo ask before they take the file for the document's own.
+        let found = edits.document.destination_by_content(directory).unwrap();
+        assert_eq!(found, None, "{case}");
+        let saved = directory
+            .save(SaveOptions {
+                expected: directory.state().current.map(|current| current.id),
+                commit: Some(Mutation::new(Change::Append(b"an edit\n"))),
+                ..SaveOptions::default()
+            })
+            .unwrap();
+        drill::clear();
+        let kept = match saved {
+            SaveResult::Conflict { .. } => source,
+            SaveResult::Saved {
+                kept_original: Some(kept),
+                ..
+            } => kept,
+            saved => panic!("{case}: {saved:?}"),
+        };
+        assert_eq!(std::fs::read(kept).unwrap(), other, "{case}");
+    }
+}
+
 /// While the app was away a file with the same size and time took the place of the opened one. Only what the
 /// store knew before the crash can tell whether its bytes are the opened ones; what the next start reads
 /// proves nothing. Without that proof the old witness stays and Save does not replace the file.

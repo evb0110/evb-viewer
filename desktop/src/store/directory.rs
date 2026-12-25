@@ -324,7 +324,7 @@ impl DocumentDirectory {
                 if let Init::Prepared(_, kind) = init {
                     initial.mark_prepared_open(kind);
                 }
-                doc.commit_with(initial, true)
+                doc.commit_with(doc.approving(initial), true)
             }
             Init::Source {
                 source,
@@ -1067,6 +1067,25 @@ impl DocumentDirectory {
             return Ok(publication::Destination::Missing);
         };
         publication::judge(Path::new(path), baseline, self.original())
+    }
+
+    /// As `judge_destination`, to show the document after a crash. Where the system tells that nothing has
+    /// changed the file since it became the baseline, that settles it without a read; otherwise the file is
+    /// read once. Neither is enough to replace the file: a Save compares the bytes itself.
+    pub fn judge_destination_to_show(&self) -> io::Result<publication::Destination> {
+        let manifest = &self.manifest;
+        let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
+            return Ok(publication::Destination::Missing);
+        };
+        let path = Path::new(path);
+        if let Some(noted) = manifest.baseline_approval()
+            && let Some(found) = witness::approval(path)?
+            && witness::proves_unchanged(&found, noted)
+            && let Some(fact) = witness::approved_fact(&found)
+        {
+            return Ok(publication::Destination::Same(fact.into()));
+        }
+        publication::judge_to_show(path, baseline, self.original())
     }
 
     fn is_destination(&self, path: &Path) -> bool {
@@ -2184,13 +2203,28 @@ impl DocumentDirectory {
     }
 
     fn commit(&mut self, next: Manifest) -> Result<(), StoreError> {
-        self.commit_with(next, false)
+        self.commit_with(self.approving(next), false)
+    }
+
+    /// `next`, with a note of the destination's last change where it names a new baseline. Only then: a later
+    /// note could take another program's change for the baseline.
+    fn approving(&self, mut next: Manifest) -> Manifest {
+        let before = &self.manifest;
+        if next.baseline != before.baseline || next.destination != before.destination {
+            let approval = next
+                .destination
+                .as_deref()
+                .and_then(|path| witness::approval(Path::new(path)).ok().flatten());
+            next.note_approval(approval);
+        }
+        next
     }
 
     /// Commits a change of the current bytes. One that landed although the folder did not sync is a change
     /// like any other: the view must follow it.
     fn commit_change(&mut self, next: Manifest) -> Result<(), StoreError> {
-        match self.commit(next.clone()) {
+        let next = self.approving(next);
+        match self.commit_with(next.clone(), false) {
             Err(error) if self.manifest == next => {
                 log::warn!("A document change committed with a sync error: {error}");
                 Ok(())

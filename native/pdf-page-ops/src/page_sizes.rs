@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-use crate::page_geometry::resolve_inherited_object;
+use crate::page_geometry::inherited_owner;
 use crate::{
     classify_pdf_load_error, domain_error, intersect_rect, reclassify_domain_error,
     resolve_inherited_box, resolve_page_rotation_with_ancestors, resolve_page_user_unit,
@@ -846,20 +846,33 @@ impl std::io::Write for HashWriter {
 
 const MAX_PAINTED_DEPTH: usize = 64;
 
+type PaintedDigest = [u8; 32];
+
+/// What the marks of one document's pages are made of.
+struct PageMarks<'a, S: ByteSource> {
+    source: &'a SourcePdf<S>,
+    /// What the document says of its layers, which decides what of a page shows; `None` where it cannot
+    /// be read.
+    layers: Option<PaintedDigest>,
+    objects: HashMap<ObjectId, Option<PaintedDigest>>,
+    /// Those of the resources a page or a node above it holds, as many pages can share a direct dictionary.
+    resources: HashMap<ObjectId, Option<PaintedDigest>>,
+}
+
 /// The digest of `object` and of all it refers to, with the stored bytes of streams but without object
 /// numbers. `None` where a part cannot be read or refers back to itself; a missing one is null, as PDF says. `digests` keeps
 /// those of indirect objects; one that is still being read has `None`.
 fn painted_digest<S: ByteSource>(
     source: &SourcePdf<S>,
     object: &Object,
-    digests: &mut HashMap<ObjectId, Option<[u8; 32]>>,
+    digests: &mut HashMap<ObjectId, Option<PaintedDigest>>,
     depth: usize,
-) -> Option<[u8; 32]> {
+) -> Option<PaintedDigest> {
     let depth = depth.checked_sub(1)?;
     let mut hash = HashWriter(Sha256::new());
     let dictionary = |hash: &mut HashWriter,
                       entries: &Dictionary,
-                      digests: &mut HashMap<ObjectId, Option<[u8; 32]>>| {
+                      digests: &mut HashMap<ObjectId, Option<PaintedDigest>>| {
         let mut entries: Vec<_> = entries.iter().collect();
         entries.sort_unstable_by_key(|(key, _)| *key);
         for (key, value) in entries {
@@ -924,48 +937,74 @@ fn painted_digest<S: ByteSource>(
     Some(hash.0.finalize().into())
 }
 
-/// Names what a page paints: its content streams in their order and all its resources, its own or
-/// inherited, whatever their object numbers. This tells the pages of a scanned book apart, also where
-/// the scans begin alike, and knows a page again at another place. Pages that share one resource
-/// dictionary all get other marks when anything in it changes. `None` where the page has no stream, or
-/// not all it paints from is known. Annotations have no part in it.
-fn page_mark<S: ByteSource>(
-    source: &SourcePdf<S>,
-    page_id: ObjectId,
-    digests: &mut HashMap<ObjectId, Option<[u8; 32]>>,
-) -> Option<String> {
-    let page = source.document.get_dictionary(page_id).ok()?;
-    let contents = page.get(b"Contents").ok()?;
-    let parts = match source.document.resolved(contents).ok()? {
-        Object::Array(parts) => parts.as_slice(),
-        _ => std::slice::from_ref(contents),
-    };
-    if parts.is_empty() {
-        return None;
-    }
-    let mut hash = Sha256::new();
-    for part in parts {
-        let id = part.as_reference().ok()?;
-        source.document.get_object(id).ok()?.as_stream().ok()?;
-        hash.update(painted_digest(source, part, digests, MAX_PAINTED_DEPTH)?);
-    }
-    let resources = resolve_inherited_object(source, page_id, b"Resources").ok()?;
-    for (name, object) in [
-        (b"resources", resources),
-        (b"the group", page.get(b"Group").ok()),
-    ] {
-        if let Some(object) = object {
-            hash.update(name);
-            hash.update(painted_digest(source, object, digests, MAX_PAINTED_DEPTH)?);
+impl<'a, S: ByteSource> PageMarks<'a, S> {
+    fn new(source: &'a SourcePdf<S>) -> Self {
+        let mut objects = HashMap::new();
+        let layers = source.document.catalog().ok().and_then(|catalog| {
+            let layers = catalog.get(b"OCProperties").unwrap_or(&Object::Null);
+            painted_digest(source, layers, &mut objects, MAX_PAINTED_DEPTH)
+        });
+        Self {
+            source,
+            layers,
+            objects,
+            resources: HashMap::new(),
         }
     }
-    let digest = hash.finalize();
-    Some(
-        digest[..6]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
-    )
+
+    fn digest(&mut self, object: &Object) -> Option<PaintedDigest> {
+        painted_digest(self.source, object, &mut self.objects, MAX_PAINTED_DEPTH)
+    }
+
+    /// Names what a page paints: its content streams in their order, all its resources, its own or
+    /// inherited, and the layers of the document, whatever their object numbers. This tells the pages of a
+    /// scanned book apart, also where the scans begin alike, and knows a page again at another place. Pages
+    /// that share one resource dictionary all get other marks when anything in it changes, and so do all
+    /// pages when the layers change. `None` where the page has no stream, or not all it paints from is
+    /// known. Annotations and the colour profile of the document have no part in it.
+    fn mark(&mut self, page_id: ObjectId) -> Option<String> {
+        let source = self.source;
+        let page = source.document.get_dictionary(page_id).ok()?;
+        let contents = page.get(b"Contents").ok()?;
+        let parts = match source.document.resolved(contents).ok()? {
+            Object::Array(parts) => parts.as_slice(),
+            _ => std::slice::from_ref(contents),
+        };
+        if parts.is_empty() {
+            return None;
+        }
+        let mut hash = Sha256::new();
+        hash.update(self.layers?);
+        for part in parts {
+            let id = part.as_reference().ok()?;
+            source.document.get_object(id).ok()?.as_stream().ok()?;
+            hash.update(self.digest(part)?);
+        }
+        if let Some(owner) = inherited_owner(source, page_id, b"Resources", None).ok()? {
+            let digest = match self.resources.get(&owner) {
+                Some(digest) => *digest,
+                None => {
+                    let holder = source.document.get_dictionary(owner).ok()?;
+                    let digest = self.digest(holder.get(b"Resources").ok()?);
+                    self.resources.insert(owner, digest);
+                    digest
+                }
+            };
+            hash.update(b"resources");
+            hash.update(digest?);
+        }
+        if let Ok(group) = page.get(b"Group") {
+            hash.update(b"group");
+            hash.update(self.digest(group)?);
+        }
+        let digest = hash.finalize();
+        Some(
+            digest[..6]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        )
+    }
 }
 
 /// An open reads this table first and repairs a file refused as `CorruptXref`,
@@ -1033,7 +1072,7 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(
         .try_reserve_exact(declared_page_count as usize)
         .map_err(|_| "Page-geometry table exceeds available memory")?;
     let mut page_number = 0_u32;
-    let mut digests = HashMap::new();
+    let mut page_marks = marks.then(|| PageMarks::new(&document));
     page_resolver
         .for_each_page_id_with_count(&document, |page_id| {
             page_number = page_number
@@ -1059,9 +1098,7 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(
                 rotation,
                 user_unit,
                 has_viewport: page_has_measurement_viewport(&document, page_id),
-                mark: marks
-                    .then(|| page_mark(&document, page_id, &mut digests))
-                    .flatten(),
+                mark: page_marks.as_mut().and_then(|marks| marks.mark(page_id)),
             });
             Ok(())
         })
