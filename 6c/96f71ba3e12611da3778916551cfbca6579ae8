@@ -1,0 +1,50 @@
+packages/i18n-app/messages/ptBr.ts
+  s_cc09e35d0974b9::t_6dd960e2acb037 2804-2805
+  ai_agent 2070
+packages/i18n-app/messages/en.ts
+  ai_agent 2045
+  s_cc09e35d0974b9::t_6dd960e2acb037 2752-2753
+packages/i18n-app/messages/nl.ts
+  ai_agent 2073
+  s_cc09e35d0974b9::t_6dd960e2acb037 2805-2806
+packages/i18n-app/messages/es.ts
+  ai_agent 2063
+  s_cc09e35d0974b9::t_6dd960e2acb037 2790-2791
+tests/e2e/electron/viewer/pageNumberingStartLimit.e2e.test.ts
+  ai_agent 123
+packages/i18n-app/messages/fr.ts
+  ai_agent 2078
+  s_cc09e35d0974b9::t_6dd960e2acb037 2818-2819
+desktop/src/workspace/session/tests.rs
+  ai_agent 7469
+packages/i18n-app/messages/it.ts
+  s_cc09e35d0974b9::t_6dd960e2acb037 2805-2806
+  ai_agent 2071
+desktop/src/stable_import.rs
+  ai_agent 2582
+packages/i18n-app/messages/pt.ts
+  ai_agent 2074
+  s_cc09e35d0974b9::t_6dd960e2acb037 2810-2811
+packages/i18n-app/messages/de.ts
+  s_cc09e35d0974b9::t_6dd960e2acb037 2842-2843
+  ai_agent 2087
+packages/i18n-app/messages/ru.ts
+  s_cc09e35d0974b9::t_6dd960e2acb037 2860-2862
+  ai_agent 2122
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "6c96f71ba3e12611da3778916551cfbca6579ae8",
+  "prompts": {},
+  "sessions": {
+    "s_cc09e35d0974b9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b272a404-66f2-42d4-8b66-aa598a51da6e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
