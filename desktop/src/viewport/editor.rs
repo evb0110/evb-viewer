@@ -268,6 +268,9 @@ pub(super) struct Editor {
     busy: Option<BusyKind>,
     notice: Option<NoticeText>,
     notice_warning: bool,
+    /// The last Save from this view left out recovered metadata. Its notice stands beside `notice`,
+    /// which tells how that Save went otherwise.
+    pub(super) recovered_left: bool,
     /// Technical reason for the current error notice, shown in toast Details.
     detail: Option<String>,
     /// In selection order. The last member is focused for Enter and the sidebar.
@@ -1902,11 +1905,18 @@ impl Viewer {
         let work = cx.background_executor().spawn(async move { ticket.run() });
         cx.spawn(async move |this, cx| {
             let done = work.await;
-            let result = shared.update(cx, |shared, cx| shared.finish_save(done, cx));
+            let (result, partial) = shared.update(cx, |shared, cx| {
+                let result = shared.finish_save(done, cx);
+                (result, shared.saved_without_waiting())
+            });
             if result.is_ok()
                 && let Some(receipt) = receipt.take()
             {
-                receipt.finish(Ok(json!({})));
+                receipt.finish(Ok(if partial {
+                    super::agent::saved_in_part(json!({}))
+                } else {
+                    json!({})
+                }));
             }
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
@@ -1925,15 +1935,9 @@ impl Viewer {
                             "page": page,
                             "kept": matches!(&saved, Saved::KeptOriginal(_)),
                             "repair": repair,
+                            "partial": partial,
                         }));
                         match saved {
-                            Saved::Done if shared.read(cx).leaves_waiting() => {
-                                viewer.editor.feedback_notice(
-                                    NoticeText::Key("errors.save.savedWithoutRecovered"),
-                                    None,
-                                    true,
-                                )
-                            }
                             Saved::Done if viewer.retained_output() => viewer.editor.reset_tools(),
                             Saved::Done => viewer.editor.feedback_key(""),
                             Saved::LostRights => viewer.editor.feedback_notice(
@@ -1959,6 +1963,7 @@ impl Viewer {
                                 viewer.editor.feedback_key("errors.save.savedUnadopted")
                             }
                         }
+                        viewer.editor.recovered_left = partial;
                         viewer.settle_close(true, cx);
                     }
                     Err(error)
