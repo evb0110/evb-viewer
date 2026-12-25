@@ -57,41 +57,47 @@ fn position(spans: &[Span], byte: usize, affinity: Affinity) -> Option<TextPosit
     })
 }
 
+/// Takes text from dictation and other assistive tools, which hand over a field's whole new text.
+pub(super) fn accept_value(input: Stateful<Div>, cx: &Context<Field>) -> Stateful<Div> {
+    let entity = cx.entity();
+    input.on_a11y_action(Action::SetValue, move |data, window, cx| {
+        if let Some(ActionData::Value(text)) = data {
+            entity.update(cx, |field, cx| field.accept_value(text, window, cx));
+        }
+    })
+}
+
 impl Text {
     pub(super) fn attach(
         self: Rc<Self>,
         input: Stateful<Div>,
         cx: &Context<Field>,
     ) -> Stateful<Div> {
-        let text = self.clone();
         let entity = cx.entity();
-        input
-            .a11y_synthetic_children(move |builder| text.publish(builder))
-            .on_a11y_action(Action::SetTextSelection, move |data, window, cx| {
-                let Some(ActionData::SetTextSelection(selection)) = data else {
+        input.on_a11y_action(Action::SetTextSelection, move |data, window, cx| {
+            let Some(ActionData::SetTextSelection(selection)) = data else {
+                return;
+            };
+            let byte = |pos: TextPosition| {
+                let span = self.published.get()?.iter().find(|s| s.id == pos.node)?;
+                span.offsets.get(pos.character_index).copied()
+            };
+            let (Some(anchor), Some(head)) = (byte(selection.anchor), byte(selection.focus)) else {
+                return;
+            };
+            entity.update(cx, |field, cx| {
+                if field.mode == Mode::Pending
+                    || field.composition.is_some()
+                    || field.laid_out != field.text
+                {
                     return;
-                };
-                let byte = |pos: TextPosition| {
-                    let span = self.published.get()?.iter().find(|s| s.id == pos.node)?;
-                    span.offsets.get(pos.character_index).copied()
-                };
-                let (Some(anchor), Some(head)) = (byte(selection.anchor), byte(selection.focus))
-                else {
-                    return;
-                };
-                entity.update(cx, |field, cx| {
-                    if field.mode == Mode::Pending
-                        || field.composition.is_some()
-                        || field.laid_out != field.text
-                    {
-                        return;
-                    }
-                    window.focus(&field.focus_handle, cx);
-                    field.anchor = anchor;
-                    field.goal_x = None;
-                    field.set_caret(head, Affinity::Downstream, true, window, cx);
-                });
-            })
+                }
+                window.focus(&field.focus_handle, cx);
+                field.anchor = anchor;
+                field.goal_x = None;
+                field.set_caret(head, Affinity::Downstream, true, window, cx);
+            });
+        })
     }
 
     pub(super) fn prepare(
@@ -119,7 +125,7 @@ impl Text {
         }));
     }
 
-    fn publish(&self, builder: &mut A11ySubtreeBuilder) {
+    pub(super) fn publish(&self, builder: &mut A11ySubtreeBuilder) {
         let Some(frame) = self.prepared.take() else {
             return;
         };
