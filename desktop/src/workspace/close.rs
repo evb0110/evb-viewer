@@ -22,11 +22,16 @@ pub enum Decision {
 pub enum JobKind {
     Ocr,
     Cleanup,
+    Export,
+    Print,
+    Optimize,
+    Combine,
 }
 
-/// One run of a document's long job. A later run of the same document is another decision.
+/// One run of a long job. A later run is another decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Job {
+    /// Shared document key, or 0 for a job of one view, which its run alone names.
     pub document: u64,
     pub kind: JobKind,
     pub run: u64,
@@ -38,14 +43,14 @@ pub struct Changes {
     pub document: Option<(u64, u64)>,
     /// A composition belongs to one tab, even in a linked document.
     pub note: Option<(String, NoteDraft)>,
-    /// A job that closing would stop.
-    pub job: Option<Job>,
+    /// The jobs that closing would stop.
+    pub jobs: Vec<Job>,
 }
 
 impl Changes {
-    /// Nothing is unsaved: the question is about the running job alone.
-    pub fn only_job(&self) -> bool {
-        self.job.is_some() && self.document.is_none() && self.note.is_none()
+    /// Nothing is unsaved: the question is about the running jobs alone.
+    pub fn only_jobs(&self) -> bool {
+        !self.jobs.is_empty() && self.document.is_none() && self.note.is_none()
     }
 }
 
@@ -64,7 +69,7 @@ impl Confirmations {
         if let Some((tab, note)) = &changes.note {
             self.notes.insert(tab.clone(), note.clone());
         }
-        self.jobs.extend(changes.job);
+        self.jobs.extend(&changes.jobs);
     }
 
     pub fn covers(&self, changes: &Changes) -> bool {
@@ -75,7 +80,7 @@ impl Confirmations {
                 .note
                 .as_ref()
                 .is_none_or(|(tab, note)| self.notes.get(tab) == Some(note))
-            && changes.job.is_none_or(|job| self.jobs.contains(&job))
+            && changes.jobs.iter().all(|job| self.jobs.contains(job))
     }
 
     pub fn covers_document(&self, key: u64, generation: u64) -> bool {
@@ -114,7 +119,7 @@ mod tests {
                 )
                 .unwrap(),
             )),
-            job: None,
+            jobs: Vec::new(),
         };
         assert!(!answers.covers(&changes));
         answers.record(&changes);
@@ -133,14 +138,14 @@ mod tests {
     fn an_answer_about_a_job_holds_for_that_run_only() {
         let mut answers = Confirmations::default();
         let run = |run| Changes {
-            job: Some(Job {
+            jobs: vec![Job {
                 document: 7,
                 kind: JobKind::Ocr,
                 run,
-            }),
+            }],
             ..Default::default()
         };
-        assert!(run(1).only_job() && !Changes::default().only_job());
+        assert!(run(1).only_jobs() && !Changes::default().only_jobs());
         assert!(!answers.covers(&run(1)));
         answers.record(&run(1));
         assert!(!answers.is_empty());

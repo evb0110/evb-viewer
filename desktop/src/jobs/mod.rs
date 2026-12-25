@@ -26,7 +26,11 @@ use std::{
     collections::{HashMap, VecDeque},
     env, fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, MutexGuard, mpsc},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -601,9 +605,20 @@ impl Supervisor {
 
 /// Shared cancellation for jobs run one at a time through `Supervisor::run`. A stop request
 /// cancels the current job, and cancellation stops any later jobs using the same handle.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Stop {
     slot: Arc<Mutex<StopSlot>>,
+    run: u64,
+}
+
+impl Default for Stop {
+    fn default() -> Self {
+        static RUNS: AtomicU64 = AtomicU64::new(1);
+        Self {
+            slot: Arc::default(),
+            run: RUNS.fetch_add(1, Ordering::Relaxed),
+        }
+    }
 }
 
 /// Whether work has been stopped, and the job running now.
@@ -626,6 +641,11 @@ impl Stop {
 
     pub fn stopped(&self) -> bool {
         self.lock().0
+    }
+
+    /// Names the run this handle belongs to. No other run of the process has the same number.
+    pub fn run(&self) -> u64 {
+        self.run
     }
 }
 

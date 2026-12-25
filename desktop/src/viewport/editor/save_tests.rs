@@ -1907,6 +1907,60 @@ fn note_follow_typed_text_survives_linked_undo_and_does_not_coalesce_undone_step
     let _ = fs::remove_dir_all(dir);
 }
 
+/// The label goes in the other view while this one still shapes its text: the tab must not stay busy.
+#[gpui::test]
+fn a_label_removed_elsewhere_during_its_commit_leaves_the_tab_usable(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (views, cx) = linked(cx, "label-removed-during-commit");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let id = "removed-during-commit";
+    let seed = saved_label_entity(id, 3, "Label");
+    cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            let edits = doc.edits.as_mut().unwrap();
+            edits.import(vec![seed.clone()], &revision).unwrap();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            let draft = NoteDraft::editing(&seed).unwrap();
+            viewer.edit_draft(draft, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.commit_note(window, cx);
+            assert!(viewer.editor.busy(), "the worker shapes the text");
+        });
+        b.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.remove(id).unwrap();
+            viewer.commit_edits(edits, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        assert!(!viewer.editor.composing(), "the label is gone");
+        assert!(!viewer.editor.busy(), "nothing is under way any more");
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn note_follow_open_freetext_label_follows_undo_page_move_and_delete(
     cx: &mut gpui::TestAppContext,

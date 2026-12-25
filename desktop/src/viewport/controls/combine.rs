@@ -19,7 +19,10 @@ use crate::{
         theme::{KeyboardControl, Theme},
     },
     ui::{self, SwitchSize, ToastItem, ToastTone, TooltipExt as _, tokens},
-    workspace::{document, session},
+    workspace::{
+        close::{Job, JobKind},
+        document, session,
+    },
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Hsla, KeyDownEvent, MouseButton,
@@ -268,6 +271,16 @@ impl Viewer {
             .combine_page
             .as_ref()
             .is_some_and(CombinePage::is_busy)
+    }
+
+    /// The combining that ends with this view.
+    pub(super) fn combine_job(&self) -> Option<Job> {
+        let (stop, ..) = self.controls.combine_page.as_ref()?.running.as_ref()?;
+        (!stop.stopped()).then(|| Job {
+            document: 0,
+            kind: JobKind::Combine,
+            run: stop.run(),
+        })
     }
 
     pub(crate) fn combine_running(&self) -> bool {
@@ -1675,6 +1688,26 @@ mod tests {
             assert!(viewer.combine_key(&esc, window, cx));
             assert!(!viewer.is_combine_page());
         });
+    }
+
+    #[gpui::test]
+    fn closing_asks_before_it_stops_a_running_combine(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-close", cx);
+        let stop = Stop::default();
+        let decision = view.update_in(cx, |viewer, window, cx| {
+            let mut page = CombinePage::new();
+            page.running = Some((stop.clone(), 0, 2));
+            viewer.controls.combine_page = Some(page);
+            viewer.may_close(Scope::Quit, false, &Confirmations::default(), window, cx)
+        });
+        assert_eq!(decision, Decision::Prompted);
+        assert_eq!(
+            cx.read(|cx| view.read(cx).dialog_kind()),
+            Some("confirm-close")
+        );
+        assert!(!stop.stopped());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

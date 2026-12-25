@@ -95,7 +95,7 @@ impl Viewer {
     /// The question's title and text.
     pub(super) fn stop_ocr_copy(&self, dialog: &StopOcrDialog, cx: &gpui::App) -> (String, String) {
         let reason = text(cx, dialog.reason());
-        let body = match self.job_pages_done(cx) {
+        let body = match self.ocr_pages_done(cx) {
             Some(done) => format!("{reason} {done}"),
             None => reason,
         };
@@ -207,6 +207,54 @@ mod tests {
         });
         assert!(!asking(&view, cx), "one answer is enough");
         cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One question names both jobs, and an answer about one is no answer about the other.
+    #[gpui::test]
+    fn closing_during_ocr_and_cleanup_names_both(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-and-cleanup-close", cx);
+        read_text(&view, cx);
+        let close = |answers: &Confirmations, cx: &mut VisualTestContext| {
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.may_close(Scope::Tab, false, answers, window, cx)
+            })
+        };
+        let body = |cx: &mut VisualTestContext| {
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let Panel::ConfirmClose { changes, .. } =
+                    &viewer.controls.dialog.as_ref().unwrap().panel
+                else {
+                    panic!("the question is open");
+                };
+                (viewer.confirm_stop_copy(changes, cx).1, changes.clone())
+            })
+        };
+        let mut answers = Confirmations::default();
+        assert_eq!(close(&answers, cx), Decision::Prompted);
+        let (one, changes) = body(cx);
+        assert_eq!(one, "120 of 500 pages are done. Closing stops OCR.");
+        answers.record(&changes);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().unwrap().clone();
+            shared.update(cx, |shared, _| {
+                shared.scan.begin_run(vec![1], Default::default());
+            });
+        });
+        assert_eq!(close(&answers, cx), Decision::Prompted);
+        let (both, changes) = body(cx);
+        assert_eq!(
+            both,
+            "120 of 500 pages are done. Closing stops OCR. Closing stops the cleanup."
+        );
+        answers.record(&changes);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(close(&answers, cx), Decision::Ready);
         let _ = std::fs::remove_dir_all(dir);
     }
 

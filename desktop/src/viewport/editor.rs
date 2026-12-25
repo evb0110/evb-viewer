@@ -1083,6 +1083,12 @@ impl Viewer {
 
     fn close_draft_silently(&mut self, cx: &mut Context<Self>) {
         if let Some(draft) = self.editor.draft.take() {
+            // The commit of this draft finds it gone and ends nothing itself: by then another
+            // one may be under way.
+            if self.editor.busy == Some(BusyKind::Other) {
+                self.editor.busy = None;
+                self.sync_loading_delays(cx);
+            }
             let closed_id = draft.note.id().to_owned();
             if self.editor.selected() == Some(closed_id.as_str()) {
                 self.editor.select(None);

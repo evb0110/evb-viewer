@@ -18,7 +18,7 @@ use crate::{
     },
     ui,
     workspace::{
-        close::{Changes, Confirmations, Decision, Scope},
+        close::{Changes, Confirmations, Decision, Job, Scope},
         session,
     },
 };
@@ -474,6 +474,7 @@ impl Viewer {
             || self.exporting()
             || self.converting()
             || self.combine_running()
+            || self.optimize_job().is_some()
             || matches!(self.capture, super::capture::Capture::Copying)
             || self.review_applying()
             || (self
@@ -947,11 +948,11 @@ impl Viewer {
             note: self
                 .unsaved_note_draft(cx)
                 .map(|note| (self.tab.id.clone(), note)),
-            job: self
-                .shared()
-                .filter(|_| !survives)
-                .and_then(|shared| shared.read(cx).running_job())
-                .map(|(job, _)| job),
+            jobs: self
+                .running_jobs(survives, cx)
+                .into_iter()
+                .map(|(job, _)| job)
+                .collect(),
         };
         if answers.covers(&changes) {
             return Decision::Ready;
@@ -964,7 +965,7 @@ impl Viewer {
         if self.is_whiteboard(cx)
             && changes.document.is_some()
             && changes.note.is_none()
-            && changes.job.is_none()
+            && changes.jobs.is_empty()
         {
             if self.editor.composing() {
                 self.cancel_note(window, cx);
@@ -989,6 +990,22 @@ impl Viewer {
         Decision::Prompted
     }
 
+    /// The long jobs that closing this view would stop, and the pages each has done of how many
+    /// once it counts them. A document's own jobs go on while another view `survives`.
+    pub(super) fn running_jobs(&self, survives: bool, cx: &App) -> Vec<(Job, Option<(u32, u32)>)> {
+        let document = self
+            .shared()
+            .filter(|_| !survives)
+            .map(|shared| shared.read(cx).running_jobs());
+        document
+            .into_iter()
+            .flatten()
+            .chain(self.export_job())
+            .chain(self.optimize_job().map(|job| (job, None)))
+            .chain(self.combine_job().map(|job| (job, None)))
+            .collect()
+    }
+
     /// Whether the open dialog keeps its view open: it has work running, or it is itself the
     /// question of another close. Any other dialog closes with its view.
     fn dialog_holds_close(&self, cx: &App) -> bool {
@@ -996,7 +1013,6 @@ impl Viewer {
             return false;
         };
         self.controls.closing.is_some()
-            || self.exporting()
             || match &dialog.panel {
                 Panel::ConfirmClose { .. } => true,
                 Panel::Updates { .. } => update::held(cx),
@@ -2694,8 +2710,8 @@ impl Viewer {
                 changes,
             } => {
                 let current = self.next_document == *target;
-                // The question about a job alone has nothing to save: Keep running, or Close.
-                let close = if changes.only_job() { 1 } else { 2 };
+                // The question about jobs alone has nothing to save: Keep running, or Close.
+                let close = if changes.only_jobs() { 1 } else { 2 };
                 if index == 1 && close != 1 && current {
                     // Save, then close: commit any open note draft first, then save before closing.
                     let (scope, changes) = (*scope, changes.clone());
@@ -2756,7 +2772,7 @@ impl Viewer {
                 Panel::Updates { .. } => return self.updates_key(event, window, cx),
                 Panel::ClearRecent | Panel::StopOcr(_) => 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
-                Panel::ConfirmClose { changes, .. } if changes.only_job() => 2,
+                Panel::ConfirmClose { changes, .. } if changes.only_jobs() => 2,
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Equalize(_) => {

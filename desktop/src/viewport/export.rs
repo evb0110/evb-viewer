@@ -17,6 +17,7 @@ use crate::{
         theme::{KeyboardControl, Theme},
     },
     ui::{self, Dialog, DialogButton, TooltipExt as _, tokens},
+    workspace::close::{Job, JobKind},
 };
 use gpui::{
     AnyElement, BoxShadow, ClickEvent, Context, FontWeight, MouseButton, Role, SharedString, Task,
@@ -128,6 +129,30 @@ async fn report_progress(
 impl Viewer {
     pub(super) fn exporting(&self) -> bool {
         self.export.running.is_some()
+    }
+
+    /// The export or print that ends with this view. A print the system has taken over does not.
+    pub(super) fn export_job(&self) -> Option<(Job, Option<(u32, u32)>)> {
+        let (running, done, total) = self.export.running.as_ref()?;
+        let (kind, stop) = match running {
+            Running::Docx(stop) | Running::Engine(stop, _) => (JobKind::Export, stop),
+            Running::PreparingPrint(stop) | Running::SystemPrint(Some(stop)) => {
+                (JobKind::Print, stop)
+            }
+            Running::SystemPrint(None) => return None,
+        };
+        // The counts of a print or of one step among several are not pages of the result.
+        let pages = (kind == JobKind::Export && *total > 0)
+            .then(|| running.counts(*done, *total))
+            .and_then(|(done, total, step)| step.is_none().then_some((done, total)));
+        (!stop.stopped()).then(|| {
+            let job = Job {
+                document: 0,
+                kind,
+                run: stop.run(),
+            };
+            (job, pages)
+        })
     }
 
     #[cfg(test)]
@@ -1508,6 +1533,50 @@ mod tests {
             });
         });
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Closing ends the export, also when the document itself stays open in another view.
+    #[gpui::test]
+    fn closing_asks_before_it_stops_a_running_export(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = editable_tab("export-close", cx);
+        let stop = Stop::default();
+        view.update(cx, |viewer, _| {
+            viewer.export.running = Some((Running::Docx(stop.clone()), 120, 500));
+        });
+        for (scope, survives) in [
+            (Scope::Tab, false),
+            (Scope::Tab, true),
+            (Scope::Window, false),
+            (Scope::Quit, false),
+        ] {
+            let decision = view.update_in(cx, |viewer, window, cx| {
+                viewer.may_close(scope, survives, &Confirmations::default(), window, cx)
+            });
+            assert_eq!(decision, Decision::Prompted, "{scope:?} {survives}");
+            cx.run_until_parked();
+            assert_eq!(
+                cx.read(|cx| view.read(cx).dialog_kind()),
+                Some("confirm-close")
+            );
+            // Enter keeps the export running.
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(cx.read(|cx| view.read(cx).dialog_kind()), None);
+            assert!(!stop.stopped());
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_print_the_system_has_taken_over_does_not_hold_the_close(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, _| {
+            viewer.export.running = Some((Running::SystemPrint(None), 0, 21));
+            assert!(viewer.export_job().is_none());
+            viewer.export.running = Some((Running::PreparingPrint(Stop::default()), 3, 21));
+            let (job, pages) = viewer.export_job().unwrap();
+            assert_eq!((job.kind, pages), (JobKind::Print, None));
+        });
     }
 
     #[gpui::test]

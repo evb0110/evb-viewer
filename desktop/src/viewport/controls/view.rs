@@ -9,7 +9,7 @@ use crate::shell::{
     theme::{KeyboardControl, Theme},
 };
 use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens};
-use crate::workspace::{recent::Entry, session};
+use crate::workspace::{close::JobKind, recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
     Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
@@ -3707,7 +3707,7 @@ impl Viewer {
                 let clear = matches!(dialog.panel, Panel::ClearRecent);
                 let stops_job = match &dialog.panel {
                     Panel::StopOcr(_) => true,
-                    Panel::ConfirmClose { changes, .. } => changes.only_job(),
+                    Panel::ConfirmClose { changes, .. } => changes.only_jobs(),
                     _ => false,
                 };
                 let (title, description, rows) = match &dialog.panel {
@@ -3735,7 +3735,7 @@ impl Viewer {
                     }
                     Panel::ConfirmClose { scope, changes, .. } => {
                         let (t, mut d) = self.confirm_close_copy(*scope, cx);
-                        if changes.job.is_some() {
+                        if !changes.jobs.is_empty() {
                             d = format!("{d} {}", self.confirm_stop_copy(changes, cx).1);
                         }
                         (
@@ -3805,40 +3805,49 @@ impl Viewer {
             }
         }
     }
-    /// The question about a job that closing stops: its title, and how far the job is.
+    /// The question about the jobs that closing stops: its title names the first, and its text
+    /// says of each how far it is.
     pub(super) fn confirm_stop_copy(
         &self,
         changes: &crate::workspace::close::Changes,
         cx: &App,
     ) -> (String, String) {
-        use crate::workspace::close::JobKind;
-        let cleanup = changes.job.is_some_and(|job| job.kind == JobKind::Cleanup);
-        let (title, stops) = if cleanup {
-            ("tabs.stopCleanupTitle", "tabs.closeStopsCleanup")
-        } else {
-            ("tabs.stopOcrTitle", "tabs.closeStopsOcr")
+        let words = |kind| match kind {
+            JobKind::Ocr => ("tabs.stopOcrTitle", "tabs.closeStopsOcr"),
+            JobKind::Cleanup => ("tabs.stopCleanupTitle", "tabs.closeStopsCleanup"),
+            JobKind::Export => ("tabs.stopExportTitle", "tabs.closeStopsExport"),
+            JobKind::Print => ("tabs.stopPrintTitle", "tabs.closeStopsPrint"),
+            JobKind::Optimize => ("tabs.stopOptimizeTitle", "tabs.closeStopsOptimize"),
+            JobKind::Combine => ("tabs.stopCombineTitle", "tabs.closeStopsCombine"),
         };
-        let title =
-            text(cx, title).replace("{name}", &format!("\u{2068}{}\u{2069}", self.title(cx)));
-        let body = match self.job_pages_done(cx) {
-            Some(done) => format!("{done} {}", text(cx, stops)),
-            None => text(cx, stops),
-        };
-        (title, body)
+        let title = changes.jobs.first().map_or_else(String::new, |job| {
+            text(cx, words(job.kind).0)
+                .replace("{name}", &format!("\u{2068}{}\u{2069}", self.title(cx)))
+        });
+        let running = self.running_jobs(false, cx);
+        let body: Vec<String> = changes
+            .jobs
+            .iter()
+            .flat_map(|job| {
+                let pages = running
+                    .iter()
+                    .find(|(now, _)| now == job)
+                    .and_then(|(_, pages)| *pages);
+                [
+                    pages.map(|pages| pages_done(pages, cx)),
+                    Some(text(cx, words(job.kind).1)),
+                ]
+            })
+            .flatten()
+            .collect();
+        (title, body.join(" "))
     }
 
-    /// "120 of 500 pages are done.", once the running job counts pages.
-    pub(super) fn job_pages_done(&self, cx: &App) -> Option<String> {
-        let (_, pages) = self.shared()?.read(cx).running_job()?;
-        let (done, total) = pages?;
-        let strings = &cx.global::<Settings>().active.strings;
-        Some(crate::ocr::session::fill(
-            strings.text("tabs.jobPagesDone"),
-            &[
-                ("done", strings.format_uint(u64::from(done))),
-                ("total", strings.format_uint(u64::from(total))),
-            ],
-        ))
+    /// What the running OCR has done, once it counts pages.
+    pub(super) fn ocr_pages_done(&self, cx: &App) -> Option<String> {
+        let jobs = self.shared()?.read(cx).running_jobs();
+        let (_, pages) = jobs.into_iter().find(|(job, _)| job.kind == JobKind::Ocr)?;
+        Some(pages_done(pages?, cx))
     }
 
     pub(super) fn confirm_close_copy(
@@ -3943,6 +3952,18 @@ fn recent_reveal_presentation(
 #[cfg(test)]
 #[path = "chrome_layout_tests.rs"]
 mod chrome_layout_tests;
+
+/// "120 of 500 pages are done."
+fn pages_done((done, total): (u32, u32), cx: &App) -> String {
+    let strings = &cx.global::<Settings>().active.strings;
+    crate::ocr::session::fill(
+        strings.text("tabs.jobPagesDone"),
+        &[
+            ("done", strings.format_uint(u64::from(done))),
+            ("total", strings.format_uint(u64::from(total))),
+        ],
+    )
+}
 
 #[cfg(test)]
 mod tests {
