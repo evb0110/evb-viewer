@@ -1,154 +1,37 @@
-# EVB Viewer Next, the native desktop client (docs/gpui-migration.md).
-# Its own workspace: it shares no patches, profiles or toolchain with native/.
-# The two meet only at the evb-engine process protocol. Run cargo from this
-# directory so rustup and Cargo pick up the files next to this manifest.
-[workspace]
-members = ["updater", "vendor/evb_pointer"]
-default-members = [".", "updater", "vendor/evb_pointer"]
-exclude = ["vendor/accesskit_atspi_common", "vendor/gpui_platform_linux", "vendor/gpui_platform_macos", "vendor/gpui_platform_windows", "vendor/gpui_renderer_d3d11"]
-resolver = "3"
-
-[patch.crates-io]
-# AccessKit #788: say when a control is disabled, and a heading's level. See the vendor README.
-accesskit_atspi_common = { path = "vendor/accesskit_atspi_common" }
-# GPUI #848: use an opaque X11 visual without a compositing manager.
-gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
-# Menu, shutdown, input and pasteboard patches. See the vendor README.
-gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
-# GPUI #4598: caption button hit-testing before the top resize band. See the vendor README.
-gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
-# Draw in software when the graphics driver fails. See the vendor README.
-gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
-
+# Throwaway branch: measures way A of the print plan (issue #3545). Never merged.
 [package]
 name = "evb-desktop"
-version = "0.1.0"
+version = "0.0.0"
 edition = "2024"
-license = "MIT"
-rust-version = "1.100"
 publish = false
 
-[[bin]]
-name = "evb-viewer-next"
-path = "src/main.rs"
+[lib]
+path = "src/lib.rs"
 
-[features]
-rehearsal-feed = ["evb-updater/rehearsal-feed"]
+[[test]]
+name = "print_trial"
+path = "tests/print_trial.rs"
+harness = false
 
 [dependencies]
-evb-pointer = { path = "vendor/evb_pointer" }
-evb-updater = { path = "updater" }
-accesskit = "0.24"
-base64 = "0.23"
-dirs = "6"
-flate2 = "1"
-futures = "0.3"
-getrandom = "0.3.4"
-gpui = "=0.3.0"
-gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
-# D32: the component layer, used only through src/ui/. Never enable gpui-fast.
-gpui-component = "=1.1.0"
-# Same pinned base used by gpui-component for nested wheel ownership.
-gpui-base = { version = "=1.1.0", default-features = false }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
-jiff = "0.2.46"
-log = "0.4"
-# Reads a placed PNG with the rules of Save, whose engine links the same version.
-png = "0.18"
-regex = "1"
-regex-syntax = "0.8"
-# The renderer GPUI already links, for a placed SVG picture (`src/svg.rs`).
-resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+hayro-interpret = { git = "https://github.com/evb0110/evb-pdf-rs", rev = "0d75a370fed41257ff8f3ac9c8c7b7d8b99f51fb", features = ["embed-fonts", "embed-cmaps"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1.0", features = ["derive"] }
-# Exact fractional mtimeMs equality is part of the reading-position witness.
-serde_json = { version = "1.0", features = ["float_roundtrip", "raw_value", "unbounded_depth"] }
-sha2 = { version = "0.11.3", default-features = false }
-icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
-unicode-bidi = "0.3.18"
-unicode-linebreak = "0.1.5"
-unicode-properties = { version = "0.1.3", default-features = false, features = ["general-category"] }
-unicode-segmentation = "1.14"
-# The private copy of an edited PDF, where the disk can share its blocks (APFS, Btrfs, XFS, ReFS).
-reflink-copy = "0.1.34"
-# The usage count of released builds (M23); the updater links the same client.
-ureq = { version = "3", default-features = false, features = ["rustls"] }
-url = "2"
-
-[target.'cfg(unix)'.dependencies]
-# The exchange-in-place calls of the store's atomic replacement (renameat2, renamex_np).
-libc = "0.2.191"
-
-[target.'cfg(target_os = "macos")'.dependencies]
-# Refresh the running application's Dock tile from its own signed bundle.
-block2 = "0.6.2"
-objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-uniform-type-identifiers", "NSAccessibility", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSImage", "NSResponder", "NSView", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDictionary", "NSError", "NSObject", "NSString", "NSURL", "NSUserDefaults", "NSValue"] }
-objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice"] }
-objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["std", "UTType"] }
-# Keychain items for D15 provider secrets; the versions GPUI already links.
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFData", "CFDictionary", "CFNumber", "CFPreferences", "CFString"] }
-objc2-security = { version = "0.3.2", default-features = false, features = ["std", "SecBase", "SecItem"] }
-# W42: answer AppKit's termination requests through the app's quit (the vendored patch).
-gpui_platform_macos = "=0.3.0"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-gpui_platform_linux = { version = "=0.3.0", default-features = false }
-# The versions GPUI's Linux platform already links, for the print portal.
-raw-window-handle = "0.6"
-futures-lite = "2"
-zbus = { version = "5", default-features = false, features = ["async-io"] }
-
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-# GPUI 0.3 only advertises text on X11 and Wayland, and hides a failed clipboard write on Windows.
-arboard = { version = "3.7", features = ["wayland-data-control"] }
+serde_json = "1.0"
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
-gpui_platform_windows = "=0.3.0"
-# The version GPUI already links, for the print dialog's owner window.
-raw-window-handle = "0.6"
-uds_windows = "1.2"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Shutdown", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps"] }
+windows-core = "0.62"
+windows-numerics = "0.3"
+windows = { version = "0.62", features = [
+    "Win32_Foundation", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Imaging", "Win32_Graphics_Printing", "Win32_Security", "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Opc", "Win32_Storage_Xps", "Win32_Storage_Xps_Printing", "Win32_System_Com",
+    "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Shell",
+] }
 
-[dev-dependencies]
-# The vendored renderer's file that `application::graphics` tests uses it.
-anyhow = "1"
-evb-updater = { path = "updater", features = ["fixture"] }
-rcgen = "0.14"
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
-tempfile = "3"
-gpui = { version = "=0.3.0", features = ["test-support"] }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-# What a Linux screen reader is told about a node.
-accesskit_atspi_common = "=0.19.1"
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-# test-support also lets `cargo test -p evb-desktop -p gpui_platform_macos` run the vendored tests.
-gpui_platform_apple = { version = "=0.3.0", features = ["test-support"] }
-
-[target.'cfg(windows)'.dev-dependencies]
-# test-support also lets `cargo test -p evb-desktop -p gpui_platform_windows` run the vendored tests.
-gpui_platform_windows = { version = "=0.3.0", features = ["test-support"] }
-windows-sys = { version = "0.61", features = ["Win32_System_IO"] }
-
-[lints.rust]
-warnings = "deny"
-
-[lints.clippy]
-print_stderr = "deny"
-
-# Backtraces keep files and lines. For variables in a debugger, build with
-# CARGO_PROFILE_DEV_DEBUG=2.
 [profile.dev]
-debug = "line-tables-only"
-
-[profile.release]
-codegen-units = 1
-lto = "thin"
-overflow-checks = true
-panic = "unwind"
-strip = "symbols"
-
-[profile.release.package."*"]
-overflow-checks = false
+opt-level = 2
+debug = false
