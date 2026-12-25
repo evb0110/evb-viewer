@@ -96,7 +96,7 @@ const translate: TTranslateFn = (key, ...args) => {
         }
     }
 
-    if (key === 'search.page') {
+    if (key === 'searchResults.page') {
         const params = args[0];
         if (typeof params === 'object' && params !== null && 'page' in params) {
             return `Page ${String(params.page)}`;

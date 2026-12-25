@@ -115,7 +115,7 @@ export const useCombinePdfOperation = <
                       : translate('errors.file.invalid')
                 : translate(phase.value === 'opening' ? 'errors.file.open' : 'combinePdf.combineFailed');
             combineError.value = original
-                ? `${message} ${original}${input?.page ? ` (${translate('search.page', { page: input.page })})` : ''}`
+                ? `${message} ${original}${input?.page ? ` (${translate('searchResults.page', { page: input.page })})` : ''}`
                 : message;
         } finally {
             progress.value = null;

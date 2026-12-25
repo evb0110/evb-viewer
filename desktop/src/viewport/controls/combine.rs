@@ -725,7 +725,7 @@ impl Viewer {
                             let strings = &cx.global::<Settings>().active.strings;
                             if let Some(page) = failure.page {
                                 let label = strings
-                                    .text("search.page")
+                                    .text("searchResults.page")
                                     .replace("{page}", &strings.format_uint(u64::from(page)));
                                 format!("{} ({label})", failure.name)
                             } else {
@@ -2451,7 +2451,7 @@ mod tests {
                 let page = viewer.controls.combine_page.as_ref().unwrap();
                 assert!(page.running.is_none());
                 assert_eq!(page.file_names(), vec!["first.pdf", "broken.tif"]);
-                let label = text(cx, "search.page").replace(
+                let label = text(cx, "searchResults.page").replace(
                     "{page}",
                     &cx.global::<Settings>().active.strings.format_uint(7),
                 );
