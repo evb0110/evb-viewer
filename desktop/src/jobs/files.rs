@@ -22,6 +22,8 @@ use std::{
 const LONG: Duration = Duration::from_secs(2);
 /// All threads, whatever they wait for.
 const MOST: usize = 64;
+/// Those of them that only a folder gets in which nothing takes long. Silent drives never have them all.
+const RESERVE: usize = 16;
 
 type Work = Box<dyn FnOnce() + Send>;
 
@@ -66,8 +68,14 @@ impl Lanes {
             let running = self.running.iter();
             running.filter(|run| run.folder == folder).count()
         };
-        let place =
-            (self.waiting.iter()).position(|(folder, _)| in_folder(folder) + 1 < self.places)?;
+        let is_slow = |folder: &Path| {
+            let mut running = self.running.iter();
+            running.any(|run| run.folder == folder && run.since.elapsed() >= self.long)
+        };
+        let is_reserved = self.running.len() >= MOST - RESERVE;
+        let place = (self.waiting.iter()).position(|(folder, _)| {
+            in_folder(folder) + 1 < self.places && !(is_reserved && is_slow(folder))
+        })?;
         let (folder, work) = self.waiting.remove(place)?;
         self.next += 1;
         self.running.push(Running {
@@ -207,8 +215,8 @@ fn answer<T: Send + 'static>(rx: oneshot::Receiver<thread::Result<T>>) -> Answer
     }))
 }
 
-/// Runs `work` on a thread of its own at once, whatever else waits. For the drafts of unsaved work: they are
-/// written while every place is taken, and there is never more than one such work for a document.
+/// Runs `work` on a thread of its own at once, whatever else waits. For the drafts and the Save of a document:
+/// they are written while every place is taken, and there is never more than one of each for a document.
 pub(crate) fn run_apart<T: Send + 'static>(
     executor: &BackgroundExecutor,
     work: impl FnOnce() -> T + Send + 'static,
@@ -333,6 +341,24 @@ mod tests {
         let near = run_on(lanes, PathBuf::from("/near/a.pdf"), || 7);
         assert_eq!(futures::executor::block_on(near), 7);
         assert_eq!(begins.iter().take(6).count(), 6);
+        drop(held);
+    }
+
+    #[test]
+    fn silent_drives_never_have_all_threads() {
+        let lanes = lanes(20, Duration::from_millis(50));
+        let (begun, begins) = mpsc::channel();
+        let held: Vec<_> = (0..76)
+            .map(|n| hang(lanes, &format!("/far{}/{n}.pdf", n % 4), &begun))
+            .collect();
+        for _ in 0..MOST - RESERVE {
+            begins.recv_timeout(SOON).unwrap();
+        }
+        thread::sleep(Duration::from_millis(300));
+        let near = hang(lanes, "/near/a.pdf", &begun);
+        assert!(lock(lanes).running.len() < MOST);
+        drop(near);
+        begins.recv_timeout(SOON).unwrap();
         drop(held);
     }
 

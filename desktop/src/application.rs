@@ -140,8 +140,10 @@ struct Request<G, T> {
 struct Queue<G, T> {
     next: u64,
     // Cancellation retires delivery immediately. Count any still-running
-    // probes and reader jobs until their worker actually returns.
+    // probes until they take long, and reader jobs until their worker actually returns.
     probing: usize,
+    /// The probes that take long and count no more: their drive may never answer.
+    long_probes: Vec<u64>,
     active: usize,
     /// Those of `active` that take long.
     long: Vec<u64>,
@@ -153,6 +155,7 @@ impl<G, T> Default for Queue<G, T> {
         Self {
             next: 0,
             probing: 0,
+            long_probes: Vec::new(),
             active: 0,
             long: Vec::new(),
             items: VecDeque::new(),
@@ -219,8 +222,17 @@ impl<G, T> Queue<G, T> {
             .collect()
     }
 
-    fn probed(&mut self, id: u64, grant: G) {
+    /// The probe `id` still runs after `LONG_OPEN`.
+    fn probe_takes_long(&mut self, id: u64) {
         self.probing -= 1;
+        self.long_probes.push(id);
+    }
+
+    fn probed(&mut self, id: u64, grant: G) {
+        match self.long_probes.iter().position(|long| *long == id) {
+            Some(place) => drop(self.long_probes.swap_remove(place)),
+            None => self.probing -= 1,
+        }
         if let Some(request) = self.items.iter_mut().find(|r| r.id == id) {
             request.grant = Some(grant);
         }
@@ -321,6 +333,22 @@ pub fn pending(cx: &App) -> usize {
 
 pub fn pending_file(cx: &App) -> Option<&std::ffi::OsStr> {
     cx.global::<Workspace>().queue.single_file()
+}
+
+/// The files still being read for their first view, which no tab names yet: each with its target and
+/// whether it takes a tab of its own. An image is left out, since it opens as a new document, and a path
+/// that is not Unicode, since no file opens by one.
+pub(crate) fn unpresented(cx: &App) -> Vec<(PathBuf, Option<OpenTarget>, bool)> {
+    let Some(workspace) = cx.try_global::<Workspace>() else {
+        return Vec::new();
+    };
+    let items = workspace.queue.items.iter();
+    items
+        .filter(|item| {
+            item.path.to_str().is_some() && !crate::pilot_edit::combine::is_image(&item.path)
+        })
+        .map(|item| (item.path.clone(), item.target.clone(), item.new_tab))
+        .collect()
 }
 
 pub fn cancel(cx: &mut App) {
@@ -513,18 +541,18 @@ fn pump(cx: &mut App) {
     // A filesystem can block opening a handle indefinitely. Keep these
     // bounded probes off GPUI's executor and out of the four reader slots.
     for (id, path) in cx.global_mut::<Workspace>().queue.start_probes() {
-        let (tx, rx) = oneshot::channel();
-        let worker = std::thread::Builder::new()
-            .name("evb-open-probe".into())
-            .spawn(move || {
-                let _ = tx.send(probe(path));
-            });
+        let task = files::run(path.clone(), cx.background_executor(), move || probe(path));
         cx.spawn(async move |cx| {
-            let result = match worker {
-                Ok(_) => rx
-                    .await
-                    .unwrap_or_else(|error| Err(Error::new("io", error))),
-                Err(error) => Err(error.into()),
+            let mut task = task.fuse();
+            let mut long = cx.background_executor().timer(LONG_OPEN).fuse();
+            let result = loop {
+                futures::select_biased! {
+                    result = task => break result,
+                    () = long => cx.update(|cx| {
+                        cx.global_mut::<Workspace>().queue.probe_takes_long(id);
+                        pump(cx);
+                    }),
+                }
             };
             cx.update(|cx| {
                 cx.global_mut::<Workspace>().queue.probed(id, result);
@@ -1199,6 +1227,37 @@ mod tests {
         assert_eq!(queue.start_probes(), [(latest, PathBuf::from("new.pdf"))]);
         queue.probed(latest, "new");
         assert_eq!(queue.start(), [(latest, "new")]);
+    }
+
+    /// Sixteen files on a drive that never answers, or the same cancelled: another file still opens.
+    #[test]
+    fn a_probe_that_takes_long_leaves_its_place() {
+        for cancelled in [false, true] {
+            let mut queue = Queue::<_, ()>::default();
+            let far = (0..MAX_PROBES).map(|i| format!("far-{i}.pdf").into());
+            queue.enqueue(far.collect()).unwrap();
+            let hung = queue.start_probes();
+            if cancelled {
+                queue.items.clear();
+            }
+            let near = queue.enqueue(vec!["near.pdf".into()]).unwrap();
+            assert!(queue.start_probes().is_empty());
+            for (id, _) in &hung {
+                queue.probe_takes_long(*id);
+            }
+            assert_eq!(
+                queue.start_probes(),
+                [(near, PathBuf::from("near.pdf"))],
+                "{cancelled}"
+            );
+            queue.probed(near, "near");
+            // A late answer gives no place back twice.
+            queue.probed(hung[0].0, "far");
+            assert_eq!(
+                (queue.probing, queue.long_probes.len()),
+                (0, MAX_PROBES - 1)
+            );
+        }
     }
 
     #[test]

@@ -122,8 +122,8 @@ fn scan_and_resume() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn detect_reuses_preserved_checkpoints_without_reanalyzing(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn detect_reuses_preserved_checkpoints_without_reanalyzing()
+-> Result<(), Box<dyn std::error::Error>> {
     use std::cell::RefCell;
 
     struct TrackingHost {
@@ -189,11 +189,13 @@ fn detect_reuses_preserved_checkpoints_without_reanalyzing(
         progress_events: RefCell::new(Vec::new()),
     };
     assert!(detect(&first, &opts).is_err());
-    assert!(first
-        .writes
-        .borrow()
-        .iter()
-        .any(|w| w.starts_with("analysis-false-0-")));
+    assert!(
+        first
+            .writes
+            .borrow()
+            .iter()
+            .any(|w| w.starts_with("analysis-false-0-"))
+    );
 
     // 2. Resume to completion: page 0 analysis is reused without recomputing it.
     let resumed = TrackingHost {
@@ -291,8 +293,8 @@ fn zoom_replays_one_viewport_on_the_source_grid() -> Result<(), Box<dyn std::err
 }
 
 #[test]
-fn facing_print_frame_calibration_preview_and_partial_export(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn facing_print_frame_calibration_preview_and_partial_export()
+-> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
     let dir = std::env::temp_dir().join(format!("scan-facing-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -576,6 +578,35 @@ fn desktop_cli_summaries() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The renderer takes no page with more than 64 MiB of picture data.
+#[test]
+fn a_page_with_too_much_picture_data_is_named_in_the_error()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-large-page-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let rgb = vec![224u8; 4_800 * 5_000 * 3];
+    assert!(rgb.len() > 64 * 1024 * 1024);
+    let host = Files {
+        src: dir.join("source.pdf"),
+        dir: dir.clone(),
+    };
+    fs::write(
+        &host.src,
+        build_image_and_text_pdf(&rgb, 4_800, 5_000, 576., 600., None, None),
+    )?;
+    drop(rgb);
+    let detection = DetectOptions {
+        settings: serde_json::json!({"layoutMode":"force-single","outputMode":"color","crop":true,"matchPageSize":false,"marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}}),
+    };
+    let Err(error) = detect(&host, &detection) else {
+        panic!("the page is refused");
+    };
+    assert!(error.to_string().starts_with("Page 1: "), "{error}");
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 fn write_pdf_objects(objects: &[(u32, Vec<u8>)], root_id: u32) -> Vec<u8> {
     let mut pdf = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let max_id = objects.iter().map(|(id, _)| *id).max().unwrap_or(0);
@@ -764,8 +795,8 @@ fn render_pdf_page_dark_pixels(
 }
 
 #[test]
-fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped()
+-> Result<(), Box<dyn std::error::Error>> {
     let png_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../scan-cleanup/tests/fixtures/split/spread-soft-gutter-01.png");
     let png_bytes = fs::read(&png_path)?;
@@ -1086,8 +1117,8 @@ fn b2_discarded_leaf_manual_box_cannot_size_kept_leaf() -> Result<(), Box<dyn st
 }
 
 #[test]
-fn b3_forced_single_uses_measured_content_boxes_and_rejects_stale_rotation(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn b3_forced_single_uses_measured_content_boxes_and_rejects_stale_rotation()
+-> Result<(), Box<dyn std::error::Error>> {
     let pages: Vec<(f64, f64, String)> = (1..=3)
         .map(|n| {
             let stream = format!(
@@ -1192,8 +1223,8 @@ fn make_lined_pgm(w_px: usize, h_px: usize) -> Vec<u8> {
 }
 
 #[test]
-fn matched_page_size_is_independent_of_narrow_minority_crop_position(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn matched_page_size_is_independent_of_narrow_minority_crop_position()
+-> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
     let dir = std::env::temp_dir().join(format!("scan-matched-size-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -1336,8 +1367,8 @@ fn matched_page_size_is_independent_of_narrow_minority_crop_position(
 }
 
 #[test]
-fn b4_matched_size_review_emitted_for_detection_and_base_preview(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn b4_matched_size_review_emitted_for_detection_and_base_preview()
+-> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
     let ordinary_pgm = make_lined_pgm(140, 210);
     let wide_pgm = make_lined_pgm(182, 210);
@@ -1520,8 +1551,8 @@ fn b4_matched_size_review_emitted_for_detection_and_base_preview(
 }
 
 #[test]
-fn detect_and_convert_honor_a_lowered_worker_limit_after_the_current_batch(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn detect_and_convert_honor_a_lowered_worker_limit_after_the_current_batch()
+-> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
     use std::cell::{Cell, RefCell};
 
@@ -1580,11 +1611,7 @@ fn detect_and_convert_honor_a_lowered_worker_limit_after_the_current_batch(
             self.files.progress(c, t)
         }
         fn workers(&self) -> usize {
-            if self.completed.get() < 4 {
-                4
-            } else {
-                1
-            }
+            if self.completed.get() < 4 { 4 } else { 1 }
         }
     }
 
@@ -1669,8 +1696,8 @@ fn detect_and_convert_honor_a_lowered_worker_limit_after_the_current_batch(
 }
 
 #[test]
-fn lossless_scan_convert_emits_source_preserved_per_page_diagnostics(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn lossless_scan_convert_emits_source_preserved_per_page_diagnostics()
+-> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("scan-lossless-diag-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir)?;
@@ -1727,8 +1754,8 @@ fn lossless_scan_convert_emits_source_preserved_per_page_diagnostics(
 }
 
 #[test]
-fn preview_stage_raw_emits_original_png_and_cleaned_stage_omits_duplicate_raw(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn preview_stage_raw_emits_original_png_and_cleaned_stage_omits_duplicate_raw()
+-> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("scan-preview-stages-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir)?;
@@ -1792,8 +1819,8 @@ fn preview_stage_raw_emits_original_png_and_cleaned_stage_omits_duplicate_raw(
 }
 
 #[test]
-fn page_validation_errors_keep_their_invalid_request_code_through_the_page_workers(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn page_validation_errors_keep_their_invalid_request_code_through_the_page_workers()
+-> Result<(), Box<dyn std::error::Error>> {
     let host = Files {
         dir: std::env::temp_dir().join(format!("scan-skew-{}", std::process::id())),
         src: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1823,8 +1850,8 @@ fn page_validation_errors_keep_their_invalid_request_code_through_the_page_worke
 }
 
 #[test]
-fn open_detection_preview_does_not_size_canvas_from_unclassified_spreads(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn open_detection_preview_does_not_size_canvas_from_unclassified_spreads()
+-> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
     let png_bytes = fs::read(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1915,8 +1942,8 @@ fn open_detection_preview_does_not_size_canvas_from_unclassified_spreads(
 }
 
 #[test]
-fn excluded_sheet_with_incomplete_inventory_does_not_refuse_whole_auto_job(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn excluded_sheet_with_incomplete_inventory_does_not_refuse_whole_auto_job()
+-> Result<(), Box<dyn std::error::Error>> {
     // Page 1: plain vector page (complete inventory).
     // Page 2: valid OCMD with /VE visibility expression (incomplete inventory).
     let p1_stream = b"BT /F1 12 Tf 20 80 Td (Page one) Tj ET";
@@ -2023,8 +2050,8 @@ fn excluded_sheet_with_incomplete_inventory_does_not_refuse_whole_auto_job(
 }
 
 #[test]
-fn page_resolution_stays_independent_and_preserves_vector_text_without_enlarging_scans(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn page_resolution_stays_independent_and_preserves_vector_text_without_enlarging_scans()
+-> Result<(), Box<dyn std::error::Error>> {
     let color_settings = |overrides: serde_json::Value| {
         serde_json::json!({
             "layoutMode": "force-single",
@@ -2216,8 +2243,8 @@ fn page_resolution_stays_independent_and_preserves_vector_text_without_enlarging
 }
 
 #[test]
-fn convert_progress_reports_distinct_phases_and_excludes_skipped_sheets(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn convert_progress_reports_distinct_phases_and_excludes_skipped_sheets()
+-> Result<(), Box<dyn std::error::Error>> {
     use std::cell::RefCell;
 
     type ProgressEvent = (u32, u32, Option<&'static str>, Option<u32>);
@@ -2380,10 +2407,10 @@ fn convert_progress_reports_distinct_phases_and_excludes_skipped_sheets(
 }
 
 #[test]
-fn cleared_manual_crop_and_reincluded_page_match_plain_output(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn cleared_manual_crop_and_reincluded_page_match_plain_output()
+-> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
-    use evb_pdf_tile::{SinglePageSlice, TileBackground, MAX_PDF_BYTES};
+    use evb_pdf_tile::{MAX_PDF_BYTES, SinglePageSlice, TileBackground};
 
     let make_single_pgm = |w: usize, h: usize| -> Vec<u8> {
         let mut pixels = vec![250u8; w * h];
@@ -2721,8 +2748,8 @@ fn a_preview_reads_the_content_of_no_other_page() -> Result<(), Box<dyn std::err
 }
 
 #[test]
-fn a_preview_scales_the_margins_of_an_oversized_72_dpi_sheet(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn a_preview_scales_the_margins_of_an_oversized_72_dpi_sheet()
+-> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
     let small = make_lined_pgm(200, 300);
     let oversized = make_lined_pgm(1000, 1500);
@@ -2916,8 +2943,8 @@ fn margin_reuse_fixture(spread: bool, scale: usize) -> Vec<u8> {
 /// Document margins affect the output frame, not stored detection or placement calibration.
 /// A regular CI regression runs actual detection, cleaned preview and conversion on two small sheets.
 #[test]
-fn changed_document_margins_reuse_detection_in_a_small_matched_scan(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn changed_document_margins_reuse_detection_in_a_small_matched_scan()
+-> Result<(), Box<dyn std::error::Error>> {
     margin_reuse_cases(&[false], &[true], &[[0, 4, 9, 15]], 2)
 }
 
@@ -2926,8 +2953,8 @@ fn changed_document_margins_reuse_detection_in_a_small_matched_scan(
 /// cargo test --manifest-path native/Cargo.toml -p evb-scan-job --test scan changed_document_margins_reuse_real_detection_records_without_changing_output -- --ignored --exact --test-threads=1
 #[test]
 #[ignore = "full 16-case real-engine matrix; run explicitly with --ignored"]
-fn changed_document_margins_reuse_real_detection_records_without_changing_output(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn changed_document_margins_reuse_real_detection_records_without_changing_output()
+-> Result<(), Box<dyn std::error::Error>> {
     margin_reuse_cases(
         &[false, true],
         &[false, true],
@@ -2942,7 +2969,7 @@ fn margin_reuse_cases(
     variants: &[[u32; 4]],
     scale: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     fn host(root: &std::path::Path, name: &str, source: &std::path::Path) -> io::Result<Files> {
         let dir = root.join(name);
         fs::create_dir(&dir)?;

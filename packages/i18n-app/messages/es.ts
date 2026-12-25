@@ -2818,7 +2818,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} está dañado o incompleto. Se ha abierto una copia reparada en la que pueden faltar páginas. Guárdala con un nombre nuevo. El archivo original no cambia.',
             documentNotReopenedDescription:
-                '{fileName} detuvo el visor mientras se abría, así que no se volvió a abrir. Puedes abrirlo de nuevo desde Archivos recientes.',
+                'El visor se detuvo mientras se abría {fileName}, así que no se volvió a abrir. Puedes abrirlo de nuevo desde Archivos recientes.',
             unsavedWorkKeptDescription:
                 'No se pudieron abrir los cambios sin guardar de {fileName}. No se han eliminado. Se conservan en {path} y la aplicación lo intentará de nuevo en el próximo inicio.',
             openedAsLastSaved: 'El documento se abrió tal como se guardó por última vez.',
@@ -2831,6 +2831,9 @@ export default {
                 '{fileName} cambió mientras la aplicación estaba cerrada. Ves la versión anterior con tus cambios sin guardar, no el archivo nuevo. Para conservar tus cambios, usa «Guardar como».',
             driveSilentDescription: '{fileName} está en una unidad que no responde. Tus cambios sin guardar se conservan.',
             driveSilentFileDescription: '{fileName} está en una unidad que no responde.',
+            fileArrivesDescription:
+                '{fileName} todavía está llegando a este ordenador. Se abrirá aquí cuando haya llegado. Tus cambios sin guardar se conservan.',
+            fileArrivesFileDescription: '{fileName} todavía está llegando a este ordenador. Se abrirá aquí cuando haya llegado.',
             driveSilentCopyShownDescription:
                 'La unidad de {fileName} no responde. Ves la copia de este equipo con tus cambios sin guardar. Para guardarlos ahora, usa «Guardar como».',
             changesDoNotFitDescription:
@@ -2839,6 +2842,10 @@ export default {
         settings: {
             load: 'No se pudieron cargar los ajustes',
             save: 'No se han podido guardar los ajustes. Inténtalo de nuevo.',
+            refusalNotKeptTitle: 'Una opción de privacidad no se ha guardado',
+            refusalNotKept:
+                'Has desactivado los informes de errores o el recuento de uso, pero no se ha podido guardar. En el próximo inicio puede volver a estar activado. Comprueba los permisos de escritura y el espacio libre en disco e inténtalo de nuevo.',
+            quitAnyway: 'Salir de todos modos',
             storageFull: 'El almacenamiento está lleno. Libera espacio e inténtalo de nuevo.',
             storageUnavailable: 'El acceso al almacenamiento está bloqueado. Permite el acceso e inténtalo de nuevo.',
             recovered:

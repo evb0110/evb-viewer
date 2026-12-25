@@ -2218,17 +2218,22 @@ impl Viewer {
         let weak = viewer.downgrade();
 
         if let Some(silent) = self.silent() {
-            let key = if silent.unsaved {
-                "errors.workspace.driveSilentDescription"
+            let key = match (silent.arrives, silent.unsaved) {
+                (true, true) => "errors.workspace.fileArrivesDescription",
+                (true, false) => "errors.workspace.fileArrivesFileDescription",
+                (false, true) => "errors.workspace.driveSilentDescription",
+                (false, false) => "errors.workspace.driveSilentFileDescription",
+            };
+            let tone = if silent.arrives {
+                ToastTone::Info
             } else {
-                "errors.workspace.driveSilentFileDescription"
+                ToastTone::Warning
             };
             let notice = text(cx, key).replace("{fileName}", &self.title(cx));
-            let mut item =
-                ToastItem::new(format!("viewer-drive-{tab_id}"), ToastTone::Warning, notice)
-                    .lifetime(ToastLifetime::Persistent)
-                    .dismissible(false);
-            if !silent.asking {
+            let mut item = ToastItem::new(format!("viewer-drive-{tab_id}"), tone, notice)
+                .lifetime(ToastLifetime::Persistent)
+                .dismissible(false);
+            if !silent.asking && !silent.arrives {
                 let retry_viewer = weak.clone();
                 let retry = move |_: &mut Window, cx: &mut App| {
                     if let Some(viewer) = retry_viewer.upgrade() {
@@ -2750,12 +2755,12 @@ impl Viewer {
             )
             .description(strings.text("updates.appliedDescription").to_owned())
             .lifetime(ToastLifetime::Default),
-            update::UpdateToastKind::RestartHeld { .. } => ToastItem::new(
+            update::UpdateToastKind::RestartHeld { refusal, .. } => ToastItem::new(
                 id,
                 ToastTone::Warning,
                 strings.text("updates.restartHeldTitle").to_owned(),
             )
-            .description(strings.text("updates.restartHeldDescription").to_owned())
+            .description(strings.text(update::held_description(refusal)).to_owned())
             .lifetime(ToastLifetime::Persistent),
             update::UpdateToastKind::Error {
                 key,
@@ -5429,12 +5434,14 @@ mod tests {
             test_support::set_state(
                 StateSummary::Held {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );
             test_support::emit_toast(
                 UpdateToastKind::RestartHeld {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );

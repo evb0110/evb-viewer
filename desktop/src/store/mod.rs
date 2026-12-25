@@ -24,6 +24,7 @@ pub use installed::space::leaves_room;
 pub mod kept_notices;
 pub mod lease;
 pub mod manifest;
+pub mod meanwhile;
 pub mod publication;
 pub(crate) mod reach;
 pub mod replace;

@@ -155,12 +155,6 @@ pub(crate) fn validate_bookmark_items(items: &[BookmarkEntry], depth: usize) -> 
         ));
     }
     for item in items {
-        if item.title.len() > 4_096 {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                "Bookmark title exceeds the 4096-byte admission ceiling",
-            ));
-        }
         if let Some(color) = item.color.as_deref() {
             if parse_pdf_color(Some(color)).is_none() {
                 return Err("Invalid bookmark color".into());
@@ -1174,8 +1168,8 @@ impl<'de> serde::Deserialize<'de> for MutationPayload {
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         use serde::{
-            de::{Error, MapAccess, Visitor},
             Deserialize,
+            de::{Error, MapAccess, Visitor},
         };
         struct PayloadVisitor;
         impl<'de> Visitor<'de> for PayloadVisitor {
@@ -1314,12 +1308,21 @@ pub(crate) fn validate_pdf_date(value: &str) -> Result<()> {
     };
     let suffix_is_valid = match bytes.get(16..) {
         Some([]) | Some(b"Z") => true,
-        Some([sign, hour_tens, hour_ones, b'\'', minute_tens, minute_ones, b'\''])
-            if (*sign == b'+' || *sign == b'-')
-                && hour_tens.is_ascii_digit()
-                && hour_ones.is_ascii_digit()
-                && minute_tens.is_ascii_digit()
-                && minute_ones.is_ascii_digit() =>
+        Some(
+            [
+                sign,
+                hour_tens,
+                hour_ones,
+                b'\'',
+                minute_tens,
+                minute_ones,
+                b'\'',
+            ],
+        ) if (*sign == b'+' || *sign == b'-')
+            && hour_tens.is_ascii_digit()
+            && hour_ones.is_ascii_digit()
+            && minute_tens.is_ascii_digit()
+            && minute_ones.is_ascii_digit() =>
         {
             let hour = u32::from(*hour_tens - b'0') * 10 + u32::from(*hour_ones - b'0');
             let minute = u32::from(*minute_tens - b'0') * 10 + u32::from(*minute_ones - b'0');
@@ -1415,6 +1418,15 @@ mod bounded_input_tests {
         fs::write(&path, source).unwrap();
         assert!(read_native_mutations(&path).is_ok());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_long_bookmark_title_of_the_file_does_not_stop_a_save() {
+        let source = format!(
+            r#"{{"bookmarks":{{"totalPages":1,"untitledLabel":"Untitled","items":[{{"title":"{}","pageIndex":0,"items":[]}}]}}}}"#,
+            "a".repeat(100_000)
+        );
+        read_native_mutations_bytes(source.as_bytes()).unwrap();
     }
 
     #[test]
@@ -1519,10 +1531,10 @@ mod bounded_input_tests {
         // JSON-escaped characters count their escaped UTF-8 length in the worst-case report budget.
         let exact_escaped_note = format!(r#"note{}"x"#, "x".repeat(70));
         assert_eq!(exact_escaped_note.len(), 76);
-        assert!(read_native_mutations_bytes(
-            merged_packet(2_047, 78, &exact_escaped_note).as_bytes()
-        )
-        .is_ok());
+        assert!(
+            read_native_mutations_bytes(merged_packet(2_047, 78, &exact_escaped_note).as_bytes())
+                .is_ok()
+        );
 
         let one_over_escaped_note = format!(r#"note{}"x"#, "x".repeat(71));
         assert_eq!(one_over_escaped_note.len(), 77);
@@ -1578,9 +1590,11 @@ mod bounded_input_tests {
             .expect("a merged packet with 100,001 items must fail native admission");
         let error = error.downcast_ref::<NativeError>().unwrap();
         assert_eq!(error.code, NativeErrorCode::TooLarge);
-        assert!(error
-            .message
-            .contains("100000-item aggregate admission ceiling"));
+        assert!(
+            error
+                .message
+                .contains("100000-item aggregate admission ceiling")
+        );
     }
 
     #[test]

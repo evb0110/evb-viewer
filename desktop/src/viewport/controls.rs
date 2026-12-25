@@ -1028,7 +1028,11 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Decision {
         self.commit_inline_editors(window, cx);
-        if self
+        let leaves_save = scope == Scope::Quit && self.save_hangs(cx);
+        if leaves_save {
+            // An earlier close waits for this Save.
+            self.controls.closing = None;
+        } else if self
             .controls
             .closing
             .as_ref()
@@ -1040,7 +1044,11 @@ impl Viewer {
             !self.can_restart(cx) || cx.global::<Settings>().saving
         } else {
             !update::accepting(cx)
-                || self.editor.busy()
+                || (if leaves_save {
+                    self.editor.busy_non_save()
+                } else {
+                    self.editor.busy()
+                })
                 || self.controls.picker
                 || self.converting()
                 || self.dialog_holds_close(cx)
@@ -1048,8 +1056,11 @@ impl Viewer {
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {
                     let doc = shared.read(cx);
-                    let saving = doc.saving && !(scope == Scope::Quit && doc.save_hangs());
-                    !survives && (saving || doc.paging || doc.correcting || doc.ocr.applying())
+                    !survives
+                        && (doc.saving && !leaves_save
+                            || doc.paging
+                            || doc.correcting
+                            || doc.ocr.applying())
                 })
         };
         if blocked || !self.finish_image(true, cx) {
@@ -1065,11 +1076,12 @@ impl Viewer {
                 let edits = shared.edits.as_ref()?;
                 // The next start brings back what was read back from the disk, still unsaved.
                 let kept = scope == Scope::UpdateRestart && shared.unsaved_work_proven();
-                (!survives && !kept && edits.dirty() && !shared.leaves_waiting())
+                (!survives && !kept && !leaves_save && edits.dirty() && !shared.leaves_waiting())
                     .then_some((shared.key, edits.generation()))
             }),
             note: self
                 .unsaved_note_draft(cx)
+                .filter(|_| !leaves_save)
                 .map(|note| (self.tab.id.clone(), note)),
             jobs: self
                 .running_jobs(survives, cx)
@@ -1112,6 +1124,12 @@ impl Viewer {
             cx,
         );
         Decision::Prompted
+    }
+
+    /// Whether the document's Save has waited so long for its drive that a Quit leaves it behind.
+    pub(crate) fn save_hangs(&self, cx: &App) -> bool {
+        self.shared()
+            .is_some_and(|shared| shared.read(cx).save_hangs())
     }
 
     /// The long jobs that closing this view would stop, and the pages each has done of how many

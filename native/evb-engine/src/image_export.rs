@@ -5,14 +5,14 @@ mod tiff;
 
 use crate::Result;
 use evb_native_support::{
-    batch::{decoded_batch_budget, run_ordered_batch, BatchOutput, BatchStep},
-    job::Host,
     NativeError, NativeErrorEnvelope,
+    batch::{BatchOutput, BatchStep, decoded_batch_budget, run_ordered_batch},
+    job::Host,
 };
 use jpeg_encoder::{ColorType, Encoder, PixelDensity, PixelDensityUnit};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
-use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -58,6 +58,10 @@ pub struct ExportOptions {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     print: Option<bool>,
+    /// The resolution wanted for a print job. The pixel limits may lower it.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    print_dpi: Option<u32>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     max_part_bytes: Option<u32>,
@@ -424,7 +428,7 @@ fn encode(options: &ExportOptions, size: RasterSize, mut rgba: Vec<u8>) -> Resul
 #[cfg(all(test, not(target_family = "wasm")))]
 #[test]
 fn export_display_annotations() {
-    use evb_raster_io::{decode_png, DecodeLimits};
+    use evb_raster_io::{DecodeLimits, decode_png};
     use serde_json::json;
     use std::{cell::RefCell, fs, path::Path};
 
@@ -476,7 +480,7 @@ fn export_display_annotations() {
 #[cfg(all(test, not(target_family = "wasm")))]
 #[test]
 fn export_print_annotations_layers_and_jfif_density() {
-    use evb_raster_io::{decode_png, DecodeLimits};
+    use evb_raster_io::{DecodeLimits, decode_png};
     use serde_json::json;
     use std::{fs, path::Path};
 

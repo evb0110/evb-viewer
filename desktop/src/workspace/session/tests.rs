@@ -4625,7 +4625,42 @@ fn files_dropped_on_a_tab_strip_open_in_its_pane(cx: &mut gpui::TestAppContext) 
                 .map(|tab| tab.1.clone())
         })
         .unwrap();
-    assert_eq!(active, Some(pane), "the dropped-on pane takes the files");
+    assert_eq!(
+        active.as_ref(),
+        Some(&pane),
+        "the dropped-on pane takes the files"
+    );
+
+    // The page takes them as the strip does, also while the keys are in the other pane.
+    let active_pane = |view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, _, _| {
+                let (active, tabs) = w.agent_tabs();
+                let tab = tabs.iter().find(|tab| Some(tab.0) == active);
+                tab.map(|tab| tab.1.clone())
+            })
+            .unwrap()
+    };
+    let other = handle
+        .update(&mut view, |w, window, cx| {
+            let tabs = w.agent_tabs().1;
+            let other = tabs.iter().find(|tab| *tab.1 != pane).unwrap().1.clone();
+            w.select_pane(&other, window, cx);
+            other
+        })
+        .unwrap();
+    view.run_until_parked();
+    assert_eq!(active_pane(&mut view), Some(other));
+    let position = gpui::point(list.center().x, list.bottom() + gpui::px(200.));
+    let path = root.join("dropped-page.pdf");
+    let mut paths = gpui::ExternalPaths(Default::default());
+    paths.0.push(path.clone());
+    view.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+    view.simulate_event(gpui::FileDropEvent::Submit { position });
+    view.run_until_parked();
+    let queued = view.update(|_, cx| crate::application::queued_for_test(cx));
+    assert!(queued.contains(&path), "{queued:?}");
+    assert_eq!(active_pane(&mut view), Some(pane));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -5899,6 +5934,7 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
         test_support::set_state(
             StateSummary::Held {
                 version: "0.0.1-nightly.20261222.3".into(),
+                refusal: false,
             },
             cx,
         );
@@ -10950,6 +10986,7 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
         answers: Confirmations::default(),
         allow_unpreserved,
         preserving: true,
+        work_written: false,
         windowless: false,
         ended: false,
     };
@@ -11592,6 +11629,227 @@ fn crash_after_combine_before_first_checkpoint_restores_the_pdf_for_save_as() {
         bytes
     );
     assert!(!name.exists(), "recovery must not publish the document");
+}
+
+/// The power goes after a Save has recorded that its file holds everything, and before the drafts are written
+/// anew: only the file beside the drafts has what was typed while the Save ran. The start must not take the
+/// document for a finished one, whether a window names it or not.
+#[test]
+fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
+    use crate::store::directory::DraftGuard;
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    for (left, is_named) in [
+        ("typed", true),
+        ("typed", false),
+        ("nothing", true),
+        ("nothing", false),
+        ("damaged", true),
+        ("damaged", false),
+    ] {
+        let case = format!("{left}, named: {is_named}");
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let checkpoints = Checkpoints::new(store.clone());
+        let path = root.path().join("book.pdf");
+        std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path, Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        let mut note =
+            crate::pilot_edit::NoteDraft::sticky(1, page, [80., 700.], "#ffd400").unwrap();
+        note.text = "Typed while it saved".into();
+        let notes = [("tab".to_owned(), note)].into_iter().collect();
+        let permit = Arc::new(());
+        let directory = edits
+            .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
+            .unwrap()
+            .unwrap();
+        if is_named {
+            let claimed = checkpoints.plan_claim().unwrap();
+            checkpoints.write("w-1", &claimed.windows[0]).unwrap();
+        }
+        let mut document = DocumentDirectory::open(&store, &directory).unwrap();
+        let typed = document.drafts().unwrap().unwrap();
+        document
+            .set_drafts(None, None, DraftGuard::default())
+            .unwrap();
+        let (files, _) = document.begin_meanwhile();
+        let drafts = if left == "nothing" {
+            json!(null)
+        } else {
+            typed
+        };
+        files.write(1, &drafts).unwrap();
+        let folder = document.path("");
+        assert!(!document.state().dirty);
+        drop(document);
+        if left == "damaged" {
+            let names = crate::store::fsio::list(&folder).unwrap();
+            let name = names.iter().find(|name| name.contains("meanwhile"));
+            std::fs::write(folder.join(name.unwrap()), b"{").unwrap();
+        }
+
+        // There is no engine here to read the pages.
+        let mut restored = claim_reading(&checkpoints, &Waiting::default(), |_| {
+            Box::new(move |_| Some(page))
+        })
+        .unwrap();
+        let recovered = restored.recovered.remove(&directory);
+        match left {
+            "typed" => {
+                let notes = recovered.expect(&case).expect(&case).notes;
+                let texts: Vec<_> = notes.values().map(|note| note.text.as_str()).collect();
+                assert_eq!(texts, ["Typed while it saved"], "{case}");
+            }
+            "nothing" => {
+                assert!(recovered.is_none(), "{case}");
+                assert!(!folder.exists(), "{case}");
+            }
+            _ => {
+                assert!(recovered.expect(&case).is_err(), "{case}");
+                assert_eq!(
+                    crate::store::fsio::list(&folder).unwrap().len(),
+                    2,
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+/// A Save As of a document without changes, whose drafts were never written. The reader writes a note while it
+/// runs, and the power goes: at each point of the Save the start brings the note back.
+#[test]
+fn a_note_written_during_a_save_as_of_an_unchanged_document_comes_back() {
+    use crate::store::drill::{Forced, testing};
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let points = [
+        "s2a-committed",
+        "s3-reserved",
+        "s3-copied",
+        "s3-staged",
+        "s4-checked",
+        "s4-replaced",
+        "s5-before-acknowledge",
+    ];
+    for (nth, cut) in points.into_iter().enumerate() {
+        for typed in &points[..=nth] {
+            let case = format!("typed at {typed}, cut at {cut}");
+            let root = tempfile::tempdir().unwrap();
+            let store = Store::open(&root.path().join("store")).unwrap();
+            let checkpoints = Checkpoints::new(store.clone());
+            let (path, copy) = (root.path().join("book.pdf"), root.path().join("copy.pdf"));
+            std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
+            let revision = crate::engine::file_revision(&path).unwrap();
+            let mut edits = PilotEdit::new(path, Some(store));
+            edits.import(vec![], &revision).unwrap();
+            assert!(!edits.dirty() && edits.directory_id().is_none(), "{case}");
+            let ticket = edits
+                .begin_save(Some(&copy), &revision, vec![page; 2].into(), false)
+                .unwrap();
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(1, page, [80., 700.], "#ffd400").unwrap();
+            note.text = "Typed while it saved".into();
+            let notes: crate::pilot_edit::NoteDrafts =
+                [("tab".to_owned(), note)].into_iter().collect();
+            let write = {
+                let (during, edits) = (ticket.during(), edits.clone());
+                move || {
+                    let _ = during.update(edits.clone(), notes.clone());
+                    assert!(during.write());
+                }
+            };
+            // Nothing after the point runs, as after a kill.
+            let kill = || -> std::io::Result<()> { std::panic::resume_unwind(Box::new(Forced)) };
+            if *typed == cut {
+                testing::on(cut, move || {
+                    write();
+                    kill()
+                });
+            } else {
+                testing::on(typed, move || {
+                    write();
+                    Ok(())
+                });
+                testing::on(cut, kill);
+            }
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+            testing::clear();
+            assert!(ended.is_err(), "{case}: the Save never came there");
+            drop(edits);
+
+            // There is no engine here to read the pages.
+            let restored = claim_reading(&checkpoints, &Waiting::default(), |_| {
+                Box::new(move |_| Some(page))
+            })
+            .unwrap();
+            assert_eq!(restored.recovered.len(), 1, "{case}");
+            let recovered = restored.recovered.into_values().next().unwrap();
+            let notes = recovered.expect(&case).notes;
+            let texts: Vec<_> = notes.values().map(|note| note.text.as_str()).collect();
+            assert_eq!(texts, ["Typed while it saved"], "{case}");
+        }
+    }
+}
+
+/// The app dies during a Save As, and the disk of the profile is full at the next start. What was written of
+/// the note during the Save is its only copy, so it stays for a start that has room.
+#[test]
+fn a_note_written_during_a_save_outlives_a_start_on_a_full_disk() {
+    use crate::store::drill::{Forced, testing};
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let (path, copy) = (root.path().join("book.pdf"), root.path().join("copy.pdf"));
+    std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
+    let revision = crate::engine::file_revision(&path).unwrap();
+    let mut edits = PilotEdit::new(path, Some(store));
+    edits.import(vec![], &revision).unwrap();
+    let ticket = edits
+        .begin_save(Some(&copy), &revision, vec![page; 2].into(), false)
+        .unwrap();
+    let mut note = crate::pilot_edit::NoteDraft::sticky(1, page, [80., 700.], "#ffd400").unwrap();
+    note.text = "Typed while it saved".into();
+    let notes: crate::pilot_edit::NoteDrafts = [("tab".to_owned(), note)].into_iter().collect();
+    let (during, typed) = (ticket.during(), edits.clone());
+    testing::on("s3-copied", move || {
+        let _ = during.update(typed.clone(), notes.clone());
+        assert!(during.write());
+        std::panic::resume_unwind(Box::new(Forced))
+    });
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+    testing::clear();
+    assert!(ended.is_err());
+    drop(edits);
+
+    let start = || {
+        claim_reading(&checkpoints, &Waiting::default(), |_| {
+            Box::new(move |_| Some(page))
+        })
+        .unwrap()
+        .recovered
+    };
+    testing::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
+    let full = start();
+    testing::clear();
+    assert!(full.into_values().all(|recovered| recovered.is_err()));
+    let recovered = start().into_values().next().expect("the note comes back");
+    let notes = recovered.unwrap().notes;
+    let texts: Vec<_> = notes.values().map(|note| note.text.as_str()).collect();
+    assert_eq!(texts, ["Typed while it saved"]);
 }
 
 #[test]
@@ -12792,6 +13050,180 @@ fn quitting_two_windows_keeps_a_change_the_disk_did_not_confirm(cx: &mut gpui::T
 #[gpui::test]
 fn a_crash_keeps_a_change_the_disk_did_not_confirm(cx: &mut gpui::TestAppContext) {
     end_with_unconfirmed_changes(End::Crash, cx);
+}
+
+/// A settings file that cannot be read has its own message. It is no unsaved document.
+#[gpui::test]
+fn unreadable_settings_hold_neither_an_update_restart_nor_a_quit(cx: &mut gpui::TestAppContext) {
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::create_dir(profile.path().join("settings.json")).unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.set_global(Settings::load(Some(profile.path())));
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let settings = cx.global::<Settings>();
+        assert!(settings.error.is_some());
+        assert!(settings.settled());
+    });
+    let ready = std::rc::Rc::new(std::cell::Cell::new(None));
+    let answer = ready.clone();
+    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written)), cx));
+    cx.run_until_parked();
+    assert_eq!(ready.get(), Some(true));
+    cx.update(clear_update_restart);
+    let quit = cx.update(preserve);
+    cx.run_until_parked();
+    assert!(futures::executor::block_on(quit), "a quit goes on");
+}
+
+/// Both services are allowed on disk and the settings cannot be written. The app has one window.
+fn allowed_and_unwritable(
+    edit: crate::shell::settings::PreferenceEdit,
+    cx: &mut gpui::TestAppContext,
+) -> (tempfile::TempDir, WorkspaceHandle) {
+    let profile = tempfile::tempdir().unwrap();
+    let file = profile.path().join("settings.json");
+    std::fs::write(&file, ALLOWED).unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.set_global(Settings::load(Some(profile.path())));
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    // The writer never replaces what another program has put there.
+    std::fs::write(&file, b"foreign write").unwrap();
+    cx.update(|cx| Settings::set_preference(edit, cx));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| cx.global::<Settings>().error.is_some()));
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    (profile, handle)
+}
+
+const ALLOWED: &str =
+    r#"{"locale":"en","usageCountEnabled":true,"clientDiagnosticsPreference":"granted"}"#;
+
+fn restart_goes_on(cx: &mut gpui::TestAppContext) -> bool {
+    let ready = std::rc::Rc::new(std::cell::Cell::new(None));
+    let answer = ready.clone();
+    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written)), cx));
+    cx.run_until_parked();
+    cx.update(clear_update_restart);
+    ready.get().expect("the restart gets an answer")
+}
+
+fn refusal_notice(handle: WorkspaceHandle, cx: &gpui::TestAppContext) -> bool {
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        toasts
+            .item_for_test("quit-preservation-held")
+            .is_some_and(|item| item.title.as_ref() == "A privacy choice is not saved")
+    })
+}
+
+fn holds_a_restart_and_asks_once_at_a_quit(
+    edit: crate::shell::settings::PreferenceEdit,
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_profile, handle) = allowed_and_unwritable(edit, cx);
+    assert!(!restart_goes_on(cx));
+    assert!(!refusal_notice(handle, cx));
+
+    // Closing the last window ends the app as well, except on macOS.
+    if !cfg!(target_os = "macos") {
+        let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+        assert!(!view.simulate_close());
+        cx.run_until_parked();
+        assert!(refusal_notice(handle, cx));
+    }
+    cx.update(quit);
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 1);
+    assert!(!cx.read(is_quitting));
+    assert!(refusal_notice(handle, cx));
+    cx.update(quit_anyway);
+    cx.run_until_parked();
+    assert!(cx.read(workspaces).is_empty());
+}
+
+#[gpui::test]
+fn a_refused_usage_count_that_is_not_on_disk_holds_a_restart(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::PreferenceEdit;
+    holds_a_restart_and_asks_once_at_a_quit(PreferenceEdit::UsageCount(false), cx);
+}
+
+#[gpui::test]
+fn refused_error_reports_that_are_not_on_disk_hold_a_restart(cx: &mut gpui::TestAppContext) {
+    use crate::{crash_report::Consent, shell::settings::PreferenceEdit};
+    holds_a_restart_and_asks_once_at_a_quit(PreferenceEdit::ErrorReports(Consent::Denied), cx);
+}
+
+#[gpui::test]
+fn a_refusal_saved_by_the_next_try_holds_nothing(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::PreferenceEdit;
+    let (profile, _) = allowed_and_unwritable(PreferenceEdit::UsageCount(false), cx);
+    std::fs::write(profile.path().join("settings.json"), ALLOWED).unwrap();
+    assert!(restart_goes_on(cx));
+    let next = Settings::load(Some(profile.path()));
+    assert!(!next.active.usage_count);
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(cx.read(workspaces).is_empty());
+}
+
+fn holds_nothing(edit: crate::shell::settings::PreferenceEdit, cx: &mut gpui::TestAppContext) {
+    let (_profile, _) = allowed_and_unwritable(edit, cx);
+    assert!(restart_goes_on(cx));
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(cx.read(workspaces).is_empty());
+}
+
+#[gpui::test]
+fn a_theme_that_cannot_be_saved_holds_nothing(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::PreferenceEdit;
+    holds_nothing(PreferenceEdit::Dark(true), cx);
+}
+
+#[gpui::test]
+fn a_permission_that_cannot_be_saved_holds_nothing(cx: &mut gpui::TestAppContext) {
+    use crate::{crash_report::Consent, shell::settings::PreferenceEdit};
+    holds_nothing(PreferenceEdit::ErrorReports(Consent::Granted), cx);
+}
+
+/// On a full disk the work and the refusal can be lost together. The question names both.
+#[gpui::test]
+fn a_quit_that_loses_work_and_a_refusal_names_both(cx: &mut gpui::TestAppContext) {
+    use crate::{application::shutdown::QuitPreserve, shell::settings::PreferenceEdit};
+    let (_profile, handle) = allowed_and_unwritable(PreferenceEdit::UsageCount(false), cx);
+    cx.update(|cx| {
+        cx.global_mut::<Session>().quitting = Some(Quitting {
+            attempt: 7,
+            answers: Confirmations::default(),
+            allow_unpreserved: false,
+            preserving: true,
+            work_written: false,
+            windowless: false,
+            ended: false,
+        });
+        let outcome = end_quit(7, false, false, cx);
+        assert!(matches!(outcome, QuitPreserve::WriteFailed));
+        quit_held(7, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        let item = toasts.item_for_test("quit-preservation-held").unwrap();
+        let shown = item.description.as_ref().unwrap();
+        for lost in ["errors.save.writeFailed", "errors.settings.refusalNotKept"] {
+            assert!(shown.contains(strings.text(lost)), "{lost}");
+        }
+    });
 }
 
 /// The window went while its tab was still opening: the start waits for that tab no longer.

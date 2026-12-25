@@ -80,7 +80,7 @@ impl Sketch {
         fields
     }
 
-    fn large_enough(&self) -> bool {
+    pub(super) fn large_enough(&self) -> bool {
         let (w, h) = (
             (self.end[0] - self.start[0]).abs(),
             (self.end[1] - self.start[1]).abs(),

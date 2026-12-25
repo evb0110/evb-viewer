@@ -17,7 +17,7 @@ pub use history::{
 };
 
 use super::{
-    checkpoint::{self, Checkpoints, Claim, Stored},
+    checkpoint::{self, Checkpoints, Claim, Stored, TabState},
     close::{self, Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
     recent::{ReadingView, Recent},
@@ -38,7 +38,7 @@ use crate::{
         Store, directory::DocumentDirectory, installed::left_out, kept_notices::KeptOriginal, reach,
     },
     ui,
-    viewport::{Opened, Options, Viewer},
+    viewport::{Opened, Options, Viewer, opening_state},
 };
 use futures::{FutureExt as _, Stream, StreamExt as _, channel::oneshot, future};
 use gpui::{AnyWindowHandle, App, AsyncApp, Context, Entity, Global, WeakEntity, Window, WindowId};
@@ -308,6 +308,9 @@ struct Quitting {
     answers: Confirmations,
     allow_unpreserved: bool,
     preserving: bool,
+    /// The documents and windows are on disk; what holds the quit is a refusal
+    /// (`Settings::refusal_unsaved`).
+    work_written: bool,
     /// No window is left to ask in, and it waits for the pages still being extracted. A window that
     /// opens calls it off.
     windowless: bool,
@@ -352,6 +355,8 @@ pub struct Session {
     /// Pages being written to a file of their own. They go on after their tab closes, and only the
     /// end of the app stops them.
     extracting: Vec<Extraction>,
+    /// The session is kept for an orderly end, so a file still opening then does not stop the app.
+    orderly_end: bool,
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
@@ -429,6 +434,7 @@ pub fn install(
         closing: Default::default(),
         restarting: None,
         extracting: Vec::new(),
+        orderly_end: false,
         closed_tabs: Vec::new(),
         front: None,
         combining: None,
@@ -730,9 +736,12 @@ pub(super) fn scan_writes(
 
 /// Makes the session durable for a shutdown (W42, PR-S03, W26): typed values, every document's drafts and
 /// pending scan preferences, pending settings writes, then each window's checkpoint naming their
-/// directories. True once all of it is on disk. A document's own Scan Cleanup choices, which need
-/// its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
+/// directories. True once the documents and the windows are on disk. Settings are waited for, but a
+/// settings file that cannot be read or written has its own message and holds neither a quit nor an
+/// update, unless a refusal is lost with it (`Settings::refusal_unsaved`). A document's own Scan
+/// Cleanup choices, which need its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
+    cx.global_mut::<Session>().orderly_end = true;
     // No close asked the fields.
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
@@ -749,7 +758,7 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
 /// What reached the disk: the documents' drafts are told apart, because a reader can still save or
 /// discard one of them.
 struct Preserved {
-    /// The settings, the scan preferences and every window's checkpoint.
+    /// The scan preferences and every window's checkpoint.
     workspace: bool,
     /// The documents whose drafts were not written, or for a restart not read back.
     unwritten: Vec<Entity<SharedDocument>>,
@@ -793,7 +802,7 @@ fn preserve_each(
         for prefs in scan_prefs {
             workspace &= prefs.await.unwrap_or(false);
         }
-        workspace &= settings.await.unwrap_or(false);
+        let _ = settings.await;
         let checkpoints = cx.update(|cx| {
             write_checkpoints(cx);
             checkpoints_written(cx)
@@ -1243,6 +1252,26 @@ pub fn present(opened: Opened, new_tab: bool, cx: &mut App) {
     present_in(opened, new_tab, None, cx);
 }
 
+/// The files that would open in `window` but are still being read, as an orderly end keeps them: the pane
+/// each asked for, whether it takes a tab of its own, and what its tab will be. None before such an end.
+pub(super) fn unpresented(window: WindowId, cx: &App) -> Vec<(Option<String>, bool, TabState)> {
+    if !ends_in_order(cx) {
+        return Vec::new();
+    }
+    let files = crate::application::unpresented(cx).into_iter();
+    files
+        .filter_map(|(path, target, new_tab)| {
+            let (handle, pane) = target_window(target.as_ref(), cx);
+            (handle?.window_id() == window)
+                .then(|| (pane, new_tab, opening_state(&path, None, None)))
+        })
+        .collect()
+}
+
+pub(super) fn ends_in_order(cx: &App) -> bool {
+    cx.global::<Session>().orderly_end
+}
+
 pub(crate) fn present_in(
     opened: Opened,
     new_tab: bool,
@@ -1652,14 +1681,25 @@ pub fn add_error_notice(notice: String, detail: Option<String>, cx: &mut App) {
 
 /// ED-24: persists kept-original notices and surfaces them until dismissed.
 pub fn remember_kept_originals(notices: Vec<KeptOriginal>, cx: &mut App) {
+    use crate::store::kept_notices;
     for notice in notices {
-        if let Some(profile) = profile(cx)
-            && let Err(error) = crate::store::kept_notices::remember(&profile, &notice)
-        {
-            stderr_line!(
-                "evb-viewer-next: could not persist kept-original notice for {}: {error}",
-                notice.original.display()
-            );
+        if let Some(profile) = profile(cx) {
+            let noted = kept_notices::note(&profile, &notice);
+            let notice = notice.clone();
+            // Its place in the list depends on the file's real name, which only the drive knows.
+            let work = files::run_apart(cx.background_executor(), move || {
+                let remembered = match noted {
+                    Ok(noted) => kept_notices::remember_noted(&profile, &notice, &noted),
+                    Err(_) => kept_notices::remember(&profile, &notice),
+                };
+                if let Err(error) = remembered {
+                    stderr_line!(
+                        "evb-viewer-next: could not persist kept-original notice for {}: {error}",
+                        notice.original.display()
+                    );
+                }
+            });
+            cx.background_executor().spawn(work).detach();
         }
         add_kept_notice(notice, cx);
     }
@@ -1705,6 +1745,9 @@ fn start_quit(allow_unpreserved: bool, cx: &mut App) {
         if allow_unpreserved {
             quitting.allow_unpreserved = true;
         }
+        if is_quit_held_by_a_hanging_save(cx) {
+            cx.defer(continue_quit);
+        }
         return;
     }
     // A prompt can wait for the reader while the system ends the session.
@@ -1717,10 +1760,21 @@ fn start_quit(allow_unpreserved: bool, cx: &mut App) {
         answers: Confirmations::default(),
         allow_unpreserved,
         preserving: false,
+        work_written: false,
         windowless: false,
         ended: false,
     });
     cx.defer(continue_quit);
+}
+
+/// The reader answered the question of the quit with Save, and that Save does not end.
+fn is_quit_held_by_a_hanging_save(cx: &mut App) -> bool {
+    workspaces(cx).into_iter().any(|handle| {
+        let held = handle.update(cx, |workspace, _, cx| {
+            workspace.waits_for_a_hanging_save(cx)
+        });
+        held.unwrap_or(false)
+    })
 }
 
 pub(super) fn extraction_started(
@@ -1786,7 +1840,7 @@ pub(super) fn window_opens(cx: &mut App) {
     }
 }
 
-/// Whether the app ends with a close of `scope`.
+/// Whether a close of `scope` ends the app.
 pub fn ends_app(scope: Scope, cx: &App) -> bool {
     match scope {
         Scope::Tab => false,
@@ -1842,7 +1896,7 @@ fn continue_quit(cx: &mut App) {
                 return;
             }
             Ok(Decision::Blocked) | Err(_) => {
-                crate::application::shutdown::quit_cancelled();
+                quit_stopped(cx);
                 return;
             }
         }
@@ -1922,7 +1976,11 @@ fn settle_quit_preservation(
         return QuitPreserve::Reconfirm;
     }
     let force = allow_unpreserved || quitting.allow_unpreserved;
-    if !written && !force {
+    let refusal_unsaved = cx
+        .global::<crate::shell::settings::Settings>()
+        .refusal_unsaved();
+    if (!written || refusal_unsaved) && !force {
+        quitting.work_written = written;
         cx.global_mut::<Session>().quitting = Some(quitting);
         return QuitPreserve::WriteFailed;
     }
@@ -1939,10 +1997,11 @@ fn settle_quit_preservation(
             Ok(Decision::Prompted) => {
                 quitting.preserving = false;
                 cx.global_mut::<Session>().quitting = Some(quitting);
+                end_called_off(cx);
                 return QuitPreserve::Reconfirm;
             }
             Ok(Decision::Blocked) | Err(_) => {
-                crate::application::shutdown::quit_cancelled();
+                quit_stopped(cx);
                 return QuitPreserve::Reconfirm;
             }
         }
@@ -1964,20 +2023,27 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
         Some(quitting) if quitting.attempt == attempt && quitting.preserving => {}
         _ => return,
     }
-    cx.global_mut::<Session>().quitting = None;
-    crate::application::shutdown::quit_cancelled();
+    let quitting = cx.global_mut::<Session>().quitting.take();
+    let work_written = quitting.is_some_and(|quitting| quitting.work_written);
+    quit_stopped(cx);
     log(json!({"event": "quit-held"}), cx);
     let (title, description, quit_label) = {
-        let strings = &cx
-            .global::<crate::shell::settings::Settings>()
-            .active
-            .strings;
+        let settings = cx.global::<crate::shell::settings::Settings>();
+        let strings = &settings.active.strings;
+        let refusal = strings.text("errors.settings.refusalNotKept");
+        let work = strings.text("errors.save.writeFailed");
+        let (title, description) = match (work_written, settings.refusal_unsaved()) {
+            (true, true) => ("errors.settings.refusalNotKeptTitle", refusal.to_owned()),
+            (false, true) => (
+                "errors.workspace.recoveryProtectionTitle",
+                format!("{work}\n{refusal}"),
+            ),
+            (_, false) => ("errors.workspace.recoveryProtectionTitle", work.to_owned()),
+        };
         (
-            strings
-                .text("errors.workspace.recoveryProtectionTitle")
-                .to_owned(),
-            strings.text("errors.save.writeFailed").to_owned(),
-            strings.text("menu.quit").to_owned(),
+            strings.text(title).to_owned(),
+            description,
+            strings.text("errors.settings.quitAnyway").to_owned(),
         )
     };
     if let Some(handle) = front(cx) {
@@ -2037,9 +2103,22 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
     }
 }
 
+fn quit_stopped(cx: &mut App) {
+    crate::application::shutdown::quit_cancelled();
+    end_called_off(cx);
+}
+
+/// The end the session was kept for does not come: from now on only what the windows show counts.
+pub(crate) fn end_called_off(cx: &mut App) {
+    if std::mem::take(&mut cx.global_mut::<Session>().orderly_end) {
+        // The answer can come from a window, which cannot be written while it runs.
+        cx.defer(write_checkpoints);
+    }
+}
+
 pub fn cancel_quit(cx: &mut App) {
     cx.global_mut::<Session>().quitting = None;
-    crate::application::shutdown::quit_cancelled();
+    quit_stopped(cx);
 }
 
 /// Starts update-restart preservation (W45): checks that no window or tab is
@@ -2199,8 +2278,13 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     else {
         return;
     };
-    // Without the windows' checkpoints no answer lets the next start bring the tabs back.
-    if !preserved.workspace {
+    // Without the windows' checkpoints no answer lets the next start bring the tabs back. And nobody may be
+    // there to ask about a refusal that the next start would allow again.
+    if !preserved.workspace
+        || cx
+            .global::<crate::shell::settings::Settings>()
+            .refusal_unsaved()
+    {
         fail_restarting(restarting, cx);
         return;
     }

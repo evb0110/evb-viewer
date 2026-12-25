@@ -2,11 +2,11 @@
 //! rows that are there. No job may write such a picture as if it were whole.
 #![cfg(not(any(target_family = "wasm", target_os = "android")))]
 
-use evb_engine::{run, Control};
+use evb_engine::{Control, run};
 use evb_native_support::job::Host;
 use evb_pdf_page_ops::ocr_job::OcrPdfSession;
-use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
-use serde_json::{json, Value};
+use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+use serde_json::{Value, json};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -245,7 +245,9 @@ fn refuses_a_partial_scan(name: &str, kinds: &[(Kind, &str)], job: &Value) {
         let cut = Scan::new(&format!("{name}-{label}"), kind, kind.side / 10 * 9);
         let event = check(label, &whole, &cut);
         let message = event["message"].as_str().unwrap_or_default();
-        assert!(REFUSALS.contains(&message), "{name} {label}: {event}");
+        // Scan Cleanup names the page too.
+        let reason = message.strip_prefix("Page 1: ").unwrap_or(message);
+        assert!(REFUSALS.contains(&reason), "{name} {label}: {event}");
     }
     for codec in &CODECS {
         let whole = Scan::codec(name, codec, 1.);

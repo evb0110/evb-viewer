@@ -23,6 +23,7 @@ use super::manifest::{
     self, DOCUMENTS_DIR, Foreign, HistoryRevision, MANIFEST_NAME, Manifest, PendingPublish,
     Revision,
 };
+use super::meanwhile::{self, Meanwhile};
 use super::signed::{self, Protected};
 use super::{Store, StoreError, drill, fsio, publication, reach, witness};
 use serde_json::Value;
@@ -247,6 +248,8 @@ pub struct DocumentDirectory {
     protected: Option<Protected>,
     /// Pairs of `(destination, kept_path)` produced when settling interrupted publishes (ED-24).
     kept_originals: Vec<KeptOriginal>,
+    /// What the last Save left written of the work done meanwhile, until drafts replace it.
+    meanwhile: Option<Meanwhile>,
     /// The drafts file this process wrote or read last, by name, and the hash of its bytes.
     drafts_seen: Option<(String, [u8; 32])>,
     /// The `witness::approval` of every revision file as this process wrote or found it, by name. Only in
@@ -288,9 +291,59 @@ impl DocumentDirectory {
             retained: BTreeSet::new(),
             leases: Leases::default(),
             kept_originals: Vec::new(),
+            meanwhile: None,
             drafts_seen: None,
             files_seen: BTreeMap::new(),
         }
+    }
+
+    /// A Save starts, whose worker keeps this directory. The caller writes what an earlier one left before
+    /// it drops that.
+    pub fn begin_meanwhile(&mut self) -> (Meanwhile, Option<Meanwhile>) {
+        let earlier = self.meanwhile.take();
+        let last = earlier.as_ref().map_or(0, |earlier| earlier.number);
+        let ended = self.manifest.meanwhile_ended();
+        let number = last.max(ended) + 1;
+        (Meanwhile::new(&self.dir, number, ended), earlier)
+    }
+
+    /// The Save is over. The next drafts replace what it left.
+    pub fn leave_meanwhile(&mut self, left: Meanwhile) {
+        self.meanwhile = Some(left);
+    }
+
+    pub fn has_meanwhile(&self) -> bool {
+        self.meanwhile.is_some()
+    }
+
+    /// Notes in `next`, which names new drafts or discards all, that this replaces what the last Save left.
+    fn replace_meanwhile(&self, next: &mut Manifest) {
+        if let Some(left) = &self.meanwhile {
+            next.end_meanwhile(left.number);
+        }
+    }
+
+    /// Takes what was written during a Save the last session did not finish as the drafts, if it is of the
+    /// revision that is current now.
+    fn adopt_meanwhile(&mut self, names: &[String]) -> Result<(), StoreError> {
+        let Some(next) = meanwhile::adopted(&self.dir, names, &self.manifest)? else {
+            return Ok(());
+        };
+        self.check_drafts(&next)?;
+        // This file was there before, as the only copy of that work: a commit that fails leaves it.
+        let adopted = next.drafts.clone();
+        self.commit_with(next, false, adopted.as_deref())
+    }
+
+    /// The name and hash of the drafts `manifest` names, which must be readable.
+    fn check_drafts(&self, manifest: &Manifest) -> Result<Option<(String, [u8; 32])>, StoreError> {
+        let Some(drafts) = &manifest.drafts else {
+            return Ok(None);
+        };
+        let bytes = fs::read(self.dir.join(drafts))?;
+        crate::bounded_json::from_slice::<serde::de::IgnoredAny>(&bytes)
+            .map_err(unreadable_drafts)?;
+        Ok(Some((drafts.clone(), Sha256::digest(&bytes).into())))
     }
 
     /// Takes what was kept beside a destination by interrupted and failed publishes (ED-24).
@@ -343,7 +396,7 @@ impl DocumentDirectory {
                     initial.mark_prepared_open(kind);
                 }
                 initial.note_approval(look.lasting());
-                doc.commit_with(initial, true)
+                doc.commit_with(initial, true, None)
             }
             Init::Opened(destination, fact) => doc.commit_with(
                 Manifest {
@@ -353,6 +406,7 @@ impl DocumentDirectory {
                     ..base
                 },
                 true,
+                None,
             ),
             Init::Source {
                 source,
@@ -376,6 +430,7 @@ impl DocumentDirectory {
                         ..base
                     },
                     true,
+                    None,
                 )
             }
         })();
@@ -529,6 +584,7 @@ impl DocumentDirectory {
         self.see_new_files();
         // 2. Delete what the manifest does not name, including drafts and temporary files of unfinished commits.
         // The copy of a takeover that was under way stays: it can be the only one.
+        self.adopt_meanwhile(names)?;
         let mut keep = self.manifest.named_files();
         keep.extend(self.manifest.taken_file());
         for name in names {
@@ -537,12 +593,7 @@ impl DocumentDirectory {
             }
         }
         self.leases.retire(keep, Vec::new());
-        if let Some(drafts) = &self.manifest.drafts {
-            let bytes = fs::read(self.dir.join(drafts))?;
-            crate::bounded_json::from_slice::<serde::de::IgnoredAny>(&bytes)
-                .map_err(unreadable_drafts)?;
-            self.drafts_seen = Some((drafts.clone(), Sha256::digest(&bytes).into()));
-        }
+        self.drafts_seen = self.check_drafts(&self.manifest)?;
         // 3. Settle a publish that was under way.
         self.resolve_pending()
     }
@@ -877,6 +928,7 @@ impl DocumentDirectory {
         if revision.witness.is_some() {
             next.forget_opened();
         }
+        self.replace_meanwhile(&mut next);
         self.commit_change(next)?;
         Ok(MutationResult::Committed(revision))
     }
@@ -944,13 +996,15 @@ impl DocumentDirectory {
             HistoryRevision::File(_) => manifest.destination_text_identity.clone(),
         };
         let drafts = self.write_drafts(drafts)?;
-        self.commit_change(Manifest {
+        let mut next = Manifest {
             current: restored.clone(),
             destination_text_identity,
             history,
             drafts,
             ..manifest
-        })?;
+        };
+        self.replace_meanwhile(&mut next);
+        self.commit_change(next)?;
         Ok(RestoreResult::Committed(restored))
     }
 
@@ -1035,11 +1089,12 @@ impl DocumentDirectory {
             Some(drafts) => DraftsAfter::Replace(drafts),
             None => DraftsAfter::Clear,
         })?;
-        let next = Manifest {
+        let mut next = Manifest {
             drafts,
             ..self.manifest.clone()
         };
-        self.commit_with(next, false)?;
+        self.replace_meanwhile(&mut next);
+        self.commit_with(next, false, None)?;
         Ok(DraftResult::Stored(self.manifest.current.clone()))
     }
 
@@ -1374,7 +1429,9 @@ impl DocumentDirectory {
     pub fn remove(mut self) -> Result<Vec<KeptOriginal>, StoreError> {
         self.resolve_pending()?;
         if !self.manifest.is_settled() && !self.manifest.is_discarded() {
-            self.commit(self.manifest.discarding())?;
+            let mut next = self.manifest.discarding();
+            self.replace_meanwhile(&mut next);
+            self.commit(next)?;
         }
         self.remove_recorded(|root, id| next::let_go(root, DOCUMENTS_DIR, id))
     }
@@ -1383,7 +1440,9 @@ impl DocumentDirectory {
     /// directory stays, and no start offers its work again.
     pub fn discard(mut self) -> Result<Self, StoreError> {
         self.admit()?;
-        self.commit(self.manifest.discarding())?;
+        let mut next = self.manifest.discarding();
+        self.replace_meanwhile(&mut next);
+        self.commit(next)?;
         Ok(self)
     }
 
@@ -2416,7 +2475,7 @@ impl DocumentDirectory {
     }
 
     fn commit(&mut self, next: Manifest) -> Result<(), StoreError> {
-        self.commit_with(next, false)
+        self.commit_with(next, false, None)
     }
 
     /// Commits a change of the current bytes. One that landed although the folder did not sync is a change
@@ -2436,7 +2495,13 @@ impl DocumentDirectory {
     /// A replacement that fails may still have landed, so this continues from what the disk holds: the new
     /// manifest, kept without deleting what the old one named; or the old one, without the new one's files.
     /// A disk that shows neither leaves the directory refusing everything until it is opened again.
-    fn commit_with(&mut self, next: Manifest, initial: bool) -> Result<(), StoreError> {
+    /// `adopted`: the file that `next` newly names but this change did not write.
+    fn commit_with(
+        &mut self,
+        next: Manifest,
+        initial: bool,
+        adopted: Option<&str>,
+    ) -> Result<(), StoreError> {
         let before = self.manifest.clone();
         let text = manifest::encode_bytes(&next);
         let path = self.dir.join(MANIFEST_NAME);
@@ -2451,7 +2516,9 @@ impl DocumentDirectory {
                     // What only the refused change names takes room on a disk that may be full, and its
                     // revision's name, which the next try needs.
                     for file in next.named_files().difference(&before.named_files()) {
-                        self.discard_copy(file);
+                        if Some(file.as_str()) != adopted {
+                            self.discard_copy(file);
+                        }
                     }
                 } else {
                     let reason = format!(
@@ -2475,6 +2542,14 @@ impl DocumentDirectory {
         }
         if let Some(error) = failure {
             return Err(error.into());
+        }
+        if let Some(left) = self
+            .meanwhile
+            .take_if(|left| left.number <= self.manifest.meanwhile_ended())
+            && let Err(error) = left.remove(None)
+        {
+            // The manifest tells the next start that these are over.
+            log::warn!("Cannot remove unsaved edits that were replaced: {error}");
         }
         drill::point("s6-before-release")?;
         let named = self.manifest.named_files();

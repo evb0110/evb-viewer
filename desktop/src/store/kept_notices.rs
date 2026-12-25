@@ -485,11 +485,52 @@ fn tell(notices: &mut Notices, wanted: &Wanted, mut told: Vec<Copy>) {
     }
 }
 
+/// What `note` wrote.
+pub struct Noted(Option<String>);
+
+/// Writes a copy a save kept down at once, as `path` is spelled, and asks no drive. `remember` puts it in its
+/// right place.
+pub fn note(profile: &Path, notice: &KeptOriginal) -> io::Result<Noted> {
+    let absolute = std::path::absolute(&notice.original);
+    let absolute = absolute.unwrap_or_else(|_| notice.original.clone());
+    let kept = notice.kept.to_string_lossy().into_owned();
+    let name = CAUSES.iter().find(|(_, cause)| *cause == notice.cause);
+    let name = name.map_or(CAUSES[0].0, |(name, _)| name);
+    let key = key_of(&plain(&absolute.to_string_lossy()), name, &kept);
+    let mut is_new = false;
+    let _held = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let file = path(profile);
+    let mut notices = read_to_change(&file)?;
+    notices.entry(key.clone()).or_insert_with(|| {
+        is_new = true;
+        kept
+    });
+    if is_new {
+        write_map(&file, &notices)?;
+    }
+    Ok(Noted(is_new.then_some(key)))
+}
+
+/// Remembers a copy a save kept, beside those remembered before and instead of what `note` wrote of it.
+pub fn remember_noted(profile: &Path, notice: &KeptOriginal, noted: &Noted) -> io::Result<()> {
+    remember_instead(profile, notice, noted.0.as_deref())
+}
+
 /// Remembers a copy a save kept, beside those remembered before.
 pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
+    remember_instead(profile, notice, None)
+}
+
+fn remember_instead(profile: &Path, notice: &KeptOriginal, noted: Option<&str>) -> io::Result<()> {
     let wanted = Wanted::new(&notice.original);
     let kept = notice.kept.to_string_lossy().into_owned();
     change(profile, |notices| {
+        // Gone means that the reader has dismissed it.
+        if noted.is_some_and(|noted| notices.remove(noted).is_none()) {
+            return;
+        }
         wanted.settle(notices, &kept);
         let mut told = wanted.copies(notices);
         if !told.iter().any(|copy| copy.kept == kept) {
@@ -756,6 +797,40 @@ mod tests {
         fs::write(path(&dir), Value::Object(stored).to_string()).unwrap();
         let notice = KeptOriginal::new(&original, kept, KeptCause::OtherProgram);
         assert_eq!(find(&dir, &original), [notice]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The Save of a file behind a linked folder writes the notice down before it asks the drive.
+    #[cfg(unix)]
+    #[test]
+    fn a_noted_copy_gets_its_place_and_stays_dismissed() {
+        let dir = crate::store::testing::scratch("kept-notices-noted");
+        let folder = dir.join("real");
+        fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&folder, dir.join("link")).unwrap();
+        fs::write(folder.join("book.pdf"), b"%PDF-1.4\n").unwrap();
+        let kept = folder.join("book (original).pdf");
+        fs::write(&kept, b"%PDF-1.4\n").unwrap();
+        let original = dir.join("link/book.pdf");
+        let notice = KeptOriginal::new(&original, kept, KeptCause::FailedSave);
+        remember(&dir, &notice).unwrap();
+        let expected = read_map(&path(&dir)).unwrap();
+        fs::remove_file(path(&dir)).unwrap();
+
+        let noted = note(&dir, &notice).unwrap();
+        assert_eq!(read_map(&path(&dir)).unwrap().len(), 1);
+        remember_noted(&dir, &notice, &noted).unwrap();
+        assert_eq!(read_map(&path(&dir)).unwrap(), expected);
+        // Noted once more, it adds nothing that stays.
+        let again = note(&dir, &notice).unwrap();
+        remember_noted(&dir, &notice, &again).unwrap();
+        assert_eq!(read_map(&path(&dir)).unwrap(), expected);
+
+        fs::remove_file(path(&dir)).unwrap();
+        let noted = note(&dir, &notice).unwrap();
+        fs::write(path(&dir), "{}").unwrap();
+        remember_noted(&dir, &notice, &noted).unwrap();
+        assert!(read_map(&path(&dir)).unwrap().is_empty());
         fs::remove_dir_all(&dir).unwrap();
     }
 

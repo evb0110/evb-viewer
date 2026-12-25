@@ -74,6 +74,9 @@ fn query(window: HWND, lparam: LPARAM) -> LRESULT {
             },
         )
     });
+    if !allow {
+        super::send(super::Request::EndCalledOff);
+    }
     LRESULT::from(allow)
 }
 
@@ -86,6 +89,9 @@ unsafe extern "system" fn procedure(
     match message {
         WM_QUERYENDSESSION => query(window, lparam),
         WM_ENDSESSION => {
+            if wparam == 0 {
+                super::send(super::Request::EndCalledOff);
+            }
             STATE.with(|state| {
                 state.borrow_mut().end(
                     wparam != 0,

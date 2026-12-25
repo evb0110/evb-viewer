@@ -2848,7 +2848,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} est endommagé ou incomplet. Une copie réparée est ouverte et des pages peuvent y manquer. Enregistrez-la sous un nouveau nom. Le fichier d’origine reste inchangé.',
             documentNotReopenedDescription:
-                '{fileName} a arrêté la visionneuse pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
+                'La visionneuse s’est arrêtée pendant l’ouverture de {fileName}, ce fichier n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
             unsavedWorkKeptDescription:
                 'Les modifications non enregistrées de {fileName} n’ont pas pu être ouvertes. Elles n’ont pas été supprimées. Elles sont conservées dans {path}, et l’application réessaiera au prochain démarrage.',
             openedAsLastSaved: 'Le document a été ouvert dans sa dernière version enregistrée.',
@@ -2862,6 +2862,10 @@ export default {
             driveSilentDescription:
                 '{fileName} se trouve sur un lecteur qui ne répond pas. Vos modifications non enregistrées sont conservées.',
             driveSilentFileDescription: '{fileName} se trouve sur un lecteur qui ne répond pas.',
+            fileArrivesDescription:
+                '{fileName} est encore en cours de téléchargement vers cet ordinateur. Il s’ouvrira ici dès son arrivée. Vos modifications non enregistrées sont conservées.',
+            fileArrivesFileDescription:
+                '{fileName} est encore en cours de téléchargement vers cet ordinateur. Il s’ouvrira ici dès son arrivée.',
             driveSilentCopyShownDescription:
                 'Le lecteur de {fileName} ne répond pas. Vous voyez la copie sur cet ordinateur avec vos modifications non enregistrées. Pour les enregistrer maintenant, utilisez « Enregistrer sous ».',
             changesDoNotFitDescription:
@@ -2870,6 +2874,10 @@ export default {
         settings: {
             load: 'Impossible de charger les paramètres',
             save: 'Les paramètres n’ont pas pu être enregistrés. Réessayez.',
+            refusalNotKeptTitle: 'Un choix de confidentialité n’est pas enregistré',
+            refusalNotKept:
+                'Vous avez désactivé les rapports d’erreur ou le comptage d’utilisation, mais ce choix n’a pas pu être enregistré. Il pourrait être annulé au prochain démarrage. Vérifiez les droits d’écriture et l’espace disque disponible, puis réessayez.',
+            quitAnyway: 'Quitter quand même',
             storageFull: 'Le stockage est plein. Libérez de l’espace et réessayez.',
             storageUnavailable: 'L’accès au stockage est bloqué. Autorisez l’accès et réessayez.',
             recovered:
