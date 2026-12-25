@@ -4715,7 +4715,9 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
             let _ = saw.send(at_traces.load(std::sync::atomic::Ordering::SeqCst));
             let _ = hanging.recv();
         };
-        cx.update(|cx| shutdown::leave(finish_quit, reason, std::time::Instant::now(), traces, cx));
+        // The end waits a moment for them, so they surely look before it goes on.
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        cx.update(|cx| shutdown::leave(finish_quit, reason, until, traces, cx));
         cx.run_until_parked();
         assert!(
             seen.recv_timeout(Duration::from_secs(20)).unwrap(),
