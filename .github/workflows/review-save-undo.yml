@@ -1,4 +1,4 @@
-name: Review Save and Undo
+name: Saves on Windows volumes
 
 # TEST ONLY, this branch: the review tests of Save, failure, crash and Undo. There is no gates_ok here, so
 # the pull request can never pass the merge gate.
@@ -7,8 +7,8 @@ concurrency:
   cancel-in-progress: true
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [probe/windows-volumes]
 
 permissions:
   contents: read
@@ -28,14 +28,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-2025]
+        os: [windows-2025]
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-ci-env
         with:
@@ -80,7 +80,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, cache: desktop-test }
           - { os: windows-2025, target: x86_64-pc-windows-msvc, cache: desktop-check }
     defaults:
       run:
@@ -92,7 +91,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -136,137 +135,22 @@ jobs:
           path: ${{ runner.temp }}/program
           retention-days: 3
 
-  review:
-    name: Review tests (${{ matrix.os }})
-    needs: build
-    if: ${{ false }} # This push: only the engine tests.
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15]
-    defaults:
-      run:
-        shell: bash
-        working-directory: desktop
+  volumes:
+    name: Saves on each volume
+    needs: [tools, build]
+    runs-on: windows-2025
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: program-${{ runner.os }}
-          path: ${{ runner.temp }}/program
-      - name: Prepare
-        run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get update -q
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends libfontconfig1 libfreetype6 libwayland-client0 libxkbcommon0 libxkbcommon-x11-0
-          fi
-          mkdir -p "$RUNNER_TEMP/logs"
-          chmod +x "$RUNNER_TEMP"/program/*
-          suffix=""; [ "$RUNNER_OS" = Windows ] && suffix=".exe"
-          echo "BIN=$RUNNER_TEMP/program/review-tests$suffix" >> "$GITHUB_ENV"
-      - name: Volumes without a change time
-        if: ${{ !cancelled() && runner.os != 'Windows' }}
-        run: |
-          volumes="own-disk=$RUNNER_TEMP/own"; mkdir -p "$RUNNER_TEMP/own"
-          for kind in fat32 exfat; do
-            image="$RUNNER_TEMP/$kind"
-            if [ "$RUNNER_OS" = Linux ]; then
-              truncate -s 200M "$image.img"; sudo mkdir -p "/mnt/$kind"
-              if [ "$kind" = fat32 ]; then sudo apt-get install -y -q dosfstools; mkfs.vfat -F 32 "$image.img"; type=vfat
-              else sudo apt-get install -y -q exfatprogs; mkfs.exfat "$image.img"; type=exfat; fi
-              sudo mount -t "$type" -o "loop,uid=$(id -u),gid=$(id -g)" "$image.img" "/mnt/$kind" || { echo "NO VOLUME $kind"; continue; }
-              at="/mnt/$kind"
-            else
-              fs="MS-DOS FAT32"; [ "$kind" = exfat ] && fs=ExFAT
-              hdiutil create -quiet -size 200m -fs "$fs" -volname "RV$kind" "$image.dmg"
-              mkdir -p "$image"
-              hdiutil attach -quiet -nobrowse -mountpoint "$image" "$image.dmg"; at="$image"
-            fi
-            mkdir -p "$at/review"; volumes="$volumes;$kind=$at/review"
-          done
-          mount | grep -iE 'fat' || true
-          echo "EVB_REVIEW_VOLUMES=$volumes" >> "$GITHUB_ENV"
-      - name: FAT32 before the repair
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          OLD_RUN: '51784745737'
-        run: |
-          mkdir -p "$RUNNER_TEMP/old" "$RUNNER_TEMP/fat32/old" "$RUNNER_TEMP/fat32/old-exports"
-          gh run download "$OLD_RUN" -R "$GITHUB_REPOSITORY" -n program-macOS -D "$RUNNER_TEMP/old"
-          chmod +x "$RUNNER_TEMP/old/review-tests"
-          old="$RUNNER_TEMP/old/review-tests"
-          { EVB_REVIEW_VOLUMES="fat32=$RUNNER_TEMP/fat32/old" "$old" review_saves_on_volumes --nocapture --test-threads=1 2>&1 | tail -80
-            TMPDIR="$RUNNER_TEMP/fat32/old-exports" "$old" $EXPORTS --test-threads=1 2>&1 | tail -80; } | sed 's/^/BEFORE THE REPAIR: /' | tee "$RUNNER_TEMP/logs/fat32-before.txt" || true
-      - name: A Samba share, and what macOS answers there
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        run: |
-          brew install --quiet samba
-          at="$RUNNER_TEMP/smb"; mkdir -p "$at"/{data,run,mount}
-          cat > "$at/smb.conf" <<CONF
-          [global]
-            server role = standalone server
-            map to guest = Bad User
-            guest account = $(id -un)
-            unix password sync = no
-            smb ports = 4450
-            interfaces = 127.0.0.1
-            bind interfaces only = yes
-            disable netbios = yes
-            lock directory = $at/run
-            state directory = $at/run
-            cache directory = $at/run
-            private dir = $at/run
-            pid directory = $at/run
-            ncalrpc dir = $at/run/rpc
-            log file = $at/run/log
-          [review]
-            path = $at/data
-            guest ok = yes
-            read only = no
-          CONF
-          smbd="$(ls "$(brew --prefix samba)"/sbin/*smbd | head -1)"; "$smbd" --version
-          "$smbd" -D -s "$at/smb.conf"
-          for _ in 1 2 3 4 5 6 7 8 9 10; do nc -z 127.0.0.1 4450 && break; sleep 1; done
-          mount_smbfs -N -o nobrowse "//guest@127.0.0.1:4450/review" "$at/mount" || { tail -40 "$at"/run/log*; echo "NO VOLUME samba"; exit 1; }
-          mount | grep smbfs
-          # Samba cannot create a folder on macOS: its own rename of a temporary one fails. They are made at the server.
-          for root in review old; do for as in false true; do
-            for point in untouched s4-checked s4-replaced s5-before-acknowledge; do mkdir -p "$at/data/$root/$as-$point"; done
-            for run in 0 1 2; do mkdir -p "$at/data/$root/repeat-$as-$run"; done
-          done; done
-          mkdir -p "$at/data/review/large"
-          touch "$at/mount/review/written" && ls -l "$at/mount/review" || { tail -40 "$at"/run/log*; exit 1; }
-          python3 - "$at/mount/review" <<'PY' | tee "$RUNNER_TEMP/logs/samba.txt"
-          import errno, fcntl, os, sys
-          def tell(name, call):
-              try: call(); print("SAMBA", name, "ok")
-              except OSError as error: print("SAMBA", name, errno.errorcode.get(error.errno), error.errno)
-          path = os.path.join(sys.argv[1], "probe")
-          file = os.open(path, os.O_RDWR | os.O_CREAT)
-          os.write(file, b"bytes")
-          folder = os.open(sys.argv[1], os.O_RDONLY)
-          for name, open_file in (("file", file), ("folder", folder)):
-              tell(name + " F_FULLFSYNC", lambda: fcntl.fcntl(open_file, fcntl.F_FULLFSYNC))
-              tell(name + " fsync", lambda: os.fsync(open_file))
-          os.close(file); os.close(folder); os.remove(path)
-          PY
-          echo "EVB_REVIEW_VOLUMES=$EVB_REVIEW_VOLUMES;samba=$at/mount/review" >> "$GITHUB_ENV"
-          # The program without the repair, on the same share. Its failure is the expected answer.
-          if [ -x "$RUNNER_TEMP/old/review-tests" ]; then
-            EVB_REVIEW_VOLUMES="samba=$at/mount/old" "$RUNNER_TEMP/old/review-tests" review_saves_on_volumes --nocapture --test-threads=1 2>&1 | tail -80 | sed 's/^/BEFORE THE REPAIR: /' | tee -a "$RUNNER_TEMP/logs/samba.txt" || true
-          fi
+          pattern: '*-${{ runner.os }}'
+          path: ${{ runner.temp }}/in
       - name: Volumes of other kinds
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $volumes = @()
+          New-Item -ItemType Directory -Force C:\review-admin | Out-Null
+          $volumes = @("ntfs=C:\review-admin", "admin-share=\\localhost\C$\review-admin")
           foreach ($kind in @(@('FAT32', 'R'), @('exFAT', 'S'))) {
             $disk = "$env:RUNNER_TEMP\$($kind[0]).vhdx"
             @("create vdisk file=`"$disk`" maximum=200 type=expandable", "select vdisk file=`"$disk`"", "attach vdisk",
@@ -284,144 +168,23 @@ jobs:
           }
           try { "real-time scan: " + (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { "scan state unknown" }
           "EVB_REVIEW_VOLUMES=$($volumes -join ';')" >> $env:GITHUB_ENV
-      - name: Saves on each volume
-        if: ${{ !cancelled() }}
+      - name: Saves of one session on each volume
+        shell: pwsh
         run: |
-          set -o pipefail
-          "$BIN" review_saves_on_volumes review_repeated_saves_on_volumes --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/logs/volumes.txt"
-      - name: The time of a large Save
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        run: |
-          set -o pipefail
-          df -h "$RUNNER_TEMP" | tail -1
-          "$BIN" review_large_save_time --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/logs/large.txt"
-      - name: Exports on each volume
-        if: ${{ !cancelled() && runner.os != 'Windows' }}
-        run: |
-          set -o pipefail; bad=0
-          IFS=';' read -ra all <<< "$EVB_REVIEW_VOLUMES"
-          for volume in "${all[@]}"; do
-            [ "${volume%%=*}" = samba ] && continue # The tests make folders of their own.
-            mkdir -p "${volume#*=}/exports"
-            # A volume that never swaps cannot lose a file in a swap.
-            skip=""; [ "$RUNNER_OS" = macOS ] && [ "${volume%%=*}" != own-disk ] && skip="--skip an_export_whose_swap_lost"
-            TMPDIR="${volume#*=}/exports" "$BIN" $EXPORTS $NEW_EXPORTS $skip --test-threads=1 2>&1 | sed "s/^/EXPORT ${volume%%=*}: /" | tee -a "$RUNNER_TEMP/logs/exports.txt" || bad=1
-          done
-          exit $bad
-      - name: Review tests
-        if: ${{ false }}
-        env:
-          EVB_REVIEW_RUNS: ${{ matrix.os == 'macos-26' && '2000' || '20000' }}
-        run: |
-          set -o pipefail
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo mkdir -p /mnt/small && sudo mount -t tmpfs -o size=4m,mode=1777 tmpfs /mnt/small
-            export EVB_REVIEW_SMALL_DISK=/mnt/small
-            mkdir -p /dev/shm/review && export TMPDIR=/dev/shm/review
-          fi
-          "$BIN" store::tests::review --skip review_saves_on_volumes --skip review_repeated --nocapture --test-threads=1 2>&1 | grep -v '^drill ' | tee "$RUNNER_TEMP/logs/review.txt"
-      - name: Review tests on the real disk
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        env:
-          EVB_REVIEW_RUNS: '3000'
-        run: |
-          set -o pipefail
-          "$BIN" store::tests::review --skip review_saves_on_volumes --skip review_repeated --nocapture --test-threads=1 2>&1 | grep -v '^drill ' | tee "$RUNNER_TEMP/logs/review-real-disk.txt"
-      - name: All store tests
-        if: ${{ !cancelled() }}
-        run: |
-          set -o pipefail
-          "$BIN" store:: --skip store::tests::review 2>&1 | tee "$RUNNER_TEMP/logs/store.txt" | tail -60
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: ${{ always() }}
-        with:
-          name: logs-${{ matrix.os }}
-          path: ${{ runner.temp }}/logs
-          retention-days: 14
-
-  pages:
-    name: Engine tests (${{ matrix.os }})
-    needs: [tools, build]
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-    defaults:
-      run:
-        shell: bash
-        working-directory: desktop
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          pattern: '*-${{ runner.os }}'
-          path: ${{ runner.temp }}/in
-      - name: PDF readers
-        run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get update -q
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends poppler-utils qpdf djvulibre-bin libfontconfig1 libfreetype6 libwayland-client0 libxkbcommon0 libxkbcommon-x11-0
-          else
-            choco install qpdf poppler djvu-libre -y --no-progress | tail -5 || true
-          fi
-          command -v pdftotext qpdf pdftoppm pdfinfo || true
-      - name: Page, combine and protected tests with the real engine
-        run: |
-          run="$RUNNER_TEMP/run"; mkdir -p "$run" "$RUNNER_TEMP/logs"
-          cp "$RUNNER_TEMP"/in/program-*/* "$RUNNER_TEMP"/in/tools-*/* "$run/"
-          chmod +x "$run"/*; ls -l "$run"
-          exe="$run/review-tests"; [ "$RUNNER_OS" = Windows ] && exe="$exe.exe"
-          list="$("$exe" --ignored --list pilot_edit::page_process_tests pilot_edit::combine_process_tests pilot_edit::protected_process_tests pilot_edit::tests | tr -d '\r' | sed -n 's/: test$//p')"
-          [ -n "$list" ]
-          pass=0; failed=()
-          n=0
-          # The new one first.
-          for test in $(grep an_open_note_survives <<< "$list") $(grep -v an_open_note_survives <<< "$list"); do
-            # It builds its document with c44, which the Windows package of DjVuLibre does not put on the path.
-            if [ "$RUNNER_OS" = Windows ] && [ "${test##*::}" = cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch ]; then echo "SKIP $test"; continue; fi
-            n=$((n+1))
-            work="$RUNNER_TEMP/w/$n"; mkdir -p "$work/docs" "$work/store"
-            [ "$RUNNER_OS" = Windows ] && work="$(cygpath -w "$work")"
-            log="$RUNNER_TEMP/logs/$n.txt"
-            if EVB_PAGES_CHECK_DIR="$work/docs" EVB_NEXT_STORE_DIR="$work/store" timeout 1500 "$exe" "$test" --exact --ignored --nocapture > "$log" 2>&1; then
-              pass=$((pass+1)); echo "PASS $test"
-              grep -E '^H2|CUT |^OPEN NOTE' "$log" || true
-              if [[ "$test" == *changed_bookmarks_labels* ]]; then
-                mkdir -p "$RUNNER_TEMP/w/all/docs" "$RUNNER_TEMP/w/all/store"
-                all="$RUNNER_TEMP/w/all"; [ "$RUNNER_OS" = Windows ] && all="$(cygpath -w "$all")"
-                if EVB_ALL_CUT_SAVES=1 EVB_PAGES_CHECK_DIR="$all/docs" EVB_NEXT_STORE_DIR="$all/store" timeout 1500 "$exe" "$test" --exact --ignored --nocapture > "$log.all" 2>&1; then
-                  echo "PASS all $test"
-                else
-                  failed+=("all $test"); echo "FAIL all $test"; tail -25 "$log.all"
-                fi
-                grep 'CUT ' "$log.all" || true
-              fi
-            else
-              failed+=("$test"); echo "FAIL $test"; tail -60 "$log"
-            fi
-          done
-          echo "ENGINE $pass passed, ${#failed[@]} failed: ${failed[*]}"
-          [ "${#failed[@]}" = 0 ]
-      - name: Store, edit and session tests
-        if: ${{ !cancelled() }}
-        run: |
-          exe="$RUNNER_TEMP/run/review-tests"; [ "$RUNNER_OS" = Windows ] && exe="$exe.exe"
-          set -o pipefail
-          "$exe" store:: pilot_edit:: workspace:: 2>&1 | tee "$RUNNER_TEMP/logs/unit.txt" | grep -E "^test .*FAILED|panicked|test result|^failures" 
-      - name: The first window with a large file
-        if: ${{ !cancelled() }}
-        run: |
-          exe="$RUNNER_TEMP/run/review-tests"; [ "$RUNNER_OS" = Windows ] && exe="$exe.exe"
-          "$exe" the_first_window_after_a_crash --ignored --nocapture 2>&1 | grep -E "FIRST WINDOW|panicked|test result"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: ${{ always() }}
-        with:
-          name: engine-logs-${{ runner.os }}
-          path: ${{ runner.temp }}/logs
-          retention-days: 14
+          $run = "$env:RUNNER_TEMP\run"; New-Item -ItemType Directory $run | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\in\*\*" $run
+          $env:EVB_NEXT_STORE_DIR = "$env:RUNNER_TEMP\store"; $bad = @()
+          foreach ($volume in $env:EVB_REVIEW_VOLUMES -split ';') {
+            $name, $path = $volume -split '=', 2
+            foreach ($test in 'saves_of_one_session_follow') {
+              $env:EVB_PAGES_CHECK_DIR = "$path\session-$name"
+              $env:EVB_NEXT_STORE_DIR = "$env:RUNNER_TEMP\store-$name"
+              New-Item -ItemType Directory -Force $env:EVB_PAGES_CHECK_DIR, $env:EVB_NEXT_STORE_DIR | Out-Null
+              $out = & "$run\review-tests.exe" $test --ignored --nocapture 2>&1 | Out-String
+              $ok = $LASTEXITCODE -eq 0
+              $out -split "`r?`n" | Where-Object { $_ -match 'VOLUME SAVE|panicked|test result' } | ForEach-Object { "$name | $_" }
+              if (-not $ok) { $bad += $name }
+            }
+          }
+          "VOLUMES refused: $($bad -join ', ')"
+          if ($bad) { exit 1 }
