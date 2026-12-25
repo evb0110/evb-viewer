@@ -136,9 +136,41 @@ const POINTS: &[&str] = &[
 /// Discard the last version saved or opened is beside the file unless a later Save was reported as done.
 #[test]
 fn review_random_orders() {
-    let runs: u64 = std::env::var("EVB_REVIEW_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(3000);
-    let mut bad: std::collections::BTreeMap<String, (u64, u64, Vec<String>)> = Default::default();
-    for seed in 1..=runs {
+    let number = |name: &str, or: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+    let runs = number("EVB_REVIEW_RUNS", 3000);
+    let stop = Instant::now() + Duration::from_secs(number("EVB_REVIEW_SECONDS", 1200));
+    let next = std::sync::atomic::AtomicU64::new(1);
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..number("EVB_REVIEW_THREADS", 4))
+            .map(|_| scope.spawn(|| random_orders(&next, runs, stop)))
+            .collect();
+        workers.into_iter().map(|worker| worker.join().unwrap()).collect()
+    });
+    let mut bad: Violations = Default::default();
+    let mut done = 0;
+    for (count, found) in results {
+        done += count;
+        for (kind, (times, seed, log)) in found {
+            let e = bad.entry(kind).or_insert_with(|| (0, seed, log.clone()));
+            e.0 += times;
+            if log.len() < e.2.len() { *e = (e.0, seed, log); }
+        }
+    }
+    for (kind, (count, seed, log)) in &bad {
+        eprintln!("FUZZ {kind}: {count} times, shortest seed {seed}\n    {}", log.join("\n    "));
+    }
+    eprintln!("FUZZ {done} of {runs} runs, {} kinds of violation", bad.len());
+}
+
+type Violations = std::collections::BTreeMap<String, (u64, u64, Vec<String>)>;
+
+fn random_orders(next: &std::sync::atomic::AtomicU64, runs: u64, stop: Instant) -> (u64, Violations) {
+    let mut bad: Violations = Default::default();
+    let mut done = 0;
+    loop {
+        let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if seed > runs || Instant::now() > stop { break; }
+        done += 1;
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let f = Fixture::new("rv-fuzz");
         let book = f.file("Book.pdf", ORIGINAL);
@@ -268,10 +300,7 @@ fn review_random_orders() {
         if stored.iter().any(|x| x.ends_with(".tmp")) { report("temporary file left in the store", &log); }
         let _ = doc.take_kept_originals();
     }
-    for (kind, (count, seed, log)) in &bad {
-        eprintln!("FUZZ {kind}: {count} times, shortest seed {seed}\n    {}", log.join("\n    "));
-    }
-    eprintln!("FUZZ {runs} runs, {} kinds of violation", bad.len());
+    (done, bad)
 }
 
 fn break_doc(f: &Fixture, book: &Path, foreign: &mut Vec<Vec<u8>>, good: &mut Vec<u8>, revisions: &mut BTreeSet<u64>) {
@@ -304,4 +333,273 @@ fn review_approval_is_fixed_before_the_save() {
     });
     assert!(matches!(result, Ok(SaveResult::Conflict { .. })), "{result:?}");
     assert_eq!(fs::read(&target).unwrap(), changed);
+}
+
+fn save_over(doc: &mut DocumentDirectory, target: Option<&Path>) -> Result<SaveResult, StoreError> {
+    let fact = target.and_then(|target| witness::approval(target).unwrap());
+    let state = doc.state();
+    doc.save(SaveOptions {
+        expected: state.current.map(|c| c.id),
+        byte_revision: Some(state.byte_revision),
+        save_as: target,
+        save_as_expected: fact.map_or_else(Expected::default, Expected::Version),
+        ..SaveOptions::default()
+    })
+}
+
+/// What a Save told the person, and any kept file it named.
+fn told(result: &Result<SaveResult, StoreError>, named: &mut Vec<PathBuf>) -> String {
+    match result {
+        Ok(SaveResult::Saved { kept_original, acknowledgment_error, .. }) => {
+            named.extend(kept_original.clone());
+            format!("saved(ack_error={})", acknowledgment_error.is_some())
+        }
+        Ok(SaveResult::Conflict { kept_original, .. }) => {
+            named.extend(kept_original.clone());
+            "conflict".into()
+        }
+        Ok(other) => format!("{other:?}").chars().take(30).collect(),
+        Err(error) => format!("error({error})").chars().take(70).collect(),
+    }
+}
+
+/// Files beside the document that hold an earlier version and that nothing told the person about.
+fn unnamed(f: &Fixture, bytes: &[u8], named: &[PathBuf]) -> Vec<String> {
+    let names: Vec<_> = named.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    f.beside()
+        .into_iter()
+        .filter(|n| n.contains("(original)") && !names.contains(n) && fs::read(f.files.join(n)).unwrap() == bytes)
+        .collect()
+}
+
+const DISK_POINTS: &[&str] = &[
+    "commit", "manifest-temp-written", "atomic-directory-sync", "s2-drafts-written", "s2-appended",
+    "s2-revision-written", "s2a-committed", "s3-reserved", "s3-copied", "s3-staged", "s4-checked",
+    "s4-exchanged", "s4-displaced", "s4-in-place", "s4-journal-displaced", "s4-replaced",
+    "s5-before-acknowledge", "s6-before-release", "staged-removal", "move-hard-link", "move-linked",
+];
+
+/// One Save (or Save As over an existing file) meets a full disk from one step on. Then the disk has room
+/// again and the person goes on in every way, with or without a crash first. `after` is how often the step
+/// still works before.
+#[test]
+fn review_full_disk_at_each_step_then_every_way_on() {
+    let (mut cases, mut lost, mut silent) = (0, 0, 0);
+    for over in [false, true] {
+        for point in DISK_POINTS {
+            for after in 0..3 {
+                for exchange in [true, false] {
+                    for crash in [false, true] {
+                        for way in ["discard", "save", "save+discard", "edit+save", "save as again", "undo+save"] {
+                            let case = format!("over={over} {point}#{after} exchange={exchange} crash={crash} then {way}");
+                            let f = Fixture::new("rv-disk");
+                            let book = f.file("Book.pdf", ORIGINAL);
+                            let other = f.file("Other.pdf", EXTERNAL);
+                            let victim = if over { EXTERNAL } else { ORIGINAL };
+                            let mut doc = f.open_from(&book);
+                            append(&mut doc, EDIT_A);
+                            let edited = current_bytes(&doc);
+                            let mut seen = 0;
+                            hooks::on(point, move || {
+                                seen += 1;
+                                if seen > after { Err(io::Error::from_raw_os_error(28)) } else { Ok(()) }
+                            });
+                            if !exchange { fail_at("s4-exchange"); }
+                            let mut named = vec![];
+                            let first = save_over(&mut doc, over.then_some(other.as_path()));
+                            hooks::clear();
+                            if first.is_ok() { continue; }
+                            cases += 1;
+                            let mut log = vec![told(&first, &mut named)];
+                            if crash { drop(doc); doc = f.reopen(); }
+                            named.extend(doc.take_kept_originals().into_iter().map(|k| k.1));
+                            log.push(format!("dirty={}", doc.state().dirty));
+                            if doc.state().current.is_none() || current_bytes(&doc) != edited {
+                                lost += 1;
+                                eprintln!("DISK EDIT LOST {case}: {log:?}");
+                            }
+                            // What the person said to replace after the failure.
+                            let mut replaced = false;
+                            if way == "edit+save" { append(&mut doc, EDIT_B); }
+                            if way == "undo+save" {
+                                let current = doc.state().current.map(|c| c.id);
+                                log.push(format!("undo ok={}", doc.restore(current, 1, DraftsAfter::Clear).is_ok()));
+                            }
+                            if way != "discard" {
+                                let target = (way == "save as again").then_some(other.as_path());
+                                let again = save_over(&mut doc, target);
+                                log.push(told(&again, &mut named));
+                                let saved = matches!(again, Ok(SaveResult::Saved { .. }));
+                                if !saved { eprintln!("DISK RETRY REFUSED {case}: {log:?}"); }
+                                replaced = saved && (!over || target.is_some());
+                            }
+                            named.extend(doc.take_kept_originals().into_iter().map(|k| k.1));
+                            if way.ends_with("discard") { doc.remove().unwrap(); } else { drop(doc); drop(f.reopen()); }
+                            if !replaced && !holds(&f, victim) {
+                                lost += 1;
+                                eprintln!("DISK VERSION LOST {case}: {log:?} beside={:?}", f.beside());
+                            }
+                            let quiet = unnamed(&f, victim, &named);
+                            if !quiet.is_empty() {
+                                silent += 1;
+                                eprintln!("DISK UNNAMED {case}: {quiet:?} {log:?}");
+                            }
+                            if !book.exists() || !other.exists() { lost += 1; eprintln!("DISK NO FILE {case}: {:?}", f.beside()); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("DISK {cases} failed Saves followed up: {lost} lost, {silent} kept without a word");
+}
+
+/// A real full disk: `EVB_REVIEW_SMALL_DISK` is a small volume of its own. Every amount of room, 4 KB apart.
+#[test]
+fn review_real_full_disk() {
+    let Some(disk) = std::env::var_os("EVB_REVIEW_SMALL_DISK").map(PathBuf::from) else {
+        eprintln!("REALDISK not run: no small volume");
+        return;
+    };
+    let big = |byte: u8| [ORIGINAL, &vec![byte; 60_000], b"\n%%EOF\n"].concat();
+    let (original, external) = (big(b'o'), big(b'e'));
+    let (mut failed, mut bad) = (0, 0);
+    for over in [false, true] {
+        for crash in [false, true] {
+            for room in (0..90).map(|n| n * 4096) {
+                let base = disk.join(format!("case-{over}-{crash}-{room}"));
+                let mut f = Fixture::at(base);
+                f.owned = true;
+                let book = f.file("Book.pdf", &original);
+                let other = f.file("Other.pdf", &external);
+                let mut doc = f.open_from(&book);
+                append(&mut doc, EDIT_A);
+                let edited = current_bytes(&doc);
+                let (ballast, reserve) = (disk.join("ballast"), disk.join("reserve"));
+                fs::write(&reserve, vec![1u8; room]).unwrap();
+                {
+                    use std::io::Write;
+                    let mut file = fs::File::create(&ballast).unwrap();
+                    while file.write_all(&[1u8; 4096]).is_ok() {}
+                }
+                fs::remove_file(&reserve).unwrap();
+                let mut named = vec![];
+                let first = save_over(&mut doc, over.then_some(other.as_path()));
+                fs::remove_file(&ballast).unwrap();
+                let case = format!("over={over} crash={crash} room={room}");
+                let said = told(&first, &mut named);
+                if crash { drop(doc); doc = f.reopen(); }
+                if current_bytes(&doc) != edited { bad += 1; eprintln!("REALDISK EDIT LOST {case}: {said}"); }
+                if first.is_err() {
+                    failed += 1;
+                    let victim = if over { &external } else { &original };
+                    if !holds(&f, victim) { bad += 1; eprintln!("REALDISK VERSION LOST {case}: {said}"); }
+                }
+                let again = save_over(&mut doc, over.then_some(other.as_path()));
+                if !matches!(again, Ok(SaveResult::Saved { .. })) { eprintln!("REALDISK RETRY REFUSED {case}: {said} then {again:?}"); }
+            }
+        }
+    }
+    eprintln!("REALDISK {failed} of 360 Saves failed for room, {bad} bad");
+    assert!(failed > 0);
+}
+
+/// Two documents on one file, as two apps have it: A's Save fails at each step, B saves in each way, and A
+/// goes on in each way. A was told its Save may not have happened; B is a Conflict or an approved Save As.
+#[test]
+fn review_two_documents_one_file_every_way() {
+    let (mut cases, mut lost, mut silent) = (0, 0, 0);
+    for point in DISK_POINTS {
+        for exchange in [true, false] {
+            for b_way in ["save", "save as over it", "open late"] {
+                for a_way in ["discard", "crash+discard", "save", "crash+save", "leave"] {
+                    let case = format!("{point} exchange={exchange} B {b_way} A {a_way}");
+                    let f = Fixture::new("rv-two");
+                    let book = f.file("Book.pdf", ORIGINAL);
+                    let mut a = f.open_from(&book);
+                    let open_b = || DocumentDirectory::create(&f.store, Name::File("Book.pdf"), Some("other".into()), Init::Destination(&book)).unwrap();
+                    let mut early = (b_way != "open late").then(open_b);
+                    append(&mut a, EDIT_A);
+                    fail_at(point);
+                    if !exchange { fail_at("s4-exchange"); }
+                    let mut named = vec![];
+                    let first = save_over(&mut a, None);
+                    hooks::clear();
+                    if first.is_ok() { continue; }
+                    cases += 1;
+                    let mut b = early.take().unwrap_or_else(open_b);
+                    append(&mut b, EDIT_B);
+                    let second = save_over(&mut b, (b_way == "save as over it").then_some(book.as_path()));
+                    let mut log = vec![told(&first, &mut named), told(&second, &mut named)];
+                    let after_b = holds(&f, ORIGINAL);
+                    let b_saved = matches!(second, Ok(SaveResult::Saved { .. }));
+                    if a_way.starts_with("crash") { drop(a); a = f.reopen(); }
+                    if a_way.ends_with("save") { log.push(told(&save_over(&mut a, None), &mut named)); }
+                    named.extend(a.take_kept_originals().into_iter().map(|k| k.1));
+                    named.extend(b.take_kept_originals().into_iter().map(|k| k.1));
+                    if a_way.ends_with("discard") { a.remove().unwrap(); } else { drop(a); }
+                    let kept = holds(&f, ORIGINAL);
+                    let done = b_saved || (a_way.ends_with("save") && log.last().unwrap().starts_with("saved"));
+                    if !kept {
+                        if !done { lost += 1; }
+                        eprintln!("TWO original gone ({}) {case}: after B's Save={after_b} {log:?} beside={:?}", if done { "a Save replaced it" } else { "LOST" }, f.beside());
+                    }
+                    let quiet = unnamed(&f, ORIGINAL, &named);
+                    if !quiet.is_empty() { silent += 1; eprintln!("TWO UNNAMED {case}: {quiet:?} {log:?}"); }
+                }
+            }
+        }
+    }
+    eprintln!("TWO {cases} cases: {lost} lost, {silent} kept without a word");
+}
+
+/// The process is really killed at every step of every kind of Save, then again while the next start
+/// recovers. The file is one whole version, the edit is still in the document, the other file is whole.
+#[test]
+fn review_kill_at_each_step() {
+    let edited = concat(&[ORIGINAL, EDIT_A]);
+    let (mut killed, mut bad) = (0, vec![]);
+    for scenario in ["save", "save-sequence", "save-as-approved", "save-as-journaled"] {
+        for point in DISK_POINTS {
+            for occurrence in 1..=3 {
+                let at = format!("{point}#{occurrence}");
+                let again: &[Option<&str>] = if occurrence == 1 {
+                    &[None, Some("commit"), Some("move-hard-link"), Some("move-linked"), Some("atomic-directory-sync")]
+                } else { &[None] };
+                for second in again {
+                    let f = Fixture::new("rv-kill");
+                    let book = f.file("Book.pdf", ORIGINAL);
+                    let other = f.file("Other.pdf", EXTERNAL);
+                    let mut doc = f.open_from(&book);
+                    append(&mut doc, EDIT_A);
+                    drop(doc);
+                    let reached = |at: &str| {
+                        let _ = fs::remove_file(f.base.join("drill-marker"));
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kill_at(&f, scenario, at))).is_ok()
+                    };
+                    if !reached(&at) { break; }
+                    killed += 1;
+                    let left = f.beside();
+                    if second.is_some_and(|second| !reached(second)) { continue; }
+                    let case = format!("{scenario} {at} then {second:?}, left {left:?}");
+                    let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let mut doc = f.reopen();
+                        let (at_book, at_other) = (fs::read(&book).unwrap(), fs::read(&other).unwrap());
+                        assert!(at_book == ORIGINAL || (at_book == edited && !scenario.starts_with("save-as")), "Book.pdf");
+                        assert!(at_other == EXTERNAL || (at_other == edited && scenario.starts_with("save-as")), "Other.pdf");
+                        assert_eq!(current_bytes(&doc), edited, "the edit");
+                        if !doc.state().dirty { assert!(at_book == edited || at_other == edited, "clean but not written"); }
+                        assert!(!f.beside().iter().any(|n| n.starts_with('.')), "hidden file left: {:?}", f.beside());
+                        assert!(matches!(save_over(&mut doc, None), Ok(SaveResult::Saved { .. })), "the next Save");
+                    }));
+                    if let Err(error) = checked {
+                        let why = error.downcast_ref::<String>().cloned().or_else(|| error.downcast_ref::<&str>().map(|s| s.to_string()));
+                        bad.push(format!("{case}: {why:?} beside={:?}", f.beside()));
+                    }
+                }
+            }
+        }
+    }
+    for line in &bad { eprintln!("KILL BAD {line}"); }
+    eprintln!("KILL {killed} kills, {} bad", bad.len());
 }
