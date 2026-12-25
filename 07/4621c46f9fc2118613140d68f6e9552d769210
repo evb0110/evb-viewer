@@ -1,0 +1,21 @@
+desktop/src/store/tests.rs
+  s_1f15482e47b125::t_41fd33624a75bb 2283-2284,2299-2305,2312,2318-2339
+desktop/src/store/directory.rs
+  s_1f15482e47b125::t_41fd33624a75bb 579,581-582,591,596,602-609
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "074621c46f9fc2118613140d68f6e9552d769210",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
