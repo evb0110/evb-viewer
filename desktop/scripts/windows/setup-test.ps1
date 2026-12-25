@@ -950,6 +950,37 @@ switch ($Part) {
         Invoke-Setup $Setup '/S /currentuser'
         Assert ($proxy.HasExited -and $second.HasExited) 'a proxy of the new version outlived setup'
         Assert-Installed $app 'Setup beside a proxy'
+
+        # The assistant starts its proxy again every second, also while setup runs.
+        $stop = Join-Path $root 'client.stop'
+        $client = Start-Job -ArgumentList (Join-Path $app 'EVB Viewer.exe'), $stop -ScriptBlock {
+            param($program, $stop)
+            $starts = 0
+            $proxy = $null
+            while (-not (Test-Path -LiteralPath $stop)) {
+                if (-not $proxy -or $proxy.HasExited) {
+                    $start = [Diagnostics.ProcessStartInfo]::new($program, '--mcp-proxy')
+                    $start.UseShellExecute = $false
+                    $start.RedirectStandardInput = $true
+                    $start.Environment['EVB_MCP_URL'] = 'http://127.0.0.1:9/mcp'
+                    $start.Environment['EVB_MCP_TOKEN'] = 'none'
+                    # The program is away for a moment while setup moves the folder.
+                    try { $proxy = [Diagnostics.Process]::Start($start); $starts += 1 } catch { $proxy = $null }
+                }
+                Start-Sleep -Seconds 1
+            }
+            if ($proxy -and -not $proxy.HasExited) { $proxy.Kill(); $proxy.WaitForExit() }
+            $starts
+        }
+        Start-Sleep -Seconds 5
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        New-Item -ItemType File -Path $stop | Out-Null
+        $starts = $client | Wait-Job -Timeout 30 | Receive-Job
+        Assert ($starts -ge 2) "the client did not connect again: $starts"
+        Assert-Installed $app 'Setup beside a client that connects again'
+        Assert ((Get-Leftovers $app).Count -eq 0) 'setup beside a client that connects again left a folder behind'
+        Write-Host "ok: a client that started its proxy $starts times"
+
         $proxy = Start-Proxy '--mcp-proxy'
         Invoke-Setup (Join-Path $app 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$app"
         Assert $proxy.HasExited 'a proxy outlived the uninstaller'
