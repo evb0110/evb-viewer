@@ -2354,7 +2354,10 @@ mod tests {
             };
             assert_eq!(out.djvu_info_error(), Some("Unable to open DjVu document"));
             assert_eq!(
-                cx.global::<Settings>().active.strings.text("errors.djvu.convert"),
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text("errors.djvu.convert"),
                 "Conversion failed",
             );
         });
