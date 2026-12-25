@@ -1,11 +1,16 @@
 //! The saved scan cleanup choices, `<profile>/scan-cleanup-settings.json` (schema 2): only the
-//! reader's document-wide preferences. Per-document choices stay in memory while a file is open and
-//! are never saved to disk. The old app's `documentOverrides`, and any other block or setting this
-//! app does not know, are not used and stay in the file unchanged on every write. A file that cannot
-//! be read is moved aside as `<file>.<ms>.corrupt` and the defaults are used, as at BASE.
-use super::settings::{
-    Alignment, Binarization, Despeckle, Half, MARGIN_MAX_MM, Margins, Options, PageLayout,
-    PageOverride, ReadingOrder,
+//! reader's document-wide preferences. Per-document choices made here stay in memory while a file is
+//! open and are never saved to disk. The old app's `documentOverrides` are only read: the entry for a
+//! file's exact bytes gives that file its starting choices. They, and any other block or setting this
+//! app does not know, stay in the file unchanged on every write. A file that cannot be read is moved
+//! aside as `<file>.<ms>.corrupt` and the defaults are used, as at BASE.
+use super::{
+    findings::{MANUAL_SPLIT_MAX, MANUAL_SPLIT_MIN},
+    settings::{
+        Alignment, Binarization, Despeckle, Half, LayoutMode, MANUAL_SKEW_MAX_DEGREES,
+        MANUAL_SKEW_MIN_DEGREES, MARGIN_MAX_MM, Margins, Options, OutputMode, PageLayout,
+        PageOverride, ReadingOrder, Rect, ZonePolygon,
+    },
 };
 use crate::store::fsio;
 use serde::Serialize;
@@ -19,6 +24,16 @@ pub const FILE_NAME: &str = "scan-cleanup-settings.json";
 const SCHEMA: u64 = 2;
 /// Schema 1 predates the `ink` alignment: a stored `top-center` was that era's default.
 const PRE_INK_SCHEMA: u64 = 1;
+
+/// The old app's choices per document, under the SHA-256 of its bytes.
+const DOCUMENTS: &str = "documentOverrides";
+/// How long the old app keeps an entry after its last use.
+const DOCUMENT_MAX_AGE_MS: f64 = 180.0 * 24.0 * 60.0 * 60.0 * 1000.0;
+/// The old app's limits for one entry.
+const DOCUMENT_MAX_PAGES: usize = 20_000;
+const PAGE_MAX_ZONES: usize = 256;
+const ZONE_MAX_POINTS: usize = 64;
+const BOUNDS_EPSILON: f64 = 1e-6;
 
 /// Values this app does not know, as the exact text the file holds.
 type Unknown = BTreeMap<String, Box<RawValue>>;
@@ -410,7 +425,118 @@ impl GeneralPatch {
     }
 }
 
+fn within(value: f64, low: f64, high: f64) -> bool {
+    (low..=high).contains(&value)
+}
+
+fn rect_is_valid(rect: &Rect) -> bool {
+    within(rect.x_normalized, 0.0, 1.0)
+        && within(rect.y_normalized, 0.0, 1.0)
+        && rect.width_normalized > 0.0
+        && rect.height_normalized > 0.0
+        && rect.x_normalized + rect.width_normalized <= 1.0 + BOUNDS_EPSILON
+        && rect.y_normalized + rect.height_normalized <= 1.0 + BOUNDS_EPSILON
+}
+
+fn zone_is_valid(zone: &ZonePolygon) -> bool {
+    (3..=ZONE_MAX_POINTS).contains(&zone.points.len())
+        && zone
+            .points
+            .iter()
+            .all(|p| within(p.x_normalized, 0.0, 1.0) && within(p.y_normalized, 0.0, 1.0))
+}
+
+/// One stored page's choices, or `None` when the engine would refuse them.
+fn stored_page(value: &Value) -> Option<PageOverride> {
+    let page: PageOverride = serde_json::from_value(value.clone()).ok()?;
+    let turn = page.rotation_degrees;
+    let zones: Vec<&ZonePolygon> = page
+        .manual_zones
+        .picture
+        .iter()
+        .map(|zone| &zone.polygon)
+        .chain(&page.manual_zones.fill)
+        .collect();
+    let valid = matches!(turn, 0 | 90 | 180 | 270)
+        && page.manual_split.is_none_or(|split| {
+            split.rotation_degrees == turn
+                && within(split.x_normalized, MANUAL_SPLIT_MIN, MANUAL_SPLIT_MAX)
+        })
+        && page
+            .manual_skew_degrees
+            .is_none_or(|skew| within(skew, MANUAL_SKEW_MIN_DEGREES, MANUAL_SKEW_MAX_DEGREES))
+        && Half::ALL
+            .into_iter()
+            .filter_map(|half| page.manual_content_boxes.get(half))
+            .all(|rect| rect.rotation_degrees == turn && rect_is_valid(rect))
+        && zones.len() <= PAGE_MAX_ZONES
+        && zones
+            .iter()
+            .all(|zone| zone.rotation_degrees == turn && zone_is_valid(zone))
+        && page
+            .margins_mm
+            .is_none_or(|margins| margins == margins.clamped());
+    valid.then_some(page)
+}
+
 impl Saved {
+    /// The old app's entry for the document with this SHA-256.
+    fn document_entry(&self, sha256: &str) -> Option<Value> {
+        let entries: Unknown =
+            serde_json::from_str(self.other_blocks.get(DOCUMENTS)?.get()).ok()?;
+        let (_, entry) = entries
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(sha256))?;
+        serde_json::from_str(entry.get()).ok()
+    }
+
+    /// Whether the old app left choices for any document, so that hashing one can find something.
+    pub fn has_documents(&self) -> bool {
+        self.other_blocks
+            .get(DOCUMENTS)
+            .and_then(|block| serde_json::from_str::<Unknown>(block.get()).ok())
+            .is_some_and(|entries| !entries.is_empty())
+    }
+
+    /// The preferences with what the old app saved for the document with this SHA-256. `None`: it
+    /// saved nothing for it, the entry is too old, or part of it is damaged; the old app too drops
+    /// such an entry as a whole.
+    pub fn document_options(&self, sha256: &str, now_ms: f64) -> Option<Options> {
+        let entry = self.document_entry(sha256)?;
+        let used = entry["lastUsedAtMs"].as_f64().filter(|used| *used >= 0.0)?;
+        if now_ms - used > DOCUMENT_MAX_AGE_MS {
+            return None;
+        }
+        let mut options = self.preferences.clone();
+        if entry["marginsMm"].is_object() {
+            options.margins_mm = margins(&entry["marginsMm"], Margins::default());
+        }
+        options.layout_mode = choice(&entry["layoutMode"], LayoutMode::Auto);
+        options.output_mode = match choice(&entry["outputMode"], OutputMode::Auto) {
+            // The old app opens a stored `mixed` as Auto.
+            OutputMode::Mixed => OutputMode::Auto,
+            mode => mode,
+        };
+        if let Some(defaults) = entry.get("pageOverrideDefaults") {
+            let mut defaults = stored_page(defaults)?;
+            if defaults.margins_mm == Some(options.margins_mm) {
+                defaults.margins_mm = None;
+            }
+            options.page_override_defaults = defaults;
+        }
+        if let Some(pages) = entry.get("overrides") {
+            let pages = pages.as_object()?;
+            if pages.len() > DOCUMENT_MAX_PAGES {
+                return None;
+            }
+            for (key, value) in pages {
+                let page: u32 = key.parse().ok().filter(|page| *page > 0)?;
+                options.set_page(page, stored_page(value)?);
+            }
+        }
+        Some(options)
+    }
+
     /// Records `options`' document-wide preferences for every document. Per-document choices
     /// (page overrides, layout mode, output mode, margins) are never persisted.
     #[cfg(test)]
@@ -635,7 +761,7 @@ mod tests {
     }
 
     /// An older file with `documentOverrides` (schema 1 or 2) still loads its general
-    /// preferences and does not use `documentOverrides`.
+    /// preferences, which take nothing from `documentOverrides`.
     #[test]
     fn legacy_file_with_document_overrides_loads_its_general_preferences() {
         let dir = scratch("legacy-overrides");
@@ -713,5 +839,102 @@ mod tests {
             assert_eq!(text.matches("\"binarization\"").count(), 1);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    const BOOK: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn saved_with(entry: Value) -> Saved {
+        decode(
+            &serde_json::to_vec(&json!({
+                "schemaVersion": 2,
+                "settings": {"binarization": "wolf"},
+                "documentOverrides": {BOOK: entry},
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_document_starts_with_what_the_old_app_saved_for_its_bytes() {
+        let now = 10_000_000_000_000.0;
+        let saved = saved_with(json!({
+            "lastUsedAtMs": now - 1_000.0,
+            "marginsMm": {"leftMm": 2, "topMm": 3, "rightMm": 4, "bottomMm": 5},
+            "layoutMode": "force-two-page",
+            "outputMode": "grayscale",
+            "pageOverrideDefaults": {"rotationDegrees": 0, "layoutOverride": "auto",
+                "excluded": false, "manualSplit": null, "manualSkewDegrees": 1.5},
+            "overrides": {
+                "2": {"rotationDegrees": 90, "layoutOverride": "spread", "excluded": false,
+                    "manualSplit": {"xNormalized": 0.494, "rotationDegrees": 90},
+                    "manualContentBoxes": {"left": {"xNormalized": 0.1, "yNormalized": 0.1,
+                        "widthNormalized": 0.3, "heightNormalized": 0.8, "rotationDegrees": 90}}},
+                "5": {"rotationDegrees": 0, "layoutOverride": "auto", "excluded": true,
+                    "manualSplit": null},
+            },
+        }));
+        assert!(saved.has_documents());
+        let options = saved
+            .document_options(&BOOK.to_uppercase(), now)
+            .expect("the entry fits");
+        assert_eq!(options.binarization, Binarization::Wolf);
+        assert_eq!(options.margins_mm.right_mm, 4.0);
+        assert_eq!(options.layout_mode, LayoutMode::ForceTwoPage);
+        assert_eq!(options.output_mode, OutputMode::Grayscale);
+        assert_eq!(options.page(1).manual_skew_degrees, Some(1.5));
+        let turned = options.page(2);
+        assert_eq!(turned.rotation_degrees, 90);
+        assert_eq!(turned.manual_split.unwrap().x_normalized, 0.494);
+        assert_eq!(
+            turned.manual_content_boxes.left.unwrap().width_normalized,
+            0.3
+        );
+        assert!(options.page(5).excluded);
+        assert!(saved.document_options(&"b".repeat(64), now).is_none());
+        assert!(
+            saved
+                .document_options(BOOK, now + DOCUMENT_MAX_AGE_MS)
+                .is_none(),
+            "an entry past 180 days is not used"
+        );
+    }
+
+    #[test]
+    fn a_damaged_entry_is_not_used() {
+        let page = |changed: Value| {
+            let mut page = json!({"rotationDegrees": 0, "layoutOverride": "auto",
+                "excluded": true, "manualSplit": null});
+            for (key, value) in changed.as_object().unwrap() {
+                page[key] = value.clone();
+            }
+            page
+        };
+        let good = page(json!({}));
+        let used = |entry: Value| saved_with(entry).document_options(BOOK, 10.0).is_some();
+        assert!(used(json!({"lastUsedAtMs": 5, "overrides": {"1": good}})));
+        for bad in [
+            json!("text"),
+            json!({"overrides": {"1": good}}),
+            json!({"lastUsedAtMs": 5, "overrides": []}),
+            json!({"lastUsedAtMs": 5, "overrides": {"0": good}}),
+            json!({"lastUsedAtMs": 5, "overrides": {"1": good, "x": good}}),
+        ] {
+            assert!(!used(bad.clone()), "{bad}");
+        }
+        for changed in [
+            json!({"rotationDegrees": 45}),
+            json!({"manualSkewDegrees": 40}),
+            json!({"manualSplit": {"xNormalized": 0.5, "rotationDegrees": 90}}),
+            json!({"manualSplit": {"xNormalized": 1.5, "rotationDegrees": 0}}),
+            json!({"manualContentBoxes": {"full": {"xNormalized": 0.9, "yNormalized": 0.0,
+                "widthNormalized": 0.5, "heightNormalized": 0.5, "rotationDegrees": 0}}}),
+            json!({"manualZones": {"picture": [], "fill": [{"points": [], "rotationDegrees": 0}]}}),
+            json!({"marginsMm": {"leftMm": -1, "topMm": 0, "rightMm": 0, "bottomMm": 0}}),
+        ] {
+            let entry = json!({"lastUsedAtMs": 5, "overrides": {"1": good, "2": page(changed)}});
+            assert!(!used(entry.clone()), "{entry}");
+        }
+        assert!(!Saved::default().has_documents());
     }
 }
