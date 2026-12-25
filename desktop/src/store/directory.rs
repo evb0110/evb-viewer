@@ -1191,6 +1191,21 @@ impl DocumentDirectory {
         if save_as.is_none() && witness::same(current.witness.as_deref(), baseline.as_deref()) {
             return Ok(saved_result(Some(current)));
         }
+        // The check at the replacement compares only the file's numbers. A baseline that names its content
+        // tells another version under the same ones, which only a Save As may replace.
+        if save_as.is_none()
+            && baseline
+                .as_deref()
+                .and_then(witness::content_fact)
+                .is_some()
+            && !matches!(self.judge_destination()?, publication::Destination::Same(_))
+        {
+            return Ok(SaveResult::Conflict {
+                kept_original: None,
+                acknowledgment_error: None,
+                pending_publish: None,
+            });
+        }
         let destination = PathBuf::from(destination);
         let expected = if save_as.is_some() {
             save_as_expected
