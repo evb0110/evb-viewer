@@ -10,7 +10,7 @@ use crate::{
     history::pages::PageMap,
     jobs,
     layout::PageBox,
-    pilot_edit::{PageOp, Paged, PagesDone, StepDone, StepTicket},
+    pilot_edit::{Commit, Committed, PageOp, Paged, PagesDone, StepDone, StepTicket},
 };
 use gpui::{Context, Task};
 use serde_json::json;
@@ -72,6 +72,13 @@ impl SharedDocument {
         {
             last.by_agent = true;
         }
+    }
+
+    /// The Assistant asked for the step that runs now. Where it lands, its change is the Assistant's
+    /// and `commit` holds it.
+    pub fn step_by_agent(&mut self, commit: Commit) {
+        debug_assert!(self.paging, "no step runs");
+        self.agent_step = Some(commit);
     }
 
     /// The Assistant's changes that took pages out since the last Save: the generation each made, and
@@ -279,7 +286,10 @@ impl SharedDocument {
         self.paging = false;
         let edits = self.edits.as_mut().expect("a step ran on edits");
         edits.set_paging(false);
+        let agent = self.agent_step.take();
+        let (generation, before) = (self.generation, edits.content());
         let result = edits.finish_step(done);
+        let after = edits.content();
         if result.is_ok() {
             let projection = edits.projection();
             let movement =
@@ -288,6 +298,10 @@ impl SharedDocument {
             self.advance_generation();
             if let Some((moved, checkpoint)) = movement {
                 self.moved(moved, checkpoint);
+            }
+            if let Some(commit) = agent {
+                self.changed_by_agent(generation);
+                let _ = commit.set(Committed { before, after });
             }
         }
         self.drafts.stored = None;
@@ -799,6 +813,76 @@ mod draft_receipts {
                 2
             );
         });
+    }
+
+    /// An Assistant's Redo that takes pages out again is its own removal, wherever the step ran, so its
+    /// Save asks. The user's is not.
+    #[gpui::test]
+    fn a_page_deletion_the_assistant_redoes_is_its_removal(cx: &mut TestAppContext) {
+        use crate::{
+            history::ledger::Direction,
+            pilot_edit::{NoteDrafts, Step},
+        };
+        for by_agent in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let shared = open_generated(root.path(), cx);
+            let candidate = root.path().join("candidate.pdf");
+            std::fs::write(&candidate, crate::whiteboard::build_blank_pdf(1)).unwrap();
+            cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    let mut edits = doc.edits.clone().unwrap();
+                    let basis = edits.ocr_basis().unwrap();
+                    // A real revision of the store, recorded as a page deletion.
+                    edits
+                        .adopt_ocr(
+                            &basis,
+                            &doc.revision,
+                            &candidate,
+                            &NoteDrafts::new(),
+                            &|| false,
+                        )
+                        .unwrap();
+                    edits.apply_pages_for_test(PageMap::delete(2, &[1]).unwrap(), Vec::new());
+                    doc.set_edits("left", edits, cx);
+                })
+            });
+            cx.run_until_parked();
+            let step = |direction: Direction, commit: Option<Commit>, cx: &mut TestAppContext| {
+                let task = cx.update(|cx| {
+                    shared.update(cx, |doc, cx| {
+                        let mut edits = doc.edits.clone().unwrap();
+                        let Step::File(ticket) = edits.begin_step(direction, false).unwrap() else {
+                            panic!("a file step needs a worker");
+                        };
+                        let task = doc.run_step(*ticket, cx).unwrap();
+                        if let Some(commit) = commit {
+                            doc.step_by_agent(commit);
+                        }
+                        task
+                    })
+                });
+                cx.run_until_parked();
+                futures::executor::block_on(task).unwrap();
+            };
+            step(Direction::Undo, None, cx);
+            let before = cx.read(|cx| {
+                let doc = shared.read(cx);
+                assert!(doc.agent_removals().is_empty());
+                doc.edits.as_ref().unwrap().content()
+            });
+            let commit = Commit::default();
+            step(Direction::Redo, by_agent.then(|| commit.clone()), cx);
+            cx.read(|cx| {
+                let doc = shared.read(cx);
+                let after = doc.edits.as_ref().unwrap().content();
+                if by_agent {
+                    assert_eq!(doc.agent_removals(), [(doc.generation, 1)]);
+                    assert_eq!(commit.get(), Some(&Committed { before, after }));
+                } else {
+                    assert!(doc.agent_removals().is_empty());
+                }
+            });
+        }
     }
 
     #[gpui::test]

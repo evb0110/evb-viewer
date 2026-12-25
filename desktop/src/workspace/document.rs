@@ -105,6 +105,8 @@ pub struct SharedDocument {
     forgotten: u64,
     /// The page changes since the last Save, without the ones taken back.
     unsaved_pages: Vec<pages::Unsaved>,
+    /// The Assistant asked for the step that runs now; its change goes here.
+    agent_step: Option<crate::pilot_edit::Commit>,
     /// A protected PDF opened decrypted (M18), and whether this session's saves may drop the protection.
     pub protected: bool,
     unprotected_ok: bool,
@@ -182,6 +184,7 @@ impl SharedDocument {
             moves: Vec::new(),
             forgotten: 0,
             unsaved_pages: Vec::new(),
+            agent_step: None,
             unprotected_ok: false,
         }
     }

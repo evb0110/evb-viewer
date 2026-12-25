@@ -432,6 +432,10 @@ impl Viewer {
                 done(json!({"viewMode": name}))
             }
             "history.undo" | "history.redo" => {
+                // Another step or page operation is not this one's change.
+                if self.shared().is_some_and(|s| s.read(cx).paging) {
+                    return done(busy());
+                }
                 let redo = id == "history.redo";
                 let edits = self.document.as_ref().and_then(|d| d.edits.as_ref());
                 let can = edits.is_some_and(|e| if redo { e.can_redo() } else { e.can_undo() });
@@ -465,16 +469,23 @@ impl Viewer {
                     shared.update(cx, |document, _| document.changed_by_agent(read));
                     return done(answer);
                 }
-                // The step changes the bytes: a worker does it.
+                // The step changes the bytes: a worker does it, and the document records whose it is
+                // where it lands.
+                let commit = Commit::default();
+                shared.update(cx, |document, _| document.step_by_agent(commit.clone()));
                 let viewer = cx.entity();
-                Ok(Run::Wait(Wait {
-                    poll: Box::new(move |cx| {
-                        let view = viewer.read(cx);
-                        let running = view.shared().is_some_and(|s| s.read(cx).paging);
-                        (!running).then(|| answer(view, cx))
-                    }),
-                    timeout: crate::assistant::limits::PAGE_OP_TIMEOUT,
-                }))
+                Ok(Run::Change(
+                    Wait {
+                        poll: Box::new(move |cx| {
+                            let view = viewer.read(cx);
+                            let running =
+                                view.shared().is_some_and(|shared| shared.read(cx).paging);
+                            (!running).then(|| answer(view, cx))
+                        }),
+                        timeout: crate::assistant::limits::PAGE_OP_TIMEOUT,
+                    },
+                    commit,
+                ))
             }
             id if id.starts_with("bookmarks.") || id == "toc.read" => {
                 done(self.agent_bookmarks(id, input, cx)?)

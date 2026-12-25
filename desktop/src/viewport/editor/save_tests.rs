@@ -113,11 +113,23 @@ fn a_file_step_runs_off_the_ui_thread_and_every_view_follows(cx: &mut gpui::Test
             viewer.agent_action("history.redo", &serde_json::Map::new(), false, window, cx)
         })
     });
-    let Ok(crate::viewport::agent::Run::Wait(mut wait)) = run else {
+    let Ok(crate::viewport::agent::Run::Change(mut wait, commit)) = run else {
         panic!("the agent waits for a file step");
     };
     assert!(cx.update(|_, cx| (wait.poll)(cx)).is_none());
+    assert!(commit.get().is_none());
+    // A second one meanwhile does not take the first one's change for its own.
+    let second = cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.agent_action("history.redo", &serde_json::Map::new(), false, window, cx)
+        })
+    });
+    assert!(!matches!(
+        second,
+        Ok(crate::viewport::agent::Run::Change(..))
+    ));
     cx.run_until_parked();
+    assert!(commit.get().is_some(), "the step tells what it changed");
     let answer = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
     assert_eq!(answer["canUndo"], true);
     assert_eq!(answer["canRedo"], false);
