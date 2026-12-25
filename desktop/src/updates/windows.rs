@@ -11,6 +11,8 @@ pub(super) struct Windows {
     pub(super) install: PathBuf,
     /// Of this app's profile.
     pub(super) store: HealthStore,
+    /// What stands in the way of a setup that replaces this folder.
+    pub(super) rights: fn(&Path) -> Option<Blocked>,
 }
 
 impl Windows {
@@ -52,6 +54,7 @@ pub(super) fn for_this_process(profile: PathBuf) -> Result<Arc<dyn Installer>, S
         dir,
         install,
         store,
+        rights: evb_updater::windows::obstacle,
     }))
 }
 
@@ -85,9 +88,8 @@ impl Installer for Windows {
         self
     }
 
-    #[cfg(windows)]
     fn obstacle(&self, _: &ReleaseTag) -> Option<Blocked> {
-        evb_updater::windows::obstacle(&self.install)
+        (self.rights)(&self.install)
     }
 
     fn running(&self) -> bool {

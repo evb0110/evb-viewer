@@ -885,6 +885,7 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
         dir: probe.dir.clone(),
         install: probe.root.path().join("install"),
         store: probe.store(),
+        rights: |_| None,
     });
     let start = || {
         Updates::assemble(
@@ -948,6 +949,7 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
         dir: probe.dir.clone(),
         install: install.clone(),
         store: probe.store(),
+        rights: |_| None,
     });
     let launch = Updates::assemble(
         admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
@@ -2049,6 +2051,7 @@ fn after_windows_result(probe: &Probe, server: &Server, result: &str) -> Box<Upd
                 dir: probe.dir.clone(),
                 install: probe.root.path().join("install"),
                 store: probe.store(),
+                rights: |_| None,
             }))
         },
     );
