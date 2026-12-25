@@ -440,6 +440,29 @@ fn one_limit_holds_across_windows() {
     assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
 }
 
+#[gpui::test]
+fn an_open_app_sweeps_now_and_then(cx: &mut gpui::TestAppContext) {
+    let fixture = Fixture::new("now-and-then");
+    let supervisor = fixture.supervisor(1);
+    // Its job let it go while another program held a file in it.
+    let left = fixture
+        .root
+        .join(format!("{}1-0-1", super::scratch::PREFIX));
+    fs::create_dir_all(&left).unwrap();
+    fs::write(left.join(super::scratch::OWNER_FILE), b"").unwrap();
+    let executor = cx.executor();
+    executor
+        .spawn(super::keep_swept(supervisor, executor.clone()))
+        .detach();
+    for _ in 0..2 {
+        cx.run_until_parked();
+        assert!(left.is_dir());
+        executor.advance_clock(super::SWEEP_EVERY / 2);
+    }
+    cx.run_until_parked();
+    assert!(!left.exists());
+}
+
 #[test]
 fn shutdown_keeps_a_checkpoint_for_the_next_session() {
     let fixture = Fixture::new("next-session");

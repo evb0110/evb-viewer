@@ -199,6 +199,19 @@ pub fn app() -> io::Result<Supervisor> {
     Ok(supervisor)
 }
 
+/// How often an open app removes what is no longer needed. An app can stay
+/// open for days.
+const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// Sweeps now and then until the app ends: checkpoints that became too old,
+/// and scratch another program held when its job let it go.
+pub async fn keep_swept(supervisor: Supervisor, executor: gpui::BackgroundExecutor) {
+    loop {
+        executor.timer(SWEEP_EVERY).await;
+        supervisor.sweep();
+    }
+}
+
 /// The process's supervisor if a job ever used it; shutdown does not create one.
 pub fn existing_app() -> Option<Supervisor> {
     APP.get().cloned()
