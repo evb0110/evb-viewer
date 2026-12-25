@@ -2810,6 +2810,8 @@ export default {
                 '{fileName} è cambiato mentre l’app era chiusa. Le modifiche non salvate sono mostrate sulla nuova versione. Controlla che siano nel punto giusto, poi usa «Salva con nome».',
             earlierVersionShownDescription:
                 '{fileName} è cambiato mentre l’app era chiusa. Vedi la versione precedente con le modifiche non salvate, non il nuovo file. Per conservare le modifiche, usa «Salva con nome».',
+            driveSilentDescription:
+                'Le modifiche non salvate a {fileName} sono conservate finché la sua unità non risponde di nuovo, e l’app controlla a ogni avvio.',
             changesDoNotFitDescription:
                 '{fileName} è cambiato mentre l’app era chiusa e non è stato possibile associare le modifiche non salvate alle sue pagine, quindi non sono mostrate. Sono conservate in {path}. Per recuperarle, rimetti al suo posto la versione precedente del file e riavvia l’app.',
         },

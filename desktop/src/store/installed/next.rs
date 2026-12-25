@@ -15,7 +15,7 @@ use crate::{
     store::{
         drill, fsio, kept_notices, lease,
         manifest::{self, DOCUMENTS_DIR},
-        replace, signed, witness,
+        reach, replace, signed, witness,
     },
     whiteboard::WHITEBOARD_DIRECTORY_NAME,
     workspace::{checkpoint::WORKSPACES_DIR, recent},
@@ -306,7 +306,8 @@ fn is_cleaned(root: &Path, dir: &str, name: &str) -> bool {
     read_gone(root, dir, name)
         .filter(|gone| gone.cleaned)
         .and_then(|gone| gone.file)
-        .is_some_and(|file| Path::new(&file).is_file())
+        // On a drive that does not answer nothing says that it is gone.
+        .is_some_and(|file| reach::is_silent(Path::new(&file)) || Path::new(&file).is_file())
 }
 
 /// The file that this document of the store saves to.
@@ -321,7 +322,7 @@ fn is_present(root: &Path, dir: &str, name: &str) -> bool {
     let path = root.join(dir).join(name);
     if dir == DOCUMENTS_DIR {
         is_file(&path.join(manifest::MANIFEST_NAME))
-            && matches!(inspection::document(&path), Ok(true))
+            && (inspection::is_silent(&path) || matches!(inspection::document(&path), Ok(true)))
     } else {
         inspection::window(&path).is_ok()
     }
@@ -858,7 +859,7 @@ fn prepare(
     left.extend(
         checked
             .refused
-            .iter()
+            .difference(&checked.silent)
             .chain(&checked.changed)
             .map(|id| format!("{DOCUMENTS_DIR}/{id}")),
     );

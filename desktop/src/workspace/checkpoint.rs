@@ -338,7 +338,10 @@ impl Checkpoints {
                 let Some(id) = stored.directories.get(&tab.tab_id) else {
                     continue;
                 };
-                if uncopied.contains(id) || waiting.copies.contains(id) {
+                if uncopied.contains(id)
+                    || waiting.copies.contains(id)
+                    || self.store.leaves_alone(id)
+                {
                     continue;
                 }
                 let path = root.join(DOCUMENTS_DIR).join(id).join(MANIFEST_NAME);
@@ -481,7 +484,10 @@ impl Checkpoints {
             Some(named)
         });
         for id in fsio::list(&root.join(DOCUMENTS_DIR)).unwrap_or_default() {
-            if !manifest::is_store_id(&id) || waiting.unsaved(root, &id) {
+            if !manifest::is_store_id(&id)
+                || self.store.leaves_alone(&id)
+                || waiting.unsaved(root, &id)
+            {
                 continue;
             }
             let path = root.join(DOCUMENTS_DIR).join(&id).join(MANIFEST_NAME);

@@ -2816,6 +2816,8 @@ export default {
                 '{fileName} foi alterado enquanto a aplicação estava fechada. As suas alterações não guardadas são mostradas na nova versão. Verifique se estão no lugar certo e use «Guardar como».',
             earlierVersionShownDescription:
                 '{fileName} foi alterado enquanto a aplicação estava fechada. Está a ver a versão anterior com as suas alterações não guardadas, não o ficheiro novo. Para manter as suas alterações, use «Guardar como».',
+            driveSilentDescription:
+                'As alterações não guardadas em {fileName} são mantidas até a unidade do ficheiro voltar a responder, e a aplicação verifica isso em cada arranque.',
             changesDoNotFitDescription:
                 '{fileName} foi alterado enquanto a aplicação estava fechada e não foi possível associar as suas alterações não guardadas às páginas, por isso não são mostradas. São mantidas em {path}. Para as recuperar, volte a colocar a versão anterior do ficheiro no seu lugar e reinicie a aplicação.',
         },

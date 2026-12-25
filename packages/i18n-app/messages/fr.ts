@@ -2825,6 +2825,8 @@ export default {
                 '{fileName} a été modifié pendant que l’application était fermée. Vos modifications non enregistrées sont affichées sur la nouvelle version. Vérifiez qu’elles sont au bon endroit, puis utilisez « Enregistrer sous ».',
             earlierVersionShownDescription:
                 '{fileName} a été modifié pendant que l’application était fermée. Vous voyez la version précédente avec vos modifications non enregistrées, pas le nouveau fichier. Pour conserver vos modifications, utilisez « Enregistrer sous ».',
+            driveSilentDescription:
+                'Les modifications non enregistrées de {fileName} sont conservées jusqu’à ce que son lecteur réponde de nouveau, et l’application vérifie à chaque démarrage.',
             changesDoNotFitDescription:
                 '{fileName} a été modifié pendant que l’application était fermée, et vos modifications non enregistrées n’ont pas pu être associées à ses pages ; elles ne sont donc pas affichées. Elles sont conservées dans {path}. Pour les retrouver, remettez la version précédente du fichier à sa place et redémarrez l’application.',
         },

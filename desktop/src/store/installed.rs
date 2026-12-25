@@ -219,6 +219,8 @@ pub(super) struct Prepared {
     pub(super) root: PathBuf,
     /// The documents this session must not open.
     pub(super) refused: BTreeSet<String>,
+    /// Those of them whose file is on a drive that does not answer.
+    pub(super) silent: BTreeSet<String>,
     /// Still to record.
     pub(super) activation: Option<Activation>,
     pub(super) lock: Option<lock::StoreLock>,
@@ -414,10 +416,12 @@ fn prepare_in(
         .is_none()
         .then_some(Activation { path, receipt });
     // The intent is on disk and everything was inspected, so records may move now.
+    let silent = std::mem::take(&mut checked.silent);
     let refused = left_out::keep(&root, checked, chosen.aside.as_deref());
     Ok(Prepared {
         root,
         refused,
+        silent,
         activation,
         lock: chosen.lock,
     })

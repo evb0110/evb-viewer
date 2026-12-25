@@ -2811,6 +2811,8 @@ export default {
                 '{fileName} foi alterado enquanto o aplicativo estava fechado. Suas alterações não salvas são mostradas na nova versão. Verifique se estão no lugar certo e use “Salvar como”.',
             earlierVersionShownDescription:
                 '{fileName} foi alterado enquanto o aplicativo estava fechado. Você está vendo a versão anterior com suas alterações não salvas, não o arquivo novo. Para manter suas alterações, use “Salvar como”.',
+            driveSilentDescription:
+                'As alterações não salvas em {fileName} são mantidas até que a unidade do arquivo volte a responder, e o aplicativo verifica isso a cada inicialização.',
             changesDoNotFitDescription:
                 '{fileName} foi alterado enquanto o aplicativo estava fechado e não foi possível associar suas alterações não salvas às páginas, por isso elas não são mostradas. Elas são mantidas em {path}. Para recuperá-las, coloque a versão anterior do arquivo de volta no lugar e reinicie o aplicativo.',
         },

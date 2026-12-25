@@ -7,7 +7,7 @@ use crate::{
     store::{
         drill, fsio,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, PendingPublish},
-        publication, replace, signed, witness,
+        publication, reach, replace, signed, witness,
     },
     workspace::checkpoint::{Stored, WORKSPACES_DIR},
 };
@@ -64,6 +64,8 @@ pub(super) struct Checked {
     pub write_budget: u64,
     /// Documents this session must not open, by id.
     pub refused: BTreeSet<String>,
+    /// Those of them whose file is on a drive that does not answer. Nothing says that they are damaged.
+    pub silent: BTreeSet<String>,
     /// Documents whose PDF has another size or time than their drafts were made on.
     pub changed: BTreeSet<String>,
     /// Documents without a manifest that no cleanup may take.
@@ -175,6 +177,9 @@ pub(super) fn is_only_copy(dir: &Path) -> io::Result<bool> {
     let Some(destination) = manifest.destination.as_deref().map(Path::new) else {
         return Ok(true);
     };
+    if reach::is_silent(destination) {
+        return Ok(true);
+    }
     // A file that cannot be read is as far away as a missing one.
     let Some(saved) = &manifest.current else {
         // The file itself was the last version, and only its witness is known here.
@@ -283,6 +288,34 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
     Ok(())
 }
 
+/// The user's files that the document in `dir` belongs to, for a look at their drives before anything
+/// here reads them. A manifest that cannot be read names none.
+fn destinations(dir: &Path) -> Vec<PathBuf> {
+    let Some(manifest) = read(&dir.join(MANIFEST_NAME))
+        .ok()
+        .and_then(|bytes| manifest::decode_bytes(&bytes).ok())
+    else {
+        return Vec::new();
+    };
+    let pending = manifest
+        .pending_publish
+        .iter()
+        .chain(manifest.unsettled.iter().flatten())
+        .map(|record| &record.destination);
+    manifest
+        .destination
+        .iter()
+        .chain(pending)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .collect()
+}
+
+/// Whether a file of the document is on a drive that does not answer.
+pub(super) fn is_silent(dir: &Path) -> bool {
+    !reach::silent(destinations(dir)).is_empty()
+}
+
 /// The whole copy of the opened bytes that a takeover left without its commit. The next one uses it, so the
 /// file it was made of can be gone or have other bytes.
 fn taken_copy(dir: &Path, manifest: &manifest::Manifest) -> Option<PathBuf> {
@@ -380,6 +413,7 @@ pub(super) fn inspect(root: &Path) -> Checked {
         checkpoints: 0,
         write_budget: 2 * 4096,
         refused: BTreeSet::new(),
+        silent: BTreeSet::new(),
         changed: BTreeSet::new(),
         left_out: BTreeMap::new(),
         unread_windows: Vec::new(),
@@ -419,9 +453,21 @@ pub(super) fn inspect(root: &Path) -> Checked {
     for name in strangers {
         checked.left_out.insert(name, Notice::Due);
     }
+    let files: BTreeMap<_, _> = candidates
+        .iter()
+        .map(|id| (id.clone(), destinations(&documents.join(id))))
+        .collect();
+    // All of them at once: they share the time that the start waits for silent drives.
+    let silent = reach::silent(files.values().flatten().cloned());
     let mut ids = BTreeSet::new();
     for id in candidates {
         let dir = documents.join(&id);
+        if files[&id].iter().any(|file| silent.contains(file)) {
+            checked.silent.insert(id.clone());
+            checked.refused.insert(id.clone());
+            ids.insert(id);
+            continue;
+        }
         // Work lives in directories only.
         if dir.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
             stderr_line!("evb-viewer-next: recovery skips a file it does not know: {id:?}");

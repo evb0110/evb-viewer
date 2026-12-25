@@ -23,7 +23,6 @@ pub mod kept_notices;
 pub mod lease;
 pub mod manifest;
 pub mod publication;
-#[allow(dead_code, reason = "the next commit uses it")]
 pub(crate) mod reach;
 pub mod replace;
 pub mod signed;
@@ -129,6 +128,8 @@ pub struct Store {
     root: PathBuf,
     /// Documents the start's inspection found damaged or unfamiliar. Opening one could change its files.
     refused: std::sync::Arc<std::collections::BTreeSet<String>>,
+    /// Those of them that are only left out because the drive of their file does not answer.
+    silent: std::sync::Arc<std::collections::BTreeSet<String>>,
     // A background checkpoint or Save can outlive the last window.
     owner: Option<std::sync::Arc<Ownership>>,
 }
@@ -150,6 +151,7 @@ impl Store {
         Ok(Self {
             root,
             refused: Default::default(),
+            silent: Default::default(),
             owner: None,
         })
     }
@@ -163,6 +165,7 @@ impl Store {
         Ok(Self {
             root: crate::application::state_root(None)?.join("document-store"),
             refused: Default::default(),
+            silent: Default::default(),
             owner: None,
         })
     }
@@ -190,6 +193,7 @@ impl Store {
                 let store = Self {
                     root: prepared.root,
                     refused: prepared.refused.into(),
+                    silent: prepared.silent.into(),
                     owner: None,
                 };
                 (store, prepared.activation, prepared.lock)
@@ -225,6 +229,16 @@ impl Store {
         let owner = self.owner.clone()?;
         owner.activation.as_ref()?;
         Some(move || owner.activation.as_ref().unwrap().ready(documents))
+    }
+
+    /// Whether this session leaves the document alone. Even its file must not be touched.
+    pub(crate) fn leaves_alone(&self, id: &str) -> bool {
+        self.refused.contains(id)
+    }
+
+    /// Whether the document waits for a start at which the drive of its file answers.
+    pub(crate) fn waits_for_drive(&self, id: &str) -> bool {
+        self.silent.contains(id)
     }
 
     pub fn root(&self) -> &Path {

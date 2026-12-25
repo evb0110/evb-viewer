@@ -2755,6 +2755,8 @@ export default {
                 '{fileName} changed while the app was closed. Your unsaved changes are shown on the new version. Check that they are in the right place, then use Save As.',
             earlierVersionShownDescription:
                 '{fileName} changed while the app was closed. You see the earlier version with your unsaved changes, not the new file. To keep your changes, use Save As.',
+            driveSilentDescription:
+                'The unsaved changes to {fileName} are kept until its drive answers again, and the app looks for it at every start.',
             changesDoNotFitDescription:
                 '{fileName} changed while the app was closed, and your unsaved changes could not be matched to its pages, so they are not shown. They are kept in {path}. To get them back, put the earlier version of the file in its place and restart the app.',
         },

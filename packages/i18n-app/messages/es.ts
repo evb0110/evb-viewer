@@ -2796,6 +2796,8 @@ export default {
                 '{fileName} cambió mientras la aplicación estaba cerrada. Tus cambios sin guardar se muestran en la nueva versión. Comprueba que estén en el lugar correcto y usa «Guardar como».',
             earlierVersionShownDescription:
                 '{fileName} cambió mientras la aplicación estaba cerrada. Ves la versión anterior con tus cambios sin guardar, no el archivo nuevo. Para conservar tus cambios, usa «Guardar como».',
+            driveSilentDescription:
+                'Los cambios sin guardar de {fileName} se conservan hasta que su unidad vuelva a responder, y la aplicación lo comprueba en cada inicio.',
             changesDoNotFitDescription:
                 '{fileName} cambió mientras la aplicación estaba cerrada y no se pudo determinar a qué páginas corresponden tus cambios sin guardar, así que no se muestran. Se conservan en {path}. Para recuperarlos, vuelve a poner la versión anterior del archivo en su lugar y reinicia la aplicación.',
         },

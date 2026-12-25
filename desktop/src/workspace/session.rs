@@ -2777,6 +2777,9 @@ fn restore_windows(
                 lost = true;
                 let notice = match error {
                     Unrecovered::OtherPages => "errors.workspace.changesDoNotFitDescription",
+                    Unrecovered::Failed(_) if checkpoints.store.waits_for_drive(&directory) => {
+                        "errors.workspace.driveSilentDescription"
+                    }
                     Unrecovered::Failed(_) if documents.join(&directory).is_dir() => {
                         "errors.workspace.unsavedWorkKeptDescription"
                     }

@@ -137,6 +137,7 @@ impl Pair {
         let store = Store {
             root: self.root.clone(),
             refused: Default::default(),
+            silent: Default::default(),
             owner: None,
         };
         let page = |index| {
@@ -591,6 +592,35 @@ fn both_apps_keep_their_different_drafts_of_one_file() {
         let drafts = document.drafts().unwrap().unwrap();
         assert_eq!(drafts["metadata"]["openingPage"]["page"], page);
     }
+}
+
+/// The import copies such a document like every other one, and only this start leaves it out.
+#[test]
+fn work_on_a_silent_drive_moves_and_opens_at_a_later_start() {
+    use crate::store::reach::drills::{Dead, next_start};
+    let pair = Pair::new();
+    let from = pair.next.join("document-store");
+    for id in ["far", "near"] {
+        let file = pair.base.join(format!("{id}.pdf"));
+        write(&file, b"%PDF-1.7 a file");
+        draft(&from, id, &file);
+    }
+    let theirs = files(&from.join("documents"));
+    let far = pair.base.join("far.pdf");
+    let drive = Dead::new(&far);
+    assert_eq!(
+        pair.run_with(space::available).unwrap(),
+        Some(Notice::Moved(vec![]))
+    );
+    assert_eq!(files(&pair.root.join("documents")), theirs);
+    assert_eq!(pair.refused(), ["far"]);
+    // A later start does not take it for lost either, and brings nothing a second time.
+    assert_eq!(pair.asides().len(), 1);
+    pair.run().unwrap();
+    assert_eq!(files(&pair.root.join("documents")), theirs);
+    drive.answer();
+    next_start(&far);
+    assert!(pair.refused().is_empty());
 }
 
 #[test]
