@@ -599,7 +599,7 @@ fn cancel(handle: WorkspaceHandle, cx: &TestAppContext) -> Option<Click> {
 fn cancel_comparison(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(500));
     cx.run_until_parked();
-    let windows = cx.read(|cx| workspaces(cx));
+    let windows = cx.read(workspaces);
     let shown = (windows.into_iter()).find_map(|window| Some((window, cancel(window, cx)?)));
     let (window, click) = shown.expect("a long comparison offers Cancel");
     window

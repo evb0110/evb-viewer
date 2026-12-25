@@ -21,7 +21,7 @@ pub struct Grant {
     seen: Version,
     /// The names that lead to this file, as found when it was granted: `path`, that as the store spells a
     /// destination, and that with every link followed.
-    names: [PathBuf; 3],
+    names: Arc<[PathBuf; 3]>,
     /// Whether the volume gave the unchanged file another id when it was asked again.
     is_renumbered: bool,
 }
@@ -82,7 +82,7 @@ impl Grant {
         let again = witness::path_fact(&path).ok().flatten();
         let is_renumbered = witness::renumbered(again.as_deref(), Some(&source.fact()));
         Ok(Self {
-            names: [path.clone(), spelled, real],
+            names: Arc::new([path.clone(), spelled, real]),
             path,
             handle,
             source,
@@ -113,7 +113,7 @@ impl Grant {
         if Arc::ptr_eq(&self.handle, &other.handle) {
             return Standing::Same;
         }
-        self.compare(&other.names, &other.seen)
+        self.compare(&*other.names, &other.seen)
     }
 
     /// What this file is to the one that was `seen` at `path`, whatever its name is now.
