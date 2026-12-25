@@ -378,6 +378,13 @@ impl Layer {
         }
     }
 
+    /// This view has read text on `number`. A page it has not read counts as one without.
+    pub fn has_text_on(&self, number: usize) -> bool {
+        self.pages.get(&number).is_some_and(
+            |page| matches!(&page.state, State::Ready(text) if !text.text().trim().is_empty()),
+        )
+    }
+
     pub fn reading(&self) -> bool {
         self.pending.is_some()
     }
@@ -1016,7 +1023,7 @@ impl Layer {
     }
 
     /// The text of a page, while it is placed or the selection keeps it.
-    fn resident(&self, number: usize) -> Option<&Inventory> {
+    pub fn resident(&self, number: usize) -> Option<&Inventory> {
         match self.pages.get(&number).map(|p| &p.state) {
             Some(State::Ready(text)) => Some(text.as_ref()),
             _ => self.retained.get(&number).map(Arc::as_ref),
@@ -1141,6 +1148,23 @@ impl Layer {
             }
         }
         result
+    }
+
+    /// The first and last page the selection takes text from. A selection that only touches the
+    /// end of one page or the start of the next takes none from it.
+    pub fn copied_pages(&self) -> Option<(usize, usize)> {
+        let (a, b) = self.range.filter(|(a, b)| a != b)?;
+        let (first, last) = (a.min(b), a.max(b));
+        let blank = |number: usize| {
+            (number == last.page && last.offset == 0)
+                || self
+                    .resident(number)
+                    .and_then(|text| self.slice_page(text, number, first, last))
+                    .is_some_and(|selection| selection.text.trim().is_empty())
+        };
+        let start = (first.page..=last.page).find(|&number| !blank(number))?;
+        let end = (start..=last.page).rfind(|&number| !blank(number))?;
+        Some((start, end))
     }
 
     /// Plans how Copy should read the current selection without double-buffering
@@ -1336,6 +1360,7 @@ impl Layer {
         document: u64,
         scale: f32,
         edits: NoteEdits,
+        note_label: &str,
         builder: &mut A11ySubtreeBuilder,
     ) -> Vec<LinkAction> {
         let mut actions = Vec::new();
@@ -1460,7 +1485,7 @@ impl Layer {
             };
             let id = builder.synthetic_node_id((document, "note", note.page, note.name.clone()));
             let mut node = accesskit::Node::new(Role::Note);
-            node.set_label("FreeText note");
+            node.set_label(note_label);
             // AT-SPI exposes a Note as a comment without the Text interface.
             // Its description is readable independently of the page text.
             node.set_description(note.text.clone());

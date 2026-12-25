@@ -382,6 +382,28 @@ pub fn renumbered(left: Option<&str>, right: Option<&str>) -> bool {
         && without_id(left) == without_id(right)
 }
 
+/// Whether two witnesses name one version of a file by its size and time, whatever its device and file id:
+/// a backup, a sync program or a move to another disk or computer numbers the same file anew. Contents that
+/// both know must be the same.
+pub fn same_version(left: Option<&str>, right: Option<&str>) -> bool {
+    let (Some(left), Some(right)) = (left, right) else {
+        return false;
+    };
+    if let (Some(left), Some(right)) = (content_fact(left), content_fact(right))
+        && left != right
+    {
+        return false;
+    }
+    let version = |witness: &str| {
+        let fact = witness
+            .split(' ')
+            .find_map(|fact| fact.strip_prefix("file-v2:"))?;
+        let mut parts = fact.split(':');
+        Some((parts.next()?.to_owned(), parts.next()?.to_owned()))
+    };
+    version(left).is_some_and(|left| version(right) == Some(left))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,6 +466,15 @@ mod tests {
             Some("file-v2:3:1:2:3"),
             Some("file-v2:3:1:9:3")
         ));
+        let moved = |right| same_version(Some("file-v2:3:1:2:3"), Some(right));
+        assert!(moved("file-v2:3:1:9:3") && moved("file-v2:3:1:2:4") && moved("file-v2:3:1:9:4"));
+        assert!(moved("file-v2:3:1:9:4 content-v2:3:abc"));
+        assert!(!moved("file-v2:4:1:2:3") && !moved("file-v2:3:2:2:3") && !moved(content));
+        assert!(!same_version(
+            Some("file-v2:3:1:2:3 content-v2:3:abc"),
+            Some("file-v2:3:1:2:3 content-v2:3:abd")
+        ));
+        assert!(!same_version(None, None));
     }
 
     /// The metadata fact equals the one Node's `fs.statSync(path, { bigint: true })` reports, where Node runs.

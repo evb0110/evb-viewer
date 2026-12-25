@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     history::pages::{PageMap, Slot},
-    jobs::Stop,
+    jobs::{Stop, eta::Estimate},
 };
 use futures::channel::oneshot;
 use std::{
@@ -42,6 +42,7 @@ pub struct Detecting {
     pub stop: Stop,
     pub done: u32,
     pub total: u32,
+    pub estimate: Estimate,
 }
 
 /// Why no records fit, when detection ended without them.
@@ -58,6 +59,7 @@ pub struct Running {
     pub stop: Stop,
     pub done: u32,
     pub total: u32,
+    pub estimate: Estimate,
     /// Ordered 1-based source pages participating in this cleanup run (PR-S14).
     pub pages: Vec<u32>,
     /// Analysis has its own counts and does not convert a page.
@@ -65,8 +67,14 @@ pub struct Running {
     /// Edits hide the frozen run's receipts until it next reports a conversion.
     hide_receipts: bool,
     /// Frozen settings snapshot captured when this cleanup run was requested.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub options: Options,
+}
+
+impl Running {
+    /// The counts are pages of the new file, not of the measuring before it.
+    pub fn converts(&self) -> bool {
+        self.converting && self.total > 0
+    }
 }
 
 /// Per-page status shown in the scan-cleanup thumbnail rail (PR-S14).
@@ -90,6 +98,8 @@ pub enum RunEnd {
 
 /// A cleanup run queued while detection is in flight (PR-S04).
 pub struct QueuedRun {
+    /// From `Review::admit_run`; the run keeps it when it starts.
+    pub serial: u64,
     pub pages: Option<Vec<u32>>,
     pub source: gpui::WeakEntity<crate::viewport::Viewer>,
     /// Frozen settings snapshot captured when Run was requested.
@@ -415,6 +425,54 @@ impl OnDisk {
     }
 }
 
+/// Offers OCR on a cleanup's output until every page is known to have text. What is known belongs to a
+/// file revision, so an Undo or Redo of the bytes brings back what was known of that side.
+pub struct OcrOffer {
+    revision: u64,
+    /// The pages OCR has read or seen to have text, by revision. Always names `revision`.
+    covered: BTreeMap<u64, BTreeSet<u32>>,
+}
+
+impl OcrOffer {
+    pub fn new(revision: u64) -> Self {
+        Self {
+            revision,
+            covered: BTreeMap::from([(revision, BTreeSet::new())]),
+        }
+    }
+
+    /// `revision` is current now. A new one starts with the pages of the last, moved as `map` says.
+    pub fn revised(&mut self, revision: u64, map: Option<&PageMap>) {
+        let last = std::mem::replace(&mut self.revision, revision);
+        if self.covered.contains_key(&revision) {
+            return;
+        }
+        let last = &self.covered[&last];
+        let pages = match map {
+            Some(map) => (1u32..)
+                .zip(map.slots())
+                .filter(|(_, slot)| matches!(slot, Slot::From(old) if last.contains(&(old + 1))))
+                .map(|(page, _)| page)
+                .collect(),
+            None => last.clone(),
+        };
+        self.covered.insert(revision, pages);
+    }
+
+    /// `pages` of `revision` have text, or OCR has read them.
+    pub fn cover(&mut self, revision: u64, pages: impl IntoIterator<Item = u32>) {
+        if let Some(covered) = self.covered.get_mut(&revision) {
+            covered.extend(pages);
+        }
+    }
+
+    /// Whether one of the `total` pages of the current revision is still not covered.
+    pub fn stands(&self, total: u32) -> bool {
+        let covered = &self.covered[&self.revision];
+        total == 0 || (1..=total).any(|page| !covered.contains(&page))
+    }
+}
+
 #[derive(Default)]
 pub struct Review {
     pub options: Options,
@@ -454,6 +512,8 @@ pub struct Review {
     pub made: Option<Summary>,
     /// Whether `made` came from a selected-pages partial cleanup run.
     pub made_partial: bool,
+    /// Set when some page of the output may have no text.
+    pub ocr_offer: Option<OcrOffer>,
     /// Whether the saved choices have been read (or failed to read).
     pub load_state: LoadState,
     /// The file whose pages the choices fit: as opened, or as last saved.
@@ -773,6 +833,7 @@ impl Review {
             stop: Stop::default(),
             done: 0,
             total,
+            estimate: Default::default(),
         })
     }
 
@@ -781,6 +842,7 @@ impl Review {
         match &mut self.detecting {
             Some(d) if d.serial == serial => {
                 (d.done, d.total) = (done, total);
+                d.estimate.observe(done, total);
                 true
             }
             _ => false,
@@ -946,18 +1008,35 @@ impl Review {
         self.stop_run();
     }
 
-    /// Starts tracking a cleanup of `pages` with its frozen `options`.
-    pub fn begin_run(&mut self, pages: Vec<u32>, options: Options) -> &Running {
+    /// The number of a cleanup that was just accepted. It names that run, queued or started.
+    pub fn admit_run(&mut self) -> u64 {
         self.serial += 1;
+        self.serial
+    }
+
+    #[cfg(test)]
+    pub fn begin_run(&mut self, pages: Vec<u32>, options: Options) -> &Running {
+        let serial = self.admit_run();
+        self.begin_admitted_run(serial, pages, options)
+    }
+
+    /// Starts tracking the admitted cleanup `serial` of `pages` with its frozen `options`.
+    pub fn begin_admitted_run(
+        &mut self,
+        serial: u64,
+        pages: Vec<u32>,
+        options: Options,
+    ) -> &Running {
         self.queued_run = None;
         self.ran = None;
         self.processed_pages.clear();
         let total = pages.len() as u32;
         self.run.insert(Running {
-            serial: self.serial,
+            serial,
             stop: Stop::default(),
             done: 0,
             total,
+            estimate: Default::default(),
             pages,
             converting: !options.preserve_original_quality,
             hide_receipts: false,
@@ -974,7 +1053,13 @@ impl Review {
             return false;
         };
         (run.done, run.total) = (progress.completed, progress.total);
-        run.converting = progress.phase.as_deref() == Some("converting");
+        let converting = progress.phase.as_deref() == Some("converting");
+        if run.converting != converting {
+            // Measuring and converting a page do not take the same time.
+            run.estimate = Default::default();
+        }
+        run.converting = converting;
+        run.estimate.observe(run.done, run.total);
         if run.converting
             && let Some(page) = progress.page
             && run.pages.binary_search(&page).is_ok()
@@ -1064,6 +1149,21 @@ mod tests {
             generation,
             file_revision: None,
         }
+    }
+
+    #[test]
+    fn the_ocr_offer_follows_moved_pages_and_returns_with_their_undo() {
+        let mut offer = OcrOffer::new(1);
+        offer.cover(1, [2, 3]);
+        assert!(offer.stands(3), "page 1 is left");
+        offer.revised(2, Some(&PageMap::delete(3, &[0]).unwrap()));
+        assert!(!offer.stands(2), "the page without text is gone");
+        offer.revised(1, None);
+        assert!(offer.stands(3));
+        // A Save writes a new revision of the same pages.
+        offer.revised(3, None);
+        offer.cover(3, [1]);
+        assert!(!offer.stands(3));
     }
 
     #[test]

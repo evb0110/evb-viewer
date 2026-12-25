@@ -9,8 +9,8 @@ use crate::{
         job::{self, Basis},
         output,
         preferences::{self, FileId, NotStored},
-        review::{Carry, Ended, LoadState, OnDisk, PendingOutput, QueuedRun, RunEnd},
-        settings::Options,
+        review::{Carry, Ended, LoadState, OcrOffer, OnDisk, PendingOutput, QueuedRun, RunEnd},
+        settings::{Options, PageLayout},
     },
 };
 use futures::{StreamExt, channel::oneshot};
@@ -84,9 +84,11 @@ impl SharedDocument {
             "scanCleanup.errors.toolsUnavailable"
         })?;
         let options = self.scan.options.clone();
+        let serial = self.scan.admit_run();
         let Some(records) = self.scan.records_for(self.generation, &options).cloned() else {
             self.scan.retry();
             self.scan.queue_run(QueuedRun {
+                serial,
                 pages: pages.clone(),
                 source,
                 options,
@@ -109,6 +111,7 @@ impl SharedDocument {
             return Ok(());
         };
         self.launch_scan_run(
+            serial,
             pages,
             source,
             options,
@@ -126,6 +129,7 @@ impl SharedDocument {
     #[allow(clippy::too_many_arguments)]
     fn launch_scan_run(
         &mut self,
+        serial: u64,
         pages: Option<Vec<u32>>,
         source: gpui::WeakEntity<crate::viewport::Viewer>,
         options: Options,
@@ -151,8 +155,11 @@ impl SharedDocument {
         let partial = pages.is_some();
         let total = run_pages.len() as u32;
         let name = output::path(&self.destination(), partial);
-        let running = self.scan.begin_run(run_pages, options.clone());
-        let (serial, stop) = (running.serial, running.stop.clone());
+        let running = self
+            .scan
+            .begin_admitted_run(serial, run_pages, options.clone());
+        let stop = running.stop.clone();
+        let generation = basis.generation;
         let owner = self.key;
         session::log(
             json!({"event": "scan-run-started", "pages": total, "partial": partial}),
@@ -218,9 +225,14 @@ impl SharedDocument {
                             cx.notify();
                         }
                     }
-                    Ran::Done(result) => {
-                        document.end_scan_run(serial, *result, partial, source.clone(), cx)
-                    }
+                    Ran::Done(result) => document.end_scan_run(
+                        serial,
+                        generation,
+                        *result,
+                        partial,
+                        source.clone(),
+                        cx,
+                    ),
                 });
                 if ended {
                     return;
@@ -231,9 +243,10 @@ impl SharedDocument {
         cx.notify();
     }
 
-    fn end_scan_run(
+    pub(crate) fn end_scan_run(
         &mut self,
         serial: u64,
+        generation: u64,
         result: Result<(PilotEdit, job::Summary, std::path::PathBuf), RunEnd>,
         partial: bool,
         source: gpui::WeakEntity<crate::viewport::Viewer>,
@@ -267,6 +280,20 @@ impl SharedDocument {
             RunEnd::Opened(summary) => Some(summary.clone()),
             _ => None,
         };
+        // Pages changed since the run read them no longer tell what it cleaned.
+        let run = self.scan.run.as_ref();
+        let cleaned = run
+            .filter(|_| generation == self.generation)
+            .map(|run| run.pages.clone())
+            .unwrap_or_default();
+        let kept_half = run.is_some_and(|run| {
+            run.pages.iter().any(|&page| {
+                matches!(
+                    run.options.page(page).layout_override,
+                    PageLayout::KeepLeft | PageLayout::KeepRight
+                )
+            })
+        });
         if !self.scan.end_run(serial, end) {
             if let Some((made, _)) = made {
                 let _ = made.retire(true);
@@ -280,9 +307,26 @@ impl SharedDocument {
         session::log(line, cx);
         if let Some((made, name)) = made {
             let document = super::recovered(name, made, Default::default(), cx);
+            let from_text = source
+                .upgrade()
+                .is_some_and(|viewer| viewer.read(cx).shows_text_on(&cleaned));
+            // The text of a source page that was cut may all be on one of its parts.
+            let offers_ocr = !from_text
+                || kept_half
+                || summary.as_ref().is_none_or(|summary| {
+                    summary.spreads_split > 0
+                        || summary.offcuts_discarded > 0
+                        || summary
+                            .source_text_omission
+                            .as_ref()
+                            .is_some_and(|omission| omission.count > 0)
+                });
             document.update(cx, |document, _| {
                 document.scan.made = summary;
                 document.scan.made_partial = partial;
+                document.scan.ocr_offer = offers_ocr.then(|| {
+                    OcrOffer::new(document.edits.as_ref().map_or(1, PilotEdit::file_revision))
+                });
             });
             self.scan.output = Some(PendingOutput { source, document });
         }
@@ -430,6 +474,7 @@ impl SharedDocument {
                                 return Err("scanCleanup.documentChangedBeforeRun");
                             }
                             self.launch_scan_run(
+                                queued.serial,
                                 queued.pages,
                                 queued.source,
                                 queued.options,
@@ -2257,7 +2302,9 @@ mod tests {
                 let edits = doc.edits.clone().unwrap();
                 let output_edits = edits.output_edits([].into());
                 // Queue a run while detection has not finished yet.
+                let serial = doc.scan.admit_run();
                 doc.scan.queue_run(QueuedRun {
+                    serial,
                     pages: None,
                     source: weak.clone(),
                     options: doc.scan.options.clone(),
@@ -2554,8 +2601,10 @@ mod tests {
                         vec![sample_record(1), sample_record(2)],
                     )
                 };
+                let queued = doc.running_jobs()[0].0;
                 assert!(doc.finish_scan_detection(detect_serial, Ok(frozen_records()), cx));
                 let run = doc.scan.run.as_ref().expect("queued run launched");
+                assert_eq!(doc.running_jobs()[0].0, queued, "it is still the same job");
                 assert_eq!(run.options, frozen_options);
                 assert_eq!(run.pages, vec![1, 2]);
                 // Live panel choices remain what the user edited.
@@ -2761,6 +2810,7 @@ mod tests {
                 doc.stop_scan_run(cx);
                 doc.end_scan_run(
                     serial,
+                    doc.generation,
                     Ok((made, job::Summary::default(), target_name)),
                     false,
                     gpui::WeakEntity::new_invalid(),

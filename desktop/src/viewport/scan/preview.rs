@@ -21,7 +21,10 @@ use crate::{
         findings, job,
         settings::{Half, Options, OutputMode, PageOverride, PictureZoneLayer, ReadingOrder},
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl as _, Theme},
+    },
     ui::{
         Badge, BadgeSize, BadgeTone, BadgeVariant, IconButton, ProgressBar, ProgressBarVariant,
         SegmentOption, SegmentedControl, TooltipExt as _, tokens,
@@ -1336,7 +1339,8 @@ impl Viewer {
                     .whitespace_nowrap()
                     .app_tooltip(toggle_zoom_label, "")
                     .when(!running, |el| {
-                        el.hover(move |s| s.bg(theme_copy.hover))
+                        el.keyboard_control(theme_copy)
+                            .hover(move |s| s.bg(theme_copy.hover))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1547,7 +1551,8 @@ impl Viewer {
                     .cursor_default()
                     .app_tooltip(layer_label, "")
                     .when(!running, |el| {
-                        el.hover(move |s| s.bg(theme_copy.hover))
+                        el.keyboard_control(theme_copy)
+                            .hover(move |s| s.bg(theme_copy.hover))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1695,7 +1700,8 @@ impl Viewer {
                             .whitespace_nowrap()
                             .cursor_default()
                             .when(!running, |el| {
-                                el.hover(move |s| s.bg(theme_copy.hover))
+                                el.keyboard_control(theme_copy)
+                                    .hover(move |s| s.bg(theme_copy.hover))
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
                                     })
@@ -1827,7 +1833,8 @@ impl Viewer {
                     .whitespace_nowrap()
                     .cursor_default()
                     .when(!running, |el| {
-                        el.hover(move |s| s.bg(theme_copy.hover))
+                        el.keyboard_control(theme_copy)
+                            .hover(move |s| s.bg(theme_copy.hover))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -2562,6 +2569,7 @@ impl Viewer {
                                     .bg(theme.chrome)
                                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                     .text_color(theme.text)
+                                    .keyboard_control(theme_copy)
                                     .hover(move |s| s.bg(theme_copy.hover))
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
@@ -2578,6 +2586,7 @@ impl Viewer {
                                 div()
                                     .id("scan-preview-refresh-details-toggle")
                                     .role(Role::Button)
+                                    .aria_expanded(details_open)
                                     .aria_label(SharedString::from(
                                         strings
                                             .text("scanCleanup.preview.technicalDetails")
@@ -2585,6 +2594,7 @@ impl Viewer {
                                     ))
                                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                     .text_color(theme.muted)
+                                    .keyboard_control(theme_copy)
                                     .hover(move |s| s.text_color(theme_copy.text))
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
@@ -2705,6 +2715,7 @@ impl Viewer {
                                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
+                                .keyboard_control(theme_copy)
                                 .hover(move |s| s.bg(theme_copy.hover))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default();
@@ -2727,6 +2738,7 @@ impl Viewer {
                                     div()
                                         .id("scan-preview-error-details-toggle")
                                         .role(Role::Button)
+                                        .aria_expanded(details_open)
                                         .aria_label(SharedString::from(
                                             strings
                                                 .text("scanCleanup.preview.technicalDetails")
@@ -2737,6 +2749,7 @@ impl Viewer {
                                         .gap(px(tokens::SPACE_SM * scale))
                                         .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                         .text_color(theme.muted)
+                                        .keyboard_control(theme_copy)
                                         .hover(move |s| s.text_color(theme_copy.text))
                                         .on_mouse_down(MouseButton::Left, |_, window, _| {
                                             window.prevent_default();
