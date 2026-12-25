@@ -433,7 +433,7 @@ pub(crate) fn validate_note_text_document_postconditions(
                 "embedded popup",
             )?;
         }
-        if let Some(popup_id) = annotation_related_ref(target_dict, b"Popup") {
+        if let Some(popup_id) = note_popup_ref(document, target_dict) {
             let popup_dict = document.dictionary(popup_id)?;
             validate_annotation_text_fields(
                 popup_dict,
