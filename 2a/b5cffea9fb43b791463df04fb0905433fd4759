@@ -1,0 +1,30 @@
+native/evb-engine/src/main.rs
+  ai_agent 1-3,41-44
+native/evb-engine/Cargo.toml
+  s_7d17a0c40941ad::t_16bb7aa28fb95a 55
+native/Cargo.lock
+  ai_agent 462,1123-1130
+native/evb-engine/src/system_fonts.rs
+  s_7d17a0c40941ad::t_16bb7aa28fb95a 1,3-6,9,12-15,17,19,21,24-33,35-36,38-40,42-48,51-62,66-69,72-294,296-338,347-478,480-500,502-558,560-603,605-610,613-624,627,632-639,667-720,722-727,729-742,746-752,755-787,790-792,795-798,800,808,820,827,830-831,839-841,845-853,856-870,886-902,904-914
+  s_7d17a0c40941ad::t_0ee3df06e4fce0 295,339-346,479,501,559,625-626,628-631,640-666,854-855,871-882
+  s_7d17a0c40941ad::t_421d693ea33c70 2,7-8,10-11,16,18,20,22-23,34,37,41,49-50,63-65,70-71,604,611-612,721,728,743-745,753-754,788-789,793-794,799,801-807,809-819,821-826,828-829,832-838,842-844,883-885,903,915-916
+native/evb-engine/tests/installed_fonts.rs
+  s_7d17a0c40941ad::t_ebcbec8ab5a34e 55-58
+  s_7d17a0c40941ad::t_fa68c11443dfd7 1-54,59-107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "2ab5cffea9fb43b791463df04fb0905433fd4759",
+  "prompts": {},
+  "sessions": {
+    "s_7d17a0c40941ad": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a4d5bb19-7264-4e66-aa2f-eb4cc8fee764",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
