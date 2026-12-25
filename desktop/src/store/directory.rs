@@ -1173,6 +1173,11 @@ impl DocumentDirectory {
     ) -> Result<Vec<KeptOriginal>, StoreError> {
         self.resolve_pending()?;
         if self.manifest.pending_publish.is_some() || self.manifest.unsettled.is_some() {
+            // The document goes all the same, or it would come back at every start while the drive is away.
+            let records = self.manifest.only_records();
+            self.commit(records)?;
+            record(&self.root, &self.id);
+            signed::clear(&self.root, &self.id);
             return Err(StoreError::Io(io::Error::other(
                 "an interrupted save is not settled yet",
             )));

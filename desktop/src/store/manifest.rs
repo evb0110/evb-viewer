@@ -227,6 +227,33 @@ impl Manifest {
             })
     }
 
+    /// Whether nothing of the reader is left here but the record of a Save, which waits for a drive that is
+    /// away or fails. No tab and no notice belong to that: it settles by itself once the drive answers.
+    pub fn only_records_wait(&self) -> bool {
+        self.drafts.is_none()
+            && self.pending_publish.is_none()
+            && self.unsettled.is_some()
+            && self.taken_file().is_none()
+            && self.current.as_ref().is_none_or(|current| {
+                current.witness.is_some()
+                    && witness::same(current.witness.as_deref(), self.baseline.as_deref())
+            })
+    }
+
+    /// What stays when the reader discards a document whose Saves are not settled: their records. A file they
+    /// moved aside can still wait under a hidden name on a drive that is away.
+    pub(super) fn only_records(&self) -> Self {
+        let mut unsettled = self.unsettled.clone().unwrap_or_default();
+        unsettled.extend(self.pending_publish.clone());
+        Self {
+            next: self.next,
+            destination: self.destination.clone(),
+            baseline: self.baseline.clone(),
+            unsettled: Some(unsettled),
+            ..Self::new(self.ext.clone(), self.name.clone())
+        }
+    }
+
     fn is_unchanged_baseline_copy(&self, revision: &Revision) -> bool {
         revision.id == 1
             && revision.foreign.is_none()

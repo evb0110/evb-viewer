@@ -536,6 +536,9 @@ impl Checkpoints {
                     Ok(mut document) => {
                         kept_originals.extend(document.take_kept_originals());
                         let state = document.state();
+                        if !waits && !state.damaged && document.snapshot().only_records_wait() {
+                            continue;
+                        }
                         if !waits && !state.damaged && !state.dirty {
                             let _ = document.clean_up();
                             continue;
@@ -547,7 +550,10 @@ impl Checkpoints {
             } else {
                 manifest
             };
-            if !waits && (!manifest.is_dirty() || manifest.is_unedited_prepared_open())
+            if !waits
+                && (!manifest.is_dirty()
+                    || manifest.is_unedited_prepared_open()
+                    || manifest.only_records_wait())
                 || manifest.ext != "pdf"
             {
                 continue;
@@ -1463,6 +1469,89 @@ mod tests {
 
         fs::remove_dir_all(root).unwrap();
     }
+
+    /// The folder of a file could not be flushed after a Save, and then its drive is gone. The reader discards
+    /// the document or saves it elsewhere. That ends it: no later start brings a tab or a notice. The record
+    /// waits without them, and goes once the drive is back.
+    #[test]
+    fn a_save_that_waits_for_a_drive_that_is_gone_brings_no_tab_back() {
+        use crate::store::{
+            directory::{Change, Init, Mutation, Name, SaveOptions, SaveResult},
+            drill::{Forced, testing as hooks},
+        };
+        for elsewhere in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let store = Store::open(&root.path().join("store")).unwrap();
+            let checkpoints = Checkpoints::new(store.clone());
+            let (drive, away) = (root.path().join("drive"), root.path().join("away"));
+            fs::create_dir(&drive).unwrap();
+            let file = drive.join("Book.pdf");
+            fs::write(&file, b"%PDF-1.7\n%%EOF\n").unwrap();
+            let mut document = DocumentDirectory::create(
+                &store,
+                Name::File("Book.pdf"),
+                None,
+                Init::Destination(&file),
+            )
+            .unwrap();
+            let id = document.id().to_owned();
+            let dir = store.root().join(DOCUMENTS_DIR).join(&id);
+            document
+                .mutate(None, Mutation::new(Change::Append(b"% edited\n")))
+                .unwrap();
+            let options = |document: &DocumentDirectory| {
+                let state = document.state();
+                SaveOptions {
+                    expected: state.current.map(|current| current.id),
+                    byte_revision: Some(state.byte_revision),
+                    ..SaveOptions::default()
+                }
+            };
+            hooks::on("folder-flush", || Err(std::io::Error::other(Forced)));
+            let now = options(&document);
+            assert!(document.save(now).is_err());
+            hooks::clear();
+            assert_eq!(document.take_kept_originals().len(), 1);
+            fs::rename(&drive, &away).unwrap();
+            // While nobody decided, every start offers the work.
+            drop(document);
+            checkpoints.remove_leftovers();
+            assert_eq!(checkpoints.plan_claim().unwrap().documents(), 1);
+
+            let mut document = DocumentDirectory::open(&store, &id).unwrap();
+            assert!(document.state().dirty);
+            if elsewhere {
+                let copy = root.path().join("Copy.pdf");
+                let now = SaveOptions {
+                    save_as: Some(&copy),
+                    ..options(&document)
+                };
+                let saved = document.save(now).unwrap();
+                assert!(matches!(saved, SaveResult::Saved { .. }), "{saved:?}");
+                assert_eq!(fs::read(&copy).unwrap(), b"%PDF-1.7\n%%EOF\n% edited\n");
+                drop(document);
+            } else {
+                assert!(document.remove().is_err());
+                assert_eq!(fsio::list(&dir).unwrap(), [MANIFEST_NAME]);
+            }
+            for start in 1..=2 {
+                checkpoints.remove_leftovers();
+                let claim = checkpoints.plan_claim().unwrap();
+                assert!(claim.windows.is_empty(), "elsewhere: {elsewhere}, {start}");
+                assert!(claim.kept_originals.is_empty());
+                assert!(dir.exists(), "elsewhere: {elsewhere}, {start}");
+            }
+
+            fs::rename(&away, &drive).unwrap();
+            checkpoints.remove_leftovers();
+            assert!(checkpoints.plan_claim().unwrap().windows.is_empty());
+            assert!(!dir.exists(), "elsewhere: {elsewhere}");
+            let mut names = fsio::list(&drive).unwrap();
+            names.sort();
+            assert_eq!(names, ["Book (original).pdf", "Book.pdf"]);
+        }
+    }
+
     #[test]
     fn ordinary_save_as_before_ui_receipt_restores_new_destination_twice() {
         use crate::store::{

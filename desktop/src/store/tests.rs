@@ -2246,6 +2246,9 @@ const LOST_WRITES: &[i32] = &[
     libc::ENOSPC,
     libc::EDQUOT,
     libc::ENXIO,
+    // A network mount that went away or turned read-only, and comes back.
+    libc::ENODEV,
+    libc::EROFS,
     libc::ESTALE,
 ];
 #[cfg(not(unix))]
