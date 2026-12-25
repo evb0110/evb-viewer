@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import type { TObservation } from './contract';
 import { payloadDigest } from './payloads';
 import { STORE } from './sandbox';
-import { expectation, type TScenario } from './scenarios';
+import { expectation, isWorkScenario, type TScenario } from './scenarios';
 import type { TMutation, TSnapshot } from './treeSnapshot';
+import { checkWork } from './work';
 
 const original = 'external/report.pdf';
 const later = 'external/later/report.pdf';
@@ -45,7 +46,14 @@ export function checkObservation(name: TScenario, data: TObservation, tree: TSna
     assert.equal(doc.destination, destination);
     assert.equal(doc.destinationDigest, expected.destination);
     assert.equal(doc.current, expected.current, 'Lost committed revision');
-    assert.equal(doc.drafts, expected.drafts ?? null, 'Lost draft');
+    if (isWorkScenario(name)) {
+        assert.ok(doc.drafts, 'Lost draft');
+        if (!inspecting) {
+            checkWork(name, doc.work);
+        }
+    } else {
+        assert.equal(doc.drafts, expected.drafts ?? null, 'Lost draft');
+    }
     assert.equal(doc.dirty, (inspecting && (published || earlier)) || !!expected.dirty);
     assert.equal(doc.pendingPublish, inspecting && published, 'Incorrect interrupted publish state');
     assert.equal(doc.unsettled, inspecting && earlier ? 1 : 0);

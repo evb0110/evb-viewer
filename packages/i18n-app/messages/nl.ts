@@ -2487,6 +2487,8 @@ export default {
             chooseName: 'Kies een nieuwe bestandsnaam om een kopie op te slaan.',
             noPendingEdits: 'Er zijn geen wijzigingen die nog moeten worden opgeslagen.',
             reopenFailed: 'Het bestand is opgeslagen, maar kon niet opnieuw worden geopend. Je wijzigingen staan nog open.',
+            savedWithoutRecovered:
+                'Opgeslagen, behalve herstelde wijzigingen in bladwijzers, paginalabels of de openingspagina. Deze PDF kon niet volledig worden gelezen. Deze wijzigingen blijven bewaard en bij de volgende start wordt het opnieuw geprobeerd.',
             savedLostRights:
                 'Opgeslagen. De toegangsrechten van dit bestand konden niet worden behouden. Het heeft nu de toegangsrechten van de map.',
             savedOtherKept: 'Opgeslagen. Een ander programma heeft het bestand intussen gewijzigd. Die versie is bewaard als {fileName}.',
@@ -2669,6 +2671,11 @@ export default {
                 'De tabbladen van je vorige sessie konden niet opnieuw worden geopend. De herstelgegevens zijn bewaard.',
             documentLeftOut: 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan nog in {path}.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
+            folderLeftOut: 'Sommige herstelgegevens uit eerdere sessies konden niet worden gelezen. Ze zijn bewaard in {path}.',
+            protectionLeftOut:
+                'De registratie die een ondertekend bestand beschermt, was beschadigd. Bij het opslaan van dat document vraagt EVB Viewer om een nieuw bestand. De registratie is bewaard in {path}.',
+            secretsNotCarried:
+                'De geheimen van de assistent die de vorige versie heeft opgeslagen, kunnen niet worden gelezen. Voer ze in de instellingen opnieuw in voor: {accounts}.',
             graphicsDriverFailed:
                 'Het grafische stuurprogramma werkte niet meer, dus de app tekent nu zonder. Je documenten zijn niet geraakt, maar scrollen kan trager zijn. Het grafische stuurprogramma bijwerken helpt vaak.',
             documentNotReopenedTitle: 'Document niet opnieuw geopend',
@@ -2699,6 +2706,13 @@ export default {
             description: 'De app kreeg een onverwachte fout en werkt mogelijk pas weer goed nadat deze opnieuw is geladen.',
             startupTitle: 'Starten van de app mislukt',
             startupDescription: 'De app kon niet volledig opstarten. Laad opnieuw en probeer het nog eens.',
+            startupOtherComputer:
+                'Dit profiel staat gemarkeerd als geopend op een andere computer, ‘{name}’. Als EVB Viewer daar nog open is, sluit het dan eerst. Als je het profiel op twee computers tegelijk gebruikt, kan opgeslagen werk beschadigd raken.',
+            startupSameNameComputer:
+                'Dit profiel staat gemarkeerd als geopend, mogelijk op een andere computer met dezelfde naam als deze. Als EVB Viewer daar nog open is, sluit het dan eerst. Als je het profiel op twee computers tegelijk gebruikt, kan opgeslagen werk beschadigd raken.',
+            startupOpenAnyway: 'Toch openen',
+            cannotDraw:
+                'De app kon het venster niet tekenen, met of zonder het grafische stuurprogramma. Start de computer opnieuw op. Helpt dat niet, installeer dan het nieuwste grafische stuurprogramma en de Windows-updates en start de app opnieuw.',
             reload: 'App opnieuw laden',
             copy: 'Details kopiëren',
             copied: 'Gekopieerd',
