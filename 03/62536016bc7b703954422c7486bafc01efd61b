@@ -1,0 +1,19 @@
+desktop/src/application/update.rs
+  ai_agent 1646-1657,2182,2243-2244,2444,3355,4356,4570,4586-4589
+desktop/src/viewport/controls/combine.rs
+  ai_agent 1898,1901
+desktop/src/updates/tests.rs
+  ai_agent 965-966,979-980
+desktop/src/updates.rs
+  ai_agent 883-884,888,1307
+desktop/src/viewport/editor/save_tests.rs
+  ai_agent 758-782
+desktop/src/workspace/session/tests.rs
+  ai_agent 5616,5635
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "0362536016bc7b703954422c7486bafc01efd61b",
+  "prompts": {}
+}
