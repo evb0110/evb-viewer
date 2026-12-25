@@ -67,7 +67,7 @@ export const DESKTOP_NATIVE_EXTERNAL_INPUTS = [
     'packages/contracts/text_markup_stroke.rs',
     'public/fonts/annotation/**',
     ...shellInputs,
-    'electron/features/agent/t3ModelManifest.json',
+    'packages/contracts/t3ModelManifest.json',
     'scripts/win-system-dll-pattern.sh',
     'scripts/release/windows-pe-dependencies.mjs',
 ] as const satisfies readonly string[];

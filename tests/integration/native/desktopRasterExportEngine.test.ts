@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { decodePng, decodeTiff, type IDecodedTiffFrame } from '@scripts/lib/raster-io-codec.mjs';
 import { PDFDocument, rgb } from 'pdf-lib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
+import { runEngine } from '@scripts/lib/runEngine';
 import { resolveImageExportFormat } from '@pdf-core/imageExportFileName';
 import { readTiffResolutionDpi } from '@pdf-core/tiffEncoding';
 
@@ -74,7 +74,6 @@ describe('desktop evb-engine raster export contract', () => {
     });
 
     afterAll(async () => {
-        await shutdownDesktopEngine();
         if (workDir) {
             rmSync(workDir, { recursive: true, force: true });
         }
@@ -82,7 +81,7 @@ describe('desktop evb-engine raster export contract', () => {
 
     it('writes exactly one DjVu PNG density chunk before image data at 300 DPI', async () => {
         const target = join(workDir, 'djvu-density.png');
-        const result = await runDesktopEngine(
+        const result = await runEngine(
             {
                 kind: 'image-export',
                 options: { source: 'djvu', format: 'png', pageNumbers: [1], desktop: true },
@@ -115,7 +114,7 @@ describe('desktop evb-engine raster export contract', () => {
         for (const fileName of ['page-001.tif', 'chosen.TIF', 'chosen.TIFF']) {
             expect(resolveImageExportFormat(fileName)).toBe('tiff');
             const target = join(suffixDir, fileName);
-            const result = await runDesktopEngine(
+            const result = await runEngine(
                 {
                     kind: 'image-export',
                     options: { source: kind, format: 'tiff', pageNumbers: [1], desktop: true },
@@ -164,7 +163,7 @@ describe('desktop evb-engine raster export contract', () => {
         });
         const inputs = Array.from({ length: 26 }, (_, page) => paths[page % paths.length]!);
         const target = join(workDir, 'whole-book.tif');
-        const result = await runDesktopEngine(
+        const result = await runEngine(
             { kind: 'image-export', options: { source: { rgba: inputs.map(() => size) }, format: 'multipage-tiff', desktop: true } },
             inputs,
             { outputPath: target },
@@ -197,7 +196,7 @@ describe('desktop evb-engine raster export contract', () => {
         const source = join(workDir, 'one-banner.pdf');
         writeFileSync(source, await book.save());
         const target = join(workDir, 'one-banner.tif');
-        const result = await runDesktopEngine(
+        const result = await runEngine(
             { kind: 'image-export', options: { source: 'pdf', format: 'multipage-tiff', desktop: true } },
             [source],
             { outputPath: target },
@@ -209,7 +208,7 @@ describe('desktop evb-engine raster export contract', () => {
 
     it('encodes a 1 by 2 inch PDF page into a 300 by 600 pixel TIFF at 300 DPI', async () => {
         const target = join(workDir, 'pdf-density.tif');
-        const result = await runDesktopEngine(
+        const result = await runEngine(
             {
                 kind: 'image-export',
                 options: { source: 'pdf', format: 'tiff', pageNumbers: [1], desktop: true },
@@ -237,7 +236,7 @@ describe('desktop evb-engine raster export contract', () => {
         async (kind) => {
             const source = kind === 'pdf' ? fivePagePdf : fivePageDjvu;
             const fullPath = join(workDir, `full-${kind}.tif`);
-            const full = await runDesktopEngine(
+            const full = await runEngine(
                 {
                     kind: 'image-export',
                     options: {
@@ -257,7 +256,7 @@ describe('desktop evb-engine raster export contract', () => {
 
             // Derive a two-page budget from the measured full size and verify multi-part splitting.
             const splitPath = join(workDir, `split-${kind}.bin`);
-            const split = await runDesktopEngine(
+            const split = await runEngine(
                 {
                     kind: 'image-export',
                     options: {
@@ -295,7 +294,7 @@ describe('desktop evb-engine raster export contract', () => {
 
             // Desktop mode also produces a valid 5-page TIFF with sorted page numbers.
             const desktopPath = join(workDir, `desktop-book-${kind}.tiff`);
-            const desktopRes = await runDesktopEngine(
+            const desktopRes = await runEngine(
                 {
                     kind: 'image-export',
                     options: {
@@ -337,7 +336,7 @@ describe('desktop evb-engine raster export contract', () => {
         writeFileSync(tiny3x2Raw, tinyPixels);
 
         const multiTiffOut = join(workDir, 'rgba-multi.tif');
-        await runDesktopEngine(
+        await runEngine(
             {
                 kind: 'image-export',
                 options: {
@@ -366,7 +365,7 @@ describe('desktop evb-engine raster export contract', () => {
         expect(Array.from(ifds[1]!.rgba.slice(0, 4))).toEqual([20, 180, 90, 255]);
 
         const pngOut = join(workDir, 'rgba-single.png');
-        await runDesktopEngine(
+        await runEngine(
             {
                 kind: 'image-export',
                 options: {
@@ -392,7 +391,7 @@ describe('desktop evb-engine raster export contract', () => {
         expect(Array.from(decodedPng.data.slice(0, 4))).toEqual([255, 0, 128, 128]);
 
         const jpgOut = join(workDir, 'rgba-single.jpg');
-        await runDesktopEngine(
+        await runEngine(
             {
                 kind: 'image-export',
                 options: {
@@ -410,7 +409,7 @@ describe('desktop evb-engine raster export contract', () => {
         expect(jpgBytes.byteLength).toBeGreaterThan(20);
 
         const tinyTiffOut = join(workDir, 'tiny-3x2.tif');
-        await runDesktopEngine(
+        await runEngine(
             {
                 kind: 'image-export',
                 options: {
@@ -436,7 +435,7 @@ describe('desktop evb-engine raster export contract', () => {
         const policyFixture = resolve(REPO_ROOT, 'tests/fixtures/pdf-raster/policy.pdf');
 
         const cropPngPath = join(workDir, 'crop-export.png');
-        await runDesktopEngine(
+        await runEngine(
             {
                 kind: 'image-export',
                 options: { source: 'pdf', format: 'png', pageNumbers: [1], desktop: true },
@@ -452,7 +451,7 @@ describe('desktop evb-engine raster export contract', () => {
         });
 
         const policyPngPath = join(workDir, 'policy-export.png');
-        await runDesktopEngine(
+        await runEngine(
             {
                 kind: 'image-export',
                 options: { source: 'pdf', format: 'png', pageNumbers: [1], desktop: true },
