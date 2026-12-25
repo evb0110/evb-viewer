@@ -7748,7 +7748,7 @@ mod tests {
 
         // A turn away keeps the match on the picture that stays, until the search closes.
         cx.update(|window, cx| {
-            view.update(cx, |viewer, _| viewer.jump(10));
+            view.update(cx, |viewer, _| viewer.jump(30));
             window.draw(cx).clear(cx);
             view.update(cx, |viewer, _| {
                 assert!(viewer.page_turn_hold.is_some());

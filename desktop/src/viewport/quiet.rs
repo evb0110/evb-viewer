@@ -476,6 +476,8 @@ mod tests {
                 book(viewer, 600, &mut 1000, cx);
                 viewer.zoom = super::super::Zoom::Manual(0.4);
                 viewer.jump(1);
+                // A jump ends the wheel's motion. This is a new one.
+                viewer.wheel = Default::default();
             });
             let mut pages = Vec::new();
             for dy in [0.0, 300.0, 900.0, 1500.0, 1500.0, 900.0] {

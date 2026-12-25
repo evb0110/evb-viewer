@@ -721,13 +721,20 @@ fn a_narrow_split_under_a_drawn_frame_keeps_its_strip_controls_apart(cx: &mut Te
 #[gpui::test]
 fn a_tab_opened_behind_has_its_first_page_ready(cx: &mut TestAppContext) {
     let root = crate::store::testing::scratch("opened-behind");
+    let (wake, _requests) = std::sync::mpsc::sync_channel(1);
     cx.update(|cx| {
-        let options = session::tests::test_session(cx);
+        let mut options = session::tests::test_session(cx);
+        // Enough for a tab kept warm and for read-ahead, whatever this machine has.
+        options.memory = Some(16 << 30);
         let seeds = ["behind.pdf", "front.pdf"].map(|name| {
             let path = root.join(name);
             std::fs::write(&path, format!("%PDF-1.4\n%{name}\n")).unwrap();
             let readers = &cx.global::<Session>().readers;
-            Seed::opened(Ok(readers.inert_pdf_pages(path, vec![PAGE; 3])))
+            Seed::opened(Ok(readers.unanswered_pdf_pages(
+                path,
+                vec![PAGE; 3],
+                wake.clone(),
+            )))
         });
         open(options, seeds.into(), None, cx);
     });
@@ -753,6 +760,7 @@ fn a_tab_opened_behind_has_its_first_page_ready(cx: &mut TestAppContext) {
     };
     view.update(|window, cx| window.draw(cx).clear(cx));
     deliver(&front, &mut view);
+    view.read(|cx| assert!(front.read(cx).painted_a_page_for_test()));
     deliver(&behind.1, &mut view);
     view.read(|cx| assert!(behind.1.read(cx).first_view_ready_for_test()));
 
