@@ -5,6 +5,7 @@
 //! leaves it going.
 use super::{Dialog, Panel, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     field::{self, Field},
     ocr::{
@@ -970,7 +971,6 @@ impl Viewer {
     ) -> AnyElement {
         let pad = |v: f32| px(v * scale);
         let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
-        let subtle_hover: gpui::Hsla = rgba(palette.chrome_subtle_hover).into();
         let name = SharedString::from(format!("{label} {value}"));
         let Some((_, select)) = ocr.choices.iter().find(|(choice, _)| *choice == act) else {
             return div().into_any_element();
@@ -996,7 +996,7 @@ impl Viewer {
                     .gap(pad(tokens::SPACE_6XL))
                     // Stable `--app-compact-list-row-height: 56px` is unscaled px across UI scales.
                     .min_h(px(tokens::COMPACT_LIST_ROW_HEIGHT))
-                    .hover(move |s| s.bg(subtle_hover))
+                    .hover(move |s| s.bg(theme.raised.hover))
                     .when(selected, |s| {
                         s.shadow(inset_focus_ring(
                             theme.primary,
@@ -1066,7 +1066,7 @@ impl Viewer {
             .py(pad(tokens::SPACE_3XL))
             .border_t_1()
             .border_color(theme.border)
-            .hover(move |s| s.bg(theme.hover))
+            .control_states(theme.raised, false)
             .when(selected, |s| {
                 s.aria_active_descendant().shadow(inset_focus_ring(
                     theme.primary,
@@ -1148,7 +1148,7 @@ impl Viewer {
             .size(pad(26.0))
             .icon_size(pad(tokens::ICON_SIZE_SM))
             .icon_color(theme.muted)
-            .hover_bg(theme.hover)
+            .states(theme.raised)
             .hover_fg(theme.strong)
             .on_click(move |_, window, cx| {
                 entity.update(cx, |viewer, cx| {
@@ -1819,9 +1819,7 @@ impl Viewer {
                                     .rounded(pad(tokens::CONTROL_RADIUS))
                                     .text_size(pad(tokens::TEXT_SIZE_KICKER))
                                     .text_color(theme.muted)
-                                    .hover(move |s| {
-                                        s.bg(theme.row_action_hover).text_color(theme.strong)
-                                    })
+                                    .control_states(theme.row.lifting(theme.strong), false)
                                     .when(promote_selected, |s| {
                                         s.aria_active_descendant().shadow(inset_focus_ring(
                                             theme.primary,
@@ -1854,7 +1852,7 @@ impl Viewer {
                                     .size(pad(tokens::SPACE_17XL))
                                     .icon_size(pad(tokens::ICON_SIZE_SM))
                                     .icon_color(theme.muted)
-                                    .hover_bg(theme.row_action_hover)
+                                    .states(theme.row)
                                     .hover_fg(theme.strong)
                                     .on_click(move |_, window, cx| {
                                         entity.update(cx, |viewer, cx| {
@@ -1894,7 +1892,6 @@ impl Viewer {
                     let reveal = ocr.reveal_language.replace(false);
                     let mut child_index = 0;
                     let mut any = false;
-                    let subtle_hover = rgba(palette.chrome_subtle_hover);
                     for (group, heading_key) in [
                         (Group::Installed, "ocr.languagePicker.groups.installed"),
                         (Group::Missing, "ocr.languageModelState.missing"),
@@ -1959,7 +1956,7 @@ impl Viewer {
                                     .py(pad(tokens::SPACE_SM))
                                     .rounded(pad(tokens::RADIUS_XS))
                                     .when(!item.disabled, |row| {
-                                        row.hover(move |s| s.bg(subtle_hover))
+                                        row.hover(move |s| s.bg(theme.raised.hover))
                                     })
                                     .when(row_selected, |row| {
                                         row.aria_active_descendant().shadow(inset_focus_ring(

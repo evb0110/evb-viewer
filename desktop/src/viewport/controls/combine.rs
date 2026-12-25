@@ -9,6 +9,7 @@
 //! Drag-and-drop from the OS file manager adds files directly to the queue.
 use super::{Viewer, settings_page::StartRailSection, status_bar::format_bytes};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     application::update,
     engine::Error,
@@ -907,11 +908,11 @@ impl Viewer {
         } else {
             choose_btn = choose_btn
                 .keyboard_control(theme)
-                .hover(move |s| {
+                .map(|btn| {
                     if choose_primary {
-                        s.bg(primary_hover).border_color(primary_hover)
+                        btn.hover(move |s| s.bg(primary_hover).border_color(primary_hover))
                     } else {
-                        s.bg(theme.hover)
+                        btn.control_states(theme.raised, false)
                     }
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1055,7 +1056,7 @@ impl Viewer {
                 if enabled {
                     b = b
                         .keyboard_control(theme)
-                        .hover(move |s| s.bg(theme.hover))
+                        .control_states(theme.raised, false)
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
                 } else {
                     b = b
@@ -1187,7 +1188,7 @@ impl Viewer {
                         if enabled {
                             b = b
                                 .keyboard_control(theme)
-                                .hover(move |s| s.bg(theme.row_action_hover))
+                                .control_states(theme.row, false)
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
                                 });
@@ -1318,8 +1319,7 @@ impl Viewer {
                         )
                     })
                     .when(is_dragging, |s| s.bg(theme.overlay).opacity(0.85))
-                    .when(selected && !is_dragging, |s| s.bg(theme.hover))
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.raised, selected && !is_dragging)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |viewer, _: &MouseDownEvent, _, cx| {
@@ -1533,7 +1533,7 @@ impl Viewer {
                     .border_color(theme.border)
                     .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                     .text_color(theme.text)
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.raised, false)
                     .children(icon_svg("ph:x", 14.0 * scale, theme.text))
                     .child(label)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

@@ -10,6 +10,7 @@ use super::{
     },
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::ui::swatch;
 use crate::{
     assistant::{
@@ -666,11 +667,11 @@ fn action_button(
         let key_act = on_activate.clone();
         btn = btn
             .keyboard_control(theme)
-            .hover(move |s| {
+            .map(|btn| {
                 if primary {
-                    s.bg(primary_hover).border_color(primary_hover)
+                    btn.hover(move |s| s.bg(primary_hover).border_color(primary_hover))
                 } else {
-                    s.bg(theme.hover)
+                    btn.control_states(theme.raised, false)
                 }
             })
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -711,13 +712,13 @@ fn compact_button(
             gpui::transparent_black(),
             theme.text,
             theme.strong_border,
-            theme.hover,
+            theme.raised.hover,
         ),
         ButtonLook::Ghost => (
             gpui::transparent_black(),
             theme.text,
             gpui::transparent_black(),
-            theme.hover,
+            theme.raised.hover,
         ),
         ButtonLook::Primary => (
             theme.primary,
@@ -995,7 +996,7 @@ fn render_assistant_band(
             })
             .when(layout.editable, |d| {
                 d.keyboard_control(theme)
-                    .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                    .control_states(theme.raised.lifting(theme.text), false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_, window, cx| open_add(window, cx))
             }),
@@ -1145,8 +1146,7 @@ fn render_rail_row(
         .pr(px(tokens::SPACE_9XL * scale))
         .border_b_1()
         .border_color(theme.border.opacity(0.55))
-        .when(selected, |d| d.bg(theme.selected))
-        .when(!selected, |d| d.hover(move |s| s.bg(theme.hover)))
+        .control_states(theme.bar, selected)
         .child(
             div()
                 .id(("settings-provider-row", index))
@@ -1648,7 +1648,7 @@ fn render_status_section(
         .border_color(theme.border)
         .map(|d| match color.and_then(provider_icon::accent_colors) {
             Some((fill, _)) => d.bg(fill),
-            None => d.hover(move |s| s.bg(theme.hover)).child(
+            None => d.control_states(theme.raised, false).child(
                 svg()
                     .path("ph:plus")
                     .size(px(tokens::ICON_SIZE_SM * scale))
@@ -2640,12 +2640,8 @@ fn render_add_form(
                 } else {
                     theme.border
                 })
-                .bg(if selected {
-                    rgba(palette.choice_selected_bg).into()
-                } else {
-                    theme.chrome
-                })
-                .when(!selected, |d| d.hover(move |s| s.bg(theme.elevated)))
+                .bg(theme.chrome)
+                .control_states(theme.raised, selected)
                 .on_click(move |_, window, cx| choose(window, cx))
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
                     let count = Driver::ALL.len();

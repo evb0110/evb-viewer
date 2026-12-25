@@ -11,6 +11,7 @@ mod settings_providers;
 
 use super::{super::editor::SWATCHES, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     application::update,
     crash_report::Consent,
@@ -593,7 +594,7 @@ fn settings_button(
         .text_color(theme.text);
     if enabled {
         btn.keyboard_control(theme)
-            .hover(move |s| s.bg(theme.hover))
+            .control_states(theme.raised, false)
             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                 window.prevent_default()
             })
@@ -811,16 +812,16 @@ impl Viewer {
                     !disabled && id != "start-rail-combine",
                     crate::ui::navigation_cursor,
                 )
-                .when(is_active, |d| {
-                    d.bg(theme.selected).text_color(theme.primary)
-                })
-                .when(!is_active, |d| {
-                    d.text_color(rail_item_fg)
-                        .hover(move |s| s.bg(theme.hover).text_color(theme.text))
-                })
+                .text_color(rail_item_fg)
+                .when(is_active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .control_states(theme.bar.lifting(theme.text), is_active)
                 .child(
                     svg()
-                        .path(icon)
+                        .path(if is_active {
+                            crate::shell::icons::on(icon)
+                        } else {
+                            icon
+                        })
                         .size(px(tokens::ICON_SIZE_LG * scale))
                         .flex_none()
                         .text_color(icon_color),
