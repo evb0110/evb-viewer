@@ -1,0 +1,9 @@
+desktop/src/viewport/controls/status_bar.rs
+  ai_agent 17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e63cd2805f9e8d3a450f8f99faa5ad09fcd0a22c",
+  "prompts": {}
+}
