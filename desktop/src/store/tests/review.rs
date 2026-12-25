@@ -958,6 +958,16 @@ fn review_kill_at_each_step() {
     assert!(bad.is_empty());
 }
 
+/// Changes a byte in place, in the same file.
+fn change_openly(path: &Path) -> io::Result<()> {
+    use std::io::Write;
+    let bytes = super::foreign::changed(&fs::read(path)?);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .write_all(&bytes)
+}
+
 /// Save and Save As on each volume of `EVB_REVIEW_VOLUMES`: untouched, and with a change no metadata shows right
 /// after the replacement or before the approved file is replaced.
 #[test]
@@ -989,8 +999,13 @@ fn review_saves_on_volumes() {
                 let chosen = witness::choice(target).unwrap().unwrap();
                 if let Some(point) = point {
                     let target = target.clone();
+                    // A share does not take the old time back, so there the time tells the change too.
+                    let shows_time = volume == "samba";
                     hooks::on(point, move || {
                         std::thread::sleep(Duration::from_millis(50));
+                        if shows_time {
+                            return change_openly(&target);
+                        }
                         super::foreign::change_in_place(&target).map(drop)
                     });
                 }

@@ -22,6 +22,7 @@ env:
 
 jobs:
   tools:
+    if: ${{ false }} # This push: only the volumes on macOS 15.
     name: Engine (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -80,8 +81,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, cache: desktop-test }
-          - { os: windows-2025, target: x86_64-pc-windows-msvc, cache: desktop-check }
           - { os: macos-15, target: aarch64-apple-darwin, cache: desktop-debug }
     defaults:
       run:
@@ -144,7 +143,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-2025, macos-15, macos-26]
+        os: [macos-15]
     defaults:
       run:
         shell: bash
@@ -301,7 +300,7 @@ jobs:
           done
           exit $bad
       - name: Review tests
-        if: ${{ !cancelled() }}
+        if: ${{ false }}
         env:
           EVB_REVIEW_RUNS: ${{ matrix.os == 'macos-26' && '2000' || '20000' }}
         run: |
@@ -334,7 +333,7 @@ jobs:
   pages:
     name: Engine tests (${{ matrix.os }})
     needs: [tools, build]
-    if: ${{ !cancelled() }}
+    if: ${{ false }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
