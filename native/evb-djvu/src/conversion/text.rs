@@ -161,6 +161,8 @@ fn in_line(zone: &TextZoneInfo) -> bool {
 struct Stored {
     size: [f64; 2],
     rotation: u16,
+    /// The page holds right-to-left text.
+    rtl: bool,
 }
 
 impl Stored {
@@ -175,30 +177,35 @@ impl Stored {
         turned(placed(raw, self.size), self.size, self.upright(angle))
     }
 
+    /// Whether the text runs from right to left. `None`: it does not tell. Numbers follow the text
+    /// around them, so they tell only on a page without right-to-left text.
+    fn direction(self, text: &str) -> Option<bool> {
+        if text.chars().any(char::is_alphabetic) {
+            Some(right_to_left(text))
+        } else {
+            (!self.rtl && text.chars().any(char::is_numeric)).then_some(false)
+        }
+    }
+
     /// How often the next word or letter of the line stands where it would if the line ran at 0,
-    /// 90, 180 or 270 degrees counterclockwise on the displayed page.
+    /// 90, 180 or 270 degrees counterclockwise on the displayed page. Only neighbours that run in
+    /// one direction count: where the direction changes, their places say nothing of the page.
     fn votes(self, line: &[TextZoneInfo]) -> [usize; 4] {
-        let script = |text: &str| {
-            let letters = text.chars().any(char::is_alphanumeric);
-            letters.then(|| right_to_left(text))
-        };
         let parts: Vec<_> = line
             .iter()
-            .filter(|zone| in_line(zone) && !zone.text.trim().is_empty())
-            .map(|zone| {
+            .filter(|zone| in_line(zone))
+            .filter_map(|zone| {
+                let rtl = self.direction(&zone.text)?;
                 let [left, top, right, bottom] = self.rect(zone, 0);
-                let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
-                (script(&zone.text), middle)
+                Some((rtl, [(left + right) / 2.0, (top + bottom) / 2.0]))
             })
             .collect();
-        let rtl = parts.iter().filter(|part| part.0 == Some(true)).count() * 2 > parts.len();
         let mut votes = [0; 4];
         for (one, next) in parts.iter().zip(parts.iter().skip(1)) {
-            // Two Latin words in a Hebrew line follow each other to the right.
-            let rtl = match (one.0, next.0) {
-                (Some(one), Some(next)) if one == next => one,
-                _ => rtl,
-            };
+            let rtl = one.0;
+            if rtl != next.0 {
+                continue;
+            }
             let (right, down) = (next.1[0] - one.1[0], next.1[1] - one.1[1]);
             if right == 0.0 && down == 0.0 {
                 continue;
@@ -287,6 +294,7 @@ fn lines(page: &PageText, rotation: u16) -> Vec<SourceLine> {
     let stored = Stored {
         size: [f64::from(page.page_width), f64::from(page.page_height)],
         rotation,
+        rtl: right_to_left(&page.text),
     };
     let groups: Vec<&[TextZoneInfo]> = page
         .zones
