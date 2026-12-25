@@ -29,6 +29,7 @@ use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::Error,
     field,
+    pilot_edit::combine::LostText,
     shell::{
         self,
         catalog::Command,
@@ -45,6 +46,7 @@ use crate::{
     viewport::{
         ChoiceRow, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput, TabSeed,
         TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier, resolve_tab_lifecycle,
+        text_lost_in_files,
     },
 };
 use futures::channel::oneshot;
@@ -1679,19 +1681,12 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    fn push_djvu_source_text_omitted(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        let message = cx
-            .global::<Settings>()
-            .active
-            .strings
-            .text("djvu.sourceTextOmitted");
-        // The remaining sentences describe a standalone conversion.
-        let message = message
-            .split_inclusive(". ")
-            .next()
-            .unwrap_or(message)
-            .trim_end();
-        let item = ui::ToastItem::new(id, ui::ToastTone::Warning, format!("DjVu · {message}"));
+    fn push_djvu_text_lost(&mut self, id: &'static str, lost: &[LostText], cx: &mut Context<Self>) {
+        if lost.is_empty() {
+            return;
+        }
+        let message = text_lost_in_files(lost, &cx.global::<Settings>().active.strings);
+        let item = ui::ToastItem::new(id, ui::ToastTone::Warning, message);
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 
@@ -2461,15 +2456,13 @@ impl WorkspaceWindow {
             }
             TabEvent::OpenDocument {
                 document,
-                source_text_not_preserved,
+                text_lost,
             } => {
                 self.open_shared(document.clone(), None, window, cx);
-                if *source_text_not_preserved {
-                    self.push_djvu_source_text_omitted("combine-djvu-text", cx);
-                }
+                self.push_djvu_text_lost("combine-djvu-text", text_lost, cx);
             }
-            TabEvent::DjvuSourceTextOmitted => {
-                self.push_djvu_source_text_omitted("insert-djvu-text", cx);
+            TabEvent::DjvuTextLost(lost) => {
+                self.push_djvu_text_lost("insert-djvu-text", lost, cx);
             }
             TabEvent::OpenView {
                 document,

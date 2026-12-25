@@ -161,7 +161,7 @@ pub struct Committed {
     pages: Vec<PageBox>,
     metadata: crate::history::metadata::Metadata,
     equalized: Option<EqualizeOutcome>,
-    source_text_not_preserved: bool,
+    text_lost: Vec<super::combine::LostText>,
 }
 
 pub struct PagesDone {
@@ -174,7 +174,7 @@ pub struct PagesDone {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Paged {
     Done {
-        source_text_not_preserved: bool,
+        text_lost: Vec<super::combine::LostText>,
     },
     /// The engine found nothing to change (a crop removal on uncropped pages).
     Unchanged,
@@ -289,7 +289,7 @@ impl PilotEdit {
             pages,
             metadata,
             equalized,
-            source_text_not_preserved,
+            text_lost,
         } = committed;
         let map = Arc::new(map);
         let history = Arc::make_mut(&mut self.history);
@@ -313,9 +313,7 @@ impl PilotEdit {
                 changed: true,
                 outcome,
             },
-            None => Paged::Done {
-                source_text_not_preserved,
-            },
+            None => Paged::Done { text_lost },
         })
     }
 
@@ -641,7 +639,10 @@ impl PageTicket {
             }
             _ => None,
         };
-        let source_text_not_preserved = insertion.as_ref().is_some_and(|(_, _, omitted)| *omitted);
+        let text_lost = insertion
+            .as_ref()
+            .map(|(_, _, lost)| lost.clone())
+            .unwrap_or_default();
         let (batched_jobs, extra, map) = jobs(
             &op,
             count,
@@ -741,7 +742,7 @@ impl PageTicket {
                         pages: next_pages,
                         metadata: read_metadata,
                         equalized,
-                        source_text_not_preserved,
+                        text_lost,
                     }),
                     equalized,
                 ))

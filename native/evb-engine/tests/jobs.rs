@@ -91,8 +91,9 @@ fn combine_reports_lost_djvu_text_only_when_requested_and_present() {
     let source = |file: &str| root.join("tests/fixtures/djvu/sources").join(file);
     let damaged = std::env::temp_dir().join(format!("evb-lost-text-{}.djvu", std::process::id()));
     fs::write(&damaged, damaged_text()).unwrap();
+    let named = json!([{ "input": 2, "pages": [1] }]);
     for (djvu, request_report, expected) in [
-        (Some(&damaged), true, Some(&Value::Bool(true))),
+        (Some(&damaged), true, Some(&named)),
         (Some(&damaged), false, None),
         // Text the PDF keeps is not lost.
         (Some(&source("search-marker.djvu")), true, None),
@@ -123,7 +124,7 @@ fn combine_reports_lost_djvu_text_only_when_requested_and_present() {
         .unwrap();
         assert_eq!(event["type"], "result", "{event}");
         assert_eq!(
-            event["result"]["report"].get("sourceTextNotPreserved"),
+            event["result"]["report"].get("sourceTextLost"),
             expected,
             "{djvu:?}, report requested: {request_report}"
         );

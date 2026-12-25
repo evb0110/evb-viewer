@@ -11,6 +11,7 @@ use crate::{
         self,
         docx::{Outcome, Request},
     },
+    pilot_edit::combine::LostText,
     shell::{
         catalog::{Command, Strings},
         commands::Action,
@@ -627,6 +628,20 @@ fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
         &strings.count("djvu.textLostPages", pages.len()),
         &[("pages", listed)],
     )
+}
+
+/// The same for documents made of several files: one line for each file that lost text.
+pub(crate) fn text_lost_in_files(lost: &[LostText], strings: &Strings) -> String {
+    const NAMED: usize = 5;
+    let mut lines: Vec<String> = lost
+        .iter()
+        .take(NAMED)
+        .map(|lost| format!("{}: {}", lost.file, text_lost_message(&lost.pages, strings)))
+        .collect();
+    if lost.len() > NAMED {
+        lines.push("…".into());
+    }
+    lines.join("\n")
 }
 
 /// Formats the omitted-annotation / layout warning copy shared between the
@@ -2021,6 +2036,16 @@ fn lost_text_is_named_by_page_in_every_language() {
         text_lost_message(&[7], &english),
         "Text was not kept on 1 page: 7."
     );
+    let file = |name: &str, pages: &[u32]| LostText {
+        file: name.into(),
+        pages: pages.to_vec(),
+    };
+    assert_eq!(
+        text_lost_in_files(&[file("a.djvu", &[7]), file("b.djvu", &[1, 2])], &english),
+        "a.djvu: Text was not kept on 1 page: 7.\nb.djvu: Text was not kept on 2 pages: 1, 2."
+    );
+    let files = vec![file("a.djvu", &[7]); 9];
+    assert_eq!(text_lost_in_files(&files, &english).lines().count(), 6);
     let many: Vec<u32> = (1..=25).collect();
     assert!(text_lost_message(&many, &english).ends_with("19, 20 and 5 more."));
     for locale in ["de", "es", "fr", "it", "nl", "pt", "pt-BR", "ru"] {

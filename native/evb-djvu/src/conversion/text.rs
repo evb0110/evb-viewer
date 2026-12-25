@@ -101,7 +101,10 @@ fn shown(raw: [f64; 4], [w, h]: [f64; 2], rotation: u16) -> [f64; 4] {
 fn words(row: &str, [left, top, right, bottom]: [f64; 4]) -> Vec<SourceWord> {
     let letters = row.chars().count().max(1) as f64;
     let upwards = stands([left, top, right, bottom], row);
-    let mirrored = right_to_left(row);
+    // One word of the other direction does not turn the line. The writer of the layer decides alike.
+    let all = row.split_whitespace().count();
+    let turned = row.split_whitespace().filter(|word| right_to_left(word));
+    let mirrored = turned.count() * 2 > all;
     let mut out: Vec<SourceWord> = Vec::new();
     let mut at = 0;
     for part in row.split(char::is_whitespace) {
@@ -295,6 +298,27 @@ mod tests {
         let right = lines(&page("אב גד", &[("line", 1, "אב גד", [0, 0, 500, 100])]), 0);
         assert_eq!(read_back(&right), ["אב גד"]);
         assert_eq!(right[0].words[0].rect, [300.0, 500.0, 500.0, 600.0]);
+    }
+
+    #[test]
+    fn a_line_runs_in_the_direction_of_most_of_its_words() {
+        let places = |row: &str| -> Vec<(String, f64)> {
+            let lines = lines(&page(row, &[("line", 1, row, [0, 0, 800, 100])]), 0);
+            assert_eq!(read_back(&lines), [row]);
+            let words = lines[0].words.iter();
+            words
+                .map(|word| (word.text.clone(), word.rect[0]))
+                .collect()
+        };
+        let at = |word: &str, left: f64| (word.to_owned(), left);
+        assert_eq!(
+            places("ab אב cd"),
+            [at("ab", 0.0), at("אב", 300.0), at("cd", 600.0)]
+        );
+        assert_eq!(
+            places("אב ab גד"),
+            [at("אב", 600.0), at("ab", 300.0), at("גד", 0.0)]
+        );
     }
 
     #[test]

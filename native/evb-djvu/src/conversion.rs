@@ -151,14 +151,14 @@ pub fn convert_to_file(
 }
 
 /// `convert` of a job's single-file input `index` into its scratch file `name`, written page by
-/// page so the PDF is never held in memory.
+/// page so the PDF is never held in memory. Gives the pages whose text was lost.
 pub fn convert_part(
     host: &impl Host,
     index: usize,
     name: &str,
     draw: DrawText,
     progress: impl FnMut(u32, u32) -> bool,
-) -> Result<bool> {
+) -> Result<Vec<u32>> {
     let mut writer: Box<dyn Write + '_> = Box::new(std::io::sink());
     let result = run(
         &host.input(index)?,
@@ -175,7 +175,7 @@ pub fn convert_part(
         host.workers(),
         decoded_batch_budget(host.memory_mb()),
     )?;
-    Ok(result.source_text_not_preserved)
+    Ok(result.source_text_lost_pages)
 }
 
 /// Components are the DIRM IDs of already authorized snapshots, never paths.

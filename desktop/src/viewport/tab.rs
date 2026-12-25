@@ -11,7 +11,7 @@ use crate::{
     field::{self, Field},
     layout::{Anchor, ViewMode},
     ledger::Tier,
-    pilot_edit::NoteDraft,
+    pilot_edit::{NoteDraft, combine::LostText},
     shell::{
         commands::{Action, Origin},
         settings::{PreferenceEdit, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings},
@@ -297,10 +297,10 @@ pub enum TabEvent {
     /// An explicit command such as Combine opens its result in front.
     OpenDocument {
         document: Entity<SharedDocument>,
-        source_text_not_preserved: bool,
+        text_lost: Vec<LostText>,
     },
-    /// A committed Insert converted a DjVu whose embedded text was not carried over.
-    DjvuSourceTextOmitted,
+    /// A committed Insert converted a DjVu whose text was not kept in full.
+    DjvuTextLost(Vec<LostText>),
     /// Another view of this tab's document opens beside it, at `view`'s place.
     OpenView {
         document: Option<Entity<SharedDocument>>,
