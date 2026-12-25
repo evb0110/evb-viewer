@@ -2663,6 +2663,7 @@ export default {
                 '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Você pode abri-lo novamente em Arquivos Recentes.',
             unsavedWorkKeptDescription:
                 'Não foi possível abrir as alterações não salvas em {fileName}. Elas não foram excluídas. Estão em {path}, e o aplicativo tentará novamente na próxima inicialização.',
+            openedAsLastSaved: 'O documento foi aberto como foi salvo pela última vez.',
             workingCopyLostTitle: 'Alterações não salvas não encontradas',
             workingCopyLostDescription:
                 'As alterações não salvas em {fileName} estão em uma cópia de trabalho que não existe ou não pôde ser lida neste computador, por isso o documento foi aberto como foi salvo pela última vez. Elas são mantidas para uma próxima inicialização que encontre a cópia de trabalho.',

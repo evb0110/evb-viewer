@@ -341,6 +341,35 @@ pub fn list(dir: &Path) -> io::Result<Vec<String>> {
     }
 }
 
+/// An error together with the folder the user has to look at.
+#[derive(Debug)]
+struct Located {
+    folder: PathBuf,
+    error: io::Error,
+}
+
+impl std::fmt::Display for Located {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for Located {}
+
+/// Keeps the first folder: the place closest to the failure knows best.
+pub(crate) fn at(folder: &Path, error: io::Error) -> io::Error {
+    if folder_of(&error).is_some() {
+        return error;
+    }
+    let folder = folder.to_owned();
+    io::Error::new(error.kind(), Located { folder, error })
+}
+
+pub(crate) fn folder_of(error: &io::Error) -> Option<&Path> {
+    let located = error.get_ref()?.downcast_ref::<Located>()?;
+    Some(&located.folder)
+}
+
 pub fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }

@@ -213,7 +213,10 @@ impl Instance {
             .ok();
         // Electron looks for the endpoint before it respects the profile claim.
         #[cfg(unix)]
-        let listener = Some(listener?);
+        let listener = Some(listener.map_err(|error| {
+            let temporary = owner.endpoint.ancestors().nth(2);
+            fsio::at(temporary.expect("the endpoint has a folder"), error)
+        })?);
         // The native instance lock serializes native launches. Installed builds
         // must also exclude the outgoing client before loading any settings.
         if installed {

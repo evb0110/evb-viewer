@@ -437,7 +437,8 @@ fn a_foreign_file_in_the_store_is_skipped_and_kept() {
     assert_eq!(copy.files(), before);
     // A directory with such a name is not known to be harmless.
     fs::create_dir(copy.root.join("documents/not a document")).unwrap();
-    assert!(copy.start().is_err());
+    let error = copy.start().err().unwrap();
+    assert_eq!(fsio::folder_of(&error), copy.root.parent());
 }
 
 #[cfg(unix)]

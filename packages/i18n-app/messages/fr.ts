@@ -2683,6 +2683,7 @@ export default {
                 '{fileName} a arrêté la visionneuse pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
             unsavedWorkKeptDescription:
                 'Les modifications non enregistrées de {fileName} n’ont pas pu être ouvertes. Elles n’ont pas été supprimées. Elles sont conservées dans {path}, et l’application réessaiera au prochain démarrage.',
+            openedAsLastSaved: 'Le document a été ouvert dans sa dernière version enregistrée.',
             workingCopyLostTitle: 'Modifications non enregistrées introuvables',
             workingCopyLostDescription:
                 'Les modifications non enregistrées de {fileName} se trouvent dans une copie de travail absente de cet ordinateur ou qui n’a pas pu être lue ; le document a donc été ouvert dans sa dernière version enregistrée. Elles sont conservées pour un prochain démarrage qui retrouvera la copie de travail.',

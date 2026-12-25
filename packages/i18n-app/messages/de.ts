@@ -2701,6 +2701,7 @@ export default {
                 '{fileName} hat die Anzeige beim Öffnen beendet und wurde deshalb nicht wieder geöffnet. Sie können es über „Zuletzt verwendete Dateien“ erneut öffnen.',
             unsavedWorkKeptDescription:
                 'Die ungespeicherten Änderungen an {fileName} konnten nicht geöffnet werden. Sie wurden nicht gelöscht. Sie liegen in {path}, und die App versucht es beim nächsten Start erneut.',
+            openedAsLastSaved: 'Das Dokument wurde im zuletzt gespeicherten Stand geöffnet.',
             workingCopyLostTitle: 'Ungespeicherte Änderungen nicht gefunden',
             workingCopyLostDescription:
                 'Die ungespeicherten Änderungen an {fileName} liegen in einer Arbeitskopie, die auf diesem Computer fehlt oder nicht gelesen werden konnte, daher wurde das Dokument im zuletzt gespeicherten Stand geöffnet. Diese Änderungen bleiben für einen späteren Start erhalten, der die Arbeitskopie findet.',

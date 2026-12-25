@@ -1,6 +1,7 @@
 //! A startup error can precede GPUI or leave it without a window to prompt in.
 use crate::{
     shell::catalog::{Strings, language},
+    store::fsio,
     workspace::session::Trace,
 };
 use std::{io, path::Path};
@@ -37,13 +38,23 @@ fn describe(strings: &Strings, error: &io::Error) -> String {
         PermissionDenied | ReadOnlyFilesystem => "errors.runtime.startupNoAccess",
         _ => "errors.runtime.startupFailed",
     };
-    let folder = super::profile_root()
-        .map(|profile| profile.display().to_string())
+    let folder = fsio::folder_of(error)
+        .map(Path::to_owned)
+        .or_else(|| super::profile_root().ok())
+        .map(|folder| present(&folder).display().to_string())
         .unwrap_or_default();
     format!(
         "{}\n\n{error}",
         strings.text(key).replace("{path}", &folder)
     )
+}
+
+/// The user cannot change a folder that is not there, only the one that refuses it.
+fn present(folder: &Path) -> &Path {
+    folder
+        .ancestors()
+        .find(|path| path.symlink_metadata().is_ok())
+        .unwrap_or(folder)
 }
 
 impl Failure {
@@ -201,6 +212,16 @@ mod tests {
             }
             assert_eq!(texts.len(), 4, "{code}");
         }
+        // The folder that refused is named, or the one that does not let it be made.
+        let base = crate::store::testing::scratch("refused");
+        for folder in [base.clone(), base.join("missing").join("store")] {
+            let error = fsio::at(&folder, io::ErrorKind::PermissionDenied.into());
+            let error = fsio::at(Path::new("/later"), error);
+            let text = describe(&Strings::default(), &error);
+            let named = text.lines().next().unwrap();
+            assert!(named.ends_with(&*base.to_string_lossy()), "{text}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
         assert_eq!(language_in(b"\0\0"), None);
         let german = Strings::new(language_in(br#"{"locale":"de"}"#).unwrap());
         assert!(describe(&german, &io::ErrorKind::Other.into()).starts_with("Die App"));

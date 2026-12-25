@@ -2666,6 +2666,7 @@ export default {
                 '{fileName} liet de viewer stoppen tijdens het openen en is daarom niet opnieuw geopend. Je kunt het opnieuw openen via Recente bestanden.',
             unsavedWorkKeptDescription:
                 'De niet-opgeslagen wijzigingen in {fileName} konden niet worden geopend. Ze zijn niet verwijderd. Ze staan in {path} en de app probeert het bij de volgende start opnieuw.',
+            openedAsLastSaved: 'Het document is geopend zoals het het laatst is opgeslagen.',
             workingCopyLostTitle: 'Niet-opgeslagen wijzigingen niet gevonden',
             workingCopyLostDescription:
                 'De niet-opgeslagen wijzigingen in {fileName} staan in een werkkopie die op deze computer ontbreekt of niet kon worden gelezen, dus het document is geopend zoals het het laatst is opgeslagen. Ze blijven bewaard voor een latere start die de werkkopie vindt.',

@@ -1324,7 +1324,47 @@ fn an_unreadable_draft_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAp
     let manifest = draft.join(crate::store::manifest::MANIFEST_NAME);
     std::fs::write(&manifest, b"{ not json").unwrap();
 
+    // A second one belongs to a tab with a file.
+    let named = store_dir.join("documents").join("named");
+    std::fs::create_dir_all(&named).unwrap();
+    std::fs::write(
+        named.join(crate::store::manifest::MANIFEST_NAME),
+        b"{ not json",
+    )
+    .unwrap();
+
     let store = Store::open(&store_dir).unwrap();
+    let tab = checkpoint::TabState {
+        tab_id: "tab".into(),
+        pane_id: Some("pane".into()),
+        file_name: Some("report.pdf".into()),
+        source_ref: Some(root.join("report.pdf").to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let window = Stored {
+        directories: [("tab".to_owned(), "named".to_owned())].into(),
+        workspace: checkpoint::Workspace {
+            native_placement: None,
+            version: 1,
+            captured_at: 1,
+            active_pane_id: Some("pane".into()),
+            active_tab_id: Some("tab".into()),
+            layout: Some(
+                serde_json::from_value(json!({"type": "leaf", "paneId": "pane"})).unwrap(),
+            ),
+            panes: vec![checkpoint::PaneState {
+                pane_id: "pane".into(),
+                tab_ids: vec!["tab".into()],
+                active_tab_id: Some("tab".into()),
+            }],
+            tabs: vec![tab],
+            not_reopened: None,
+            restoring: false,
+        },
+    };
+    Checkpoints::new(store.clone())
+        .write("window-one", &window)
+        .unwrap();
     let options = cx.update(|cx| {
         cx.set_global(Settings::load(Some(&root)));
         crate::application::install_test_workspace(cx);
@@ -1360,13 +1400,18 @@ fn an_unreadable_draft_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAp
             .flat_map(|handle| handle.read(cx).unwrap().notice_texts())
             .collect::<Vec<_>>()
     });
-    let folder = draft.display().to_string();
-    assert!(
-        notices
+    for (folder, name, saved) in [
+        (&draft, "Recovered document.pdf", false),
+        (&named, "report.pdf", true),
+    ] {
+        let folder = folder.display().to_string();
+        let text = notices
             .iter()
-            .any(|text| text.contains(&folder) && text.contains("Recovered document.pdf")),
-        "expected the folder of the draft in {notices:?}"
-    );
+            .find(|text| text.contains(&folder))
+            .unwrap_or_else(|| panic!("no notice names {folder}: {notices:?}"));
+        assert!(text.contains(name), "{text}");
+        assert_eq!(text.contains("as last saved"), saved, "{text}");
+    }
     assert_eq!(std::fs::read(manifest).unwrap(), b"{ not json");
     std::fs::remove_dir_all(root).unwrap();
 }

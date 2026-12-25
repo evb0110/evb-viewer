@@ -2664,6 +2664,7 @@ export default {
                 '{fileName} ha arrestato il visualizzatore durante l’apertura, quindi non è stato riaperto. Puoi riaprirlo da File recenti.',
             unsavedWorkKeptDescription:
                 'Non è stato possibile aprire le modifiche non salvate a {fileName}. Non sono state eliminate. Sono conservate in {path} e l’app riproverà al prossimo avvio.',
+            openedAsLastSaved: 'Il documento è stato aperto com’era all’ultimo salvataggio.',
             workingCopyLostTitle: 'Modifiche non salvate non trovate',
             workingCopyLostDescription:
                 'Le modifiche non salvate a {fileName} sono in una copia di lavoro che manca o non è stato possibile leggere su questo computer, quindi il documento è stato aperto com’era all’ultimo salvataggio. Vengono conservate per un avvio successivo che trovi la copia di lavoro.',

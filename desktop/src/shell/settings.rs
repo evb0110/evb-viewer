@@ -893,6 +893,14 @@ pub(crate) fn quarantine_corrupt_file(path: &Path) -> io::Result<PathBuf> {
     unreachable!("attempt counter is unbounded")
 }
 
+/// Stands in for settings that cannot be read and are never written back. The
+/// user may have refused what is on by default, so unreadable means no consent.
+fn unreadable() -> Value {
+    json!({
+        "usageCountEnabled": false,
+    })
+}
+
 impl Settings {
     /// Non-mutating schema predicate shared with the one-time Stable importer: accepts a JSON
     /// object whose optional `version` is a non-negative integer no newer than `VERSION`.
@@ -920,7 +928,7 @@ impl Settings {
                 return Self::from_state(
                     profile,
                     path,
-                    json!({}),
+                    unreadable(),
                     None,
                     Some("errors.settings.storageUnavailable"),
                     Some(detail),
@@ -966,7 +974,7 @@ impl Settings {
                 Self::from_state(
                     profile,
                     path,
-                    json!({}),
+                    unreadable(),
                     Some(bytes),
                     Some("errors.settings.load"),
                     Some(detail),
@@ -1596,6 +1604,8 @@ mod tests {
         fs::create_dir(&file).unwrap();
         let unreadable = Settings::load(Some(&dir));
         assert!(!unreadable.writable);
+        assert!(!unreadable.active.usage_count, "no consent can be read");
+        assert!(!crate::assistant::usage::State::from_settings(&unreadable.data).enabled);
         assert_eq!(unreadable.error, Some("errors.settings.storageUnavailable"));
         assert_eq!(
             unreadable.startup_notice,

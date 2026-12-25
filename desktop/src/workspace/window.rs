@@ -147,11 +147,16 @@ pub fn seeds(
                 notice: directory.and_then(|d| Some((d, *notices.get(d)?))).map(
                     |(directory, key)| {
                         let kept = documents.join(directory).display().to_string();
-                        cx.global::<Settings>()
-                            .active
-                            .strings
-                            .text(key)
-                            .replace("{path}", &kept)
+                        let strings = &cx.global::<Settings>().active.strings;
+                        let mut text = strings.text(key).to_owned();
+                        // A draft that was never saved has no file to open instead.
+                        if key == "errors.workspace.unsavedWorkKeptDescription"
+                            && tab.source_ref.is_some()
+                        {
+                            text.push(' ');
+                            text.push_str(strings.text("errors.workspace.openedAsLastSaved"));
+                        }
+                        text.replace("{path}", &kept)
                             .replace("{fileName}", tab.file_name.as_deref().unwrap_or_default())
                     },
                 ),

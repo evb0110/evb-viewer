@@ -74,13 +74,14 @@ fn resolve(profile: &Path, state: &Path) -> io::Result<PathBuf> {
     let dir = state.join(format!("evb-viewer-{namespace}"));
     let marker = dir.join(OWNER);
     let root = dir.join("document-store");
+    let in_store = |error| fsio::at(&dir, error);
     fsio::assert_no_symlink(&marker)?;
     fsio::assert_no_symlink(&root)?;
     match fs::symlink_metadata(&marker) {
         Ok(meta) if meta.is_file() && meta.len() <= 64 * 1024 => {
             // A power cut can leave this late hint empty. One that does not name
             // a profile says nothing, as when it is missing.
-            let stored = serde_json::from_slice::<Owner>(&fs::read(&marker)?);
+            let stored = serde_json::from_slice::<Owner>(&fs::read(&marker).map_err(in_store)?);
             if stored.is_ok_and(|stored| {
                 stored.namespace != namespace
                     || normalize(&stored.user_data_path, cfg!(windows))
@@ -95,7 +96,7 @@ fn resolve(profile: &Path, state: &Path) -> io::Result<PathBuf> {
         // The predecessor publishes this hint asynchronously. A missing
         // marker does not invalidate the profile-derived namespace.
         Err(error) if fsio::is_missing(&error) => {}
-        Err(error) => return Err(error),
+        Err(error) => return Err(in_store(error)),
     }
     Ok(root)
 }
@@ -156,6 +157,8 @@ fn prepare_in(
 ) -> io::Result<Prepared> {
     let root = resolve(profile, state)?;
     let namespace = root.parent().expect("namespace contains document-store");
+    // An error without a folder is about the profile.
+    let in_store = |error| fsio::at(namespace, error);
     let path = profile
         .join("native-migration")
         .join(format!("{}.json", build.version()));
@@ -189,8 +192,8 @@ fn prepare_in(
         Err(error) if fsio::is_missing(&error) => (None, false),
         Err(error) => return Err(error),
     };
-    let checked = inspection::inspect(&root)?;
-    let free_bytes = free(profile)?.min(free(namespace)?);
+    let checked = inspection::inspect(&root).map_err(in_store)?;
+    let free_bytes = free(profile)?.min(free(namespace).map_err(in_store)?);
     // Reserve room for a second set of the claimed checkpoints and
     // the two small atomic receipts. No document copies are required.
     if free_bytes < checked.write_budget {
@@ -221,20 +224,20 @@ fn prepare_in(
         fsio::write_atomic(&path, &serde_json::to_vec(&receipt)?)?;
     }
     drill::point("profile-intent")?;
-    fsio::ensure_dir(namespace)?;
+    fsio::ensure_dir(namespace).map_err(in_store)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let metadata = fs::symlink_metadata(namespace)?;
+        let metadata = fs::symlink_metadata(namespace).map_err(in_store)?;
         // SAFETY: getuid takes no arguments and always returns the real UID.
         if !metadata.is_dir() || metadata.uid() != unsafe { libc::getuid() } {
             return Err(fsio::invalid("the local state directory has another owner"));
         }
         if metadata.mode() & 0o077 != 0 {
-            fs::set_permissions(namespace, fs::Permissions::from_mode(0o700))?;
+            fs::set_permissions(namespace, fs::Permissions::from_mode(0o700)).map_err(in_store)?;
         }
     }
-    fsio::ensure_dir(&root)?;
+    fsio::ensure_dir(&root).map_err(in_store)?;
     drill::point("profile-prepared")?;
     let activation = receipt
         .restored_documents
@@ -242,11 +245,8 @@ fn prepare_in(
         .then_some(Activation { path, receipt });
     // The intent is on disk and everything was inspected, so records may move now.
     let mut refused = checked.refused;
-    refused.extend(left_out::keep(
-        &root,
-        &checked.left_out,
-        &checked.unread_windows,
-    )?);
+    let kept = left_out::keep(&root, &checked.left_out, &checked.unread_windows);
+    refused.extend(kept.map_err(in_store)?);
     Ok((root, refused, activation))
 }
 

@@ -2613,6 +2613,7 @@ export default {
                 '{fileName} stopped the viewer while it was opening, so it was not reopened. You can open it again from Recent Files.',
             unsavedWorkKeptDescription:
                 'The unsaved changes to {fileName} could not be opened. They were not deleted. They are kept in {path}, and the app tries again at the next start.',
+            openedAsLastSaved: 'The document opened as last saved.',
             workingCopyLostTitle: 'Unsaved changes not found',
             workingCopyLostDescription:
                 'The unsaved changes to {fileName} are in a working copy that is missing or could not be read on this computer, so the document opened as last saved. They are kept for a later start that finds the working copy.',
