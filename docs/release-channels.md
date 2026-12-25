@@ -305,7 +305,8 @@ again, in one line.
 - **`main` (complete set):** every push to `main` runs every lane its paths
   select, over the whole range since the last green push run
   (`scripts/ci/push-diff-base.sh`): also macOS and Windows desktop tests, the
-  Windows executable, Strict Build, Electron and browser tests, scan export
+  Windows executable, the desktop tests that need the real engine
+  (`scripts/ci/run-desktop-engine-tests.mjs`), Strict Build, Electron and browser tests, scan export
   oracles, Windows PDF replacement and Android. Runs queue and are not
   cancelled; a pending run that a newer push replaces is covered by the newer
   one. A failed lane fails the run, which starts the repair agent.
