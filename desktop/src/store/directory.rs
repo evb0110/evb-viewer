@@ -284,8 +284,9 @@ impl DocumentDirectory {
     pub fn begin_meanwhile(&mut self) -> (Meanwhile, Option<Meanwhile>) {
         let earlier = self.meanwhile.take();
         let last = earlier.as_ref().map_or(0, |earlier| earlier.number);
-        let number = last.max(self.manifest.meanwhile_ended()) + 1;
-        (Meanwhile::new(&self.dir, number), earlier)
+        let ended = self.manifest.meanwhile_ended();
+        let number = last.max(ended) + 1;
+        (Meanwhile::new(&self.dir, number, ended), earlier)
     }
 
     /// The Save is over. The next drafts replace what it left.
@@ -2326,7 +2327,7 @@ impl DocumentDirectory {
         if let Some(left) = self
             .meanwhile
             .take_if(|left| left.number <= self.manifest.meanwhile_ended())
-            && let Err(error) = left.remove()
+            && let Err(error) = left.remove(None)
         {
             // The manifest tells the next start that these are over.
             log::warn!("Cannot remove unsaved edits that were replaced: {error}");

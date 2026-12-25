@@ -76,17 +76,17 @@ impl DuringSave {
 
     /// Writes the latest state, if the disk does not have it. Before the worker has the directory there is
     /// no place for it, and the worker writes it then. Encodes and syncs files: only for a worker.
-    pub fn write(&self) {
+    /// Tells whether the disk has it now.
+    pub fn write(&self) -> bool {
         let _writer = self.0.writing.lock().unwrap();
         loop {
             let (edits, notes, state, place, settling) = {
                 let latest = self.0.latest.lock().unwrap();
-                let Some(place) = latest
-                    .place
-                    .clone()
-                    .filter(|_| latest.written != latest.state)
-                else {
-                    return;
+                if latest.written == latest.state {
+                    return true;
+                }
+                let Some(place) = latest.place.clone() else {
+                    return false;
                 };
                 (
                     latest.edits.clone(),
@@ -115,7 +115,7 @@ impl DuringSave {
             if let Err(error) = written {
                 // The end of the Save writes the drafts again, and tells the reader if that fails too.
                 log::warn!("Cannot write what was edited during a Save: {error}");
-                return;
+                return false;
             }
             self.0.latest.lock().unwrap().written = state;
         }
@@ -135,9 +135,9 @@ impl DuringSave {
     }
 
     /// Writes the present state even if the drafts hold it.
-    pub(super) fn write_anew(&self) {
+    pub(super) fn write_anew(&self) -> bool {
         self.0.latest.lock().unwrap().state += 1;
-        self.write();
+        self.write()
     }
 
     /// The Save is about to commit `revision`: the drafts for that commit, with the latest open notes.
