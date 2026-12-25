@@ -1326,7 +1326,8 @@ impl WorkspaceWindow {
         }
     }
 
-    /// The chosen command acts on the tab the menu was opened on, in front (W17).
+    /// The chosen command acts on the tab the menu was opened on, in front (W17), or takes it to
+    /// another window.
     fn run_tab_command(
         &mut self,
         tab: &str,
@@ -1337,9 +1338,20 @@ impl WorkspaceWindow {
         if !self.tabs.contains_key(tab) {
             return;
         }
-        self.activate(tab, window, cx);
-        let action = command.gpui_action();
-        self.dispatch_tab_action(action.as_ref(), window, cx);
+        // A tab moves as it is. Bringing a sleeping one to the front first would open its file here,
+        // and a tab whose file is opening cannot move.
+        let target = match command {
+            TabCommand::MoveToNewWindow => Some(Target::NewWindow),
+            TabCommand::MoveToWindow(window) => Some(Target::Window(window)),
+            _ => None,
+        };
+        if let Some(target) = target {
+            self.transfer(tab, target, window, cx);
+        } else {
+            self.activate(tab, window, cx);
+            let action = command.gpui_action();
+            self.dispatch_tab_action(action.as_ref(), window, cx);
+        }
         session::log(
             json!({"event": "tab-command", "tab": tab, "command": format!("{command:?}")}),
             cx,
@@ -1415,10 +1427,6 @@ impl WorkspaceWindow {
             self.reveal_active_in_folder(cx);
         } else if any.is::<commands::CopyPath>() {
             self.dispatch_viewer_action(Action::CopyPath, Origin::Platform, window, cx);
-        } else if any.is::<commands::MoveTabToNewWindow>() {
-            self.run_guarded(Action::MoveTabToNewWindow, window, cx);
-        } else if let Some(move_to) = any.downcast_ref::<MoveTabToWindow>() {
-            self.move_active_tab_to_window(move_to.window, window, cx);
         } else {
             debug_assert!(false, "unhandled tab command action: {}", action.name());
         }
