@@ -508,6 +508,34 @@ fn a_whole_copy_stays_when_the_start_goes_wrong_right_after_it() {
     }
 }
 
+/// A copy that cannot be read for a moment is not one with other bytes: nothing replaces it, whether the old
+/// file is there or not, and the next start finishes it.
+#[test]
+fn a_copy_that_cannot_be_read_now_stays_for_the_next_start() {
+    for case in ["open", "drafts", "quit"] {
+        for gone in [true, false] {
+            let name = format!("{case} {gone}");
+            let (old, copy) = stopped_after_the_copy(case, true);
+            if gone {
+                std::fs::remove_file(&old.file).unwrap();
+            }
+            let before = witness::path_fact(&copy).unwrap();
+            hooks::on("taken-copy-read", || {
+                Err(std::io::Error::other("the copy cannot be read now"))
+            });
+            old.start();
+            hooks::clear();
+            assert_eq!(witness::path_fact(&copy).unwrap(), before, "{name}");
+            if !gone {
+                std::fs::remove_file(&old.file).unwrap();
+            }
+            for _ in 0..2 {
+                old.assert_unsaved(&old.start(), 1, &name);
+            }
+        }
+    }
+}
+
 /// Another program writes the old file between the note and the copy, and then the file goes. Nobody knows
 /// whose bytes the copy has: it stays and is never shown.
 #[test]

@@ -1604,7 +1604,7 @@ impl DocumentDirectory {
             .ok_or_else(|| StoreError::Invalid("the destination has no file name".into()))?;
         let current = match &self.manifest.current {
             Some(current) => current.clone(),
-            None => match self.finished_copy() {
+            None => match self.finished_copy()? {
                 Some(copy) => copy,
                 None => self.copy_noted(Path::new(&destination))?,
             },
@@ -1622,22 +1622,56 @@ impl DocumentDirectory {
         self.commit_change(self.manifest.without_destination(name, current, content))
     }
 
-    /// The copy an earlier start made and did not commit, if it holds all of the noted bytes.
-    fn finished_copy(&self) -> Option<Revision> {
-        let (noted, opened) = self.manifest.being_taken()?;
-        let file = self.manifest.taken_file()?;
+    /// The copy an earlier start made and did not commit, if it holds all of the noted bytes. An error when
+    /// it cannot be read now: that says nothing about its bytes, so nothing may replace it.
+    fn finished_copy(&self) -> Result<Option<Revision>, StoreError> {
+        let Some(((noted, opened), file)) =
+            self.manifest.being_taken().zip(self.manifest.taken_file())
+        else {
+            return Ok(None);
+        };
         let path = self.dir.join(&file);
-        let length = file_len(&path).ok()?;
-        let whole = witness::content_of_path(&path, length).is_ok_and(|content| content == noted);
+        #[cfg(test)]
+        drill::point("taken-copy-read")?;
+        let length = match file_len(&path) {
+            Ok(length) => length,
+            Err(error) if fsio::is_missing(&error) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if witness::content_of_path(&path, length)? != noted {
+            return Ok(None);
+        }
         let witness = self.manifest.baseline.clone().filter(|_| opened);
-        whole.then(|| self.first_revision(file, Created { length, witness }))
+        Ok(Some(self.first_revision(file, Created { length, witness })))
+    }
+
+    /// Refuses to replace the copy a takeover left, unless it was read, does not hold the noted bytes, and
+    /// the destination still does.
+    fn may_replace_taken_copy(&self, name: &str) -> Result<(), StoreError> {
+        let Some((noted, _)) = self.manifest.being_taken() else {
+            return Ok(());
+        };
+        if self.manifest.taken_file().as_deref() != Some(name)
+            || !self.dir.join(name).try_exists()?
+        {
+            return Ok(());
+        }
+        let destination = PathBuf::from(self.manifest.destination.clone().unwrap_or_default());
+        if self.finished_copy()?.is_none()
+            && witness::content_of_path(&destination, file_len(&destination)?)? == noted
+        {
+            return Ok(());
+        }
+        Err(StoreError::Invalid(
+            "the copy of a takeover can be the only one, so it stays".into(),
+        ))
     }
 
     /// A document that still waits for its takeover uses that copy where it needs one of the opened bytes.
     /// `as_it_is`: bytes the destination got after the document was opened serve too. On a failure the copy stays.
     fn commit_finished_copy(&mut self, as_it_is: bool) -> Result<Option<Revision>, StoreError> {
         let copy = self
-            .finished_copy()
+            .finished_copy()?
             .filter(|copy| as_it_is || copy.witness.is_some());
         if let Some(copy) = &copy {
             self.commit(self.manifest.with_taken_copy(copy.clone()))?;
@@ -1654,6 +1688,10 @@ impl DocumentDirectory {
             && self.known_content().is_none_or(|known| known == content);
         if self.manifest.being_taken() != Some((content.as_str(), opened)) {
             self.commit(self.manifest.taking(&content, opened))?;
+            // An earlier copy can hold what the destination holds only now.
+            if let Some(copy) = self.finished_copy()? {
+                return Ok(copy);
+            }
         }
         let file = format!("r1.{}", self.manifest.ext);
         // The destination is not looked at again: it can be gone, and the note alone tells whether the copy
@@ -2249,6 +2287,7 @@ impl DocumentDirectory {
         source: Source<'_>,
         with_witness: bool,
     ) -> Result<Created, StoreError> {
+        self.may_replace_taken_copy(name)?;
         let path = self.dir.join(name);
         let created = (|| -> io::Result<Created> {
             fsio::ensure_dir(&self.dir)?;
