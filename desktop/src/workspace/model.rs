@@ -372,6 +372,26 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_pane_gives_way_to_the_one_used_before_and_no_tab_is_in_two_panes() {
+        let mut model = Model::new();
+        model.insert("a".into(), None, true);
+        let first = model.active_pane.clone();
+        let second = model.split_pane(&first, Direction::Right).unwrap();
+        model.insert("b".into(), Some(&second), true);
+        let third = model.split_pane(&second, Direction::Right).unwrap();
+        model.insert("c".into(), Some(&third), true);
+        model.activate("b");
+        model.activate("c");
+        assert_eq!(model.remove("c"), Some(Removed::PaneClosed));
+        assert_eq!(model.active_pane, second);
+
+        let mut panes = model.panes.clone();
+        panes[1].tabs.push("a".into());
+        let restored = Model::restore(Some(model.layout.clone()), panes, Some(&second)).unwrap();
+        assert_eq!(ids(&restored), [["a"], ["b"]]);
+    }
+
+    #[test]
     fn a_tab_moves_between_panes_and_its_emptied_pane_closes() {
         let mut model = Model::new();
         for tab in ["a", "b", "c"] {

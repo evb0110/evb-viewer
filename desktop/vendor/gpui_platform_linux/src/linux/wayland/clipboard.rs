@@ -34,6 +34,8 @@ pub(crate) struct Clipboard {
     // External clipboard
     cached_read: Option<ClipboardItem>,
     current_offer: Option<DataOffer<WlDataOffer>>,
+    /// Set by a copy until the compositor names the new owner. `current_offer` is the old one's.
+    awaiting_offer: bool,
     cached_primary_read: Option<ClipboardItem>,
     current_primary_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>,
 }
@@ -169,6 +171,7 @@ impl Clipboard {
 
             cached_read: None,
             current_offer: None,
+            awaiting_offer: false,
             cached_primary_read: None,
             current_primary_offer: None,
         }
@@ -176,6 +179,7 @@ impl Clipboard {
 
     pub fn set(&mut self, item: ClipboardItem) {
         self.contents = Some(item);
+        self.awaiting_offer = true;
     }
 
     pub fn set_primary(&mut self, item: ClipboardItem) {
@@ -185,6 +189,7 @@ impl Clipboard {
     pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
         self.cached_read = None;
         self.current_offer = data_offer;
+        self.awaiting_offer = false;
     }
 
     pub fn set_primary_offer(&mut self, data_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>) {
@@ -213,6 +218,9 @@ impl Clipboard {
     }
 
     pub fn read(&mut self) -> Option<ClipboardItem> {
+        if self.awaiting_offer {
+            return self.contents.clone();
+        }
         let offer = self.current_offer.as_ref()?;
         let wanted = wanted();
         if let Some(cached) = offer.cached(wanted, &self.cached_read) {
@@ -247,6 +255,21 @@ impl Clipboard {
     }
 
     pub fn send_bytes(&self, fd: OwnedFd, bytes: Vec<u8>) {
+        // The other program made the pipe, often a blocking one. A write to it would hold every
+        // window until that program reads.
+        // SAFETY: `fd` is open for as long as it is borrowed here.
+        unsafe {
+            let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
+            if flags == -1
+                || libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) == -1
+            {
+                log::error!(
+                    "clipboard text not sent: {}",
+                    std::io::Error::last_os_error()
+                );
+                return;
+            }
+        }
         let mut written = 0;
         self.loop_handle
             .insert_source(
@@ -279,7 +302,12 @@ impl Clipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, time::Instant};
+    use std::{
+        cell::RefCell,
+        io::Read,
+        time::{Duration, Instant},
+    };
+    use wayland_client::Proxy;
 
     /// Writes the name of the type asked for. A slow type gets no answer: its pipe stays open.
     #[derive(Default)]
@@ -358,6 +386,52 @@ mod tests {
                 .read(Wanted::Any, &connection)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_program_that_pastes_slowly_does_not_hold_the_window() {
+        let (connection, _compositor) = connection();
+        let mut event_loop = calloop::EventLoop::<()>::try_new().unwrap();
+        let clipboard = Clipboard::new(connection, event_loop.handle());
+        let bytes: Vec<u8> = (0..1 << 20).map(|i| (i % 251) as u8).collect();
+        let (mut read, write) = std::io::pipe().unwrap();
+        clipboard.send_bytes(write.into(), bytes.clone());
+        let pause = Duration::from_secs(2);
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(pause);
+            let mut got = Vec::new();
+            read.read_to_end(&mut got).unwrap();
+            got
+        });
+
+        let start = Instant::now();
+        event_loop.dispatch(Duration::ZERO, &mut ()).unwrap();
+        assert!(start.elapsed() < pause / 2);
+
+        while !reader.is_finished() {
+            event_loop
+                .dispatch(Duration::from_millis(10), &mut ())
+                .unwrap();
+        }
+        assert!(reader.join().unwrap() == bytes);
+    }
+
+    #[test]
+    fn a_copy_can_be_read_back_before_the_compositor_answers() {
+        let (connection, _compositor) = connection();
+        let event_loop = calloop::EventLoop::<()>::try_new().unwrap();
+        let foreign = || {
+            let mut offer = DataOffer::new(WlDataOffer::inert(connection.backend().downgrade()));
+            offer.add_mime_type("UTF8_STRING".to_owned());
+            Some(offer)
+        };
+        let mut clipboard = Clipboard::new(connection.clone(), event_loop.handle());
+        let mine = ClipboardItem::new_string("/a/path.pdf".to_owned());
+        clipboard.set_offer(foreign());
+        clipboard.set(mine.clone());
+        assert_eq!(clipboard.read(), Some(mine.clone()));
+        clipboard.set_offer(foreign());
+        assert_ne!(clipboard.read(), Some(mine));
     }
 
     #[test]

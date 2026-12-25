@@ -55,6 +55,10 @@ owner for one kind only, the one that `evb_pointer::clipboard::wanted` names, so
 waits for a picture and a picture is found beside its text. Run the command above with the filter
 `wayland::clipboard`.
 
+**Wayland copy (EVB Viewer).** `src/linux/wayland/clipboard.rs` sends copied text without waiting
+for the program that pastes, and answers with the copied item until the compositor names the new
+owner. Run the command above with the filter `wayland::clipboard`.
+
 **X11 clipboard owner that does not answer (EVB Viewer).** `src/linux/x11/clipboard.rs` gives up
 after the first time-out (4 s) instead of asking for each of 15 formats in turn (up to a minute).
 

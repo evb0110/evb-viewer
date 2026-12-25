@@ -480,6 +480,8 @@ impl SizeData {
         let tile_count = self
             .num_x_tiles()
             .checked_mul(self.num_y_tiles())
+            // Tile parts name their tile in 16 bits.
+            .filter(|&count| count <= u32::from(u16::MAX))
             .ok_or(ValidationError::ImageTooLarge)?;
 
         Ok(tile_count)

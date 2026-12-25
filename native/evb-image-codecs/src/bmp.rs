@@ -277,6 +277,14 @@ impl ChannelMask {
     }
 }
 
+/// Whether any 32-bit pixel uses the alpha its header declares. Many programs declare it and leave
+/// every value at 0: such a picture is opaque, not invisible.
+fn uses_alpha(pixels: &[u8], alpha_mask: u32) -> bool {
+    pixels
+        .chunks_exact(4)
+        .any(|px| u32::from_le_bytes([px[0], px[1], px[2], px[3]]) & alpha_mask != 0)
+}
+
 /// Decodes a BMP image into opaque interleaved RGB8 pixels.
 pub fn decode_bmp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
     let header = parse_bmp_header(bytes)?;
@@ -414,7 +422,9 @@ pub fn decode_bmp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
                 }
                 // Treat unmasked 32bpp BI_RGB as opaque XRGB; only composite alpha
                 // when the DIB header declares an explicit alpha mask.
-                let has_alpha = header.has_explicit_masks && header.masks[3] != 0;
+                let has_alpha = header.has_explicit_masks
+                    && header.masks[3] != 0
+                    && uses_alpha(&pixel_data[..required], 0xFF00_0000);
                 for src_y in 0..height {
                     let src_row = &pixel_data[src_y * row_stride..(src_y + 1) * row_stride];
                     let dst_y = row_index(src_y);
@@ -442,7 +452,7 @@ pub fn decode_bmp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
                 )
                 .into());
             }
-            let [rm, gm, bm, am] = header.masks;
+            let [rm, gm, bm, mut am] = header.masks;
             let bytes_per_pixel = usize::from(header.bits_per_pixel) / 8;
             let row_stride = width
                 .checked_mul(bytes_per_pixel)
@@ -455,6 +465,9 @@ pub fn decode_bmp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
                 .ok_or("BMP pixel data size overflow")?;
             if pixel_data.len() < required {
                 return Err("Truncated BMP bitfields pixel data".into());
+            }
+            if bytes_per_pixel == 4 && !uses_alpha(&pixel_data[..required], am) {
+                am = 0;
             }
             let rc = ChannelMask::new(rm);
             let gc = ChannelMask::new(gm);
@@ -772,6 +785,46 @@ mod tests {
                 255, 0, 0, 0, 255, 0, // bottom row: red, green
             ]
         );
+    }
+
+    /// One row of 32-bit pixels, blue-green-red-alpha, under a V4 header that declares alpha.
+    fn make_v4_bmp(compression: u32, pixels: &[[u8; 4]]) -> Vec<u8> {
+        let offset = (BMP_FILE_HEADER_LEN + 108) as u32;
+        let size = offset + 4 * pixels.len() as u32;
+        let mut out = b"BM".to_vec();
+        for value in [size, 0, offset, 108, pixels.len() as u32, 1] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        for value in [compression, 0, 0, 0, 0, 0] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        for mask in [0x00FF_0000u32, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000] {
+            out.extend_from_slice(&mask.to_le_bytes());
+        }
+        out.resize(offset as usize, 0);
+        out.extend(pixels.iter().flatten());
+        out
+    }
+
+    #[test]
+    fn a_picture_whose_declared_alpha_is_all_zero_is_opaque() {
+        for compression in [BI_RGB, BI_BITFIELDS] {
+            let unused = make_v4_bmp(compression, &[[255, 0, 0, 0], [0, 0, 255, 0]]);
+            assert_eq!(
+                decode_bmp(&unused, 100).unwrap().rgb,
+                [0, 0, 255, 255, 0, 0],
+                "blue and red, compression {compression}"
+            );
+            // One pixel that uses it makes the other one transparent.
+            let used = make_v4_bmp(compression, &[[255, 0, 0, 0], [0, 0, 255, 255]]);
+            assert_eq!(
+                decode_bmp(&used, 100).unwrap().rgb,
+                [255, 255, 255, 255, 0, 0],
+                "white and red, compression {compression}"
+            );
+        }
     }
 
     #[test]

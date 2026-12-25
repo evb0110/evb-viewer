@@ -232,6 +232,25 @@ function logMessages(log) {
         .filter(Boolean);
 }
 
+/**
+ * The tests a job log names as failed by Vitest, cargo test or cargo nextest, each once.
+ *
+ * @param {string} log @returns {{file: string, title: string}[]}
+ */
+export function failedTests(log) {
+    const tests = new Map();
+    for (const line of logMessages(log)) {
+        const vitest = /^FAIL\s+(?:\|[^|]+\|\s+|\S+\s+)?(\S+\.[cm]?[jt]sx?)\s+>\s+(.+)$/u.exec(line);
+        const nextest = /^FAIL\s+\[\s*[\d.]+s\]\s+(?:\(\s*\d+\/\d+\)\s+)?(\S+)\s+(\S+)$/u.exec(line);
+        const cargo = /^test\s+(.+?)(?:\s+-\s+should panic)?\s+\.\.\.\s+FAILED$/u.exec(line);
+        const [file, title] = vitest?.slice(1) ?? nextest?.slice(1) ?? (cargo ? ['cargo test', cargo[1]] : []);
+        if (file && title) {
+            tests.set(`${file} > ${title}`, { file, title });
+        }
+    }
+    return [...tests.values()];
+}
+
 /** @param {string} log @returns {{lines: string[], more: number, unavailable: boolean}} */
 function extractFailureEvidence(log) {
     const messages = logMessages(log);
@@ -1670,10 +1689,7 @@ export async function collectLanding(runGh, scope) {
             } catch {
                 // A retained job verdict can outlive its logs.
             }
-            const tests = logMessages(log).flatMap((line) => {
-                const match = /^FAIL\s+(?:\|[^|]+\|\s+|\S+\s+)?(\S+\.[cm]?[jt]sx?)\s+>\s+(.+)$/u.exec(line);
-                return match ? [{ file: match[1], title: match[2] }] : [];
-            });
+            const tests = failedTests(log);
             evidence.push({ jobId: entry.jobId, tests, failedSteps, logAvailable: log.length > 0 });
         }
         return { ...flip, evidence };
