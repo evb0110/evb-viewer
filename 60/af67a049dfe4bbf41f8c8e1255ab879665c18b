@@ -1,0 +1,65 @@
+desktop/vendor/gpui_platform_macos/src/window.rs
+  ai_agent 924,926-927,929
+desktop/vendor/gpui_platform_macos/src/platform.rs
+  ai_agent 1565-1568,1573-1579
+desktop/vendor/gpui_platform_windows/src/platform.rs
+  ai_agent 1643
+desktop/src/workspace/session/tests.rs
+  s_82d9e1180e1f86::t_198acef12aefc6 9596-9640
+desktop/vendor/gpui_platform_macos/README.md
+  ai_agent 21,72-76
+desktop/vendor/gpui_platform_linux/README.md
+  ai_agent 48-52
+desktop/vendor/evb_pointer/src/tests.rs
+  ai_agent 66-75
+desktop/src/viewport/controls/task_manager_page.rs
+  s_82d9e1180e1f86::t_198acef12aefc6 448,1742-1746,1779-1783
+desktop/src/assistant/panel/header.rs
+  s_82d9e1180e1f86::t_198acef12aefc6 118-119
+desktop/src/viewport.rs
+  s_82d9e1180e1f86::t_198acef12aefc6 1217
+desktop/vendor/gpui_platform_windows/src/clipboard.rs
+  ai_agent 1,21,311-314,319-324
+desktop/vendor/evb_pointer/src/lib.rs
+  ai_agent 4,7
+desktop/src/shell/mod.rs
+  s_82d9e1180e1f86::t_198acef12aefc6 129-132
+desktop/src/ledger/resources.rs
+  s_82d9e1180e1f86::t_198acef12aefc6 12-16,38
+desktop/vendor/gpui_platform_windows/README.md
+  ai_agent 36-43
+desktop/src/ui/menu.rs
+  s_82d9e1180e1f86::t_198acef12aefc6 63-66,1351-1356,1362,1366-1371,1373-1374,2025-2028,2136-2140,2549-2558,3899-3969,4008-4075
+desktop/vendor/evb_pointer/src/clipboard.rs
+  ai_agent 1-30
+desktop/src/workspace/window.rs
+  s_82d9e1180e1f86::t_198acef12aefc6 3052-3058,3233-3252,3324-3345,3348-3369,3383-3388
+desktop/vendor/gpui_platform_windows/src/gpui_platform_windows.rs
+  ai_agent 4
+desktop/src/field.rs
+  s_82d9e1180e1f86::t_198acef12aefc6 1388-1389,1418-1419
+desktop/src/viewport/figures.rs
+  s_82d9e1180e1f86::t_198acef12aefc6 790-791,824-827
+desktop/vendor/gpui_platform_windows/src/clipboard_data.rs
+  ai_agent 1-120
+desktop/vendor/gpui_platform_linux/src/linux/wayland/clipboard.rs
+  ai_agent 8,99-130,132,149,151-156,217-218,226,234-235,243,278-378
+desktop/vendor/gpui_platform_macos/src/gpui_platform_macos.rs
+  ai_agent 51
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "60af67a049dfe4bbf41f8c8e1255ab879665c18b",
+  "prompts": {},
+  "sessions": {
+    "s_82d9e1180e1f86": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c9a97621-9b0d-4611-a0f0-91dbc82713c5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
