@@ -1,0 +1,11 @@
+native/ocr-policy/src/fusion/lookalike.rs
+  ai_agent 41
+native/ocr-policy/tests/single_letters.rs
+  ai_agent 102
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "aa6216c9034ae118f29024eaec86f01b258caeb5",
+  "prompts": {}
+}
