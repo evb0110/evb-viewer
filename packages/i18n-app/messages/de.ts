@@ -2678,6 +2678,9 @@ export default {
             }),
             sessionRestoreDescription:
                 'Die Tabs Ihrer letzten Sitzung konnten nicht erneut geöffnet werden. Die Wiederherstellungsdaten wurden aufbewahrt.',
+            documentLeftOut:
+                'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
+            windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
             documentNotReopenedDescription:
                 '{fileName} hat die Anzeige beim Öffnen beendet und wurde deshalb nicht wieder geöffnet. Sie können es über „Zuletzt verwendete Dateien“ erneut öffnen.',

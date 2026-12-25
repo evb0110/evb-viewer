@@ -2641,6 +2641,10 @@ export default {
             }),
             sessionRestoreDescription:
                 'Non è stato possibile riaprire le schede dell’ultima sessione. I dati di ripristino sono stati conservati.',
+            documentLeftOut:
+                'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file sono conservati in {path}.',
+            windowLeftOut:
+                'Non è stato possibile riaprire le schede di una finestra precedente. I relativi dati sono conservati in {path}.',
             documentNotReopenedTitle: 'Documento non riaperto',
             documentNotReopenedDescription:
                 '{fileName} ha arrestato il visualizzatore durante l’apertura, quindi non è stato riaperto. Puoi riaprirlo da File recenti.',

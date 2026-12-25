@@ -6,6 +6,7 @@ use crate::store::{
     manifest::{self, Manifest, Revision},
     testing::scratch,
 };
+use crate::workspace::checkpoint::Checkpoints;
 use serde_json::json;
 use std::{
     process::Command,
@@ -115,6 +116,7 @@ impl Copy {
     fn files(&self) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
         let mut found = std::collections::BTreeMap::new();
         let mut dirs = vec![self.root.join("documents"), self.root.join("workspaces")];
+        dirs.push(self.root.join("signed-originals"));
         while let Some(dir) = dirs.pop() {
             for name in fsio::list(&dir).unwrap() {
                 let path = dir.join(name);
@@ -270,14 +272,101 @@ fn unresolved_references_unknown_drafts_and_corrupt_protection_are_never_consume
     fs::write(&signed, br#"{"version":7}"#).unwrap();
     assert!(copy.open().is_err());
     fs::remove_file(&signed).unwrap();
-    // A directory that is there without a readable manifest may be unsaved work.
-    let unread = copy.root.join("documents/unread");
-    fs::create_dir(&unread).unwrap();
-    fs::write(unread.join("r2.pdf"), b"unsaved bytes").unwrap();
-    copy.window("one", &["unread"]);
+}
+
+fn checkpoints(copy: &Copy, refused: BTreeSet<String>) -> Checkpoints {
+    Checkpoints::new(Store {
+        root: copy.root.clone(),
+        refused: refused.into(),
+        owner: None,
+    })
+}
+
+#[test]
+fn a_named_directory_without_a_manifest_is_told_once_and_never_removed() {
+    let copy = Copy::new();
+    copy.document("book");
+    for id in ["work", "bare"] {
+        fs::create_dir(copy.root.join("documents").join(id)).unwrap();
+    }
+    fs::write(copy.root.join("documents/work/r2.pdf"), b"private bytes").unwrap();
+    copy.window("one", &["work", "bare", "book"]);
     let before = copy.files();
-    assert!(copy.start().is_err());
+    let kept = BTreeSet::from(["bare".to_owned(), "work".to_owned()]);
+    assert_eq!(copy.start().unwrap().0, kept);
     assert_eq!(copy.files(), before);
+    let strings = crate::shell::catalog::Strings::new(0);
+    let untold = left_out::untold(&copy.root).unwrap();
+    let notices = untold.notices(&copy.root, &strings);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let place = copy.root.join("documents").join("work");
+    assert!(notices[0].contains(place.to_str().unwrap()), "{notices:?}");
+    untold.told(&copy.root).unwrap();
+    assert!(left_out::untold(&copy.root).unwrap().is_empty());
+    // The next checkpoint no longer names them, and a later start still leaves them alone.
+    copy.window("one", &["book"]);
+    let (refused, _) = copy.start().unwrap();
+    assert_eq!(refused, kept);
+    checkpoints(&copy, refused).remove_leftovers();
+    assert!(place.join("r2.pdf").exists());
+    assert!(copy.root.join("documents/bare").is_dir());
+    assert!(left_out::untold(&copy.root).unwrap().is_empty());
+    // A damaged list protects every directory that it could have named.
+    fs::write(copy.root.join("left-out/left-out.json"), b"{").unwrap();
+    assert_eq!(copy.start().unwrap().0, kept);
+}
+
+#[test]
+fn a_refused_document_is_not_a_leftover() {
+    let copy = Copy::new();
+    let dir = copy.document("book");
+    let mut manifest =
+        manifest::decode_bytes(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+    manifest.baseline = manifest.current.as_ref().unwrap().witness.clone();
+    assert!(!manifest.is_dirty());
+    fs::write(dir.join("manifest.json"), manifest::encode_bytes(&manifest)).unwrap();
+    fs::write(dir.join("later-format.bin"), b"unknown").unwrap();
+    let (refused, _) = copy.start().unwrap();
+    assert_eq!(refused, BTreeSet::from(["book".to_owned()]));
+    let before = copy.files();
+    checkpoints(&copy, refused).remove_leftovers();
+    assert_eq!(copy.files(), before);
+}
+
+#[test]
+fn an_unreadable_window_record_is_set_aside_and_the_others_open() {
+    let copy = Copy::new();
+    copy.document("book");
+    copy.window("good", &["book"]);
+    fs::create_dir(copy.root.join("documents/loose")).unwrap();
+    let torn: &[u8] = b"{ torn";
+    let later: &[u8] = br#"{"version":1,"tabs":{},"layout":{"checkpoint":{"version":9}}}"#;
+    fs::write(copy.root.join("workspaces/torn.json"), torn).unwrap();
+    fs::write(copy.root.join("workspaces/later.json"), later).unwrap();
+    // A record that cannot be read may have named this directory.
+    let (refused, _) = copy.start().unwrap();
+    assert_eq!(refused, BTreeSet::from(["loose".to_owned()]));
+    let found = checkpoints(&copy, refused).read_all().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, "good");
+    let aside = || {
+        let dir = copy.root.join("left-out");
+        fsio::list(&dir)
+            .unwrap()
+            .into_iter()
+            .filter(|name| name != "left-out.json")
+            .map(|name| fs::read(dir.join(name)).unwrap())
+            .collect::<BTreeSet<_>>()
+    };
+    let kept = BTreeSet::from([torn.to_vec(), later.to_vec()]);
+    assert_eq!(aside(), kept);
+    let untold = left_out::untold(&copy.root).unwrap();
+    let strings = crate::shell::catalog::Strings::new(0);
+    assert_eq!(untold.notices(&copy.root, &strings).len(), 2);
+    untold.told(&copy.root).unwrap();
+    copy.start().unwrap();
+    assert!(left_out::untold(&copy.root).unwrap().is_empty());
+    assert_eq!(aside(), kept);
 }
 
 #[test]
@@ -291,21 +380,21 @@ fn a_window_naming_a_directory_that_is_gone_carries_the_rest_over() {
     let receipt: Receipt = serde_json::from_slice(&fs::read(&copy.record).unwrap()).unwrap();
     assert_eq!(receipt.documents_checked, 1);
     assert_eq!(copy.files(), before);
-    let checkpoints = crate::workspace::checkpoint::Checkpoints::new(Store {
-        root: copy.root.clone(),
-        refused: BTreeSet::new().into(),
-        owner: None,
-    });
-    let found = checkpoints.read_all().unwrap();
+    let found = checkpoints(&copy, BTreeSet::new()).read_all().unwrap();
     assert_eq!(found.len(), 2);
     let first = found[0].1.as_ref().unwrap().as_ref().unwrap();
     assert!(first.directories.values().any(|id| id == "book"));
 }
 
 #[test]
-fn a_foreign_file_among_the_documents_is_skipped_and_kept() {
+fn a_foreign_file_in_the_store_is_skipped_and_kept() {
     let copy = Copy::new();
     copy.document("book");
+    copy.window("one", &["book"]);
+    fs::create_dir(copy.root.join("signed-originals")).unwrap();
+    for dir in ["workspaces", "signed-originals"] {
+        fs::write(copy.root.join(dir).join(".DS_Store"), b"finder").unwrap();
+    }
     // One name no document can have, and one that a document could.
     fs::write(copy.root.join("documents/.DS_Store"), b"finder").unwrap();
     fs::write(copy.root.join("documents/desktop"), b"foreign").unwrap();
