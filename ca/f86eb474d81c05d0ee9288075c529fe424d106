@@ -1,0 +1,11 @@
+native/ocr-policy/tests/syriac_numbers.rs
+  ai_agent 7-8,10-24,53-54,59-60,62-63,69-75,78-83,96,112,115-122
+native/ocr-policy/src/fusion/spans.rs
+  ai_agent 282-284,286-292
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "caf86eb474d81c05d0ee9288075c529fe424d106",
+  "prompts": {}
+}
