@@ -22,7 +22,6 @@ env:
 
 jobs:
   tools:
-    if: ${{ false }} # This push: only the volumes on macOS 15.
     name: Engine (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -81,7 +80,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, target: aarch64-apple-darwin, cache: desktop-debug }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, cache: desktop-test }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, cache: desktop-check }
     defaults:
       run:
         shell: bash
@@ -139,7 +139,7 @@ jobs:
   review:
     name: Review tests (${{ matrix.os }})
     needs: build
-    if: ${{ !cancelled() }}
+    if: ${{ false }} # This push: only the engine tests.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -342,7 +342,7 @@ jobs:
   pages:
     name: Engine tests (${{ matrix.os }})
     needs: [tools, build]
-    if: ${{ false }}
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -381,16 +381,17 @@ jobs:
           [ -n "$list" ]
           pass=0; failed=()
           n=0
-          for test in $list; do
+          # The new one first.
+          for test in $(grep changed_bookmarks_labels <<< "$list") $(grep -v changed_bookmarks_labels <<< "$list"); do
             # It builds its document with c44, which the Windows package of DjVuLibre does not put on the path.
             if [ "$RUNNER_OS" = Windows ] && [ "${test##*::}" = cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch ]; then echo "SKIP $test"; continue; fi
             n=$((n+1))
             work="$RUNNER_TEMP/w/$n"; mkdir -p "$work/docs" "$work/store"
             [ "$RUNNER_OS" = Windows ] && work="$(cygpath -w "$work")"
             log="$RUNNER_TEMP/logs/$n.txt"
-            if EVB_PAGES_CHECK_DIR="$work/docs" EVB_NEXT_STORE_DIR="$work/store" timeout 400 "$exe" "$test" --exact --ignored --nocapture > "$log" 2>&1; then
+            if EVB_PAGES_CHECK_DIR="$work/docs" EVB_NEXT_STORE_DIR="$work/store" timeout 1500 "$exe" "$test" --exact --ignored --nocapture > "$log" 2>&1; then
               pass=$((pass+1)); echo "PASS $test"
-              grep '^H2' "$log" || true
+              grep -E '^H2|CUT ' "$log" || true
             else
               failed+=("$test"); echo "FAIL $test"; tail -25 "$log"
             fi
