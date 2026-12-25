@@ -613,6 +613,27 @@ switch ($Part) {
         Start-Sleep -Seconds 2
         Write-Host 'ok: a damaged version in another folder leaves the old one'
 
+        # The old version is opened after the new one is registered, before the last check
+        # has ended. It stays whole, and the next setup removes it.
+        $setupRun = Start-Setup $Setup "/S /currentuser /D=$second"
+        $null = $setupRun.Handle
+        while ([Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$uninstall", 'DisplayVersion', $null) -ne $Version) {
+            Assert (-not $setupRun.HasExited) 'setup in another folder ended too early'
+        }
+        $window = Start-Process -FilePath (Join-Path $first 'EVB Viewer.exe') -PassThru
+        Assert ($setupRun.WaitForExit(180000)) 'setup beside the open old version did not end'
+        Assert ($setupRun.ExitCode -eq 0) "setup beside the open old version ended with $($setupRun.ExitCode)"
+        Assert (-not $window.HasExited) 'setup ended the open old version'
+        Assert (-not (Compare-Object $names (Get-Names $first))) 'setup changed the open old version'
+        Assert ((Value $settings InstallLocation) -eq $second) 'the new version beside the open one is not registered'
+        Assert (Test-Path -LiteralPath (Join-Path $second 'evb-engine.exe')) 'the new version beside the open one is not whole'
+        Assert ((Value "HKCU:\$record" Other) -eq $first) 'setup forgot the open old version'
+        Assert-NoEntry 'Setup beside the open old version'
+        $window.Kill($true)
+        $window.WaitForExit()
+        Start-Sleep -Seconds 2
+        Write-Host 'ok: an old version that is open stays'
+
         Test-AnotherFolder
         Invoke-Setup (Join-Path $second 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$second"
         Assert (-not (Test-Path -LiteralPath (Join-Path $second 'EVB Viewer.exe'))) 'the uninstaller left the app'
@@ -855,6 +876,29 @@ switch ($Part) {
         $foreign.WaitForExit()
         Write-Host 'ok: a program of another folder is asked about'
 
+        # The app is opened while setup unpacks: nothing moves.
+        $names = Get-Names $app
+        $setupRun = Start-Setup $Setup '--updated /S /currentuser'
+        $null = $setupRun.Handle
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while (-not [IO.Directory]::GetDirectories($root, 'app.new-*').Length) {
+            Assert (-not $setupRun.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) 'setup did not unpack'
+        }
+        $window = Start-Process -FilePath (Join-Path $app 'EVB Viewer.exe') -PassThru
+        Assert ($setupRun.WaitForExit(180000)) 'setup beside an app that was opened did not end'
+        Assert ($setupRun.ExitCode -eq 32) "setup beside an app that was opened ended with $($setupRun.ExitCode)"
+        Assert (-not $window.HasExited) 'setup ended an app that was opened'
+        Assert (-not (Compare-Object $names (Get-Names $app))) 'setup changed the folder of an app that was opened'
+        Assert ((Value "HKCU:\$uninstall" DisplayVersion) -eq $oldVersion) 'setup registered itself beside an app that was opened'
+        Assert ((Get-Leftovers $app).Count -eq 0) 'setup beside an app that was opened left a folder behind'
+        Assert (-not (Test-Path -LiteralPath "HKCU:\$record")) 'setup beside an app that was opened left its record'
+        Assert-NoEntry 'Setup beside an app that was opened'
+        $window.Kill($true)
+        $window.WaitForExit()
+        Start-Sleep -Seconds 2
+        Write-Host 'ok: an app opened while setup unpacks'
+
+        $proxy = Start-Proxy $script
         $second = Start-Proxy $script.Replace('\', '/')
         Invoke-Setup $Setup '--updated /S /currentuser'
         Assert ($proxy.HasExited -and $second.HasExited) 'a proxy of the old version outlived setup'

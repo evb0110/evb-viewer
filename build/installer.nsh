@@ -803,6 +803,7 @@
     Var evbAside
     Var evbOldFolder
     Var evbOldElsewhere
+    Var evbOwnRegistered
     Var evbUserFolder
     Var evbUser
     Var evbOwnName
@@ -1641,6 +1642,14 @@
   ${endIf}
   ; Nor can it live inside the folder of the version that is removed.
   !insertmacro evbLeaveOldFolder $evbOldFolder
+
+  ; Is the version in this folder the one the entries lead to?
+  StrCpy $evbOwnRegistered "false"
+  ReadRegStr $R0 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+  !insertmacro evbTrimFolder $R0
+  ${if} $R0 == $INSTDIR
+    StrCpy $evbOwnRegistered "true"
+  ${endIf}
 !macroend
 
 !macro evbTrimFolder FOLDER
@@ -1862,9 +1871,13 @@
 
   StrCpy $R1 0
   evbMove:
-  ; Ends an MCP proxy that has started again.
+  ; Unpacking takes a while. The app can be open again, and is asked about like a held
+  ; file. An MCP proxy that has started again is ended.
   Call evbIsRunning
   Pop $R0
+  ${if} $R0 == "true"
+    Goto evbHeld
+  ${endIf}
   ClearErrors
   ${if} ${FileExists} "$INSTDIR\*.*"
     Rename "$INSTDIR" "$evbAside"
@@ -1881,6 +1894,7 @@
     IfErrors 0 evbMoved
     Rename "$evbAside" "$INSTDIR"
   ${endIf}
+  evbHeld:
   ; A virus scanner can hold a file for a while.
   IntOp $R1 $R1 + 1
   ${if} $R1 < 15
@@ -1948,7 +1962,7 @@
 ; does not prove that. Then, and if it fails, the version returns as it was. If it
 ; cannot return now, the record makes the next setup try again. evbClearFolders
 ; takes the record away.
-; Sets $evbHidden to "true" if the version is removed.
+; Sets $evbHidden to "true" if the version is removed, and to "open" if the app runs.
 !macro evbRemoveOther ROOT LONGROOT FOLDER
   StrCpy $evbHidden "false"
   StrCpy $R0 "${FOLDER}.old-$evbSuffix"
@@ -1965,11 +1979,16 @@
     !insertmacro evbRecord "${EVB_BACK_KEY}" "$R0" "$R1"
     !insertmacro evbFlushRegistry
     ${if} $evbFlushed == "true"
-      ; Ends an MCP proxy that has started again.
+      ; An app that is open again stays where it is. An MCP proxy is ended.
       Call evbIsRunning
       Pop $R1
       ClearErrors
-      Rename "${FOLDER}" "$R0"
+      ${if} $R1 == "true"
+        StrCpy $evbHidden "open"
+        SetErrors
+      ${else}
+        Rename "${FOLDER}" "$R0"
+      ${endIf}
       ${ifNot} ${errors}
         CreateDirectory "$PLUGINSDIR\none"
         WriteRegStr ${ROOT} "${INSTALL_REGISTRY_KEY}" InstallLocation "$PLUGINSDIR\none"
@@ -2090,6 +2109,12 @@
       ${endIf}
     ${endIf}
     !insertmacro evbForgetRepair
+    ${if} $evbOldElsewhere == "true"
+    ${andIf} $evbHidden == "open"
+      ; It is whole. The next setup removes it.
+      !insertmacro evbRecord "${EVB_REPAIR_KEY}" Other "$evbOldFolder"
+      !insertmacro evbFlushRegistry
+    ${endIf}
   ${else}
     ${if} $evbProven == "false"
       ; The app does not start, and setup has not succeeded. Without an old version in
@@ -2097,14 +2122,25 @@
       ${if} $evbOldElsewhere == "true"
         ; The version in the other folder is as it was. The entries lead to it again,
         ; before the damaged one goes.
-        !insertmacro evbRegister $evbOldFolder
-        !insertmacro evbReturnEntries
-        !insertmacro evbFlushRegistry
-        ${ifNot} ${FileExists} "$evbAside"
+        ; Not if a registered version returns to this folder: then the other one is only
+        ; still there because it was open.
+        ${if} ${FileExists} "$evbAside"
+          !insertmacro evbTakeBack
+          !insertmacro evbProve "$INSTDIR"
+        ${endIf}
+        ${if} $evbProven == "false"
+        ${orIf} $evbOwnRegistered == "false"
+          !insertmacro evbRegister $evbOldFolder
+          !insertmacro evbReturnEntries
+          !insertmacro evbFlushRegistry
+        ${endIf}
+        ${if} $evbProven == "false"
+        ${andIfNot} ${FileExists} "$evbAside"
           Rename "$INSTDIR" "$evbStage"
         ${endIf}
+      ${else}
+        !insertmacro evbTakeBack
       ${endIf}
-      !insertmacro evbTakeBack
       MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)" /SD IDOK
       !insertmacro evbEndSetup
     ${endIf}

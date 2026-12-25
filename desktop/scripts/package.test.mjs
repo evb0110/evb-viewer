@@ -555,7 +555,8 @@ test('a file lost after the new version is registered ends setup like an earlier
     for (const macros of setupMacros()) {
         inOrder(macros.customAfterReplace, [
             '!insertmacro evbProve "$INSTDIR"',
-            '!insertmacro evbForgetRepair\n  ${else}\n    ${if} $evbProven == "false"\n',
+            '!insertmacro evbForgetRepair\n',
+            '\n  ${else}\n    ${if} $evbProven == "false"\n',
             '!insertmacro evbTakeBack',
             '!insertmacro evbEndSetup',
         ]);
@@ -602,11 +603,13 @@ test('a version in another folder goes only after the last check of the new one'
             '!insertmacro evbForgetRepair',
             // The last check has failed: the entries lead back before the new one goes.
             '${if} $evbProven == "false"\n',
+            // A registered version of this folder comes first, if it returns whole.
+            '${if} ${FileExists} "$evbAside"\n          !insertmacro evbTakeBack\n          !insertmacro evbProve "$INSTDIR"',
+            '${if} $evbProven == "false"\n        ${orIf} $evbOwnRegistered == "false"',
             '!insertmacro evbRegister $evbOldFolder',
             '!insertmacro evbReturnEntries',
             '!insertmacro evbFlushRegistry',
-            '${ifNot} ${FileExists} "$evbAside"\n          Rename "$INSTDIR" "$evbStage"',
-            '!insertmacro evbTakeBack',
+            '${andIfNot} ${FileExists} "$evbAside"\n          Rename "$INSTDIR" "$evbStage"',
             '!insertmacro evbEndSetup',
         ]);
         inOrder(macros.evbRegister, [
@@ -702,8 +705,25 @@ test('setup ends only an MCP proxy of its own app, and only when nothing else ru
         // No other place looks for the name alone.
         const others = Object.values(macros).join('\n').split('nsProcess::FindProcess').length;
         assert.equal(others, 2);
-        inOrder(macros.customReplace, ['evbMove:', 'Call evbIsRunning', 'Rename "$INSTDIR" "$evbAside"']);
-        inOrder(macros.evbRemoveOther, ['Call evbIsRunning', 'Rename "${FOLDER}" "$R0"']);
+        // Opened again while setup unpacked: nothing moves, and setup asks as for a held file.
+        inOrder(macros.customReplace, [
+            'evbMove:',
+            'Call evbIsRunning\n  Pop $R0\n  ${if} $R0 == "true"\n    Goto evbHeld',
+            'Rename "$INSTDIR" "$evbAside"',
+            'evbHeld:',
+            '${if} $R1 < 15',
+            'IDRETRY evbMove\n  StrCpy $evbExit ${EVB_IN_USE}',
+        ]);
+        inOrder(macros.evbRemoveOther, [
+            'Call evbIsRunning\n      Pop $R1',
+            '${if} $R1 == "true"\n        StrCpy $evbHidden "open"\n        SetErrors\n      ${else}\n        Rename "${FOLDER}" "$R0"',
+            '${ifNot} ${errors}',
+        ]);
+        inOrder(macros.customAfterReplace, [
+            '!insertmacro evbForgetRepair',
+            '${andIf} $evbHidden == "open"',
+            'evbRecord "${EVB_REPAIR_KEY}" Other "$evbOldFolder"',
+        ]);
         const texts = [...macros.evbElsewhereTexts.matchAll(/LangString evbElsewhere \$\{LANG_(\w+)\} "([^"]+)"/gu)];
         assert.deepEqual(texts.map(([, language]) => language).sort(), [...languages].sort());
         assert.equal(new Set(texts.map(([, , text]) => text)).size, texts.length);
@@ -731,7 +751,7 @@ test('a repair without a next one says so in a window, in every setup language',
         inOrder(macros.preInit, ['"--evb-unfinished"', 'evbShowUnfinished', 'quitSuccess', '"--evb-user"']);
         // Every end that keeps the record.
         inOrder(macros.customCheckAppRunning, ['evb_update_app_still_running:', 'evbGiveUp', 'Abort']);
-        inOrder(macros.customAfterReplace, ['evbForgetRepair\n  ${else}\n', '    !insertmacro evbGiveUp']);
+        inOrder(macros.customAfterReplace, ['evbForgetRepair\n', '\n  ${else}\n', '    !insertmacro evbGiveUp']);
     }
 });
 
