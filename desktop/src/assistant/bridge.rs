@@ -269,6 +269,13 @@ fn run(
         if turn.over() {
             return Err("The turn has ended. Nothing was saved.".into());
         }
+        let writes = tab.dirty || !matches!(command, Command::Save { .. });
+        if writes && viewer.read(cx).ocr_reading(cx) {
+            return Err(format!(
+                "OCR is running in tab {id}, and saving now would make its result unusable. Wait for OCR to finish or cancel it first."
+            )
+            .into());
+        }
         let removals = viewer.read(cx).agent_removals(cx);
         let unprotected = viewer.read(cx).saves_unprotected(&command, cx);
         if unprotected || (!removals.is_empty() && removals != confirmed) {

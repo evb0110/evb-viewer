@@ -433,7 +433,10 @@ impl Viewer {
                 cx,
             );
         }
-        let mut settings = shared.read(cx).ocr.settings.clone();
+        let mut settings = shared.update(cx, |document, cx| {
+            document.ocr.offer_languages(cx);
+            document.ocr.settings.clone()
+        });
         if let Some(quality) = options.quality {
             settings.set_quality(quality);
         }

@@ -207,10 +207,10 @@ impl Viewer {
         let Some(document) = self.ocr_document() else {
             return;
         };
-        let (settings, cached_states) = {
-            let doc = document.read(cx);
+        let (settings, cached_states) = document.update(cx, |doc, cx| {
+            doc.ocr.offer_languages(cx);
             (doc.ocr.settings.clone(), doc.ocr.cached_states.clone())
-        };
+        });
         let search_label = text(cx, "ocr.languagePicker.searchPlaceholder");
         let custom_label = text(cx, "ocr.customRange");
         let search = cx.new(|cx| Field::inline_search("", search_label, cx));
@@ -591,7 +591,9 @@ impl Viewer {
         if let Some(document) = self.ocr_document() {
             document.update(cx, |document, cx| {
                 if !document.ocr.active() {
+                    let before = document.ocr.settings.languages.clone();
                     change(&mut document.ocr.settings);
+                    document.ocr.own_languages |= document.ocr.settings.languages != before;
                     cx.notify();
                 }
             });
@@ -1259,6 +1261,16 @@ impl Viewer {
                                 .child(between.to_owned())
                                 .child(div().font_family(tokens::FONT_MONO[0]).child(total_str))
                                 .child(after_t.to_owned())
+                                .when_some(session.estimate.left(), |caption, left| {
+                                    let time = crate::jobs::eta::phrase(left, &strings);
+                                    // Beside the panel's label, which a screen reader hears.
+                                    caption.child(
+                                        div()
+                                            .id("ocr-time-left")
+                                            .debug_selector(|| "ocr-time-left".into())
+                                            .child(format!("\u{a0}· {time}")),
+                                    )
+                                })
                                 .into_any_element()
                         } else {
                             div()
@@ -2125,13 +2137,16 @@ impl Viewer {
         match &session.status {
             Status::Running(_) | Status::Applying => {
                 let line = match &session.status {
-                    Status::Running(Phase::Processing { done, total }) => session::fill(
-                        strings.text("activity.count"),
-                        &[
-                            ("completed", strings.format_uint(u64::from(*done))),
-                            ("total", strings.format_uint(u64::from(*total))),
-                        ],
-                    ),
+                    Status::Running(Phase::Processing { done, total }) => {
+                        let count = session::fill(
+                            strings.text("activity.count"),
+                            &[
+                                ("completed", strings.format_uint(u64::from(*done))),
+                                ("total", strings.format_uint(u64::from(*total))),
+                            ],
+                        );
+                        session.estimate.after(count, strings)
+                    }
                     status => session::progress(status, strings).0,
                 };
                 let mut toast = ToastItem::new(id, ToastTone::Info, text(cx, "ocr.button"))
@@ -2254,6 +2269,11 @@ mod tests {
                 )
             };
             let running = toast(cx).expect("starting closes the dialog and shows progress");
+            assert_eq!(
+                cx.global::<Settings>().active.ocr_languages,
+                ["eng"],
+                "the next file starts with the languages of this run"
+            );
             assert_eq!(running.title.as_ref(), "OCR");
             assert_eq!(running.lifetime, ui::ToastLifetime::Persistent);
             assert!(running.spinning && !running.dismissible);
@@ -2300,6 +2320,41 @@ mod tests {
             (failed.actions[0].on_click)(window, cx);
             assert!(toast(cx).is_none());
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_starts_with_the_language_of_the_app_then_with_the_last_one_used(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-languages", cx);
+        cx.executor().allow_parking();
+        let offered = |cx: &mut gpui::VisualTestContext| {
+            open(&view, cx);
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.dismiss(window, cx));
+                let document = view.read(cx).ocr_document().unwrap();
+                document.read(cx).ocr.settings.languages.clone()
+            })
+        };
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>().active.strings =
+                crate::shell::catalog::Strings::new(crate::shell::catalog::language("de"));
+        });
+        assert_eq!(
+            offered(cx),
+            ["deu"],
+            "the first OCR reads the app's language"
+        );
+
+        cx.update(|_, cx| Settings::remember_ocr_languages(&["rus", "eng"], cx));
+        assert_eq!(offered(cx), ["rus", "eng"], "then those of the last OCR");
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| viewer.edit_ocr(cx, |s| s.toggle("eng")));
+            Settings::remember_ocr_languages(&["fra"], cx);
+        });
+        assert_eq!(offered(cx), ["rus"], "a file keeps what was chosen in it");
         let _ = std::fs::remove_dir_all(dir);
     }
 

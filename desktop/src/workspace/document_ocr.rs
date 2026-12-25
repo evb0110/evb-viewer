@@ -51,6 +51,8 @@ impl SharedDocument {
         let handle = run::start(request, models, supervisor, move |event| {
             let _ = tx.unbounded_send(event);
         });
+        self.ocr.own_languages = true;
+        crate::shell::settings::Settings::remember_ocr_languages(&self.ocr.settings.languages, cx);
         let run = Run::new(self.ocr.settings.clone(), pages, handle.clone());
         self.ocr.begin(run.clone());
         session::log(
@@ -76,6 +78,9 @@ impl SharedDocument {
                                     )
                                 {
                                     ocr_session::models_changed(cx);
+                                }
+                                if let run::Phase::Processing { done, total } = phase {
+                                    document.ocr.estimate.observe(done, total);
                                 }
                                 document.ocr.status = Status::Running(phase);
                                 cx.notify();

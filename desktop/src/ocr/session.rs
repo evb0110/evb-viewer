@@ -6,7 +6,7 @@ use super::{
     registry,
     run::{Handle, Outline, Phase},
 };
-use crate::{pilot_edit::Commit, shell::catalog::Strings};
+use crate::{jobs::eta::Estimate, pilot_edit::Commit, shell::catalog::Strings};
 use gpui::{App, Global};
 use std::{
     collections::HashMap,
@@ -73,11 +73,15 @@ impl Run {
 pub struct Session {
     /// What the dialog edits: the next run's settings, never the last one's.
     pub settings: Settings,
+    /// The languages were chosen or used in this file. Until then it offers those of the last OCR.
+    pub own_languages: bool,
     pub status: Status,
     /// The last admitted run, running or finished.
     pub run: Option<Arc<Run>>,
     /// The run an assistant request still waits for; its cancel means that one.
     pub awaited: Weak<Run>,
+    /// How long the pages of the run still take.
+    pub estimate: Estimate,
     /// A stop was asked for and the run has not ended yet.
     pub stopping: bool,
     /// The run's outcome has not been shown in a dialog yet.
@@ -92,6 +96,22 @@ pub struct Session {
 impl Session {
     pub fn active(&self) -> bool {
         matches!(self.status, Status::Running(_) | Status::Applying)
+    }
+
+    /// Languages for a file that has none of its own yet: those of the last OCR in any file, else
+    /// the language of the app.
+    pub fn offer_languages(&mut self, cx: &App) {
+        if self.own_languages || self.active() {
+            return;
+        }
+        let active = &cx.global::<crate::shell::settings::Settings>().active;
+        if !active.ocr_languages.is_empty() {
+            self.settings.languages = active.ocr_languages.clone();
+        } else if let Some(code) =
+            registry::of_interface(crate::shell::catalog::LANGUAGES[active.strings.language].0)
+        {
+            self.settings.languages = vec![code];
+        }
     }
 
     pub fn applying(&self) -> bool {
@@ -121,6 +141,7 @@ impl Session {
         self.stopping = false;
         self.unseen = false;
         self.status = Status::Running(Phase::Preparing);
+        self.estimate = Estimate::default();
     }
 
     /// Ends the current run on its receipt and in the document's status.
