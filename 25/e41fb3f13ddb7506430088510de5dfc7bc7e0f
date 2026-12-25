@@ -1,0 +1,69 @@
+desktop/src/store/installed/next_tests.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 647-653
+desktop/src/workspace/checkpoint.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 12-19,83-88,94-97,309,689-718,734-735,785-787,792,797-800,1084,1091,1130-1190
+desktop/src/application/shutdown.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 518-533,604
+desktop/src/workspace/window.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 53,151-158,2873,3907
+desktop/src/workspace/document.rs
+  ai_agent 16,95,131-145,153-154,490-493,562,738,754,756,774-775,777-780,786-828,837,849,852-853,858,865-866,903,905,933-936,949,974,994-1005,1007,1020,1032,1231-1235
+desktop/src/viewport/styles.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 389,394
+desktop/src/store/installed/next.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 1465-1469
+desktop/src/viewport/editor.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 1134,1306
+desktop/src/viewport.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 49
+desktop/src/viewport/annotations.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 824
+desktop/src/workspace/document_pages.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 43-45,360,368,379,404,479-498,851,887-893
+desktop/src/workspace/recent.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 13-16,63-66,90,172-180,565-567,569,579-597,600,616-628,817-930,954,1118-1122,1129-1138,1385,1479-1481,1484-1486,1492,1512
+desktop/src/viewport/controls/view.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 2216,2636-2641
+desktop/src/viewport/annotations/placement.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 179
+desktop/src/viewport/tab.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 92-94,99-106,453-454,536-537,542-543,975,994-995,1081,1101-1112,1364-1367,1453,1468-1480,1695-1711,1716,2715,4934-4942,4944,4988-5066,5068-5072
+desktop/src/workspace/session/history.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 17-18,114-120,122,413-414,420-423
+desktop/src/store/witness.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 225-233
+desktop/src/workspace/session/tests/recovery.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 1-429
+desktop/src/viewport/controls.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 999,1009-1018,1080,1085
+desktop/src/whiteboard.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 208-222,291-311
+desktop/src/pilot_edit/recovery.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 587-588,590-594,1142
+desktop/src/workspace/session/tests.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 11,15-23,337,352,658,759,807,852,1363,1527,1629,1689,1932,2291,2517,4850-4855,4893-4918,4922,7135,7215,7424-7446,9915,10402,10518,10616,11969,12233
+desktop/src/workspace/session.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 83-87,91-188,194-195,200,203,565-569,629,636-637,645-650,2262-2270,2322,2383,2848-2852
+desktop/ARCHITECTURE.md
+  s_1f15482e47b125::t_df0c28c55c39ce 63
+desktop/src/pilot_edit.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 1048-1053
+desktop/src/viewport/figures.rs
+  s_1f15482e47b125::t_df0c28c55c39ce 617-620,626-637,683
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "25e41fb3f13ddb7506430088510de5dfc7bc7e0f",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
