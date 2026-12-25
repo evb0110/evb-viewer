@@ -320,12 +320,7 @@ pub fn choice(path: &Path) -> io::Result<Option<String>> {
 pub fn approved_content(path: &Path, approved: &str) -> io::Result<Option<String>> {
     let mut file = File::open(path)?;
     let found = approval_of_file(&file)?;
-    let is_approved = if tells_last_change(approved) {
-        proves_unchanged(&found, approved)
-    } else {
-        approved_fact(&found) == approved_fact(approved)
-    };
-    if !is_approved {
+    if !proves_unchanged(&found, approved) {
         return Ok(None);
     }
     let length = file.metadata()?.len();

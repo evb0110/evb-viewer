@@ -1385,6 +1385,7 @@ mod equalize_sizes_tests {
                     evb_pdf_tile::TileBackground::OpaqueWhite,
                     [1.0, 0.0, 0.0, -1.0, 0.0, 800.0],
                 )
+                .and_then(evb_pdf_tile::Rendered::complete)
                 .unwrap()
         };
         let rgba_at = |buf: &[u8], x: usize, y: usize| -> (u8, u8, u8) {
@@ -2010,6 +2011,7 @@ mod equalize_sizes_tests {
                     evb_pdf_tile::TileBackground::OpaqueWhite,
                     [1.0, 0.0, 0.0, -1.0, 0.0, f64::from(h)],
                 )
+                .and_then(evb_pdf_tile::Rendered::complete)
                 .unwrap()
         };
         let px_at = |buf: &[u8], w: usize, x: usize, y: usize| -> (u8, u8, u8) {

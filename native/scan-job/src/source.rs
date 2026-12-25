@@ -1252,27 +1252,24 @@ pub fn region(
     let mut slice = SinglePageSlice::open_with_image_budget(
         source.slice_view(number, media, MAX_PDF_BYTES)?,
         ImageBudget::for_job(),
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     let mut data = format!("P6\n{w} {h}\n255\n").into_bytes();
     data.try_reserve_exact((w * h * 3) as usize)?;
     let mut matrix = affine(|x, y| point(v, full_width as f64, full_height as f64, x, y));
     matrix[4] -= left as f64;
     matrix[5] -= top_px as f64;
-    slice
-        .render_rows(
-            w as u32,
-            h as u32,
-            TileBackground::OpaqueWhite,
-            matrix,
-            |rows| {
-                for px in rows.chunks_exact(4) {
-                    data.extend_from_slice(&px[..3]);
-                }
-                Ok::<_, evb_native_support::NativeError>(())
-            },
-        )
-        .map_err(|e| e.to_string())?;
+    slice.render_rows(
+        w as u32,
+        h as u32,
+        TileBackground::OpaqueWhite,
+        matrix,
+        |rows| {
+            for px in rows.chunks_exact(4) {
+                data.extend_from_slice(&px[..3]);
+            }
+            Ok::<_, evb_native_support::NativeError>(())
+        },
+    )?;
     Ok(data)
 }
 

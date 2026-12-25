@@ -392,8 +392,18 @@ fn prepare(
     Ok(kept)
 }
 
-/// Swaps two names in one step. False, with nothing moved, where the system has no such call or it failed.
-pub(crate) fn exchange(temp: &Path, destination: &Path) -> bool {
+/// What an `exchange` did, as the two names show it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Exchange {
+    /// Nothing moved: the system has no such call here, or it failed.
+    Refused,
+    Swapped,
+    /// The volume renamed the staged file over the destination, and the file there is gone.
+    Overwrote,
+}
+
+/// Swaps two names in one step.
+pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
     let staged = witness::path_fact(temp).ok().flatten();
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     {
@@ -403,8 +413,9 @@ pub(crate) fn exchange(temp: &Path, destination: &Path) -> bool {
             CString::new(temp.as_os_str().as_bytes()),
             CString::new(destination.as_os_str().as_bytes()),
         ) else {
-            return false;
+            return Exchange::Refused;
         };
+        let _ = drill::point("s4-swap");
         #[cfg(target_os = "linux")]
         // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
         let _ = unsafe {
@@ -417,13 +428,29 @@ pub(crate) fn exchange(temp: &Path, destination: &Path) -> bool {
             )
         };
         #[cfg(target_vendor = "apple")]
+        if !evb_updater::macos::can_swap(destination) {
+            return Exchange::Refused;
+        }
+        #[cfg(target_vendor = "apple")]
         // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
         let _ = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) };
     }
     #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
     let _ = destination;
-    // Whether it happened is read from the staging name, whatever the call reported.
-    staged.is_some() && witness::path_fact(temp).ok().flatten() != staged
+    // What happened is read from the names, whatever the call reported.
+    let fact = |path| witness::path_fact(path).ok().flatten();
+    let left = fact(temp);
+    if staged.is_none() || left == staged {
+        return Exchange::Refused;
+    }
+    let installed = fact(destination);
+    if left.is_none()
+        && inspect(temp) == PathState::Missing
+        && (installed == staged || witness::renumbered(installed.as_deref(), staged.as_deref()))
+    {
+        return Exchange::Overwrote;
+    }
+    Exchange::Swapped
 }
 
 fn is_windows_fallback(error: &io::Error) -> bool {
@@ -492,7 +519,8 @@ impl Stamp {
     }
 }
 
-/// `atomicReplace`: installs `temp` at `destination`. `BackUp` retains the replaced file.
+/// `atomicReplace`: installs `temp` at `destination`. `BackUp` retains the replaced file, unless the volume
+/// answered a swap but lost that file: then nothing is at the backup path.
 /// `assert_current` runs after the staged bytes are durable and before anything is displaced.
 pub fn atomic_replace(
     temp: &Path,
@@ -532,7 +560,16 @@ pub fn atomic_replace(
     if let Target::BackUp(backup) = target {
         fsio::assert_no_symlink(backup)?;
         let staged = witness::path_fact(temp)?;
-        if !cfg!(windows) && drill::point("s4-exchange").is_ok() && exchange(temp, destination) {
+        let exchanged = if !cfg!(windows) && drill::point("s4-exchange").is_ok() {
+            exchange(temp, destination)
+        } else {
+            Exchange::Refused
+        };
+        if exchanged == Exchange::Overwrote {
+            log::warn!("The volume renamed over the replaced file instead of swapping it");
+            return installed(lost_rights);
+        }
+        if exchanged == Exchange::Swapped {
             let mut stamp = Stamp::take(destination);
             let set_aside = drill::point("s4-exchanged")
                 .and_then(|()| {

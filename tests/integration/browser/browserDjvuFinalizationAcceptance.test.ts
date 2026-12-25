@@ -166,7 +166,8 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                     await page.waitForFunction(() => Reflect.get(globalThis, '__evbDirectDjvuJpegResult'));
                     const result = await page.evaluate(() => Reflect.get(globalThis, '__evbDirectDjvuJpegResult'));
                     expect(result.error).toBeUndefined();
-                    expect(result.notice).toBe(indirect ? 'source-text-not-preserved' : undefined);
+                    // The indirect document has text, which the PDF keeps.
+                    expect(result.notice).toBeUndefined();
                     exports.push(Buffer.from(result.pdf, 'base64'));
                 } finally {
                     await page.close();
