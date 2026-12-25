@@ -37,11 +37,19 @@ use crate::{
 };
 
 #[cfg(windows)]
+pub(crate) mod successor;
+#[cfg(windows)]
 pub mod sys;
 
 /// Executable name the per-user NSIS package installs and its running-app
 /// check looks for (`APP_EXECUTABLE_FILENAME` in electron-builder's template).
 pub const APP_EXECUTABLE: &str = crate::Identity::THIS_BUILD.windows_executable();
+/// Where each product's setup records its folder. electron-builder derives the
+/// name from the application ID (desktop/scripts/package.test.mjs).
+#[cfg(windows)]
+pub(crate) const STABLE_KEY: &str = "b68c769c-a90b-5bb3-99a0-27aba9c7c4f1";
+#[cfg(windows)]
+pub(crate) const NEXT_KEY: &str = "3cc8c0d2-7487-5a55-b3c4-c8048b406968";
 /// The launcher's name inside the staging directory.
 pub const LAUNCHER_EXECUTABLE: &str = "evb-update-launcher.exe";
 pub const HANDOFF_FILE: &str = "handoff.json";

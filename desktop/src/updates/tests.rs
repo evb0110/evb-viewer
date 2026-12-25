@@ -107,6 +107,7 @@ fn updater(server: &Server) -> Result<Updater, Refusal> {
         },
         policy: PublisherPolicy::WindowsUnenrolled,
         channel: Channel::Nightly,
+        native_only: false,
     })
 }
 

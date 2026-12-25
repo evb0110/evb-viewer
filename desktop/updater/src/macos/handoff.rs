@@ -94,6 +94,10 @@ impl HandoffManifest {
 /// the swap is one atomic rename. `~/Library/Caches/<bundle ID>.update`
 /// normally, `<parent>/.<bundle ID>.update` for an app on another volume.
 pub fn staging_dir(installed: &Path) -> io::Result<PathBuf> {
+    staging_beside(installed, &staging_name())
+}
+
+pub(super) fn staging_beside(installed: &Path, name: &str) -> io::Result<PathBuf> {
     let parent = installed
         .parent()
         .ok_or_else(|| io::Error::other("the app bundle has no parent"))?;
@@ -103,10 +107,8 @@ pub fn staging_dir(installed: &Path) -> io::Result<PathBuf> {
     let caches = home.map(|home| home.join("Library/Caches"));
     let device = |path: &Path| fs::metadata(path).map(|metadata| metadata.dev());
     match caches {
-        Some(caches) if device(&caches).ok() == Some(device(parent)?) => {
-            Ok(caches.join(staging_name()))
-        }
-        _ => Ok(parent.join(format!(".{}", staging_name()))),
+        Some(caches) if device(&caches).ok() == Some(device(parent)?) => Ok(caches.join(name)),
+        _ => Ok(parent.join(format!(".{name}"))),
     }
 }
 

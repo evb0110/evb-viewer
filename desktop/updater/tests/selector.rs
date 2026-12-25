@@ -89,6 +89,7 @@ fn config(server: &Server, target: Target, policy: PublisherPolicy) -> FixtureCo
         target,
         policy,
         channel: Channel::Nightly,
+        native_only: false,
     }
 }
 
@@ -990,6 +991,65 @@ fn stable_obeys_percentage_and_withdrawal_on_the_mirror_path_too() {
         updater.check(&request),
         Ok(Selection::UpToDate { latest: None, .. })
     ));
+}
+
+/// The last Next asks for EVB Viewer's own release, but takes only one that
+/// carries the native app.
+#[test]
+fn a_successor_is_offered_only_from_a_release_marked_as_native() {
+    for (target, policy, signer) in [
+        (WIN, UNSIGNED, ""),
+        (ARM, SIGNED, "Example"),
+        (MAC, APPLE, "TEST000001"),
+    ] {
+        let mut release = Release::new(target, LATER);
+        let updater = Updater::fixture(FixtureConfig {
+            channel: Channel::Stable,
+            native_only: true,
+            ..config(&release.server, target, policy)
+        })
+        .unwrap();
+        // A Next user has no EVB Viewer version to compare with.
+        let running = tag("v0.0.0");
+        let request = stable(&running);
+        let root = tempfile::tempdir().unwrap();
+        // The Electron release on the same feed.
+        assert!(matches!(
+            updater.check(&request),
+            Ok(Selection::NoFeed { .. })
+        ));
+
+        let name = "evb-viewer-native.json";
+        let url = format!("{}{}", release.server.origin, release.download(name));
+        let marker = json!({
+            "name": name, "size": 2, "state": "uploaded",
+            "digest": format!("sha256:{}", digest_hex(b"{}")),
+            "browser_download_url": url,
+        });
+        release.record["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(marker);
+        release.publish();
+        staged(&updater, &request, root.path(), signer).unwrap();
+        drop(
+            updater
+                .recheck(&request, root.path(), &Signer(signer))
+                .unwrap(),
+        );
+
+        // The mirror's answer does not say which app the release has.
+        release.block_github(503);
+        assert!(matches!(
+            updater.check(&request),
+            Err(Refusal::Unavailable(_))
+        ));
+        assert!(matches!(
+            updater.recheck(&request, root.path(), &Signer(signer)),
+            Err(Refusal::Unavailable(_))
+        ));
+        assert!(root.path().join("stage.json").exists());
+    }
 }
 
 /// The way back. Electron's own feed lists its DMG and block map sizes, and

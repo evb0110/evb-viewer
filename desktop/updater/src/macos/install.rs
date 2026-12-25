@@ -166,7 +166,7 @@ fn wait_until(timeout: Duration, poll: Duration, mut done: impl FnMut() -> bool)
 }
 
 /// Listing failures count as "still running": never move a bundle blind.
-fn bundle_idle(target: &Path) -> bool {
+pub(super) fn bundle_idle(target: &Path) -> bool {
     processes_inside(target).is_ok_and(|found| found.is_empty())
 }
 
@@ -192,7 +192,7 @@ fn remove_ack(dir: &Path) -> Result<(), Error> {
 }
 
 /// Where the bundle may be replaced from, checked before the app quits.
-fn check_target(target: &Path, staging: &Path) -> Result<(), Error> {
+pub(super) fn check_target(target: &Path, staging: &Path) -> Result<(), Error> {
     if target
         .extension()
         .is_none_or(|extension| extension != "app")

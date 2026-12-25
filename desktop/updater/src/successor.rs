@@ -1,0 +1,76 @@
+//! The move from EVB Viewer Next to EVB Viewer. The last Next stages a native
+//! EVB Viewer through [`crate::Updater::for_successor`], puts it in place
+//! while it still runs itself and then starts it. EVB Viewer removes the Next
+//! app later, once it holds all of Next's work.
+//!
+//! Neither side touches a profile here.
+
+use std::path::{Path, PathBuf};
+
+use crate::{PublisherPolicy, PublisherVerifier, VerifiedStage};
+
+/// Where EVB Viewer belongs on this system.
+pub trait Place: PublisherVerifier + Send + Sync {
+    /// The staging directory, apart from the one of Next's own updates.
+    fn staging(&self) -> &Path;
+    /// An installed EVB Viewer that is already the native app.
+    fn native(&self) -> Option<PathBuf>;
+    /// Whether an EVB Viewer that runs is in the way.
+    fn occupied(&self) -> Result<bool, String>;
+    /// Installs the verified stage. Until this succeeds an EVB Viewer that was
+    /// there before still works. Returns what [`Self::launch`] starts.
+    fn install(&self, stage: &VerifiedStage, policy: &PublisherPolicy) -> Result<PathBuf, String>;
+    fn launch(&self, app: &Path) -> Result<(), String>;
+}
+
+/// The place for EVB Viewer, seen from the running EVB Viewer Next.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn beside_next() -> Result<std::sync::Arc<dyn Place>, String> {
+    #[cfg(windows)]
+    let place = crate::windows::successor::Successor::for_this_user()?;
+    #[cfg(target_os = "macos")]
+    let place = crate::macos::successor::Successor::beside(&own_bundle()?)
+        .map_err(|error| error.to_string())?;
+    Ok(std::sync::Arc::new(place))
+}
+
+/// Removes the EVB Viewer Next app from beside the running EVB Viewer. Its
+/// profile stays. Does nothing while Next runs or where the package manager
+/// owns it. Returns whether there was something to remove.
+pub fn remove_next() -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        crate::windows::successor::remove_next().map_err(|error| error.to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::successor::remove_next(&own_bundle()?).map_err(|error| error.to_string())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Ok(false)
+    }
+}
+
+/// Staging directories Next leaves in the user's caches.
+pub const NEXT_CACHES: [&str; 2] = if cfg!(windows) {
+    ["evb-viewer-next-updater", "evb-viewer-next-successor"]
+} else {
+    [
+        "com.evb.viewer.next.update",
+        "com.evb.viewer.next.successor",
+    ]
+};
+
+#[cfg(target_os = "macos")]
+fn own_bundle() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .map_err(|error| error.to_string())?;
+    exe.parent()
+        .filter(|dir| dir.ends_with("Contents/MacOS"))
+        .and_then(|dir| dir.ancestors().nth(2))
+        .filter(|bundle| bundle.extension().is_some_and(|ext| ext == "app"))
+        .map(Path::to_owned)
+        .ok_or_else(|| "not running in an application bundle".to_owned())
+}

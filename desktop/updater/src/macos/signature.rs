@@ -259,13 +259,37 @@ impl PublisherVerifier for MacVerifier {
         scratch: &Path,
         policy: &PublisherPolicy,
     ) -> Result<String, String> {
-        let trust = self.trust(policy).map_err(|error| error.to_string())?;
-        let staged = bundle::extract(artifact, scratch).map_err(|error| error.to_string())?;
         let installed = self
             .installed_requirement()
             .map_err(|error| error.to_string())?;
+        self.verify_archive(artifact, scratch, policy, Some(&installed))
+    }
+}
+
+impl MacVerifier {
+    /// As [`PublisherVerifier::verify`] for a first installation: there is no
+    /// installed bundle whose identity the new one must keep, only the pins.
+    pub(super) fn verify_new(
+        &self,
+        artifact: &Path,
+        scratch: &Path,
+        policy: &PublisherPolicy,
+    ) -> Result<String, String> {
+        self.verify_archive(artifact, scratch, policy, None)
+    }
+
+    fn verify_archive(
+        &self,
+        artifact: &Path,
+        scratch: &Path,
+        policy: &PublisherPolicy,
+        installed: Option<&str>,
+    ) -> Result<String, String> {
+        let trust = self.trust(policy).map_err(|error| error.to_string())?;
+        let staged = bundle::extract(artifact, scratch).map_err(|error| error.to_string())?;
+        let pinned = trust.app_requirement();
         let info = self
-            .verify_bundle(&staged, trust, &installed)
+            .verify_bundle(&staged, trust, installed.unwrap_or(&pinned))
             .map_err(|error| error.to_string())?;
         let expected = archive_name(&info.version).ok_or("the bundle version is not a release")?;
         if artifact.file_name() != Some(OsStr::new(&expected)) {
