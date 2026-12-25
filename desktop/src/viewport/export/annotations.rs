@@ -143,6 +143,8 @@ struct Done {
     unread: usize,
     /// Whether words of the other marks may be missing.
     partial: bool,
+    /// Whether the marks are unread because the file is no longer the open one.
+    file_changed: bool,
 }
 
 fn file_name(document: &Path, form: Form, strings: &Strings) -> String {
@@ -203,6 +205,7 @@ impl Viewer {
                 count: list.len(),
                 unread: 0,
                 partial: partial(&words.found),
+                file_changed: false,
             };
             self.annotations_taken_out(Ok(Some(done)), None, cx);
             return;
@@ -278,6 +281,7 @@ impl Viewer {
                     text,
                     count: list.len(),
                     partial: partial(&words.found),
+                    file_changed: words.file_changed,
                     unread: words.found.values().filter(|words| words.is_none()).count(),
                 }))
             });
@@ -317,7 +321,14 @@ impl Viewer {
                     .iter()
                     .map(|name| name.to_string_lossy().into())
                     .collect();
-                if done.unread > 0 {
+                if done.file_changed {
+                    notes.push(
+                        strings
+                            .text("annotations.fileChangedWhileReading")
+                            .to_owned(),
+                    );
+                    outcome.warn = true;
+                } else if done.unread > 0 {
                     notes.push(strings.count("annotations.unreadMarks", done.unread));
                     outcome.warn = true;
                 }

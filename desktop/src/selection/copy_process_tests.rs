@@ -18,6 +18,10 @@ for line in sys.stdin:
             print("open", file=log)
         if case == "hung-open":
             time.sleep(60)
+        if case == "replaced":
+            with open("other.pdf", "wb") as other:
+                other.write(b"%PDF-1.4 another book")
+            os.replace("other.pdf", "book.pdf")
         if case == "open":
             reply("error", code="invalid-source", message="refused open")
         if case == "djvu":
@@ -77,6 +81,7 @@ fn copy_uses_only_the_current_terminal_reply() {
                 |page, text| {
                     pages_found.set(pages_found.get() + 1);
                     found.push((page, text.ok().map(|text| text.text().to_owned())));
+                    page
                 },
             );
             let three = (3, Some("3".to_owned()));
@@ -84,21 +89,29 @@ fn copy_uses_only_the_current_terminal_reply() {
             match case.as_str() {
                 // One page's failure leaves the others, and a stop reads no more.
                 "missing" => {
-                    assert_eq!(result, Ok(()));
+                    assert_eq!(result, Ok(vec![3, 2, 5]));
                     assert_eq!(found, [three, (2, None), (5, Some("5".to_owned()))]);
                 }
                 "modified" => {
-                    assert!(result.unwrap_err().contains("modified"));
+                    assert_eq!(
+                        result,
+                        Err(ReadError::Changed("stale-revision: modified".into()))
+                    );
                     assert_eq!(found, [three]);
+                }
+                // The engine opened another file at the same path and read it without a fault.
+                "replaced" => {
+                    assert!(matches!(result, Err(ReadError::Changed(_))), "{result:?}");
+                    assert_eq!(found.len(), 3);
                 }
                 // A stop during a page keeps the pages before it and asks for no other.
                 "hung" => {
-                    assert_eq!(result, Ok(()));
+                    assert_eq!(result, Ok(vec![3, 2]));
                     assert_eq!(found, [three, (2, None)]);
                     assert_eq!(fs::read_to_string("requests").unwrap(), "open\n3\n2\n");
                 }
                 "hung-open" => {
-                    assert!(result.is_err() && found.is_empty());
+                    assert!(matches!(result, Err(ReadError::Engine(_))) && found.is_empty());
                     assert_eq!(fs::read_to_string("requests").unwrap(), "open\n");
                 }
                 _ => unreachable!(),
@@ -167,7 +180,8 @@ fn copy_uses_only_the_current_terminal_reply() {
     fs::set_permissions(engine, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(dir.path().join("book.pdf"), b"%PDF-1.4\n").unwrap();
     let whole = ["open", "stale", "modified", "missing", "older", "djvu"].map(|case| (case, None));
-    let chosen = ["missing", "modified", "hung", "hung-open"].map(|case| (case, Some("chosen")));
+    let chosen =
+        ["missing", "modified", "replaced", "hung", "hung-open"].map(|case| (case, Some("chosen")));
     for (case, pages) in whole.into_iter().chain(chosen) {
         fs::write(dir.path().join("requests"), "").unwrap();
         let output = Command::new(&runner)

@@ -9,7 +9,7 @@ use crate::{
     layout::PageBox,
     pilot_edit::geometry::Rect,
     selection::Inventory,
-    selection::copy::{COPY_PORTION_PAGES, read_pages},
+    selection::copy::{COPY_PORTION_PAGES, ReadError, read_pages},
     ui::kept::{Kept, Stage},
 };
 use gpui::{Context, EntityId};
@@ -108,33 +108,37 @@ impl Words {
 /// The marks to read by page, with the shape of each page.
 type Unread = BTreeMap<usize, (PageBox, Vec<Mark>)>;
 
+/// The words read under each mark.
+type Read = Vec<(Mark, Option<Passage>)>;
+
+/// `page_read` is called after each page. After an error no mark has words.
 fn read_marks(
     grant: Grant,
     revision: String,
-    mut unread: Unread,
+    unread: &Unread,
     stopped: &dyn Fn() -> bool,
-    mut found: impl FnMut(Mark, Option<Passage>),
-) -> Result<(), String> {
-    let pages: Vec<usize> = unread.keys().copied().collect();
-    let result = read_pages(grant, revision, pages, stopped, |page, text| {
-        let Some((shape, marks)) = unread.remove(&page) else {
-            return;
+    mut page_read: impl FnMut(),
+) -> (Read, Result<(), ReadError>) {
+    let pages = unread.keys().copied();
+    let read = read_pages(grant, revision, pages, stopped, |page, text| -> Read {
+        page_read();
+        let (shape, marks) = &unread[&page];
+        let under = |mark: &Mark| {
+            let text = text.as_ref().ok()?;
+            Some(Passage::under(mark, *shape, text))
         };
-        for mark in marks {
-            let text = text.as_ref().ok();
-            let under = text.map(|text| Passage::under(&mark, shape, text));
-            found(mark, under);
-        }
+        marks
+            .iter()
+            .map(|mark| (mark.clone(), under(mark)))
+            .collect()
     });
-    if result.is_err() {
-        // The file cannot be read, so neither can the pages after these.
-        for (_, marks) in unread.into_values() {
-            for mark in marks {
-                found(mark, None);
-            }
+    match read {
+        Ok(pages) => (pages.into_iter().flatten().collect(), Ok(())),
+        Err(error) => {
+            let marks = unread.values().flat_map(|(_, marks)| marks);
+            (marks.map(|mark| (mark.clone(), None)).collect(), Err(error))
         }
     }
-    result
 }
 
 /// The words of a fixed set of marks, for a job that needs all of them.
@@ -142,6 +146,8 @@ fn read_marks(
 pub(super) struct AllWords {
     /// By annotation ID. `None`: the page could not be read.
     pub(super) found: HashMap<String, Option<Passage>>,
+    /// The file was no longer the open one, so nothing that was read from it is in `found`.
+    pub(super) file_changed: bool,
     unread: Unread,
 }
 
@@ -168,16 +174,15 @@ impl AllWords {
         if unread.is_empty() {
             return;
         }
-        let (mut last, mut pages) = (0, 0);
+        let mut pages = 0;
         let stopped = || stop.stopped();
-        let result = read_marks(grant, revision, unread, &stopped, |mark, text| {
-            if mark.page != last {
-                last = mark.page;
-                pages += 1;
-                progress(pages);
-            }
-            self.found.insert(mark.id, text);
+        let (read, result) = read_marks(grant, revision, &unread, &stopped, || {
+            pages += 1;
+            progress(pages);
         });
+        self.found
+            .extend(read.into_iter().map(|(mark, text)| (mark.id, text)));
+        self.file_changed = matches!(result, Err(ReadError::Changed(_)));
         if let Err(error) = result
             && !stop.stopped()
         {
@@ -320,9 +325,10 @@ impl Viewer {
             move |_, _, _| Stage::Read((words, unread)),
             move |(mut words, unread)| {
                 let stopped = || stop.stopped();
-                let result = read_marks(grant, revision, unread, &stopped, |mark, text| {
+                let (read, result) = read_marks(grant, revision, &unread, &stopped, || {});
+                for (mark, text) in read {
                     words.add(mark, base, text);
-                });
+                }
                 if result.is_err() {
                     words.more = false;
                 }

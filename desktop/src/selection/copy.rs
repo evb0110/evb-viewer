@@ -465,6 +465,23 @@ fn page_text(
     inv.select(start, end).map(|sel| sel.text.to_owned())
 }
 
+/// Why the text of pages could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReadError {
+    /// The file is no longer the one that was opened.
+    Changed(String),
+    /// The engine could not open the file.
+    Engine(String),
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Changed(message) | Self::Engine(message) => f.write_str(message),
+        }
+    }
+}
+
 /// One engine session that reads the text of pages off the screen, opened again after a page breaks
 /// its stream.
 struct PageReader<'a> {
@@ -476,9 +493,14 @@ struct PageReader<'a> {
 }
 
 impl<'a> PageReader<'a> {
-    fn open(source: TextSource, stopped: &'a dyn Fn() -> bool) -> Result<Self, String> {
-        source.recheck()?;
-        let session = source.open(stopped)?;
+    fn open(source: TextSource, stopped: &'a dyn Fn() -> bool) -> Result<Self, ReadError> {
+        source.recheck().map_err(ReadError::Changed)?;
+        let session = source
+            .open(stopped)
+            .map_err(|error| match source.recheck() {
+                Ok(()) => ReadError::Engine(error),
+                Err(changed) => ReadError::Changed(changed),
+            })?;
         Ok(Self {
             source,
             session,
@@ -532,7 +554,7 @@ pub(crate) fn copy_file(
     collapse: bool,
 ) -> Result<CopyOutcome, String> {
     let never = || false;
-    let mut reader = PageReader::open(source, &never)?;
+    let mut reader = PageReader::open(source, &never).map_err(|error| error.to_string())?;
     let outcome = copy_in_portions(request, collapse, MAX_COPY_BYTES, |chunk, emit| {
         for page in chunk {
             let start_offset = if page == request.first_page {
@@ -557,31 +579,29 @@ pub(crate) fn copy_file(
     outcome
 }
 
-/// Reads the text of a PDF's `pages` one after another and hands each to `found`. `stopped` ends
-/// the reading, also while the engine is at work.
-pub(crate) fn read_pages(
+/// Reads the text of a PDF's `pages` one after another and answers with what `take` made of each.
+/// `stopped` ends the reading, also while the engine is at work.
+///
+/// The engine opens the file by its path, so only the check after the last page shows that the text
+/// came from the file that was meant. Without it nothing is handed out.
+pub(crate) fn read_pages<T>(
     grant: Grant,
     revision: String,
     pages: impl IntoIterator<Item = usize>,
     stopped: &dyn Fn() -> bool,
-    mut found: impl FnMut(usize, Result<Inventory, String>),
-) -> Result<(), String> {
+    mut take: impl FnMut(usize, Result<Inventory, String>) -> T,
+) -> Result<Vec<T>, ReadError> {
     let mut reader = PageReader::open(TextSource::pdf(grant, revision), stopped)?;
-    let mut result = Ok(());
+    let mut taken = Vec::new();
     for page in pages {
         if stopped() {
             break;
         }
-        match reader.read(page) {
-            Ok(data) => found(page, data.and_then(Inventory::from_data)),
-            Err(error) => {
-                result = Err(error);
-                break;
-            }
-        }
+        let data = reader.read(page).map_err(ReadError::Changed)?;
+        taken.push(take(page, data.and_then(Inventory::from_data)));
     }
-    reader.close()?;
-    result
+    reader.close().map_err(ReadError::Changed)?;
+    Ok(taken)
 }
 
 #[cfg(all(test, unix))]

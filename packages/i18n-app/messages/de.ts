@@ -1114,6 +1114,7 @@ export default {
         unreadMarkedText: '[der Text dieser Seite konnte nicht gelesen werden]',
         unreadMarks: 'Markierungen, deren Text nicht gelesen werden konnte: {count}.',
         partlyReadMarks: 'Ein Teil des Textes unter den Markierungen konnte nicht gelesen werden. Es können Wörter fehlen.',
+        fileChangedWhileReading: 'Die Datei wurde geändert, während der markierte Text gelesen wurde. Öffnen Sie sie erneut.',
         openNote: 'Notiz öffnen',
         delete: 'Löschen',
         inventoryIncompleteTitle: 'Unvollständige Anmerkungsliste',

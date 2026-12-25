@@ -401,9 +401,44 @@ fn the_assistant_and_the_copy_of_a_mark_get_the_marked_words(cx: &mut gpui::Test
     });
     cx.run_until_parked();
     let reply = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
-    let words = words(&reply, "annotations");
-    assert!(words.contains(&row("bare", Some("😀"))), "{words:?}");
-    assert!(words.contains(&row("far away", None)), "{words:?}");
+    let list = words(&reply, "annotations");
+    assert!(list.contains(&row("bare", Some("😀"))), "{list:?}");
+    assert!(list.contains(&row("far away", None)), "{list:?}");
     assert_eq!(reply["previewTextComplete"], false);
+    assert_eq!(reply["previewTextError"], json!(null));
+
+    // Another program replaces the file. The words from the screen stay, and the answers say why
+    // the others are missing.
+    std::fs::write(dir.join("sample.pdf"), b"%PDF-1.4 another book").unwrap();
+    let mut wait = cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let input = serde_json::Map::new();
+            let run = viewer.agent_action("annotation.list", &input, false, window, cx);
+            let Ok(Run::Wait(wait)) = run else {
+                panic!("the other page is still unread");
+            };
+            wait
+        })
+    });
+    cx.run_until_parked();
+    let reply = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
+    let list = words(&reply, "annotations");
+    assert!(list.contains(&row("bare", Some("😀"))), "{list:?}");
+    assert!(list.contains(&row("far away", None)), "{list:?}");
+    assert_eq!(reply["previewTextComplete"], false);
+    let error = reply["previewTextError"].as_str().unwrap();
+    assert!(error.starts_with("The file changed"), "{error}");
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.take_out_annotations(TakeOut::Copy, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let outcome = view.read(cx).export.outcome.as_ref().unwrap();
+        let warning = "The file changed while the marked text was being read. Open it again.";
+        assert_eq!(outcome.description.as_deref(), Some(warning));
+        assert!(outcome.warn);
+    });
     let _ = std::fs::remove_dir_all(dir);
 }

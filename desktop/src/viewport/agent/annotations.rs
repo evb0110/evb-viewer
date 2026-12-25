@@ -199,6 +199,8 @@ fn add_words(comment: &mut Value, words: Option<&Passage>) {
     comment["previewTextComplete"] = words.is_some_and(|words| words.complete).into();
 }
 
+const FILE_CHANGED: &str = "The file changed while the marked text was being read, so the words read from it were dropped. Open the file again.";
+
 /// Puts the marked words into the summaries of `reply[key]`, and says whether every mark has all of
 /// its words.
 fn add_marked_words(reply: &mut Value, key: &str, marks: usize, words: &AllWords) {
@@ -211,6 +213,7 @@ fn add_marked_words(reply: &mut Value, key: &str, marks: usize, words: &AllWords
         }
     }
     reply["previewTextComplete"] = (complete == marks).into();
+    reply["previewTextError"] = words.file_changed.then_some(FILE_CHANGED).into();
 }
 
 /// `normalizeAgentAnnotationComment`. The marked words are the caller's to add.

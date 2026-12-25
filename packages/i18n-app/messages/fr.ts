@@ -1109,6 +1109,7 @@ export default {
         unreadMarkedText: '[le texte de cette page n’a pas pu être lu]',
         unreadMarks: 'Marques dont le texte n’a pas pu être lu : {count}.',
         partlyReadMarks: 'Une partie du texte sous les marques n’a pas pu être lue. Des mots peuvent manquer.',
+        fileChangedWhileReading: 'Le fichier a été modifié pendant la lecture du texte marqué. Ouvrez-le à nouveau.',
         openNote: 'Ouvrir la note',
         delete: 'Supprimer',
         inventoryIncompleteTitle: "Liste d'annotations incomplète",
