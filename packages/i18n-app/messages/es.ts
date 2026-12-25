@@ -2528,6 +2528,8 @@ export default {
             readingAnnotations: 'Espera a que termine la lectura de las anotaciones antes de guardar.',
             applyingOperation: 'Hay una operación que aún está aplicando cambios. Vuelve a intentar guardar en un momento.',
             signedOriginal: 'Ese archivo es un original firmado. Elige otro nombre. Tus cambios siguen disponibles en el editor.',
+            incompleteOriginal:
+                'Ese archivo está dañado y puede contener todavía páginas que faltan aquí. Elige otro nombre. Tus cambios siguen disponibles en el editor.',
             reservedTarget: 'No se puede guardar el archivo ahí. Elige otra carpeta. Tus cambios siguen disponibles en el editor.',
             chooseName: 'Elige un nuevo nombre de archivo para guardar una copia.',
             noPendingEdits: 'No hay cambios pendientes de guardar.',
@@ -2720,6 +2722,8 @@ export default {
             graphicsDriverFailed:
                 'El controlador de gráficos ha fallado y la aplicación ahora dibuja sin él. Tus documentos no se ven afectados, pero el desplazamiento puede ser más lento. Actualizar el controlador de gráficos suele ayudar.',
             documentNotReopenedTitle: 'Documento no reabierto',
+            pagesMissingDescription:
+                '{fileName} está dañado o incompleto. Se ha abierto una copia reparada en la que pueden faltar páginas. Guárdala con un nombre nuevo. El archivo original no cambia.',
             documentNotReopenedDescription:
                 '{fileName} detuvo el visor mientras se abría, así que no se volvió a abrir. Puedes abrirlo de nuevo desde Archivos recientes.',
             workingCopyLostTitle: 'No se encontraron los cambios sin guardar',

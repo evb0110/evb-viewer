@@ -2539,6 +2539,8 @@ export default {
             readingAnnotations: 'Aguarde o término da leitura das anotações antes de salvar.',
             applyingOperation: 'Uma operação ainda está aplicando alterações. Tente salvar novamente em instantes.',
             signedOriginal: 'Esse arquivo é um original assinado. Escolha outro nome. Suas alterações continuam abertas aqui.',
+            incompleteOriginal:
+                'Esse arquivo está danificado e ainda pode conter páginas que faltam aqui. Escolha outro nome. Suas alterações continuam abertas aqui.',
             reservedTarget: 'Não é possível salvar o arquivo nesse local. Escolha outra pasta. Suas alterações continuam abertas aqui.',
             chooseName: 'Escolha um novo nome de arquivo para salvar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para salvar.',
@@ -2732,6 +2734,8 @@ export default {
             graphicsDriverFailed:
                 'O driver de vídeo falhou e o aplicativo agora desenha sem ele. Seus documentos não são afetados, mas a rolagem pode ficar mais lenta. Atualizar o driver de vídeo costuma ajudar.',
             documentNotReopenedTitle: 'Documento não reaberto',
+            pagesMissingDescription:
+                '{fileName} está danificado ou incompleto. Uma cópia reparada está aberta e podem faltar páginas nela. Salve-a com um novo nome. O arquivo original não será alterado.',
             documentNotReopenedDescription:
                 '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Você pode abri-lo novamente em Arquivos Recentes.',
             workingCopyLostTitle: 'Alterações não salvas não encontradas',
