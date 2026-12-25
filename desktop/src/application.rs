@@ -647,6 +647,14 @@ pub fn run(
     app.run(move |cx| {
         #[cfg(target_os = "macos")]
         dock::refresh();
+        if crate::version::is_packaged() {
+            // The installer's shortcuts carry the same ID, so a pinned icon
+            // and the running window share one taskbar button.
+            cx.set_app_identity(
+                crate::version::Identity::THIS_BUILD.bundle_id(),
+                crate::version::product_name(),
+            );
+        }
         field::install(cx);
         cx.set_global(settings);
         crate::ui::install(cx);

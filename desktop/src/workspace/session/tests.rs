@@ -7427,8 +7427,8 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
         assert!(
             item.description
                 .as_deref()
-                .is_some_and(|d| d.contains("EVB Viewer Next")),
-            "toast description must name EVB Viewer Next: {:?}",
+                .is_some_and(|d| d.contains(crate::version::product_name())),
+            "toast description must name the app: {:?}",
             item.description
         );
         assert_eq!(item.actions.len(), 2);

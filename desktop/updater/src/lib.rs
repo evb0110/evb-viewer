@@ -13,6 +13,7 @@
 compile_error!("the `fixture` feature trusts a test CA and must never reach an optimized build");
 
 pub mod health;
+mod identity;
 #[cfg(target_os = "macos")]
 pub mod macos;
 mod selector;
@@ -23,6 +24,7 @@ pub mod windows;
 use std::fmt;
 use std::path::Path;
 
+pub use identity::Identity;
 pub use selector::{Candidate, CheckRequest, Selection, StageLock, Updater, VerifiedStage};
 pub use version::{APP_VERSION, Channel, ReleaseTag};
 
@@ -141,8 +143,6 @@ pub enum PublisherPolicy {
     WindowsUnenrolled,
 }
 
-pub(crate) const PRODUCTION_BUNDLE_ID: &str = "com.evb.viewer.next";
-
 impl PublisherPolicy {
     /// Reads `EVB_MACOS_DEVELOPER_TEAM_ID` and `EVB_WINDOWS_UPDATER_PUBLISHER`
     /// at compile time, the same names `release.yml` uses. Never at run time.
@@ -169,7 +169,7 @@ impl PublisherPolicy {
                 {
                     Ok(Self::MacDeveloperId {
                         team_id,
-                        bundle_id: PRODUCTION_BUNDLE_ID,
+                        bundle_id: Identity::THIS_BUILD.bundle_id(),
                     })
                 }
                 Some(_) => Err(Refusal::UnsupportedTrustPath(
@@ -369,7 +369,7 @@ mod tests {
             PublisherPolicy::from_pins(MAC, Some("ABCDE12345"), None),
             Ok(PublisherPolicy::MacDeveloperId {
                 team_id: "ABCDE12345",
-                bundle_id: "com.evb.viewer.next"
+                bundle_id: Identity::THIS_BUILD.bundle_id()
             })
         );
         assert_eq!(
