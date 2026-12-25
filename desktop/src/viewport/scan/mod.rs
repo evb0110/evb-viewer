@@ -4192,7 +4192,7 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-keys", cx);
         cx.simulate_accessibility_activation();
         cx.simulate_resize(size(px(1440.), px(900.)));
-        let half = |half, x: f64| Shown {
+        let half = |half, x: f64, canvas_content| Shown {
             half,
             image: preview::image_of(image::RgbaImage::new(100, 300), 0),
             canvas_size: (100.0, 300.0),
@@ -4209,31 +4209,37 @@ mod tests {
                 w: 0.4,
                 h: 0.8,
             }),
-            canvas_content: Area {
-                x: 0.1,
-                y: 0.1,
-                w: 0.8,
-                h: 0.8,
-            },
+            canvas_content,
             fold_clip: (0.0, 0.0),
             margin_geometry: None,
+        };
+        let rendered = |canvas_content| {
+            Arc::new(Rendered {
+                key: Key {
+                    page: 1,
+                    settings: String::new(),
+                    records: 0,
+                    generation: 0,
+                },
+                original: preview::image_of(image::RgbaImage::new(200, 300), 0),
+                turned: (200, 300),
+                rotation: 0,
+                outputs: vec![
+                    half(Half::Left, 0.0, canvas_content),
+                    half(Half::Right, 0.5, canvas_content),
+                ],
+                detected: true,
+            })
         };
         cx.update(|window, cx| {
             window.activate_window();
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
-                viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                    key: Key {
-                        page: 1,
-                        settings: String::new(),
-                        records: 0,
-                        generation: 0,
-                    },
-                    original: preview::image_of(image::RgbaImage::new(200, 300), 0),
-                    turned: (200, 300),
-                    rotation: 0,
-                    outputs: vec![half(Half::Left, 0.0), half(Half::Right, 0.5)],
-                    detected: true,
+                viewer.scan.set_shown_rendered(rendered(Area {
+                    x: 0.1,
+                    y: 0.1,
+                    w: 0.8,
+                    h: 0.8,
                 }));
                 viewer.scan.preview_view_mode = PreviewViewMode::Original;
                 viewer.scan.zone_editing = true;
@@ -4382,6 +4388,64 @@ mod tests {
         );
         tab_to(&corner, cx);
         assert_eq!(corner_in_view(cx), Some(true));
+
+        // It also scrolls after a handle the arrow keys move: on a cleaned page when the new
+        // preview comes, on the original at once.
+        cx.simulate_keystrokes("shift-down");
+        let moved = Area {
+            x: 0.1,
+            y: 0.8,
+            w: 0.8,
+            h: 0.1,
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.set_shown_rendered(rendered(moved));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let in_view = cx.read(|cx| {
+            let scan = &view.read(cx).scan;
+            let halves = &scan.output_bounds;
+            let (_, sheet) = halves.iter().find(|(half, _)| *half == Half::Left).unwrap();
+            let area = overlays::cleaned_content_bounds(*sheet, moved);
+            scan.preview_ui.stage_bounds.unwrap().contains(&area.origin)
+        });
+        assert!(in_view, "the corner is where the new preview has it");
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        tab_to(&cutter, cx);
+        for (key, presses) in [("shift-left", 6), ("shift-right", 12)] {
+            for _ in 0..presses {
+                cx.simulate_keystrokes(key);
+                cx.run_until_parked();
+                let split = page(cx).manual_split.unwrap().x_normalized as f32;
+                cx.read(|cx| {
+                    let scan = &view.read(cx).scan;
+                    let (sheet, stage) =
+                        (scan.image.unwrap(), scan.preview_ui.stage_bounds.unwrap());
+                    let x = sheet.left() + sheet.size.width * split;
+                    assert!(
+                        stage.left() <= x && x <= stage.right(),
+                        "{key}: the cut at {split} is at {x:?}, outside {stage:?}"
+                    );
+                });
+            }
+        }
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
 
         // Pages keep their own size: there is no place to choose, by pointer or by key.
         let press = MouseDownEvent {
