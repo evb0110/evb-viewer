@@ -1134,13 +1134,12 @@ impl Viewer {
             || match &dialog.panel {
                 Panel::ConfirmClose { .. } => true,
                 Panel::Updates { .. } => update::held(cx),
-                Panel::Ocr(_) => self
-                    .shared()
-                    .is_some_and(|shared| shared.read(cx).ocr.active()),
                 Panel::Equalize(equalize) => equalize.is_running(),
                 Panel::Optimize(optimize) => optimize.working(),
                 Panel::Password(password) => password.checking,
-                Panel::ClearRecent
+                // A run goes on without its dialog, and the question of the close names it.
+                Panel::Ocr(_)
+                | Panel::ClearRecent
                 | Panel::Crop(_)
                 | Panel::Output(_)
                 | Panel::PrintConfirm { .. }
