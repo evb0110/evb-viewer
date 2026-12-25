@@ -56,7 +56,7 @@ pub(in crate::viewport) struct CombinedResult {
     edits: PilotEdit,
     name: PathBuf,
     pages: u64,
-    source_text_not_preserved: bool,
+    text_lost: Vec<combine::LostText>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -684,7 +684,7 @@ impl Viewer {
                         edits,
                         name,
                         pages,
-                        source_text_not_preserved: combined.source_text_not_preserved,
+                        text_lost: combined.text_lost,
                     })
                 });
             let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
@@ -717,7 +717,7 @@ impl Viewer {
         }
         cx.emit(super::super::TabEvent::OpenDocument {
             document: made,
-            source_text_not_preserved: pending.source_text_not_preserved,
+            text_lost: pending.text_lost,
         });
         cx.notify();
     }

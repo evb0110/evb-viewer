@@ -38,7 +38,11 @@ export type DjvuRenderMode = "color" | "black" | "mask" | "background" | "foregr
 
 export type DjvuRenderPageReport = { width: number, height: number, present: boolean, };
 
-export type DjvuReport = { pageCount: number, strategy: 'direct' | 'compact-djvu-aware', sourceTextNotPreserved: boolean, };
+export type DjvuReport = { pageCount: number, strategy: 'direct' | 'compact-djvu-aware', sourceTextNotPreserved: boolean,
+/**
+ * The DjVu's own page numbers.
+ */
+sourceTextLostPages: Array<number>, };
 
 export type DjvuTextZoneReport = { type: string, lineId: number, xmin: number, ymin: number, xmax: number, ymax: number, text: string, };
 
@@ -64,13 +68,23 @@ export type Fingerprint = { bytes: number, sha256: string, };
 
 export type ImageOptions = { names: Array<string>, imagePageWidthPoints?: number, reportSourceText?: boolean, };
 
-export type ImageReport = { pageCount: number, sourceTextNotPreserved?: boolean, };
+export type ImageReport = { pageCount: number, sourceTextLost?: Array<LostText>, };
 
 export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "djvu-read", "options": DjvuReadOptions } | { "kind": "fingerprint" } | { "kind": "ocr", "options": OcrOptions } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-operation", "options": PdfOptions } | { "kind": "scan-detect", "options": DetectOptions } | { "kind": "scan-convert", "options": ConvertOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "search", "options": SearchTask } | { "kind": "images-to-pdf", "options": ImageOptions } | { "kind": "image-export", "options": ExportOptions };
 
 export type JobResult = { output: string | null, } & ({ "kind": "djvu-to-pdf", "report": DjvuReport } | { "kind": "djvu-read", "report": DjvuReadReport } | { "kind": "fingerprint", "report": Fingerprint } | { "kind": "ocr", "report": OcrReport } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-operation", "report": PdfReport } | { "kind": "scan-detect", "report": ScanReport } | { "kind": "scan-convert", "report": ScanReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "search", "report": SearchReport } | { "kind": "images-to-pdf", "report": ImageReport } | { "kind": "image-export", "report": ExportReport });
 
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
+
+export type LostText = {
+/**
+ * Its place among the inputs, from zero.
+ */
+input: number,
+/**
+ * Its own page numbers.
+ */
+pages: Array<number>, };
 
 export type OcrDiagnostic = { code: OcrDiagnosticCode, severity: OcrDiagnosticSeverity, message: string, pageNumber?: number, };
 

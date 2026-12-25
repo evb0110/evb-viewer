@@ -11,8 +11,9 @@ use crate::{
         self,
         docx::{Outcome, Request},
     },
+    pilot_edit::combine::LostText,
     shell::{
-        catalog::Command,
+        catalog::{Command, Strings},
         commands::Action,
         settings::Settings,
         theme::{KeyboardControl, Theme},
@@ -642,6 +643,44 @@ impl Viewer {
     }
 }
 
+/// Names the pages of a converted DjVu that lost their text. A long list ends in a number.
+fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
+    const NAMED: usize = 20;
+    let mut listed = pages
+        .iter()
+        .take(NAMED)
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if pages.len() > NAMED {
+        listed = fill(
+            strings.text("scanCleanup.sourceTextOmittedMorePages"),
+            &[
+                ("pages", listed),
+                ("remaining", (pages.len() - NAMED).to_string()),
+            ],
+        );
+    }
+    fill(
+        &strings.count("djvu.textLostPages", pages.len()),
+        &[("pages", listed)],
+    )
+}
+
+/// The same for documents made of several files: one line for each file that lost text.
+pub(crate) fn text_lost_in_files(lost: &[LostText], strings: &Strings) -> String {
+    const NAMED: usize = 5;
+    let mut lines: Vec<String> = lost
+        .iter()
+        .take(NAMED)
+        .map(|lost| format!("{}: {}", lost.file, text_lost_message(&lost.pages, strings)))
+        .collect();
+    if lost.len() > NAMED {
+        lines.push("…".into());
+    }
+    lines.join("\n")
+}
+
 /// Formats the omitted-annotation / layout warning copy shared between the
 /// non-blocking warning toast and the CUPS queue chooser.
 pub(super) fn print_warning_copy(prepared: &output::Prepared, cx: &gpui::App) -> (String, String) {
@@ -1140,7 +1179,7 @@ impl Viewer {
                 let (outcome, notice, reveal) = match result {
                     output::Outcome::Saved {
                         paths,
-                        omitted,
+                        text_lost,
                         dpi_clamped,
                     } => {
                         let first = paths.first().cloned();
@@ -1156,9 +1195,9 @@ impl Viewer {
                             summary.push_str(" · ");
                             summary.push_str(&name.to_string_lossy());
                         }
-                        if omitted {
+                        if !text_lost.is_empty() {
                             summary.push_str(" · ");
-                            summary.push_str(strings.text("djvu.sourceTextOmitted"));
+                            summary.push_str(&text_lost_message(&text_lost, strings));
                         }
                         if let Some((requested, used, page_count)) = dpi_clamped {
                             summary.push_str(" · ");
@@ -1179,7 +1218,7 @@ impl Viewer {
                                 &[("count", paths.len().to_string())],
                             ));
                         }
-                        let warn = omitted || dpi_clamped.is_some() || split;
+                        let warn = !text_lost.is_empty() || dpi_clamped.is_some() || split;
                         if warn {
                             crate::app_log::warn(&format!("export finished: {summary}"));
                         }
@@ -2068,4 +2107,36 @@ fn print_failure_uses_localized_title_and_keeps_technical_reason(cx: &mut gpui::
         );
         assert!(!toast.title.contains("PRINT_SENTINEL"));
     });
+}
+
+#[test]
+fn lost_text_is_named_by_page_in_every_language() {
+    use crate::shell::catalog::language;
+    let english = Strings::new(language("en"));
+    assert_eq!(
+        text_lost_message(&[12, 40, 41], &english),
+        "Text was not kept on 3 pages: 12, 40, 41."
+    );
+    assert_eq!(
+        text_lost_message(&[7], &english),
+        "Text was not kept on 1 page: 7."
+    );
+    let file = |name: &str, pages: &[u32]| LostText {
+        file: name.into(),
+        pages: pages.to_vec(),
+    };
+    assert_eq!(
+        text_lost_in_files(&[file("a.djvu", &[7]), file("b.djvu", &[1, 2])], &english),
+        "a.djvu: Text was not kept on 1 page: 7.\nb.djvu: Text was not kept on 2 pages: 1, 2."
+    );
+    let files = vec![file("a.djvu", &[7]); 9];
+    assert_eq!(text_lost_in_files(&files, &english).lines().count(), 6);
+    let many: Vec<u32> = (1..=25).collect();
+    assert!(text_lost_message(&many, &english).ends_with("19, 20 and 5 more."));
+    for locale in ["de", "es", "fr", "it", "nl", "pt", "pt-BR", "ru"] {
+        let message = text_lost_message(&[12, 40, 41], &Strings::new(language(locale)));
+        assert!(message.contains("12, 40, 41"), "{locale}: {message}");
+        assert!(!message.contains(['{', '}']), "{locale}: {message}");
+        assert!(!message.starts_with("Text was"), "{locale}: {message}");
+    }
 }

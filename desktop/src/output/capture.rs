@@ -96,8 +96,15 @@ impl Plan {
                     opaque: true,
                     slice: serde_json::json!({"intent":"display"}),
                 })?;
-                let Reply::Tile(tile) = receive(&mut session, stop, deadline)? else {
-                    return Err(Error::new("protocol", "Expected a page region"));
+                let tile = match receive(&mut session, stop, deadline)? {
+                    Reply::Tile(tile) => tile,
+                    Reply::PartialTile(_) => {
+                        return Err(Error::new(
+                            "damaged-image",
+                            "A picture on the page misses rows",
+                        ));
+                    }
+                    _ => return Err(Error::new("protocol", "Expected a page region")),
                 };
                 if (tile.generation, tile.width, tile.height) != (generation, width, height) {
                     return Err(Error::new("protocol", "Unexpected page region"));
@@ -239,5 +246,53 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(plan.render(&source, 512, &stop).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn a_page_with_a_cut_picture_is_not_captured() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let area = Page {
+            number: 1,
+            bounds: [0, 0, 100, 100],
+            matrix: [1., 0., 0., -1., 0., 100.],
+        };
+        for rows in [100, 90] {
+            let samples = "7f".repeat(100 * rows);
+            let objects = [
+                "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+                "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_owned(),
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R\
+                 /Resources<</XObject<</I 5 0 R>>>>>>"
+                    .to_owned(),
+                "<</Length 24>>stream\n100 0 0 100 0 0 cm /I Do\nendstream".to_owned(),
+                format!(
+                    "<</Type/XObject/Subtype/Image/Width 100/Height 100/BitsPerComponent 8\
+                     /ColorSpace/DeviceGray/Filter/ASCIIHexDecode/Length {}>>stream\n{samples}\nendstream",
+                    samples.len()
+                ),
+            ];
+            let mut pdf = "%PDF-1.7\n".to_owned();
+            let mut table = "xref\n0 6\n0000000000 65535 f \n".to_owned();
+            for (index, object) in objects.iter().enumerate() {
+                table += &format!("{:010} 00000 n \n", pdf.len());
+                pdf += &format!("{} 0 obj\n{object}\nendobj\n", index + 1);
+            }
+            let start = pdf.len();
+            pdf += &format!("{table}trailer<</Size 6/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n");
+            let path = root.join(format!("scan-{rows}.pdf"));
+            std::fs::write(&path, pdf).unwrap();
+            let source = super::super::tests::local_source(&root, path);
+            let plan = Plan::freeze([0, 0, 100, 100], std::iter::once(area))
+                .unwrap()
+                .unwrap();
+            let code = plan
+                .render(&source, 512, &Stop::default())
+                .err()
+                .map(|error| error.code);
+            let refused = (rows < 100).then(|| "damaged-image".to_owned());
+            assert_eq!(code.map(|code| code.to_string()), refused);
+        }
     }
 }

@@ -430,6 +430,7 @@ export default {
             inkPlacementTooLarge:
                 'Die Tintenplatzierung ist für Dokumente mit mehr als 20.000 Seiten nicht verfügbar. Wählen Sie einen begrenzten Seitenbereich oder eine andere Ausrichtung.',
             corruptXref: 'Der PDF-Index ist beschädigt und konnte nicht gelesen werden.',
+            damagedImage: 'Ein Bild in dieser PDF ist beschädigt und konnte nicht gelesen werden.',
             unsupportedFilter: 'Diese PDF-Datei verwendet einen nicht unterstützten Bildfilter.',
             invalidRequest:
                 'Die Anfrage zur Scanbereinigung ist ungültig. Prüfen Sie Dokument und Einstellungen und versuchen Sie es erneut.',
@@ -1352,7 +1353,11 @@ export default {
     },
     djvu: {
         sourceTextOmitted:
-            'Der Quelltext wurde nicht übernommen. Die konvertierte PDF enthält nur Seitenbilder. Führen Sie OCR aus, um Text für die Suche und das Kopieren hinzuzufügen.',
+            'Ein Teil des Quelltexts konnte nicht übernommen werden. Führen Sie OCR aus, um Text für die Suche und das Kopieren hinzuzufügen.',
+        textLostPages: plural({
+            one: 'Auf {count} Seite wurde der Text nicht übernommen: {pages}.',
+            other: 'Auf {count} Seiten wurde der Text nicht übernommen: {pages}.',
+        }),
         bannerHint: 'Diese DjVu-Datei ist schreibgeschützt – zum Bearbeiten in PDF konvertieren',
         convertToPdf: 'In PDF konvertieren...',
         overlayConverting: 'DjVu wird in PDF konvertiert...',
@@ -1407,6 +1412,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF-Seite {page}',
         pageRenderFailed: 'Diese Seite konnte nicht dargestellt werden',
+        pageImageIncomplete: 'Ein Bild auf dieser Seite ist beschädigt. Es wird nur teilweise angezeigt.',
         pageInteractionFailed: 'Links und Annotationsfunktionen auf Seite {page} konnten nicht geladen werden.',
     },
     print: {
@@ -2383,6 +2389,8 @@ export default {
         availableTitle: 'Update verfügbar',
         availableDescription: 'Version {version} ist verfügbar. Im Hintergrund herunterladen?',
         offerDescription: 'Version {version} ist verfügbar.',
+        byHandDescription:
+            'Version {version} ist verfügbar. Diese Kopie von EVB Viewer kann sich nicht selbst aktualisieren: Laden Sie die neue Version herunter und installieren Sie sie.',
         toolbarAvailableTooltip: 'Update {version} ist verfügbar. Zum Herunterladen klicken.',
         toolbarDownloadFailedTooltip: 'Download für {version} fehlgeschlagen. Zum Wiederholen klicken.',
         toolbarReadyTooltip: 'Version {version} ist bereit. Zum Installieren und Neustarten klicken.',
@@ -2412,6 +2420,15 @@ export default {
             'Nach Anforderung des Updates wurde eine andere Version gestartet. Die Installation ist nicht bestätigt. Versuchen Sie die Aktualisierung erneut oder laden Sie die Version manuell herunter.',
         installPermissionDenied:
             'Sie haben keine Berechtigung, diese App zu aktualisieren. Bitten Sie Ihren Administrator, das Update zu installieren, oder verwenden Sie eine Kopie in Ihrem eigenen Programme-Ordner.',
+        installPasswordReason: 'Zum Aktualisieren von {name} wird das Administratorpasswort benötigt.',
+        installNotAuthorized:
+            'Das Update wurde nicht installiert, weil das Passwort nicht akzeptiert oder der Dialog geschlossen wurde. Ihre aktuelle Version funktioniert weiter: Versuchen Sie es erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
+        noPasswordDialog:
+            'Dieses System hat keinen Dialog, der nach dem Administratorpasswort fragen kann, Ihre aktuelle Version funktioniert aber weiter: Laden Sie die neue Version herunter und installieren Sie sie selbst.',
+        packagesBusy:
+            'Ein anderes Programm installiert gerade Software, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
+        dependenciesMissing:
+            'Das System konnte die für dieses Update benötigten Pakete nicht bereitstellen, Ihre aktuelle Version funktioniert aber weiter: Aktualisieren Sie Ihr System und versuchen Sie es erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         installPreparationFailed: 'Das Update konnte nicht für die Installation vorbereitet werden. Versuchen Sie es später erneut.',
         storeUpdates: 'Updates für diese Version werden über Microsoft Store bereitgestellt.',
         signedBuildRequired: 'Updates erfordern eine signierte, verpackte Anwendungsversion.',
@@ -2428,6 +2445,7 @@ export default {
         systemInstalling: 'Update wird installiert…',
         installAction: 'Installieren und neu starten',
         downloadAction: 'Herunterladen',
+        downloadPageAction: 'Downloadseite öffnen',
         deferAction: 'Später',
         skipAction: 'Diese Version überspringen',
         checkingAction: 'Prüfung...',
