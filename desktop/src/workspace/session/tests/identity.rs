@@ -596,11 +596,13 @@ fn cancel(handle: WorkspaceHandle, cx: &TestAppContext) -> Option<Click> {
     })
 }
 
-fn cancel_comparison(handle: WorkspaceHandle, cx: &mut TestAppContext) {
+fn cancel_comparison(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(500));
     cx.run_until_parked();
-    let click = cancel(handle, cx).expect("a long comparison offers Cancel");
-    handle
+    let windows = cx.read(|cx| workspaces(cx));
+    let shown = (windows.into_iter()).find_map(|window| Some((window, cancel(window, cx)?)));
+    let (window, click) = shown.expect("a long comparison offers Cancel");
+    window
         .update(cx, |_, window, cx| click(window, cx))
         .unwrap();
 }
@@ -611,7 +613,7 @@ fn cancel_comparison(handle: WorkspaceHandle, cx: &mut TestAppContext) {
 fn a_restored_tab_whose_comparison_is_cancelled_opens_nothing(cx: &mut TestAppContext) {
     let root = scratch("restored-and-cancelled");
     let book = root.join("book.pdf");
-    let (_, documents) = window_with(&root, &["first.pdf"], cx);
+    let (handle, documents) = window_with(&root, &["first.pdf"], cx);
     save_over(&documents[0], &book, cx);
     let ticket = cx.update(|cx| {
         documents[0].update(cx, |doc, cx| {
@@ -623,7 +625,7 @@ fn a_restored_tab_whose_comparison_is_cancelled_opens_nothing(cx: &mut TestAppCo
             doc.begin_save(intent, &revision, [PAGE].into(), cx)
         })
     });
-    let (read, compared, restored, _reader) = cx.update(|cx| {
+    let (read, compared, _reader) = cx.update(|cx| {
         let readers = cx.global::<Session>().readers.clone();
         let reader = readers.inert_pdf(book.clone(), PAGE);
         let gates = (readers.push_open_gate(), readers.push_open_gate());
@@ -637,15 +639,19 @@ fn a_restored_tab_whose_comparison_is_cancelled_opens_nothing(cx: &mut TestAppCo
         });
         let options = cx.global::<Session>().options.clone();
         window::open(options, vec![seed], None, cx);
-        (gates.0, gates.1, front(cx).unwrap(), reader)
+        (gates.0, gates.1, reader)
     });
     cx.run_until_parked();
     read.send(Ok(())).unwrap();
     cx.run_until_parked();
-    cancel_comparison(restored, cx);
+    let restored = cx.read(|cx| workspaces(cx).into_iter().find(|window| *window != handle));
+    let tab = active(restored.unwrap(), cx);
+    cx.read(|cx| {
+        assert!(documents[0].read(cx).saving && !tab.read(cx).settled());
+    });
+    cancel_comparison(cx);
     compared.send(Ok(())).unwrap();
     cx.run_until_parked();
-    let tab = active(restored, cx);
     cx.read(|cx| {
         let tab = tab.read(cx);
         assert!(tab.shared().is_none(), "the cancelled file opened");
@@ -667,7 +673,7 @@ fn a_comparison_can_be_cancelled(cx: &mut TestAppContext) {
         cancel(handle, cx).is_none(),
         "a quick comparison needs no notice"
     );
-    cancel_comparison(handle, cx);
+    cancel_comparison(cx);
     gate.send(Ok(())).unwrap();
     cx.run_until_parked();
     assert!(cancel(handle, cx).is_none());
