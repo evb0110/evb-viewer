@@ -783,6 +783,7 @@ pub fn run(
         crate::default_app::install(!diagnostic, cx);
         if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
             let retired = cx.background_executor().spawn(async move {
+                crate::store::installed::next::remove_previews(&profile);
                 crate::store::installed::next::take_models(&profile);
                 crate::store::installed::next::retire_app(&profile, &root)
             });
