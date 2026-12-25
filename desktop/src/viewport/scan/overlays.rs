@@ -2045,6 +2045,10 @@ impl Viewer {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
+        let options = self.scan_options(cx);
+        if !options.match_page_size {
+            return;
+        }
         self.scan.active_placement = Some(half);
         let Some((_, bounds)) = self
             .scan
@@ -2056,7 +2060,6 @@ impl Viewer {
             cx.notify();
             return;
         };
-        let options = self.scan_options(cx);
         let from = options
             .page(self.scan.page)
             .placement_overrides

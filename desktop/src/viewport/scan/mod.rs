@@ -4010,6 +4010,71 @@ mod tests {
         tab_to(&placement, cx);
         cx.simulate_keystrokes("up");
         assert!(page(cx).placement_overrides.get(Half::Left).is_some());
+
+        // A zoomed preview scrolls to the handle that gets the keyboard.
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.scan_set_zoom(4.0, cx)));
+        cx.run_until_parked();
+        let corner_in_view = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let scan = &view.read(cx).scan;
+                let (_, sheet) = scan
+                    .output_bounds
+                    .iter()
+                    .find(|(half, _)| *half == Half::Left)?;
+                let corner = point(
+                    sheet.left() + sheet.size.width * 0.1,
+                    sheet.top() + sheet.size.height * 0.1,
+                );
+                Some(scan.preview_ui.stage_bounds?.contains(&corner))
+            })
+        };
+        assert_eq!(corner_in_view(cx), Some(false));
+        let corner = name(
+            "scanCleanup.preview.resizeContent",
+            &[
+                ("half", left),
+                ("direction", "scanCleanup.preview.resizeDirections.nw"),
+            ],
+            cx,
+        );
+        tab_to(&corner, cx);
+        assert_eq!(corner_in_view(cx), Some(true));
+
+        // Pages keep their own size: there is no place to choose, by pointer or by key.
+        let press = MouseDownEvent {
+            button: MouseButton::Left,
+            ..Default::default()
+        };
+        let placed = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let scan = &view.read(cx).scan;
+                let offered = |handle: &handles::Handle| handle.is_placement();
+                (
+                    scan.handles.iter().any(offered),
+                    scan.active_placement.is_some(),
+                    scan.placement_drag.is_some(),
+                )
+            })
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_placement_press(Half::Left, &press, cx);
+            });
+        });
+        assert_eq!(placed(cx), (true, true, true));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_edit(|o| o.match_page_size = false, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(placed(cx), (false, false, false));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_placement_press(Half::Left, &press, cx);
+            });
+        });
+        assert_eq!(placed(cx), (false, false, false));
         let _ = std::fs::remove_dir_all(dir);
     }
 

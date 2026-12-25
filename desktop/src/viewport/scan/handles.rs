@@ -143,6 +143,13 @@ pub(super) struct Handle {
     _pick: Subscription,
 }
 
+#[cfg(test)]
+impl Handle {
+    pub(super) fn is_placement(&self) -> bool {
+        matches!(self.target, Target::Placement(_))
+    }
+}
+
 fn label(target: Target, strings: &Strings) -> String {
     match target {
         Target::Zone(kind, index) => fill(
@@ -225,10 +232,12 @@ impl Viewer {
         } else if !page.excluded {
             let outputs = ordered_cleaned_outputs(&shown.outputs, options.reading_order);
             for (sheet, output) in outputs.iter().enumerate() {
-                places.push((
-                    Target::Placement(output.half),
-                    Place::Over(sheet, Area::PAGE),
-                ));
+                if options.match_page_size {
+                    places.push((
+                        Target::Placement(output.half),
+                        Place::Over(sheet, Area::PAGE),
+                    ));
+                }
                 if options.crop && self.scan_box(shown, output, &page).is_some() {
                     places.extend(BOX_GRIPS.map(|(grip, _)| {
                         (
@@ -293,6 +302,10 @@ impl Viewer {
     /// Brings the handles in line with the shown preview. The keyboard goes to the workspace when
     /// the handle that had it is gone.
     pub(super) fn scan_sync_handles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.scan_options(cx).match_page_size {
+            self.scan.active_placement = None;
+            self.scan.placement_drag = None;
+        }
         let places = self.scan_handle_places(cx);
         let mut old = std::mem::take(&mut self.scan.handles);
         self.scan.handles = places
@@ -329,7 +342,8 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Reaching a zone selects it, and reaching a page shows its placement anchors.
+    /// Reaching a zone selects it, and reaching a page shows its placement anchors. A zoomed
+    /// preview scrolls to the handle.
     fn scan_pick_handle(&mut self, target: Target, cx: &mut Context<Self>) {
         self.scan.active_placement = match target {
             Target::Placement(half) => Some(half),
@@ -337,6 +351,16 @@ impl Viewer {
         };
         if let Target::Zone(kind, index) = target {
             self.scan_select_zone(kind, index, cx);
+        }
+        let sheets: Vec<_> = if self.scan_showing_original(&self.scan_options(cx)) {
+            self.scan.image.into_iter().collect()
+        } else {
+            let painted = &self.scan.output_bounds;
+            painted.iter().map(|(_, sheet)| *sheet).collect()
+        };
+        let handle = self.scan.handles.iter().find(|h| h.target == target);
+        if let Some(bounds) = handle.and_then(|handle| handle.place.bounds(&sheets)) {
+            self.scan_pan_into_view(bounds, cx);
         }
         cx.notify();
     }

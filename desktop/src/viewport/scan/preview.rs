@@ -818,6 +818,26 @@ impl Viewer {
         }
     }
 
+    /// Pans the least that shows all of `area`, or fills the stage with it when it is larger.
+    pub(super) fn scan_pan_into_view(&mut self, area: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let (fitted, stage) = self.scan_fitted();
+        let shift = |start: Pixels, end: Pixels, length: Pixels| {
+            let (start, end) = (f32::from(start), f32::from(end));
+            0f32.clamp(start.min(end), start.max(end)) / f32::from(length).max(1.0)
+        };
+        let dx = shift(
+            stage.left() - area.left(),
+            stage.right() - area.right(),
+            fitted.size.width,
+        );
+        let dy = shift(
+            stage.top() - area.top(),
+            stage.bottom() - area.bottom(),
+            fitted.size.height,
+        );
+        self.scan_pan_to((self.scan.pan.0 + dx, self.scan.pan.1 + dy), cx);
+    }
+
     fn scan_toggle_zoom(&mut self, cx: &mut Context<Self>) {
         if is_fit_zoom(self.scan.zoom) {
             self.scan_set_zoom(PREVIEW_ZOOM_DOUBLE_CLICK, cx);
