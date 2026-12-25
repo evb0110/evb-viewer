@@ -199,7 +199,7 @@ export default {
                 other: "{count} bronpagina's",
             }),
             technicalDetails: 'Technische details',
-            detecting: 'Detecteren…',
+            detecting: 'Controleren…',
             includeInOutput: 'Opnemen in de uitvoer',
             excludedFromOutput: 'Uitgesloten van uitvoer',
             includeSelectedInOutput: '{count} geselecteerde pagina’s opnemen in de uitvoer',
@@ -246,7 +246,7 @@ export default {
             sourceUnavailable: "Bronpagina's zijn niet beschikbaar",
             sourceUnavailableHint:
                 'Ga terug naar de lezer en open Scanopschoning opnieuw. Als het probleem aanhoudt, opent u het document opnieuw.',
-            detectionPending: 'Pagina {page} detecteren…',
+            detectionPending: 'Pagina {page} controleren…',
             diagnostics: {
                 modeDecision: 'Modusbeslissing',
                 contentTrim: 'Inhoud bijsnijden',
@@ -437,11 +437,11 @@ export default {
         estimateExact: "{input} bronpagina's → {output} uitvoerpagina's",
         estimateAbout: "{input} bronpagina's → ongeveer {output} uitvoerpagina's",
         detectAll: {
-            action: "Indeling van alle pagina's detecteren",
-            cancelDetection: 'Paginadetectie stoppen — al gedetecteerde pagina’s behouden hun resultaat',
+            action: 'Alle pagina’s controleren',
+            cancelDetection: 'Stoppen met pagina’s controleren — al gecontroleerde pagina’s behouden hun resultaat',
             canceling: 'Annuleren…',
-            failed: 'Paginadetectie mislukt.',
-            evidenceMissing: 'Opschonen vereist een voltooide uniforme pagina-analyse. Voer de detectie opnieuw uit.',
+            failed: 'Controle van de pagina’s mislukt.',
+            evidenceMissing: 'Opschonen vereist een voltooide uniforme pagina-analyse. Controleer de pagina’s opnieuw.',
         },
         errors: {
             encrypted: 'Deze PDF is versleuteld. Voer het wachtwoord in en probeer het opnieuw.',
@@ -461,19 +461,19 @@ export default {
             toolsUnavailable: 'De benodigde hulpprogramma’s voor het opschonen van scans zijn niet beschikbaar op dit systeem.',
             sourceMissing: 'De bron-PDF is niet meer beschikbaar. Mogelijk is deze verplaatst of verwijderd.',
             canceled: 'Het opschonen van de scan is geannuleerd.',
-            detectionResultsUnavailable: 'De resultaten van de paginadetectie zijn niet meer beschikbaar. Voer de detectie opnieuw uit.',
+            detectionResultsUnavailable: 'De resultaten van de paginacontrole zijn niet meer beschikbaar. Controleer de pagina’s opnieuw.',
             internal: 'Het opschonen van de scan is onverwacht mislukt.',
             inkPlacementMissing:
-                'Er is geen bewijs voor inktplaatsing voor een geselecteerde pagina. Voer de detectie opnieuw uit of kies een andere uitlijning.',
+                'Er is geen bewijs voor inktplaatsing voor een geselecteerde pagina. Controleer de pagina’s opnieuw of kies een andere uitlijning.',
             alreadyRunning: 'Scanopschoning wordt al uitgevoerd.',
-            detectionSubscriptionFailed: 'Paginadetectie kon niet worden gevolgd nadat het abonnement was mislukt.',
+            detectionSubscriptionFailed: 'De paginacontrole kon niet worden gevolgd nadat het abonnement was mislukt.',
             runSubscriptionFailed: 'Scanopschoning kon niet worden gevolgd nadat het abonnement was mislukt.',
             runRecoveryFailed: 'Scanopschoning kon niet worden hersteld nadat de renderersessie was hersteld.',
             insufficientScratch: 'Er is niet genoeg vrije ruimte op de tijdelijke schijf om dit document te analyseren.',
             insufficientScratchSpace: 'Maak schijfruimte vrij en probeer het opnieuw: {required} is nodig, {available} is vrij.',
         },
         documentChangedBeforeRun:
-            'Het document is gewijzigd terwijl de detectie werd gestopt. Controleer het en start de opschoning opnieuw.',
+            'Het document is gewijzigd terwijl de pagina’s werden gecontroleerd. Bekijk het en start de opschoning opnieuw.',
         runDisabled: {
             noSource: 'Open een bron-PDF voordat u de opschoning start.',
             allBlank: "Er blijven geen pagina’s over. Schakel ‘Sla lege pagina's over’ uit.",
@@ -508,7 +508,7 @@ export default {
             showDetails: 'Voortgangsdetails tonen. {status}',
             step: {
                 read: 'Paginabeelden lezen',
-                detect: 'Pagina-indeling herkennen',
+                detect: 'Pagina-indeling controleren',
                 compare: 'Onzekere pagina’s opnieuw controleren',
                 prepare: 'Document voorbereiden',
                 clean: 'Pagina’s opschonen',
@@ -532,7 +532,7 @@ export default {
             detail: {
                 queued: 'Wachten op start',
                 read: 'Paginabeelden lezen',
-                detect: 'Pagina-indeling herkennen',
+                detect: 'Pagina-indeling controleren',
                 compare: 'Onzekere pagina’s controleren',
                 calibrate: 'Plaatsing van pagina’s uitlijnen',
                 starting: 'Opschonen starten',

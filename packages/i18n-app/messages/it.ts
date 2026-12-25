@@ -199,7 +199,7 @@ export default {
                 other: '{count} pagine di origine',
             }),
             technicalDetails: 'Dettagli tecnici',
-            detecting: 'Rilevamento…',
+            detecting: 'Controllo…',
             includeInOutput: "Includi nell'output",
             excludedFromOutput: "Escluso dall'output",
             includeSelectedInOutput: 'Includi le {count} pagine selezionate nell’output',
@@ -246,7 +246,7 @@ export default {
             sourceLoading: 'Caricamento delle pagine di origine…',
             sourceUnavailable: 'Le pagine di origine non sono disponibili',
             sourceUnavailableHint: 'Torna al lettore e riapri Pulizia delle scansioni. Se il problema persiste, riapri il documento.',
-            detectionPending: 'Rilevamento della pagina {page}…',
+            detectionPending: 'Controllo della pagina {page}…',
             diagnostics: {
                 modeDecision: 'Scelta della modalità',
                 contentTrim: 'Ritaglio del contenuto',
@@ -436,11 +436,11 @@ export default {
         estimateExact: '{input} pagine di origine → {output} pagine di output',
         estimateAbout: '{input} pagine di origine → circa {output} pagine di output',
         detectAll: {
-            action: 'Rileva il layout per tutte le pagine',
-            cancelDetection: 'Interrompi il rilevamento delle pagine: le pagine già rilevate mantengono il risultato',
+            action: 'Controlla tutte le pagine',
+            cancelDetection: 'Interrompi il controllo delle pagine: le pagine già controllate mantengono il risultato',
             canceling: 'Annullamento…',
-            failed: 'Rilevamento della pagina non riuscito.',
-            evidenceMissing: 'La pulizia richiede un’analisi uniforme completa delle pagine. Esegui di nuovo il rilevamento.',
+            failed: 'Controllo delle pagine non riuscito.',
+            evidenceMissing: 'La pulizia richiede un’analisi uniforme completa delle pagine. Controlla di nuovo le pagine.',
         },
         errors: {
             encrypted: 'Questo PDF è crittografato. Inserisci la password e riprova.',
@@ -459,21 +459,20 @@ export default {
             toolsUnavailable: 'Gli strumenti necessari per la pulizia della scansione non sono disponibili su questo sistema.',
             sourceMissing: 'Il PDF di origine non è più disponibile. Potrebbe essere stato spostato o eliminato.',
             canceled: 'La pulizia della scansione è stata annullata.',
-            detectionResultsUnavailable:
-                'I risultati del rilevamento delle pagine non sono più disponibili. Esegui di nuovo il rilevamento.',
+            detectionResultsUnavailable: 'I risultati del controllo delle pagine non sono più disponibili. Controlla di nuovo le pagine.',
             internal: 'La pulizia della scansione ha avuto un errore imprevisto.',
             inkPlacementMissing:
-                'Mancano le prove per il posizionamento a inchiostro per una pagina selezionata. Esegui di nuovo il rilevamento o scegli un altro allineamento.',
+                'Mancano le prove per il posizionamento a inchiostro per una pagina selezionata. Controlla di nuovo le pagine o scegli un altro allineamento.',
             alreadyRunning: 'La pulizia della scansione è già in esecuzione.',
             detectionSubscriptionFailed:
-                'Non è stato possibile osservare il rilevamento delle pagine dopo il fallimento della sottoscrizione.',
+                'Non è stato possibile osservare il controllo delle pagine dopo il fallimento della sottoscrizione.',
             runSubscriptionFailed: 'Non è stato possibile osservare la pulizia della scansione dopo il fallimento della sottoscrizione.',
             runRecoveryFailed:
                 'Non è stato possibile recuperare la pulizia della scansione dopo il ripristino della sessione del renderer.',
             insufficientScratch: 'Spazio libero insufficiente sul disco temporaneo per analizzare questo documento.',
             insufficientScratchSpace: 'Libera spazio su disco e riprova: servono {required}, sono liberi {available}.',
         },
-        documentChangedBeforeRun: 'Il documento è cambiato durante l’arresto del rilevamento. Controllalo e avvia di nuovo la pulizia.',
+        documentChangedBeforeRun: 'Il documento è cambiato durante il controllo delle pagine. Rivedilo e avvia di nuovo la pulizia.',
         runDisabled: {
             noSource: 'Apri un PDF di origine prima di avviare la pulizia.',
             allBlank: 'Non rimane nessuna pagina. Disattiva «Salta le pagine vuote».',
@@ -508,7 +507,7 @@ export default {
             showDetails: 'Mostra i dettagli dell’avanzamento. {status}',
             step: {
                 read: 'Leggi le immagini delle pagine',
-                detect: 'Rileva il layout della pagina',
+                detect: 'Controlla il layout della pagina',
                 compare: 'Ricontrolla le pagine incerte',
                 prepare: 'Prepara il documento',
                 clean: 'Pulisci le pagine',
@@ -532,7 +531,7 @@ export default {
             detail: {
                 queued: 'In attesa di avvio',
                 read: 'Lettura delle immagini delle pagine',
-                detect: 'Rilevamento del layout',
+                detect: 'Controllo del layout',
                 compare: 'Ricontrollo delle pagine incerte',
                 calibrate: 'Allineamento del posizionamento',
                 starting: 'Avvio della pulizia',

@@ -370,3 +370,117 @@ fn the_foot_keeps_its_place_in_every_state_language_and_size(cx: &mut TestAppCon
     assert!(bad.is_empty(), "{bad:#?}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A finished preview of page 1, so its picture can be looked at and edited.
+fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
+    let whole = Area {
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+    };
+    let content = Area {
+        x: 0.2,
+        y: 0.2,
+        w: 0.6,
+        h: 0.6,
+    };
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            let generation = viewer.shared().unwrap().read(cx).generation;
+            let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
+            viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                key: Key {
+                    page: 1,
+                    settings: String::new(),
+                    records: 0,
+                    generation,
+                },
+                original: picture.clone(),
+                turned: (200, 300),
+                rotation: 0,
+                outputs: vec![Shown {
+                    half: Half::Full,
+                    image: picture,
+                    canvas_size: (200.0, 300.0),
+                    mode: OutputMode::Bw,
+                    region: whole,
+                    content: Some(content),
+                    canvas_content: content,
+                    fold_clip: (0.0, 0.0),
+                    margin_geometry: None,
+                }],
+                detected: true,
+                layout_known: true,
+            }));
+            cx.notify();
+        })
+    });
+    draw(cx);
+}
+
+#[gpui::test]
+fn a_reader_looks_around_while_cleaning_and_edits_only_after_it(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("foot-look", PAGES, cx);
+    check(&view, cx, 2);
+    editable(&view, cx);
+    preview(&view, cx);
+    let zoom = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scan.zoom);
+    let settings = |cx: &mut VisualTestContext| {
+        review(&view, cx, |review| {
+            review.options.engine_settings().to_string()
+        })
+    };
+    let before = settings(cx);
+    // Pulls the left edge of the content box to the right.
+    let pull = |cx: &mut VisualTestContext| {
+        let sheet = cx.read(|cx| view.read(cx).scan.image).unwrap();
+        let at = |x: f32| {
+            gpui::point(
+                sheet.left() + sheet.size.width * x,
+                sheet.top() + sheet.size.height * 0.5,
+            )
+        };
+        let none = Modifiers::none();
+        cx.simulate_mouse_down(at(0.2), MouseButton::Left, none);
+        cx.simulate_mouse_move(at(0.3), MouseButton::Left, none);
+        cx.simulate_mouse_up(at(0.3), MouseButton::Left, none);
+        draw(cx);
+    };
+
+    for state in ["queued", "running"] {
+        if state == "queued" {
+            click(cx, "scan-cleanup");
+            assert!(review(&view, cx, Review::has_queued_run));
+        } else {
+            scan(&view, cx, |review, _| {
+                review.cancel_queued_run();
+                review.begin_run((1..=PAGES as u32).collect(), review.options.clone());
+            });
+        }
+        click(cx, "scan-zoomin");
+        let near = zoom(cx);
+        assert!(near > PREVIEW_ZOOM_FIT, "{state}");
+        click(cx, "scan-zoomout");
+        assert!(zoom(cx) < near, "{state}");
+        click(cx, "scan-zoomin");
+        click(cx, "scan-zoomreset");
+        assert_eq!(zoom(cx), PREVIEW_ZOOM_FIT, "{state}");
+        click(cx, "scan-preview-view-mode-0");
+        assert!(shown(cx, "scan-original"), "{state}");
+        pull(cx);
+        assert_eq!(settings(cx), before, "{state}");
+        click(cx, "scan-preview-view-mode-1");
+        assert!(shown(cx, "scan-cleaned"), "{state}");
+    }
+
+    // The same pull edits the box once the run is over.
+    scan(&view, cx, |review, _| {
+        let serial = review.run.as_ref().unwrap().serial;
+        review.end_run(serial, RunEnd::Stopped);
+    });
+    click(cx, "scan-preview-view-mode-0");
+    pull(cx);
+    assert_ne!(settings(cx), before);
+    let _ = std::fs::remove_dir_all(dir);
+}

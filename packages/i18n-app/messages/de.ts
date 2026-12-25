@@ -200,7 +200,7 @@ export default {
                 other: '{count} Quellseiten',
             }),
             technicalDetails: 'Technische Details',
-            detecting: 'Wird erkannt…',
+            detecting: 'Wird geprüft…',
             includeInOutput: 'In die Ausgabe einbeziehen',
             excludedFromOutput: 'Von der Ausgabe ausgeschlossen',
             includeSelectedInOutput: '{count} ausgewählte Seiten in die Ausgabe einbeziehen',
@@ -247,7 +247,7 @@ export default {
             sourceUnavailable: 'Quellseiten sind nicht verfügbar',
             sourceUnavailableHint:
                 'Kehren Sie zur Dokumentansicht zurück und öffnen Sie die Scanbereinigung erneut. Wenn das Problem weiterhin besteht, öffnen Sie das Dokument erneut.',
-            detectionPending: 'Seite {page} wird erkannt',
+            detectionPending: 'Seite {page} wird geprüft',
             diagnostics: {
                 modeDecision: 'Modusentscheidung',
                 contentTrim: 'Inhaltsbeschnitt',
@@ -437,12 +437,12 @@ export default {
         estimateExact: '{input} Quellseiten → {output} Ausgabeseiten',
         estimateAbout: '{input} Quellseiten → ca. {output} Ausgabeseiten',
         detectAll: {
-            action: 'Layout aller Seiten erkennen',
-            cancelDetection: 'Seitenerkennung stoppen – bereits erkannte Seiten behalten ihr Ergebnis',
+            action: 'Alle Seiten prüfen',
+            cancelDetection: 'Seitenprüfung stoppen – bereits geprüfte Seiten behalten ihr Ergebnis',
             canceling: 'Wird abgebrochen…',
-            failed: 'Die Seitenerkennung ist fehlgeschlagen.',
+            failed: 'Die Seitenprüfung ist fehlgeschlagen.',
             evidenceMissing:
-                'Für die Bereinigung ist eine abgeschlossene einheitliche Seitenanalyse erforderlich. Führen Sie die Erkennung erneut aus.',
+                'Für die Bereinigung ist eine abgeschlossene einheitliche Seitenanalyse erforderlich. Prüfen Sie die Seiten erneut.',
         },
         errors: {
             encrypted: 'Diese PDF-Datei ist verschlüsselt. Geben Sie das Passwort ein und versuchen Sie es erneut.',
@@ -463,14 +463,12 @@ export default {
             toolsUnavailable: 'Die für die Scanbereinigung benötigten Werkzeuge sind auf diesem System nicht verfügbar.',
             sourceMissing: 'Die Quell-PDF ist nicht mehr verfügbar. Sie wurde möglicherweise verschoben oder gelöscht.',
             canceled: 'Die Scanbereinigung wurde abgebrochen.',
-            detectionResultsUnavailable:
-                'Die Ergebnisse der Seitenerkennung sind nicht mehr verfügbar. Führen Sie die Erkennung erneut aus.',
+            detectionResultsUnavailable: 'Die Ergebnisse der Seitenprüfung sind nicht mehr verfügbar. Prüfen Sie die Seiten erneut.',
             internal: 'Die Scanbereinigung ist unerwartet fehlgeschlagen.',
             inkPlacementMissing:
-                'Die Nachweise für die Tintenplatzierung fehlen für eine ausgewählte Seite. Führen Sie die Erkennung erneut aus oder wählen Sie eine andere Ausrichtung.',
+                'Die Nachweise für die Tintenplatzierung fehlen für eine ausgewählte Seite. Prüfen Sie die Seiten erneut oder wählen Sie eine andere Ausrichtung.',
             alreadyRunning: 'Die Scanbereinigung wird bereits ausgeführt.',
-            detectionSubscriptionFailed:
-                'Die Seitenerkennung konnte nach dem Fehlschlagen der Abonnementverbindung nicht beobachtet werden.',
+            detectionSubscriptionFailed: 'Die Seitenprüfung konnte nach dem Fehlschlagen der Abonnementverbindung nicht beobachtet werden.',
             runSubscriptionFailed: 'Die Scanbereinigung konnte nach dem Fehlschlagen der Abonnementverbindung nicht beobachtet werden.',
             runRecoveryFailed: 'Die Scanbereinigung konnte nach der Wiederherstellung der Renderersitzung nicht wiederhergestellt werden.',
             insufficientScratch: 'Auf dem temporären Datenträger ist nicht genug freier Speicher, um dieses Dokument zu analysieren.',
@@ -478,7 +476,7 @@ export default {
                 'Geben Sie Speicherplatz frei und versuchen Sie es erneut: {required} werden benötigt, {available} sind frei.',
         },
         documentChangedBeforeRun:
-            'Das Dokument wurde geändert, während die Erkennung beendet wurde. Prüfen Sie es und starten Sie die Bereinigung erneut.',
+            'Das Dokument wurde geändert, während die Seiten geprüft wurden. Sehen Sie es durch und starten Sie die Bereinigung erneut.',
         runDisabled: {
             noSource: 'Öffnen Sie vor dem Start der Bereinigung eine Quell-PDF.',
             allBlank: 'Keine Seiten übrig. Deaktivieren Sie „Leere Seiten überspringen“.',
@@ -513,7 +511,7 @@ export default {
             showDetails: 'Fortschrittsdetails anzeigen. {status}',
             step: {
                 read: 'Seitenbilder lesen',
-                detect: 'Seitenlayout erkennen',
+                detect: 'Seitenlayout prüfen',
                 compare: 'Unsichere Seiten erneut prüfen',
                 prepare: 'Dokument vorbereiten',
                 clean: 'Seiten bereinigen',
@@ -537,7 +535,7 @@ export default {
             detail: {
                 queued: 'Warten auf Start',
                 read: 'Seitenbilder werden gelesen',
-                detect: 'Seitenlayout wird erkannt',
+                detect: 'Seitenlayout wird geprüft',
                 compare: 'Unsichere Seiten werden geprüft',
                 calibrate: 'Seitenplatzierung wird ausgerichtet',
                 starting: 'Bereinigung wird gestartet',

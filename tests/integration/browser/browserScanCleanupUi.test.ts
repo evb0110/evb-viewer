@@ -1579,7 +1579,7 @@ describe('browser Scan Cleanup workspace', () => {
                 // Trigger re-detection while restored in Scan Cleanup so the activity meter renders.
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Controls', exact: true }).tap();
                 await page.getByRole('button', { name: 'Pages', exact: true }).tap();
-                const redetectButton = page.getByRole('button', { name: 'Detect layout for all pages', exact: true });
+                const redetectButton = page.getByRole('button', { name: 'Check all pages', exact: true });
                 await redetectButton.waitFor({ state: 'visible' });
                 await redetectButton.tap();
                 await page.getByRole('button', { name: 'Back', exact: true }).tap();

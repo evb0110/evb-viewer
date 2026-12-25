@@ -662,6 +662,15 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Whether a cleanup runs or waits to. The reader may look around then, but not edit on the
+    /// picture.
+    fn scan_run_in_progress(&self, cx: &App) -> bool {
+        self.shared().is_some_and(|shared| {
+            let scan = &shared.read(cx).scan;
+            scan.run.is_some() || scan.has_queued_run()
+        })
+    }
+
     fn scan_options(&self, cx: &App) -> Options {
         self.shared()
             .map(|shared| shared.read(cx).scan.options.clone())
@@ -910,7 +919,9 @@ impl Viewer {
         if self.scan_handle_key(key, m.shift, window, cx) {
             return true;
         }
-        if let Some(half) = self.scan.active_placement {
+        if let Some(half) = self.scan.active_placement
+            && !self.scan_run_in_progress(cx)
+        {
             let page = self.scan.page;
             match key {
                 "left" | "right" | "up" | "down" => {
@@ -2054,7 +2065,7 @@ mod tests {
         );
         assert_eq!(
             scan_rail_row_summary(&options, &own, None, PageRunState::Detecting, &strings),
-            "Detecting…"
+            "Checking…"
         );
         own.rotation_degrees = 90;
         assert_eq!(
@@ -2835,7 +2846,7 @@ mod tests {
                     button: MouseButton::Left,
                     ..Default::default()
                 };
-                assert!(viewer.scan_cleaned_cutter_press(&press_clean, false, cx));
+                assert!(viewer.scan_cleaned_cutter_press(&press_clean, cx));
                 assert!(viewer.scan_cleaned_cutter_move(
                     &MouseMoveEvent {
                         position: point(px(304.), px(150.)),
@@ -2847,7 +2858,7 @@ mod tests {
                 assert!(viewer.scan_cleaned_cutter_release(cx));
                 assert_eq!(viewer.scan_options(cx).page(1).manual_split, None);
 
-                assert!(viewer.scan_cleaned_cutter_press(&press_clean, false, cx));
+                assert!(viewer.scan_cleaned_cutter_press(&press_clean, cx));
                 assert!(viewer.scan_cleaned_cutter_move(
                     &MouseMoveEvent {
                         position: point(px(281.), px(150.)),
@@ -4197,7 +4208,7 @@ mod tests {
                     click_count: 1,
                     first_mouse: false,
                 };
-                assert!(viewer.scan_cleaned_cutter_press(&press, false, cx));
+                assert!(viewer.scan_cleaned_cutter_press(&press, cx));
                 let drag_px = f32::from(cutter.span_width) * 0.10;
                 assert!(viewer.scan_cleaned_cutter_move(
                     &gpui::MouseMoveEvent {

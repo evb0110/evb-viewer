@@ -113,6 +113,8 @@ pub(super) struct CutterState {
     pub(super) focused: bool,
     /// Only a hairline while nothing is on it, for a view that shows the result.
     pub(super) quiet: bool,
+    /// Only to look at: nothing answers the pointer.
+    pub(super) fixed: bool,
 }
 
 pub(super) const FIXED_ALIGNMENTS: [Alignment; 9] = [
@@ -333,6 +335,7 @@ pub(super) fn paint_original_overlays(
     boxes: Option<&[BoxOverlay]>,
     cutter: Option<(f64, CutterState)>,
     zones: &[ZoneOverlay],
+    editable: bool,
     colors: OverlayColors,
 ) {
     let (x, y) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
@@ -410,7 +413,7 @@ pub(super) fn paint_original_overlays(
                 to_bounds(item.area),
                 to_bounds(item.region),
                 stroke,
-                item.dragging || item.focused,
+                editable.then_some(item.dragging || item.focused),
             );
         }
     }
@@ -447,7 +450,7 @@ pub(super) fn paint_original_overlays(
         } else {
             paint_rect_outline(window, b, stroke_w, accent);
         }
-        if zone.selected && !zone.draft {
+        if editable && zone.selected && !zone.draft {
             let (bl, bt) = (b.left(), b.top());
             let (br, bb) = (b.right(), b.bottom());
             let corners = [
@@ -590,18 +593,23 @@ fn grip_fits(sheet: Bounds<Pixels>, center: Point<Pixels>) -> bool {
 }
 
 /// The outline always shows what is kept. Only the grips wait for the pointer. `sheet` is the
-/// half of the page the box belongs to.
+/// half of the page the box belongs to. `active` keeps the grips shown; without it the box is only
+/// to look at.
 fn paint_crop_outline(
     window: &mut Window,
     over: &Hitbox,
     bounds: Bounds<Pixels>,
     sheet: Bounds<Pixels>,
     stroke: Hsla,
-    active: bool,
+    active: Option<bool>,
 ) {
     if bounds.size.width < px(4.0) || bounds.size.height < px(4.0) {
         return;
     }
+    let Some(active) = active else {
+        paint_rect_outline(window, bounds, 1.0, stroke);
+        return;
+    };
     let feedback = move |mouse: Option<Point<Pixels>>| {
         (
             crop_grips_visible(bounds, mouse, active),
@@ -649,16 +657,18 @@ pub(super) fn paint_spread_cutter(
     if line_h <= 0.0 {
         return;
     }
-    let hit =
-        move |mouse: Option<Point<Pixels>>| mouse.is_some_and(|mouse| line.hit_test(stage, mouse));
-    let hovered = hit(pointer_over(over, window.mouse_position(), window));
     let CutterState {
         dragging,
         focused,
         quiet,
+        fixed,
     } = state;
+    let hit = move |mouse: Option<Point<Pixels>>| {
+        !fixed && mouse.is_some_and(|mouse| line.hit_test(stage, mouse))
+    };
+    let hovered = hit(pointer_over(over, window.mouse_position(), window));
     let lit = dragging || focused || hovered;
-    let plain = quiet && !lit;
+    let plain = (quiet || fixed) && !lit;
     let cursor = ui::handle::resize_cursor(1.0, 0.0);
     if dragging {
         window.set_window_cursor_style(cursor);
@@ -1344,7 +1354,10 @@ impl Viewer {
     pub(super) fn scan_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
-        if !self.scan_rotation_matches(&page, cx) || self.scan_awaits_detection(cx) {
+        if self.scan_run_in_progress(cx)
+            || !self.scan_rotation_matches(&page, cx)
+            || self.scan_awaits_detection(cx)
+        {
             return false;
         }
         let p = event.position;
@@ -1757,10 +1770,9 @@ impl Viewer {
     pub(super) fn scan_cleaned_cutter_press(
         &mut self,
         event: &MouseDownEvent,
-        running: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if running {
+        if self.scan_run_in_progress(cx) {
             return false;
         }
         let Some(line) = self.scan.preview_ui.cleaned_cutter else {
@@ -1866,7 +1878,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let options = self.scan_options(cx);
-        if !options.match_page_size {
+        if !options.match_page_size || self.scan_run_in_progress(cx) {
             return;
         }
         self.scan.active_placement = Some(half);

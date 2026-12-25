@@ -221,10 +221,7 @@ impl Viewer {
         let mut places = Vec::new();
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
-        let running = self.shared().is_none_or(|shared| {
-            let document = shared.read(cx);
-            document.scan.run.is_some() || document.scan.has_queued_run()
-        });
+        let running = self.scan_run_in_progress(cx);
         let Some(shown) = self
             .scan_current_preview(cx)
             .filter(|shown| !running && shown.rotation == page.rotation_degrees)

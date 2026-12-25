@@ -1370,7 +1370,7 @@ impl Viewer {
                         .size(px(inner_h))
                         .icon_size(px(icon_sm))
                         .round_sides(true, false)
-                        .disabled(!can_zoom_out || running)
+                        .disabled(!can_zoom_out)
                         .on_click(move |_, _, cx| {
                             zoom_out_entity.update(cx, |viewer, cx| {
                                 viewer.scan_set_zoom(step_preview_zoom(viewer.scan.zoom, -1), cx);
@@ -1396,20 +1396,17 @@ impl Viewer {
                     .border_color(theme.border)
                     .font(font(tokens::FONT_MONO[0]))
                     .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                    .text_color(if running { theme.muted } else { theme.text })
+                    .text_color(theme.text)
                     .whitespace_nowrap()
                     .app_tooltip(toggle_zoom_label, "")
-                    .when(!running, |el| {
-                        el.keyboard_control(theme_copy)
-                            .hover(move |s| s.bg(theme_copy.hover))
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default();
-                            })
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                viewer.scan_toggle_zoom(cx);
-                            }))
+                    .keyboard_control(theme_copy)
+                    .hover(move |s| s.bg(theme_copy.hover))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.prevent_default();
                     })
-                    .when(running, |el| el.opacity(tokens::OPACITY_DISABLED))
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        viewer.scan_toggle_zoom(cx);
+                    }))
                     .child(zoom_label),
             )
             .child(
@@ -1425,7 +1422,7 @@ impl Viewer {
                         .size(px(inner_h))
                         .icon_size(px(icon_sm))
                         .round_sides(false, true)
-                        .disabled(!can_zoom_in || running)
+                        .disabled(!can_zoom_in)
                         .on_click(move |_, _, cx| {
                             zoom_in_entity.update(cx, |viewer, cx| {
                                 viewer.scan_set_zoom(step_preview_zoom(viewer.scan.zoom, 1), cx);
@@ -1478,7 +1475,6 @@ impl Viewer {
                             ],
                             effective_view_mode,
                         )
-                        .disabled(running)
                         .on_change(move |mode, _, cx| {
                             mode_entity.update(cx, |viewer, cx| {
                                 viewer.scan.preview_view_mode = mode;
@@ -1992,10 +1988,7 @@ impl Viewer {
         let shown_matches_page = current.is_some();
         let options = self.scan_options(cx);
         let own = options.page(page);
-        let running = self.shared().is_some_and(|shared| {
-            let doc = shared.read(cx);
-            doc.scan.run.is_some() || doc.scan.has_queued_run()
-        });
+        let running = self.scan_run_in_progress(cx);
         let waiting_shown = self.scan.preview.waiting_shown();
         let current_error = self.scan.shown_error(page, generation);
         let showing_original = self.scan_showing_original(&options);
@@ -2092,6 +2085,7 @@ impl Viewer {
                             dragging: self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved),
                             focused: self.scan_cutter_handle_focused(window),
                             quiet: false,
+                            fixed: running,
                         };
                         self.scan_cutter_x(Some(shown), &own, current_record.as_ref())
                             .map(|x| (x, state))
@@ -2194,10 +2188,11 @@ impl Viewer {
                     .size_full()
                     .overflow_hidden()
                     .when(is_panning, |el| el.cursor_grabbing())
-                    .when(!is_panning && can_pan && !self.scan.zone_editing, |el| {
-                        el.cursor_grab()
-                    })
-                    .when(self.scan.zone_editing && !is_panning, |el| {
+                    .when(
+                        !is_panning && can_pan && (running || !self.scan.zone_editing),
+                        |el| el.cursor_grab(),
+                    )
+                    .when(self.scan.zone_editing && !running && !is_panning, |el| {
                         el.cursor(gpui::CursorStyle::Crosshair)
                     })
                     .child(
@@ -2239,6 +2234,7 @@ impl Viewer {
                                             show_original_boxes.then_some(&boxes[..]),
                                             cutter_paint,
                                             &zones_paint,
+                                            !running,
                                             overlay_colors,
                                         );
                                     },
@@ -2354,8 +2350,8 @@ impl Viewer {
                         .placement_drag
                         .as_ref()
                         .is_some_and(|d| d.half == half && d.moved);
-                    let show_placement_anchors =
-                        drag_moved_this_half || self.scan.active_placement == Some(half);
+                    let show_placement_anchors = drag_moved_this_half
+                        || (self.scan.active_placement == Some(half) && !running);
                     let active_alignment = self
                         .scan
                         .placement_drag
@@ -2397,6 +2393,7 @@ impl Viewer {
                     dragging: cutter_dragging,
                     focused: self.scan_cutter_handle_focused(window),
                     quiet: true,
+                    fixed: running,
                 };
                 let cutter_sign =
                     if options.reading_order == ReadingOrder::Rtl && shown.outputs.len() > 1 {
@@ -2569,7 +2566,7 @@ impl Viewer {
                             if let Some(focus) = viewer.scan.focus.clone() {
                                 window.focus(&focus, cx);
                             }
-                            if viewer.scan_cleaned_cutter_press(event, running, cx) {
+                            if viewer.scan_cleaned_cutter_press(event, cx) {
                                 return;
                             }
                             if event.click_count == 2 {

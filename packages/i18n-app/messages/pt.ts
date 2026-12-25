@@ -200,7 +200,7 @@ export default {
                 other: '{count} páginas de origem',
             }),
             technicalDetails: 'Detalhes técnicos',
-            detecting: 'A detetar…',
+            detecting: 'A verificar…',
             includeInOutput: 'Incluir na saída',
             excludedFromOutput: 'Excluído da saída',
             includeSelectedInOutput: 'Incluir {count} páginas selecionadas na saída',
@@ -246,7 +246,7 @@ export default {
             sourceLoading: 'A carregar páginas de origem…',
             sourceUnavailable: 'As páginas de origem não estão disponíveis',
             sourceUnavailableHint: 'Volte ao leitor e reabra a Limpeza de digitalizações. Se o problema persistir, reabra o documento.',
-            detectionPending: 'Detetar página {page}',
+            detectionPending: 'A verificar a página {page}',
             diagnostics: {
                 modeDecision: 'Decisão do modo',
                 contentTrim: 'Corte do conteúdo',
@@ -438,11 +438,11 @@ export default {
         estimateExact: '{input} páginas de origem → {output} páginas de saída',
         estimateAbout: '{input} páginas de origem → cerca de {output} páginas de saída',
         detectAll: {
-            action: 'Detetar o esquema de todas as páginas',
-            cancelDetection: 'Parar a deteção de páginas — as páginas já detetadas mantêm o resultado',
+            action: 'Verificar todas as páginas',
+            cancelDetection: 'Parar a verificação de páginas — as páginas já verificadas mantêm o resultado',
             canceling: 'A cancelar…',
-            failed: 'Falha na deteção de página.',
-            evidenceMissing: 'A limpeza requer uma análise uniforme concluída das páginas. Execute novamente a deteção.',
+            failed: 'Falha na verificação das páginas.',
+            evidenceMissing: 'A limpeza requer uma análise uniforme concluída das páginas. Verifique novamente as páginas.',
         },
         errors: {
             encrypted: 'Este PDF está encriptado. Introduza a palavra-passe e tente novamente.',
@@ -462,19 +462,21 @@ export default {
             toolsUnavailable: 'As ferramentas necessárias para a limpeza da digitalização não estão disponíveis neste sistema.',
             sourceMissing: 'O PDF de origem já não está disponível. Pode ter sido movido ou eliminado.',
             canceled: 'A limpeza da digitalização foi cancelada.',
-            detectionResultsUnavailable: 'Os resultados da deteção das páginas já não estão disponíveis. Execute novamente a deteção.',
+            detectionResultsUnavailable:
+                'Os resultados da verificação das páginas já não estão disponíveis. Verifique novamente as páginas.',
             internal: 'A limpeza da digitalização falhou inesperadamente.',
             inkPlacementMissing:
-                'Faltam dados de posicionamento por tinta para uma página selecionada. Execute novamente a deteção ou escolha outro alinhamento.',
+                'Faltam dados de posicionamento por tinta para uma página selecionada. Verifique novamente as páginas ou escolha outro alinhamento.',
             alreadyRunning: 'A limpeza de digitalizações já está em execução.',
-            detectionSubscriptionFailed: 'Não foi possível acompanhar a deteção das páginas depois de a subscrição falhar.',
+            detectionSubscriptionFailed: 'Não foi possível acompanhar a verificação das páginas depois de a subscrição falhar.',
             runSubscriptionFailed: 'Não foi possível acompanhar a limpeza de digitalizações depois de a subscrição falhar.',
             runRecoveryFailed:
                 'Não foi possível recuperar a limpeza de digitalizações depois de restaurar a sessão do processo de renderização.',
             insufficientScratch: 'Não há espaço livre suficiente no disco temporário para analisar este documento.',
             insufficientScratchSpace: 'Liberte espaço em disco e tente novamente: são necessários {required} e estão livres {available}.',
         },
-        documentChangedBeforeRun: 'O documento foi alterado enquanto a deteção estava a parar. Reveja-o e inicie novamente a limpeza.',
+        documentChangedBeforeRun:
+            'O documento foi alterado enquanto as páginas estavam a ser verificadas. Reveja-o e inicie novamente a limpeza.',
         runDisabled: {
             noSource: 'Abra um PDF de origem antes de iniciar a limpeza.',
             allBlank: 'Não restam páginas. Desative «Saltar páginas em branco».',
@@ -509,7 +511,7 @@ export default {
             showDetails: 'Mostrar detalhes do progresso. {status}',
             step: {
                 read: 'Ler imagens das páginas',
-                detect: 'Detetar esquema da página',
+                detect: 'Verificar esquema da página',
                 compare: 'Verificar novamente páginas incertas',
                 prepare: 'Preparar documento',
                 clean: 'Limpar páginas',
@@ -533,7 +535,7 @@ export default {
             detail: {
                 queued: 'A aguardar início',
                 read: 'A ler imagens das páginas',
-                detect: 'A detetar o esquema da página',
+                detect: 'A verificar o esquema da página',
                 compare: 'A verificar páginas incertas',
                 calibrate: 'A alinhar a colocação das páginas',
                 starting: 'A iniciar a limpeza',

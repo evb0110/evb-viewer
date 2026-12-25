@@ -199,7 +199,7 @@ export default {
                 other: '{count} páginas de origen',
             }),
             technicalDetails: 'Detalles técnicos',
-            detecting: 'Detectando…',
+            detecting: 'Comprobando…',
             includeInOutput: 'Incluir en la salida',
             excludedFromOutput: 'Excluido de la salida',
             includeSelectedInOutput: 'Incluir {count} páginas seleccionadas en la salida',
@@ -246,7 +246,7 @@ export default {
             sourceUnavailable: 'Las páginas de origen no están disponibles',
             sourceUnavailableHint:
                 'Vuelve al lector y abre de nuevo Limpieza de escaneos. Si el problema persiste, vuelve a abrir el documento.',
-            detectionPending: 'Detectando página {page}',
+            detectionPending: 'Comprobando página {page}',
             diagnostics: {
                 modeDecision: 'Decisión de modo',
                 contentTrim: 'Recorte de contenido',
@@ -436,11 +436,11 @@ export default {
         estimateExact: '{input} páginas de origen → {output} páginas de salida',
         estimateAbout: '{input} páginas de origen → unas {output} páginas de salida',
         detectAll: {
-            action: 'Detectar el diseño de todas las páginas',
-            cancelDetection: 'Detener la detección de páginas: las páginas ya detectadas conservan su resultado',
+            action: 'Comprobar todas las páginas',
+            cancelDetection: 'Detener la comprobación de páginas: las páginas ya comprobadas conservan su resultado',
             canceling: 'Cancelando…',
-            failed: 'Error en la detección de página.',
-            evidenceMissing: 'La limpieza requiere un análisis uniforme de páginas completado. Vuelve a ejecutar la detección.',
+            failed: 'Error al comprobar las páginas.',
+            evidenceMissing: 'La limpieza requiere un análisis uniforme de páginas completado. Vuelve a comprobar las páginas.',
         },
         errors: {
             encrypted: 'Este PDF está cifrado. Introduce la contraseña y vuelve a intentarlo.',
@@ -459,18 +459,19 @@ export default {
             toolsUnavailable: 'Las herramientas necesarias para limpiar el escaneo no están disponibles en este sistema.',
             sourceMissing: 'El PDF de origen ya no está disponible. Es posible que se haya movido o eliminado.',
             canceled: 'Se canceló la limpieza del escaneo.',
-            detectionResultsUnavailable: 'Los resultados de detección de páginas ya no están disponibles. Detecta las páginas de nuevo.',
+            detectionResultsUnavailable:
+                'Los resultados de la comprobación de páginas ya no están disponibles. Vuelve a comprobar las páginas.',
             internal: 'La limpieza del escaneo falló inesperadamente.',
             inkPlacementMissing:
-                'No hay pruebas de colocación por tinta para una página seleccionada. Detecta las páginas de nuevo o elige otra alineación.',
+                'No hay pruebas de colocación por tinta para una página seleccionada. Vuelve a comprobar las páginas o elige otra alineación.',
             alreadyRunning: 'La limpieza del escaneo ya está en curso.',
-            detectionSubscriptionFailed: 'No se pudo observar la detección de páginas después de que fallara la suscripción.',
+            detectionSubscriptionFailed: 'No se pudo observar la comprobación de páginas después de que fallara la suscripción.',
             runSubscriptionFailed: 'No se pudo observar la limpieza del escaneo después de que fallara la suscripción.',
             runRecoveryFailed: 'No se pudo recuperar la limpieza del escaneo después de restaurar la sesión del proceso de renderizado.',
             insufficientScratch: 'No hay suficiente espacio libre en el disco temporal para analizar este documento.',
             insufficientScratchSpace: 'Libere espacio en disco e inténtelo de nuevo: se necesitan {required} y hay {available} libres.',
         },
-        documentChangedBeforeRun: 'El documento cambió mientras se detenía la detección. Revísalo e inicia la limpieza de nuevo.',
+        documentChangedBeforeRun: 'El documento cambió mientras se comprobaban las páginas. Revísalo e inicia la limpieza de nuevo.',
         runDisabled: {
             noSource: 'Abre un PDF de origen antes de iniciar la limpieza.',
             allBlank: 'No quedan páginas. Desactiva «Saltar páginas en blanco».',
@@ -505,7 +506,7 @@ export default {
             showDetails: 'Mostrar detalles del progreso. {status}',
             step: {
                 read: 'Leer imágenes de página',
-                detect: 'Detectar diseño de página',
+                detect: 'Comprobar diseño de página',
                 compare: 'Revisar páginas dudosas',
                 prepare: 'Preparar documento',
                 clean: 'Limpiar páginas',
@@ -529,7 +530,7 @@ export default {
             detail: {
                 queued: 'Esperando para empezar',
                 read: 'Leyendo imágenes de página',
-                detect: 'Detectando el diseño de página',
+                detect: 'Comprobando el diseño de página',
                 compare: 'Revisando páginas dudosas',
                 calibrate: 'Alineando la colocación de páginas',
                 starting: 'Iniciando la limpieza',
