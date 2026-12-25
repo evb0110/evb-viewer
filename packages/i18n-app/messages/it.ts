@@ -750,7 +750,7 @@ export default {
         resetProviderTitle: 'Ripristina provider',
         resetProviderConfirm: 'Ripristinare {name} alle impostazioni predefinite?',
         deleteProviderTitle: 'Elimina provider',
-        deleteProviderConfirm: 'Rimuovere l’istanza del provider {name}?',
+        deleteProviderConfirm: 'Rimuovere l’istanza del provider {name}? Verranno rimosse anche le sue conversazioni in questa app.',
         accentColor: 'Colore accento',
         clearAccentColor: 'Rimuovi colore',
         runtime: 'Runtime',
