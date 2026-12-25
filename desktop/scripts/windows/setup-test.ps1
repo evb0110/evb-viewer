@@ -1270,15 +1270,25 @@ switch ($Part) {
         # The second setup cannot move the damaged version either, and perhaps cannot read
         # a file of the old one. The third one is damaged at once, and still brings the
         # old version back.
-        foreach ($unreadable in $false, $true) {
+        # Or it cannot even ask what is in a folder of the old one.
+        foreach ($unreadable in 'nothing', 'a file', 'a folder') {
             Reset-Old
             Set-Damaged
             $aside = Value "HKCU:\$record" Aside
             $known = Value "HKCU:\$record" OldApp
             Assert $known 'the first try recorded nothing that proves the old version'
-            $lock = if ($unreadable) { [IO.File]::Open((Join-Path $aside 'ffmpeg.dll'), 'Open', 'Read', 'None') }
+            $lock = if ($unreadable -eq 'a file') { [IO.File]::Open((Join-Path $aside 'ffmpeg.dll'), 'Open', 'Read', 'None') }
+            if ($unreadable -eq 'a folder') {
+                icacls.exe (Join-Path $aside 'resources') /deny "*${person}:(OI)(CI)(RX)" | Out-Null
+                Assert ($LASTEXITCODE -eq 0) 'the folder was not denied'
+                Assert (-not [IO.File]::Exists((Join-Path $aside 'resources\app.asar'))) 'the denied folder can be read'
+            }
             Invoke-Setup $Setup '--updated /S /currentuser' 32
             if ($lock) { $lock.Dispose() }
+            if ($unreadable -eq 'a folder') {
+                icacls.exe (Join-Path $aside 'resources') /remove:d "*$person" | Out-Null
+                Assert ($LASTEXITCODE -eq 0) 'the folder stayed denied'
+            }
             [Scanner]::End()
             Close-Notice 'A second try' 'notice-second-try'
             Assert ((Value "HKCU:\$record" Aside) -eq $aside) 'the second try forgot the old version'
@@ -1293,6 +1303,40 @@ switch ($Part) {
             Assert-UserFiles $app 'The setup after three tries'
             Write-Host "ok: the old version returns after a second try, unreadable: $unreadable"
         }
+
+        # The damaged version has moved away, but the old one is held and cannot return.
+        # Somebody opens the damaged one where it is: it is not moved under the open app.
+        Reset-Old
+        Set-Damaged
+        [Scanner]::End()
+        $aside = Value "HKCU:\$record" Aside
+        $known = Value "HKCU:\$record" OldApp
+        $lock = [IO.File]::Open((Join-Path $aside 'ffmpeg.dll'), 'Open', 'Read', 'ReadWrite')
+        $setupRun = Start-Setup $Setup '--updated /S /currentuser'
+        $null = $setupRun.Handle
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while ([IO.Directory]::Exists($app)) {
+            Assert (-not $setupRun.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) 'setup did not move the damaged version'
+        }
+        $away = [IO.Directory]::GetDirectories($root, 'app.new-*')[0]
+        $running = Start-Process -FilePath (Join-Path $away 'EVB Viewer.exe') -PassThru
+        Assert ($setupRun.WaitForExit(180000)) 'setup beside the damaged app did not end'
+        Assert ($setupRun.ExitCode -eq 32) "setup beside the damaged app ended with $($setupRun.ExitCode)"
+        Close-Notice 'A damaged app that is open' 'notice-second-try'
+        Assert (-not $running.HasExited) 'the damaged app does not run'
+        Assert (Test-Path -LiteralPath (Join-Path $away 'EVB Viewer.exe')) 'setup moved the damaged app while it was open'
+        Assert (-not (Test-Path -LiteralPath $app)) 'something is in the place of the damaged app'
+        Assert ((Value "HKCU:\$record" Aside) -eq $aside) 'setup beside the damaged app forgot the old version'
+        Assert ((Value "HKCU:\$record" OldApp) -eq $known) 'setup beside the damaged app forgot what proves the old version'
+        $lock.Dispose()
+        Assert-OneWhole $whole $app 'the damaged app was open'
+        $running.Kill($true)
+        $running.WaitForExit()
+        Start-Sleep -Seconds 2
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert-Installed $app 'The setup after the damaged app was open'
+        Assert-UserFiles $app 'The setup after the damaged app was open'
+        Write-Host 'ok: the damaged app is open where it was moved'
 
         # The first setup cannot read a file while it records the old version. The file is
         # free again before the move, and the new version is damaged: the old one returns.
@@ -1325,9 +1369,16 @@ switch ($Part) {
         $known = Value "HKCU:\$record" OldApp
         if (Test-Path -LiteralPath $app) { [IO.Directory]::Move($app, $aside.Replace('.old-', '.new-')) }
         Assert (Test-Path -LiteralPath (Join-Path $aside 'evb-engine.exe')) 'the native version is not set aside'
-        $running = Start-Process -FilePath (Join-Path $aside 'EVB Viewer.exe') -PassThru
+        # Started under a short name, if this disk has any.
+        fsutil.exe 8dot3name set $aside.Substring(0, 2) 0 | Out-Null
+        fsutil.exe file setshortname $aside 'EVBOLD~1' | Out-Null
+        $global:LASTEXITCODE = 0
+        $short = Join-Path $root 'EVBOLD~1'
+        $from = if (Test-Path -LiteralPath $short) { $short } else { $aside }
+        $running = Start-Process -FilePath (Join-Path $from 'EVB Viewer.exe') -PassThru
         Start-Sleep -Seconds 5
         Assert (-not $running.HasExited) 'the app in the folder set aside does not run'
+        Write-Host "the app in the folder set aside runs as $($running.Path)"
         Invoke-Setup $Setup '--updated /S /currentuser' 32
         Close-Notice 'A native app in the folder set aside' 'notice-second-try'
         Assert (-not $running.HasExited) 'setup ended the app in the folder set aside'

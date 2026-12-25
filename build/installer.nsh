@@ -111,7 +111,8 @@
 ; also after a cut: the fingerprint does not show a changed file of the same size.
 ; What could not be read when a fingerprint was recorded is listed behind it, between
 ; "|", with "*" for the hash of the program. It is unknown: the file must be there, and
-; everything else must match. That is enough for the old version to return, but not to
+; everything else must match. "?" before a name says that not even its presence could be
+; read, so it is left out. That is enough for the old version to return, but not to
 ; clear a folder that is still set aside for it. Each value under Folders is a folder to
 ; clear, with the place its other files return to. Damaged is the fingerprint of a
 ; new version that was not complete in its place. The complete old one then
@@ -416,7 +417,8 @@
     ${Do}
       StrCpy $7 "false"
       !if "${UN}" == ""
-        ; "true" if one that is no proxy surely runs from one of these folders.
+        ; "true" if one that is no proxy runs from one of these folders, or if that
+        ; cannot be found out.
         StrCpy $evbHere "false"
       !endif
       ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $1
@@ -444,15 +446,17 @@
           ${if} $5 != 0
             StrCpy $6 ""
             System::Call 'kernel32::QueryFullProcessImageNameW(p r5, i 0, w .r6, *i ${NSIS_MAX_STRLEN})'
-            ${if} $6 == "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-              StrCpy $8 "true"
-            ${endIf}
             !if "${UN}" == ""
-              ${if} $6 == "$evbOldFolder\${APP_EXECUTABLE_FILENAME}"
-              ${orIf} $6 == "$evbUserFolder\${APP_EXECUTABLE_FILENAME}"
+              Push $6
+              Call evbIsOurs
+              Pop $8
+            !else
+              ${if} $6 == "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
                 StrCpy $8 "true"
               ${endIf}
             !endif
+          ${else}
+            StrCpy $8 "maybe"
           ${endIf}
           !if "${UN}" == ""
             StrCpy $evbFound $8
@@ -495,7 +499,7 @@
           ${else}
             StrCpy $7 "true"
             !if "${UN}" == ""
-              ${if} $evbFound == "true"
+              ${if} $evbFound != "false"
                 StrCpy $evbHere "true"
               ${endIf}
             !endif
@@ -1010,8 +1014,24 @@
       Push $R4
       Push $R5
       StrCpy $R4 $R3 1 -1
+      StrCpy $R5 "true"
       ${if} $R4 != "\"
-      ${andIf} ${FileExists} "$R0\$R3"
+        Push "?$R3"
+        Call evbIsUnknown
+        Pop $R5
+      ${endIf}
+      ${if} $R5 == "false"
+        StrCpy $R4 "$R0\$R3"
+        !insertmacro evbFileType $R4
+        ${if} $R4 == "none"
+          StrCpy $R5 "true"
+        ${elseIfNot} ${FileExists} "$R0\$R3"
+          ; Nobody can say whether it is there.
+          StrCpy $evbUnread "$evbUnread|?$R3|"
+          StrCpy $R5 "true"
+        ${endIf}
+      ${endIf}
+      ${if} $R5 == "false"
         IntOp $R1 $R1 + 1
         Push "$R3"
         Call evbIsUnknown
@@ -1117,8 +1137,16 @@
       Push $R4
       StrCpy $R3 ""
       StrCpy $evbUnread ""
+      StrCpy $R4 "none"
       ${if} $R0 != ""
-      ${andIf} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
+        StrCpy $R4 "$R0\${APP_EXECUTABLE_FILENAME}"
+        !insertmacro evbFileType $R4
+      ${endIf}
+      ${if} $R4 == "none"
+        ; No version.
+      ${elseIfNot} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
+        StrCpy $evbUnread "|?${APP_EXECUTABLE_FILENAME}|"
+      ${else}
         StrCpy $R1 0
         StrCpy $R2 ""
         !define EVB_MEASURE
@@ -1166,7 +1194,11 @@
         ${endIf}
         Sleep 1000
       ${Loop}
-      StrCpy $R0 "$R1$evbUnread"
+      ${if} $R1 == ""
+        StrCpy $R0 ""
+      ${else}
+        StrCpy $R0 "$R1$evbUnread"
+      ${endIf}
       Pop $R2
       Pop $R1
       Exch $R0
@@ -1211,14 +1243,8 @@
           ${ExitDo}
         ${endIf}
         ${if} $evbUnread == ""
-          StrCpy $R2 "$R0\${APP_EXECUTABLE_FILENAME}"
-          !insertmacro evbFileType $R2
-          ; A folder without permission looks as if it had no program.
-          ${if} $R2 == "file"
-          ${orIf} $R2 == "none"
-            StrCpy $R2 "other"
-            ${ExitDo}
-          ${endIf}
+          StrCpy $R2 "other"
+          ${ExitDo}
         ${endIf}
         StrCpy $R2 "unreadable"
         IntOp $R3 $R3 + 1
@@ -1236,8 +1262,61 @@
       Pop $R1
     FunctionEnd
 
+    ; Takes the path of a running program. Returns "true" if it is the app in one of the
+    ; three folders, also under another spelling such as a short name, "maybe" if that
+    ; cannot be found out, and "false" otherwise.
+    Function evbIsOurs
+      Exch $R0
+      Push $R1
+      Push $R2
+      Push $R3
+      Push $R4
+      StrCpy $R1 "false"
+      Push "$R0"
+      Call evbRealPath
+      Pop $R2
+      ${if} $R2 == ""
+        StrCpy $R1 "maybe"
+      ${endIf}
+      StrCpy $R4 0
+      ${Do}
+        IntOp $R4 $R4 + 1
+        ${if} $R4 = 1
+          StrCpy $R3 $INSTDIR
+        ${elseif} $R4 = 2
+          StrCpy $R3 $evbOldFolder
+        ${elseif} $R4 = 3
+          StrCpy $R3 $evbUserFolder
+        ${else}
+          ${ExitDo}
+        ${endIf}
+        ${if} $R3 != ""
+          StrCpy $R3 "$R3\${APP_EXECUTABLE_FILENAME}"
+          ${if} $R3 == $R0
+            StrCpy $R1 "true"
+            ${ExitDo}
+          ${endIf}
+          Push "$R3"
+          Call evbRealPath
+          Pop $R3
+          ${if} $R3 != ""
+          ${andIf} $R3 == $R2
+            StrCpy $R1 "true"
+            ${ExitDo}
+          ${endIf}
+        ${endIf}
+      ${Loop}
+      StrCpy $R0 $R1
+      Pop $R4
+      Pop $R3
+      Pop $R2
+      Pop $R1
+      Exch $R0
+    FunctionEnd
+
     ; Takes two folders. Ends MCP proxies that run from them, and returns "true" if the
-    ; app surely runs from one of them. One in another folder does not count.
+    ; app runs from one of them, or if that cannot be found out. One that surely runs from
+    ; another folder does not count.
     Function evbRunsIn
       Exch $R1
       Exch
@@ -1314,9 +1393,18 @@
             ${endIf}
             IntOp $R4 $R4 + 1
             ${if} $R4 >= 15
-              ; Half an app is better than none, until the next setup.
+              ; Half an app is better than none, until the next setup. It stays where it
+              ; is if somebody has opened it there. The record names both folders.
               ${ifNot} ${FileExists} "$R0"
-                Rename "$R2" "$R0"
+                Push "$R2"
+                Push "$R2"
+                Call evbRunsIn
+                Pop $R3
+                ${if} $R3 == "true"
+                  StrCpy $evbExit ${EVB_IN_USE}
+                ${else}
+                  Rename "$R2" "$R0"
+                ${endIf}
               ${endIf}
               ${ExitDo}
             ${endIf}
