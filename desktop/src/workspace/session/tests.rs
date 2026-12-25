@@ -4518,6 +4518,72 @@ fn only_a_shortened_tab_title_offers_its_full_name(cx: &mut gpui::TestAppContext
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// As in 0.1.637, Extract to New PDF shows the new file. The saved notice belongs to the source tab
+/// and must stay on screen when that tab is no longer in front.
+#[gpui::test]
+fn an_extracted_pdf_opens_in_front_and_its_notice_stays(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("extract-opens", &["book.pdf"], cx);
+    cx.executor().allow_parking();
+    view.update(|_, cx| crate::application::present_for_test(cx));
+    let path = root.join("chapter.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let _reader = view.update(|_, cx| {
+        let readers = &cx.global::<Session>().readers;
+        readers.inert_pdf(path.clone(), page)
+    });
+    let (source, viewer) = handle
+        .update(&mut view, |w, _, _| {
+            let source = w.agent_tabs().0.unwrap().to_owned();
+            (source, w.active_viewer().unwrap().clone())
+        })
+        .unwrap();
+    view.update(|_, cx| {
+        viewer.update(cx, |viewer, cx| {
+            viewer.pages_extracted_for_test(path.clone(), cx)
+        });
+    });
+    // The probe runs on its own thread.
+    for _ in 0..500 {
+        view.run_until_parked();
+        if view.update(|_, cx| crate::application::pending(cx)) == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.run_until_parked();
+    let (tabs, active, toasts) = handle
+        .update(&mut view, |w, _, _| {
+            let (active, tabs) = w.agent_tabs();
+            (tabs.len(), active.unwrap().to_owned(), w.toasts())
+        })
+        .unwrap();
+    assert_eq!(tabs, 2);
+    assert_ne!(active, source, "the extracted PDF comes to the front");
+    view.read(|cx| {
+        let host = toasts.read(cx);
+        let id = format!("export-{source}");
+        assert!(
+            host.visible_ids().iter().any(|shown| shown.as_ref() == id),
+            "the notice went away with its tab: {:?}",
+            host.visible_ids()
+        );
+        let item = host.item_for_test(&id).unwrap();
+        assert!(item.title.contains("chapter.pdf"));
+        assert!(
+            item.actions
+                .iter()
+                .any(|action| action.id.as_ref() == "export-reveal-in-folder")
+        );
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[gpui::test]
 fn a_recent_file_that_cannot_open_leaves_no_empty_tab(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("recent-new-tab-fails", &[], cx);

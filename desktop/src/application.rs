@@ -351,6 +351,11 @@ pub fn submit_in_new_tab(path: PathBuf, cx: &mut App) {
     submit_with(vec![path], None, true, cx);
 }
 
+/// `submit_in_new_tab`, in the window and pane of `target`.
+pub(crate) fn submit_in_new_tab_of(target: OpenTarget, path: PathBuf, cx: &mut App) {
+    submit_with(vec![path], Some(target), true, cx);
+}
+
 pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
     submit_with(paths, None, false, cx);
 }
