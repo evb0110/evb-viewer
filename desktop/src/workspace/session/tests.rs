@@ -430,6 +430,158 @@ fn a_failed_image_conversion_at_launch_shows_one_window_with_no_document_to_rest
 }
 
 #[gpui::test]
+fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::TestAppContext) {
+    let (reporter, events) = combine_progress::reports(cx.executor());
+    let stop = Stop::default();
+    cx.update(|cx| {
+        test_session(cx);
+        follow_image(PathBuf::from("scan.tif"), None, stop.clone(), events, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.read(workspaces).is_empty(),
+        "a quick image needs no notice"
+    );
+    let tick = |cx: &mut gpui::TestAppContext| {
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+    };
+    tick(cx);
+    let window = cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 1);
+        windows[0]
+    });
+    let notice = |cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            let toasts = toasts_of(window, cx).unwrap();
+            let host = toasts.read(cx);
+            let id = host
+                .ids()
+                .into_iter()
+                .find(|id| id.starts_with("open-image-"))?;
+            let item = host.item_for_test(&id)?;
+            assert_eq!(item.title, "Opening scan.tif...");
+            Some((
+                item.description.clone().unwrap().to_string(),
+                item.progress_percent,
+                item.actions[0].on_click.clone(),
+            ))
+        })
+    };
+    let (line, percent, _) = notice(cx).unwrap();
+    assert_eq!((line.as_str(), percent), ("Reading pages…", None));
+
+    let mut counter = combine_progress::Counter::new(1);
+    let mut say = |phase: &str, page: Option<u32>, pages: Option<u32>| {
+        let event = crate::engine::Progress {
+            completed: 0,
+            total: 1,
+            phase: Some(phase.into()),
+            page,
+            input: Some(0),
+            pages,
+        };
+        reporter.progress(counter.engine(&event, Instant::now()));
+    };
+    say("reading-pages", None, Some(2280));
+    say("pages", Some(570), None);
+    tick(cx);
+    let (line, percent, _) = notice(cx).unwrap();
+    assert_eq!((line.as_str(), percent), ("Page 570 of 2,280", Some(25)));
+    say("pages", Some(1140), None);
+    tick(cx);
+    let (line, percent, cancel) = notice(cx).unwrap();
+    assert_eq!((line.as_str(), percent), ("Page 1,140 of 2,280", Some(50)));
+
+    window
+        .update(cx, |_, window, cx| cancel(window, cx))
+        .unwrap();
+    assert!(stop.stopped() && notice(cx).is_none(), "gone at once");
+    say("pages", Some(1141), None);
+    tick(cx);
+    assert!(notice(cx).is_none(), "late progress does not bring it back");
+    reporter.done(Err(None));
+    tick(cx);
+    cx.read(|cx| {
+        let tabs = window.read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        assert!(!tabs[0].3.read(cx).opened_ok());
+    });
+}
+
+/// The reader opens another window while a picture is converted: the picture stays in the window
+/// that was opened for it.
+#[gpui::test]
+fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("picture-window");
+    let (reporter, events) = combine_progress::reports(cx.executor());
+    let stop = Stop::default();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        follow_image(PathBuf::from("scan.tif"), None, stop.clone(), events, cx);
+        options
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let with_notice = |cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            workspaces(cx)
+                .into_iter()
+                .filter(|window| {
+                    let toasts = toasts_of(*window, cx).unwrap();
+                    let ids = toasts.read(cx).ids();
+                    ids.iter().any(|id| id.starts_with("open-image-"))
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let shown = with_notice(cx);
+    assert_eq!(shown.len(), 1);
+    let picture = shown[0];
+    let other = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .find(|window| *window != picture)
+            .unwrap()
+    });
+    other
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+
+    let made = root.join("made.pdf");
+    std::fs::write(&made, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let store = Store::open(&root).unwrap();
+    let name = PathBuf::from("scan.pdf");
+    let edits = PilotEdit::generated_in(&store, name.clone(), &made).unwrap();
+    // A live reader answers from its own thread, which the test scheduler refuses.
+    let _reader = cx.read(|cx| {
+        let page = crate::layout::PageBox {
+            view_box: [0.0, 0.0, 595.0, 842.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let readers = &cx.global::<Session>().readers;
+        readers.inert_pdf(edits.working().unwrap().path.clone(), page)
+    });
+    reporter.done(Ok((edits, name)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        for window in workspaces(cx) {
+            let tabs = window.read(cx).unwrap().agent_tabs().1;
+            assert_eq!(tabs.len(), 1, "the empty tab gave way");
+            let opened = tabs[0].3.read(cx).shared().is_some();
+            assert_eq!(opened, window == picture);
+        }
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn an_oversized_batch_opens_nothing_and_reports_one_counted_notice(cx: &mut gpui::TestAppContext) {
     let options = cx.update(test_session);
     cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
