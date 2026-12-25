@@ -504,12 +504,17 @@ const ORIGINAL: &[u8] = b"%PDF-1.7\n% source\n%%EOF\n";
 const DELTA: &[u8] = b"\n% materialized edit\n%%EOF\n";
 
 fn recovered_working_copy() -> (PathBuf, PilotEdit) {
+    recovered_copy(ORIGINAL, Change::Append(DELTA))
+}
+
+/// A document of `original` that comes back after a crash with `change`.
+fn recovered_copy(original: &[u8], change: Change<'_>) -> (PathBuf, PilotEdit) {
     use crate::store::directory::MutationResult;
     use std::fs;
     super::NO_SIGNATURE.set(true);
     let root = store::testing::scratch("recovered-publication");
     let source = root.join("source.pdf");
-    fs::write(&source, ORIGINAL).unwrap();
+    fs::write(&source, original).unwrap();
     let store = Store::open(&root.join("profile-copy/document-store")).unwrap();
     let mut directory = DocumentDirectory::create(
         &store,
@@ -519,9 +524,7 @@ fn recovered_working_copy() -> (PathBuf, PilotEdit) {
     )
     .unwrap();
     assert!(matches!(
-        directory
-            .mutate(None, Mutation::new(Change::Append(DELTA)))
-            .unwrap(),
+        directory.mutate(None, Mutation::new(change)).unwrap(),
         MutationResult::Committed(_)
     ));
     drop(directory);
@@ -531,7 +534,7 @@ fn recovered_working_copy() -> (PathBuf, PilotEdit) {
     assert!(recovered.dirty());
     assert!(drafts.is_empty());
     assert!(!recovered.history.dirty());
-    assert_eq!(fs::read(&source).unwrap(), ORIGINAL);
+    assert_eq!(fs::read(&source).unwrap(), original);
     (root, recovered)
 }
 
@@ -547,54 +550,131 @@ fn a_missing_working_copy_names_the_loss_and_keeps_the_destination_untouched() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Answers the question for a signature of the working copy, and holds every other file until `clear`.
+fn hold_the_original() {
+    use crate::store::drill::{Forced, testing as hooks};
+    let mut asked = 0;
+    hooks::on("signature-asked", move || {
+        asked += 1;
+        if asked == 1 {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(Forced))
+        }
+    });
+}
+
 /// The page with the signature can be gone from the edits. Only a clear answer of the original itself lets a
-/// Save replace it, also when it can be read again a moment later.
+/// Save replace it, also when it can be read again a moment later. An unclear one counts for that Save alone.
 #[test]
 fn a_save_keeps_an_original_it_could_not_ask_for_a_signature() {
-    use crate::store::drill::{Forced, testing as hooks};
-    use std::{fs, io};
-    for away in [false, true] {
-        let (root, mut recovered) = recovered_working_copy();
-        let (source, aside) = (root.join("source.pdf"), root.join("aside.pdf"));
-        let mut asked = 0;
-        hooks::on("signature-asked", {
-            let (source, aside) = (source.clone(), aside.clone());
-            move || {
-                asked += 1;
-                match (asked, away) {
-                    // The drive goes while the working copy is asked.
-                    (1, true) => fs::rename(&source, &aside),
-                    (2, false) => Err(io::Error::other(Forced)),
-                    _ => Ok(()),
-                }
-            }
-        });
-        // It is back for the publication.
-        hooks::on("s2a-committed", {
-            let (source, aside) = (source.clone(), aside.clone());
-            move || {
-                if aside.exists() {
-                    fs::rename(&aside, &source)?;
-                }
-                Ok(())
-            }
-        });
-        let refused = recovered.save(None, "", &[]);
-        hooks::clear();
-        if aside.exists() {
-            fs::rename(&aside, &source).unwrap();
+    use crate::engine::UserReason;
+    use crate::store::{directory::Source, drill::testing as hooks};
+    use std::fs;
+    const EDITED: &[u8] = b"%PDF-1.7\n% without the page\n%%EOF\n";
+    const SIGNED: &[u8] = b"%PDF-1.7\n<< /Type /Sig /ByteRange [0 1 2 3] >>\n%%EOF\n";
+    for original in [ORIGINAL, SIGNED] {
+        let (root, mut recovered) = recovered_copy(
+            original,
+            Change::Rewrite {
+                source: Source::Bytes(EDITED),
+                imported: false,
+                open_only: false,
+                destination: None,
+            },
+        );
+        let source = root.join("source.pdf");
+        // Neither a Save nor a Save As to its own name replaces it.
+        for (target, code) in [(None, "save-as"), (Some(&*source), "signed-original")] {
+            hold_the_original();
+            let refused = recovered.save(target, "", &[]).unwrap_err();
+            hooks::clear();
+            assert_eq!(refused.code, code);
+            assert_eq!(refused.user_reason, Some(UserReason::SignatureUnknown));
+            assert_eq!(fs::read(&source).unwrap(), original);
+            assert!(recovered.dirty() && !recovered.needs_save_as());
         }
-        assert_eq!(fs::read(&source).unwrap(), ORIGINAL, "away {away}");
-        let refused = refused.unwrap_err();
-        assert_eq!(refused.code, if away { "conflict" } else { "save-as" });
-        assert!(recovered.dirty());
-        let copy = root.join("copy.pdf");
-        assert_eq!(recovered.save(Some(&copy), "", &[]).unwrap(), Saved::Done);
-        assert_eq!(fs::read(&copy).unwrap(), [ORIGINAL, DELTA].concat());
-        assert_eq!(fs::read(&source).unwrap(), ORIGINAL);
+        let saved = recovered.save(None, "", &[]);
+        if original == ORIGINAL {
+            assert_eq!(saved.unwrap(), Saved::Done);
+            assert_eq!(fs::read(&source).unwrap(), EDITED);
+        } else {
+            // Now it is known, so it stays, whatever a later Save can read.
+            assert_eq!(
+                saved.unwrap_err().user_reason,
+                Some(UserReason::SignedOriginal)
+            );
+            for hold in [false, true] {
+                if hold {
+                    hold_the_original();
+                }
+                for target in [None, Some(&*source)] {
+                    recovered.save(target, "", &[]).unwrap_err();
+                }
+                hooks::clear();
+            }
+            assert_eq!(fs::read(&source).unwrap(), original);
+            let copy = root.join("copy.pdf");
+            assert_eq!(recovered.save(Some(&copy), "", &[]).unwrap(), Saved::Done);
+            assert_eq!(fs::read(&copy).unwrap(), EDITED);
+            assert_eq!(fs::read(&source).unwrap(), original);
+        }
         recovered.retire(false).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+/// A scanner that holds the file for a moment costs no question.
+#[test]
+fn a_save_asks_a_held_original_again() {
+    use crate::store::drill::{Forced, testing as hooks};
+    let (root, mut recovered) = recovered_working_copy();
+    let mut asked = 0;
+    hooks::on("signature-asked", move || {
+        asked += 1;
+        if asked == 2 {
+            Err(std::io::Error::other(Forced))
+        } else {
+            Ok(())
+        }
+    });
+    let saved = recovered.save(None, "", &[]);
+    hooks::clear();
+    assert_eq!(saved.unwrap(), Saved::Done);
+    recovered.retire(false).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Its drive goes while the working copy is asked, and is back for the publication.
+#[test]
+fn a_save_keeps_an_original_that_was_away_when_it_was_to_be_asked() {
+    use crate::store::drill::testing as hooks;
+    use std::fs;
+    let (root, mut recovered) = recovered_working_copy();
+    let (source, aside) = (root.join("source.pdf"), root.join("aside.pdf"));
+    for (point, back) in [("signature-asked", false), ("s2a-committed", true)] {
+        let (from, to) = if back {
+            (aside.clone(), source.clone())
+        } else {
+            (source.clone(), aside.clone())
+        };
+        hooks::on(point, move || {
+            if from.exists() {
+                fs::rename(&from, &to)?;
+            }
+            Ok(())
+        });
+    }
+    let refused = recovered.save(None, "", &[]);
+    hooks::clear();
+    if aside.exists() {
+        fs::rename(&aside, &source).unwrap();
+    }
+    assert_eq!(fs::read(&source).unwrap(), ORIGINAL);
+    assert_eq!(refused.unwrap_err().code, "conflict");
+    assert!(recovered.dirty());
+    recovered.retire(false).unwrap();
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

@@ -93,7 +93,8 @@ pub(super) fn signed(path: &Path) -> Option<bool> {
     crate::store::drill::point("signature-asked").ok()?;
     #[cfg(test)]
     if NO_SIGNATURE.get() {
-        return path.is_file().then_some(false);
+        let bytes = std::fs::read(path).ok()?;
+        return Some(bytes.windows(10).any(|part| part == b"/ByteRange"));
     }
     let scratch = Scratch::create().ok()?;
     let job =
