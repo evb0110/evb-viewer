@@ -1447,39 +1447,40 @@ fn an_export_changed_without_a_trace_survives_the_rollback() {
     }
 }
 
-/// The replaced file cannot be read to compare it. It is kept, and no other program is blamed.
-#[cfg(unix)]
+/// One reading fails, whichever it is. A replaced file that could not be compared is kept, and no other
+/// program is blamed, as none changed it.
 #[test]
 fn a_replaced_file_that_cannot_be_read_is_kept_as_unchecked() {
-    use std::os::unix::fs::PermissionsExt;
-    let allow = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
-    let b = Batch::new();
-    let path = b.path("book.docx");
-    fs::write(&path, b"approved").unwrap();
-    let folder = path.parent().unwrap().to_owned();
-    testing::on("export-committed", move || {
-        for entry in fs::read_dir(&folder)? {
-            let hidden = entry?.path();
-            if hidden.extension().is_some_and(|kind| kind == "tmp") {
-                allow(&hidden, 0)?;
-            }
-        }
-        Ok(())
-    });
-    let result = b
-        .select("book.docx")
-        .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
-    testing::clear();
-    let Err(Failure::Kept(_, kept)) = result else {
-        panic!("{result:?}");
-    };
-    allow(&kept[0].copy, 0o600).unwrap();
-    assert_eq!(fs::read(&kept[0].copy).unwrap(), b"approved");
     let strings = crate::shell::catalog::Strings::default();
     let said = strings
         .text("errors.save.savedUncheckedKept")
         .replace("{fileName}", "book (original).docx");
-    assert_eq!(kept[0].notice(&strings), said);
+    let mut unchecked = 0;
+    for at in 1..=16 {
+        let b = Batch::new();
+        let path = b.path("book.docx");
+        fs::write(&path, b"approved").unwrap();
+        let chosen = b.select("book.docx");
+        let mut readings = 0;
+        testing::on("content-read", move || {
+            readings += 1;
+            if readings == at {
+                return Err(io::Error::other(drill::Forced));
+            }
+            Ok(())
+        });
+        let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+        testing::clear();
+        if let Err(Failure::Kept(_, kept)) = result
+            && kept[0].exported
+        {
+            assert_eq!(kept[0].notice(&strings), said, "{at}");
+            assert_eq!(fs::read(&kept[0].copy).unwrap(), b"approved", "{at}");
+            assert_eq!(fs::read(&path).unwrap(), b"complete", "{at}");
+            unchecked += 1;
+        }
+    }
+    assert!(unchecked > 0);
 }
 
 /// Another program writes into the replaced file before it is removed.
