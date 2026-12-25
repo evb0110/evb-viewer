@@ -1,0 +1,92 @@
+desktop/updater/tests/windows_handoff.rs
+  s_1f15482e47b125::t_2e22ff49863d77 1134
+packages/contracts/releaseChannels.mjs
+  s_1f15482e47b125::t_2e22ff49863d77 43-55
+desktop/scripts/build-payload.mjs
+  s_1f15482e47b125::t_2e22ff49863d77 4,24
+desktop/updater/src/bin/evb-update-launcher.rs
+  s_1f15482e47b125::t_2e22ff49863d77 30,41
+landing/server/api/releases/latest.get.ts
+  s_1f15482e47b125::t_2e22ff49863d77 22,218-228,246,411-412
+packages/contracts/releaseChannels.d.mts
+  s_1f15482e47b125::t_2e22ff49863d77 10
+packages/release-selection/index.ts
+  s_1f15482e47b125::t_2e22ff49863d77 30
+docs/gpui-migration.md
+  s_1f15482e47b125::t_90dc574f4c4dd4 109
+desktop/updater/src/lib.rs
+  ai_agent 107-109,112-115,117,119-120,123-124,130-133,357,365-366,430-442,444-452,454-461,463,465-466,469,472
+tests/unit/server/latestReleaseEndpointPolicy.test.ts
+  s_1f15482e47b125::t_2e22ff49863d77 124,131,470-525
+desktop/updater/tests/selector.rs
+  ai_agent 13-14,98,103-106,109,134-145,148-149,155-164,174-176,179,182,186-188,199-229,245-254,562,843-1054
+desktop/updater/src/identity.rs
+  s_1f15482e47b125::t_2e22ff49863d77 4-5,82-91,94,131-132
+desktop/updater/tests/selector/linux.rs
+  s_1f15482e47b125::t_d801db6dad6352 4-6,13-19,21-23,36-37,54,58-61,84,114-118,244,254,301,316-381,387-402
+  s_1f15482e47b125::t_5aaaa2b649f569 382-386
+desktop/src/updates/tests.rs
+  s_1f15482e47b125::t_2e22ff49863d77 113,748-753,1309-1356
+scripts/release/rehearsal/hostedRunner.ts
+  s_1f15482e47b125::t_2e22ff49863d77 2,37
+desktop/updater/src/version.rs
+  s_1f15482e47b125::t_2e22ff49863d77 61-62,65-71
+packages/contracts/release.ts
+  s_1f15482e47b125::t_2e22ff49863d77 39-45,49-53
+desktop/src/updates.rs
+  s_1f15482e47b125::t_2e22ff49863d77 16-17,45,270-271,274,276-289,825-847
+scripts/release/rehearsal/privateFeed.ts
+  s_1f15482e47b125::t_2e22ff49863d77 6,24,27-32,34,63
+desktop/updater/src/linux/system.rs
+  s_1f15482e47b125::t_5aaaa2b649f569 143
+  s_1f15482e47b125::t_90dc574f4c4dd4 12-13,331
+  s_1f15482e47b125::t_d801db6dad6352 15,20-30,50,118,125-142,144-146,194,206-208,210-213,215,219-298,300,317,345-383
+desktop/scripts/package-plan.mjs
+  s_1f15482e47b125::t_2e22ff49863d77 9,42,47,55,68-70,84-86,157
+desktop/updater/src/transport.rs
+  s_1f15482e47b125::t_2e22ff49863d77 21-22,29-32,40,48-53,61,65-66,109-110,187-190,196,222
+desktop/updater/tests/selector/check-builds.sh
+  s_1f15482e47b125::t_2e22ff49863d77 26,30
+docs/release-channels.md
+  s_1f15482e47b125::t_90dc574f4c4dd4 313-315
+  s_1f15482e47b125::t_2e22ff49863d77 133-163
+scripts/release/rehearsal/privateUpdateFeed.ts
+  s_1f15482e47b125::t_2e22ff49863d77 17,20,169-170,263-264,295,323,331-332,334-343,345-360,520-522,1008-1009
+desktop/updater/src/linux.rs
+  s_1f15482e47b125::t_5aaaa2b649f569 201-207,215,218-220
+  s_1f15482e47b125::t_d801db6dad6352 8-9,15-16,123-131,134-136,200,208-209,274,281-283,287,304-305
+tests/unit/scripts/privateUpdateFeed.test.ts
+  s_1f15482e47b125::t_2e22ff49863d77 110-122
+.github/workflows/offload.yml
+  s_1f15482e47b125::t_2e22ff49863d77 59-63,510-524,526,529
+desktop/updater/src/selector.rs
+  ai_agent 8-12,26,98-112,127,168-171,176,181,189,192-197,209,235,247,275,278-285,287-289,299-309,317-323,341-349,520-521,525,530-533,539-543,564-570,580-581,589-598,602,634,652-685,688,717-718,728,733,736-737,739,743,765-777,784-785,799,906-957,988-1012,1053-1064,1087,1122-1126,1141-1146,1193,1197-1203,1598-1619
+desktop/updater/src/bin/evb-update-helper.rs
+  s_1f15482e47b125::t_2e22ff49863d77 123,197-202
+desktop/scripts/package.test.mjs
+  s_1f15482e47b125::t_2e22ff49863d77 282-313
+desktop/scripts/package.mjs
+  s_1f15482e47b125::t_2e22ff49863d77 30,38
+desktop/updater/tests/selector/build.rs
+  s_1f15482e47b125::t_2e22ff49863d77 35
+desktop/src/application/update.rs
+  ai_agent 17,413,415,421,2827
+desktop/updater/Cargo.toml
+  s_1f15482e47b125::t_2e22ff49863d77 31,38
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "387e51c8e836d6d471142d85dbd7817394db96eb",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
