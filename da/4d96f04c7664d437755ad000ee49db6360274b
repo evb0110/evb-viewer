@@ -1,0 +1,23 @@
+desktop/src/viewport/editor.rs
+  s_0d25f98f989a99::t_efb3c2324b2ba0 8
+  s_0d25f98f989a99::t_015c997d7a7382 733-736
+desktop/src/viewport/controls/stop_ocr.rs
+  s_0d25f98f989a99::t_015c997d7a7382 16-19,36-39,91
+  s_0d25f98f989a99::t_efb3c2324b2ba0 219-285
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "da4d96f04c7664d437755ad000ee49db6360274b",
+  "prompts": {},
+  "sessions": {
+    "s_0d25f98f989a99": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8c8a1d44-de0b-489f-9759-35f947c0f199",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
