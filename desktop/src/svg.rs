@@ -29,8 +29,9 @@ pub enum Refused {
 
 pub struct Drawn {
     pub png: Vec<u8>,
-    /// Pixels of the PNG for one pixel of the picture's own size.
-    pub scale: f32,
+    /// The picture's own width and height. The PNG has whole pixels, so a thin one has other
+    /// proportions.
+    pub size: [f32; 2],
 }
 
 /// Whether the bytes are SVG text, or packed: of the picture files only `svgz` is a gzip file.
@@ -75,10 +76,10 @@ pub fn drawn(bytes: &[u8]) -> io::Result<Result<Drawn, Refused>> {
         .map_or(Ok(0), |mut output| output.read_to_end(&mut answer));
     let status = child.wait()?;
     read?;
-    Ok(match (status.code(), answer.split_first_chunk::<4>()) {
-        (Some(0), Some((scale, png))) => Ok(Drawn {
+    Ok(match (status.code(), answer.split_first_chunk::<8>()) {
+        (Some(0), Some((&[a, b, c, d, e, f, g, h], png))) => Ok(Drawn {
             png: png.to_vec(),
-            scale: f32::from_le_bytes(*scale),
+            size: [[a, b, c, d], [e, f, g, h]].map(f32::from_le_bytes),
         }),
         (Some(TOO_LARGE), _) => Err(Refused::TooLarge),
         _ => Err(Refused::Unreadable),
@@ -114,10 +115,10 @@ pub fn main() -> i32 {
         draw(&bytes)
     });
     match drawing.map(|thread| thread.join()) {
-        Ok(Ok(Ok(Drawn { png, scale }))) => {
+        Ok(Ok(Ok(Drawn { png, size }))) => {
             let mut output = io::stdout().lock();
             let written = output
-                .write_all(&scale.to_le_bytes())
+                .write_all(size.map(f32::to_le_bytes).as_flattened())
                 .and_then(|()| output.write_all(&png))
                 .and_then(|()| output.flush());
             i32::from(written.is_err())
@@ -174,7 +175,7 @@ fn draw(bytes: &[u8]) -> Result<Drawn, Refused> {
     );
     Ok(Drawn {
         png: canvas.encode_png().map_err(|_| Refused::Unreadable)?,
-        scale,
+        size: [own.width(), own.height()],
     })
 }
 
@@ -209,19 +210,19 @@ mod tests {
             .into_bytes()
     }
 
-    fn pixels(bytes: &[u8]) -> (image::RgbaImage, f32) {
+    fn pixels(bytes: &[u8]) -> (image::RgbaImage, [f32; 2]) {
         let drawn = draw(bytes).unwrap();
         let image = image::load_from_memory(&drawn.png).unwrap().to_rgba8();
-        (image, drawn.scale)
+        (image, drawn.size)
     }
 
     #[test]
     fn a_small_picture_is_drawn_sharp_and_a_huge_one_within_the_limit() {
-        let (icon, scale) = pixels(&svg(
+        let (icon, size) = pixels(&svg(
             r#"width="32" height="16""#,
             r##"<rect width="16" height="16" fill="#ff0000"/>"##,
         ));
-        assert_eq!((icon.dimensions(), scale), ((2048, 1024), 64.));
+        assert_eq!((icon.dimensions(), size), ((2048, 1024), [32., 16.]));
         assert_eq!(icon.get_pixel(1000, 500).0, [255, 0, 0, 255]);
         assert_eq!(
             icon.get_pixel(1100, 500).0[3],

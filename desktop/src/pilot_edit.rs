@@ -1940,12 +1940,8 @@ impl PilotEdit {
         let PreparedImage {
             raster,
             rotation,
-            scale,
+            size: [w, h],
         } = prepared;
-        let (w, h) = (
-            raster["width"].as_f64().unwrap() / scale,
-            raster["height"].as_f64().unwrap() / scale,
-        );
         let (_, pw, ph) =
             crate::layout::page_transform(page.view_box, page.user_unit, 1., page.rotation);
         // Points at 96 pixels to the inch. Fit the half-page limit to the turned
@@ -3335,8 +3331,8 @@ const MAX_IMAGE_PIXELS: u64 = 80_000_000;
 pub(crate) struct PreparedImage {
     pub raster: Value,
     pub rotation: u16,
-    /// Raster pixels for one pixel of the picture's own size: more than 1 for a drawn SVG.
-    pub scale: f64,
+    /// The picture's own width and height: the raster's, except for a drawn SVG.
+    pub size: [f64; 2],
 }
 
 fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
@@ -3385,12 +3381,12 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     }
     if crate::svg::is_svg(bytes) {
         use crate::svg::{Drawn, Refused, drawn};
-        let Drawn { png, scale } = drawn(bytes)?.map_err(|refused| match refused {
+        let Drawn { png, size } = drawn(bytes)?.map_err(|refused| match refused {
             Refused::Unreadable => refuse(),
             Refused::TooLarge => too_large(),
         })?;
         return Ok(PreparedImage {
-            scale: scale.into(),
+            size: size.map(f64::from),
             ..prepare_image(&png)?
         });
     }
@@ -3425,28 +3421,28 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 0,
-                    scale: 1.,
+                    size: [width, height].map(f64::from),
                 });
             }
             Orientation::Rotate90 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 90,
-                    scale: 1.,
+                    size: [width, height].map(f64::from),
                 });
             }
             Orientation::Rotate180 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 180,
-                    scale: 1.,
+                    size: [width, height].map(f64::from),
                 });
             }
             Orientation::Rotate270 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 270,
-                    scale: 1.,
+                    size: [width, height].map(f64::from),
                 });
             }
             _ => {}
@@ -3468,7 +3464,7 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     Ok(PreparedImage {
         raster: raster_record(&png, "image/png", out_w, out_h),
         rotation: 0,
-        scale: 1.,
+        size: [out_w, out_h].map(f64::from),
     })
 }
 

@@ -1309,6 +1309,18 @@ fn an_svg_is_placed_at_its_own_size_with_the_pixels_to_enlarge_it() {
 }
 
 #[test]
+fn a_long_thin_svg_keeps_its_proportions() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="8000" height="1"><rect width="8000" height="1"/></svg>"##;
+    let page = page();
+    let (_, pw, ph) =
+        crate::layout::page_transform(page.view_box, page.user_unit, 1., page.rotation);
+    let draft = PilotEdit::image_draft(0, page, svg).unwrap();
+    let side = |name: &str| draft.fields["rect"][name].as_f64().unwrap();
+    let ratio = side("width") * pw / (side("height") * ph);
+    assert!((ratio - 8000.).abs() < 1., "{ratio}");
+}
+
+#[test]
 fn prepare_image_refuses_the_pixel_count_that_save_refuses() {
     // Only the header says how large the picture is, so nothing of that size is decoded here.
     let sized = |width: u16, height: u16| {

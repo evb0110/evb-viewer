@@ -26,8 +26,8 @@ fn the_child_answers_with_a_png_and_ends_itself_at_the_memory_limit() {
     let rect = r#"<rect width="32" height="32"/>"#;
     let drawn = draw(&format!("{open}{rect}</svg>"));
     assert!(drawn.status.success(), "{drawn:?}");
-    assert_eq!(drawn.stdout[..4], 64f32.to_le_bytes());
-    assert_eq!(&drawn.stdout[4..12], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(&drawn.stdout[..8], [32f32.to_le_bytes(); 2].as_flattened());
+    assert_eq!(&drawn.stdout[8..16], b"\x89PNG\r\n\x1a\n");
 
     // Each level keeps a full picture of its own: 400 of them need 6 GB.
     let levels = format!(r#"<g opacity="0.5">{rect}"#).repeat(400);
