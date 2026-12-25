@@ -2610,6 +2610,7 @@ fn a_mac_result_withdraws_only_the_request_it_is_about() {
         ask_for(&probe, NEWER);
         let mac = Arc::new(macos::Mac {
             dir,
+            own_copy: None,
             verifier: MacVerifier::new(target),
             settled: Mutex::default(),
         });
