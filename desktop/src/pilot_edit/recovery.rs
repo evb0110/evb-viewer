@@ -488,7 +488,7 @@ fn known(kind: Kind, key: &str) -> bool {
             ),
             Kind::Note => matches!(
                 key,
-                "contents" | "position" | "color" | "open" | "recoveryData"
+                "contents" | "position" | "color" | "open" | "readOnly" | "recoveryData"
             ),
             Kind::TextMarkup => matches!(
                 key,
@@ -522,6 +522,10 @@ fn portable(entity: Entity) -> Entity {
     entity
 }
 
+pub(super) fn is_too_long(note: &NoteDraft) -> bool {
+    note.text.encode_utf16().count() > MAX_TEXT
+}
+
 /// The record a crash leaves of the edits the working bytes lack.
 /// `None` when they hold every edit, as after a page change that wrote them: the
 /// document is unsaved, but there is nothing to replay.
@@ -543,7 +547,7 @@ pub(super) fn encode(
     }
     let committed: BTreeSet<String> = changes.keys().cloned().collect();
     for (tab, note) in notes {
-        if note.text.encode_utf16().count() > MAX_TEXT {
+        if is_too_long(note) {
             return Err(Error::new("drafts", "The open note is too long to recover")
                 .with_reason(crate::engine::UserReason::RecoveryNoteTooLong));
         }
@@ -719,22 +723,6 @@ pub(super) fn encode(
         "heldFields": {}, "metadata": metadata, "entities": entities, "drafts": drafts
     });
     Ok(Some(envelope(payload, edits.generation, id, &token)))
-}
-
-/// The record of recovered metadata a Save cannot write, for the revision it commits.
-pub(super) fn encode_waiting(
-    parts: crate::history::metadata::Recovered,
-    generation: u64,
-    id: &str,
-    revision: u64,
-) -> Value {
-    let token = revision.to_string();
-    let payload = json!({
-        "version": 3, "annotationReadRevision": token,
-        "annotationMutationGeneration": generation, "changedFields": {},
-        "heldFields": {}, "metadata": metadata_parts(parts, generation), "entities": [], "drafts": []
-    });
-    envelope(payload, generation, id, &token)
 }
 
 fn envelope(payload: Value, generation: u64, id: &str, token: &str) -> Value {

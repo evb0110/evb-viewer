@@ -69,6 +69,9 @@ enum Request {
     /// The reason to show while unsaved work is preserved, if any document holds some.
     #[cfg_attr(not(windows), allow(dead_code))]
     Unsaved(std_mpsc::Sender<Option<String>>),
+    /// The system does not end the session after all.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    EndCalledOff,
     /// The system asked to terminate: the reader's quit, with its prompts.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Quit,
@@ -651,6 +654,7 @@ pub fn install(cx: &mut App) {
                     });
                     let _ = done.send(reason);
                 }
+                Request::EndCalledOff => session::end_called_off(cx),
                 Request::Quit => session::quit(cx),
                 Request::QuitHeld { attempt } => session::quit_held(attempt, cx),
                 Request::Exit { finish_quit, until } => {

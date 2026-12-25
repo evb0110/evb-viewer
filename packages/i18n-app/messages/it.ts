@@ -2668,6 +2668,7 @@ export default {
             alreadyRunning: 'Un’esportazione è già in corso',
             permissionDenied:
                 'EVB Viewer non ha il permesso di scrivere in quella cartella. Scegli un’altra cartella o controllane i permessi.',
+            whiteboardName: 'I nomi come questo sono riservati alle lavagne. Scegli un altro nome.',
             fileBusy: 'Un file in quella cartella è in uso da un altro programma. Chiudi quel programma ed esporta di nuovo.',
             diskFull: 'Il disco è pieno. Libera spazio o esporta su un altro disco.',
             writeFailed: 'Impossibile scrivere i file. Controlla la cartella e lo spazio libero, poi esporta di nuovo.',
@@ -2753,6 +2754,7 @@ export default {
         },
         annotation: {
             gone: 'Questa annotazione non è più presente.',
+            lockedNote: 'Questo commento è bloccato nel file. Qui può essere letto, ma non modificato.',
             readOnlyLabel:
                 'Lo stile del bordo di questa casella di testo non può essere modificato qui. L’aspetto originale viene mantenuto.',
             enterText: 'Inserisci il testo per questa casella di testo.',
@@ -2841,7 +2843,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} è danneggiato o incompleto. È aperta una copia riparata in cui potrebbero mancare delle pagine. Salvala con un nuovo nome. Il file originale resta invariato.',
             documentNotReopenedDescription:
-                '{fileName} ha arrestato il visualizzatore durante l’apertura, quindi non è stato riaperto. Puoi riaprirlo da File recenti.',
+                'Il visualizzatore si è arrestato durante l’apertura di {fileName}, quindi il file non è stato riaperto. Puoi riaprirlo da File recenti.',
             unsavedWorkKeptDescription:
                 'Non è stato possibile aprire le modifiche non salvate a {fileName}. Non sono state eliminate. Sono conservate in {path} e l’app riproverà al prossimo avvio.',
             openedAsLastSaved: 'Il documento è stato aperto com’era all’ultimo salvataggio.',

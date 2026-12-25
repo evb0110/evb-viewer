@@ -109,6 +109,79 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
     ));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_search_reads_the_file_again_after_its_temp_folder_was_cleaned() {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = dir.path().join("search-engine");
+    fs::write(
+        &engine,
+        r#"#!/usr/bin/env python3
+import json, pathlib, sys
+request = json.loads(sys.stdin.readline())
+output, report = None, {"op":"matches", "value":{"results":[], "truncated":False, "pageCount":1}}
+if request["job"]["options"]["op"] == "index":
+    (pathlib.Path(request["scratch"]) / "index").touch()
+    output, report = "index", {"op":"coverage"}
+print(json.dumps({"type":"result","result":{"output":output,"report":report}}))
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    let scratch = Scratch::create().unwrap();
+    let folder = scratch.path().to_owned();
+    let index = Index {
+        source: Source::Pdf {
+            path: dir.path().join("book.pdf"),
+            pages: 0,
+        },
+        revision: "test".into(),
+        scratch,
+        engine,
+        next_output: AtomicU64::new(0),
+    };
+    let (work, inbox) = mpsc::channel();
+    let worker = thread::spawn(move || index.run(inbox));
+    for generation in 1..=3 {
+        let (events, mut answers) = futures::channel::mpsc::unbounded();
+        let request = Request {
+            generation,
+            query: Query {
+                text: "word".into(),
+                ..Query::default()
+            },
+            offset: Offset::At(0),
+        };
+        work.send(Work {
+            request: Some(request),
+            placed: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            events,
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let answer = loop {
+            match answers.try_recv() {
+                Ok(event @ (Event::Results { .. } | Event::Failed { .. })) => break event,
+                _ => assert!(Instant::now() < deadline, "no answer {generation}"),
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(matches!(answer, Event::Results { .. }), "{answer:?}");
+        // A cleaner takes the file, or the whole folder.
+        if generation == 1 {
+            fs::remove_file(folder.join("index")).unwrap();
+        } else {
+            fs::remove_dir_all(&folder).unwrap();
+        }
+    }
+    drop(work);
+    worker.join().unwrap();
+}
+
 #[test]
 fn bad_search_input_returns_the_catalogue_key_before_indexing() {
     use super::Query;

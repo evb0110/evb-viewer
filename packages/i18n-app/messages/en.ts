@@ -2627,6 +2627,7 @@ export default {
             multiPageTiff: 'Could not export the TIFF',
             alreadyRunning: 'An export is already running',
             permissionDenied: 'EVB Viewer was not allowed to write in that folder. Choose another folder or check its permissions.',
+            whiteboardName: 'Names like this are kept for whiteboards. Choose a different name.',
             fileBusy: 'A file in that folder is in use by another program. Close that program and export again.',
             diskFull: 'The disk is full. Free up space or export to another disk.',
             writeFailed: 'The files could not be written. Check the folder and the free disk space, then export again.',
@@ -2709,6 +2710,7 @@ export default {
         },
         annotation: {
             gone: 'That annotation is no longer here.',
+            lockedNote: 'This comment is locked in the file. It can be read here, but not changed.',
             readOnlyLabel: 'This text box’s border style cannot be edited here. Its original appearance is kept.',
             enterText: 'Enter text for this text box.',
             textBoxMoved: 'The text box moved. Your draft was kept.',
@@ -2788,7 +2790,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} is damaged or incomplete. A repaired copy is open, and pages may be missing from it. Save it under a new name; the original file stays as it is.',
             documentNotReopenedDescription:
-                '{fileName} stopped the viewer while it was opening, so it was not reopened. You can open it again from Recent Files.',
+                'The viewer stopped while {fileName} was opening, so it was not reopened. You can open it again from Recent Files.',
             unsavedWorkKeptDescription:
                 'The unsaved changes to {fileName} could not be opened. They were not deleted. They are kept in {path}, and the app tries again at the next start.',
             openedAsLastSaved: 'The document opened as last saved.',

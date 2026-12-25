@@ -835,6 +835,18 @@ impl TaggedPlan {
         self.nodes.iter().any(|node| node.role == role)
     }
 
+    /// Whether the tags name any text of the page.
+    pub(super) fn speaks(&self) -> bool {
+        let text = |node: &PlannedNode| {
+            node.role == Role::TextRun
+                && node
+                    .value
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+        };
+        self.nodes.iter().any(text)
+    }
+
     /// Emits this page's nested accessibility subtree into `builder`, appending
     /// only its top-level node IDs into `top_children`.
     #[allow(clippy::too_many_arguments)]

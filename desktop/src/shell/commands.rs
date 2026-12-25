@@ -843,7 +843,7 @@ impl Action {
             ReopenClosedTab => (true, focus.can_reopen_closed_tab),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),
-            SplitRight | SplitDown => (focus.pdf, focus.can_split),
+            SplitRight | SplitDown => (open, focus.can_split),
             ToggleAssistant => (
                 focus.assistant_enabled,
                 focus.assistant_enabled && open && !composing,
