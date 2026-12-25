@@ -50,6 +50,7 @@ fn start_with(probe: &Probe, server: &Server, script: &str, relaunch: &str) -> B
             notices: Notices::default(),
         }),
         installing: || false,
+        steps: probe.dir.join("steps"),
     });
     let launch = Updates::assemble(
         admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
@@ -362,6 +363,7 @@ fn no_app_starts_until_the_installation_has_ended() {
         dir: probe.dir.clone(),
         handoff: None,
         installing,
+        steps: probe.dir.join("steps"),
     };
     let (old, new) = (release("0.1.630"), release(VERSION));
 
@@ -409,6 +411,95 @@ fn no_app_starts_until_the_installation_has_ended() {
     let lock = File::create(&lock).unwrap();
     lock.try_lock().unwrap();
     assert!(done.still_installing());
+}
+
+/// Neither a systemd that never answers nor a waiter that hangs keeps the app
+/// closed for good.
+#[test]
+fn work_that_stands_still_does_not_keep_the_app_closed() {
+    let (probe, server) = (Probe::new(), feed());
+    fs::create_dir_all(&probe.dir).unwrap();
+    let lock = probe.dir.join("handoff.lock");
+    let steps = probe.dir.join("steps");
+    let start = |installing: fn() -> bool| {
+        Updates::assemble(
+            admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
+            probe.settings(),
+            || updater(&server),
+            || {
+                Ok(Arc::new(Linux {
+                    dir: probe.dir.clone(),
+                    handoff: None,
+                    installing,
+                    steps: steps.clone(),
+                }))
+            },
+        )
+    };
+    let age = |path: &Path, minutes: u64| {
+        let at = std::time::SystemTime::now() - Duration::from_secs(minutes * 60);
+        File::open(path).unwrap().set_modified(at).unwrap();
+    };
+    let says_so = |launch| {
+        let Launch::Run(app) = launch else {
+            panic!("the app stays closed");
+        };
+        let report = app.startup_report().unwrap();
+        report.previous_handoff.as_ref().unwrap().problem() == Some(Problem::RestartComputer)
+    };
+    let boot = fs::read("/proc/sys/kernel/random/boot_id").unwrap();
+    fs::write(&lock, boot).unwrap();
+    let result = probe.dir.join("handoff-result.json");
+    fs::write(&result, format!("{{\"tag\":\"v{VERSION}\"}}\n\n")).unwrap();
+    fs::create_dir(&steps).unwrap();
+
+    // dpkg still moves on, however long ago it was started.
+    age(&lock, 70);
+    assert!(matches!(start(|| true), Launch::StillInstalling));
+    age(&steps, 50);
+    assert!(matches!(start(|| true), Launch::StillInstalling));
+    age(&steps, 70);
+    let _commit = probe.store().commit_install(VERSION).unwrap();
+    assert!(says_so(start(|| true)));
+    assert!(!probe.store().legacy_marker_path().exists());
+
+    let held = File::open(&lock).unwrap();
+    held.try_lock().unwrap();
+    assert!(says_so(start(|| false)));
+    age(&lock, 1);
+    assert!(matches!(start(|| false), Launch::StillInstalling));
+}
+
+#[test]
+fn only_somebody_elses_lock_counts_as_held() {
+    use std::fs::TryLockError;
+    use std::os::unix::fs::PermissionsExt as _;
+    for refused in [libc::EBADF, libc::EACCES, libc::ENOLCK, libc::ENOTSUP] {
+        let error = std::io::Error::from_raw_os_error(refused);
+        assert!(!is_held(&TryLockError::Error(error)), "{refused}");
+    }
+    assert!(is_held(&TryLockError::WouldBlock));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("handoff.lock");
+    assert!(!lock_held(&path));
+    fs::create_dir(&path).unwrap();
+    assert!(!lock_held(&path));
+    fs::remove_dir(&path).unwrap();
+
+    let holder = File::create(&path).unwrap();
+    let mode = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    assert!(!lock_held(&path));
+    // Whoever may only read the file still sees that it is held.
+    mode(0o400);
+    assert!(!lock_held(&path));
+    holder.try_lock().unwrap();
+    assert!(lock_held(&path));
+    mode(0o600);
+    assert!(lock_held(&path));
+    drop(holder);
+    assert!(!lock_held(&path));
 }
 
 #[test]

@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 
 const PKEXEC: &str = "/usr/bin/pkexec";
 const POLL: Duration = Duration::from_millis(100);
+/// Much longer than the waiter waits, and than dpkg needs for any one step.
+const STALLED: Duration = Duration::from_secs(60 * 60);
 /// Both processes only have to pass a word on.
 const CONFIRMATION: Duration = Duration::from_secs(5);
 
@@ -28,6 +30,8 @@ pub(super) struct Linux {
     pub(super) handoff: Option<Handoff>,
     /// Whether the system still replaces the package.
     pub(super) installing: fn() -> bool,
+    /// The directory where dpkg records every step of its work.
+    pub(super) steps: PathBuf,
 }
 
 /// The two command lines of one install.
@@ -60,6 +64,7 @@ pub(super) fn for_this_process(notices: Notices) -> Result<Arc<dyn Installer>, S
         dir,
         handoff,
         installing: || linux::installing(Identity::THIS_BUILD.package_name()),
+        steps: "/var/lib/dpkg/updates".into(),
     }))
 }
 
@@ -299,6 +304,21 @@ fn confirm(
     }
 }
 
+impl Linux {
+    fn working(&self) -> bool {
+        self.running() || (linux::has_traces(&self.dir) && (self.installing)())
+    }
+
+    /// Whether neither the waiter nor dpkg has done anything for a long time.
+    /// Also after a change of the clock, which can make a time lie ahead.
+    fn stalled(&self) -> bool {
+        [&self.dir.join(HANDOFF_LOCK_FILE), &self.steps]
+            .into_iter()
+            .filter_map(|path| fs::metadata(path).and_then(|found| found.modified()).ok())
+            .all(|at| at.elapsed().unwrap_or_else(|ahead| ahead.duration()) > STALLED)
+    }
+}
+
 impl Installer for Linux {
     fn dir(&self) -> &Path {
         &self.dir
@@ -322,13 +342,23 @@ impl Installer for Linux {
     }
 
     /// The waiter ends before an installation that hangs, and a person can open
-    /// the app before either ends.
+    /// the app before either ends. Work that stands still does not keep the app
+    /// closed, and [`Self::recover`] says that it has not ended.
     fn still_installing(&self) -> bool {
-        self.running() || (linux::has_traces(&self.dir) && (self.installing)())
+        !self.stalled() && self.working()
     }
 
     fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
+        // Before the result, one of its traces, is taken.
+        let unended = self.working().then(|| Reply::Refused {
+            problem: Problem::RestartComputer,
+            detail: "the last installation has not ended".into(),
+        });
         let result = linux::take_result(&self.dir).map_err(|e| e.to_string())?;
+        let result = match (unended, result) {
+            (Some(unended), result) => Some((unended, result.and_then(|(_, tag)| tag))),
+            (None, result) => result,
+        };
         Ok(result.map(|(reply, tag)| {
             // It runs, whatever answer got lost.
             let reply = if tag.as_ref() == Some(running) {
