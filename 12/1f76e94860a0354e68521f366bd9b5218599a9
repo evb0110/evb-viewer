@@ -1,0 +1,9 @@
+desktop/src/session.rs
+  ai_agent 137,500
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "121f76e94860a0354e68521f366bd9b5218599a9",
+  "prompts": {}
+}
