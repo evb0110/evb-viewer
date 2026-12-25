@@ -722,33 +722,32 @@ impl Viewer {
                 return;
             }
             self.after_note(window, cx, move |viewer, window, cx| {
-                viewer.focus_note(&id, window, cx);
-                if open_editor {
+                if viewer.focus_note(&id, window, cx) && open_editor {
                     viewer.edit_selected(window, cx);
                 }
             });
             return;
         }
-        self.focus_note(&id, window, cx);
-        if open_editor {
+        if self.focus_note(&id, window, cx) && open_editor {
             self.edit_selected(window, cx);
         }
     }
 
     /// A row's press: the view goes to the annotation's page, with the annotation in view, and selects it.
+    /// Returns false, and changes nothing, when the annotation is gone.
     pub(super) fn focus_note(
         &mut self,
         id: &str,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(entity) = self
             .document
             .as_ref()
             .and_then(|doc| doc.edits.as_ref())
             .and_then(|edits| edits.get(id))
         else {
-            return;
+            return false;
         };
         let page = entity.page_index as usize + 1;
         // Marker space is the page as it shows without a view rotation.
@@ -763,6 +762,7 @@ impl Viewer {
         window.focus(&self.focus, cx);
         self.record(json!({"event":"annotation-focused","page":page}));
         cx.notify();
+        true
     }
 
     pub(super) fn clear_note_bounds(&mut self) {
@@ -1939,6 +1939,75 @@ mod tests {
         });
         cx.simulate_keystrokes("delete");
         assert_kept(cx);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_press_on_a_note_the_other_view_deleted_opens_nothing(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            pilot_edit::NoteDraft,
+            viewport::tab::tests::{PAGE, linked},
+        };
+        let (views, cx) = linked(cx, "stale-note-press");
+        let (view, other) = cx.read(|cx| (views.read(cx).a.clone(), views.read(cx).b.clone()));
+        let add = |x, text: &str, cx: &mut gpui::VisualTestContext| {
+            let id = cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    let mut edits = viewer.document.as_ref().unwrap().edits.clone().unwrap();
+                    let mut note = NoteDraft::sticky(0, PAGE, [x, 700.], "#00ffff").unwrap();
+                    note.text = text.into();
+                    let id = note.id().to_owned();
+                    edits.accept_sticky(note).unwrap();
+                    viewer.commit_edits(edits, cx);
+                    id
+                })
+            });
+            cx.run_until_parked();
+            id
+        };
+        let delete_in_other_view = |id: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                other.update(cx, |viewer, cx| {
+                    viewer.editor.select(Some(id.to_owned()));
+                    viewer.delete_annotation(cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let doc = view.read(cx).document.as_ref().unwrap();
+                assert!(doc.edits.as_ref().unwrap().get(id).is_none());
+            });
+        };
+        let press = |id: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.activate_note_row(id.to_owned(), true, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                view.read(cx)
+                    .note_draft(cx)
+                    .map(|note| note.id().to_owned())
+            })
+        };
+        let kept = add(62., "Kept", cx);
+        let first = add(162., "First", cx);
+        let second = add(262., "Second", cx);
+
+        // The kept note is selected, then its editor is open: a press on a deleted one opens neither.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.focus_note(&kept, window, cx))
+            });
+        });
+        delete_in_other_view(&first, cx);
+        assert_eq!(press(&first, cx), None);
+
+        assert_eq!(press(&kept, cx), Some(kept.clone()));
+        delete_in_other_view(&second, cx);
+        assert_eq!(press(&second, cx), None);
+        let dir = cx.read(|cx| views.read(cx).dir.clone());
         let _ = std::fs::remove_dir_all(dir);
     }
 
