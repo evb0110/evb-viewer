@@ -1,0 +1,52 @@
+desktop/src/viewport.rs
+  s_84b357b50b1ccc::t_8820a784b1a07c 44
+desktop/src/workspace/window.rs
+  s_84b357b50b1ccc::t_8820a784b1a07c 49,1684-1689,2459,2462,2464-2465
+  s_84b357b50b1ccc::t_7a339f7ffa320c 32
+packages/contracts/engine.generated.ts
+  ai_agent 41-45,71,79-87
+desktop/src/viewport/controls/combine.rs
+  s_84b357b50b1ccc::t_8820a784b1a07c 51,539,572
+desktop/src/viewport/export.rs
+  s_84b357b50b1ccc::t_8820a784b1a07c 14,633-646,2039-2048
+desktop/src/pilot_edit/combine_process_tests.rs
+  s_84b357b50b1ccc::t_8820a784b1a07c 182,595-610
+desktop/src/viewport/pages.rs
+  s_84b357b50b1ccc::t_8820a784b1a07c 320,322-323,976,989,1012-1015
+desktop/src/pilot_edit/combine.rs
+  s_84b357b50b1ccc::t_7a339f7ffa320c 167,176
+  s_84b357b50b1ccc::t_6044c919481999 166,168,172-175,177-180,353
+  s_84b357b50b1ccc::t_8820a784b1a07c 148-165,169-171,181-196,215,218,226,250,256,259,264,266,270-271,284-285,329,332-352
+desktop/src/viewport/tab.rs
+  s_84b357b50b1ccc::t_8820a784b1a07c 14,300,302-303
+native/evb-engine/src/protocol.rs
+  s_84b357b50b1ccc::t_8820a784b1a07c 131-142
+desktop/src/pilot_edit/page_process_tests.rs
+  s_84b357b50b1ccc::t_8820a784b1a07c 3060
+native/evb-djvu/src/conversion.rs
+  s_84b357b50b1ccc::t_8820a784b1a07c 154,161,178
+desktop/src/pilot_edit/pages.rs
+  s_84b357b50b1ccc::t_8820a784b1a07c 164,177,292,316,642-645,745
+native/evb-engine/src/pdf.rs
+  s_84b357b50b1ccc::t_8820a784b1a07c 2,106,113,123-131,160-162
+native/evb-djvu/src/conversion/text.rs
+  s_84b357b50b1ccc::t_8820a784b1a07c 104-107,303-321
+native/evb-engine/tests/jobs.rs
+  s_84b357b50b1ccc::t_8820a784b1a07c 94,96,127
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "444cc3f6c2c1057f95bd2c6c05f0c73a0c523354",
+  "prompts": {},
+  "sessions": {
+    "s_84b357b50b1ccc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "65c15f40-9c2e-4559-89fd-7140f33a62a2",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
