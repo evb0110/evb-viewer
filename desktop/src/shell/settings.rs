@@ -12,6 +12,10 @@ use serde_json::{Value, json};
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const VERSION: u64 = 2;
@@ -894,6 +898,8 @@ pub struct Settings {
     data: Value,
     saved: Option<Vec<u8>>,
     writable: bool,
+    /// `active.usage_count` for a count about to go out on another thread.
+    usage_consent: Arc<AtomicBool>,
     // A writer owns exactly one snapshot. Edits during its write are
     // coalesced into a single follow-up against the resulting bytes.
     pub saving: bool,
@@ -1090,6 +1096,9 @@ impl Settings {
         let shown = &cx.global::<Self>().active;
         reloaded.active.follows_display = shown.follows_display;
         reloaded.active.display_scale = shown.display_scale.clone();
+        reloaded.usage_consent = cx.global::<Self>().usage_consent.clone();
+        let usage = reloaded.active.usage_count;
+        reloaded.usage_consent.store(usage, Ordering::Relaxed);
         let ok = reloaded.error.is_none();
         let language_changed = reloaded.active.strings.language != prev_language;
         for waiter in waiters {
@@ -1129,8 +1138,10 @@ impl Settings {
         startup_notice: Option<StartupNotice>,
         writable: bool,
     ) -> Self {
+        let active = Preferences::from_json(&data);
         Self {
-            active: Preferences::from_json(&data),
+            usage_consent: Arc::new(AtomicBool::new(active.usage_count)),
+            active,
             profile,
             path,
             data,
@@ -1366,6 +1377,7 @@ impl Settings {
             }
             PreferenceEdit::UsageCount(enabled) => {
                 store.active.usage_count = enabled;
+                store.usage_consent.store(enabled, Ordering::Relaxed);
                 store.data["usageCountEnabled"] = enabled.into();
             }
             PreferenceEdit::ErrorReports(consent) => {
@@ -1430,6 +1442,11 @@ impl Settings {
     /// The stored object, for readers of fields this projection does not own.
     pub fn raw(&self) -> &Value {
         &self.data
+    }
+
+    /// Whether usage may be counted, as it is when read.
+    pub fn usage_consent(&self) -> Arc<AtomicBool> {
+        self.usage_consent.clone()
     }
 
     /// M23: the UTC periods of an accepted usage count, as `persistPeriods` writes them.
