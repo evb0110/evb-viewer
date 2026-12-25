@@ -156,6 +156,8 @@ fn copy_uses_only_the_current_terminal_reply() {
             .args([
                 "--exact",
                 "selection::copy::process_tests::copy_uses_only_the_current_terminal_reply",
+                // Lets the copy find the stand-in engine beside it.
+                "--include-ignored",
                 "--nocapture",
             ])
             .env("EVB_COPY_CASE", case)

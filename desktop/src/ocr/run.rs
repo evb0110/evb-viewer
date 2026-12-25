@@ -606,6 +606,8 @@ print(json.dumps({"type":"result","result":{"report":{"data":{"pageCount":1,"pag
             .args([
                 "--exact",
                 "ocr::run::tests::ocr_p10_stopping_during_geometry_does_not_read_the_candidate",
+                // Lets the copy find the stand-in engine beside it.
+                "--include-ignored",
                 "--nocapture",
             ])
             .env(CHILD, dir.path())
