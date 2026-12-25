@@ -278,15 +278,41 @@ fn of_two_stores_the_one_that_cannot_be_read_does_not_stop_the_start() {
         mode(&electron, 0o755);
         return; // Root reads everything.
     }
-    // The other one opens, and this one stays where it is and is named.
-    assert_eq!(start(&copy), resolved);
     let strings = crate::shell::catalog::Strings::new(0);
-    let notices = left_out::untold(&resolved).notices(&resolved, &strings);
-    assert_eq!(notices.len(), 1, "{notices:?}");
+    let named = || {
+        assert_eq!(start(&copy), resolved);
+        let untold = left_out::untold(&resolved);
+        let notices = untold.notices(&resolved, &strings);
+        untold.told(&resolved).unwrap();
+        match &notices[..] {
+            [] => false,
+            [notice] => notice.contains(electron.to_str().unwrap()),
+            _ => panic!("{notices:?}"),
+        }
+    };
+    // The other one opens, and this one is named at every start.
+    assert!(named() && named());
+    // Its work is newer than the last start could know: it opens as soon as it can be read.
+    mode(&electron, 0o755);
+    let before = copy.files();
     assert!(
-        notices[0].contains(electron.to_str().unwrap()),
-        "{notices:?}"
+        before
+            .keys()
+            .any(|file| file.ends_with("new/manifest.json"))
     );
+    assert_eq!(start(&copy), electron);
+    // With newer work in the other one, it is named once more.
+    mode(&electron, 0o000);
+    assert!(named());
+    mode(&electron, 0o755);
+    let later = SystemTime::now() + Duration::from_secs(3600);
+    fs::File::open(old.join("manifest.json"))
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    assert!(named() && !named());
+    assert_eq!(copy.files(), before);
+    mode(&electron, 0o000);
     // The only store with work was set aside. Its work still counts beside older work.
     let hidden = copy.base.join("hidden");
     fs::rename(&resolved, &hidden).unwrap();

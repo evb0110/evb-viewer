@@ -390,9 +390,12 @@ pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> B
         left.documents.entry(id).or_insert(notice);
     }
     if let Some(store) = store {
-        left.folders
-            .entry(listed_name(root, store))
-            .or_insert(Notice::Due);
+        let name = listed_name(root, store);
+        if super::last_work(store).is_err() {
+            left.folders.insert(name, Notice::Due);
+        } else {
+            left.folders.entry(name).or_insert(Notice::Due);
+        }
     }
     let mut folders = Vec::new();
     for folder in checked.unread_folders {
@@ -479,12 +482,15 @@ pub(crate) struct Untold {
     originals: Vec<String>,
 }
 
-/// The entries nobody was told about whose place exists. An interrupted start can name one that does
-/// not.
+/// The entries nobody was told about, without those whose place is missing. An interrupted start can
+/// name one.
 fn due(entries: BTreeMap<String, Notice>, place: impl Fn(&str) -> PathBuf) -> Vec<String> {
     entries
         .into_iter()
-        .filter(|(name, notice)| *notice == Notice::Due && place(name).symlink_metadata().is_ok())
+        .filter(|(name, notice)| {
+            let found = place(name).symlink_metadata();
+            *notice == Notice::Due && !found.is_err_and(|error| fsio::is_missing(&error))
+        })
         .map(|(name, _)| name)
         .collect()
 }
@@ -588,6 +594,10 @@ impl Untold {
         }
         left.told_windows.extend(self.windows);
         for name in self.folders {
+            // Another store that cannot be read is named at every start, and once more when it can.
+            if Path::new(&name).is_absolute() && super::last_work(Path::new(&name)).is_err() {
+                continue;
+            }
             left.folders.insert(name, Notice::Settled);
         }
         for name in self.originals {
