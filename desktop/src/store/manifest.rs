@@ -164,19 +164,6 @@ pub struct PendingPublish {
     pub extra: Map<String, Value>,
 }
 
-/// The reader was told that this Save failed. Earlier builds keep the key and read the record as before.
-const REPORTED_FAILED: &str = "evbReportedFailed";
-
-impl PendingPublish {
-    pub fn mark_reported_failed(&mut self) {
-        self.extra.insert(REPORTED_FAILED.into(), true.into());
-    }
-
-    pub fn is_reported_failed(&self) -> bool {
-        self.extra.get(REPORTED_FAILED) == Some(&Value::Bool(true))
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
     pub ext: String,
