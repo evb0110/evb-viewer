@@ -1,0 +1,49 @@
+desktop/src/workspace/window.rs
+  s_451c95bed59f39::t_90be8f1d761cf5 1954
+desktop/src/session.rs
+  s_451c95bed59f39::t_57e3786c683c91 383-385
+  s_451c95bed59f39::t_f282ca1b105be0 382,386-392
+desktop/ARCHITECTURE.md
+  s_451c95bed59f39::t_57e3786c683c91 87
+desktop/src/workspace/session/tests.rs
+  s_451c95bed59f39::t_57e3786c683c91 7636-7689
+desktop/src/app_log.rs
+  s_451c95bed59f39::t_f282ca1b105be0 502
+desktop/src/main.rs
+  s_451c95bed59f39::t_f282ca1b105be0 40,298
+desktop/src/crash_report.rs
+  s_451c95bed59f39::t_f282ca1b105be0 1-37,39-132,137-143,152-154,156-228,230-410,415-471,475-476,478-482,488-492,494-496,498-500,516,526-577,579-599,605-689,693-704,706-757
+  s_451c95bed59f39::t_90be8f1d761cf5 155,229,517-525,705
+  s_451c95bed59f39::t_57e3786c683c91 38,133-136,144-151,411-414,472-474,477,483-487,493,497,501-515,578,600-604,690-692
+desktop/src/engine.rs
+  s_451c95bed59f39::t_f282ca1b105be0 25,247,279,293-294,300-310,335,503-507,696-709,1126-1128
+  s_451c95bed59f39::t_90be8f1d761cf5 26
+desktop/src/shell/settings.rs
+  s_451c95bed59f39::t_f282ca1b105be0 4-7,538-539,641,803,1006,1243-1247,1746-1753
+desktop/scripts/build-payload.mjs
+  s_451c95bed59f39::t_90be8f1d761cf5 52-55
+desktop/src/application.rs
+  s_451c95bed59f39::t_f282ca1b105be0 618-619,747
+  s_451c95bed59f39::t_57e3786c683c91 745-746
+desktop/src/jobs/mod.rs
+  s_451c95bed59f39::t_f282ca1b105be0 785,857
+desktop/src/viewport/controls/settings_page.rs
+  s_451c95bed59f39::t_57e3786c683c91 15,1824,1832,1834,1837
+  s_451c95bed59f39::t_90be8f1d761cf5 71,259-260,383-384,1078-1094,1096,1816,1818-1822,1825,1827-1828,1831,1833,1835-1836,1838-1846,1848,1852-1857,1860-1884,1889,2870-2898,3088-3094
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e9f17661d3a13565d2833e31d2c569da9f09704e",
+  "prompts": {},
+  "sessions": {
+    "s_451c95bed59f39": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4e8e8bc1-d415-420b-9090-f54545fab618",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
