@@ -378,7 +378,7 @@ impl Viewer {
 
     #[cfg(test)]
     pub(crate) fn run_combine_for_test(&mut self, stop: Stop) {
-        self.controls.combine_page.as_mut().unwrap().running = Some((stop, 0, 2));
+        self.controls.combine_page.as_mut().unwrap().running = Some((stop, Progress::new(2)));
     }
 
     pub(crate) fn is_combine_page(&self) -> bool {
