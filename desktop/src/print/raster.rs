@@ -28,6 +28,37 @@ pub(super) struct PageSize {
     pub(super) height_pts: f64,
 }
 
+/// What the printer reports of its paper, in device pixels.
+pub(super) struct Paper {
+    pub(super) dpi: (f64, f64),
+    pub(super) size: (f64, f64),
+    pub(super) printable: (f64, f64),
+    /// Where the printable area starts on the paper. Drawing starts there.
+    pub(super) offset: (f64, f64),
+}
+
+/// Where a page goes in the printable area, in device pixels.
+#[derive(Debug, PartialEq)]
+pub(super) struct Place {
+    /// The page is turned a quarter to the left, so its top is at the left edge.
+    pub(super) turned: bool,
+    pub(super) origin: (f64, f64),
+    pub(super) size: (f64, f64),
+}
+
+pub(super) fn place(page: &PageSize, paper: &Paper) -> Place {
+    let (area_w, area_h) = paper.printable;
+    let natural_w = page.width_pts / 72.0 * paper.dpi.0;
+    let natural_h = page.height_pts / 72.0 * paper.dpi.1;
+    let scale = (area_w / natural_w).min(area_h / natural_h).min(1.0);
+    let (w, h) = (natural_w * scale, natural_h * scale);
+    Place {
+        turned: false,
+        origin: ((area_w - w) / 2.0, (area_h - h) / 2.0),
+        size: (w, h),
+    }
+}
+
 pub(super) fn check(stop: &Stop) -> Result<(), Error> {
     if stop.stopped() {
         return Err(Error::new("cancelled", "the print job was cancelled"));
@@ -87,6 +118,72 @@ pub(super) fn draw(
 mod tests {
     use super::*;
     use std::fs;
+
+    /// A4 at 600 dpi with the margins of a common laser printer: 100 pixels at the left, the right
+    /// and the top, 300 at the bottom.
+    fn a4() -> Paper {
+        Paper {
+            dpi: (600., 600.),
+            size: (4960., 7016.),
+            printable: (4760., 6616.),
+            offset: (100., 100.),
+        }
+    }
+
+    fn page(width_pts: f64, height_pts: f64) -> PageSize {
+        PageSize {
+            width_pts,
+            height_pts,
+        }
+    }
+
+    #[test]
+    fn a_landscape_page_fills_portrait_paper() {
+        let upright = place(&page(595.28, 841.89), &a4());
+        let turned = place(&page(841.89, 595.28), &a4());
+        assert!(!upright.turned);
+        assert!(
+            (turned.size.0 - upright.size.0).abs() < 1.
+                && (turned.size.1 - upright.size.1).abs() < 1.,
+            "a landscape page is printed at {:?}, an upright one at {:?}",
+            turned.size,
+            upright.size
+        );
+        assert!(turned.turned);
+        // The same the other way round: an upright page on paper set to landscape.
+        let landscape = Paper {
+            dpi: (600., 600.),
+            size: (7016., 4960.),
+            printable: (6616., 4760.),
+            offset: (100., 100.),
+        };
+        assert!(place(&page(595.28, 841.89), &landscape).turned);
+        assert!(!place(&page(841.89, 595.28), &landscape).turned);
+    }
+
+    #[test]
+    fn a_page_that_gains_nothing_is_not_turned() {
+        // A square page, and a small landscape one that fits as it is.
+        for (width, height) in [(900., 900.), (300., 200.)] {
+            assert!(!place(&page(width, height), &a4()).turned);
+        }
+        let small = place(&page(300., 200.), &a4());
+        assert_eq!(small.size.0.round(), 2500., "natural size");
+    }
+
+    #[test]
+    fn a_page_is_centred_on_the_paper_and_stays_where_the_printer_prints() {
+        let paper = a4();
+        let small = place(&page(300., 200.), &paper);
+        let top = paper.offset.1 + small.origin.1;
+        let bottom = paper.size.1 - top - small.size.1;
+        assert!((top - bottom).abs() < 1., "{top} above, {bottom} below");
+        for (width, height) in [(595.28, 841.89), (841.89, 595.28), (2384., 3370.)] {
+            let Place { origin, size, .. } = place(&page(width, height), &paper);
+            assert!(origin.0 >= 0. && origin.0 + size.0 <= paper.printable.0 + 1e-6);
+            assert!(origin.1 >= 0. && origin.1 + size.1 <= paper.printable.1 + 1e-6);
+        }
+    }
 
     // Echo the requested sheet number as its content marker. A whole-book
     // request would exceed the engine's print budget on both fixtures.

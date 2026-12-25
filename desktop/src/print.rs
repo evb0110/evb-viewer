@@ -657,12 +657,19 @@ mod platform {
                 pixel.swap(0, 2);
             }
             let cap = |index| f64::from(self.cap(index));
-            let (area_w, area_h) = (cap(HORZRES), cap(VERTRES));
-            let natural_w = size.width_pts / 72.0 * cap(LOGPIXELSX);
-            let natural_h = size.height_pts / 72.0 * cap(LOGPIXELSY);
-            let scale = (area_w / natural_w).min(area_h / natural_h).min(1.0);
-            let (w, h) = (natural_w * scale, natural_h * scale);
-            let (x, y) = ((area_w - w) / 2.0, (area_h - h) / 2.0);
+            let raster::Place {
+                origin: (x, y),
+                size: (w, h),
+                ..
+            } = raster::place(
+                size,
+                &raster::Paper {
+                    dpi: (cap(LOGPIXELSX), cap(LOGPIXELSY)),
+                    size: (cap(PHYSICALWIDTH), cap(PHYSICALHEIGHT)),
+                    printable: (cap(HORZRES), cap(VERTRES)),
+                    offset: (cap(PHYSICALOFFSETX), cap(PHYSICALOFFSETY)),
+                },
+            );
             let header = BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: width as i32,
