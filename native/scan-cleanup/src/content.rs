@@ -512,6 +512,12 @@ fn detect_content_at_analysis_scale(
                 calibration.content_despeckle_dpi(),
                 false,
             );
+            // Rescue reads the raw page, so it also finds the marks beside the
+            // leaf again. Those are the scan's, never the page's print.
+            let rescued = match effective_acquisition.as_ref() {
+                Some(acquisition) => rescued.subtract(acquisition),
+                None => rescued,
+            };
             // Rescue restores faint words and small print that despeckling
             // dropped, but it can also re-select isolated margin specks. Ink
             // surviving despeckling stays directly; thresholded ink that failed
