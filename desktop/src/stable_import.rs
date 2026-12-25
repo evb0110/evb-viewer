@@ -526,12 +526,13 @@ pub(crate) struct Merged {
 /// changes nothing.
 pub(crate) fn merge_profile(from: &Path, profile: &Path) -> io::Result<Merged> {
     let mut merged = Merged::default();
-    let files: [(&str, SyncImporter); 7] = [
+    let files: [(&str, SyncImporter); 8] = [
         ("settings.json", import_settings),
         ("settings.json", import_next_settings),
         (recent::FILE, import_all_recent_files),
         (recent::OLDER_FILE, check_older_recent_files),
         (scan::preferences::FILE_NAME, import_scan_cleanup),
+        (scan::preferences::FILE_NAME, import_scan_documents),
         ("assistant/providers.json", import_assistant_providers),
         ("assistant/preferences.json", import_assistant_preferences),
     ];
@@ -1404,6 +1405,69 @@ fn import_scan_cleanup(stable_dir: &Path, next_dir: &Path) -> StepResult {
     };
     bytes.push(b'\n');
     match fsio::write_atomic(&next_path, &bytes) {
+        Ok(()) => StepResult::Done { copied: true },
+        Err(_) => StepResult::Retry { copied: false },
+    }
+}
+
+/// The Scan Cleanup choices of single documents, by the SHA-256 of the file. An entry that is here
+/// wins, and the ones used last come first while there is room.
+fn import_scan_documents(from: &Path, profile: &Path) -> StepResult {
+    const DOCUMENTS: &str = "documentOverrides";
+    const MAX_DOCUMENTS: usize = 50;
+    let source = match read_next_json(&scan::preferences::path(from)) {
+        ReadNextJson::Missing => return StepResult::Done { copied: false },
+        ReadNextJson::Ok(value) => value,
+        ReadNextJson::Corrupt => return StepResult::Refused,
+        ReadNextJson::IoError => return StepResult::Retry { copied: false },
+    };
+    let theirs = match source.get(DOCUMENTS) {
+        None => return StepResult::Done { copied: false },
+        Some(Value::Object(entries)) => entries,
+        Some(_) => return StepResult::Refused,
+    };
+    let path = scan::preferences::path(profile);
+    let mut target = match read_next_json(&path) {
+        ReadNextJson::Missing => json!({ "schemaVersion": 2, "settings": {} }),
+        ReadNextJson::Ok(value) => value,
+        ReadNextJson::Corrupt => return StepResult::Refused,
+        ReadNextJson::IoError => return StepResult::Retry { copied: false },
+    };
+    if ![&source, &target]
+        .iter()
+        .all(|value| matches!(value["schemaVersion"].as_u64(), Some(1 | 2)))
+    {
+        return StepResult::Refused;
+    }
+    if target.get(DOCUMENTS).is_none() {
+        target[DOCUMENTS] = json!({});
+    }
+    let Some(ours) = target[DOCUMENTS].as_object_mut() else {
+        return StepResult::Refused;
+    };
+    let mut new: Vec<_> = theirs
+        .iter()
+        .filter(|(hash, entry)| {
+            hash.len() == 64
+                && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && entry.is_object()
+                && !ours.keys().any(|here| here.eq_ignore_ascii_case(hash))
+        })
+        .collect();
+    let used = |entry: &Value| entry["lastUsedAtMs"].as_f64().unwrap_or_default();
+    new.sort_by(|(_, a), (_, b)| used(b).total_cmp(&used(a)));
+    new.truncate(MAX_DOCUMENTS.saturating_sub(ours.len()));
+    if new.is_empty() {
+        return StepResult::Done { copied: false };
+    }
+    for (hash, entry) in new {
+        ours.insert(hash.to_ascii_lowercase(), entry.clone());
+    }
+    let Ok(mut bytes) = serde_json::to_vec_pretty(&target) else {
+        return StepResult::Refused;
+    };
+    bytes.push(b'\n');
+    match fsio::write_atomic(&path, &bytes) {
         Ok(()) => StepResult::Done { copied: true },
         Err(_) => StepResult::Retry { copied: false },
     }
