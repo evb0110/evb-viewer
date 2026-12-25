@@ -1,0 +1,21 @@
+landing/server/api/releases/next.get.ts
+  s_fb7e263c258a8e::t_746297c7197ba3 107-108
+tests/unit/server/nextReleaseEndpoint.test.ts
+  s_fb7e263c258a8e::t_df069b27c2c134 186,188,192,195,231,233,238
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "cda7f5efb525b6d068cbb6287a68a982768b27e0",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
