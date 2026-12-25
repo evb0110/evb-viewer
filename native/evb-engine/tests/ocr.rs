@@ -880,74 +880,6 @@ fn ocr_real_smoke_and_multilingual_scan_samples() {
     }
 }
 
-#[test]
-fn ocr_admits_new_pages_under_a_lowered_worker_limit() {
-    let Some(eng) = read_model("eng") else {
-        eprintln!(
-            "skipping live worker-limit OCR test: resources/tesseract/tessdata/eng.traineddata missing"
-        );
-        return;
-    };
-    // Android lowers the worker limit under thermal pressure while a job runs.
-    // Pages already admitted may finish; pages admitted afterwards must obey it.
-    let pdf = read_fixture("tests/fixtures/release/scan-cleanup-four-page-grayscale.pdf");
-    let mut host = MemoryHost::new(vec![pdf, eng], 3);
-    host.workers_after_first_page = Some(1);
-    let report = run(
-        &host,
-        &OcrOptions {
-            pages: OcrPageSelection::All {
-                page_count: None,
-                languages: vec!["eng".into()],
-            },
-            models: vec!["eng".into()],
-            render_dpi: Some(150),
-            quality_profile: Some(OcrQualityProfile::Balanced),
-            preprocessing_mode: Some(OcrPreprocessingMode::Off),
-            page_segmentation_mode: None,
-            supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
-            replace_all_acknowledged: None,
-            select_only: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(report.outcome, OcrOutcome::Written, "report: {report:?}");
-    let pages = report.requested_pages;
-    assert_eq!(pages, 4);
-
-    // Each completion reports a new count; each admission re-reports the
-    // current count. After the first completion, a repeated count is an admission.
-    let progress = host.progress_log.borrow();
-    let first_done = progress
-        .iter()
-        .position(|&(done, _)| done == 1)
-        .expect("first page completion");
-    let mut later_admissions = Vec::new();
-    let mut previous = 1;
-    for &(done, _) in &progress[first_done + 1..] {
-        if done == pages {
-            break;
-        }
-        if done == previous {
-            later_admissions.push(done);
-        }
-        previous = done;
-    }
-    let initial = pages as usize - later_admissions.len();
-    eprintln!("[workers] initial admissions={initial}, progress={progress:?}");
-    assert!(
-        initial > 1,
-        "the job never ran pages concurrently: {progress:?}"
-    );
-    for (index, &done) in later_admissions.iter().enumerate() {
-        let in_flight = initial + index - done as usize;
-        assert_eq!(
-            in_flight, 0,
-            "admitted a page beside {in_flight} running pages under a one-worker limit: {progress:?}"
-        );
-    }
-}
-
 /// One Letter page with `images` (name, width, height, all grey), page content
 /// and an optional FreeText note with its own appearance.
 fn image_page_pdf(images: &[(&str, u32, u32)], content: &str, note: Option<&str>) -> Vec<u8> {
@@ -1112,6 +1044,74 @@ fn a_table_of_single_digits_is_read() {
         assert_eq!(
             digits, "526018159083016613186091390996030824628194821993518190937865",
             "page {page}"
+        );
+    }
+}
+
+#[test]
+fn ocr_admits_new_pages_under_a_lowered_worker_limit() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!(
+            "skipping live worker-limit OCR test: resources/tesseract/tessdata/eng.traineddata missing"
+        );
+        return;
+    };
+    // Android lowers the worker limit under thermal pressure while a job runs.
+    // Pages already admitted may finish; pages admitted afterwards must obey it.
+    let pdf = read_fixture("tests/fixtures/release/scan-cleanup-four-page-grayscale.pdf");
+    let mut host = MemoryHost::new(vec![pdf, eng], 3);
+    host.workers_after_first_page = Some(1);
+    let report = run(
+        &host,
+        &OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: None,
+                languages: vec!["eng".into()],
+            },
+            models: vec!["eng".into()],
+            render_dpi: Some(150),
+            quality_profile: Some(OcrQualityProfile::Balanced),
+            preprocessing_mode: Some(OcrPreprocessingMode::Off),
+            page_segmentation_mode: None,
+            supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+            replace_all_acknowledged: None,
+            select_only: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written, "report: {report:?}");
+    let pages = report.requested_pages;
+    assert_eq!(pages, 4);
+
+    // Each completion reports a new count; each admission re-reports the
+    // current count. After the first completion, a repeated count is an admission.
+    let progress = host.progress_log.borrow();
+    let first_done = progress
+        .iter()
+        .position(|&(done, _)| done == 1)
+        .expect("first page completion");
+    let mut later_admissions = Vec::new();
+    let mut previous = 1;
+    for &(done, _) in &progress[first_done + 1..] {
+        if done == pages {
+            break;
+        }
+        if done == previous {
+            later_admissions.push(done);
+        }
+        previous = done;
+    }
+    let initial = pages as usize - later_admissions.len();
+    eprintln!("[workers] initial admissions={initial}, progress={progress:?}");
+    assert!(
+        initial > 1,
+        "the job never ran pages concurrently: {progress:?}"
+    );
+    for (index, &done) in later_admissions.iter().enumerate() {
+        let in_flight = initial + index - done as usize;
+        assert_eq!(
+            in_flight, 0,
+            "admitted a page beside {in_flight} running pages under a one-worker limit: {progress:?}"
         );
     }
 }

@@ -343,13 +343,13 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
     }
 
     /// Extracts whole-page OCR classification text (`TextBox::Media`,
-    /// `/ActualText`). Annotation text is left out: a note on a scan says
-    /// nothing about the scan under it. Pages whose probe fails, returns
+    /// annotation text, `/ActualText`). Pages whose probe fails, returns
     /// `null`, or reports unsupported `/ActualText` or unmapped text are
     /// omitted (distinct from `Some("")` for an empty page).
     pub fn probe_page_texts(&mut self, page_numbers: &[u32]) -> Result<HashMap<u32, String>> {
         let options = TextOptions {
             text_box: TextBox::Media,
+            // A note on a scan says nothing about the scan under it.
             include_annotation_text: false,
             apply_actual_text: true,
             disable_normalization: true,
@@ -392,7 +392,6 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
         if page_numbers.is_empty() {
             return Ok(HashMap::new());
         }
-        let options = TextOptions::default();
         let mut out = HashMap::with_capacity(page_numbers.len());
         match increment {
             Some(inc) if !inc.is_empty() => {
@@ -408,22 +407,10 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
                     },
                     total_len,
                 )?;
-                collect_text_boxes(
-                    &mut reader,
-                    self.page_count,
-                    page_numbers,
-                    &options,
-                    &mut out,
-                );
+                collect_painted_boxes(&mut reader, self.page_count, page_numbers, &mut out);
             }
             _ => {
-                collect_text_boxes(
-                    &mut self.viewer,
-                    self.page_count,
-                    page_numbers,
-                    &options,
-                    &mut out,
-                );
+                collect_painted_boxes(&mut self.viewer, self.page_count, page_numbers, &mut out);
             }
         }
         Ok(out)
@@ -436,19 +423,38 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
         &mut self,
         page_numbers: &[u32],
     ) -> HashMap<u32, Vec<[f64; 4]>> {
-        let count = self.page_count;
-        let mut own = HashMap::new();
-        let mut all = HashMap::new();
-        let mut options = TextOptions::default();
-        collect_text_boxes(&mut self.viewer, count, page_numbers, &options, &mut own);
-        options.include_annotation_text = true;
-        collect_text_boxes(&mut self.viewer, count, page_numbers, &options, &mut all);
-        // Annotation appearances are read after the page's own content.
-        all.retain(|page, boxes| {
-            boxes.drain(..own.get(page).map_or(0, Vec::len).min(boxes.len()));
-            own.contains_key(page) && !boxes.is_empty()
-        });
-        all
+        let mut out = HashMap::new();
+        for &page_number in page_numbers {
+            if page_number == 0 || page_number > self.page_count {
+                continue;
+            }
+            let mut read = |include_annotation_text| {
+                let page = ReaderQuery::Page { page_number };
+                let page = self.viewer.execute_reader_query(page, Some("")).ok()?;
+                let text = ReaderQuery::Text {
+                    page_number,
+                    options: TextOptions {
+                        include_annotation_text,
+                        omit_unmapped_text: true,
+                        ..TextOptions::default()
+                    },
+                };
+                let text = self.viewer.execute_reader_query(text, Some("")).ok()?;
+                project_painted_boxes(
+                    &serde_json::from_slice(&page).ok()?,
+                    &parse_text_content(&text)?,
+                )
+            };
+            let boxes = read(false).zip(read(true));
+            self.viewer.finish_request();
+            if let Some((own, mut all)) = boxes {
+                all.retain(|rect| !own.contains(rect));
+                if !all.is_empty() {
+                    out.insert(page_number, all);
+                }
+            }
+        }
+        out
     }
 
     /// Resolution the page was scanned at, or `None` when it has no images or
@@ -648,13 +654,13 @@ fn concat_text_items(content: &TextContentResponse) -> String {
     out
 }
 
-fn collect_text_boxes<S: ByteSource>(
+fn collect_painted_boxes<S: ByteSource>(
     reader: &mut ViewerSourceSession<S>,
     page_count: u32,
     page_numbers: &[u32],
-    options: &TextOptions,
     out: &mut HashMap<u32, Vec<[f64; 4]>>,
 ) {
+    let options = TextOptions::default();
     for &page_number in page_numbers {
         if page_number == 0 || page_number > page_count {
             continue;

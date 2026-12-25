@@ -566,8 +566,9 @@ fn finalize_page_checkpoint(
 
     let lone = pages.iter().flat_map(Page::words).next().is_none();
     if lone {
-        if let Some(found) =
-            read_lone_characters(active_raster, plan, dpi, config, models, page_threads)?
+        // An optional reading: if it fails, the page is as empty as it was.
+        if let Ok(Some(found)) =
+            read_lone_characters(active_raster, plan, dpi, config, models, page_threads)
         {
             pages = found;
         }
