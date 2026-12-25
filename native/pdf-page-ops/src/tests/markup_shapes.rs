@@ -3435,9 +3435,11 @@ fn a_mark_too_far_or_too_wide_to_write_stays_as_it_is_and_the_page_still_shows()
     ];
     for edit in edits {
         let edited = page_structure_bytes(edit, &[&merged.data]).unwrap();
-        let edited = Document::load_mem(&edited.data).unwrap();
+        // As the app reads it: lopdf's own parser does not take a whole number this long.
+        let edited = SourcePdf::open(edited.data.as_slice(), edited.data.len() as u64).unwrap();
+        let edited = &edited.document;
         for page in edited.get_pages().into_values() {
-            let after = marks(&edited, page);
+            let after = marks(edited, page);
             assert_eq!(after.len(), before.len());
             for (after, before) in after.iter().zip(&before) {
                 for key in ["Subtype", "Rect", "C", "L", "Vertices", "InkList", "BS"] {
