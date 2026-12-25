@@ -5930,7 +5930,8 @@ mod tests {
                 );
             }
 
-            // Recovered work has not reached its view yet, so the view cannot ask about it.
+            // Recovered work has not reached its view yet, so the view cannot ask about it. It stays in
+            // the store for the next start, so only a close that leaves the app running waits for it.
             let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
             edits.set_unplaced();
             let recovered =
@@ -5939,14 +5940,25 @@ mod tests {
             let seed = Seed::of(TabSeed {
                 path: Some(path.clone()),
                 shared: Some(recovered),
+                view: Some(crate::viewport::ViewState::from_checkpoint(
+                    &crate::workspace::checkpoint::TabState::default(),
+                )),
                 ..TabSeed::default()
             });
             let unsaved = workspace.add(seed, false, window, cx);
             workspace.restoring.insert(unsaved.clone());
-            for scope in [Scope::Window, Scope::Quit, Scope::UpdateRestart] {
+            let of_window = match cfg!(target_os = "macos") {
+                true => Decision::Blocked,
+                false => Decision::Ready,
+            };
+            for (scope, decision) in [
+                (Scope::Window, of_window),
+                (Scope::Quit, Decision::Ready),
+                (Scope::UpdateRestart, Decision::Blocked),
+            ] {
                 assert_eq!(
                     workspace.prepare_close(scope, &Confirmations::default(), window, cx),
-                    Decision::Blocked
+                    decision
                 );
             }
             workspace.remove_tab(&unsaved, window, cx);

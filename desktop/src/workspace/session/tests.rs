@@ -1830,6 +1830,7 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
             .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
             .unwrap();
     });
+    cx.run_until_parked();
     assert_eq!(crate::store::kept_notices::find(&root, &pdf), [failed]);
 
     // The copy of recovered changes a Save did not write is named until its notice is closed.

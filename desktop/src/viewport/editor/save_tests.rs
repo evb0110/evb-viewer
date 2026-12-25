@@ -348,6 +348,7 @@ fn retry_after_failed_save_as_retries_copy_and_never_writes_original_or_reports_
             viewer.save(cx);
         });
     });
+    cx.run_until_parked();
     assert_eq!(
         cx.read(|cx| view.read(cx).editor.last_publish_target.clone()),
         Some(Some(copy_path.clone())),
@@ -383,6 +384,7 @@ fn retry_after_failed_save_as_retries_copy_and_never_writes_original_or_reports_
             viewer.save(cx);
         });
     });
+    cx.run_until_parked();
     assert_eq!(
         cx.read(|cx| view.read(cx).editor.last_publish_target.clone()),
         Some(Some(copy_path.clone())),
