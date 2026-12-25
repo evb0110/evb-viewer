@@ -1,0 +1,13 @@
+scripts/release/roundtrip/roundtrip.ts
+  ai_agent 3,42-67,76,80,165-166,209
+tests/unit/scripts/releaseRoundtrip.test.ts
+  ai_agent 5,9,237-254
+scripts/release/roundtrip/README.md
+  ai_agent 20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "880c00a482cd5ee2809874fa287df5d1150a6e9d",
+  "prompts": {}
+}
