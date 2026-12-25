@@ -12,8 +12,11 @@ const SAVE_POLL: Duration = Duration::from_millis(50);
 const NOTICE: Duration = Duration::from_millis(400);
 
 /// A drive that gives no answer for this long is not waited for: the file counts as another one. Nor is a
-/// Save that does not end: its tab stays, and nothing opens.
+/// Save that does not end: its tab stays, and a message says that nothing opens now.
 const SILENT: Duration = Duration::from_secs(10);
+
+/// The reason beside the name of a file whose Save runs too long. The message has Retry.
+const BUSY: &str = "notifications.documentBusyTitle";
 
 /// How many comparisons can run at once. A drive that hangs keeps its thread, so more of them are not made,
 /// and the files count as other ones.
@@ -116,7 +119,7 @@ pub(super) fn settle(
         .map(|(document, generation, ..)| (document.clone(), *generation))
         .collect();
     let stop = Stop::default();
-    let shown = show_notice(&grant, target, stop.clone(), cx);
+    let shown = show_notice(&grant, target.clone(), stop.clone(), cx);
     let (file, stopped) = (grant.clone(), stop.clone());
     let (given_up, steps) = (Stop::default(), Arc::new(AtomicU64::new(0)));
     let (left, step) = (given_up.clone(), steps.clone());
@@ -165,6 +168,7 @@ pub(super) fn settle(
         };
         let mut is_rewritten = !saves.is_empty();
         let end = executor.now() + SILENT;
+        let mut is_busy = false;
         loop {
             let is_saving = cx.update(|cx| {
                 is_rewritten |= watched.iter().any(|(document, generation)| {
@@ -177,6 +181,7 @@ pub(super) fn settle(
                     .any(|document| document.upgrade().is_some_and(|it| it.read(cx).saving))
             });
             if is_saving && executor.now() >= end {
+                is_busy = true;
                 stop.stop();
             }
             if !is_saving || stop.stopped() {
@@ -187,7 +192,11 @@ pub(super) fn settle(
         cx.update(|cx| {
             drop(shown);
             if stop.stopped() {
-                log(json!({"event": "open-cancelled"}), cx);
+                log(json!({"event": "open-cancelled", "saving": is_busy}), cx);
+                if is_busy {
+                    let path = grant.path.clone();
+                    show_error_with_reason(BUSY, Some(path), None, target, cx);
+                }
                 return then(Settled::Cancelled, cx);
             }
             if is_rewritten {

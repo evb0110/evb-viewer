@@ -892,6 +892,19 @@ fn a_file_chosen_during_an_endless_save_is_given_up(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
     assert!(cancel(handle, cx).is_none(), "it still waits");
+    cx.read(|cx| {
+        let toasts = toasts_of(handle, cx).unwrap();
+        let host = toasts.read(cx);
+        let mut shown = host
+            .ids()
+            .into_iter()
+            .filter_map(|id| host.item_for_test(&id));
+        let failure = shown.find(|item| item.id.starts_with("open-failure-"));
+        let failure = failure.expect("a message says why nothing opens");
+        let reason = failure.description.as_deref().unwrap();
+        assert!(reason.ends_with(": Document is busy"), "{reason}");
+        assert_eq!(failure.actions.len(), 1, "Retry");
+    });
     cx.read(|cx| assert!(documents[0].read(cx).saving));
     documents[0].update(cx, |doc, cx| doc.finish_save(done, cx).unwrap());
     cx.run_until_parked();
