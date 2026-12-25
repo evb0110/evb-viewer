@@ -1,0 +1,9 @@
+desktop/src/history/pages.rs
+  ai_agent 153
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "218d3b20597c5039851cf6e2e31330e3c48a26d8",
+  "prompts": {}
+}
