@@ -1,0 +1,9 @@
+desktop/src/viewport.rs
+  ai_agent 3743
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "d401a6930b6f20634b8d58645918df62f0825f25",
+  "prompts": {}
+}
