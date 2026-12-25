@@ -1011,7 +1011,9 @@ mod pointer_tests {
             viewer.editor.select(None);
             let selected = viewer.selected_text_for_test();
             assert!(!selected.is_empty());
-            viewer.canvas_context_menu(start, window, cx);
+            // The middle of the word: its edge is a matter of rounding.
+            let inside = point((start.x + end.x) * 0.5, start.y);
+            viewer.canvas_context_menu(inside, window, cx);
             assert_eq!(viewer.editor.selected.len(), 1);
             let copy = viewer
                 .controls
