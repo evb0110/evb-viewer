@@ -1,0 +1,21 @@
+desktop/src/ui/motion.rs
+  s_99b8077cd8bdb7::t_72b06ada987f60 36-38,103-106,114-117,123
+desktop/src/viewport.rs
+  s_99b8077cd8bdb7::t_72b06ada987f60 9569-9570
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "6763667d6ddce26cf32fa97e6004f323f0bf9b19",
+  "prompts": {},
+  "sessions": {
+    "s_99b8077cd8bdb7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "30217b2a-a72c-4832-bad1-a8da0f6c6595",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
