@@ -1,0 +1,21 @@
+desktop/src/shell/settings.rs
+  s_46c21a6026d8e9::t_c63795f64ff404 891-897,914-915,1100,1114-1116,1126-1159,1192,1975-2003
+desktop/src/assistant/usage.rs
+  s_46c21a6026d8e9::t_c63795f64ff404 364-371
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "3d708ba77df07ce9102c87c7429869728eec4d80",
+  "prompts": {},
+  "sessions": {
+    "s_46c21a6026d8e9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86170dd8-987c-4b0b-b620-e9bb56eed0d5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
