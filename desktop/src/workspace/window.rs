@@ -2668,6 +2668,11 @@ impl WorkspaceWindow {
                     viewer.update(cx, |viewer, cx| viewer.unlock(path, window, cx));
                 }
             }
+            // The checkpoint tells the next start whether a document was still opening.
+            TabEvent::PasswordQuestion if self.restoring.contains(tab) => {
+                self.write_checkpoint_now(cx);
+            }
+            TabEvent::PasswordQuestion => {}
             TabEvent::StopOcr => {
                 if let Some(viewer) = self.tabs.get(tab).cloned() {
                     viewer.update(cx, |viewer, cx| viewer.show_stop_ocr(window, cx));
@@ -3504,9 +3509,17 @@ impl WorkspaceWindow {
             session::restored_tab(tab, ok, cx);
             if self.restoring.is_empty() {
                 session::log(json!({"event": "restored", "window": self.id}), cx);
+            }
+            if !self.restore_pending(cx) {
                 self.write_checkpoint_now(cx);
             }
         }
+    }
+
+    /// Whether a restored document is still opening. One that waits for its password is not: it
+    /// did not stop the app, and the reader may leave the question open for days.
+    fn restore_pending(&self, cx: &App) -> bool {
+        self.restore_blocks_close(Scope::UpdateRestart, cx)
     }
 
     /// Whether a restored tab that is still opening holds the close. A tab that only waits for its
@@ -4228,7 +4241,7 @@ impl WorkspaceWindow {
                     .collect(),
                 tabs,
                 not_reopened: None,
-                restoring: !self.restoring.is_empty(),
+                restoring: self.restore_pending(cx),
             },
         }
     }
@@ -5961,7 +5974,7 @@ mod tests {
             let opened = cx
                 .global::<session::Session>()
                 .readers
-                .inert_pdf(path, page);
+                .inert_pdf(path.clone(), page);
             let dirty = workspace.add(Seed::opened(Ok(opened)), false, window, cx);
             let mut draft =
                 crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
@@ -5972,7 +5985,25 @@ mod tests {
                 Decision::Prompted
             );
             assert!(viewer.read(cx).waiting_for_password());
-            assert!(workspace.capture(cx).workspace.restoring);
+            assert!(!workspace.capture(cx).workspace.restoring);
+            // A typed password can open a document that stops the app.
+            viewer.update(cx, |viewer, cx| {
+                viewer.show_password_for_test(path.clone(), true, window, cx)
+            });
+            workspace.on_tab_event(&locked, &TabEvent::PasswordQuestion, window, cx);
+            let written = |workspace: &WorkspaceWindow| {
+                Stored::decode(workspace.last_written.as_ref().unwrap())
+                    .unwrap()
+                    .unwrap()
+                    .workspace
+                    .restoring
+            };
+            assert!(written(&workspace));
+            viewer.update(cx, |viewer, cx| {
+                viewer.show_password_for_test(path.clone(), false, window, cx)
+            });
+            workspace.on_tab_event(&locked, &TabEvent::PasswordQuestion, window, cx);
+            assert!(!written(&workspace));
             workspace
         });
     }

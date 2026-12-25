@@ -1243,7 +1243,9 @@ impl Field {
             offset = if right { self.text.len() } else { 0 };
         } else {
             let words: Vec<_> = self.words().collect();
-            loop {
+            // Lines of opposite directions lead into each other, so without a word in them the
+            // steps never end by themselves. No way has more stops than this.
+            for _ in 0..=2 * (self.text.len() + 1) {
                 let next = layout.move_visually(offset, affinity, right);
                 if next == (offset, affinity) {
                     break;
@@ -3608,6 +3610,13 @@ mod tests {
         assert_eq!(press("right", cx).1, if mac { 7 } else { 4 });
         cx.simulate_keystrokes("home");
         assert_eq!(press("left", cx).1, 0);
+
+        // Two lines of opposite directions without a word lead into each other.
+        for (line, name) in [("-\n؟", "right"), ("؟\n-", "left")] {
+            fill(line, cx);
+            press(name, cx);
+            press(name, cx);
+        }
     }
 
     #[gpui::test]
