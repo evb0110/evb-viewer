@@ -149,6 +149,7 @@ impl SharedDocument {
         let name = output::path(&self.destination(), partial);
         let running = self.scan.begin_run(run_pages, options.clone());
         let (serial, stop) = (running.serial, running.stop.clone());
+        let generation = basis.generation;
         let owner = self.key;
         session::log(
             json!({"event": "scan-run-started", "pages": total, "partial": partial}),
@@ -214,9 +215,14 @@ impl SharedDocument {
                             cx.notify();
                         }
                     }
-                    Ran::Done(result) => {
-                        document.end_scan_run(serial, *result, partial, source.clone(), cx)
-                    }
+                    Ran::Done(result) => document.end_scan_run(
+                        serial,
+                        generation,
+                        *result,
+                        partial,
+                        source.clone(),
+                        cx,
+                    ),
                 });
                 if ended {
                     return;
@@ -227,9 +233,10 @@ impl SharedDocument {
         cx.notify();
     }
 
-    fn end_scan_run(
+    pub(crate) fn end_scan_run(
         &mut self,
         serial: u64,
+        generation: u64,
         result: Result<(PilotEdit, job::Summary, std::path::PathBuf), RunEnd>,
         partial: bool,
         source: gpui::WeakEntity<crate::viewport::Viewer>,
@@ -263,6 +270,14 @@ impl SharedDocument {
             RunEnd::Opened(summary) => Some(summary.clone()),
             _ => None,
         };
+        // Pages changed since the run read them no longer tell what it cleaned.
+        let cleaned = self
+            .scan
+            .run
+            .as_ref()
+            .filter(|_| generation == self.generation)
+            .map(|run| run.pages.clone())
+            .unwrap_or_default();
         if !self.scan.end_run(serial, end) {
             if let Some((made, _)) = made {
                 let _ = made.retire(true);
@@ -278,7 +293,7 @@ impl SharedDocument {
             let document = super::recovered(name, made, Default::default(), cx);
             let from_text = source
                 .upgrade()
-                .is_some_and(|viewer| viewer.read(cx).shows_text());
+                .is_some_and(|viewer| viewer.read(cx).shows_text_on(&cleaned));
             document.update(cx, |document, _| {
                 document.scan.made = summary;
                 document.scan.made_partial = partial;
@@ -1618,6 +1633,7 @@ mod tests {
                 doc.stop_scan_run(cx);
                 doc.end_scan_run(
                     serial,
+                    doc.generation,
                     Ok((made, job::Summary::default(), target_name)),
                     false,
                     gpui::WeakEntity::new_invalid(),

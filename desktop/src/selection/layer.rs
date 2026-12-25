@@ -378,11 +378,11 @@ impl Layer {
         }
     }
 
-    /// A page read for this view has text on it.
-    pub fn has_text(&self) -> bool {
-        self.pages
-            .values()
-            .any(|page| matches!(&page.state, State::Ready(text) if !text.text().trim().is_empty()))
+    /// This view has read text on `number`. A page it has not read counts as one without.
+    pub fn has_text_on(&self, number: usize) -> bool {
+        self.pages.get(&number).is_some_and(
+            |page| matches!(&page.state, State::Ready(text) if !text.text().trim().is_empty()),
+        )
     }
 
     pub fn reading(&self) -> bool {

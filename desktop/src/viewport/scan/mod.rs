@@ -1727,11 +1727,14 @@ impl Viewer {
         }
     }
 
-    /// The view has read text on a page it shows.
-    pub(crate) fn shows_text(&self) -> bool {
-        self.document
-            .as_ref()
-            .is_some_and(|document| document.text.has_text())
+    /// The view has read text on each of these pages, numbered from one.
+    pub(crate) fn shows_text_on(&self, pages: &[u32]) -> bool {
+        self.document.as_ref().is_some_and(|document| {
+            !pages.is_empty()
+                && pages
+                    .iter()
+                    .all(|&page| document.text.has_text_on(page as usize))
+        })
     }
 
     /// The toolbar, drawn in the window's shared toolbar row.
@@ -4600,6 +4603,54 @@ mod tests {
             assert_eq!(view.read(cx).controls.dialog_kind(), Some("ocr"));
             assert!(view.read(cx).scan_toast("tab-1", &view, cx).is_none());
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_cleanup_offers_ocr_unless_every_cleaned_page_was_seen_to_have_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-text-of-cleaned-pages", cx);
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        let cleaned = dir.join("cleaned.pdf");
+        std::fs::write(&cleaned, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        // The reader shows page 1, which has text. Page 2 has not been read.
+        let mut offers_ocr = |pages: Vec<u32>, changed: bool| {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, _| {
+                    viewer.document.as_mut().unwrap().text =
+                        crate::selection::tests::linked_page(json!([]));
+                });
+                let shared = view.read(cx).shared().cloned().unwrap();
+                let name = dir.join("cleaned-output.pdf");
+                let made =
+                    crate::pilot_edit::PilotEdit::generated_in(&store, name.clone(), &cleaned)
+                        .unwrap();
+                shared.update(cx, |document, cx| {
+                    let options = document.scan.options.clone();
+                    let serial = document.scan.begin_run(pages, options).serial;
+                    let read = document.generation + u64::from(changed);
+                    document.end_scan_run(
+                        serial,
+                        read,
+                        Ok((made, Summary::default(), name)),
+                        true,
+                        view.downgrade(),
+                        cx,
+                    );
+                    let output = document.scan.output.take().expect("the cleanup's output");
+                    !output.document.read(cx).scan.made_from_text
+                })
+            })
+        };
+        assert!(!offers_ocr(vec![1], false), "its only page has text");
+        assert!(offers_ocr(vec![2], false), "the text is on another page");
+        assert!(offers_ocr(vec![1, 2], false), "one page is unknown");
+        assert!(
+            offers_ocr(vec![1], true),
+            "the pages changed during the run"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
