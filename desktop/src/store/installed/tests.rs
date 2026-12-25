@@ -1379,12 +1379,16 @@ fn a_cut_return_loses_no_tab() {
 /// wrote the file. Only the new store has that version now, so its place is told, also after a cut.
 #[test]
 fn a_replaced_store_with_the_only_copy_of_a_saved_file_is_named() {
+    let mut wrong = Vec::new();
     for (file, cut) in [
         ("there", None),
         ("gone", None),
         ("gone", Some("store-carried")),
         ("gone", Some("store-return")),
+        ("saved as opened, gone", None),
         ("changed", None),
+        ("changed with its size and time", None),
+        ("copied back", None),
     ] {
         let (copy, before) = set_aside_store();
         let source = unchanged_document(&copy, "plain");
@@ -1396,13 +1400,24 @@ fn a_replaced_store_with_the_only_copy_of_a_saved_file_is_named() {
         manifest.baseline = witness::file_witness(&source, false).unwrap();
         let mut current = Revision::new(2, "r2.pdf".into(), 15);
         current.witness = manifest.baseline.clone();
+        current.open_only = file.starts_with("saved as opened");
         manifest.current = Some(current);
         manifest.next = 3;
         assert!(!manifest.is_dirty());
         fs::write(dir.join("manifest.json"), manifest::encode_bytes(&manifest)).unwrap();
         let record = showing(&copy, "two", Some(&source), Some("plain"));
         match file {
-            "gone" => fs::remove_file(&source).unwrap(),
+            "gone" | "saved as opened, gone" => fs::remove_file(&source).unwrap(),
+            "changed with its size and time" => {
+                let time = fs::metadata(&source).unwrap().modified().unwrap();
+                fs::write(&source, b"%PDF-1.4\nother\n").unwrap();
+                let file = fs::File::options().write(true).open(&source).unwrap();
+                file.set_modified(time).unwrap();
+            }
+            "copied back" => {
+                fs::remove_file(&source).unwrap();
+                fs::copy(dir.join("r2.pdf"), &source).unwrap();
+            }
             "changed" => fs::write(&source, b"%PDF-1.4\nof another program\n").unwrap(),
             _ => {}
         }
@@ -1419,8 +1434,12 @@ fn a_replaced_store_with_the_only_copy_of_a_saved_file_is_named() {
         let kept = replaced(&copy).remove(0);
         assert!(kept.join("documents/plain/r2.pdf").exists(), "{file}");
         let notices = told_folders(&copy);
-        if file == "there" {
-            assert!(notices.is_empty(), "{notices:?}");
+        let is_in_the_file = ["there", "copied back"].contains(&file);
+        if notices.is_empty() != is_in_the_file {
+            wrong.push(file);
+            continue;
+        }
+        if is_in_the_file {
             continue;
         }
         assert_eq!(notices.len(), 1, "{file}: {notices:?}");
@@ -1430,6 +1449,7 @@ fn a_replaced_store_with_the_only_copy_of_a_saved_file_is_named() {
         copy.start().unwrap();
         assert!(left_out::untold(&copy.root).is_empty(), "{file}");
     }
+    assert!(wrong.is_empty(), "named or silent by mistake: {wrong:?}");
 }
 
 /// A document in `copy` whose Save to a separate folder was cut at `point`, or was confirmed without one.
@@ -1567,6 +1587,52 @@ fn a_partly_written_record_keeps_its_document_and_its_store() {
             assert!(replaced(&copy).is_empty());
         }
     }
+}
+
+/// The app stopped after a store took the place of another one and before it named that one. Then the store
+/// itself makes room for an older one, which must name the place now.
+#[test]
+fn a_place_nobody_was_told_about_outlives_the_store_that_names_it() {
+    let (copy, _) = set_aside_store();
+    let first = stores_beside(&copy).remove(0);
+    showing(&copy, "second", Some(&copy.base.join("other.pdf")), None);
+    let away = copy.base.join("away");
+    fs::rename(&first, &away).unwrap();
+    hooks::on("store-read", denied(usize::MAX));
+    copy.start().unwrap();
+    hooks::clear();
+    let (file, _) = saved_until(&copy, None, false);
+    showing(&copy, "third", Some(&file), Some("plain"));
+
+    // The second store returns.
+    copy.start().unwrap();
+    let kept = replaced(&copy).remove(0);
+    assert!(kept.join("documents/plain").is_dir());
+    assert_eq!(told_folders(&copy).len(), 1);
+
+    // Nobody saw that, and the first store returns.
+    fs::rename(&away, &first).unwrap();
+    copy.start().unwrap();
+    assert_eq!(replaced(&copy).len(), 2);
+    let notices = told_folders(&copy);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(kept.to_str().unwrap()), "{notices:?}");
+    assert!(notices[0].starts_with("Work from"), "{notices:?}");
+    left_out::untold(&copy.root).told(&copy.root).unwrap();
+    copy.start().unwrap();
+    assert!(left_out::untold(&copy.root).is_empty());
+}
+
+/// A folder this version does not know can hold work of a later one.
+#[test]
+fn a_store_with_an_unknown_document_folder_is_not_replaced() {
+    let (copy, _) = set_aside_store();
+    let folder = copy.root.join("documents/later version");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("work"), b"unsaved").unwrap();
+    copy.start().unwrap();
+    assert!(folder.join("work").exists());
+    assert!(replaced(&copy).is_empty());
 }
 
 #[test]

@@ -143,26 +143,38 @@ pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
             && manifest.taken_file().is_none()))
 }
 
-/// Whether a document directory without unsaved work holds the only version the reader saved: its file is
-/// not there, for example on a drive that was unplugged, or another program changed it.
+/// Whether a document directory without unsaved work can hold the only version the reader saved: its file is
+/// not there, for example on a drive that was unplugged, or is not proved to have the same bytes. Another
+/// program can put back another file with the size and time of the saved one.
 pub(super) fn is_only_copy(dir: &Path) -> io::Result<bool> {
     if !dir.join(MANIFEST_NAME).try_exists()? {
         return Ok(false);
     }
     let manifest =
         manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
-    if manifest.has_no_user_edits() {
+    // The copy an open made of its own is the reader's version once it was saved.
+    let is_saved_open =
+        !manifest.is_dirty() && manifest.current.as_ref().is_some_and(|r| r.open_only);
+    if manifest.has_no_user_edits() && !is_saved_open {
         return Ok(false);
     }
-    let Some(destination) = manifest.destination.as_deref() else {
+    let Some(destination) = manifest.destination.as_deref().map(Path::new) else {
         return Ok(true);
     };
-    let baseline = manifest.baseline.as_deref();
-    let content = baseline.and_then(witness::content_fact).is_some();
     // A file that cannot be read is as far away as a missing one.
-    let fact = witness::file_witness(Path::new(destination), content).unwrap_or(None);
-    Ok(!witness::same(fact.as_deref(), baseline)
-        && !witness::same_version(fact.as_deref(), baseline))
+    let Some(saved) = &manifest.current else {
+        // The file itself was the last version, and only its witness is known here.
+        let baseline = manifest.baseline.as_deref();
+        let content = baseline.and_then(witness::content_fact).is_some();
+        let fact = witness::file_witness(destination, content).unwrap_or(None);
+        return Ok(!witness::same(fact.as_deref(), baseline)
+            && !witness::same_version(fact.as_deref(), baseline));
+    };
+    let private = dir.join(&saved.file);
+    let is_same = witness::read_unchanged(destination, |file, length| {
+        Ok(length == saved.length && witness::same_as_file(&private, file, length)?)
+    });
+    Ok(!matches!(is_same, Ok(Some(true))))
 }
 
 pub(super) fn window(path: &Path) -> io::Result<(Stored, u64)> {

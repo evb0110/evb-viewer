@@ -187,7 +187,10 @@ fn windows_without_work(root: &Path) -> io::Result<Option<Vec<(String, Stored)>>
         for entry in entries(&folder)? {
             let place = folder.join(&entry);
             let clean = match name.as_str() {
-                DOCUMENTS_DIR => inspection::is_without_work(&place)?,
+                // A folder of an unknown name can hold work of a later version.
+                DOCUMENTS_DIR => {
+                    manifest::is_store_id(&entry) && inspection::is_without_work(&place)?
+                }
                 WORKSPACES_DIR if inspection::interrupted_write(&entry).is_some() => true,
                 WORKSPACES_DIR => {
                     let (stored, _) = inspection::window(&place)?;
@@ -221,7 +224,14 @@ fn windows_without_work(root: &Path) -> io::Result<Option<Vec<(String, Stored)>>
     Ok(Some(windows))
 }
 
-/// Whether a document in `root` was saved to a file that is out of reach now, or has other bytes.
+/// What the list of `root` names outside of it that nobody was told about yet. The list goes away with `root`.
+fn untold_places(root: &Path) -> io::Result<Vec<String>> {
+    let mut names = due(load(root)?.folders, |name| above(root).join(name));
+    names.retain(|name| !above(root).join(name).starts_with(root));
+    Ok(names)
+}
+
+/// Whether a document in `root` was saved to a file that is out of reach now, or may have other bytes.
 fn holds_only_copies(root: &Path) -> bool {
     let documents = root.join(DOCUMENTS_DIR);
     every_document(root)
@@ -277,6 +287,7 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
     };
     let new = aside_name(root, REPLACED);
     let only_copies = holds_only_copies(root);
+    let mut places = untold_places(root)?;
     let (written, all) = carry_windows(&store, windows);
     let undo = |error| {
         for record in &written {
@@ -284,15 +295,16 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
         }
         Err(error)
     };
-    if only_copies || !all {
+    if only_copies {
         // By its whole path it is named as a place with work in it.
-        let name = if only_copies {
-            new.to_string_lossy().into_owned()
-        } else {
-            listed_name(root, &new)
-        };
+        places.push(new.to_string_lossy().into_owned());
+    } else if !all {
+        places.push(listed_name(root, &new));
+    }
+    if !places.is_empty() {
         let named = load(&store).and_then(|mut left| {
-            left.folders.insert(name, Notice::Due);
+            left.folders
+                .extend(places.into_iter().map(|name| (name, Notice::Due)));
             save(&store, &left)
         });
         if let Err(error) = named {
