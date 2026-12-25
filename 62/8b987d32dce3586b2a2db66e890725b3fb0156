@@ -1,0 +1,13 @@
+desktop/src/workspace/checkpoint.rs
+  ai_agent 744
+desktop/src/workspace/session.rs
+  ai_agent 2038
+desktop/src/application.rs
+  ai_agent 320
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "628b987d32dce3586b2a2db66e890725b3fb0156",
+  "prompts": {}
+}
