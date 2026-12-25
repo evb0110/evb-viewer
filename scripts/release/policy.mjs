@@ -183,38 +183,6 @@ export function assertPublishUpdaterMetadataPolicy(artifactNames, env = process.
     }
 }
 
-/** @param {Iterable<string>} artifactNames @returns {string[]} */
-export function getUpdaterMetadataFileNames(artifactNames) {
-    return [...artifactNames].filter((fileName) => /^latest.*\.yml$/u.test(fileName));
-}
-
-/** @param {string} metadataFileName @param {string} metadataText @returns {string} */
-export function parseUpdaterMetadataVersion(metadataFileName, metadataText) {
-    const versionLine = metadataText.split(/\r?\n/u).find((line) => /^version:\s*/u.test(line));
-    if (!versionLine) {
-        throw new Error(`Missing version entry in ${metadataFileName}`);
-    }
-    const match = versionLine.match(/^version:\s*(?:"([^"]+)"|'([^']+)'|([^#\s]+))\s*(?:#.*)?$/u);
-    if (!match) {
-        throw new Error(`Unsupported version entry in ${metadataFileName}: ${versionLine}`);
-    }
-    const version = match[1] ?? match[2] ?? match[3];
-    if (version === undefined) {
-        throw new Error(`Missing version value in ${metadataFileName}`);
-    }
-    return version;
-}
-
-/** @param {Iterable<string>} artifactNames @param {TReadMetadata} readMetadataText @param {string} expectedVersion */
-export function assertUpdaterMetadataVersion(artifactNames, readMetadataText, expectedVersion) {
-    for (const metadataFileName of getUpdaterMetadataFileNames(artifactNames)) {
-        const actualVersion = parseUpdaterMetadataVersion(metadataFileName, readMetadataText(metadataFileName));
-        if (actualVersion !== expectedVersion) {
-            throw new Error(`Updater metadata version mismatch in ${metadataFileName}: expected ${expectedVersion}, got ${actualVersion}`);
-        }
-    }
-}
-
 /** @param {string} metadataFileName @param {string} artifactPath @returns {string} */
 function assertSafeArtifactReference(metadataFileName, artifactPath) {
     if (
@@ -264,36 +232,6 @@ export function parseUpdaterMetadataFileUrls(metadataFileName, metadataText) {
     }
 
     return urls;
-}
-
-/** @param {Iterable<string>} artifactNames @param {TReadMetadata} readMetadataText @returns {boolean} */
-export function assertPublishUpdaterMetadataReferences(artifactNames, readMetadataText) {
-    const files = [...artifactNames];
-    const artifactSet = new Set(files);
-    const metadataFileNames = getUpdaterMetadataFileNames(files);
-
-    if (metadataFileNames.length === 0) {
-        return false;
-    }
-
-    for (const metadataFileName of metadataFileNames) {
-        const metadataText = readMetadataText(metadataFileName);
-        const referencedArtifacts = new Set([
-            parseUpdaterMetadataPath(metadataFileName, metadataText),
-            ...parseUpdaterMetadataFileUrls(metadataFileName, metadataText),
-        ]);
-
-        for (const artifactPath of referencedArtifacts) {
-            if (!artifactSet.has(artifactPath)) {
-                throw new Error(
-                    `Updater metadata mismatch in ${metadataFileName} -> ${artifactPath} not found. ` +
-                        `Available artifacts: ${files.sort().join(', ')}`,
-                );
-            }
-        }
-    }
-
-    return true;
 }
 
 export function createReleaseVerificationEnvs(baseEnv = process.env) {

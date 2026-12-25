@@ -72,6 +72,13 @@ describe('release status', () => {
         expect(status.workflow?.url, 'the run of this exact tag, not of v1.2.30').toBe('https://example.test/run');
     });
 
+    it('accepts the native app, which has no Windows provenance files', async () => {
+        const native = [...assets.filter((name) => !name.endsWith('-provenance.json')), 'evb-viewer-native.json'];
+        expect((await summarizeReleaseStatus('v1.2.3', deps(native))).complete).toBe(true);
+        const half = assets.filter((name) => !name.endsWith('win-x64-provenance.json'));
+        expect((await summarizeReleaseStatus('v1.2.3', deps(half))).missing).toEqual([`EVB-Viewer-${version}-win-x64-provenance.json`]);
+    });
+
     it('requires a published nightly, stable latest, exact workflow and complete signed Android set', async () => {
         const tag = 'v1.2.4-nightly.20261215.5';
         const desktop = assets.map((name) => name.replace(version, tag.slice(1)));
