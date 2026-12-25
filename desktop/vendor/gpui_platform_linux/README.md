@@ -52,6 +52,10 @@ after the first time-out (4 s) instead of asking for each of 15 formats in turn 
 frames without discrete or value120 steps. Run the command above with
 the filter `wheel_axis_is_used_only_without_step_counts`.
 
+**Lost graphics device (EVB Viewer).** `src/linux/graphics_fallback.rs` takes any adapter that
+draws, software included, after five failed tries to get a graphics card back. GPUI asked for a
+card forever and kept a dead window.
+
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.
 
