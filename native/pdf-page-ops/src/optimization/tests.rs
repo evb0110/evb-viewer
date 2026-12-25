@@ -121,6 +121,32 @@ fn one_worker_runs_both_bilevel_codecs_on_the_job_thread() -> Result<()> {
 }
 
 #[test]
+fn comparison_to_original_keeps_valid_output_larger_than_repaired_input() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("optimize-comparison-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let options = serde_json::from_value(json!({"preset":"lossless"}))?;
+    let original = include_bytes!("../../../../tests/fixtures/optimize-searchable-ccitt.pdf").to_vec();
+    let first = Fixture { bytes: original.clone(), root: root.clone() };
+    let initial = optimize(&first, &options)?;
+    assert_eq!(initial.outcome, OptimizeOutcome::Ready);
+    let repaired = first.scratch("output")?.unwrap();
+    first.remove("output")?;
+    let host = Fixture { bytes: repaired, root: root.clone() };
+    let ordinary = optimize(&host, &options)?;
+    assert_eq!(ordinary.outcome, OptimizeOutcome::NotSmaller, "{ordinary:?}");
+    assert!(ordinary.optimized_bytes < original.len() as u64);
+    let compared = serde_json::from_value(json!({"preset":"lossless","comparisonBytes":original.len()}))?;
+    let result = optimize(&host, &compared)?;
+    assert_eq!(result.outcome, OptimizeOutcome::Ready);
+    assert_eq!(result.optimized_bytes, ordinary.optimized_bytes);
+    let output = host.scratch("output")?.unwrap();
+    assert_eq!(output.len() as u64, result.optimized_bytes);
+    assert_eq!(result.page_count, initial.page_count);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn optimize_fixtures() -> Result<()> {
     let root = std::env::temp_dir().join(format!("optimize-{}", std::process::id()));
     for row in golden()["fixtures"].as_array().unwrap() {

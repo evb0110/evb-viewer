@@ -4378,6 +4378,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn optimize_error_is_revealed_with_technical_details(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("optimize-error-reveal", cx);
+        cx.simulate_resize(gpui::size(px(800.), px(480.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_open(window, cx);
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                let source = viewer.shared().unwrap().read(cx).view_path();
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                dialog.inspection.set_ready(source, Some(Inspection { file_bytes: 2_000_000, page_count: 3, ..Inspection::default() }));
+                dialog.custom_open = true;
+                viewer.optimize_ran(
+                    Err(Some(crate::engine::Error::new("protocol", "OPTIMIZE_SENTINEL"))),
+                    Choice::Preset(0),
+                    generation,
+                    cx,
+                );
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let body = cx.debug_bounds("dialog-body").unwrap();
+        let notice = cx.debug_bounds("optimize-notice").unwrap();
+        assert!(notice.top() >= body.top() && notice.bottom() <= body.bottom());
+        let details = cx.debug_bounds("optimize-notice-details-trigger").unwrap();
+        cx.simulate_click(details.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("optimize-detail-text").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn customize_reveals_max_resolution_without_scrolling_when_it_fits(
         cx: &mut gpui::TestAppContext,
     ) {
