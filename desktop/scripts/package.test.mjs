@@ -515,11 +515,12 @@ test('a damaged new version goes only for a proven old one, and never a version 
     for (const macros of setupMacros()) {
         const back = macros.customHeader.match(/Function evbPutBack[\s\S]*?FunctionEnd/u)[0];
         inOrder(back, [
-            'Push "$R1"\n      Call evbFingerprint',
             'OldApp',
-            '${andIf} $R3 == $R4',
+            'Push "$R1"\n      Push "$R4"\n      Call evbJudge\n      Pop $R3\n      ${if} $R3 == "same"',
             'evbRecord "${EVB_FOLDERS_KEY}" "$R2" "$R0"',
             '!insertmacro evbFlushRegistry\n        ${if} $evbFlushed == "true"',
+            // Windows moves the folder of the native app although it runs.
+            'Push "$R0"\n            Push "$R1"\n            Call evbRunsIn\n            Pop $R3\n            ${if} $R3 != "true"',
             'Rename "$R0" "$R2"',
             'Rename "$R1" "$R0"',
             // Not put back in time: the half app returns, as there is no other.
@@ -557,21 +558,40 @@ test('a second try that fails keeps the way back to the complete old version', (
     for (const macros of setupMacros()) {
         const back = macros.customHeader.match(/Function evbPutBack[\s\S]*?FunctionEnd/u)[0];
         // A folder left under the usual name is no reason to give up.
-        inOrder(back, ['${DoWhile} ${FileExists} "$R2"', 'StrCpy $R2 "$R0.new-$R4"', 'Call evbFingerprint', 'Rename "$R0" "$R2"']);
+        inOrder(back, [
+            '${DoWhile} ${FileExists} "$R2"',
+            'StrCpy $R2 "$R0.new-$R4"',
+            'Call evbJudge',
+            '${if} $R3 == "same"',
+            'Rename "$R0" "$R2"',
+        ]);
         inOrder(macros.customSectionStart, ['Call evbPutBack', '${if} $R2 != "true"', 'evbRecord "${EVB_REPAIR_KEY}" Damaged "$R3"']);
         inOrder(macros.customReplace, [
             'StrCpy $evbAside "$evbGone"',
             '${if} $evbUnproven == "false"',
             '" Aside\n',
             '" OldApp\n',
-            'Call evbFingerprint',
-            '${if} $R0 == $R3\n        StrCpy $evbAside "$R2"\n        StrCpy $R1 "$R3"',
+            // Only a version that was read and is another one loses its place in the record.
+            'Push "$R2"\n      Push "$R3"\n      Call evbJudge',
+            '${if} $R0 != "other"\n        StrCpy $evbAside "$R2"\n        StrCpy $evbKnown "true"',
+            '${if} $evbKnown == "true"\n        StrCpy $R1 "$R3"',
             'evbRecord "${EVB_REPAIR_KEY}" Aside "$evbAside"',
             'evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"',
             // The entries in the record are still those of the old version.
-            '${if} $evbAside == $evbGone\n',
+            '${if} $evbKnown == "false"\n',
             '!insertmacro evbKeepEntry DisplayName',
         ]);
+        const judge = macros.customHeader.match(/Function evbJudge[\s\S]*?FunctionEnd/u)[0];
+        inOrder(judge, [
+            'Call evbFingerprint',
+            'StrCpy $R2 "same"',
+            '${if} $evbUnread == "false"',
+            'StrCpy $R2 "other"',
+            'StrCpy $R2 "unreadable"',
+            '${if} $R3 >= 5\n          ${ExitDo}',
+            'Sleep 1000',
+        ]);
+        assert.equal(macros.customHeader.split('StrCpy $evbUnread "true"').length, 3);
     }
 });
 
@@ -656,12 +676,23 @@ test('a version in another folder goes only after the last check of the new one'
 
 test('a failed flush never makes a good new version look unfinished', () => {
     for (const macros of setupMacros()) {
+        // A program that runs, such as an MCP proxy, cannot be opened for writing. So every
+        // file is written through before the move, and the program is only read after it.
+        inOrder(macros.customReplace, [
+            'Push "$evbStage"\n  Call evbFlushFolder\n  ${if} $evbFlushed == "false"\n    Goto evbUnpackFailed',
+            'evbMove:',
+            'evbMoved:',
+            '!insertmacro evbAwaitPackage',
+        ]);
+        for (const macro of Object.values(macros)) {
+            assert.doesNotMatch(macro, /evbFlushFile "\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}"/u);
+        }
         inOrder(macros.customAfterReplace, [
             'evbFlushFile "$newStartMenuLink"',
             'evbFlushFile "$newDesktopLink"',
             // Only what comes after this counts.
             'StrCpy $evbFlushed "true"',
-            'evbFlushFile "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"',
+            'evbFlushFile "$INSTDIR\\${UNINSTALL_FILENAME}"',
             '!insertmacro evbEndSetup\n    ${endIf}\n',
             '!insertmacro evbAccept\n    !insertmacro evbGiveUp',
         ]);
