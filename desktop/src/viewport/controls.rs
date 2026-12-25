@@ -664,7 +664,7 @@ impl Viewer {
 
     pub(super) fn copy_selection(&mut self, form: CopyForm, cx: &mut Context<Self>) {
         use crate::selection::{
-            copy::{collapse_paragraphs as collapse, copy_pdf_file},
+            copy::{TextSource, collapse_paragraphs as collapse, copy_file},
             layer::CopyPlan,
         };
         let collapse_paragraphs = form != CopyForm::Lines;
@@ -716,13 +716,14 @@ impl Viewer {
                 cx.notify();
             }
             CopyPlan::Portioned(request) => {
-                let target = if matches!(document.source, Source::Pdf(_)) {
-                    self.shared()
-                        .map(|_| (document.grant.clone(), document.revision.to_string()))
-                } else {
-                    None
+                let (grant, revision) = (document.grant.clone(), document.revision.to_string());
+                let source = match &document.source {
+                    Source::Pdf(_) => self.shared().map(|_| TextSource::pdf(grant, revision)),
+                    Source::Djvu(view) => {
+                        Some(TextSource::djvu(grant, revision, view.components.clone()))
+                    }
                 };
-                let Some((grant, revision)) = target else {
+                let Some(source) = source else {
                     self.controls.copy_notice =
                         Some((NoticeText::Key("errors.copy.notLoaded"), None));
                     cx.notify();
@@ -733,9 +734,7 @@ impl Viewer {
                 self.controls.copy_task = Some(cx.spawn(async move |this, cx| {
                     let result = cx
                         .background_executor()
-                        .spawn(async move {
-                            copy_pdf_file(grant, revision, &request, collapse_paragraphs)
-                        })
+                        .spawn(async move { copy_file(source, &request, collapse_paragraphs) })
                         .await;
                     let _ = this.update(cx, |viewer, cx| {
                         viewer.controls.copy_task = None;
@@ -1205,7 +1204,10 @@ impl Viewer {
             update::DialogAction::Command(command) => {
                 if matches!(
                     command,
-                    update::Command::Defer | update::Command::Download | update::Command::Install
+                    update::Command::Defer
+                        | update::Command::Download
+                        | update::Command::DownloadPage
+                        | update::Command::Install
                 ) {
                     // Dismiss on `self` before calling `update::perform`, because
                     // `session::close_updates_dialog` cannot re-entrantly borrow
@@ -2326,12 +2328,8 @@ impl Viewer {
         if !self.accepts_input() || !update::accepting(cx) {
             return;
         }
-        let targets = match page {
-            Some(page) => self.page_targets_at(page),
-            None => self.page_targets(),
-        };
         let focus = self.focus_state(window, cx);
-        let entries = self.page_menu_entries(targets, focus, cx);
+        let entries = self.page_menu_rows(page, focus, cx);
         let label = text(cx, "contextMenu.pageMenu");
         self.open_menu(
             label,
@@ -2341,6 +2339,31 @@ impl Viewer {
             window,
             cx,
         );
+    }
+
+    fn page_menu_rows(
+        &self,
+        page: Option<usize>,
+        focus: Focus,
+        cx: &App,
+    ) -> Vec<ui::MenuEntry<Choice>> {
+        let targets = match page {
+            Some(page) => self.page_targets_at(page),
+            None => self.page_targets(),
+        };
+        let mut entries = self.page_menu_entries(targets, focus, cx);
+        if page.is_some() && !focus.pdf && !entries.is_empty() {
+            // A DjVu page has no menu of its own when no text is selected.
+            let copy = ui::MenuItem::new(
+                Choice::Canvas(CanvasChoice::CopySelection),
+                text(cx, "contextMenu.copyTextToClipboard"),
+            )
+            .shortcut(Action::Copy.hint())
+            .disabled(true);
+            entries.insert(0, ui::MenuEntry::Separator);
+            entries.insert(0, copy.into());
+        }
+        entries
     }
 
     pub(super) fn dispatch(
@@ -2533,15 +2556,9 @@ impl Viewer {
                 } else if self.focus.is_focused(window)
                     && !self.select_all_annotations(cx)
                     && let Some(document) = &mut self.document
+                    && document.text.select_all_document(document.pages.len())
                 {
-                    let selected = if matches!(document.source, Source::Pdf(_)) {
-                        document.text.select_all_document(document.pages.len())
-                    } else {
-                        document.text.select_all()
-                    };
-                    if selected {
-                        self.input("select-all", json!({}));
-                    }
+                    self.input("select-all", json!({}));
                 }
             }
             Find => self.focus_search(window, cx),
@@ -3250,6 +3267,94 @@ fn portioned_copy_reports_failure_even_if_tiles_change(cx: &mut gpui::TestAppCon
     });
     cx.run_until_parked();
     cx.read(|cx| assert!(view.read(cx).controls.copy_notice.is_some()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn the_text_of_a_djvu_is_copied_from_its_page_menu(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = super::tab::tests::editable_tab("copy-djvu", cx);
+    let at = |viewer: &Viewer, x: f64, y: f64| {
+        // From the page's top left, in its own pixels.
+        let place = viewer.document.as_ref().unwrap().text.placement(1).unwrap();
+        let [a, _, _, d, e, f] = place.matrix;
+        gpui::point(
+            gpui::px((a * x + e) as f32),
+            gpui::px((d * (1600. - y) + f) as f32),
+        )
+    };
+    view.update_in(cx, |viewer, _, cx| viewer.become_djvu_for_test(cx));
+    cx.run_until_parked();
+    view.update_in(cx, |viewer, window, cx| {
+        // A page without text: the pointer stays plain and Copy is there, but off.
+        let text = &mut viewer.document.as_mut().unwrap().text;
+        text.answer_djvu_for_test(
+            1,
+            json!({"text": "", "pageWidth": 1200, "pageHeight": 1600, "zones": []}),
+        );
+        let blank = at(viewer, 150., 120.);
+        let text = &viewer.document.as_ref().unwrap().text;
+        assert_eq!(text.cursor(blank), gpui::CursorStyle::Arrow);
+        let focus = viewer.focus_state(window, cx);
+        let copy = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("contextMenu.copyTextToClipboard")
+            .to_owned();
+        let rows = viewer.page_menu_rows(Some(1), focus, cx);
+        assert!(
+            matches!(&rows[0], ui::MenuEntry::Item(row) if row.label.as_ref() == copy.as_str())
+        );
+        viewer.canvas_context_menu(blank, window, cx);
+        assert!(viewer.controls.menu_open(cx));
+        assert!(!viewer.controls.choices(cx).contains(&"copy-selection"));
+
+        let word = |line: u32, text: &str, x: u32, y: u32| {
+            json!({"type": "word", "lineId": line, "text": text,
+                "xmin": x, "ymin": y, "xmax": x + 100, "ymax": y + 40})
+        };
+        let text = &mut viewer.document.as_mut().unwrap().text;
+        text.answer_djvu_for_test(
+            1,
+            json!({"text": "Good\nmorning", "pageWidth": 1200, "pageHeight": 1600,
+                "zones": [word(0, "Good", 100, 1460), word(1, "morning", 100, 1400)]}),
+        );
+        let (first, last) = (at(viewer, 110., 120.), at(viewer, 190., 180.));
+        let text = &mut viewer.document.as_mut().unwrap().text;
+        assert_eq!(text.cursor(first), gpui::CursorStyle::IBeam);
+        text.begin(first, 1);
+        text.extend(last);
+        text.end();
+        viewer.canvas_context_menu(first, window, cx);
+        assert_eq!(
+            viewer.controls.choices(cx),
+            [
+                "copy-selection",
+                "copy-selection-paragraphs",
+                "copy-selection-with-page"
+            ]
+        );
+    });
+    for (choice, expected) in [
+        (CanvasChoice::CopySelection, "Good\nmorning"),
+        (CanvasChoice::CopySelectionParagraphs, "Good morning"),
+        (CanvasChoice::CopySelectionWithPage, "Good morning (p. 1)"),
+    ] {
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.run_canvas_choice(choice, window, cx);
+        });
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some(expected));
+    }
+    // Select All takes the page's text.
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.document.as_mut().unwrap().text.clear();
+        viewer.focus.focus(window, cx);
+        let document = viewer.document.as_ref().map(|document| document.id);
+        viewer.dispatch(Action::SelectAll, Origin::Keyboard, document, window, cx);
+        assert_eq!(viewer.selected_text_for_test(), "Good\nmorning");
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }
 
