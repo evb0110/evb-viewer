@@ -1,0 +1,42 @@
+desktop/src/store/installed/next.rs
+  s_43a584262b707a::t_cc7081d52ba9da 624-625,947-949
+desktop/src/store/publication.rs
+  s_43a584262b707a::t_cc7081d52ba9da 334,340,349,372-379,393,396-397,404-405,417-420,454,471,475,539,612-617,631-634
+desktop/src/store/fsio.rs
+  s_43a584262b707a::t_cc7081d52ba9da 81-87,99-125
+  s_43a584262b707a::t_4bcb28206f8a66 88-95,144-147
+desktop/src/store/replace.rs
+  s_43a584262b707a::t_cc7081d52ba9da 315-318,391-392,414,570-571,595,598-600,644,727
+desktop/src/output/publication.rs
+  s_43a584262b707a::t_cc7081d52ba9da 401,477,488,497,500-505
+desktop/src/output/publication/tests.rs
+  s_43a584262b707a::t_541e0685346ad6 1668-1701
+desktop/src/pilot_edit/tests.rs
+  s_43a584262b707a::t_541e0685346ad6 678-679,2976,3412-3425
+desktop/src/stable_import.rs
+  s_43a584262b707a::t_cc7081d52ba9da 1797
+desktop/src/store/directory.rs
+  s_43a584262b707a::t_4bcb28206f8a66 1285-1292
+  s_43a584262b707a::t_cc7081d52ba9da 1987-1988,1991,1994,2399-2400
+desktop/src/store/installed/left_out.rs
+  s_43a584262b707a::t_cc7081d52ba9da 278-279
+desktop/src/store/tests.rs
+  s_43a584262b707a::t_541e0685346ad6 2242,2254-2267,2271-2421
+  ai_agent 2243-2253,2268-2270
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "ef6640efee834e7bde9b64073455df3f37f43824",
+  "prompts": {},
+  "sessions": {
+    "s_43a584262b707a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fa395f50-499c-4f72-bfb7-cff664c0a17e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
