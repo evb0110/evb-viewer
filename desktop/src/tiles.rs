@@ -185,7 +185,7 @@ pub fn leading_edge_grid(
 
 /// Whether the union of axis-aligned tile rectangles `[x, y, w, h]` covers every
 /// pixel of `target` `[x0, y0, x1, y1]`.
-fn rects_cover_box(rects: &[[u32; 4]], target: [u64; 4]) -> bool {
+pub(crate) fn rects_cover_box(rects: &[[u32; 4]], target: [u64; 4]) -> bool {
     let [tx0, ty0, tx1, ty1] = target;
     if tx0 >= tx1 || ty0 >= ty1 {
         return true;

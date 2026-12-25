@@ -358,15 +358,34 @@ impl Viewer {
                 } else {
                     "blank"
                 };
-                // The size of the sharpest picture shown, against the page's own size now.
-                let drawn = keys
-                    .iter()
+                // How sharp the page is: the size of the pictures that fill its visible part,
+                // against its own size now. Sharper ones that leave a gap do not count.
+                let size = |key: &TileKey| f64::from(key.raster.0.max(key.raster.1));
+                let mut shown: Vec<_> = (keys.iter())
                     .filter(|key| key.page as usize == page.page)
-                    .map(|key| f64::from(key.raster.0.max(key.raster.1)))
-                    .fold(0.0, f64::max)
-                    / f64::from(width.max(height));
+                    .collect();
+                shown.sort_by(|a, b| size(b).total_cmp(&size(a)));
+                let mut rects = Vec::new();
+                let filled = shown.iter().find(|key| {
+                    let across = f64::from(width) / f64::from(key.raster.0.max(1));
+                    let down = f64::from(height) / f64::from(key.raster.1.max(1));
+                    let [kx, ky, kw, kh] = key.rect.map(f64::from);
+                    let (x0, y0) = ((kx * across).floor(), (ky * down).floor());
+                    let (x1, y1) = (((kx + kw) * across).ceil(), ((ky + kh) * down).ceil());
+                    rects.push([x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32]);
+                    let part = [
+                        visible[0].max(0) as u64,
+                        visible[1].max(0) as u64,
+                        visible[2].min(i64::from(width)) as u64,
+                        visible[3].min(i64::from(height)) as u64,
+                    ];
+                    tiles::rects_cover_box(&rects, part)
+                });
+                let drawn = filled.map_or(0.0, |key| size(key)) / f64::from(width.max(height));
+                let sharpest =
+                    shown.first().map_or(0.0, |key| size(key)) / f64::from(width.max(height));
                 pages.push(json!({"page":page.page,"rect":[x+left,y+top,width,height],
-                    "state":state,"drawn":drawn}));
+                    "state":state,"drawn":drawn,"sharpest":sharpest}));
             }
         }
         let size = window.viewport_size();
