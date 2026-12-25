@@ -2328,7 +2328,7 @@ export default {
         checkForUpdates: 'Controleren op updates',
         assistantPanel: 'EVB Assistant',
         assistantPanelDescription:
-            'Stel vragen over het geopende document. Vereist Codex, Claude of Pi op deze computer en uw eigen account, dat voor het gebruik betaalt. Pagina’s die nodig zijn voor een antwoord worden naar die aanbieder gestuurd. Al het andere in EVB Viewer werkt zonder.',
+            'Stel vragen over het geopende document. Vereist Codex, Claude of Pi op deze computer en uw eigen account, dat voor het gebruik betaalt. Pagina’s die nodig zijn voor een antwoord worden naar die provider gestuurd. Al het andere in EVB Viewer werkt zonder.',
         assistantPanelToggle: 'Assistent tonen',
         assistantPanelStatusEnabled: 'Assistentpaneel is beschikbaar',
         assistantPanelStatusDisabled: 'Assistentpaneel is verborgen',

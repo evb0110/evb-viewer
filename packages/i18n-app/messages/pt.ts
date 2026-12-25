@@ -2780,7 +2780,7 @@ export default {
             historyFileChanged: 'O ficheiro foi alterado ou movido fora da aplicação. Utilize «Guardar como» e tente novamente.',
             bookmarkDepth: 'Os marcadores não podem ter mais de {limit} níveis.',
             update: 'Não foi possível alterar esta anotação.',
-            history: 'Não foi possível anular ou refazer esta alteração.',
+            history: 'Não foi possível desfazer ou refazer esta alteração.',
             draftKept: 'Não foi possível guardar a nota. O seu rascunho foi conservado.',
             bookmarks: 'Não foi possível editar os marcadores.',
             pageLabels: 'Não foi possível editar as etiquetas de página.',

@@ -2122,7 +2122,7 @@ export default {
         targetSelectedPages: 'Cible : pages sélectionnées {range}.',
         targetAllPages: 'Cible : toutes les pages ({count}).',
         targetUnavailableNonContiguous: 'Sélectionnez des pages qui se suivent, sans interruption.',
-        targetNone: 'Cible : aucune. Saisissez une plage ou sélectionnez des miniatures contiguës.',
+        targetNone: 'Cible : aucune. Saisissez une plage ou sélectionnez des vignettes contiguës.',
         pageWord: plural({
             one: 'page',
             other: 'pages',

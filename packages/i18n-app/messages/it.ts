@@ -2325,7 +2325,7 @@ export default {
         checkForUpdates: 'Controlla aggiornamenti',
         assistantPanel: 'EVB Assistant',
         assistantPanelDescription:
-            'Fai domande sul documento aperto. Servono Codex, Claude o Pi su questo computer e il tuo account, che paga l’utilizzo. Le pagine necessarie per una risposta vengono inviate a quel fornitore. Tutto il resto in EVB Viewer funziona senza.',
+            'Fai domande sul documento aperto. Servono Codex, Claude o Pi su questo computer e il tuo account, che paga l’utilizzo. Le pagine necessarie per una risposta vengono inviate a quel provider. Tutto il resto in EVB Viewer funziona senza.',
         assistantPanelToggle: 'Mostra l’assistente',
         assistantPanelStatusEnabled: 'Il pannello dell’assistente è disponibile',
         assistantPanelStatusDisabled: 'Il pannello dell’assistente è nascosto',
@@ -2770,7 +2770,7 @@ export default {
             historyFileChanged: 'Il file è stato modificato o spostato fuori dall’app. Usa «Salva con nome» e riprova.',
             bookmarkDepth: 'I segnalibri non possono avere più di {limit} livelli.',
             update: 'Impossibile aggiornare questa annotazione.',
-            history: 'Impossibile annullare o ripetere questa modifica.',
+            history: 'Impossibile annullare o ripristinare questa modifica.',
             draftKept: 'Impossibile salvare la nota. La tua bozza è stata conservata.',
             bookmarks: 'Impossibile modificare i segnalibri.',
             pageLabels: 'Impossibile modificare le etichette delle pagine.',
