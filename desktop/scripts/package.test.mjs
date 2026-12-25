@@ -790,6 +790,13 @@ test('setup ends only an MCP proxy of its own app, and only when nothing else ru
     const legacy = `\\${proxy.match(/SUFFIX: &str = "([^"]+)"/u)[1].replaceAll('/', '\\')}`;
     for (const macros of setupMacros()) {
         const running = macros.evbClearFunctions.match(/Function \$\{UN\}evbIsRunning[\s\S]*?FunctionEnd/u)[0];
+        // A failed look at the processes means open, also for the folders asked about.
+        const open = (indent) => `\n${indent}!if "\${UN}" == ""\n${indent}  StrCpy $evbHere "true"\n${indent}!endif\n`;
+        inOrder(running, [
+            '${nsProcess::FindProcess}',
+            `\${if} $1 != 603\n          StrCpy $7 "true"${open(' '.repeat(10))}`,
+            `\${if} $9 = 0\n        StrCpy $7 "true"${open(' '.repeat(8))}`,
+        ]);
         inOrder(running, [
             'OpenProcess(i 0x101001, i 0, i r3) p .r5',
             'QueryFullProcessImageNameW(p r5',

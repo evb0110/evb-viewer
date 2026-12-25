@@ -423,6 +423,13 @@
       !endif
       ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $1
       ${if} $1 != 0
+        ; 603: there is no such process. Every other answer (604 to 608) is a failed look.
+        ${if} $1 != 603
+          StrCpy $7 "true"
+          !if "${UN}" == ""
+            StrCpy $evbHere "true"
+          !endif
+        ${endIf}
         ${ExitDo}
       ${endIf}
       IntOp $0 $0 + 1
@@ -436,6 +443,9 @@
       System::Call 'kernel32::Process32FirstW(p r1, p r2) i .r9'
       ${if} $9 = 0
         StrCpy $7 "true"
+        !if "${UN}" == ""
+          StrCpy $evbHere "true"
+        !endif
       ${endIf}
       ${DoWhile} $9 <> 0
         System::Call '*$2(i, i, i .r3, i, i, i, i, i, i, &w260 .r4)'
