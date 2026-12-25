@@ -55,11 +55,13 @@ impl<'a> Rasters<'a> {
         }
     }
 }
-pub fn analyze(
+/// `raster` reads a page on the calling thread; what it returns draws the page
+/// in a page worker.
+pub fn analyze<D: FnOnce() -> Result<Vec<u8>, String> + Send>(
     host: &impl Host,
     pages: &[Page],
     canvas: Option<DocumentCanvas>,
-    mut raster: impl FnMut(&Page, bool) -> ResultJob<Vec<u8>>,
+    mut raster: impl FnMut(&Page, bool) -> ResultJob<D>,
     mut progress: impl FnMut(usize) -> ResultJob<()>,
 ) -> ResultJob<Vec<Value>> {
     validate_document_canvas(canvas)?;
@@ -96,14 +98,14 @@ pub fn analyze(
                 while iter.peek().is_some() {
                     let concurrency = host.workers().clamp(1, 8);
                     let batch: Vec<_> = iter.by_ref().take(concurrency).collect();
-                    enum Prepared {
+                    enum Prepared<D> {
                         Ready(Option<Box<PageResultMetadata>>),
                         Classify {
                             key: String,
                             page_index: usize,
                             alternate: bool,
                             document_prior: Option<crate::split::DocumentPrior>,
-                            input: Vec<u8>,
+                            draw: D,
                         },
                     }
                     let mut prepared = Vec::with_capacity(batch.len());
@@ -134,19 +136,19 @@ pub fn analyze(
                             prepared.push(Prepared::Ready(Some(Box::new(m))));
                         } else {
                             match raster(page, alternate) {
-                                Ok(input) => prepared.push(Prepared::Classify {
+                                Ok(draw) => prepared.push(Prepared::Classify {
                                     key,
                                     page_index: job.index,
                                     alternate,
                                     document_prior: job.document_prior,
-                                    input,
+                                    draw,
                                 }),
                                 Err(_) if alternate => prepared.push(Prepared::Ready(None)),
                                 Err(error) => return Err(error),
                             }
                         }
                     }
-                    let classify_one = |item: Prepared| -> Result<
+                    let classify_one = |item: Prepared<D>| -> Result<
                         (Option<String>, Option<PageResultMetadata>),
                         String,
                     > {
@@ -157,8 +159,13 @@ pub fn analyze(
                                 page_index,
                                 alternate,
                                 document_prior,
-                                input,
+                                draw,
                             } => {
+                                let input = match draw() {
+                                    Ok(input) => input,
+                                    Err(_) if alternate => return Ok((None, None)),
+                                    Err(error) => return Err(error),
+                                };
                                 let page = &pages[page_index];
                                 let options = if alternate {
                                     &page

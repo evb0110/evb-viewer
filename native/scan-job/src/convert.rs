@@ -2,7 +2,9 @@ use crate::{
     detect, export, policy::*, source::*, ConvertOptions, PreviewStage, Report, Result, Summary,
     WINDOW,
 };
-use evb_native_support::{job::Host, NativeError, NativeErrorEnvelope};
+use evb_native_support::{
+    batch::decoded_batch_budget, job::Host, NativeError, NativeErrorEnvelope,
+};
 use evb_pdf_page_ops::ScanSource;
 use evb_scan_cleanup::{
     ink_consistency::PageInkConsistencyContext,
@@ -72,8 +74,8 @@ fn trusted_mask(
 
 struct PageRasters {
     analysis_dpi: u32,
-    input: Vec<u8>,
-    canonical: Option<Vec<u8>>,
+    input: Raster,
+    canonical: Option<Raster>,
     layers: Option<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -99,6 +101,16 @@ enum BatchWork<'a> {
 }
 
 type TrustedMask = Option<(Vec<u8>, usize)>;
+
+/// The page size that fits one worker's share of the memory allowance.
+const WORKER_PIXELS: u64 = 16_000_000;
+
+/// Pixels that a batch with a larger page may hold. The engine admits one
+/// worker per 384 MiB, so a larger page takes the shares it needs.
+fn large_batch_pixels(memory_mb: Option<usize>) -> u64 {
+    let shares = memory_mb.unwrap_or(0).saturating_sub(256) / 384;
+    WORKER_PIXELS * shares as u64
+}
 
 fn fetch_page_rasters(
     source: &mut ScanSource<'_>,
@@ -174,6 +186,9 @@ fn render_and_export_page(
     let n = index + 1;
     let key = format!("page-{n}");
     let settings = &options.settings;
+    let draw = |raster: Raster| raster.draw().map_err(|error| sendable(error.into()));
+    let input = draw(input)?;
+    let canonical = canonical.map(draw).transpose()?;
     let rasters = Rasters {
         input: &input,
         analysis: Some(canonical.as_deref().unwrap_or(&input)),
@@ -355,7 +370,8 @@ impl<H: Host> Conversion<'_, '_, H> {
             p.options.dpi as u32,
             media,
             p.options.max_pixels,
-        )?;
+        )?
+        .draw()?;
         if self.options.preview_stage == Some(PreviewStage::Raw) {
             let raw = decode_image_bytes(&input, ANALYSIS, EDGE as u32)?;
             let bytes = png::encode_rgb(&raw.rgb)?;
@@ -372,7 +388,7 @@ impl<H: Host> Conversion<'_, '_, H> {
             }));
         }
         let canonical = if p.options.dpi != a as f64 {
-            Some(raster(&mut self.source, s, n as u32, a, media, ANALYSIS)?)
+            Some(raster(&mut self.source, s, n as u32, a, media, ANALYSIS)?.draw()?)
         } else {
             None
         };
@@ -416,7 +432,7 @@ impl<H: Host> Conversion<'_, '_, H> {
                 );
                 if let Some(tile) = job::detail(p, base, &input, viewport, dpi, |geometry| {
                     let r = &geometry.source_crop;
-                    region(
+                    Ok(region(
                         &self.source,
                         n as u32,
                         view,
@@ -431,7 +447,8 @@ impl<H: Host> Conversion<'_, '_, H> {
                             r.height_px as u64,
                         ),
                         media && s.media.is_some(),
-                    )
+                    )?
+                    .draw()?)
                 })? {
                     *base = tile;
                 }
@@ -896,14 +913,15 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                 window,
                 canvas,
                 |p, _| {
-                    raster(
+                    let page = raster(
                         &mut conversion.source,
                         &conversion.sheets[p.index],
                         p.index as u32 + 1,
                         p.options.dpi as u32,
                         conversion.records[p.index]["alternateView"] == true,
                         ANALYSIS,
-                    )
+                    )?;
+                    Ok(move || page.draw())
                 },
                 |c| {
                     Ok(host.progress_detail(analyzed + c as u32, total, Some("analyzing"), None)?)
@@ -921,6 +939,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             options.preview.is_some() && options.preview_stage == Some(PreviewStage::Raw);
         let mut samples = Vec::with_capacity(window.len());
         let mut cached_masks: Vec<Option<TrustedMask>> = Vec::with_capacity(window.len());
+        // Ink calibration reads every mask of the window first. Keep those that
+        // fit in memory; a page decodes its mask again if it was not kept.
+        let mut mask_budget = decoded_batch_budget(host.memory_mb());
         for p in window {
             let (sample, cached_mask) = if !lossless
                 && !raw_only
@@ -940,7 +961,12 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                     Some((mask, width)) => job::sample(&p.options, mask, *width)?,
                     None => None,
                 };
-                (sample, Some(fetched))
+                let size = fetched.as_ref().map_or(0, |(mask, _)| mask.len() as u64);
+                let kept = size <= mask_budget;
+                if kept {
+                    mask_budget -= size;
+                }
+                (sample, kept.then_some(fetched))
             } else {
                 (None, None)
             };
@@ -1055,12 +1081,15 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             // Bounded page-level parallelism: keep ScanSource and Host on the
             // calling thread while overlapping full-page render + PDF export
             // across pages within a pixel-aware memory budget.
+            let large_pixels = large_batch_pixels(host.memory_mb());
             let mut pos = 0usize;
             while pos < window.len() {
                 let workers = host.workers().clamp(1, 4);
                 let mut batch = Vec::with_capacity(workers);
                 let mut batch_limit = workers;
                 let mut render_count = 0usize;
+                let mut pixels = 0u64;
+                let mut large = false;
                 for idx in pos..(pos + workers).min(window.len()) {
                     let p = &window[idx];
                     let index = p.index;
@@ -1068,12 +1097,15 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                     let media = conversion.records[index]["alternateView"] == true;
                     // A low-resolution cover can precede large or dewarped pages.
                     let (pw, ph) = dimensions(physical(s.view(media)), p.options.dpi as u32);
-                    if pw.saturating_mul(ph) > 16_000_000 {
-                        batch_limit = 1;
-                    } else if p.options.dewarp.is_some() || p.options.experimental.auto_dewarp {
-                        batch_limit = batch_limit.min(2);
+                    let size = pw.saturating_mul(ph);
+                    pixels = pixels.saturating_add(size);
+                    large |= size > WORKER_PIXELS;
+                    if p.options.dewarp.is_some() || p.options.experimental.auto_dewarp {
+                        batch_limit = batch_limit.min(if large { 1 } else { 2 });
                     }
-                    if batch.len() >= batch_limit {
+                    if batch.len() >= batch_limit
+                        || (!batch.is_empty() && large && pixels > large_pixels)
+                    {
                         break;
                     }
                     let key = format!("page-{}", index + 1);
@@ -1188,4 +1220,20 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         per_page_stream_sizes,
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_pages_share_a_batch_only_within_the_memory_allowance() {
+        // An A5 page at 600 dpi.
+        let page = 3_496 * 4_960;
+        assert!(page > WORKER_PIXELS);
+        assert!(2 * page > large_batch_pixels(None));
+        assert!(2 * page > large_batch_pixels(Some(1024)));
+        assert!(2 * page <= large_batch_pixels(Some(2048)));
+        assert!(4 * page <= large_batch_pixels(Some(4096)));
+    }
 }

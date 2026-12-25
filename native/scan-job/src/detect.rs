@@ -161,14 +161,15 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
                 } else {
                     p.options.dpi
                 };
-                raster(
+                let page = raster(
                     &mut source,
                     &sheets[p.index],
                     p.index as u32 + 1,
                     dpi as u32,
                     alt,
                     crate::policy::ANALYSIS,
-                )
+                )?;
+                Ok(move || page.draw())
             },
             |done| Ok(host.progress((base + done) as u32, count)?),
         )?;
