@@ -408,7 +408,9 @@ impl Viewer {
                 }
                 let Ok(geometry) = result else {
                     viewer.dismiss(window, cx);
-                    viewer.editor.feedback_key("errors.pageOps.crop");
+                    viewer
+                        .editor
+                        .feedback_unchanged("errors.pageOps.crop", None);
                     return;
                 };
                 let margins_pt = geometry
