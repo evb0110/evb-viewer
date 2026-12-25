@@ -759,7 +759,7 @@ fn an_administrator_gets_the_image_of_the_release_after_the_quit() {
     // word about a failure.
     let mut app = start("0.1.630");
     let report = app.startup_report().unwrap();
-    assert_eq!((report.legacy, report.previous_handoff), (None, None));
+    assert!(report.legacy.is_none() && report.previous_handoff.is_none());
     let check = app.check().unwrap();
     assert_eq!(app.finish(check.run()), Event::Available);
     drop(app);
@@ -768,7 +768,7 @@ fn an_administrator_gets_the_image_of_the_release_after_the_quit() {
     *probe.obstacle.lock().unwrap() = None;
     let mut app = start(VERSION);
     let report = app.startup_report().unwrap();
-    assert_eq!((report.legacy, report.previous_handoff), (None, None));
+    assert!(report.legacy.is_none() && report.previous_handoff.is_none());
     let check = app.check().unwrap();
     assert!(matches!(app.finish(check.run()), Event::UpToDate(_)));
 }
