@@ -596,6 +596,7 @@ pub fn run(
     mut options: Options,
     window_size: Option<(f32, f32)>,
     mut paths: Vec<PathBuf>,
+    unknown_switches: Vec<String>,
     reader_teardown: Option<u32>,
 ) -> Result<(), startup::Failure> {
     let (mut tx, mut rx) = mpsc::channel(16);
@@ -616,6 +617,10 @@ pub fn run(
         crate::app_log::init_default();
         profile = Some(dir);
         owner = Some(instance);
+    }
+    // Only now is there a log: an app started from the desktop has no console.
+    for name in unknown_switches {
+        stderr_line!("evb-viewer-next: unknown option {name}");
     }
     let stable_import = profile
         .as_deref()
