@@ -947,7 +947,8 @@ impl Settings {
         // the user at startup (W24; D29 keeps Next's profile separate from Electron's).
         match quarantine_corrupt_file(file) {
             Ok(quarantined) => {
-                let data = json!({ "version": VERSION });
+                // The user may have switched the count off in the damaged file.
+                let data = json!({ "version": VERSION, "usageCountEnabled": false });
                 let default_bytes = serde_json::to_vec_pretty(&data).expect("settings object");
                 let (saved, error, error_detail) = match fsio::write_atomic(file, &default_bytes) {
                     Ok(()) => (Some(default_bytes), None, None),
@@ -1590,6 +1591,9 @@ mod tests {
                 "quarantined settings must start writable on defaults (W24)"
             );
             assert!(recovered.error.is_none());
+            assert!(!recovered.active.usage_count, "no consent can be read");
+            let again = Settings::load(Some(&dir));
+            assert!(!again.active.usage_count, "the next start keeps it off");
             let Some(StartupNotice::Recovered(Some(quarantined))) = recovered.startup_notice else {
                 panic!("expected quarantine startup notice for {bad}");
             };
