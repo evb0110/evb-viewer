@@ -579,6 +579,9 @@ pub struct Preferences {
     pub pen_pressure: PenPressure,
     /// `sidebarWidth`: persisted sidebar width in logical pixels (220..=520, default 272, W34).
     pub sidebar_width: f64,
+    /// `lastOcrLanguages`: the languages of the last OCR started in any file, primary first. Empty
+    /// before the first one.
+    pub ocr_languages: Vec<&'static str>,
     /// `assistantWidth`: persisted assistant panel width in logical pixels (240..=560, default 384, W34).
     pub assistant_width: f64,
     scale: usize,
@@ -686,6 +689,13 @@ impl Preferences {
                 SIDEBAR_WIDTH_MIN,
                 SIDEBAR_WIDTH_MAX,
                 SIDEBAR_WIDTH_DEFAULT,
+            ),
+            ocr_languages: crate::ocr::registry::known(
+                data["lastOcrLanguages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
             ),
             assistant_width: clamp_panel_width(
                 data["assistantWidth"].as_f64(),
@@ -1205,6 +1215,22 @@ impl Settings {
         store.active.suppress_unencrypted_save_notice = true;
         Preferences::migrate(&mut store.data);
         store.data["suppressUnencryptedSaveNotice"] = true.into();
+        store.pending = true;
+        Self::flush(cx);
+    }
+
+    /// The languages of an OCR that started: the next file starts with them.
+    pub fn remember_ocr_languages(languages: &[&'static str], cx: &mut App) {
+        let store = cx.global_mut::<Self>();
+        if store.active.ocr_languages == languages {
+            return;
+        }
+        store.active.ocr_languages = languages.to_vec();
+        if !store.writable {
+            return;
+        }
+        Preferences::migrate(&mut store.data);
+        store.data["lastOcrLanguages"] = languages.into();
         store.pending = true;
         Self::flush(cx);
     }
@@ -1992,6 +2018,28 @@ mod tests {
         assert_eq!(on_disk["inkThickness"], STROKE_WIDTH_MAX);
         assert_eq!(on_disk["textSize"], TEXT_SIZE_MIN);
         assert_eq!(on_disk["shapeStrokeWidth"], STROKE_WIDTH_MAX);
+    }
+
+    #[gpui::test]
+    fn the_languages_of_the_last_ocr_survive_a_restart(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            assert!(cx.global::<Settings>().active.ocr_languages.is_empty());
+            Settings::remember_ocr_languages(&["rus", "eng"], cx);
+        });
+        cx.run_until_parked();
+        let reloaded = Settings::load(Some(dir.path()));
+        assert_eq!(reloaded.active.ocr_languages, ["rus", "eng"]);
+
+        // A list written by hand or by another version keeps what this one can read.
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"lastOcrLanguages": ["deu", "xxx", 7, "deu", "fra", "ita", "spa", "eng"]}"#,
+        )
+        .unwrap();
+        let odd = Settings::load(Some(dir.path()));
+        assert_eq!(odd.active.ocr_languages, ["deu", "fra", "ita", "spa"]);
     }
 
     #[gpui::test]

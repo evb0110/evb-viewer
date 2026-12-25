@@ -29,7 +29,10 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement as _;
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::{
+    cmp::Ordering,
+    path::{Path, PathBuf},
+};
 
 pub(super) const COMBINE_NARROW_WIDTH: f32 = 520.0;
 
@@ -41,6 +44,8 @@ pub(in crate::viewport) struct CombineFile {
     pub name: String,
     pub size: u64,
     pub is_image: bool,
+    /// Sent by the file manager, in no useful order.
+    sent: bool,
 }
 
 /// A generated PDF ready to open.
@@ -48,7 +53,7 @@ pub(in crate::viewport) struct CombinedResult {
     edits: PilotEdit,
     name: PathBuf,
     pages: u64,
-    source_text_not_preserved: bool,
+    text_lost: Vec<combine::LostText>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +72,8 @@ pub(in crate::viewport) struct CombinePage {
     running: Option<(Stop, u32, u32)>,
     /// Selected row index for keyboard reordering (`Alt+Up`/`Alt+Down`) and removal (`Delete`).
     selected: Option<usize>,
+    /// The user moved a row, so the order is theirs now.
+    reordered: bool,
     /// Pointer drag-to-reorder source index.
     drag_from: Option<usize>,
     /// Polite status announcement for assistive tech after reordering.
@@ -104,15 +111,47 @@ fn icon_svg(name: &str, size: f32, color: Hsla) -> Option<gpui::Svg> {
     })
 }
 
-fn is_image_path(path: &Path) -> bool {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    matches!(
-        ext.as_deref(),
-        Some("png" | "jpg" | "jpeg" | "tif" | "tiff" | "webp" | "gif" | "bmp")
-    )
+/// Text order in which 2 comes before 10.
+fn natural(a: &str, b: &str) -> Ordering {
+    let (a, b) = (a.to_lowercase(), b.to_lowercase());
+    let (mut a, mut b) = (a.as_str(), b.as_str());
+    let digits = |text: &str| {
+        text.find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(text.len())
+    };
+    loop {
+        let (m, n) = (digits(a), digits(b));
+        let order = if m > 0 && n > 0 {
+            let (x, y) = (
+                a[..m].trim_start_matches('0'),
+                b[..n].trim_start_matches('0'),
+            );
+            (a, b) = (&a[m..], &b[n..]);
+            x.len().cmp(&y.len()).then_with(|| x.cmp(y))
+        } else {
+            let (mut x, mut y) = (a.chars(), b.chars());
+            let (first, second) = (x.next(), y.next());
+            if first.is_none() && second.is_none() {
+                return Ordering::Equal;
+            }
+            (a, b) = (x.as_str(), y.as_str());
+            first.cmp(&second)
+        };
+        if order.is_ne() {
+            return order;
+        }
+    }
+}
+
+/// `scan.png` comes before `scan 2.png`, so the ending counts last.
+fn by_name(a: &Path, b: &Path) -> Ordering {
+    let stem = |path: &Path| {
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    natural(&stem(a), &stem(b)).then_with(|| a.cmp(b))
 }
 
 impl CombinePage {
@@ -128,6 +167,7 @@ impl CombinePage {
             match_widths: true,
             running: None,
             selected: None,
+            reordered: false,
             drag_from: None,
             announcement: None,
             notice: None,
@@ -135,6 +175,20 @@ impl CombinePage {
             scroll: ScrollHandle::new(),
             list_floor: None,
         }
+    }
+
+    /// The page as it opens in another window. Only an idle page moves.
+    pub(super) fn moved(&self) -> Self {
+        let mut page = Self::new();
+        page.files = self.files.clone();
+        page.next_id = self.next_id;
+        page.match_widths = self.match_widths;
+        page.selected = self.selected;
+        page.reordered = self.reordered;
+        // The toast keeps its id, so the next one cannot take over its countdown.
+        page.notice = self.notice.clone();
+        page.next_notice_seq = self.next_notice_seq;
+        page
     }
 
     pub(super) fn has_files(&self) -> bool {
@@ -179,6 +233,7 @@ impl CombinePage {
         if self.is_busy() {
             return 0;
         }
+        self.reordered &= !self.files.is_empty();
         let mut skipped = 0usize;
         for path in paths {
             let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -195,10 +250,11 @@ impl CombinePage {
             self.next_id += 1;
             self.files.push(CombineFile {
                 id,
-                is_image: is_image_path(&path),
+                is_image: crate::pilot_edit::combine::is_image(&path),
                 path,
                 name,
                 size,
+                sent: false,
             });
         }
         if skipped > 0 {
@@ -207,6 +263,40 @@ impl CombinePage {
         if self.selected.is_none() && !self.files.is_empty() {
             self.selected = Some(0);
         }
+        skipped
+    }
+
+    /// Adds files the file manager sent. It starts one process for each, and they arrive in any order,
+    /// so these rows go by name among themselves. Rows the user added keep their places.
+    fn add_sent(&mut self, paths: Vec<PathBuf>, strings: &Strings) -> usize {
+        let before = self.files.len();
+        let skipped = self.add_paths(paths, strings);
+        for file in &mut self.files[before..] {
+            file.sent = true;
+        }
+        if self.reordered {
+            return skipped;
+        }
+        // The user can be choosing or dragging a row while more arrive.
+        let id = |row: Option<usize>, files: &[CombineFile]| Some(files.get(row?)?.id);
+        let selected = id(self.selected, &self.files);
+        let dragged = id(self.drag_from, &self.files);
+        let (rows, mut sent): (Vec<_>, Vec<_>) = self
+            .files
+            .iter()
+            .cloned()
+            .enumerate()
+            .filter(|(_, file)| file.sent)
+            .unzip();
+        sent.sort_by(|a, b| by_name(&a.path, &b.path));
+        for (row, file) in rows.into_iter().zip(sent) {
+            self.files[row] = file;
+        }
+        let row = |id: Option<u64>| {
+            let id = id?;
+            self.files.iter().position(|file| file.id == id)
+        };
+        (self.selected, self.drag_from) = (row(selected), row(dragged));
         skipped
     }
 
@@ -242,6 +332,7 @@ impl CombinePage {
         let item = self.files.remove(from);
         let name = item.name.clone();
         self.files.insert(to, item);
+        self.reordered = true;
         self.selected = Some(to);
         self.announcement = Some(
             strings
@@ -254,12 +345,32 @@ impl CombinePage {
     }
 
     #[cfg(test)]
-    pub(super) fn file_names(&self) -> Vec<String> {
+    pub(in crate::viewport) fn file_names(&self) -> Vec<String> {
         self.files.iter().map(|f| f.name.clone()).collect()
     }
 }
 
 impl Viewer {
+    #[cfg(test)]
+    pub(crate) fn queue_combine_for_test(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.combine_add_paths(paths, cx);
+    }
+
+    /// The files the Combine page lists; empty without one.
+    #[cfg(test)]
+    pub(crate) fn combine_names_for_test(&self) -> Vec<String> {
+        self.controls
+            .combine_page
+            .as_ref()
+            .map(CombinePage::file_names)
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_combine_for_test(&mut self, stop: Stop) {
+        self.controls.combine_page.as_mut().unwrap().running = Some((stop, 0, 2));
+    }
+
     pub(crate) fn is_combine_page(&self) -> bool {
         self.controls.combine_page.is_some()
     }
@@ -304,12 +415,26 @@ impl Viewer {
         paths: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        self.combine_add(paths, CombinePage::add_paths, cx);
+    }
+
+    /// Files from outside the app: `CombinePage::add_sent`.
+    pub(crate) fn combine_add_sent(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.combine_add(paths, CombinePage::add_sent, cx);
+    }
+
+    fn combine_add(
+        &mut self,
+        paths: Vec<PathBuf>,
+        add: fn(&mut CombinePage, Vec<PathBuf>, &Strings) -> usize,
+        cx: &mut Context<Self>,
+    ) {
         let strings = cx.global::<Settings>().active.strings.clone();
         let skipped = self
             .controls
             .combine_page
             .as_mut()
-            .map_or(0, |page| page.add_paths(paths, &strings));
+            .map_or(0, |page| add(page, paths, &strings));
         self.record(json!({"event": "combine-files", "skipped": skipped}));
         cx.notify();
     }
@@ -536,7 +661,7 @@ impl Viewer {
                         edits,
                         name,
                         pages,
-                        source_text_not_preserved: combined.source_text_not_preserved,
+                        text_lost: combined.text_lost,
                     })
                 });
             let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
@@ -569,7 +694,7 @@ impl Viewer {
         }
         cx.emit(super::super::TabEvent::OpenDocument {
             document: made,
-            source_text_not_preserved: pending.source_text_not_preserved,
+            text_lost: pending.text_lost,
         });
         cx.notify();
     }
@@ -1510,6 +1635,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_moved_page_keeps_its_notice_and_the_next_one_is_new() {
+        let mut page = CombinePage::new();
+        page.set_notice("first".into(), true);
+        let mut moved = page.moved();
+        assert_eq!(moved.notice, page.notice);
+        moved.set_notice("second".into(), false);
+        assert_ne!(
+            moved.notice.as_ref().map(|notice| notice.seq),
+            page.notice.as_ref().map(|notice| notice.seq)
+        );
+    }
+
+    #[test]
     fn active_run_remains_the_only_queue_mutation_guard() {
         let root = tempfile::tempdir().unwrap();
         let first = root.path().join("a.pdf");
@@ -1537,10 +1675,93 @@ mod tests {
     }
 
     #[test]
+    fn sent_pictures_go_by_name_until_the_user_moves_a_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"picture").unwrap();
+            vec![path]
+        };
+        let strings = Strings::default();
+        let mut page = CombinePage::new();
+        page.add_sent(file("scan 10.png"), &strings);
+        page.add_paths(file("cover.pdf"), &strings);
+        page.add_sent(file("scan 2.png"), &strings);
+        page.drag_from = Some(0);
+        page.add_sent(file("Scan 1.png"), &strings);
+        page.add_sent(file("scan.png"), &strings);
+        assert_eq!(
+            page.file_names(),
+            [
+                "scan.png",
+                "cover.pdf",
+                "Scan 1.png",
+                "scan 2.png",
+                "scan 10.png"
+            ],
+            "the file added by hand stays the second"
+        );
+        assert_eq!(page.selected, Some(4), "the same file stays chosen");
+        assert_eq!(page.drag_from, Some(3), "the same file is dragged");
+
+        assert!(page.move_file(4, 0, &strings));
+        page.add_sent(file("scan 3.png"), &strings);
+        assert_eq!(page.files[0].name, "scan 10.png");
+        assert_eq!(page.files[5].name, "scan 3.png");
+
+        assert!(page.clear_files());
+        page.add_sent(file("b.png"), &strings);
+        page.add_sent(file("a.png"), &strings);
+        assert_eq!(page.file_names(), ["a.png", "b.png"]);
+    }
+
+    #[test]
+    fn a_moved_page_keeps_the_order_the_user_chose() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"picture").unwrap();
+            vec![path]
+        };
+        let strings = Strings::default();
+        let mut page = CombinePage::new();
+        page.add_sent(file("a.png"), &strings);
+        page.add_sent(file("b.png"), &strings);
+        assert!(page.move_file(1, 0, &strings));
+        let mut moved = page.moved();
+        moved.add_sent(file("c.png"), &strings);
+        assert_eq!(moved.file_names(), ["b.png", "a.png", "c.png"]);
+    }
+
+    #[test]
+    fn natural_order_compares_numbers_of_any_length() {
+        let sorted = [
+            "",
+            "1",
+            "2",
+            "007",
+            "10",
+            "99999999999999999999998",
+            "99999999999999999999999",
+            "a",
+            "A1b2",
+            "a1b10",
+            "a01c",
+            "ж",
+        ];
+        for (i, a) in sorted.iter().enumerate() {
+            for (j, b) in sorted.iter().enumerate() {
+                assert_eq!(natural(a, b), i.cmp(&j), "{a:?} {b:?}");
+            }
+        }
+        assert_eq!(natural("01", "1"), Ordering::Equal);
+    }
+
+    #[test]
     fn combine_queue_adds_filters_reorders_removes_and_clears() {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("a.pdf");
-        let b = dir.path().join("b.png");
+        let b = dir.path().join("b.jp2");
         let empty = dir.path().join("empty.pdf");
         let unsupported = dir.path().join("notes.txt");
         std::fs::write(&a, b"%PDF-1.4\n").unwrap();
@@ -1554,7 +1775,7 @@ mod tests {
 
         let skipped = page.add_paths(vec![a, b, empty, unsupported], &strings);
         assert_eq!(skipped, 2, "0-byte and unsupported files must be skipped");
-        assert_eq!(page.file_names(), vec!["a.pdf", "b.png"]);
+        assert_eq!(page.file_names(), vec!["a.pdf", "b.jp2"]);
         assert!(!page.files[0].is_image);
         assert!(page.files[1].is_image);
         assert!(
@@ -1564,11 +1785,11 @@ mod tests {
 
         // Reorder and announce.
         assert!(page.move_file(1, 0, &strings));
-        assert_eq!(page.file_names(), vec!["b.png", "a.pdf"]);
+        assert_eq!(page.file_names(), vec!["b.jp2", "a.pdf"]);
         assert!(
             page.announcement
                 .as_deref()
-                .is_some_and(|s| s.contains("b.png") && s.contains('1')),
+                .is_some_and(|s| s.contains("b.jp2") && s.contains('1')),
             "reorder updates polite status announcement"
         );
 

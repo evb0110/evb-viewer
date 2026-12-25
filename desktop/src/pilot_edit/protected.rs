@@ -4,7 +4,8 @@
 //! document's working revision, marked as the open's own (`open_only`, `evbPreparedOpen`), with the
 //! source as its destination: the source stays as it was until the reader saves, and a copy nobody
 //! edited is neither restored after a crash nor kept when its last view closes. A signed source, or one
-//! whose signatures cannot be read, needs Save As, since a plain Save rewrites the whole file.
+//! whose signatures cannot be read, needs Save As, since a plain Save rewrites the whole file. So does a
+//! source whose repaired copy may lack pages, which the reader is told.
 //!
 //! The password is a trust-boundary value: it lives in a `Secret` that wipes its bytes when dropped,
 //! reaches the engine only on its standard input, and is never logged, stored, drafted or shown.
@@ -17,6 +18,7 @@ use crate::{
             Change, DocumentDirectory, DraftsAfter, Init, Mutation, MutationResult, Name, Source,
         },
         manifest::PreparedOpen,
+        witness,
     },
 };
 use serde_json::{Value, json};
@@ -113,6 +115,7 @@ impl PilotEdit {
         store: &Store,
         password: Option<&Secret>,
     ) -> Result<Unlock, Error> {
+        let version = witness::path_fact(source)?;
         let scratch = Scratch::create()?;
         let mut options = json!({"operation": "decryptFile"});
         if let Some(password) = password.filter(|password| !password.is_empty()) {
@@ -135,7 +138,8 @@ impl PilotEdit {
         match (data["outcome"].as_str(), result.output) {
             (Some("opened"), _) => Ok(Unlock::Plain),
             (Some("rewritten"), Some(output)) => {
-                let edits = Self::from_prepared(source, store, &output, PreparedOpen::Decrypted)?;
+                let edits =
+                    Self::from_prepared(source, version, store, &output, PreparedOpen::Decrypted)?;
                 Ok(Unlock::Opened(Box::new(edits)))
             }
             _ => Err(Error::new("protocol", "Malformed decrypt report")),
@@ -145,13 +149,20 @@ impl PilotEdit {
     /// `normalizePdfAppendBase` at open: the PDF at `source`, whose cross-reference table is damaged,
     /// as its repaired copy in a new store directory. On a worker.
     pub fn repair_open(source: &Path, store: &Store) -> Result<Self, Error> {
-        let (_scratch, repaired) = repaired_copy(source, None, &|| false)?;
-        Self::from_prepared(source, store, &repaired, PreparedOpen::Repaired)
+        let version = witness::path_fact(source)?;
+        let repaired = repaired_copy(source, None, &|| false)?;
+        let kind = if repaired.pages_missing {
+            PreparedOpen::Incomplete
+        } else {
+            PreparedOpen::Repaired
+        };
+        Self::from_prepared(source, version, store, &repaired.path, kind)
     }
 
-    /// A document whose working revision is the open's own copy at `prepared` of `source`.
+    /// A document whose working revision is the open's own copy at `prepared` of `version` of `source`.
     fn from_prepared(
         source: &Path,
+        version: Option<String>,
         store: &Store,
         prepared: &Path,
         kind: PreparedOpen,
@@ -163,6 +174,17 @@ impl PilotEdit {
         let mut directory =
             DocumentDirectory::create(store, Name::File(&name), None, Init::Prepared(source, kind))
                 .map_err(store_error)?;
+        // Another program can replace the file while the engine reads it. A Save would then take the
+        // new one for the version this copy is of. Another file id is another version here, whatever its
+        // size and time.
+        let baseline = directory.snapshot().baseline.clone().unwrap_or_default();
+        if !witness::same(version.as_deref(), Some(&baseline)) {
+            let _ = directory.remove();
+            return Err(Error::new(
+                "revision",
+                "The file changed while it was being opened.",
+            ));
+        }
         let committed = directory.mutate(
             None,
             Mutation {
@@ -178,10 +200,16 @@ impl PilotEdit {
         );
         match committed {
             Ok(MutationResult::Committed(_)) => {
-                // A plain Save rewrites the whole file: a signed original needs Save As.
-                if signed_or_inconclusive(prepared)
-                    && let Err(error) = directory.protect_signed_original(source)
-                {
+                // A plain Save rewrites the whole file: a signed original, or one with pages the copy
+                // may lack, needs Save As.
+                let protected = if matches!(kind, PreparedOpen::Incomplete) {
+                    directory.protect_incomplete_original(source)
+                } else if signed_or_inconclusive(prepared) {
+                    directory.protect_signed_original(source)
+                } else {
+                    Ok(())
+                };
+                if let Err(error) = protected {
                     let _ = directory.remove();
                     return Err(store_error(error));
                 }
@@ -216,6 +244,14 @@ pub fn opens_prepared(code: &str) -> bool {
     matches!(code, "encrypted" | "corrupt-xref")
 }
 
+/// A validated copy, in `scratch` while it is kept.
+pub(super) struct Repaired {
+    pub scratch: Scratch,
+    pub path: PathBuf,
+    /// The input is cut off, or names pages it does not have.
+    pub pages_missing: bool,
+}
+
 /// Rebuilds the structure of `input` into a scratch copy (`conformance-repair`, which keeps object
 /// numbers) and validates it: the engine's structure check passes and its pages read, `pages` of them
 /// when given. Anything else is `validation`, and nothing is written. `stopped` ends it at any point.
@@ -223,24 +259,30 @@ pub(super) fn repaired_copy(
     input: &Path,
     pages: Option<usize>,
     stopped: &dyn Fn() -> bool,
-) -> Result<(Scratch, PathBuf), Error> {
+) -> Result<Repaired, Error> {
     let scratch = Scratch::create()?;
     let job = json!({"kind": "pdf-structure", "options": {"kind": "conformance-repair"}});
-    let repaired = engine::run_cancellable(&[input], &scratch, job, stopped, |_, _| {})?
+    let result = engine::run_cancellable(&[input], &scratch, job, stopped, |_, _| {})?;
+    let pages_missing = result.report["pagesMissing"] == true;
+    let path = result
         .output
         .ok_or_else(|| Error::new("protocol", "No repaired PDF was produced"))?;
     let check = Scratch::create()?;
     let checked = engine::run_cancellable(
-        &[&repaired],
+        &[&path],
         &check,
         json!({"kind": "pdf-structure", "options": {"kind": "check"}}),
         stopped,
         |_, _| {},
     );
-    let read = engine::read_page_sizes(&repaired).map(|sizes| sizes.pages.len());
+    let read = engine::read_page_sizes(&path).map(|sizes| sizes.pages.len());
     match (checked, read) {
         (Ok(_), Ok(count)) if count > 0 && pages.is_none_or(|pages| pages == count) => {
-            Ok((scratch, repaired))
+            Ok(Repaired {
+                scratch,
+                path,
+                pages_missing,
+            })
         }
         _ => Err(Error::new(
             "validation",
@@ -251,6 +293,32 @@ pub(super) fn repaired_copy(
 #[cfg(test)]
 mod secret_tests {
     use super::*;
+
+    #[test]
+    fn a_file_replaced_while_the_engine_read_it_is_not_opened() {
+        let dir = crate::store::testing::scratch("prepared-replaced");
+        let store = Store::open(&dir.join("store")).unwrap();
+        let (source, copy) = (dir.join("locked.pdf"), dir.join("copy.pdf"));
+        std::fs::write(&source, b"%PDF-1.4\n").unwrap();
+        std::fs::write(&copy, b"%PDF-1.4\n% open\n").unwrap();
+        let version = witness::path_fact(&source).unwrap();
+        // Same size and time: another file is another version all the same.
+        let (time, new) = (
+            std::fs::metadata(&source).unwrap().modified().unwrap(),
+            dir.join("new.pdf"),
+        );
+        std::fs::write(&new, b"%PDF-1.5\n").unwrap();
+        let file = std::fs::File::options().write(true).open(&new).unwrap();
+        file.set_modified(time).unwrap();
+        drop(file);
+        std::fs::rename(&new, &source).unwrap();
+        let open = |version| {
+            PilotEdit::from_prepared(&source, version, &store, &copy, PreparedOpen::Decrypted)
+        };
+        assert_eq!(open(version).err().unwrap().code, "revision");
+        assert!(open(witness::path_fact(&source).unwrap()).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn secret_accepts_up_to_4095_bytes_and_signals_overflow() {

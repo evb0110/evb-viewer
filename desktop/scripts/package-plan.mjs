@@ -106,7 +106,7 @@ export function packagePlan({ identity = 'next', version, unsigned = false, dril
     const packageName = shipping ? 'evb-viewer' : 'evb-viewer-next';
     const executable = shipping && (windows || mac) ? productName : packageName;
     const extension = windows ? '.exe' : '';
-    const helper = direct && (windows || mac) ? (windows ? 'evb-update-launcher' : 'evb-update-helper') : undefined;
+    const helper = direct ? (windows ? 'evb-update-launcher' : 'evb-update-helper') : undefined;
     // Installed Electron versions start the updated app through this.
     const legacyLauncher = stable && mac ? 'evb-shipit' : undefined;
     const files = [

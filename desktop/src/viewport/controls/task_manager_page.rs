@@ -320,14 +320,15 @@ fn collect_sampling_inputs(
                 jobs::Phase::Running | jobs::Phase::Ended => match job.progress {
                     Some((done, total)) if total > 0 => {
                         let pct = ((u64::from(done) * 100) / u64::from(total)).min(100);
-                        fill_placeholders(
+                        let steps = fill_placeholders(
                             strings.text("taskManager.jobProgress"),
                             &[
                                 ("completed", done.to_string()),
                                 ("total", total.to_string()),
                                 ("percent", pct.to_string()),
                             ],
-                        )
+                        );
+                        jobs::eta::with_time(steps, job.left, strings)
                     }
                     _ => strings.text("taskManager.jobRunning").to_owned(),
                 },

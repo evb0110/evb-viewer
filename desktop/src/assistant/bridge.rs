@@ -335,6 +335,11 @@ fn run(
                     None,
                 )));
             }
+            if viewer.read(cx).ocr_reading(cx) {
+                return Err(format!(
+                    "OCR is running in tab {id}, and saving now would make its result unusable. Wait for OCR to finish or cancel it first."
+                ));
+            }
             handle
                 .update(cx, |_, window, cx| {
                     viewer.update(cx, |v, cx| v.agent_save(window, cx))

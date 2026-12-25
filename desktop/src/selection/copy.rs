@@ -1,14 +1,19 @@
-//! Portioned multi-page Copy for large PDF selections.
+//! Portioned multi-page Copy for large selections.
 //!
 //! Reads off-screen pages in bounded portions (`COPY_PORTION_PAGES`) through a
 //! short-lived engine session, extracts plain text page by page, and appends
 //! directly into one output `String` so a 2,000-page "Select All -> Copy"
 //! never holds all pages' inventories or text twice in memory.
-use super::{Inventory, text_query};
-use crate::{application::grant::Grant, engine::Reply, session::Session};
+use super::{Inventory, djvu_text_query, text_query};
+use crate::{
+    application::grant::Grant,
+    djvu,
+    engine::{ComponentGrant, Reply},
+    session::Session,
+};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{cell::Cell, path::Path, time::Duration};
+use std::{cell::Cell, path::Path, sync::Arc, time::Duration};
 
 /// Maximum number of pages requested per portion during multi-page Copy.
 pub(crate) const COPY_PORTION_PAGES: usize = 64;
@@ -17,6 +22,8 @@ pub(crate) const COPY_PORTION_PAGES: usize = 64;
 pub(crate) const MAX_COPY_BYTES: usize = 256 << 20;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
+/// As for the search of a DjVu: a large file takes long to open.
+const DJVU_OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CopyRequest {
@@ -316,22 +323,74 @@ fn open_copy_session(path: &Path, revision: &str) -> Result<Session, String> {
     }
 }
 
+/// The open file whose pages Copy reads. It is only read as long as it is still that file.
+pub(crate) struct TextSource {
+    grant: Grant,
+    revision: String,
+    /// Set for a DjVu: the other files it is made of.
+    components: Option<Arc<[(ComponentGrant, String)]>>,
+}
+
+impl TextSource {
+    pub(crate) fn pdf(grant: Grant, revision: String) -> Self {
+        Self {
+            grant,
+            revision,
+            components: None,
+        }
+    }
+
+    pub(crate) fn djvu(
+        grant: Grant,
+        revision: String,
+        components: Arc<[(ComponentGrant, String)]>,
+    ) -> Self {
+        Self {
+            grant,
+            revision,
+            components: Some(components),
+        }
+    }
+
+    fn recheck(&self) -> Result<(), String> {
+        match &self.components {
+            None => self.grant.recheck().map_err(|error| error.message),
+            Some(components) => {
+                djvu::recheck(&self.grant, components).map_err(|error| error.message)
+            }
+        }
+    }
+
+    fn open(&self) -> Result<Session, String> {
+        match &self.components {
+            None => open_copy_session(&self.grant.path, &self.revision),
+            Some(components) => {
+                djvu::reopen(&self.grant, &self.revision, components, DJVU_OPEN_TIMEOUT)
+                    .map(|(session, _)| session)
+                    .map_err(|error| error.message)
+            }
+        }
+    }
+}
+
 enum PageReadError {
     Changed(String),
     Page(String),
     Transport(String),
 }
 
-fn read_one_page_text(
+fn read_page_data(
     session: &mut Session,
     generation: u64,
     page: usize,
-    start_offset: usize,
-    end_offset: Option<usize>,
-) -> Result<String, PageReadError> {
-    session
-        .read_viewer_data(generation, text_query(page as u32))
-        .map_err(|e| PageReadError::Transport(e.to_string()))?;
+    djvu: bool,
+) -> Result<Value, PageReadError> {
+    if djvu {
+        session.read_djvu(generation, djvu_text_query(page as u32))
+    } else {
+        session.read_viewer_data(generation, text_query(page as u32))
+    }
+    .map_err(|e| PageReadError::Transport(e.to_string()))?;
     let data = loop {
         match session.next(PAGE_TIMEOUT) {
             Some(Ok(Reply::Data {
@@ -358,34 +417,81 @@ fn read_one_page_text(
             }
         }
     };
-    let Some(data) = data else {
-        return Err(PageReadError::Page(format!(
-            "Page {page} text is unavailable"
-        )));
-    };
-    if start_offset == 0 && end_offset.is_none() {
-        extract_plain_text(data).map_err(PageReadError::Page)
-    } else {
-        let inv = Inventory::from_data(data).map_err(PageReadError::Page)?;
-        let start = start_offset.min(inv.end_offset());
-        let end = end_offset.map_or(inv.end_offset(), |o| o.min(inv.end_offset()));
-        inv.select(start, end)
-            .map(|sel| sel.text.to_owned())
-            .map_err(PageReadError::Page)
+    data.ok_or_else(|| PageReadError::Page(format!("Page {page} text is unavailable")))
+}
+
+fn page_text(
+    data: Value,
+    start_offset: usize,
+    end_offset: Option<usize>,
+) -> Result<String, String> {
+    if start_offset == 0 && end_offset.is_none() && data["op"] != "page-text" {
+        return extract_plain_text(data);
+    }
+    let inv = Inventory::from_data(data)?;
+    let start = start_offset.min(inv.end_offset());
+    let end = end_offset.map_or(inv.end_offset(), |o| o.min(inv.end_offset()));
+    inv.select(start, end).map(|sel| sel.text.to_owned())
+}
+
+/// One engine session that reads the text of pages off the screen, opened again after a page breaks
+/// its stream.
+struct PageReader {
+    source: TextSource,
+    session: Session,
+    generation: u64,
+}
+
+impl PageReader {
+    fn open(source: TextSource) -> Result<Self, String> {
+        source.recheck()?;
+        let session = source.open()?;
+        Ok(Self {
+            source,
+            session,
+            generation: 0,
+        })
+    }
+
+    /// The outer error ends the reading: the file is no longer the one that was opened. The inner
+    /// error concerns this page alone.
+    fn read(&mut self, page: usize) -> Result<Result<Value, String>, String> {
+        self.generation += 1;
+        let djvu = self.source.components.is_some();
+        match read_page_data(&mut self.session, self.generation, page, djvu) {
+            Ok(data) => Ok(Ok(data)),
+            Err(PageReadError::Changed(error)) => Err(error),
+            Err(PageReadError::Page(error)) => {
+                if djvu {
+                    // A page that cannot be read may be one of its files, replaced.
+                    self.source.recheck()?;
+                }
+                Ok(Err(error))
+            }
+            Err(PageReadError::Transport(error)) => {
+                self.source.recheck()?;
+                if let Ok(reopened) = self.source.open() {
+                    let _ = std::mem::replace(&mut self.session, reopened).close();
+                }
+                Ok(Err(error))
+            }
+        }
+    }
+
+    fn close(self) -> Result<(), String> {
+        let _ = self.session.close();
+        self.source.recheck()
     }
 }
 
-/// Streams a PDF selection in bounded portions through one persistent engine
+/// Streams a selection in bounded portions through one persistent engine
 /// session, reopening if a page breaks the stream.
-pub(crate) fn copy_pdf_file(
-    grant: Grant,
-    revision: String,
+pub(crate) fn copy_file(
+    source: TextSource,
     request: &CopyRequest,
     collapse: bool,
 ) -> Result<CopyOutcome, String> {
-    grant.recheck().map_err(|error| error.message)?;
-    let mut session = Some(open_copy_session(&grant.path, &revision)?);
-    let mut generation = 1u64;
+    let mut reader = PageReader::open(source)?;
     let outcome = copy_in_portions(request, collapse, MAX_COPY_BYTES, |chunk, emit| {
         for page in chunk {
             let start_offset = if page == request.first_page {
@@ -398,34 +504,43 @@ pub(crate) fn copy_pdf_file(
             } else {
                 None
             };
-            let req_gen = generation;
-            generation = generation.saturating_add(1);
-            let Some(active) = session.as_mut() else {
-                emit(page, Err("Copy session closed".to_owned()));
-                continue;
-            };
-            match read_one_page_text(active, req_gen, page, start_offset, end_offset) {
-                Ok(text) => emit(page, Ok(text)),
-                Err(PageReadError::Changed(error)) => return Err(error),
-                Err(PageReadError::Page(error)) => emit(page, Err(error)),
-                Err(PageReadError::Transport(error)) => {
-                    grant.recheck().map_err(|error| error.message)?;
-                    if let Ok(reopened) = open_copy_session(&grant.path, &revision)
-                        && let Some(old) = session.replace(reopened)
-                    {
-                        let _ = old.close();
-                    }
-                    emit(page, Err(error));
-                }
-            }
+            let data = reader.read(page)?;
+            emit(
+                page,
+                data.and_then(|data| page_text(data, start_offset, end_offset)),
+            );
         }
         Ok(())
     });
-    if let Some(active) = session.take() {
-        let _ = active.close();
-    }
-    grant.recheck().map_err(|error| error.message)?;
+    reader.close()?;
     outcome
+}
+
+/// Reads the text of a PDF's `pages` one after another and hands each to `found`. `stopped` is asked before
+/// each page.
+pub(crate) fn read_pages(
+    grant: Grant,
+    revision: String,
+    pages: impl IntoIterator<Item = usize>,
+    stopped: &dyn Fn() -> bool,
+    mut found: impl FnMut(usize, Result<Inventory, String>),
+) -> Result<(), String> {
+    let mut reader = PageReader::open(TextSource::pdf(grant, revision))?;
+    let mut result = Ok(());
+    for page in pages {
+        if stopped() {
+            break;
+        }
+        match reader.read(page) {
+            Ok(data) => found(page, data.and_then(Inventory::from_data)),
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        }
+    }
+    reader.close()?;
+    result
 }
 
 #[cfg(all(test, unix))]

@@ -4,6 +4,7 @@
 mod android;
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 mod djvu_read;
+mod djvu_text;
 #[cfg(not(target_family = "wasm"))]
 mod files;
 mod image_export;
@@ -240,10 +241,11 @@ fn execute(
                     .unwrap_or(defaults.max_output_bytes),
                 resumable: options.resumable.unwrap_or(defaults.resumable),
             };
-            let result = evb_djvu::convert_job(&host, &conversion, components)?;
+            let result = evb_djvu::convert_job(&host, &conversion, components, djvu_text::draw)?;
             Outcome::DjvuToPdf(protocol::DjvuReport {
                 page_count: result.page_count,
                 source_text_not_preserved: result.source_text_not_preserved,
+                source_text_lost_pages: result.source_text_lost_pages,
                 strategy: result.strategy,
             })
         }

@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use super::bundle::{self, BundleInfo};
 use super::process::run_tool;
-use super::{Error, HELPER_EXECUTABLE, HELPER_IDENTIFIER, Reason};
-use crate::{PublisherPolicy, PublisherVerifier};
+use super::{Error, HELPER_EXECUTABLE, Reason};
+use crate::{Arch, Identity, Os, PublisherPolicy, PublisherVerifier, ReleaseTag, Target};
 
 const CODESIGN: &str = "/usr/bin/codesign";
 const SPCTL: &str = "/usr/sbin/spctl";
@@ -81,7 +81,14 @@ impl Trust {
     }
 
     pub(crate) fn helper_requirement(self) -> String {
-        self.identified(HELPER_IDENTIFIER)
+        match self {
+            // `Identity::helper_id` of the product whose bundle this is.
+            Self::DeveloperId { bundle_id, .. } => {
+                self.identified(&format!("{bundle_id}.update-helper"))
+            }
+            #[cfg(feature = "fixture")]
+            Self::Fixture { .. } => self.identified(super::HELPER_IDENTIFIER),
+        }
     }
 
     /// Every other piece of Mach-O code in the bundle.
@@ -95,6 +102,20 @@ impl Trust {
 
     pub(super) fn assesses(self) -> bool {
         matches!(self, Self::DeveloperId { .. })
+    }
+
+    /// Whether `bundle` is the edition without a helper or an acknowledgement.
+    pub(super) fn is_electron_edition(self, bundle: &Path) -> bool {
+        self.has_electron_edition() && bundle::is_electron(bundle)
+    }
+
+    /// Only EVB Viewer itself has an Electron edition to go back to.
+    fn has_electron_edition(self) -> bool {
+        match self {
+            Self::DeveloperId { bundle_id, .. } => bundle_id == Identity::Stable.bundle_id(),
+            #[cfg(feature = "fixture")]
+            Self::Fixture { bundle_id } => bundle_id == super::fixture::BUNDLE_ID,
+        }
     }
 }
 
@@ -165,6 +186,8 @@ impl MacVerifier {
 
     /// Full check of an app bundle: identity, the pinned and the installed
     /// requirement, nested code, hardened runtime and, in production, Gatekeeper.
+    /// Every bundle must bring its own update helper, except the Electron
+    /// edition of EVB Viewer, which updates itself without one.
     pub(crate) fn verify_bundle(
         &self,
         candidate: &Path,
@@ -193,7 +216,10 @@ impl MacVerifier {
         })?;
         let main = candidate.join("Contents/MacOS").join(&info.executable);
         let helper = candidate.join("Contents/MacOS").join(HELPER_EXECUTABLE);
-        self.verify_helper(&helper, trust)?;
+        let brings_helper = !trust.is_electron_edition(candidate);
+        if brings_helper {
+            self.verify_helper(&helper, trust)?;
+        }
         if !hardened_arm64(&main)? {
             return Err(Error::new(
                 Reason::Untrusted,
@@ -204,7 +230,7 @@ impl MacVerifier {
         for code in bundle::macho_files(candidate)
             .map_err(|error| Error::io("listing bundle code", error))?
         {
-            if code == main || code == helper {
+            if code == main || (brings_helper && code == helper) {
                 continue;
             }
             verify_code(&code, nested.as_deref(), false).map_err(|detail| {
@@ -260,12 +286,22 @@ impl PublisherVerifier for MacVerifier {
         let info = self
             .verify_bundle(&staged, trust, &installed)
             .map_err(|error| error.to_string())?;
-        let expected = format!("EVB-Viewer-Next-{}-arm64.zip", info.version);
+        let expected = archive_name(&info.version).ok_or("the bundle version is not a release")?;
         if artifact.file_name() != Some(OsStr::new(&expected)) {
             return Err("bundle version does not match the authenticated ZIP name".into());
         }
         Ok(trust.subject())
     }
+}
+
+/// The update ZIP that carries `version`. Each product line names its own.
+pub(super) fn archive_name(version: &str) -> Option<String> {
+    let target = Target {
+        os: Os::MacOs,
+        arch: Arch::Arm64,
+    };
+    let tag = ReleaseTag::parse_version(version)?;
+    Some(target.feed(&tag).ok()?.artifact)
 }
 
 /// `codesign --verify --strict [--deep] [-R=requirement]`. Returns codesign's
@@ -314,6 +350,31 @@ fn designated_requirement(path: &Path) -> Result<String, Error> {
             ),
         )),
     }
+}
+
+/// The hash of the code directory, which seals this exact bundle.
+pub(super) fn code_hash(path: &Path) -> Option<String> {
+    let args = [
+        OsStr::new("-d"),
+        OsStr::new("--verbose=4"),
+        OsStr::new("--arch"),
+        OsStr::new("arm64"),
+        path.as_os_str(),
+    ];
+    let output = run_tool(CODESIGN, &args, CODESIGN_TIMEOUT).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_code_hash(&output.stderr)
+}
+
+fn parse_code_hash(details: &str) -> Option<String> {
+    details
+        .lines()
+        .find_map(|line| line.strip_prefix("CDHash="))
+        .map(str::trim)
+        .filter(|hash| !hash.is_empty())
+        .map(str::to_owned)
 }
 
 /// Parses the `CodeDirectory … flags=0x10000(runtime)` line of `codesign -dv`.
@@ -402,14 +463,53 @@ mod tests {
         );
         assert!(app.contains("certificate leaf[field.1.2.840.113635.100.6.1.13] exists"));
         assert!(app.ends_with("certificate leaf[subject.OU] = \"ABCDE12345\""));
-        assert!(trust.helper_requirement().starts_with(&format!(
-            "identifier \"{HELPER_IDENTIFIER}\" and anchor apple generic"
-        )));
+        assert!(trust.helper_requirement().starts_with(
+            "identifier \"com.evb.viewer.next.update-helper\" and anchor apple generic"
+        ));
+        for identity in [crate::Identity::Next, crate::Identity::Stable] {
+            let trust = Trust::DeveloperId {
+                team: "ABCDE12345",
+                bundle_id: identity.bundle_id(),
+            };
+            let helper = format!("identifier \"{}\" and ", identity.helper_id());
+            assert!(trust.helper_requirement().starts_with(&helper));
+        }
         assert_eq!(
             trust.nested_requirement().as_deref(),
             Some(developer_id("ABCDE12345").as_str())
         );
         assert!(trust.assesses());
+    }
+
+    #[test]
+    fn the_code_hash_is_the_chosen_one_and_never_empty() {
+        let details = "CandidateCDHash sha256=aa11\nCDHash=bb22\nSignature size=9\n";
+        assert_eq!(parse_code_hash(details).as_deref(), Some("bb22"));
+        assert_eq!(parse_code_hash("CandidateCDHash sha256=aa11\n"), None);
+        assert_eq!(parse_code_hash("CDHash=\n"), None);
+    }
+
+    #[test]
+    fn only_evb_viewer_itself_has_an_electron_edition() {
+        let trust = |bundle_id| Trust::DeveloperId {
+            team: "ABCDE12345",
+            bundle_id,
+        };
+        assert!(trust("com.evb.viewer").has_electron_edition());
+        assert!(!trust("com.evb.viewer.next").has_electron_edition());
+    }
+
+    #[test]
+    fn each_product_line_names_its_own_archive() {
+        assert_eq!(
+            archive_name("0.1.638").as_deref(),
+            Some("EVB-Viewer-0.1.638-arm64.zip")
+        );
+        assert_eq!(
+            archive_name("0.1.638-nightly.20261225.1").as_deref(),
+            Some("EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64.zip")
+        );
+        assert_eq!(archive_name("0.1"), None);
     }
 
     #[test]

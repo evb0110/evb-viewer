@@ -427,6 +427,7 @@ export default {
             inkPlacementTooLarge:
                 'La colocación por tinta no está disponible para documentos de más de 20.000 páginas. Selecciona un rango limitado u otra alineación.',
             corruptXref: 'El índice del PDF está dañado y no se pudo leer.',
+            damagedImage: 'Una imagen de este PDF está dañada y no se pudo leer.',
             unsupportedFilter: 'Este PDF usa un filtro de imagen no compatible.',
             invalidRequest: 'La solicitud de limpieza del escaneo no es válida. Revisa el documento y los ajustes, y vuelve a intentarlo.',
             io: 'No se pudo leer el PDF ni escribir el resultado limpio.',
@@ -465,6 +466,7 @@ export default {
         },
         completedTitle: 'Limpieza del escaneo completada',
         completedPartialTitle: 'Páginas seleccionadas limpiadas',
+        notSavedYet: 'Aún sin guardar.',
         openResultFailed: 'El PDF limpio no se pudo abrir',
         outputClosedBeforeSaveAs:
             'Guardar como ya no está disponible desde esta notificación. Use Guardar como en la pestaña del PDF limpio o vuelva a abrir el PDF.',
@@ -892,8 +894,8 @@ export default {
         saveOptions: 'Opciones de guardado',
         print: 'Imprimir',
         printCurrentPage: 'Imprimir página actual',
-        exportDocx: 'Exportar DOCX',
-        cancelDocxExport: 'Cancelar exportación DOCX',
+        exportDocx: 'Exportar documento de Word',
+        cancelDocxExport: 'Cancelar exportación a Word',
         undo: 'Deshacer',
         redo: 'Rehacer',
         navigateBack: 'Atrás',
@@ -957,6 +959,13 @@ export default {
         confirmCloseWindowDirtyTitle: '¿Cerrar ventana con cambios sin guardar?',
         confirmCloseWindowDirtyDescription: 'Hay cambios sin guardar. Guárdelos antes de cerrar la ventana, descártelos o cancele.',
         discardChanges: 'Descartar cambios',
+        stopOcrTitle: '¿Detener el reconocimiento de texto en {name}?',
+        stopCleanupTitle: '¿Detener la limpieza de {name}?',
+        jobPagesDone: '{done} de {total} páginas están listas.',
+        closeStopsOcr: 'Al cerrar se detiene el OCR.',
+        closeStopsCleanup: 'Al cerrar se detiene la limpieza.',
+        keepJobRunning: 'Seguir',
+        closeAndStopJob: 'Cerrar y detener',
         transferErrors: {
             targetWindowsUnavailable: 'No se pudieron listar las otras ventanas.',
             sourceChanged: 'El documento cambió mientras se movía la pestaña.',
@@ -1074,6 +1083,24 @@ export default {
         annotations: 'Anotaciones',
         select: 'Seleccionar',
         searchAnnotations: 'Buscar anotaciones, texto, autor, página...',
+        copyOrSave: 'Copiar o guardar anotaciones',
+        copyAll: 'Copiar todo',
+        copyShown: plural({
+            one: 'Copiar {count} mostrada',
+            other: 'Copiar {count} mostradas',
+        }),
+        saveAsText: 'Guardar como texto…',
+        saveAsWord: 'Guardar como Word…',
+        copied: plural({
+            one: '{count} anotación copiada',
+            other: '{count} anotaciones copiadas',
+        }),
+        saved: 'Anotaciones guardadas',
+        onPage: 'p. {page}',
+        onPrintedPage: 'p. {printed} (página {page} del PDF)',
+        noMarkedText: '[sin texto bajo esta marca]',
+        unreadMarkedText: '[no se pudo leer el texto de esta página]',
+        unreadMarks: 'Marcas cuyo texto no se pudo leer: {count}.',
         openNote: 'Abrir nota',
         delete: 'Eliminar',
         inventoryIncompleteTitle: 'Lista de anotaciones incompleta',
@@ -1292,16 +1319,28 @@ export default {
         partialComplete: 'OCR completado con advertencias',
         existingTextKept: 'Páginas que conservaron su texto existente: {count}',
         noPagesToProcess: 'Ninguna página necesitaba OCR',
-        exportDocx: 'Exportar DOCX',
+        exportDocx: 'Exportar documento de Word',
         start: 'Iniciar OCR',
+        keepReading: 'Puede cerrar esta ventana y seguir leyendo o añadiendo notas.',
         cancel: 'Cancelar OCR',
+        stillRunning: {
+            title: 'El OCR sigue en curso',
+            pages: 'Este cambio inutiliza el resultado del OCR.',
+            save: 'Guardar ahora inutiliza el resultado del OCR.',
+            wait: 'Esperar al OCR',
+            stop: 'Detener el OCR y continuar',
+        },
         copyLogs: 'Copiar registros',
         logsCopied: 'Registros copiados',
         logsCopyFailed: 'No se pudieron copiar los registros',
     },
     djvu: {
         sourceTextOmitted:
-            'No se ha incluido el texto de origen. El PDF convertido solo contiene imágenes de las páginas. Ejecute OCR para añadir texto que permita buscar y copiar.',
+            'No se ha podido conservar parte del texto de origen. Ejecute OCR para añadir texto que permita buscar y copiar.',
+        textLostPages: plural({
+            one: 'No se ha conservado el texto de {count} página: {pages}.',
+            other: 'No se ha conservado el texto de {count} páginas: {pages}.',
+        }),
         bannerHint: 'Este archivo DjVu es de solo lectura — conviértalo a PDF para editarlo',
         convertToPdf: 'Convertir a PDF...',
         overlayConverting: 'Convirtiendo DjVu a PDF...',
@@ -1356,6 +1395,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'Página {page} del PDF',
         pageRenderFailed: 'No se pudo mostrar esta página',
+        pageImageIncomplete: 'Una imagen de esta página está dañada. Solo se muestra una parte.',
         pageInteractionFailed: 'No se pudieron cargar los enlaces y las interacciones con las anotaciones de la página {page}.',
     },
     print: {
@@ -1835,6 +1875,10 @@ export default {
             one: 'Se omitió {count} archivo no compatible.',
             other: 'Se omitieron {count} archivos no compatibles.',
         }),
+        notAdded: plural({
+            one: 'No se pudo añadir {count} archivo. Abra la aplicación e inténtelo de nuevo.',
+            other: 'No se pudieron añadir {count} archivos. Abra la aplicación e inténtelo de nuevo.',
+        }),
         discardPending: 'Descartar resultado pendiente',
         leaveWhileRunning: 'Cancele la combinación o espere a que termine.',
         matchImagePageWidths: 'Igualar el ancho de las páginas de imagen',
@@ -1977,6 +2021,9 @@ export default {
         deleteSquiggly: 'Eliminar subrayado ondulado',
         openPopUpNote: 'Abrir nota emergente',
         copyTextToClipboard: 'Copiar texto al portapapeles',
+        copyWithPageNumber: 'Copiar con número de página',
+        citedPage: '(p. {page})',
+        citedPages: '(pp. {first}-{last})',
         copySelectionToClipboard: 'Copiar selección al portapapeles',
         markupSelection: 'Marcar selección',
         highlight: 'Resaltar',
@@ -2005,7 +2052,11 @@ export default {
         pageRange: 'Rango de páginas',
         style: 'Estilo',
         prefix: 'Prefijo',
+        printedAs: 'Número impreso en la página visible',
         startAt: 'Comenzar en',
+        startsTooEarly: 'La página {page} solo puede llevar el número {number} si el rango empieza en la página {first} o después.',
+        startsTooHigh:
+            'La página {page} no puede llevar el número {number}: la numeración empezaría en {start}, pero este estilo empieza como máximo en {max}.',
         startAdjusted: 'El valor inicial se ha ajustado a {value} para este estilo de numeración.',
         clear: 'Borrar',
         applyNumbering: 'Aplicar numeración',
@@ -2304,6 +2355,8 @@ export default {
         availableTitle: 'Actualización disponible',
         availableDescription: 'La versión {version} está disponible. ¿Descargarla en segundo plano?',
         offerDescription: 'La versión {version} está disponible.',
+        byHandDescription:
+            'La versión {version} está disponible. Esta copia de EVB Viewer no puede actualizarse sola: descargue la nueva versión e instálela.',
         toolbarAvailableTooltip: 'La actualización {version} está disponible. Haz clic para descargar.',
         toolbarDownloadFailedTooltip: 'Error al descargar {version}. Haz clic para reintentar.',
         toolbarReadyTooltip: 'La versión {version} está lista. Haz clic para instalar y reiniciar.',
@@ -2333,6 +2386,15 @@ export default {
             'Después de solicitar la actualización, se inició una versión distinta. La instalación no se ha confirmado. Intente actualizar de nuevo o descargue la versión manualmente.',
         installPermissionDenied:
             'No tiene permiso para actualizar esta aplicación. Pida al administrador que instale la actualización o use una copia en su carpeta Aplicaciones.',
+        installPasswordReason: 'Se necesita la contraseña de administrador para actualizar {name}.',
+        installNotAuthorized:
+            'La actualización no se instaló porque no se aceptó la contraseña o se cerró su ventana. Su versión actual sigue funcionando: inténtelo de nuevo o descargue la versión e instálela manualmente.',
+        noPasswordDialog:
+            'Este sistema no tiene ninguna ventana que pueda pedir la contraseña de administrador, pero su versión actual sigue funcionando: descargue la nueva versión e instálela manualmente.',
+        packagesBusy:
+            'Otro programa está instalando software en este momento, pero su versión actual sigue funcionando: inténtelo de nuevo en unos minutos o descargue la versión e instálela manualmente.',
+        dependenciesMissing:
+            'El sistema no pudo proporcionar los paquetes que necesita esta actualización, pero su versión actual sigue funcionando: actualice el sistema e inténtelo de nuevo, o descargue la versión e instálela manualmente.',
         installPreparationFailed: 'No se pudo preparar la actualización para su instalación. Inténtelo de nuevo más tarde.',
         storeUpdates: 'Las actualizaciones de esta compilación se distribuyen mediante Microsoft Store.',
         signedBuildRequired: 'Las actualizaciones requieren una compilación empaquetada y firmada.',
@@ -2349,6 +2411,7 @@ export default {
         systemInstalling: 'Instalando la actualización…',
         installAction: 'Instalar y reiniciar',
         downloadAction: 'Descargar',
+        downloadPageAction: 'Abrir la página de descarga',
         deferAction: 'Más tarde',
         skipAction: 'Omitir esta versión',
         checkingAction: 'Comprobando...',
@@ -2467,12 +2530,16 @@ export default {
             readingAnnotations: 'Espera a que termine la lectura de las anotaciones antes de guardar.',
             applyingOperation: 'Hay una operación que aún está aplicando cambios. Vuelve a intentar guardar en un momento.',
             signedOriginal: 'Ese archivo es un original firmado. Elige otro nombre. Tus cambios siguen disponibles en el editor.',
+            incompleteOriginal:
+                'Ese archivo está dañado y puede contener todavía páginas que faltan aquí. Elige otro nombre. Tus cambios siguen disponibles en el editor.',
             reservedTarget: 'No se puede guardar el archivo ahí. Elige otra carpeta. Tus cambios siguen disponibles en el editor.',
             chooseName: 'Elige un nuevo nombre de archivo para guardar una copia.',
             noPendingEdits: 'No hay cambios pendientes de guardar.',
             reopenFailed: 'Se guardó el archivo, pero no se pudo volver a abrir. Tus cambios siguen disponibles en el editor.',
             savedWithoutRecovered:
                 'Guardado, salvo los cambios recuperados en los marcadores, las etiquetas de página o la página inicial. No se pudo leer por completo este PDF. Esos cambios se conservan y se volverán a intentar en el próximo inicio.',
+            savedWithoutLeftOut:
+                'Guardado, salvo los cambios recuperados que no se pudieron leer. Se conserva una copia completa en {path}.',
             savedLostRights:
                 'Guardado. No se pudieron conservar los derechos de acceso de este archivo. Ahora tiene los derechos de acceso de su carpeta.',
             savedOtherKept: 'Guardado. Otro programa modificó el archivo mientras tanto; su versión se conservó como {fileName}.',
@@ -2601,8 +2668,9 @@ export default {
             inkTooShort: 'Dibuja un trazo más largo.',
             inkTooComplex: 'Este dibujo es demasiado complejo. Divídelo en varios trazos.',
             markupFragments: 'Este resaltado abarca demasiados fragmentos de texto (máximo {limit}). Divídelo en resaltados más pequeños.',
-            imageFormat: 'Elige una imagen PNG, JPEG, WebP, TIFF, GIF o BMP.',
+            imageFormat: 'Elige una imagen PNG, JPEG, WebP, TIFF, GIF, BMP o SVG.',
             imageTooLarge: 'Esta imagen es demasiado grande para insertarla.',
+            imageHtml: 'Este SVG contiene texto HTML que no se puede insertar. Expórtalo como imagen PNG.',
             imageBytesMissing: 'Los datos de la imagen ya no están disponibles. La imagen sigue sin guardarse.',
             finishNote: 'Termina o cancela primero la nota que estás escribiendo.',
             finishPicture: 'Termina o cancela primero la colocación de la imagen.',
@@ -2649,6 +2717,8 @@ export default {
             sessionRestoreDescription:
                 'No se pudieron volver a abrir las pestañas de tu última sesión. Se conservaron sus datos de recuperación.',
             documentLeftOut: 'No se pudo recuperar un documento de una sesión anterior. Sus archivos se conservan en {path}.',
+            changesLeftOut:
+                'No se pudieron leer algunos cambios sin guardar. Los demás están abiertos y se conserva una copia completa en {path}.',
             windowLeftOut: 'No se pudieron volver a abrir las pestañas de una ventana anterior. Sus datos se conservan en {path}.',
             folderLeftOut: 'No se pudieron leer algunos datos de recuperación de sesiones anteriores. Se conservan en {path}.',
             protectionLeftOut:
@@ -2658,6 +2728,8 @@ export default {
             graphicsDriverFailed:
                 'El controlador de gráficos ha fallado y la aplicación ahora dibuja sin él. Tus documentos no se ven afectados, pero el desplazamiento puede ser más lento. Actualizar el controlador de gráficos suele ayudar.',
             documentNotReopenedTitle: 'Documento no reabierto',
+            pagesMissingDescription:
+                '{fileName} está dañado o incompleto. Se ha abierto una copia reparada en la que pueden faltar páginas. Guárdala con un nombre nuevo. El archivo original no cambia.',
             documentNotReopenedDescription:
                 '{fileName} detuvo el visor mientras se abría, así que no se volvió a abrir. Puedes abrirlo de nuevo desde Archivos recientes.',
             workingCopyLostTitle: 'No se encontraron los cambios sin guardar',

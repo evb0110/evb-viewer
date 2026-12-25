@@ -206,6 +206,8 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             MenuItem::os_action(label("menu.cut"), field::Cut, OsAction::Cut).disabled(!can_cut),
             MenuItem::os_action(label("menu.copy"), field::Copy, OsAction::Copy)
                 .disabled(!can_copy),
+            MenuItem::action(label("textReview.paragraphs"), commands::CopyAsParagraphs)
+                .disabled(!enabled(Action::CopyAsParagraphs)),
             MenuItem::os_action(label("menu.paste"), field::Paste, OsAction::Paste)
                 .disabled(!can_paste),
             MenuItem::os_action(

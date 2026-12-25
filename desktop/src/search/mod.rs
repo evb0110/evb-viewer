@@ -1131,11 +1131,22 @@ pub fn djvu_page(value: &Value) -> String {
     djvu_zones(value).text
 }
 
-/// A DjVu page's search text with each zone's UTF-16 span in it and its box
-/// (`xmin, ymin, xmax, ymax`, raw image pixels from the bottom left).
+/// One word, letter or line of a DjVu page's text layer.
+pub struct DjvuZone {
+    /// Its UTF-16 span of the search text. Empty for text that search leaves out.
+    pub found: (usize, usize),
+    /// Its bytes of the printed text.
+    pub printed: std::ops::Range<usize>,
+    /// `xmin, ymin, xmax, ymax`, raw image pixels from the bottom left.
+    pub rect: [f64; 4],
+}
+
+/// A DjVu page's text: as search reads it, and as the page prints it.
 pub struct DjvuZones {
     pub text: String,
-    pub zones: Vec<((usize, usize), [f64; 4])>,
+    pub printed: String,
+    /// In reading order. Empty when the text cannot be matched to its places.
+    pub zones: Vec<DjvuZone>,
     /// The text root's size, in raw image pixels.
     pub size: (f64, f64),
 }
@@ -1163,10 +1174,22 @@ pub fn djvu_zones(value: &Value) -> DjvuZones {
             .iter()
             .any(|zone| zone["type"].as_str() == Some("char"))
     });
-    let (text, spans) = if character_leaves && !raw.is_empty() {
+    let (printed, spans) = if character_leaves && !raw.is_empty() {
         text::djvu_character_text(&pairs, raw)
     } else {
         text::djvu_text(&pairs, raw)
+    };
+    let (text, found) = text::djvu_search_text(&printed, &spans);
+    let mut chars = printed.char_indices();
+    let (mut unit, mut byte) = (0, 0);
+    let mut byte_at = |offset: usize| {
+        while unit < offset
+            && let Some((start, c)) = chars.next()
+        {
+            unit += c.len_utf16();
+            byte = start + c.len_utf8();
+        }
+        byte
     };
     // Spans follow the non-empty zones; a page without zones has none.
     let boxes = zones
@@ -1177,13 +1200,20 @@ pub fn djvu_zones(value: &Value) -> DjvuZones {
         value["pageWidth"].as_f64().unwrap_or(0.0),
         value["pageHeight"].as_f64().unwrap_or(0.0),
     );
+    let zones = spans
+        .into_iter()
+        .zip(found)
+        .zip(boxes)
+        .map(|(((start, end), found), rect)| DjvuZone {
+            found,
+            printed: byte_at(start)..byte_at(end),
+            rect,
+        })
+        .collect();
     DjvuZones {
         text,
-        zones: if pairs.iter().any(|(_, t)| !t.is_empty()) {
-            spans.into_iter().zip(boxes).collect()
-        } else {
-            Vec::new()
-        },
+        printed,
+        zones,
         size,
     }
 }

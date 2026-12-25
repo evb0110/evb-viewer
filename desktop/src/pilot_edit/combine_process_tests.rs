@@ -179,7 +179,7 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
         seen.push((done, total))
     })
     .unwrap();
-    assert!(!output.source_text_not_preserved);
+    assert!(output.text_lost.is_empty());
     let output = output.output;
     assert_eq!(
         texts(&output.path),
@@ -592,6 +592,22 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
         engine::read_page_sizes(&one).unwrap().pages.len(),
         1 + djvu_pages
     );
+
+    // A DjVu whose text cannot be read is named with its page, combined or inserted.
+    let mut bytes = fs::read(fixture("djvu/sources/search-marker.djvu")).unwrap();
+    let at = bytes.windows(4).position(|id| id == b"TXTz").unwrap();
+    // Read as plain text, the packed bytes claim far more than they hold.
+    bytes[at + 3] = b'a';
+    let damaged = docs.join("damaged.djvu");
+    fs::write(&damaged, bytes).unwrap();
+    let list = [book, damaged];
+    let expected = [combine::LostText {
+        file: "damaged.djvu".into(),
+        pages: vec![1],
+    }];
+    let combined = combine::combine(&supervisor, 1, &list, false, &stop, &mut |_, _| {}).unwrap();
+    assert_eq!(combined.text_lost, expected);
+    assert_eq!(combine::one_pdf(&list).unwrap().2, expected);
 }
 
 #[test]

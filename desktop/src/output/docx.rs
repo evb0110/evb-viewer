@@ -55,13 +55,8 @@ pub(crate) fn to_docx(page: &Page, reviewed: &Drafts) -> DocxPage {
 }
 
 impl Request {
-    pub fn run(
-        &self,
-        path: &Path,
-        stop: &Stop,
-        strings: &Strings,
-        progress: &dyn Fn(u32, u32),
-    ) -> Result<Outcome, OutputNotice> {
+    /// Approves `path` with the file that is there now. Call it when the chooser closes.
+    pub fn choose(&self, path: &Path, strings: &Strings) -> Result<Destination, OutputNotice> {
         if !supported(path) {
             return Err(OutputNotice::plain(
                 strings
@@ -74,9 +69,17 @@ impl Request {
                 strings.text("errors.ocr.exportDocx").to_owned(),
             ));
         }
-        let destination =
-            Destination::select(path, &self.source.protected(), self.source.store.root())
-                .map_err(|error| Failure::from(error).report(strings))?;
+        Destination::select(path, &self.source.protected(), self.source.store.root())
+            .map_err(|error| Failure::from(error).report(strings))
+    }
+
+    pub fn run(
+        &self,
+        destination: Destination,
+        stop: &Stop,
+        strings: &Strings,
+        progress: &dyn Fn(u32, u32),
+    ) -> Result<Outcome, OutputNotice> {
         let snapshot = match self.source.snapshot(stop) {
             Ok(snapshot) => snapshot,
             Err(_) if stop.stopped() => return Ok(Outcome::Cancelled),
