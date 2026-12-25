@@ -18,7 +18,7 @@ pub use history::{
 
 use super::{
     checkpoint::{self, Checkpoints, Claim, Stored},
-    close::{Changes, Confirmations, Decision, Scope},
+    close::{self, Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
     recent::{ReadingView, Recent},
     window::{self, Seed, WorkspaceHandle},
@@ -268,6 +268,9 @@ pub struct Session {
     restarting: Option<Restarting>,
     /// Windows still asking which changes to keep before they close, with the answers so far.
     closing: std::collections::HashMap<WindowId, Confirmations>,
+    /// Pages being written to a file of their own, and the document each came from. They go on after
+    /// their tab closes, and only the end of the app stops them.
+    extracting: Vec<(close::Job, String)>,
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
@@ -326,6 +329,7 @@ pub fn install(
         quitting: None,
         closing: Default::default(),
         restarting: None,
+        extracting: Vec::new(),
         closed_tabs: Vec::new(),
         front: None,
         stable_import: None,
@@ -674,6 +678,7 @@ fn restart_state(cx: &App) -> crate::viewport::RestartState {
     let windows = workspaces(cx);
     if session.inspected.is_none()
         || session.quitting.is_some()
+        || !session.extracting.is_empty()
         || windows.is_empty()
         || windows.len() != cx.windows().len()
     {
@@ -1225,6 +1230,39 @@ fn start_quit(allow_unpreserved: bool, cx: &mut App) {
     cx.defer(continue_quit);
 }
 
+pub(super) fn extraction_started(job: close::Job, from: String, cx: &mut App) {
+    cx.global_mut::<Session>().extracting.push((job, from));
+}
+
+pub(super) fn extraction_ended(job: close::Job, cx: &mut App) {
+    let session = cx.global_mut::<Session>();
+    session.extracting.retain(|(running, _)| *running != job);
+    // A quit without a window to ask in waited for it.
+    if session.quitting.is_some() && workspaces(cx).is_empty() {
+        cx.defer(continue_quit);
+    }
+}
+
+/// The extractions that a close of `scope` stops: those running when it ends the app.
+pub fn stopped_extractions(scope: Scope, cx: &App) -> Vec<close::Job> {
+    // Only on macOS does the app go on without a window.
+    let ends = match scope {
+        Scope::Tab => false,
+        Scope::Window => !cfg!(target_os = "macos") && cx.windows().len() <= 1,
+        Scope::Quit | Scope::UpdateRestart => true,
+    };
+    let running = &cx.global::<Session>().extracting;
+    let jobs = running.iter().filter(|_| ends);
+    jobs.map(|(job, _)| *job).collect()
+}
+
+/// The name of the document whose pages `job` extracts.
+pub fn extracted_from(job: &close::Job, cx: &App) -> Option<String> {
+    let running = &cx.global::<Session>().extracting;
+    let found = running.iter().find(|(running, _)| running == job)?;
+    Some(found.1.clone())
+}
+
 pub fn confirm_quit(changes: &Changes, cx: &mut App) {
     if let Some(quitting) = &mut cx.global_mut::<Session>().quitting {
         quitting.answers.record(changes);
@@ -1262,6 +1300,10 @@ fn continue_quit(cx: &mut App) {
         }
     }
     if windows.is_empty() {
+        if !cx.global::<Session>().extracting.is_empty() {
+            cx.global_mut::<Session>().quitting = Some(quitting);
+            return;
+        }
         crate::application::shutdown::quit(cx);
         return;
     }

@@ -3832,8 +3832,10 @@ impl Viewer {
             JobKind::Combine => ("tabs.stopCombineTitle", "tabs.closeStopsCombine"),
         };
         let title = changes.jobs.first().map_or_else(String::new, |job| {
-            text(cx, words(job.kind).0)
-                .replace("{name}", &format!("\u{2068}{}\u{2069}", self.title(cx)))
+            // Extracted pages can come from a document whose tab is closed.
+            let name = crate::workspace::session::extracted_from(job, cx);
+            let name = name.unwrap_or_else(|| self.title(cx));
+            text(cx, words(job.kind).0).replace("{name}", &format!("\u{2068}{name}\u{2069}"))
         });
         let running = self.running_jobs(false, cx);
         let body: Vec<String> = changes

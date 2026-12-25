@@ -6283,6 +6283,46 @@ fn closing_the_window_or_quitting_asks_about_one_tab_at_a_time(cx: &mut gpui::Te
     }
 }
 
+/// The tab the pages came from is closed: any other view asks, once, and names their document.
+#[gpui::test]
+fn quitting_asks_about_pages_still_being_extracted(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("quit-extract", &["a.pdf", "b.pdf"], cx);
+    let job = close::Job {
+        document: 99,
+        kind: close::JobKind::Export,
+        run: crate::jobs::Stop::default().run(),
+    };
+    view.update(|_, cx| extraction_started(job, "closed.pdf".into(), cx));
+    view.update(|_, cx| quit(cx));
+    view.run_until_parked();
+    let asks = |view: &mut gpui::VisualTestContext| {
+        let tabs = questions(handle, view);
+        tabs.iter().filter(|(_, asks)| *asks).count()
+    };
+    assert_eq!(asks(&mut view), 1);
+    assert_eq!(
+        view.read(|cx| extracted_from(&job, cx)).as_deref(),
+        Some("closed.pdf")
+    );
+    // Enter keeps it running and the app open.
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert_eq!(asks(&mut view), 0);
+    assert!(view.read(|cx| cx.global::<Session>().quitting.is_none()));
+    // Without a window nobody can answer: the quit waits for the extraction.
+    handle
+        .update(&mut view, |_, window, _| window.remove_window())
+        .unwrap();
+    view.run_until_parked();
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(cx.read(|cx| cx.global::<Session>().quitting.is_some()));
+    cx.update(|cx| extraction_ended(job, cx));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| cx.global::<Session>().quitting.is_none()));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[gpui::test]
 fn show_in_folder_says_once_that_a_moved_file_could_not_be_shown(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("reveal-moved", &["moved.pdf"], cx);

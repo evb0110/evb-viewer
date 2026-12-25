@@ -952,6 +952,7 @@ impl Viewer {
                 .running_jobs(survives, cx)
                 .into_iter()
                 .map(|(job, _)| job)
+                .chain(session::stopped_extractions(scope, cx))
                 .collect(),
         };
         if answers.covers(&changes) {

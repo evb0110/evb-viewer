@@ -849,6 +849,53 @@ impl Viewer {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn only_a_close_that_ends_the_app_asks_about_pages_being_extracted(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("extract-close", cx);
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        let written = view.update(cx, |viewer, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store = Some(store);
+            let source = viewer.output_source(cx).expect("a source");
+            let shared = viewer.shared().unwrap().clone();
+            shared.update(cx, |shared, cx| {
+                let generation = shared.edits.as_ref().map_or(0, |edits| edits.generation());
+                shared
+                    .extract(vec![0], generation, dir.join("pages.pdf"), source, cx)
+                    .expect("the extraction starts")
+            })
+        });
+        let last_window_ends = !cfg!(target_os = "macos");
+        for (scope, asks) in [
+            (Scope::Tab, false),
+            (Scope::Window, last_window_ends),
+            (Scope::Quit, true),
+        ] {
+            let decision = view.update_in(cx, |viewer, window, cx| {
+                let answers = Confirmations::default();
+                let decision = viewer.may_close(scope, false, &answers, window, cx);
+                viewer.dismiss(window, cx);
+                decision
+            });
+            let expected = if asks {
+                Decision::Prompted
+            } else {
+                Decision::Ready
+            };
+            assert_eq!(decision, expected, "{scope:?}");
+        }
+        // Once it ended, however it did, nothing is left to ask about.
+        cx.run_until_parked();
+        drop(written);
+        let decision = view.update_in(cx, |viewer, window, cx| {
+            viewer.may_close(Scope::Quit, false, &Confirmations::default(), window, cx)
+        });
+        assert_eq!(decision, Decision::Ready);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn platform() -> Modifiers {
         if cfg!(target_os = "macos") {
             Modifiers {

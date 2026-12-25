@@ -4,7 +4,11 @@
 //! editing, Save, OCR adoption and draft writes of the document wait (Electron's document operation
 //! lease), so what it reads is what the history holds when it is recorded. An Undo or Redo of a page
 //! operation or an OCR result runs the same way.
-use super::{SharedDocument, session};
+use super::{
+    SharedDocument,
+    close::{Job, JobKind},
+    session,
+};
 use crate::{
     engine::Error,
     history::pages::PageMap,
@@ -266,6 +270,11 @@ impl SharedDocument {
         if let Some(key) = self.pages_blocked() {
             return Err(Error::new("busy", key));
         }
+        let name = source
+            .destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let strings = cx
             .global::<crate::shell::settings::Settings>()
             .active
@@ -274,8 +283,15 @@ impl SharedDocument {
         let task = cx
             .background_executor()
             .spawn(async move { source.extract(pages, destination, &strings) });
+        let job = Job {
+            document: self.key,
+            kind: JobKind::Export,
+            run: crate::jobs::Stop::default().run(),
+        };
+        session::extraction_started(job, name, cx);
         Ok(cx.spawn(async move |this, cx| {
             let written = task.await;
+            cx.update(|cx| session::extraction_ended(job, cx));
             let _ = this.update(cx, |_, cx| {
                 session::log(
                     json!({"event": "pages-extracted", "ok": written.is_ok()}),
