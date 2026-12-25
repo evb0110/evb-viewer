@@ -743,6 +743,62 @@ fn an_interrupted_save_to_a_name_with_half_a_character_touches_nothing_beside_it
     assert_eq!(fsio::list(&files).unwrap().len(), 3);
 }
 
+/// A crash between the exchange and its cleanup leaves the version before the Save only in a hidden file.
+#[test]
+fn a_hidden_file_of_an_interrupted_save_to_an_unknown_place_is_named_once() {
+    for (folder, hidden, named) in [
+        ("files", Some(".half \u{fffd}.pdf.evb-replaced"), true),
+        ("files", Some(".0123456789abcdef.tmp"), true),
+        ("files", None, false),
+        // Nothing can tell what is in this one.
+        ("half \u{fffd}", None, true),
+    ] {
+        let copy = Copy::new();
+        let dir = copy.document("book");
+        let files = copy.base.join(folder);
+        fs::create_dir(&files).unwrap();
+        if let Some(hidden) = hidden {
+            fs::write(files.join(hidden), b"the version before the Save").unwrap();
+        }
+        let path = |name: &str| files.join(name).to_string_lossy().into_owned();
+        let original = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&original).unwrap()).unwrap();
+        manifest.pending_publish = Some(manifest::PendingPublish {
+            destination: path("half \u{fffd}.pdf"),
+            temp: Some(path(".0123456789abcdef.tmp")),
+            ..Default::default()
+        });
+        let text = String::from_utf8(manifest::encode_bytes(&manifest)).unwrap();
+        fs::write(&original, text.replace('\u{fffd}', r"\ud83d")).unwrap();
+        assert!(copy.start().unwrap().0.is_empty());
+        // Nothing of the document is left when the reader is told.
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let document = DocumentDirectory::open(&store, "book").unwrap();
+        document.remove().unwrap();
+        let untold = left_out::untold(&copy.root);
+        let strings = crate::shell::catalog::Strings::new(0);
+        let notices = untold.notices(&copy.root, &strings);
+        assert_eq!(notices.len(), usize::from(named), "{folder} {hidden:?}");
+        for notice in &notices {
+            assert!(notice.contains(files.to_str().unwrap()), "{notice}");
+        }
+        untold.told(&copy.root).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("r2.pdf"), b"first bytes").unwrap();
+        fs::write(&original, text.replace('\u{fffd}', r"\ud83d")).unwrap();
+        copy.start().unwrap();
+        assert!(left_out::untold(&copy.root).is_empty(), "{folder}");
+        if let Some(hidden) = hidden {
+            let bytes = fs::read(files.join(hidden)).unwrap();
+            assert_eq!(bytes, b"the version before the Save");
+        }
+    }
+}
+
 #[test]
 fn a_damaged_signed_record_is_kept_and_its_document_stays_protected() {
     let copy = Copy::new();
