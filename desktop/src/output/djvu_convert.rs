@@ -538,7 +538,12 @@ impl EstimateStore {
                 .get(&key)
                 .is_some_and(|current| Arc::ptr_eq(current, &entry));
             if is_current && !state.stopping {
-                if let Ok(ref estimates) = result {
+                // A sample that failed has no size, and the next caller tries it again.
+                if let Ok(ref estimates) = result
+                    && estimates
+                        .iter()
+                        .all(|estimate| estimate.estimated_bytes > 0)
+                {
                     let finished_at = Instant::now().max(now);
                     guard.cache.insert(
                         key.clone(),
@@ -908,6 +913,42 @@ mod tests {
             store.lock().unwrap().cache.len(),
             ESTIMATE_CACHE_MAX_ENTRIES
         );
+    }
+
+    #[test]
+    fn a_failed_sample_is_measured_again_and_a_good_one_is_kept() {
+        let store = Arc::new(Mutex::new(EstimateStore::default()));
+        let calls = AtomicUsize::new(0);
+        let ask = |bytes| {
+            let key = EstimateKey {
+                path: PathBuf::from("/tmp/full-disk.djvu"),
+                revision: "rev-1".into(),
+                page_count: 1,
+                components: Vec::new(),
+            };
+            let estimate = |subsample, estimated_bytes| SizeEstimate {
+                subsample,
+                resulting_dpi: 300,
+                estimated_bytes,
+                bytes_per_page: estimated_bytes as f64,
+            };
+            let found = EstimateStore::get_or_compute(
+                &store,
+                key,
+                &Stop::default(),
+                Instant::now(),
+                |_| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![estimate(1, 400), estimate(2, bytes)])
+                },
+            );
+            found.unwrap()[1].estimated_bytes
+        };
+
+        assert_eq!(ask(0), 0);
+        assert_eq!(ask(100), 100);
+        assert_eq!(ask(0), 100);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
