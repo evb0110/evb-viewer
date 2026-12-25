@@ -463,7 +463,9 @@ fn mcp_presentation(enabled: bool, theme: Theme, dark: bool, cx: &App) -> McpPre
     let registration = guide.and_then(|g| g.registration.clone());
     let codex_installed = codex.is_some();
 
-    let kind = if busy {
+    let kind = if !enabled && guide.is_some_and(|g| g.off) {
+        McpStatusKind::Disabled
+    } else if busy {
         McpStatusKind::Starting
     } else if error.is_some() {
         McpStatusKind::Error
@@ -2871,7 +2873,9 @@ fn render_mcp_band(
     };
 
     let needs_repair = mcp.needs_repair;
-    let currently_enabled = active.agent_mcp;
+    // Switching off always works: also with a settings file that cannot be written, and while Codex
+    // is still busy.
+    let ends = active.agent_mcp && !needs_repair;
     let primary_btn = action_button(
         "settings-mcp-primary",
         ActionButtonSpec {
@@ -2879,24 +2883,45 @@ fn render_mcp_band(
             icon: primary_icon,
             label: primary_label,
             primary: primary_solid,
-            disabled: !layout.editable || mcp.busy,
+            disabled: if ends {
+                !crate::application::update::accepting(cx)
+            } else {
+                !layout.editable || mcp.busy
+            },
             dark,
         },
         layout,
         move |window, cx| {
+            if ends {
+                return runtime::end_external(cx);
+            }
             if !can_edit_settings(cx) {
                 return;
             }
-            if needs_repair {
-                if cx.has_global::<Assistant>() {
-                    runtime::repair(cx);
-                    assistant::panel::open_guide(window, cx);
-                }
-            } else {
-                Settings::set_agent_mcp(!currently_enabled, cx);
+            if !needs_repair {
+                runtime::ask_external(cx);
+            } else if cx.has_global::<Assistant>() {
+                runtime::repair(cx);
+                assistant::panel::open_guide(window, cx);
             }
         },
     );
+    // What needs repair can be switched off instead.
+    let disable_btn = needs_repair.then(|| {
+        action_button(
+            "settings-mcp-disable",
+            ActionButtonSpec {
+                debug_name: "settings-mcp-disable".into(),
+                icon: "ph:warning-circle",
+                label: strings.text("settings.agentMcpDisable").to_owned(),
+                primary: false,
+                disabled: !crate::application::update::accepting(cx),
+                dark,
+            },
+            layout,
+            |_, cx| runtime::end_external(cx),
+        )
+    });
 
     let opener = guide_focus.clone();
     let guide_btn = action_button(
@@ -2992,6 +3017,7 @@ fn render_mcp_band(
                 .items_center()
                 .gap(px(tokens::SPACE_MD * scale))
                 .child(primary_btn)
+                .children(disable_btn)
                 .child(guide_btn)
                 .child(refresh_btn),
         );

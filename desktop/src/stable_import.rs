@@ -12,7 +12,7 @@
 //!   copies run on a background thread so startup is never slowed down.
 
 use crate::{
-    assistant::providers::store::accent,
+    assistant::{consent, providers::store::accent},
     ocr::registry,
     profile_inspect, scan,
     shell::{
@@ -574,6 +574,8 @@ fn import_next_settings(from: &Path, profile: &Path) -> StepResult {
     for key in NEXT_SETTINGS {
         if settings.get(key).is_none()
             && let Some(value) = source.get(key)
+            // A question that was only open in Next is no yes.
+            && (key != consent::ENABLED || *value != true || consent::given_in_next(&source))
         {
             settings[key] = value.clone();
             changed = true;

@@ -2,6 +2,7 @@
 //! preferences it implements, retaining the rest of the Electron object intact.
 use super::catalog::{LANGUAGES, Strings, language};
 use crate::{
+    assistant::consent,
     crash_report::{self, Consent},
     store::fsio,
 };
@@ -893,6 +894,7 @@ pub enum StartupNotice {
 struct Refused {
     usage_count: bool,
     error_reports: bool,
+    agent_mcp: bool,
 }
 
 pub struct Settings {
@@ -1130,25 +1132,29 @@ impl Settings {
         Refused {
             usage_count: self.pending && !self.active.usage_count,
             error_reports: self.pending && self.active.error_reports == Consent::Denied,
+            agent_mcp: self.pending && !self.active.agent_mcp,
         }
     }
 
     /// Whether the user refused something that the file would allow again at the next start.
     pub fn refusal_unsaved(&self) -> bool {
         if !self.writable {
-            return self.refused.usage_count || self.refused.error_reports;
+            let refused = self.refused;
+            return refused.usage_count || refused.error_reports || refused.agent_mcp;
         }
         if self.path.is_none() || (!self.pending && !self.saving) {
             return false;
         }
         let saved = self.saved.as_deref();
-        let on_disk = saved
+        let mut on_disk = saved
             .and_then(|bytes| serde_json::from_slice(bytes).ok())
             .unwrap_or_else(|| json!({}));
+        consent::settle(&mut on_disk);
         let counts = crate::assistant::usage::State::from_settings(&on_disk).enabled;
         (!self.active.usage_count && counts)
             || (self.active.error_reports == Consent::Denied
                 && Consent::from_settings(&on_disk) != Consent::Denied)
+            || (!self.active.agent_mcp && on_disk[consent::ENABLED] == true)
     }
 
     /// A refusal that could not be saved still holds, whatever the file says, and is written again.
@@ -1160,7 +1166,8 @@ impl Settings {
         }
         let usage_count = refused.usage_count && self.active.usage_count;
         let error_reports = refused.error_reports && self.active.error_reports != Consent::Denied;
-        if !usage_count && !error_reports {
+        let agent_mcp = refused.agent_mcp && self.active.agent_mcp;
+        if !usage_count && !error_reports && !agent_mcp {
             return;
         }
         Preferences::migrate(&mut self.data);
@@ -1171,6 +1178,11 @@ impl Settings {
         if error_reports {
             self.active.error_reports = Consent::Denied;
             self.data["clientDiagnosticsPreference"] = Consent::Denied.as_str().into();
+        }
+        if agent_mcp {
+            self.active.agent_mcp = false;
+            self.data[consent::ENABLED] = false.into();
+            self.data[consent::ALLOWED] = false.into();
         }
         self.pending = true;
     }
@@ -1186,13 +1198,14 @@ impl Settings {
     fn from_state(
         profile: Option<PathBuf>,
         path: Option<PathBuf>,
-        data: Value,
+        mut data: Value,
         saved: Option<Vec<u8>>,
         error: Option<&'static str>,
         error_detail: Option<String>,
         startup_notice: Option<StartupNotice>,
         writable: bool,
     ) -> Self {
+        consent::settle(&mut data);
         let active = Preferences::from_json(&data);
         Self {
             usage_consent: Arc::new(AtomicBool::new(active.usage_count)),
@@ -1276,8 +1289,8 @@ impl Settings {
         Self::flush(cx);
     }
 
-    /// M23: sets `agentMcpEnabled`, as the row does; used when the user
-    /// cancels a change or Codex registration fails.
+    /// M23: sets `agentMcpEnabled`. Only `assistant::runtime` calls it: with `true` after the user's
+    /// yes, never while the question is open.
     pub fn set_agent_mcp(enabled: bool, cx: &mut App) {
         let store = cx.global_mut::<Self>();
         if store.active.agent_mcp == enabled {
@@ -1286,7 +1299,8 @@ impl Settings {
         store.active.agent_mcp = enabled;
         if store.writable && store.path.is_some() {
             Preferences::migrate(&mut store.data);
-            store.data["agentMcpEnabled"] = enabled.into();
+            store.data[consent::ENABLED] = enabled.into();
+            store.data[consent::ALLOWED] = enabled.into();
             store.pending = true;
         }
         Self::flush(cx);

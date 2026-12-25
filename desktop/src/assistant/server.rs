@@ -17,13 +17,14 @@ use std::{io, path::Path, sync::Arc};
 pub const PACKAGED_PORT: u16 = 38671;
 pub const DEVELOPMENT_PORT: u16 = 38672;
 const NEXT_PORT: u16 = 38673;
+pub(crate) const NEXT_SERVER: &str = "evb_viewer_next";
 /// `ASSISTANT_MCP_SERVER_NAME`: Codex keys its server table by it.
 pub const EMBEDDED_NAME: &str = "evb_viewer_embedded_v4";
 
 fn external(packaged: bool, product: &str) -> (&'static str, u16) {
     match (packaged, product) {
         (false, _) => ("evb_viewer_dev", DEVELOPMENT_PORT),
-        (true, crate::version::NEXT_NAME) => ("evb_viewer_next", NEXT_PORT),
+        (true, crate::version::NEXT_NAME) => (NEXT_SERVER, NEXT_PORT),
         (true, _) => ("evb_viewer", PACKAGED_PORT),
     }
 }

@@ -2350,6 +2350,7 @@ export default {
         agentMcpStatusServerStopped: 'Il server MCP locale non è in esecuzione.',
         agentMcpStatusStarting: 'Verifica stato',
         agentMcpStatusError: 'Stato non disponibile',
+        agentMcpEntryLeft: 'L’MCP esterno è disattivato, ma la sua voce è ancora nelle impostazioni di Codex: {error}',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configurazione automatica di Codex',
@@ -2818,7 +2819,7 @@ export default {
             save: 'Non è stato possibile salvare le impostazioni. Riprova.',
             refusalNotKeptTitle: 'Una scelta sulla privacy non è stata salvata',
             refusalNotKept:
-                'Hai disattivato le segnalazioni di errore o il conteggio di utilizzo, ma non è stato possibile salvare la scelta. Al prossimo avvio potrebbe essere di nuovo attivo. Controlla i permessi di scrittura e lo spazio libero su disco, poi riprova.',
+                'Hai disattivato le segnalazioni di errore, il conteggio di utilizzo o l’MCP esterno, ma non è stato possibile salvare la scelta. Al prossimo avvio potrebbe essere di nuovo attivo. Controlla i permessi di scrittura e lo spazio libero su disco, poi riprova.',
             quitAnyway: 'Esci comunque',
             storageFull: 'Lo spazio di archiviazione è esaurito. Libera spazio e riprova.',
             storageUnavailable: 'L’accesso allo spazio di archiviazione è bloccato. Consenti l’accesso e riprova.',

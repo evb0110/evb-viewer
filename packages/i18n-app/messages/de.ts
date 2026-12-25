@@ -2371,6 +2371,7 @@ export default {
         agentMcpStatusServerStopped: 'Der lokale MCP-Server läuft nicht.',
         agentMcpStatusStarting: 'Status wird geprüft',
         agentMcpStatusError: 'Status nicht verfügbar',
+        agentMcpEntryLeft: 'Externes MCP ist ausgeschaltet, aber der Eintrag steht noch in den Codex-Einstellungen: {error}',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-Einrichtung',
@@ -2857,7 +2858,7 @@ export default {
             save: 'Die Einstellungen konnten nicht gespeichert werden. Versuchen Sie es erneut.',
             refusalNotKeptTitle: 'Eine Datenschutzauswahl ist nicht gespeichert',
             refusalNotKept:
-                'Sie haben Fehlerberichte oder die Nutzungszählung ausgeschaltet, aber das konnte nicht gespeichert werden. Beim nächsten Start kann beides wieder eingeschaltet sein. Prüfen Sie die Schreibrechte und den freien Speicherplatz und versuchen Sie es erneut.',
+                'Sie haben Fehlerberichte, die Nutzungszählung oder externes MCP ausgeschaltet, aber das konnte nicht gespeichert werden. Beim nächsten Start kann das wieder eingeschaltet sein. Prüfen Sie die Schreibrechte und den freien Speicherplatz und versuchen Sie es erneut.',
             quitAnyway: 'Trotzdem beenden',
             storageFull: 'Der Speicher ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
             storageUnavailable: 'Der Speicherzugriff ist blockiert. Erlauben Sie den Zugriff und versuchen Sie es erneut.',

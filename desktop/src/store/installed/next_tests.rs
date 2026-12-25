@@ -675,6 +675,45 @@ fn every_recent_file_moves_with_the_place_it_was_left_at() {
     }
 }
 
+/// Next saved the switch when its question opened, so alone it is no yes.
+#[test]
+fn external_mcp_of_next_is_taken_over_only_with_its_yes() {
+    let entry = "[mcp_servers.evb_viewer_next]\ncommand = \"evb\"\n";
+    for (settings, codex, taken) in [
+        (json!({"version": 2, "agentMcpEnabled": true}), "", false),
+        (json!({"version": 2, "agentMcpEnabled": true}), entry, true),
+        (
+            json!({"version": 2, "agentMcpEnabled": true, "agentMcpAllowed": true}),
+            "",
+            true,
+        ),
+        (
+            json!({"version": 2, "agentMcpEnabled": false}),
+            entry,
+            false,
+        ),
+    ] {
+        let pair = Pair::new();
+        let codex_home = tempfile::tempdir().unwrap();
+        write(&codex_home.path().join("config.toml"), codex.as_bytes());
+        let _next = crate::assistant::consent::Next::with_codex(codex_home.path());
+        write(
+            &pair.next.join("settings.json"),
+            settings.to_string().as_bytes(),
+        );
+        // An update of Next itself takes it the same way.
+        let started = crate::shell::settings::Settings::load(Some(&pair.next));
+        assert_eq!(started.active.agent_mcp, taken, "{settings} {codex}");
+        assert!(pair.run().unwrap());
+        let merged = json(&pair.profile.join("settings.json"));
+        assert_eq!(
+            merged["agentMcpEnabled"] == true,
+            taken,
+            "{settings} {codex}"
+        );
+    }
+}
+
 #[test]
 fn choices_of_next_fill_what_evb_viewer_has_not_decided() {
     let pair = Pair::new();

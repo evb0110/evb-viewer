@@ -149,12 +149,6 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
                 "dialogs.agentMcp.enableAllow",
                 "dialogs.agentMcp.cancel",
             ),
-            runtime::Pending::Disable => (
-                "dialogs.agentMcp.disableTitle",
-                "dialogs.agentMcp.disableMessage",
-                "dialogs.agentMcp.disableAllow",
-                "dialogs.agentMcp.cancel",
-            ),
             runtime::Pending::InstallCodex => (
                 "dialogs.agentMcp.codexMissingTitle",
                 "dialogs.agentMcp.codexMissingMessage",
@@ -521,6 +515,7 @@ mod tests {
             "settings.agentMcpStatusServerStopped",
             "settings.agentMcpStatusStarting",
             "settings.agentMcpStatusError",
+            "settings.agentMcpEntryLeft",
             "settings.agentMcpSetupCodexTitle",
             "settings.agentMcpSetupCodexAccess",
             "settings.agentMcpSetupCodexEnable",
@@ -536,11 +531,8 @@ mod tests {
             "assistant.copyMessageCopied",
             "dialogs.agentMcp.enableTitle",
             "dialogs.agentMcp.enableMessage",
-            "dialogs.agentMcp.disableTitle",
-            "dialogs.agentMcp.disableMessage",
             "dialogs.agentMcp.configDetail",
             "dialogs.agentMcp.enableAllow",
-            "dialogs.agentMcp.disableAllow",
             "dialogs.agentMcp.cancel",
             "dialogs.agentMcp.openInstall",
             "dialogs.agentMcp.codexMissingTitle",
@@ -577,7 +569,6 @@ mod tests {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
             runtime::install_with(None, false, Vec::new(), cx);
-            Settings::set_agent_mcp(true, cx);
             cx.global_mut::<Assistant>().pending = Some(runtime::Pending::Enable);
         });
         let [plain, first, second] = [(); 3].map(|()| {
@@ -598,7 +589,7 @@ mod tests {
                 let assistant = cx.global::<Assistant>();
                 assert_eq!(assistant.guides.len(), guides);
                 assert_eq!(assistant.pending.is_some(), asks);
-                assert_eq!(cx.global::<Settings>().active.agent_mcp, asks);
+                assert!(!cx.global::<Settings>().active.agent_mcp);
             });
         }
     }
