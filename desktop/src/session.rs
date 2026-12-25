@@ -141,7 +141,16 @@ impl Session {
         }
         let process = ViewProcess::spawn(self.sender.clone(), self.epoch)?;
         self.process = Some(process);
-        self.send_open()
+        // A process that never got its document would only hold memory.
+        self.send_open().inspect_err(|_| self.end())
+    }
+
+    /// Kills the process and returns once it is gone. `restart` starts another.
+    pub fn end(&mut self) {
+        // One that cannot be killed here is killed again when it is dropped.
+        if let Some(process) = self.process.take() {
+            let _ = process.kill();
+        }
     }
 
     fn send_open(&mut self) -> Result<(), Error> {

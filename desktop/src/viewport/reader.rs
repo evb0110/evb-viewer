@@ -879,8 +879,10 @@ fn start_again(
     }
 }
 
-/// No process is left: answers every request with `error`. `ended` says that the worker ends too.
-fn stop(queue: &Mutex<Queue>, pid: &AtomicU32, error: &Error, ended: bool) {
+/// No process may go on: ends the old one, which a changed file or a timeout can leave alive, and
+/// answers every request with `error`. `ended` says that the worker ends too.
+fn stop(session: &mut Session, queue: &Mutex<Queue>, pid: &AtomicU32, error: &Error, ended: bool) {
+    session.end();
     let mut guard = queue.lock().unwrap();
     pid.store(0, Ordering::Release);
     guard.closed |= ended;
@@ -997,7 +999,7 @@ fn run(
                     break;
                 }
                 if let Err(error) = start_again(&mut session, grant, queue, restart_requested) {
-                    stop(queue, pid, &error, ends(&error));
+                    stop(&mut session, queue, pid, &error, ends(&error));
                     if ends(&error) {
                         return;
                     }
@@ -1021,7 +1023,7 @@ fn run(
                 };
                 in_flight.clear();
                 if let Err(error) = restarted {
-                    stop(queue, pid, &error, ends(&error));
+                    stop(&mut session, queue, pid, &error, ends(&error));
                     if ends(&error) {
                         return;
                     }
@@ -1083,7 +1085,7 @@ fn run(
                     let error = error.clone();
                     if let Err(error) = replace(&mut session, &error) {
                         in_flight.clear();
-                        stop(queue, pid, &error, ends(&error));
+                        stop(&mut session, queue, pid, &error, ends(&error));
                         if ends(&error) {
                             return;
                         }
@@ -1132,7 +1134,7 @@ fn run(
             let rejected = session.rejected_appearance().map(str::to_owned);
             if let Err(error) = &result {
                 if let Err(error) = replace(&mut session, error) {
-                    stop(queue, pid, &error, ends(&error));
+                    stop(&mut session, queue, pid, &error, ends(&error));
                     if ends(&error) {
                         return;
                     }
@@ -1681,6 +1683,42 @@ mod tests {
         // Retry is a new request with all its tries.
         queue.submit(demand_for(1, false), interest(9).0);
         assert_eq!(queue.pending.back().unwrap().failures, 0);
+    }
+
+    /// A read that failed leaves its process alive, and a changed file gets no new one.
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn real_engine_of_a_changed_file_does_not_outlive_its_failed_read() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/release/packaged-core-smoke.pdf");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("changed.pdf");
+        std::fs::copy(fixture, &path).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let session = Session::open(path.clone(), revision).unwrap();
+        let old = session.process_id().unwrap();
+        let engine = session.replies_for_test();
+        let (reader, _) = refusing(&path, session, 0);
+        let (client, replies) = reader.subscribe();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, b"% changed"))
+            .unwrap();
+        // The reader gives the process up as after a timeout, which takes a minute.
+        let Ok(Reply::Tile(mut wrong)) = raster() else {
+            unreachable!()
+        };
+        wrong.generation = u64::MAX;
+        engine.send((1, Ok(Reply::Tile(wrong)))).unwrap();
+        for asked in 1..=2 {
+            client.read_viewer_data(asked, json!({})).unwrap();
+            let answer = replies.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert_eq!(answer.reply.unwrap_err().code, "revision");
+            assert_eq!(reader.pid(), None);
+            assert!(!crate::job_check::alive(old), "the old process goes on");
+            assert!(client.answers());
+        }
     }
 
     #[test]
