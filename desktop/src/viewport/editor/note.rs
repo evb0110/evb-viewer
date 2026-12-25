@@ -611,7 +611,7 @@ impl Viewer {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(px(15.68))
+                            .text_size(crate::ui::scaled(15.68))
                             .font_weight(FontWeight::BOLD)
                             .text_color(note_theme.text_heading)
                             .truncate()
@@ -619,7 +619,7 @@ impl Viewer {
                     )
                     .child(
                         div()
-                            .text_size(px(14.08))
+                            .text_size(crate::ui::scaled(14.08))
                             .text_color(note_theme.text_secondary)
                             .truncate()
                             .child(author),
@@ -635,7 +635,7 @@ impl Viewer {
                     .child(header_actions)
                     .child(
                         div()
-                            .text_size(px(13.76))
+                            .text_size(crate::ui::scaled(13.76))
                             .text_color(note_theme.text_dim)
                             .whitespace_nowrap()
                             .child(date),

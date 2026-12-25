@@ -1264,7 +1264,7 @@ impl Viewer {
                                 .value(Some(fraction)),
                         ),
                 )
-                .button(DialogButton::secondary(
+                .button(DialogButton::ghost(
                     text(cx, "common.cancel"),
                     cancel_action,
                 ))
@@ -1713,14 +1713,14 @@ impl Viewer {
             .keyboard(false)
             .on_dismiss(text(cx, "common.close"), dismiss_action.clone())
             .child(body)
+            .button(DialogButton::ghost(
+                text(cx, "common.close"),
+                dismiss_action,
+            ))
             .button(
                 DialogButton::primary(text(cx, "equalizeSizes.apply"), apply_action)
                     .disabled(apply_count == 0),
             )
-            .button(DialogButton::secondary(
-                text(cx, "common.close"),
-                dismiss_action,
-            ))
             .into_any_element()
     }
 }
@@ -1798,6 +1798,28 @@ mod tests {
                 }
             });
         });
+    }
+
+    #[gpui::test]
+    fn close_comes_before_apply_as_in_every_dialog(cx: &mut gpui::TestAppContext) {
+        use crate::shell::commands::{Action, Origin};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("equalize-footer", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                let action = Action::EqualizePageSizes;
+                viewer.dispatch(action, Origin::Toolbar, target, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let close = cx.debug_bounds("dialog-button-0").unwrap();
+        let apply = cx.debug_bounds("dialog-button-1").unwrap();
+        assert!(close.right() < apply.left());
+        cx.simulate_click(close.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| assert!(view.read(cx).controls.dialog.is_none()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

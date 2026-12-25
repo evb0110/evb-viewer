@@ -458,7 +458,7 @@ impl Action {
             Self::MaximizePane => ("maximize-pane", "menu.maximizePane", "ph:arrows-out"),
             Self::PenTabletMode => ("pen-tablet-mode", "annotations.penTabletMode", "ph:pen-nib"),
             Self::NewWhiteboard => ("new-whiteboard", "menu.newWhiteboard", "ph:scribble"),
-            Self::Quit => ("quit", "menu.quit", "ph:x"),
+            Self::Quit => ("quit", "menu.quit", "ph:sign-out"),
         }
     }
 

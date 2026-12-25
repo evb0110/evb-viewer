@@ -1029,8 +1029,9 @@ impl Render for ToastHost {
         let scale = cx.global::<Settings>().active.scale();
         let bottom = (tokens::STATUSBAR_HEIGHT * scale).round() + tokens::TOAST_STATUSBAR_GAP;
         let gap = tokens::TOAST_DISMISS_ALL_GAP;
-        let available =
-            f32::from(window.viewport_size().height) - bottom - tokens::TOAST_DISMISS_ALL_HEIGHT;
+        let available = f32::from(window.viewport_size().height)
+            - bottom
+            - tokens::TOAST_DISMISS_ALL_HEIGHT * scale;
         self.transient_slots = ((available / (FAILURE_CARD_HEIGHT * scale.max(1.) + gap)) as usize)
             .clamp(1, MAX_TRANSIENT_CARDS);
 
@@ -1101,7 +1102,7 @@ impl Render for ToastHost {
                             .items_center()
                             .gap(px(tokens::SPACE_SM))
                             .px(px(tokens::SPACE_3XL))
-                            .h(px(tokens::CONTROL_HEIGHT_XS))
+                            .h(crate::ui::scaled(tokens::CONTROL_HEIGHT_XS))
                             .rounded(px(tokens::RADIUS_SM))
                             .text_xs()
                             .border_1()
@@ -1158,7 +1159,7 @@ impl Render for ToastHost {
                             .items_center()
                             .gap(px(tokens::SPACE_SM))
                             .px(px(tokens::SPACE_3XL))
-                            .h(px(tokens::CONTROL_HEIGHT_XS))
+                            .h(crate::ui::scaled(tokens::CONTROL_HEIGHT_XS))
                             .rounded(px(tokens::RADIUS_SM))
                             .border_1()
                             .border_color(border_default)
@@ -1202,7 +1203,7 @@ impl Render for ToastHost {
                             .items_center()
                             .gap(px(tokens::SPACE_SM))
                             .px(px(tokens::SPACE_3XL))
-                            .h(px(tokens::CONTROL_HEIGHT_XS))
+                            .h(crate::ui::scaled(tokens::CONTROL_HEIGHT_XS))
                             .rounded(px(tokens::RADIUS_SM))
                             .border_1()
                             .border_color(border_default)
@@ -1271,7 +1272,7 @@ impl Render for ToastHost {
                         .border_1()
                         .border_color(border_default)
                         .bg(muted_bg)
-                        .font_family(tokens::FONT_MONO[0])
+                        .font_family(super::mono_font(cx))
                         .text_xs()
                         .text_color(popover_fg)
                         .whitespace_normal()
@@ -1406,7 +1407,12 @@ impl Render for ToastHost {
                                     .debug_selector(|| format!("toast-bar-{id}"))
                                     .h_full()
                                     .rounded_full()
-                                    .bg(tone_color);
+                                    // Work done keeps its colour; the time left stays quiet.
+                                    .bg(if item.progress_percent.is_some() {
+                                        tone_color
+                                    } else {
+                                        muted_fg
+                                    });
                                 let fill = |bar: gpui::Div, fraction| bar.w(relative(fraction));
                                 if item.progress_percent.is_some() {
                                     super::motion::glide(bar, "progress", fraction, fill)
@@ -1433,7 +1439,7 @@ impl Render for ToastHost {
                     .flex()
                     .items_center()
                     .gap(px(tokens::SPACE_SM))
-                    .h(px(tokens::TOAST_DISMISS_ALL_HEIGHT))
+                    .h(crate::ui::scaled(tokens::TOAST_DISMISS_ALL_HEIGHT))
                     .px(px(tokens::SPACE_9XL))
                     .rounded(px(tokens::RADIUS_FULL))
                     .border_1()
@@ -1613,6 +1619,33 @@ mod tests {
                 host.contains("recovery"),
                 "persistent stays until dismissed"
             );
+        });
+    }
+
+    /// The time an error has left is not the brightest thing on its card.
+    #[gpui::test]
+    fn the_countdown_line_of_an_error_is_grey(cx: &mut TestAppContext) {
+        // Judges the finished card, not its fade.
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (toasts, visual) = setup(cx);
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.push(ToastItem::new("fail", ToastTone::Error, "Open failed"), cx);
+            });
+        });
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("toast-bar-fail").is_some());
+        visual.update(|window, cx| {
+            let theme = gpui_component::Theme::global(cx);
+            let painted = |color: gpui::Hsla| {
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.background == gpui::solid_background(color))
+            };
+            assert!(painted(theme.muted_foreground));
+            assert!(!painted(theme.danger));
         });
     }
 

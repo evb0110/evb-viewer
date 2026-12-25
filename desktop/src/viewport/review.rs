@@ -1540,8 +1540,8 @@ impl Viewer {
                         .id("review-draft-popover-text")
                         .max_w(px(tokens::REVIEW_POPOVER_MAX_WIDTH))
                         .p(px(tokens::SPACE_9XL))
-                        .text_size(px(tokens::FONT_SIZE_SM))
-                        .line_height(px((tokens::FONT_SIZE_SM * tokens::LINE_HEIGHT_SM).round()))
+                        .text_size(crate::ui::scaled(tokens::FONT_SIZE_SM))
+                        .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
                         .text_color(theme.text)
                         .child(div().min_w_0().whitespace_normal().child(draft_text)),
                     cx,
@@ -1602,7 +1602,7 @@ impl Viewer {
                     .min_w_0()
                     .truncate()
                     .whitespace_nowrap()
-                    .text_size(px(tokens::FONT_SIZE_XS))
+                    .text_size(crate::ui::scaled(tokens::FONT_SIZE_XS))
                     .text_color(theme.muted)
                     .child(caption),
             )
@@ -1979,7 +1979,7 @@ impl Viewer {
                     .bg(theme.chrome)
                     .border_1()
                     .border_color(theme.strong_border)
-                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                    .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM))
                     .text_color(theme.text)
                     .whitespace_nowrap()
                     .when(selected_tool == Some(Tool::Apply), |el| {
@@ -2016,7 +2016,7 @@ impl Viewer {
                     div()
                         .id("review-export-only")
                         .role(Role::Status)
-                        .text_size(px(tokens::FONT_SIZE_XS))
+                        .text_size(crate::ui::scaled(tokens::FONT_SIZE_XS))
                         .text_color(theme.muted)
                         .whitespace_normal()
                         .child(text(cx, "textReview.exportOnly"))
@@ -2175,7 +2175,7 @@ impl Viewer {
                     .flex_1()
                     .min_h_0()
                     .p(px(tokens::SPACE_9XL))
-                    .text_size(px(tokens::FONT_SIZE_SM))
+                    .text_size(crate::ui::scaled(tokens::FONT_SIZE_SM))
                     .text_color(theme.muted)
                     .children(key.map(|k| text(cx, k)))
                     .into_any_element()
@@ -2298,10 +2298,10 @@ impl Viewer {
             .hover(move |s| s.border_color(if active { theme.primary } else { theme.border }))
             .when(muted_region, |el| {
                 el.text_color(theme.muted)
-                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                    .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM))
             })
             .when(is_heading, |el| {
-                el.text_size(px(tokens::TEXT_SIZE_TITLE_MD))
+                el.text_size(crate::ui::scaled(tokens::TEXT_SIZE_TITLE_MD))
                     .font_weight(FontWeight::SEMIBOLD)
             })
             .child(field.clone())

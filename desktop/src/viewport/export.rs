@@ -507,7 +507,8 @@ impl Viewer {
         if let Some(retry) = *retry {
             let retry_label = strings.text("common.retry").to_owned();
             let retry_viewer = weak.clone();
-            item = item.action(
+            // The offer to try again stays until it is taken or closed.
+            item = item.lifetime(ToastLifetime::Persistent).action(
                 ToastAction::new("export-retry", retry_label, move |window, cx| {
                     let _ = retry_viewer.update(cx, |viewer, cx| {
                         viewer.export.outcome = None;
@@ -889,7 +890,7 @@ impl Viewer {
             Dialog::new(&self.focus, title)
                 .width(440.)
                 .keyboard(false)
-                .button(DialogButton::secondary(cancel, move |_, cx| {
+                .button(DialogButton::ghost(cancel, move |_, cx| {
                     let _ = viewer.update(cx, |viewer, cx| viewer.cancel_export(cx));
                 }))
                 .child(

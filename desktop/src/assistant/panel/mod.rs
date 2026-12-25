@@ -477,7 +477,7 @@ fn mount_with_state(
     let panel_width = ui::Sash::live_size(id.clone(), cx)
         .unwrap_or(persisted_width)
         .min(*limits.end());
-    composer::sync_composer_width(&field, panel_width, cx);
+    composer::sync_composer_layout(&field, panel_width, cx);
     let action_viewer = target.viewer.clone();
     let composer_el = composer::render_composer(
         &owner,

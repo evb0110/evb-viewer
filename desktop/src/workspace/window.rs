@@ -1405,7 +1405,9 @@ impl WorkspaceWindow {
         if !self.frame.drawn(window) {
             return Vec::new();
         }
-        let strings = &cx.global::<Settings>().active.strings;
+        let active = &cx.global::<Settings>().active;
+        let row = chrome::row_height(active.scale());
+        let strings = &active.strings;
         let labels = chrome::Labels {
             minimize: strings.text("menu.minimizeWindow").to_owned(),
             maximize: strings.text("menu.maximizeWindow").to_owned(),
@@ -1417,6 +1419,7 @@ impl WorkspaceWindow {
         let menu = chrome::window_menu_button(
             theme,
             &labels,
+            row,
             self.window_menu_bounds.clone(),
             {
                 let workspace = workspace.clone();
@@ -1465,7 +1468,7 @@ impl WorkspaceWindow {
                     .right_0()
                     .flex()
                     .items_center()
-                    .h(px(chrome::ROW))
+                    .h(row)
                     .child(captions)
                     .into_any_element(),
             );

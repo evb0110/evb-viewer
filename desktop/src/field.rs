@@ -583,8 +583,8 @@ impl Field {
         field
     }
 
-    /// A frameless single-line numeric input for `ui::NumberField`, using the
-    /// monospace face so stepping digits never shifts surrounding layout.
+    /// A frameless single-line numeric input for `ui::NumberField`. The digits of
+    /// the UI font are equally wide, so stepping never shifts surrounding layout.
     #[allow(dead_code)]
     pub(crate) fn inline_number(
         text: &str,
@@ -597,7 +597,7 @@ impl Field {
         field.label = Some(label);
         field.font_size = tokens::TEXT_SIZE_BODY_SM * scale;
         field.line_height = tokens::CONTROL_LINE_HEIGHT_SM * scale;
-        field.font_family = Some(tokens::FONT_MONO[0]);
+        field.font_family = Some(crate::ui::FONT);
         field.align = if centered {
             TextAlign::Center
         } else {

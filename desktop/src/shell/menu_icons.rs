@@ -19,6 +19,9 @@ pub fn icon(action: Action) -> &'static str {
         ResetOpeningPage => "ph:arrow-u-up-left",
         DeletePages => "ph:trash",
         Edit => "ph:chat-circle-dots",
+        // The shared table gives these the icons of Find and Equal Widths.
+        Reader(super::catalog::Command::ActualSize) => "ph:number-square-one",
+        EqualizePageSizes => "ph:files",
         other => other.descriptor().2,
     }
 }
@@ -120,6 +123,21 @@ mod tests {
             icon(Action::ToggleAssistant),
             icon(Action::Reader(Command::QuickNote))
         );
+    }
+
+    #[test]
+    fn commands_beside_each_other_have_different_icons() {
+        for (one, other) in [
+            (Action::Find, Action::Reader(Command::ActualSize)),
+            (Action::Close, Action::Quit),
+            (Action::CloseWindow, Action::Quit),
+            (Action::EqualizePageWidths, Action::EqualizePageSizes),
+        ] {
+            assert_ne!(icon(one), icon(other), "{one:?} and {other:?}");
+            for action in [one, other] {
+                assert!(icons::svg(icon(action)).is_some(), "{action:?}");
+            }
+        }
     }
 
     #[test]

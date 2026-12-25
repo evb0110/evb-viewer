@@ -18,6 +18,13 @@ use std::{cell::Cell, rc::Rc};
 
 /// Stable's `--app-tabbar-height`: the title row and every tab strip.
 pub const ROW: f32 = tokens::TABBAR_HEIGHT;
+
+/// The drawn title row's height: it grows with the interface size and never shrinks below
+/// the system's controls.
+pub fn row_height(scale: f32) -> Pixels {
+    px((ROW * scale).max(ROW).round())
+}
+
 /// The macOS traffic lights (`trafficLightPosition`) and the space kept for them.
 const TRAFFIC_LIGHTS: (f32, f32) = (12., 11.);
 const TRAFFIC_LIGHT_SPACE: f32 = 80.;
@@ -287,7 +294,7 @@ pub fn caption_controls(
             .id("caption-controls")
             .debug_selector(|| "caption-controls".to_owned())
             .flex()
-            .h(px(ROW))
+            .h_full()
             .bg(theme.tab_bar)
             .children(buttons)
             .into_any_element(),
@@ -296,12 +303,14 @@ pub fn caption_controls(
 
 /// Stable's `WindowMenuButton`: the application menu at the row's start on
 /// Windows and Linux, where no menu bar shows.
+/// `row` is the height of the title row it stands in.
 /// `bounds` records the painted button rectangle so keyboard triggers (`F10`,
 /// bare `Alt`, `Alt+<letter>`) anchor directly beneath it.
 /// `open` receives the button's bounds, for the menu to open under it.
 pub fn window_menu_button(
     theme: Theme,
     labels: &Labels,
+    row: Pixels,
     bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     is_open: impl Fn(&App) -> bool + 'static,
     open: impl Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static,
@@ -325,7 +334,7 @@ pub fn window_menu_button(
             .items_center()
             .justify_center()
             .w(px(ROW))
-            .h(px(ROW - 1.))
+            .h(row - px(1.))
             .text_color(theme.text)
             .hover(move |style| style.bg(theme.subtle_hover))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -370,6 +379,13 @@ mod tests {
         );
         assert_eq!(drawn.window_decorations, Some(WindowDecorations::Client));
         assert!(drawn.app_owns_titlebar_drag);
+    }
+
+    #[test]
+    fn the_title_row_grows_with_the_interface_size() {
+        assert_eq!(row_height(1.), px(ROW));
+        assert_eq!(row_height(1.25), px(45.));
+        assert_eq!(row_height(0.9), px(ROW), "room for the system's controls");
     }
 
     #[test]

@@ -25,7 +25,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Role, SharedString, Window, div, font,
+    MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Role, SharedString, Window, div,
     prelude::*, px, rgba, svg,
 };
 use serde_json::json;
@@ -1188,7 +1188,7 @@ impl Viewer {
                 .aria_label(SharedString::from(status_aria.clone()))
                 .flex()
                 .flex_col()
-                .w(s(if self.scan_narrow() { 180. } else { 280. }))
+                .w_full()
                 .px(s(tokens::SPACE_3XL))
                 .py(s(tokens::SPACE_SM))
                 .gap(s(tokens::SPACE_SM))
@@ -1226,7 +1226,6 @@ impl Viewer {
                                     el.child(
                                         div()
                                             .flex_none()
-                                            .font(font(tokens::FONT_MONO[0]))
                                             .text_size(s(tokens::TEXT_SIZE_KICKER))
                                             .text_color(theme.muted)
                                             .whitespace_nowrap()
@@ -1361,7 +1360,14 @@ impl Viewer {
                 .items_center()
                 .justify_center()
                 .gap(s(tokens::SPACE_SM))
-                .child(meter)
+                // The meter gives way before it covers the title beside it.
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .max_w(s(if self.scan_narrow() { 180. } else { 280. }))
+                        .child(meter),
+                )
                 .when(detecting.is_some() && !is_running, |el| {
                     el.child(
                         ui::IconButton::new(
