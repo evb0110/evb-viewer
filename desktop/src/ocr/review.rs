@@ -768,6 +768,10 @@ pub struct Drafts {
 }
 
 impl Drafts {
+    pub fn is_empty(&self) -> bool {
+        self.pages.is_empty() && self.deleted.is_empty() && self.unmapped.is_empty()
+    }
+
     /// The one applicability check shared by Text Review, Apply, and Word export: a draft applies
     /// only to its own page ordinal when the page text, layout, and word map still match.
     pub fn applicable(&self, page: &Page) -> Option<&Draft> {

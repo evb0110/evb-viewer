@@ -12,6 +12,7 @@
 
 mod access;
 mod attributes;
+pub(crate) mod compare;
 pub mod directory;
 pub mod drill;
 pub mod fsio;

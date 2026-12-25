@@ -2520,6 +2520,8 @@ export default {
             djvuComponentsRequired:
                 'This DjVu index keeps its pages in separate files. Open it again and select the index together with the files next to it.',
             changedWhileOpening: 'The file changed while it was being opened. Open it again.',
+            fewerPages: 'This file has changed and has fewer pages now. The last page is shown.',
+            noLongerReadable: 'This file can no longer be read. The pages shown are the ones read before.',
             invalid: 'The file is damaged or is not a supported document.',
             emptyPdf: 'The PDF file is empty (0 bytes)',
             noPages: 'This PDF has no pages.',

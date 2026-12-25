@@ -153,7 +153,11 @@ fn start(path: PathBuf, cx: &mut App) -> Option<oneshot::Receiver<Opened>> {
         .name("evb-open-ahead".into())
         .spawn(move || {
             // A protected, damaged or missing file is for the click to report.
-            if let Ok(file) = probe(path).and_then(|grant| open_granted(grant, readers, recent)) {
+            if let Ok(grant) = probe(path)
+                // The click could not tell that the file has not changed since, and would read it again.
+                && (grant.lasts() || cfg!(test))
+                && let Ok(file) = open_granted(grant, readers, recent)
+            {
                 let _ = sender.send(file);
             }
             drop(busy);

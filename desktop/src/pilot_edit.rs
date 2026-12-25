@@ -7,6 +7,7 @@
 //! 3.6). Save publishes through the document store, and unsaved edits are kept there as drafts for a crash.
 use self::kinds::Target;
 use crate::{
+    application::grant::Version,
     engine::{self, Error, Scratch},
     history::{
         annotations::{Binding, Entity, Identity as EntityIdentity, Kind, MAX_KEPT_PICTURES},
@@ -186,6 +187,10 @@ struct Slot {
     /// after a crash when the file is not proven to be the version the edits are on.
     fact: Option<String>,
     content: std::sync::OnceLock<String>,
+    /// `opened` at that moment, with the time of its last change.
+    seen: Option<Version>,
+    /// Nothing had changed the file by the time `content` was read, so it names the bytes the views show.
+    content_is_opened: AtomicBool,
     /// What each store revision takes on the disk, as the last change of the kept ones left them. Apart
     /// from `directory`, which a worker can hold for long: the UI thread reads this.
     revision_bytes: Mutex<BTreeMap<u64, u64>>,
@@ -263,6 +268,14 @@ impl Slot {
             || self.replaced.load(Ordering::Relaxed))
         .then(|| document.lease_current())
         .flatten()
+    }
+
+    /// Whether the system tells that nothing has changed the file since it was opened.
+    fn is_untouched(&self, file: &File) -> bool {
+        self.seen.as_ref().is_some_and(|seen| {
+            store::witness::approval_of_file(file)
+                .is_ok_and(|now| store::witness::proves_unchanged(&now, &seen.witness))
+        })
     }
 
     /// The bytes that were opened, through the handle that has been open since. Each copy needs
@@ -1337,9 +1350,14 @@ impl PilotEdit {
         Self {
             source,
             document: Arc::new(Slot {
+                seen: opened.as_ref().and_then(|file| {
+                    let stat = store::witness::stat(file).ok()?;
+                    Some(Version::of(file, &stat))
+                }),
                 fact: opened
                     .as_ref()
                     .and_then(|file| store::witness::metadata_fact(file).ok()),
+                content_is_opened: Default::default(),
                 content: Default::default(),
                 revision_bytes: Default::default(),
                 changed_since_crash: false,
@@ -1383,15 +1401,50 @@ impl PilotEdit {
             return;
         };
         let same = |file: &File| store::witness::metadata_fact(file).ok() == slot.fact;
+        let was_opened = slot.is_untouched(&file);
         if same(&file)
             && file
                 .metadata()
                 .is_ok_and(|metadata| metadata.len() <= limit)
             && let Ok(content) = content(&mut file)
             && same(&file)
+            && slot.content.set(content).is_ok()
         {
-            let _ = slot.content.set(content);
+            let is_opened = was_opened && slot.is_untouched(&file);
+            slot.content_is_opened.store(is_opened, Ordering::Relaxed);
         }
+    }
+
+    /// The file as it was opened, for as long as `version` is still the one of then.
+    pub(crate) fn seen_at_open(&self, version: &str) -> Option<&Version> {
+        let slot = &self.document;
+        (!slot.changed_since_crash && store::witness::same(slot.fact.as_deref(), Some(version)))
+            .then_some(slot.seen.as_ref())
+            .flatten()
+    }
+
+    /// The bytes this document opened or last saved, for a comparison with a file that may still have them.
+    /// `None` where nothing sure is known of them. Waits for the directory: call it on a worker.
+    pub(crate) fn known_bytes(&self) -> Option<store::publication::Original> {
+        use store::publication::Original;
+        let slot = &self.document;
+        if slot.changed_since_crash {
+            return None;
+        }
+        let directory = slot.directory.lock().unwrap();
+        let stored = directory.as_ref();
+        if let Some(stored) = stored
+            && !store::witness::same(slot.fact.as_deref(), stored.snapshot().baseline.as_deref())
+        {
+            // A Save or an earlier run made this version, and noted its bytes itself.
+            return stored.known_bytes();
+        }
+        if slot.content_is_opened.load(Ordering::Relaxed) {
+            return slot.content.get().cloned().map(Original::Content);
+        }
+        // What was read or copied after a change is not what the views show.
+        let is_untouched = File::open(&self.source).is_ok_and(|file| slot.is_untouched(&file));
+        stored.filter(|_| is_untouched)?.known_bytes()
     }
 
     /// Keeps the opened bytes with the first stored edits: they tell a file another program only touched

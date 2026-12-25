@@ -465,6 +465,8 @@ pub(super) mod tests {
                 cx,
             );
         };
+        // The file is not just written, so the tab that wakes knows it again.
+        crate::store::drill::testing::let_time_pass();
         let regex = Query {
             text: "Seek[0-9]".into(),
             match_case: true,
@@ -1467,6 +1469,17 @@ impl Viewer {
         } else {
             self.step_match(forward, cx);
         }
+    }
+
+    /// The text searched, and whether its results are of the pages shown.
+    #[cfg(test)]
+    pub(crate) fn searched_for_test(&self) -> Option<(String, bool)> {
+        let found = self.found()?;
+        let is_of_these_pages = self.document.as_ref().map(|document| document.id);
+        Some((
+            found.query.text.clone(),
+            Some(found.document) == is_of_these_pages,
+        ))
     }
 
     /// The stored query is already resolved. Resolving it again would strip

@@ -11,7 +11,7 @@ use super::{
     session,
 };
 use crate::{
-    application::grant::Grant,
+    application::grant::{Grant, Standing, Version},
     engine::Error,
     history::annotations::Entity as Annotation,
     history::pages::PageMap,
@@ -97,6 +97,8 @@ pub struct SharedDocument {
     persist: bool,
     /// The read of the bytes' annotations is running.
     importing: Option<Stop>,
+    /// Ends the comparisons of chosen files with this document's bytes.
+    comparing: Option<Stop>,
     shaping_previews: bool,
     previews_again: bool,
     /// Page count already available when the reader opens the PDF.
@@ -222,6 +224,7 @@ impl SharedDocument {
             drafts: Drafts::default(),
             persist: session::persists(cx),
             importing: None,
+            comparing: None,
             shaping_previews: false,
             previews_again: false,
             total_pages: 0,
@@ -453,22 +456,62 @@ impl SharedDocument {
         .detach();
     }
 
-    /// Whether `grant` names this document: the file it opened, even if renamed since, or the one it
-    /// saves to.
+    /// Whether the chosen file is this document's, and proved to be: the version it opened or last saved,
+    /// even if renamed since. What another document or program wrote there meanwhile is another document.
     pub fn shows(&self, grant: &Grant) -> bool {
-        if !self.published_destination {
-            return false;
-        }
-        match &self.grant {
-            Some(own) => own.same_document(grant),
-            None => grant.names(&self.destination),
-        }
+        self.standing(grant) == Standing::Same
     }
 
-    /// A view that attaches late can still hold the file a Save As left behind.
+    /// What the chosen file is to the version this document opened or last saved. The one owner of this
+    /// question for every open.
+    pub fn standing(&self, grant: &Grant) -> Standing {
+        if !self.published_destination {
+            return Standing::Other;
+        }
+        let opened = self.grant.as_ref().map(|own| grant.standing(own));
+        let stored = self.version().map(|version| {
+            let seen = self
+                .edits
+                .as_ref()
+                .and_then(|edits| edits.seen_at_open(version))
+                .cloned()
+                // A file this app has just written: its next change can fall into the same moment.
+                .unwrap_or_else(|| Version {
+                    witness: version.to_owned(),
+                    lasts: false,
+                });
+            grant.version_of(&self.destination, &seen)
+        });
+        opened.max(stored).unwrap_or_else(|| {
+            // No view has opened the file yet.
+            if grant.names(&self.destination) {
+                Standing::Same
+            } else {
+                Standing::Other
+            }
+        })
+    }
+
+    /// Whether the document holds nothing but what it read from its file, so that reading the file again
+    /// loses nothing.
+    pub fn is_only_opened(&self) -> bool {
+        !self.unsaved()
+            && self.directory.is_none()
+            && self.working.is_none()
+            && !self.runs_a_job()
+            && self.review.is_empty()
+    }
+
+    /// A view that attaches late can still hold the file a Save As left behind, or one another program
+    /// wrote since. The first view brings the file the document was made for.
     pub fn adopt_grant(&mut self, grant: &Grant) {
-        if self.published_destination && self.grant.is_none() && grant.names(&self.destination) {
-            self.grant = Some(grant.clone());
+        let is_ours = match self.standing(grant) {
+            Standing::Same => true,
+            Standing::Unproven => self.generation == 0,
+            Standing::Other => false,
+        };
+        if self.grant.is_none() && is_ours {
+            self.adopt_proved(grant.clone());
             if let Some(on_disk) = &mut self.scan.on_disk {
                 on_disk
                     .file
@@ -476,6 +519,16 @@ impl SharedDocument {
                     .get_or_insert_with(|| grant.version().to_owned());
             }
         }
+    }
+
+    /// The file of `grant` was found to have this document's bytes.
+    pub(super) fn adopt_proved(&mut self, grant: Grant) {
+        self.grant = Some(grant);
+    }
+
+    /// The comparison of a chosen file with this document's bytes ends when its last tab closes.
+    pub(super) fn compares(&mut self) -> Stop {
+        self.comparing.get_or_insert_default().clone()
     }
 
     /// Where Save publishes: the destination once the store has one, else the file as opened.
@@ -551,6 +604,9 @@ impl SharedDocument {
         self.views = self.views.saturating_sub(1);
         if self.views == 0 {
             self.cancel_import(cx);
+            if let Some(stop) = self.comparing.take() {
+                stop.stop();
+            }
             self.ocr.cancel();
             self.scan.stop_all();
             self.flush_scan_preferences_sync(cx);

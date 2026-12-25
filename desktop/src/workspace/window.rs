@@ -2484,10 +2484,58 @@ impl WorkspaceWindow {
         true
     }
 
-    /// Brings the tab of the open working copy whose destination is `path` to the front (M18).
+    /// Brings a tab to the front that only opened this file before, and shows what was read now: nothing
+    /// proves that the file has not changed since. Limited to `pane` when specified.
+    pub(super) fn read_anew(
+        &mut self,
+        opened: &Opened,
+        pane: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let is_unproved = |tab: &String| self.tabs[tab].read(cx).is_unproved(opened.grant(), cx);
+        let (active, tabs) = match pane {
+            Some(pane) => match self.model.pane(pane) {
+                Some(pane) => (pane.active.clone(), pane.tabs.clone()),
+                None => return false,
+            },
+            None => (self.model.active_tab().cloned(), self.model.tabs()),
+        };
+        let Some(tab) = active
+            .filter(is_unproved)
+            .or_else(|| tabs.into_iter().find(is_unproved))
+        else {
+            return false;
+        };
+        self.tabs[&tab].update(cx, |viewer, cx| viewer.read_anew(opened.clone(), cx));
+        self.activate(&tab, window, cx);
+        window.activate_window();
+        true
+    }
+
+    pub(super) fn tell_unreadable(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let tab = self.model.tabs().into_iter().find(|tab| {
+            let viewer = self.tabs[tab].read(cx);
+            let shared = viewer.shared().map(|shared| shared.read(cx));
+            shared.is_some_and(|shared| shared.published_path() == Some(path))
+        });
+        let Some(tab) = tab else {
+            return false;
+        };
+        self.activate(&tab, window, cx);
+        self.tabs[&tab].update(cx, |viewer, cx| viewer.tell_unreadable(cx));
+        true
+    }
+
+    /// Brings the tab of the open working copy of the file of `grant` to the front (M18).
     pub fn reveal_prepared(
         &mut self,
-        path: &std::path::Path,
+        grant: &crate::application::grant::Grant,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -2495,12 +2543,12 @@ impl WorkspaceWindow {
             self.tabs[tab]
                 .read(cx)
                 .owner()
-                .is_some_and(|owner| owner.read(cx).holds_file(path))
+                .is_some_and(|owner| owner.read(cx).shows(grant))
         });
         let Some(tab) = tab else {
             return false;
         };
-        self.clear_open_failure(path, cx);
+        self.clear_open_failure(&grant.path, cx);
         self.activate(&tab, window, cx);
         window.activate_window();
         true
@@ -2517,7 +2565,7 @@ impl WorkspaceWindow {
     ) {
         if !new_tab
             && let Some((tab, viewer)) = self.pane_viewer(pane)
-            && viewer.read(cx).can_reuse_for_open()
+            && viewer.read(cx).vacant()
         {
             viewer.update(cx, |viewer, cx| viewer.open_path(path, cx));
             self.activate(&tab, window, cx);
@@ -2566,7 +2614,7 @@ impl WorkspaceWindow {
     ) {
         if !new_tab
             && let Some((tab, viewer)) = self.pane_viewer(pane)
-            && viewer.read(cx).can_reuse_for_open()
+            && viewer.read(cx).vacant()
         {
             viewer.update(cx, |viewer, cx| viewer.accept(opened, cx));
             self.activate(&tab, window, cx);
@@ -2642,7 +2690,7 @@ impl WorkspaceWindow {
                     && !self.moving(tab)
                     && self.tabs.get(tab).is_some_and(|viewer| {
                         let viewer = viewer.read(cx);
-                        viewer.can_reuse_for_open() && !viewer.unsaved(cx)
+                        viewer.vacant() && !viewer.unsaved(cx)
                     })
                 {
                     self.remove_tab(tab, window, cx);
@@ -3460,7 +3508,7 @@ impl WorkspaceWindow {
         if self
             .tabs
             .get(tab)
-            .is_some_and(|viewer| viewer.read(cx).can_reuse_for_open())
+            .is_some_and(|viewer| viewer.read(cx).vacant())
         {
             self.close_tab(tab, window, cx);
         }
@@ -3477,7 +3525,7 @@ impl WorkspaceWindow {
             return Decision::Blocked;
         };
         // The only tab, empty: Close closes the window, as before tabs.
-        if self.tabs.len() == 1 && viewer.read(cx).can_reuse_for_open() {
+        if self.tabs.len() == 1 && viewer.read(cx).vacant() {
             if self.try_close(window, cx) {
                 window.remove_window();
                 return Decision::Ready;

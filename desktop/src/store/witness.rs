@@ -466,7 +466,7 @@ impl Seen {
         }
     }
 
-    fn at(file: &File, stat: &Stat) -> Self {
+    pub fn at(file: &File, stat: &Stat) -> Self {
         let changed = super::drill::point("change-time")
             .and_then(|()| change_time(file, stat))
             .ok()
@@ -481,6 +481,8 @@ impl Seen {
                 .and_then(|now| i128::try_from(now.saturating_sub(LONGEST_STEP).as_nanos()).ok())
                 .is_some_and(|now| since_epoch(changed) < now)
         });
+        #[cfg(test)]
+        let is_past = is_past && !super::drill::testing::is_now();
         let changed = changed.map_or_else(|| UNKNOWN.into(), |changed| changed.to_string());
         let fact = stat.fact();
         Self {
