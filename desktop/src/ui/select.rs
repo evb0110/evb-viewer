@@ -75,9 +75,11 @@ impl<T> SelectOption<T> {
     }
 
     /// The label and its note as the control and its list show them.
-    fn text(&self, id: &ElementId, theme: &Theme, scale: f32) -> gpui::Div {
+    fn text(&self, id: &ElementId, whole: bool, theme: &Theme, scale: f32) -> gpui::Div {
         let Some(note) = &self.note else {
-            return div().truncate().child(self.label.clone());
+            return div()
+                .when(!whole, |el| el.truncate())
+                .child(self.label.clone());
         };
         let id = id.clone();
         div()
@@ -300,6 +302,7 @@ pub fn select<T: Clone + PartialEq + 'static>(
         compact: false,
         fit_content: false,
         borderless: false,
+        whole_label: false,
     }
 }
 
@@ -314,9 +317,16 @@ pub struct SelectElement<T: Clone + PartialEq + 'static> {
     compact: bool,
     fit_content: bool,
     borderless: bool,
+    whole_label: bool,
 }
 
 impl<T: Clone + PartialEq + 'static> SelectElement<T> {
+    /// Wraps a long label in the control and its list instead of cutting it.
+    pub fn whole_label(mut self) -> Self {
+        self.whole_label = true;
+        self
+    }
+
     /// Stable's `size="xs"` trigger, for dense sidebar forms.
     pub fn compact(mut self) -> Self {
         self.compact = true;
@@ -521,7 +531,12 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                             el.when_else(
                                 self.fit_content,
                                 |el| el.whitespace_nowrap(),
-                                |el| el.flex_1().when(noted.is_none(), |el| el.truncate()),
+                                |el| {
+                                    el.flex_1()
+                                        .when(noted.is_none() && !self.whole_label, |el| {
+                                            el.truncate()
+                                        })
+                                },
                             )
                             .text_size(px(if self.compact {
                                 FONT_SIZE_XS
@@ -536,7 +551,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                         theme.strong
                     })
                     .map(|el| match noted {
-                        Some(opt) => el.child(opt.text(&self.id, &theme, scale)),
+                        Some(opt) => el.child(opt.text(&self.id, true, &theme, scale)),
                         None => el.child(display_text.clone()),
                     }),
             )
@@ -647,20 +662,25 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 }
 
                 let mut text_col = div().flex().flex_col().flex_1().min_w_0().child(
-                    opt.text(&(self.id.clone(), "option").into(), &theme, scale)
-                        .text_size(px(TEXT_SIZE_BODY_SM * scale))
-                        .font_weight(if is_selected {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if opt_disabled {
-                            theme.muted
-                        } else if is_highlighted {
-                            theme.strong
-                        } else {
-                            theme.text
-                        }),
+                    opt.text(
+                        &(self.id.clone(), "option").into(),
+                        self.whole_label,
+                        &theme,
+                        scale,
+                    )
+                    .text_size(px(TEXT_SIZE_BODY_SM * scale))
+                    .font_weight(if is_selected {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if opt_disabled {
+                        theme.muted
+                    } else if is_highlighted {
+                        theme.strong
+                    } else {
+                        theme.text
+                    }),
                 );
 
                 if let Some(desc) = &opt.description {
