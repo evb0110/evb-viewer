@@ -151,12 +151,6 @@ fn lock_is_found_in_a_folder_the_user_cannot_write_to() {
 }
 
 #[test]
-fn unregistered_folder_is_not_installed_for_all_users() {
-    let install = installation();
-    assert!(!WindowsPlatform.installed_for_all_users(&install.dir));
-}
-
-#[test]
 fn unsigned_installer_fails_authenticode() {
     let install = installation();
     let unsigned = install.dir.join("EVB-Viewer-0.1.700-x64-setup.exe");

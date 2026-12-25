@@ -629,3 +629,41 @@ fn check_tab_strip(app: &mut TestAppContext, dir: &std::path::Path) {
         app.run_until_parked();
     }
 }
+
+/// The count behind the page number, in letters wider than the width it reserves.
+struct WideTotal(usize);
+
+impl Render for WideTotal {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::new(cx.global::<Settings>().active.dark);
+        div()
+            .flex()
+            .items_center()
+            .font_family(crate::ui::FONT)
+            .text_size(px(tokens::TEXT_SIZE_BODY * 1.5))
+            .child(page_total(self.0, theme, 1.))
+    }
+}
+
+#[test]
+fn a_page_count_wider_than_its_slot_stays_on_one_line() {
+    let mut app = TestAppContext::build_with_text_system(
+        TestDispatcher::new(0),
+        None,
+        crate::field::test_text_system(),
+    );
+    app.executor().allow_parking();
+    let (dir, _, cx) = editable_tab("page-total", &mut app);
+    let mut height = |count| {
+        cx.update(|window, cx| {
+            window.replace_root(cx, |_, _| WideTotal(count));
+            window.draw(cx).clear(cx);
+        });
+        cx.debug_bounds("page-total").unwrap().size.height
+    };
+    let line = height(4);
+    for count in [100, 2280, 12345] {
+        assert_eq!(height(count), line, "{count} pages");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
