@@ -471,7 +471,7 @@ fn probe_written(path: PathBuf, written: &str) -> Result<Grant, Error> {
     if read.is_none_or(|(content, _)| content != written) || grant.recheck().is_err() {
         return Err(Error::new("replaced", "Another file has the name by now"));
     }
-    Ok(grant)
+    Ok(grant.just_written())
 }
 
 /// Opens a file for its first view, whether it was clicked or only pointed at. Its page is read at once,

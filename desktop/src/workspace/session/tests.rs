@@ -4524,6 +4524,33 @@ fn only_a_shortened_tab_title_offers_its_full_name(cx: &mut gpui::TestAppContext
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The front tab extracted its pages to `written`, and the queue presents that file.
+fn present_extracted(
+    handle: WorkspaceHandle,
+    written: crate::output::pdf_copy::Written,
+    view: &mut gpui::VisualTestContext,
+) {
+    let viewer = handle
+        .update(view, |w, _, _| w.active_viewer().unwrap().clone())
+        .unwrap();
+    view.update(|_, cx| {
+        viewer.update(cx, |viewer, cx| {
+            viewer.pages_extracted_for_test(written, cx)
+        });
+    });
+    // The probe runs on its own thread.
+    let mut waits = 0;
+    view.run_until_parked();
+    while view.update(|_, cx| crate::application::pending(cx)) > 0 {
+        waits += 1;
+        assert!(waits < 500, "the extracted file was never presented");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        view.run_until_parked();
+    }
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.run_until_parked();
+}
+
 /// Extracts to `chapter.pdf`, whose bytes are `found` by the time it opens. Answers the number of tabs,
 /// whether the source tab is still in front, and the words and buttons of each notice on screen.
 fn open_extracted(
@@ -4550,28 +4577,10 @@ fn open_extracted(
         let readers = &cx.global::<Session>().readers;
         readers.inert_pdf(path, page)
     });
-    let (source, viewer) = handle
-        .update(&mut view, |w, _, _| {
-            let source = w.agent_tabs().0.unwrap().to_owned();
-            (source, w.active_viewer().unwrap().clone())
-        })
+    let source = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().0.unwrap().to_owned())
         .unwrap();
-    view.update(|_, cx| {
-        viewer.update(cx, |viewer, cx| {
-            viewer.pages_extracted_for_test(written, cx)
-        });
-    });
-    // The probe runs on its own thread.
-    let mut waits = 0;
-    view.run_until_parked();
-    while view.update(|_, cx| crate::application::pending(cx)) > 0 {
-        waits += 1;
-        assert!(waits < 500, "the extracted file was never presented");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        view.run_until_parked();
-    }
-    view.update(|window, cx| window.draw(cx).clear(cx));
-    view.run_until_parked();
+    present_extracted(handle, written, &mut view);
     let (tabs, active, toasts) = handle
         .update(&mut view, |w, _, _| {
             let (active, tabs) = w.agent_tabs();
@@ -4620,6 +4629,66 @@ fn a_file_that_replaced_the_extracted_one_is_not_opened(cx: &mut gpui::TestAppCo
         notices.iter().any(|(words, _)| words.contains(told)),
         "nothing says that the file was replaced: {notices:?}"
     );
+}
+
+/// Extract may write over a PDF that is open in a tab, which goes on showing the bytes it read.
+#[gpui::test]
+fn an_extracted_pdf_never_opens_as_an_older_version_of_its_name(cx: &mut gpui::TestAppContext) {
+    let names = ["chapter.pdf", "book.pdf"];
+    let (root, handle, mut view) = window_of("extract-over-open", &names, cx);
+    cx.executor().allow_parking();
+    view.update(|_, cx| crate::application::present_for_test(cx));
+    let path = root.join("chapter.pdf");
+    let shown = |view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, _, cx| {
+                let (active, tabs) = w.agent_tabs();
+                let documents: Vec<_> = tabs
+                    .iter()
+                    .map(|tab| (tab.0.clone(), tab.3.read(cx).owner().unwrap().clone()))
+                    .collect();
+                (active.unwrap().to_owned(), documents)
+            })
+            .unwrap()
+    };
+    let (_, before) = shown(&mut view);
+    let (old, book) = (before[0].clone(), before[1].0.clone());
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    for saved in [false, true] {
+        if saved {
+            view.update(|_, cx| old.1.update(cx, |document, _| document.saved_for_test()));
+        }
+        let tabs = shown(&mut view).1.len();
+        handle
+            .update(&mut view, |w, window, cx| w.activate_tab(&book, window, cx))
+            .unwrap();
+        view.run_until_parked();
+        let staged = root.join("staged.pdf");
+        std::fs::write(&staged, format!("%PDF-1.4\n% saved: {saved}\n")).unwrap();
+        let length = std::fs::metadata(&staged).unwrap().len();
+        let written = crate::output::pdf_copy::Written {
+            content: crate::store::witness::content_of_path(&staged, length).unwrap(),
+            path: path.clone(),
+        };
+        std::fs::rename(&staged, &path).unwrap();
+        let _reader = view.update(|_, cx| {
+            let readers = &cx.global::<Session>().readers;
+            readers.inert_pdf(path.clone(), page)
+        });
+        present_extracted(handle, written, &mut view);
+
+        let (active, now) = shown(&mut view);
+        assert_eq!(now.len(), tabs + 1, "after a Save: {saved}");
+        let front = now.iter().find(|tab| tab.0 == active).unwrap();
+        assert_ne!(front.0, old.0, "the old version came to the front");
+        assert_ne!(front.1, old.1, "the new tab shows the old document");
+        assert_eq!(now[0], old, "the old tab keeps its document");
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[gpui::test]

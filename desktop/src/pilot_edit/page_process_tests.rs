@@ -766,6 +766,86 @@ fn a_cancelled_insertion_changes_nothing_and_the_next_one_is_one_undo_step() {
     assert_eq!(numbers(&current(&check)), ["1", "2", "3"]);
 }
 
+/// Cancel ends the job that runs at that moment, whichever it is: the unsaved edits, the page counts, the
+/// insertion itself, and the reads of the result.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn cancel_ends_every_job_of_an_insertion() {
+    use engine::watch::{self, Seen};
+    use std::{cell::RefCell, rc::Rc};
+
+    let mut check = check("insert-cancel-jobs", 3);
+    let more = check.source.with_file_name("insert-cancel-jobs-more.pdf");
+    numbered(&more, 2);
+    let pages = boxes(&check);
+    let mut note = super::NoteDraft::sticky(0, pages[0], [45., 155.], "#ffc400").unwrap();
+    note.text = "Not saved yet".into();
+    check.edits.accept_sticky(note).unwrap();
+    // A first operation leaves a working copy, so every run below begins alike.
+    let rotate = PageOp::Rotate {
+        pages: vec![2],
+        angle: 90,
+    };
+    run(&mut check, rotate).unwrap();
+    let mut note = super::NoteDraft::sticky(1, pages[1], [45., 155.], "#ffc400").unwrap();
+    note.text = "Not saved either".into();
+    check.edits.accept_sticky(note).unwrap();
+    let before = (current(&check), revision_id(&check));
+    let bytes = fs::read(&before.0).unwrap();
+
+    let mut stopped = Vec::new();
+    loop {
+        let op = PageOp::Insert {
+            after: 1,
+            sources: vec![more.clone()],
+        };
+        let ticket = check
+            .edits
+            .begin_pages(op, &check.revision, boxes(&check))
+            .unwrap();
+        let stop = crate::jobs::Stop::default();
+        let seen: Rc<RefCell<Vec<Seen>>> = Rc::default();
+        let (log, button, at) = (seen.clone(), stop.clone(), stopped.len() + 1);
+        watch::set(Some(Box::new(move |now| {
+            let mut log = log.borrow_mut();
+            log.push(now);
+            let started = log.iter().filter(|seen| matches!(seen, Seen::Started(_)));
+            if started.count() == at {
+                button.stop();
+            }
+        })));
+        let done = ticket.run_cancellable(&stop, |_| {});
+        watch::set(None);
+        let seen = seen.take();
+        if !stop.stopped() {
+            check.edits.finish_pages(done).unwrap();
+            break;
+        }
+        let Some(Seen::Started(job)) = seen.last().cloned() else {
+            panic!("this job did not end at Cancel: {seen:?}");
+        };
+        let ended = check.edits.finish_pages(done).unwrap_err();
+        assert_eq!(ended.code, "cancelled", "{job}: {ended}");
+        assert_eq!((current(&check), revision_id(&check)), before, "{job}");
+        assert_eq!(fs::read(&before.0).unwrap(), bytes, "{job}");
+        stopped.push(job);
+    }
+    println!("{stopped:?}");
+    let jobs = |operation: &str| {
+        let job = format!("pdf-operation {operation}");
+        stopped.iter().filter(|stopped| **stopped == job).count()
+    };
+    assert!(jobs("saveMutations") > 0, "the edits: {stopped:?}");
+    assert_eq!(jobs("readPageSizes"), 3, "{stopped:?}");
+    assert_eq!(jobs("insertPages"), 1, "{stopped:?}");
+    assert_eq!(jobs("parseAnnotationsToSink"), 1, "{stopped:?}");
+    assert_eq!(jobs("readCatalog"), 1, "{stopped:?}");
+    let count = engine::read_page_sizes(&current(&check))
+        .unwrap()
+        .page_count;
+    assert_eq!(count, 5);
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn page_operation_reports_the_new_order_when_pruning_old_revisions_fails() {

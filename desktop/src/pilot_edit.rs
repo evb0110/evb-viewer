@@ -1467,7 +1467,7 @@ impl PilotEdit {
     /// Reads the annotations the bytes at `path` hold; runs the engine, so call it on a worker.
     #[allow(dead_code)]
     pub fn read_annotations(path: &Path) -> Result<Vec<Entity>, Error> {
-        kinds::read(path)
+        kinds::read(path, &Stop::default())
     }
 
     /// Applying edits and page operations require the inventory of the original bytes.

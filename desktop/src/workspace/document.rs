@@ -24,7 +24,7 @@ use crate::{
         preferences::FileId,
         review::{Carried, OnDisk, Review},
     },
-    store::lease::ReadLease,
+    store::{lease::ReadLease, witness},
 };
 use gpui::{App, AppContext, Context, Entity};
 use std::path::{Path, PathBuf};
@@ -458,10 +458,14 @@ impl SharedDocument {
     }
 
     /// Whether `grant` names this document: the file it opened, even if renamed since, or the one it
-    /// saves to.
+    /// saves to. A file this app has just written is this document only in exactly the version it holds.
     pub fn shows(&self, grant: &Grant) -> bool {
         if !self.published_destination {
             return false;
+        }
+        if grant.is_just_written() {
+            let own = self.grant.as_ref().map(Grant::fact);
+            return witness::same(own.as_deref().or(self.version()), Some(&grant.fact()));
         }
         match &self.grant {
             Some(own) => own.same_document(grant),
@@ -485,6 +489,13 @@ impl SharedDocument {
     /// Where Save publishes: the destination once the store has one, else the file as opened.
     pub fn destination(&self) -> PathBuf {
         self.destination.clone()
+    }
+
+    /// As a Save leaves the document: no view has opened the file it wrote.
+    #[cfg(test)]
+    pub(crate) fn saved_for_test(&mut self) {
+        self.version = witness::path_fact(&self.destination).unwrap();
+        self.grant = None;
     }
 
     /// The on-disk source, including a protected original that needs Save As.

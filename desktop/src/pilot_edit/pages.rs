@@ -396,7 +396,7 @@ impl OutputEdits {
             &self.written,
             &self.metadata,
             &self.pages,
-            Some(stop),
+            stop,
         )
     }
 }
@@ -410,18 +410,19 @@ fn with_edits(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
-    stop: Option<&Stop>,
+    stop: &Stop,
 ) -> Result<(Option<Scratch>, PathBuf), Error> {
     if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         return Ok((None, input.to_owned()));
     }
-    let (scratch, output, _) = write(input, deletes, written, metadata, pages, Some(slot), stop)?;
+    let (slot, stop) = (Some(slot), Some(stop));
+    let (scratch, output, _) = write(input, deletes, written, metadata, pages, slot, stop)?;
     Ok((Some(scratch), output))
 }
 
 /// The page boxes of the PDF at `path`, reopened by the engine.
-fn page_boxes(path: &Path) -> Result<Vec<PageBox>, Error> {
-    let sizes = engine::read_page_sizes(path)?;
+fn page_boxes(path: &Path, stop: &Stop) -> Result<Vec<PageBox>, Error> {
+    let sizes = engine::read_page_sizes_cancellable(path, &|| stop.stopped())?;
     Ok(sizes
         .pages
         .iter()
@@ -439,16 +440,16 @@ fn page_boxes(path: &Path) -> Result<Vec<PageBox>, Error> {
 }
 
 /// The page count of the PDF at `path`, reopened by the engine.
-fn page_count(path: &Path) -> Result<u32, Error> {
-    Ok(engine::read_page_sizes(path)?.page_count)
+fn page_count(path: &Path, stop: &Stop) -> Result<u32, Error> {
+    Ok(engine::read_page_sizes_cancellable(path, &|| stop.stopped())?.page_count)
 }
 
 /// The engine jobs of `op` on a `count`-page document, its inputs after the edited one, and its map.
-/// `insert`: the PDF an insertion takes its pages from.
+/// `insert`: the PDF an insertion takes its pages from, and how many it has.
 fn jobs(
     op: &PageOp,
     count: u32,
-    insert: Option<&Path>,
+    insert: Option<(&Path, u32)>,
 ) -> Result<(Vec<Value>, Vec<PathBuf>, PageMap), Error> {
     let structure = |operation: &str, pages: Vec<u32>| json!({"kind": "pdf-operation", "options": {"operation": operation, "pages": pages}});
     let mutation = |payload: Value| {
@@ -526,8 +527,7 @@ fn jobs(
             (vec![structure("reorderPages", order)], Vec::new(), map)
         }
         PageOp::Insert { after, .. } => {
-            let source = insert.expect("an insertion has its source PDF");
-            let inserted = page_count(source)?;
+            let (source, inserted) = insert.expect("an insertion has its source PDF");
             let map = PageMap::insert(count, *after, inserted).map_err(map_error)?;
             let job = json!({"kind": "pdf-operation",
                 "options": {"operation": "insertPages", "afterPage": after}});
@@ -641,9 +641,9 @@ impl PageTicket {
             &written,
             &metadata,
             &pages,
-            None,
+            stop,
         )?;
-        if page_count(&base)? != count {
+        if page_count(&base, stop)? != count {
             return Err(Error::new(
                 "revision",
                 "The document changed. Nothing was changed.",
@@ -670,11 +670,11 @@ impl PageTicket {
             .as_ref()
             .map(|(_, _, lost)| lost.clone())
             .unwrap_or_default();
-        let (batched_jobs, extra, map) = jobs(
-            &op,
-            count,
-            insertion.as_ref().map(|(_, path, _)| path.as_path()),
-        )?;
+        let inserted = insertion
+            .as_ref()
+            .map(|(_, path, _)| Ok::<_, Error>((path.as_path(), page_count(path, stop)?)))
+            .transpose()?;
+        let (batched_jobs, extra, map) = jobs(&op, count, inserted)?;
         let batch_count = batched_jobs.len() as u64;
         let mut current = base.clone();
         let mut step_scratch = None;
@@ -730,16 +730,14 @@ impl PageTicket {
         // The result must reopen with the pages the operation predicts.
         let predicted = map.next_count();
         // One read after the other: each is its own engine process with the whole worker budget.
-        let next_pages = page_boxes(&output)?;
+        let next_pages = page_boxes(&output, stop)?;
         if last_report["pageCount"].as_u64() != Some(u64::from(predicted))
             || next_pages.len() as u32 != predicted
         {
             return Err(failed(&op, "The edited PDF did not reopen as expected"));
         }
-        going()?;
-        let parsed = kinds::read(&output)?;
-        going()?;
-        let read_metadata = super::metadata::read(&output, predicted)?;
+        let parsed = kinds::read(&output, stop)?;
+        let read_metadata = super::metadata::read_cancellable(&output, predicted, stop)?;
         input.check()?;
         drop(input);
         let mutation = Mutation {

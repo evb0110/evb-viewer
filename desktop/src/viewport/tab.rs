@@ -799,6 +799,10 @@ impl Viewer {
         if let Some(shared) = self.owner() {
             return shared.read(cx).shows(grant);
         }
+        // What this tab will read or bring back is not known yet.
+        if grant.is_just_written() {
+            return false;
+        }
         if let Some(cold) = &self.tab.cold {
             return crate::store::fsio::same_file(&cold.path, &grant.path);
         }

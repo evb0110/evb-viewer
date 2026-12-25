@@ -16,6 +16,8 @@ pub struct Grant {
     source: witness::Stat,
     /// The `witness::approval` of the file as it was granted.
     version: String,
+    /// This app has just written the file, so an open document of the same name can hold an older version.
+    just_written: bool,
 }
 
 impl Grant {
@@ -37,7 +39,17 @@ impl Grant {
             handle,
             source,
             version,
+            just_written: false,
         })
+    }
+
+    pub(crate) fn just_written(mut self) -> Self {
+        self.just_written = true;
+        self
+    }
+
+    pub(crate) fn is_just_written(&self) -> bool {
+        self.just_written
     }
 
     pub(crate) fn is_empty(&self) -> bool {
