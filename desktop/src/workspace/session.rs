@@ -2257,8 +2257,7 @@ pub async fn start(
         None => Default::default(),
     };
     let from_next = cx.update(|cx| std::mem::take(&mut cx.global_mut::<Session>().next_exports));
-    recovery.kept.extend(from_next.kept);
-    recovery.problems.extend(from_next.problems);
+    recovery.extend(from_next);
     let checkpoints = cx.update(|cx| {
         cx.global::<Session>()
             .writer
@@ -2479,8 +2478,14 @@ pub async fn start(
             startup_notices.push(text);
         });
     }
-    for error in &recovery.problems {
-        stderr_line!("evb-viewer-next: export recovery: {error}");
+    // At every start, so that the reader finds the files also after the notice was shown.
+    for problem in &recovery.problems {
+        let record = problem.record.as_deref().unwrap_or(Path::new("unread"));
+        stderr_line!(
+            "evb-viewer-next: export recovery waits, record {}: {}",
+            record.display(),
+            problem.error
+        );
     }
     startup_notices.extend(cx.update(|cx| {
         let settings = cx.global::<crate::shell::settings::Settings>();
@@ -2515,6 +2520,11 @@ pub async fn start(
                     .is_ok()
             })
         });
+        if shown {
+            cx.background_executor()
+                .spawn(async move { recovery.told() })
+                .await;
+        }
         if shown && let Some(unread) = unread_secrets {
             // On this thread, as every other change of that file.
             cx.update(|_| unread.told());

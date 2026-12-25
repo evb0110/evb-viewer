@@ -2579,6 +2579,8 @@ export default {
             originalKept: '{file} changed during the export, so it was kept. Its earlier version is next to it as {kept}.',
             restoredOnNextStart:
                 'Some files the export replaced could not be put back yet. EVB Viewer puts them back the next time it starts.',
+            settledOnStart:
+                'An interrupted export that was waiting is settled now. Nothing is left to put back.',
         },
         browser: {
             documentTooLarge:

@@ -969,6 +969,23 @@ fn an_export_that_was_cut_in_next_is_settled_when_its_work_moves() {
     }
 }
 
+/// The last versions of Next write records without the contents of the files.
+#[test]
+fn a_cut_export_of_an_older_next_is_settled_too() {
+    for at in Cut::POINTS {
+        for place in RECORDS {
+            let pair = Pair::filled();
+            let before = files(&pair.next);
+            let store = pair.next.join(place);
+            let cut = Cut::new(pair.base.join("out"), &store, at);
+            cut.forget_contents(&store);
+            assert!(pair.run().unwrap(), "{at} in {place:?}");
+            assert_eq!(cut.files(), cut.settled_without_contents(), "{at}");
+            pair.assert_moved(&before);
+        }
+    }
+}
+
 /// The record goes with the folder that is set aside. The user is told where that is, and every
 /// start tries again.
 #[test]
@@ -985,6 +1002,10 @@ fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
             assert_eq!(notice, Some(Notice::Moved(vec![aside.clone()])), "{at}");
             acknowledge(&pair.profile);
             assert_eq!(exports.problems.len(), 1, "{at}");
+            let strings = crate::shell::catalog::Strings::default();
+            assert_eq!(exports.notices(&strings).len(), 1);
+            exports.told();
+            assert!(!pair.next.exists());
             let left = match place {
                 "" => "export-recovery",
                 _ => "document-store/export-recovery",
@@ -996,12 +1017,15 @@ fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
                 let notice = pair.run_exports(space::available, &mut exports).unwrap();
                 assert_eq!(notice, None);
                 assert_eq!(exports.problems.len(), 1, "{at}");
+                // Told already, although the record has another place now.
+                assert!(exports.notices(&strings).is_empty());
                 assert!(Cut::record(&store).unwrap().is_file());
             }
             cut.plug(&store, &record);
-            for _ in 0..2 {
+            for told in [1, 0] {
                 let mut exports = Recovered::default();
                 pair.run_exports(space::available, &mut exports).unwrap();
+                assert_eq!(exports.notices(&strings).len(), told, "{at}");
                 assert!(exports.problems.is_empty(), "{:?}", exports.problems);
                 assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
                 assert_eq!(Cut::record(&store), None);

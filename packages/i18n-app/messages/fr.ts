@@ -2647,6 +2647,8 @@ export default {
                 '{file} a été modifié pendant l’export, il a donc été conservé. Sa version précédente se trouve à côté sous le nom {kept}.',
             restoredOnNextStart:
                 'Certains fichiers remplacés par l’export n’ont pas encore pu être restaurés. EVB Viewer les restaurera au prochain démarrage.',
+            settledOnStart:
+                'Un export interrompu qui était en attente est maintenant réglé. Il n’y a plus rien à restaurer.',
         },
         browser: {
             documentTooLarge:

@@ -7935,7 +7935,9 @@ fn a_start_that_took_over_next_says_so_once(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn a_start_says_what_became_of_the_exports_of_next(cx: &mut gpui::TestAppContext) {
     let mut exports = crate::output::Recovered::default();
-    exports.problems.push(std::io::Error::other("no drive"));
+    exports
+        .problems
+        .push(std::io::Error::other("no drive").into());
     let options = cx.update(|cx| {
         let options = test_session(cx);
         set_next_exports(exports, cx);

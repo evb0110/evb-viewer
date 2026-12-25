@@ -559,9 +559,7 @@ pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> (Option<Notice>, Recov
 /// yet stays, goes with the profile when that is set aside, and gets another try at every start.
 fn settle_exports(next: &Path, exports: &mut Recovered) {
     let store = next.join("document-store");
-    let settled = recover([store.as_path(), next]);
-    exports.kept.extend(settled.kept);
-    exports.problems.extend(settled.problems);
+    exports.extend(recover([store.as_path(), next]));
 }
 
 /// Whether this store or profile may still record an export that is not settled.
@@ -659,6 +657,7 @@ pub(super) fn run_in(
     let receipt = prepare(next, profile, &root, &staging.join(&id), id.clone(), free)
         .and_then(|receipt| commit(next, &id, lock).map(|()| receipt))
         .inspect_err(|_| discard(next, profile, &staging, &id))?;
+    exports.follow(next, &aside(next, &id));
     drill::point("next-committed")?;
     if !finish(receipt, profile, &staging, &root)? {
         return Ok(Some(Notice::Unfinished(aside(next, &id))));

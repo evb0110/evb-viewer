@@ -2633,6 +2633,8 @@ export default {
             originalKept: '{file} foi alterado durante a exportação, por isso foi mantido. A versão anterior está ao lado como {kept}.',
             restoredOnNextStart:
                 'Alguns ficheiros substituídos pela exportação ainda não puderam ser repostos. O EVB Viewer repõe-nos no próximo arranque.',
+            settledOnStart:
+                'Uma exportação interrompida que estava pendente está agora resolvida. Não falta repor nada.',
         },
         browser: {
             documentTooLarge:

@@ -2623,6 +2623,8 @@ export default {
                 '{file} è stato modificato durante l’esportazione, quindi è stato conservato. La versione precedente si trova accanto come {kept}.',
             restoredOnNextStart:
                 'Alcuni file sostituiti dall’esportazione non sono ancora stati ripristinati. EVB Viewer li ripristinerà al prossimo avvio.',
+            settledOnStart:
+                'Un’esportazione interrotta che era in sospeso è ora sistemata. Non resta nulla da ripristinare.',
         },
         browser: {
             documentTooLarge:

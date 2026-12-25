@@ -601,6 +601,40 @@ impl Cut {
         fs::write(Self::record(store).unwrap(), record).unwrap();
     }
 
+    /// Makes the record one of 0.1.638, which knew no contents.
+    pub fn forget_contents(&self, store: &Path) {
+        let path = Self::record(store).unwrap();
+        let mut files: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for file in files.as_array_mut().unwrap() {
+            let file = file.as_object_mut().unwrap();
+            assert!(file.remove("exported").is_some());
+            assert!(file.remove("approved").is_some());
+            let names: Vec<_> = file.keys().map(String::as_str).collect();
+            assert_eq!(
+                names.into_iter().collect::<BTreeSet<_>>(),
+                BTreeSet::from([
+                    "target", "temp", "backup", "before", "device", "inode", "staged"
+                ])
+            );
+        }
+        fs::write(path, serde_json::to_vec(&files).unwrap()).unwrap();
+    }
+
+    /// `settled` for such a record. What is under a visible name stays there, and the replaced file beside it.
+    pub fn settled_without_contents(&self) -> BTreeMap<String, String> {
+        let mut files = self.settled();
+        let mut add = |name: &str, text: &str| files.insert(name.to_owned(), text.to_owned());
+        if self.at != "s4-displaced" {
+            add("old.tif", "first");
+            add("old (original).tif", "old");
+        }
+        if self.at == "export-installed#2" {
+            add("new.tif", "second");
+        }
+        files
+    }
+
     /// The record of the only unsettled export under `store`.
     pub fn record(store: &Path) -> Option<PathBuf> {
         let mut folders = fs::read_dir(store.join("export-recovery")).unwrap();
@@ -707,6 +741,77 @@ fn a_record_waits_for_the_drive_of_its_files() {
         assert!(settled(&b.store).is_empty());
         assert_eq!(cut.files(), cut.settled(), "{at}");
         assert_eq!(Cut::record(&b.store), None);
+    }
+}
+
+/// The reader is told once that an export waits, and again when its reason changes or it is settled.
+#[test]
+fn a_waiting_export_is_told_once_for_each_reason() {
+    let strings = crate::shell::catalog::Strings::default();
+    let b = Batch::new();
+    let start = || recover([b.store.as_path()]);
+    let cut = Cut::new(b.path("out"), &b.store, "s4-displaced");
+    let record = cut.unplug(&b.store);
+    let waits = [strings.text("errors.export.restoredOnNextStart")];
+    // A start that ended before its window opened told nothing.
+    for _ in 0..2 {
+        assert_eq!(start().notices(&strings), waits);
+    }
+    start().told();
+    for _ in 0..2 {
+        let recovered = start();
+        assert!(recovered.notices(&strings).is_empty());
+        // The log names it at every start.
+        assert!(recovered.problems[0].record.as_ref().unwrap().is_dir());
+        recovered.told();
+    }
+    cut.plug(&b.store, &record);
+    testing::on("export-restore", || Err(io::Error::other(drill::Forced)));
+    let recovered = start();
+    assert_eq!(recovered.notices(&strings), waits);
+    recovered.told();
+    assert!(start().notices(&strings).is_empty());
+    testing::clear();
+    assert_eq!(
+        start().notices(&strings),
+        [strings.text("errors.export.settledOnStart")]
+    );
+    assert_eq!(cut.files(), cut.settled());
+    assert_eq!(Cut::record(&b.store), None);
+    assert!(start().notices(&strings).is_empty());
+}
+
+/// The record of an older version tells an export only by size, time and number. That is enough for its hidden
+/// staging file, and no proof for removing a file the reader can see.
+#[test]
+fn a_record_without_contents_is_settled_and_removes_no_visible_file() {
+    for at in Cut::POINTS {
+        let b = Batch::new();
+        let cut = Cut::new(b.path("out"), &b.store, at);
+        cut.forget_contents(&b.store);
+        let kept = settled(&b.store);
+        assert_eq!(cut.files(), cut.settled_without_contents(), "{at}");
+        assert_eq!(kept.len(), usize::from(at != "s4-displaced"), "{at}");
+        let is_committed = at == "export-committed";
+        assert!(kept.iter().all(|kept| kept.exported == is_committed));
+        assert_eq!(Cut::record(&b.store), None);
+        assert!(settled(&b.store).is_empty());
+        assert_eq!(cut.files(), cut.settled_without_contents(), "{at}");
+    }
+}
+
+/// Another program writes into an installed export and puts its size and time back.
+#[test]
+fn a_changed_export_of_a_record_without_contents_stays() {
+    for at in ["export-installed", "export-installed#2", "export-committed"] {
+        let b = Batch::new();
+        let cut = Cut::new(b.path("out"), &b.store, at);
+        cut.forget_contents(&b.store);
+        change_unseen(&b.path("out").join("old.tif"), b"other").unwrap();
+        settled(&b.store);
+        let mut files = cut.settled_without_contents();
+        files.insert("old.tif".into(), "other".into());
+        assert_eq!(cut.files(), files, "{at}");
     }
 }
 

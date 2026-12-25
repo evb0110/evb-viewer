@@ -17,6 +17,8 @@ use std::{
 
 const PLAN: &str = "plan.json";
 const COMMIT: &str = "committed";
+/// Why a record is not settled yet, as the reader was last told.
+const TOLD: &str = "told";
 const MAX_PLAN_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A place the reader approved, with the file that was there then. Only `select` makes one, and it is
@@ -240,7 +242,8 @@ struct Entry {
     device: u64,
     inode: u64,
     staged: Option<String>,
-    /// The content of the staged file.
+    /// The content of the staged file. `None` in the record of an older version too, which knows neither this nor
+    /// `approved`.
     exported: Option<String>,
     /// The content of the file the export may replace. `None` where it could not be read as approved.
     approved: Option<String>,
@@ -302,9 +305,14 @@ impl Entry {
         self.device == stat.dev && self.inode == stat.ino
     }
 
-    /// Whether the file at `path` is the staged one, also after a move.
+    /// Whether the file at `path` is the staged one, also after a move. Without the content the same size, time
+    /// and number tell. Another program can write into a file and put these back, so they are no proof for
+    /// removing one that the reader can see.
     fn is_export(&self, path: &Path) -> io::Result<bool> {
         let found = witness::path_fact(path)?;
+        if self.exported.is_none() {
+            return Ok(found.is_some() && found == self.staged);
+        }
         Ok(
             witness::same_length(found.as_deref(), self.staged.as_deref())
                 && holds(path, self.exported.as_deref()),
@@ -441,8 +449,10 @@ impl Entry {
             return Ok(false);
         }
         let installed = self.is_export(&self.target)?;
-        // Without the replaced file there is nothing to go back to: the export stays.
-        let can_undo = self.before.is_none() || self.backup.try_exists()?;
+        // Without the replaced file there is nothing to go back to: the export stays. So does one whose bytes
+        // nothing proves, and the replaced file comes back beside it.
+        let can_undo =
+            self.exported.is_some() && (self.before.is_none() || self.backup.try_exists()?);
         if !committed && installed && can_undo {
             // Verify again after taking the name away, so even a replacement racing this
             // rollback survives. An intervening writer keeps the destination.
@@ -542,16 +552,73 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
 #[derive(Debug, Default)]
 pub(crate) struct Recovered {
     pub kept: Vec<Kept>,
-    pub problems: Vec<io::Error>,
+    pub problems: Vec<Problem>,
+    /// A record is settled that the reader was told is waiting.
+    pub is_wait_over: bool,
+}
+
+/// What still waits for a later start.
+#[derive(Debug)]
+pub(crate) struct Problem {
+    pub error: io::Error,
+    /// The folder of the record. `None` when none could be read.
+    pub record: Option<PathBuf>,
+    /// The reader knows it already.
+    is_told: bool,
+}
+
+impl From<io::Error> for Problem {
+    fn from(error: io::Error) -> Self {
+        Self {
+            error,
+            record: None,
+            is_told: false,
+        }
+    }
 }
 
 impl Recovered {
     pub fn notices(&self, strings: &crate::shell::catalog::Strings) -> Vec<String> {
         let mut notices: Vec<_> = self.kept.iter().map(|file| file.notice(strings)).collect();
-        if !self.problems.is_empty() {
+        if self.problems.iter().any(|problem| !problem.is_told) {
             notices.push(strings.text("errors.export.restoredOnNextStart").to_owned());
         }
+        if self.is_wait_over {
+            notices.push(strings.text("errors.export.settledOnStart").to_owned());
+        }
         notices
+    }
+
+    /// The reader saw the notices, so a problem comes back only with another reason.
+    pub fn told(&self) {
+        for problem in self.problems.iter().filter(|problem| !problem.is_told) {
+            let record = problem.record.as_ref();
+            let Some(folder) = record.filter(|folder| folder.join(PLAN).is_file()) else {
+                continue;
+            };
+            let reason = problem.error.to_string();
+            if let Err(error) = fsio::write_atomic(&folder.join(TOLD), reason.as_bytes()) {
+                log::warn!(
+                    "the next start tells again of {}: {error}",
+                    folder.display()
+                );
+            }
+        }
+    }
+
+    pub fn extend(&mut self, other: Self) {
+        self.kept.extend(other.kept);
+        self.problems.extend(other.problems);
+        self.is_wait_over |= other.is_wait_over;
+    }
+
+    /// The folder that holds these records has another name now.
+    pub fn follow(&mut self, from: &Path, to: &Path) {
+        for record in self.problems.iter_mut().filter_map(|p| p.record.as_mut()) {
+            if let Ok(inner) = record.strip_prefix(from) {
+                *record = to.join(inner);
+            }
+        }
     }
 }
 
@@ -560,7 +627,7 @@ pub(crate) fn recover<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Recovere
     let mut recovered = Recovered::default();
     for root in roots {
         if let Err(error) = recover_root(root, &mut recovered) {
-            recovered.problems.push(error);
+            recovered.problems.push(error.into());
         }
     }
     recovered
@@ -585,8 +652,20 @@ fn recover_root(store: &Path, recovered: &mut Recovered) -> io::Result<()> {
         {
             continue;
         }
-        if let Err(error) = recover_one(store, &entry.path(), &mut recovered.kept) {
-            recovered.problems.push(error);
+        let folder = entry.path();
+        let told = fs::read(folder.join(TOLD)).ok();
+        let kept = recovered.kept.len();
+        match recover_one(store, &folder, &mut recovered.kept) {
+            // A kept original has a notice of its own.
+            Ok(()) => {
+                recovered.is_wait_over |=
+                    told.is_some() && !folder.try_exists()? && recovered.kept.len() == kept;
+            }
+            Err(error) => recovered.problems.push(Problem {
+                is_told: told.is_some_and(|told| told == error.to_string().as_bytes()),
+                error,
+                record: Some(folder),
+            }),
         }
     }
     Ok(())
@@ -679,6 +758,7 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> io::Result<
     for file in files.iter().rev() {
         file.settle(committed, kept)?;
     }
+    fsio::remove(&folder.join(TOLD))?;
     fs::remove_file(folder.join(PLAN))?;
     if committed {
         fs::remove_file(folder.join(COMMIT))?;
