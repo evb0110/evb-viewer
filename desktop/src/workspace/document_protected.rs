@@ -136,6 +136,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("Report.pdf");
         std::fs::write(&source, b"original").unwrap();
+        cx.update(crate::workspace::session::tests::test_session);
         let document = cx.new(|cx| SharedDocument::new(source, String::new(), None, cx));
         document.update(cx, |document, _| {
             for (protected, pages_missing, name) in [

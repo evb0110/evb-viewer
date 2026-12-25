@@ -4000,8 +4000,10 @@ mod tests {
     fn the_list_stays_in_view_beside_a_long_form(cx: &mut TestAppContext) {
         let (rig, mut cx) = setup_host(cx);
         let cx = &mut cx;
-        // Unfolded, the section below leaves room to scroll.
+        // A low window with the section below unfolded leaves room to scroll.
+        cx.simulate_resize(size(px(900.), px(600.)));
         rig.open_mcp(cx);
+        draw(cx);
         let before = cx.debug_bounds("settings-provider-row-codex").unwrap();
         let page = rig.state(cx).read_with(cx, |s, _| s.page_scroll.clone());
         page.set_offset(gpui::point(px(0.), px(-500.)));
