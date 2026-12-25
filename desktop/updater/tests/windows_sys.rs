@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use evb_updater::Problem;
 use evb_updater::windows::sys::WindowsPlatform;
 use evb_updater::windows::{
     APP_EXECUTABLE, AppExit, HANDOFF_FILE, Handoff, InstallerExit, LAUNCHER_EXECUTABLE, Outcome,
-    Platform, Problem, RESULT_FILE, Recheck, Scope, StagedInstaller, Timeouts, run_handoff,
+    Platform, RESULT_FILE, Recheck, Scope, StagedInstaller, Timeouts, run_handoff,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
