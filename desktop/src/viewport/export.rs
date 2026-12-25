@@ -2175,6 +2175,14 @@ fn print_failure_uses_localized_title_and_keeps_technical_reason(cx: &mut gpui::
                 .is_some_and(|d| d.contains("PRINT_SENTINEL"))
         );
         assert!(!toast.title.contains("PRINT_SENTINEL"));
+
+        viewer.print_failure(
+            crate::engine::Error::new("no-service", "PRINT_SENTINEL"),
+            cx,
+        );
+        let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+        let s = &cx.global::<Settings>().active.strings;
+        assert_eq!(toast.title.as_ref(), s.text("print.noService"));
     });
 }
 

@@ -346,6 +346,13 @@ mod platform {
     }
 
     #[test]
+    fn a_computer_without_print_commands_has_no_print_service() {
+        let missing = Command::new("/nonexistent/lpstat");
+        let error = queue_listing(missing, &crate::jobs::Stop::default()).unwrap_err();
+        assert_eq!(error.code, "no-service");
+    }
+
+    #[test]
     fn stopped_printer_discovery_does_not_start_the_command() {
         let root = tempfile::tempdir().unwrap();
         let marker = root.path().join("started");
@@ -537,7 +544,11 @@ mod platform {
         if let Some(queue) = queue {
             lp.args(["-d", queue]);
         }
-        let output = lp.args(["-t", title, "--"]).arg(path).output()?;
+        let output = lp
+            .args(["-t", title, "--"])
+            .arg(path)
+            .output()
+            .map_err(|e| Error::new("no-service", e))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

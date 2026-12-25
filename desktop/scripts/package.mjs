@@ -199,6 +199,8 @@ try {
                     'mesa-vulkan-drivers',
                     'xdg-desktop-portal',
                     'xdg-desktop-portal-backend',
+                    // `lpstat` and `lp` print where no portal answers.
+                    'cups-client',
                     // Without it the app sends the user to the download page.
                     ...(policy ? ['pkexec'] : []),
                 ],
