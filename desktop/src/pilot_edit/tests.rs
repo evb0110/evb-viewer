@@ -43,6 +43,15 @@ fn save_codes_preserve_the_publication_failure() {
         None,
     );
     assert_eq!(store_error(uncertain).code, "publication");
+    let lost = store_error(StoreError::Uncertain("lost track".into()));
+    assert_eq!(
+        lost.user_reason,
+        Some(crate::engine::UserReason::ChangeUncertain)
+    );
+    assert_eq!(
+        store_error(StoreError::Refused("kept".into())).user_reason,
+        None
+    );
 }
 
 #[test]

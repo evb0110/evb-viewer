@@ -246,10 +246,11 @@ impl Viewer {
         use crate::assistant::workspace::Command;
         // A clean Save writes nothing. A repair always writes.
         let writes = !matches!(command, Command::Save { .. }) || self.unsaved(cx);
+        // A Yes to an unprotected copy is none to writing over the protected file.
         writes
             && self
                 .shared()
-                .is_some_and(|shared| shared.read(cx).asks_before_save(cx))
+                .is_some_and(|shared| shared.read(cx).asks_before_save(false, cx))
     }
 
     /// The Save command, as the toolbar runs it. Its outcome shows in

@@ -606,7 +606,7 @@ if(process.type==='browser'){
             .poll(() => readPdfTextAnnotationRecords(sourcePath), { timeout: 30_000 })
             .toEqual(expect.arrayContaining([expect.objectContaining({ contents: marker })]));
         await session.page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', { hidden: true });
-        expect((await failures()).filter((text) => text.includes('Failed to save file'))).toEqual([]);
+        expect((await failures()).filter((text) => text.includes('Could not save the file'))).toEqual([]);
         const pdf = await PDFDocument.load(readFileSync(sourcePath));
         const page = pdf.getPage(0);
         const freeText = page.node

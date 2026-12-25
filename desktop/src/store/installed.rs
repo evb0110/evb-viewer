@@ -1,7 +1,7 @@
 //! The installed document store is separate from the roaming settings
 //! profile. Follow packages/node-runtime/appTempNamespace.ts exactly. The
 //! profile comes from a live Instance, never a command-line argument.
-mod inspection;
+pub(super) mod inspection;
 pub(crate) mod left_out;
 pub(super) mod lock;
 pub(crate) mod next;
