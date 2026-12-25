@@ -1,6 +1,6 @@
 use crate::{
-    Result,
     protocol::{ImageOptions, ImageReport, LostText},
+    Result,
 };
 use evb_native_support::job::{Host, InputProgress};
 use evb_pdf_image_combine::job::{report_tiff_pages, write_images};
