@@ -277,7 +277,7 @@ pub enum TabEvent {
     /// One affirmative answer. Keep every draft intact until the last answer.
     Discarded {
         scope: Scope,
-        changes: Changes,
+        changes: Box<Changes>,
     },
     Cancelled(Scope),
     /// The view's document opened, or failed to.
