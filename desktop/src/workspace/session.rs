@@ -211,6 +211,8 @@ struct Inspection {
     documents: usize,
     pending: BTreeSet<String>,
     windows_ready: bool,
+    /// A tab did not come back, so this start proves nothing about the session.
+    failed: bool,
 }
 
 /// One clock and file per diagnostic stream. Opening a second view must not truncate
@@ -335,6 +337,9 @@ pub struct Session {
     recent: history::History,
     inspected: Option<SessionInspected>,
     inspection: Option<Inspection>,
+    /// The claim is complete and its windows are open. Unlike `inspected` this does not ask
+    /// whether every file could be opened.
+    settled: bool,
     waiting: Vec<Inspected>,
     log: Option<Rc<Trace>>,
     pub(crate) viewer_log: Option<Rc<Trace>>,
@@ -414,6 +419,7 @@ pub fn install(
         next_quit_attempt: 0,
         inspected: None,
         inspection: None,
+        settled: false,
         waiting: Vec::new(),
         log,
         viewer_log,
@@ -489,12 +495,9 @@ pub fn on_session_inspected(
 
 pub fn restored_tab(tab: &str, ok: bool, cx: &mut App) {
     let session = cx.global_mut::<Session>();
-    if !ok {
-        session.inspection = None;
-        return;
-    }
     if let Some(inspection) = &mut session.inspection {
         inspection.pending.remove(tab);
+        inspection.failed |= !ok;
     }
     finish_inspection(cx);
 }
@@ -513,8 +516,10 @@ fn finish_inspection(cx: &mut App) {
         .as_ref()
         .is_some_and(|inspection| inspection.windows_ready && inspection.pending.is_empty())
     {
-        let count = session.inspection.take().unwrap().documents;
-        inspected(count, cx);
+        let inspection = session.inspection.take().unwrap();
+        if !inspection.failed {
+            inspected(inspection.documents, cx);
+        }
     }
 }
 
@@ -833,11 +838,12 @@ pub fn workspaces(cx: &App) -> Vec<WorkspaceHandle> {
         .collect()
 }
 
-/// A restart may not skip a failed claim, a non-workspace window or a busy tab.
+/// A restart may not skip a failed claim, a non-workspace window or a busy tab. A restored tab that
+/// is still opening is busy, one whose file is gone is not.
 fn restart_state(cx: &App) -> crate::viewport::RestartState {
     let session = cx.global::<Session>();
     let windows = workspaces(cx);
-    if session.inspected.is_none()
+    if !(session.settled || session.inspected.is_some())
         || session.quitting.is_some()
         || !session.extracting.is_empty()
         || windows.is_empty()
@@ -2378,10 +2384,12 @@ pub async fn start(
                     }
                 }
                 cx.update(|cx| {
+                    let session = cx.global_mut::<Session>();
                     if restored != expected {
-                        cx.global_mut::<Session>().inspection = None;
-                    } else if let Some(inspection) = &mut cx.global_mut::<Session>().inspection {
+                        session.inspection = None;
+                    } else if let Some(inspection) = &mut session.inspection {
                         inspection.windows_ready = true;
+                        session.settled = true;
                     }
                     finish_inspection(cx);
                 });
@@ -2807,6 +2815,7 @@ fn restore_windows(
                 .map(|tab| tab.tab_id.clone())
                 .collect(),
             windows_ready: false,
+            failed: false,
         });
     }
     let mut ids = Vec::with_capacity(claim.windows.len());
