@@ -15,8 +15,13 @@
   StrCpy $R1 0
 
   evb_check_app_running:
-    ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
-    ${if} $R0 == 0
+    !ifdef BUILD_UNINSTALLER
+      Call un.evbIsRunning
+    !else
+      Call evbIsRunning
+    !endif
+    Pop $R0
+    ${if} $R0 == "true"
       ${if} ${isUpdated}
         IntOp $R1 $R1 + 1
         IntCmp $R1 30 evb_update_app_still_running 0 evb_update_app_still_running
@@ -34,7 +39,7 @@
           Abort 'Close "${PRODUCT_NAME}" before installing this update.'
         ${else}
           MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
-            'Close "${PRODUCT_NAME}", then choose Retry. The installer will not force-close the app because it may still be saving documents.' \
+            'Close "${PRODUCT_NAME}", then choose Retry. The installer will not force-close the app because it may still be saving documents.$\r$\n$\r$\n$(evbElsewhere)' \
             IDRETRY evb_check_app_running
           Quit
         ${endIf}
@@ -78,7 +83,10 @@
 ; and clears folders only when a version with one of these fingerprints is in
 ; place. In doubt everything stays.
 ;
-; A version in another folder is removed by its own uninstaller. A value under
+; A version in another folder stays untouched until the new one has passed its last
+; check. If it fails, the entries lead to that version again. Other is its folder,
+; for a setup after a cut. It is removed by its own uninstaller, which also takes the
+; entries of the new version, so these are written once more. A value under
 ; Back, with the fingerprint, says that this version must return first: nothing in
 ; its folder is cleared, and every setup tries again, until it is proven in its
 ; place. Only an uninstaller that has succeeded takes the value away.
@@ -186,6 +194,13 @@
   ${endIf}
 !macroend
 
+!macro evbReturnEntries
+  !insertmacro evbReturnEntry Str DisplayName
+  !insertmacro evbReturnEntry Str DisplayVersion
+  !insertmacro evbReturnEntry Str DisplayIcon
+  !insertmacro evbReturnEntry DWORD EstimatedSize
+!macroend
+
 ; Deletes a key without values and subkeys. /ifempty of NSIS looks only at the
 ; subkeys, and would delete the values.
 !macro evbDropEmptyKey ROOT KEY
@@ -248,6 +263,7 @@
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" DisplayVersion
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" DisplayIcon
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" EstimatedSize
+  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Other
   !insertmacro evbClearFolders
   ; Until here it tells which folder is cleared first, also after a cut.
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
@@ -324,6 +340,144 @@
 !macroend
 
 !macro evbClearFunctions UN
+  ; Returns "true" if the app runs. Another program, for example an assistant, can keep
+  ; an MCP proxy running: the program of the app with one argument, and without a window
+  ; or a document. The user cannot close it, so it is ended here, but only if nothing
+  ; else of this name runs. desktop/src/assistant/proxy.rs knows the same two arguments.
+  ; The handle that is judged is the one that is ended. What cannot be opened or read
+  ; counts as the app.
+  Function ${UN}evbIsRunning
+    Push $0
+    Push $1
+    Push $2
+    Push $3
+    Push $4
+    Push $5
+    Push $6
+    Push $7
+    Push $8
+    Push $9
+
+    StrCpy $0 0
+    ${Do}
+      StrCpy $7 "false"
+      ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $1
+      ${if} $1 != 0
+        ${ExitDo}
+      ${endIf}
+      StrCpy $7 "true"
+      ; The program that wants the proxy can start it again.
+      ${if} $0 >= 10
+        ${ExitDo}
+      ${endIf}
+      IntOp $0 $0 + 1
+
+      StrCpy $7 "false"
+      Push ""
+      System::Call 'kernel32::CreateToolhelp32Snapshot(i 2, i 0) p .r1'
+      System::Alloc 556
+      Pop $2
+      System::Call '*$2(i 556)'
+      System::Call 'kernel32::Process32FirstW(p r1, p r2) i .r9'
+      ${if} $9 = 0
+        StrCpy $7 "true"
+      ${endIf}
+      ${DoWhile} $9 <> 0
+        System::Call '*$2(i, i, i .r3, i, i, i, i, i, i, &w260 .r4)'
+        ${if} $4 == "${APP_EXECUTABLE_FILENAME}"
+          ; To read, to end and to wait for.
+          System::Call 'kernel32::OpenProcess(i 0x101001, i 0, i r3) p .r5'
+          StrCpy $8 "false"
+          ${if} $5 != 0
+            StrCpy $6 ""
+            System::Call 'kernel32::QueryFullProcessImageNameW(p r5, i 0, w .r6, *i ${NSIS_MAX_STRLEN})'
+            ${if} $6 == "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+              StrCpy $8 "true"
+            ${endIf}
+            !if "${UN}" == ""
+              ${if} $6 == "$evbOldFolder\${APP_EXECUTABLE_FILENAME}"
+              ${orIf} $6 == "$evbUserFolder\${APP_EXECUTABLE_FILENAME}"
+                StrCpy $8 "true"
+              ${endIf}
+            !endif
+          ${endIf}
+          ${if} $8 == "true"
+            StrCpy $8 "false"
+            StrCpy $6 ""
+            System::Alloc 65536
+            Pop $3
+            ; 60: the command line, since Windows 8.1.
+            System::Call 'ntdll::NtQueryInformationProcess(p r5, i 60, p r3, i 65536, p 0) i .r4'
+            ${if} $4 = 0
+              System::Call '*$3(&i2, &i2, w .r6)'
+            ${endIf}
+            System::Free $3
+            ${if} $6 != ""
+              System::Call 'shell32::CommandLineToArgvW(w r6, *i .r4) p .r3'
+              ${if} $3 != 0
+                ${if} $4 = 2
+                  System::Call '*$3(p, w .r6)'
+                  ${if} $6 S== "--mcp-proxy"
+                    StrCpy $8 "true"
+                  ${else}
+                    ; It also turns every "/" around.
+                    System::Call 'kernel32::GetFullPathNameW(w r6, i ${NSIS_MAX_STRLEN}, w .r6, p 0)'
+                    StrLen $4 "\app.asar\scripts\evb-mcp-proxy.mjs"
+                    StrCpy $6 $6 "" -$4
+                    ${if} $6 == "\app.asar\scripts\evb-mcp-proxy.mjs"
+                      StrCpy $8 "true"
+                    ${endIf}
+                  ${endIf}
+                ${endIf}
+                System::Call 'kernel32::LocalFree(p r3)'
+              ${endIf}
+            ${endIf}
+          ${endIf}
+          ${if} $8 == "true"
+            Push $5
+          ${else}
+            StrCpy $7 "true"
+            ${if} $5 != 0
+              System::Call 'kernel32::CloseHandle(p r5)'
+            ${endIf}
+          ${endIf}
+        ${endIf}
+        System::Call 'kernel32::Process32NextW(p r1, p r2) i .r9'
+      ${Loop}
+      System::Free $2
+      System::Call 'kernel32::CloseHandle(p r1)'
+
+      ${Do}
+        Pop $5
+        ${if} $5 == ""
+          ${ExitDo}
+        ${endIf}
+        ${if} $7 == "false"
+          DetailPrint "Ends an MCP proxy of the app"
+          System::Call 'kernel32::TerminateProcess(p r5, i 0)'
+          System::Call 'kernel32::WaitForSingleObject(p r5, i 5000)'
+        ${endIf}
+        System::Call 'kernel32::CloseHandle(p r5)'
+      ${Loop}
+      ${if} $7 == "true"
+        ${ExitDo}
+      ${endIf}
+      Sleep 200
+    ${Loop}
+
+    StrCpy $0 $7
+    Pop $9
+    Pop $8
+    Pop $7
+    Pop $6
+    Pop $5
+    Pop $4
+    Pop $3
+    Pop $2
+    Pop $1
+    Exch $0
+  FunctionEnd
+
   ; Writes a file, and with it the NTFS log up to now, through to the disk. A
   ; virus scanner can hold a new file for a moment.
   Function ${UN}evbFlushFile
@@ -599,7 +753,39 @@
   !insertmacro MUI_PAGE_FINISH
 !macroend
 
+; Belongs below every question to close the app: setup ends a proxy itself, but not
+; one it has no right to, for example of another signed-in user.
+!macro evbElsewhereTexts
+  LangString evbElsewhere ${LANG_ENGLISH} "If no window of ${PRODUCT_NAME} is open, another program, for example an AI assistant, is using it. Close that program."
+  LangString evbElsewhere ${LANG_GERMAN} "Wenn kein Fenster von ${PRODUCT_NAME} geöffnet ist, verwendet es ein anderes Programm, zum Beispiel ein KI-Assistent. Schließen Sie dieses Programm."
+  LangString evbElsewhere ${LANG_FRENCH} "Si aucune fenêtre de ${PRODUCT_NAME} n'est ouverte, un autre programme, par exemple un assistant IA, l'utilise. Fermez ce programme."
+  LangString evbElsewhere ${LANG_SPANISHINTERNATIONAL} "Si no hay ninguna ventana de ${PRODUCT_NAME} abierta, otro programa, por ejemplo un asistente de IA, lo está usando. Cierre ese programa."
+  LangString evbElsewhere ${LANG_SIMPCHINESE} "如果没有打开的 ${PRODUCT_NAME} 窗口，则说明另一个程序（例如 AI 助手）正在使用它。请关闭该程序。"
+  LangString evbElsewhere ${LANG_TRADCHINESE} "如果沒有開啟的 ${PRODUCT_NAME} 視窗，表示另一個程式（例如 AI 助理）正在使用它。請關閉該程式。"
+  LangString evbElsewhere ${LANG_JAPANESE} "${PRODUCT_NAME} のウィンドウが開いていない場合は、別のプログラム (AI アシスタントなど) が使用しています。そのプログラムを終了してください。"
+  LangString evbElsewhere ${LANG_KOREAN} "열려 있는 ${PRODUCT_NAME} 창이 없으면 다른 프로그램(예: AI 도우미)이 사용 중입니다. 해당 프로그램을 닫으세요."
+  LangString evbElsewhere ${LANG_ITALIAN} "Se non è aperta alcuna finestra di ${PRODUCT_NAME}, lo sta usando un altro programma, ad esempio un assistente IA. Chiudi quel programma."
+  LangString evbElsewhere ${LANG_DUTCH} "Als er geen venster van ${PRODUCT_NAME} open is, wordt het gebruikt door een ander programma, bijvoorbeeld een AI-assistent. Sluit dat programma."
+  LangString evbElsewhere ${LANG_DANISH} "Hvis intet vindue i ${PRODUCT_NAME} er åbent, bruges det af et andet program, for eksempel en AI-assistent. Luk det program."
+  LangString evbElsewhere ${LANG_SWEDISH} "Om inget fönster i ${PRODUCT_NAME} är öppet används det av ett annat program, till exempel en AI-assistent. Stäng det programmet."
+  LangString evbElsewhere ${LANG_NORWEGIAN} "Hvis ingen vinduer i ${PRODUCT_NAME} er åpne, brukes det av et annet program, for eksempel en KI-assistent. Lukk det programmet."
+  LangString evbElsewhere ${LANG_FINNISH} "Jos mikään sovelluksen ${PRODUCT_NAME} ikkuna ei ole auki, sitä käyttää toinen ohjelma, esimerkiksi tekoälyavustaja. Sulje kyseinen ohjelma."
+  LangString evbElsewhere ${LANG_RUSSIAN} "Если ни одно окно ${PRODUCT_NAME} не открыто, программу использует другое приложение, например ИИ-ассистент. Закройте это приложение."
+  LangString evbElsewhere ${LANG_PORTUGUESE} "Se não houver nenhuma janela do ${PRODUCT_NAME} aberta, outro programa, por exemplo um assistente de IA, está a utilizá-lo. Feche esse programa."
+  LangString evbElsewhere ${LANG_PORTUGUESEBR} "Se nenhuma janela do ${PRODUCT_NAME} estiver aberta, outro programa, por exemplo um assistente de IA, está usando o aplicativo. Feche esse programa."
+  LangString evbElsewhere ${LANG_POLISH} "Jeśli żadne okno programu ${PRODUCT_NAME} nie jest otwarte, używa go inny program, na przykład asystent AI. Zamknij ten program."
+  LangString evbElsewhere ${LANG_UKRAINIAN} "Якщо жодне вікно ${PRODUCT_NAME} не відкрите, програму використовує інший застосунок, наприклад ШІ-асистент. Закрийте цей застосунок."
+  LangString evbElsewhere ${LANG_CZECH} "Pokud není otevřené žádné okno aplikace ${PRODUCT_NAME}, používá ji jiný program, například asistent AI. Zavřete tento program."
+  LangString evbElsewhere ${LANG_SLOVAK} "Ak nie je otvorené žiadne okno aplikácie ${PRODUCT_NAME}, používa ju iný program, napríklad asistent AI. Zatvorte tento program."
+  LangString evbElsewhere ${LANG_HUNGARIAN} "Ha a(z) ${PRODUCT_NAME} egyetlen ablaka sincs nyitva, egy másik program, például egy MI-asszisztens használja. Zárja be azt a programot."
+  LangString evbElsewhere ${LANG_ARABIC} "إذا لم تكن أي نافذة من ${PRODUCT_NAME} مفتوحة، فإن برنامجًا آخر، مثل مساعد ذكاء اصطناعي، يستخدمه. أغلق ذلك البرنامج."
+  LangString evbElsewhere ${LANG_TURKISH} "Açık bir ${PRODUCT_NAME} penceresi yoksa, onu başka bir program, örneğin bir yapay zekâ asistanı kullanıyordur. O programı kapatın."
+  LangString evbElsewhere ${LANG_THAI} "หากไม่มีหน้าต่างของ ${PRODUCT_NAME} เปิดอยู่ แสดงว่ามีโปรแกรมอื่น เช่น ผู้ช่วย AI กำลังใช้งานอยู่ ให้ปิดโปรแกรมนั้น"
+  LangString evbElsewhere ${LANG_VIETNAMESE} "Nếu không có cửa sổ nào của ${PRODUCT_NAME} đang mở thì một chương trình khác, ví dụ trợ lý AI, đang sử dụng ứng dụng này. Hãy đóng chương trình đó."
+!macroend
+
 !macro customHeader
+  !insertmacro evbElsewhereTexts
   Var evbFlushed
   Var evbClearFrom
   Var evbClearHome
@@ -820,10 +1006,7 @@
         StrCpy $evbFlushed "true"
         !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$R2" "$R0"
         ; Before the move: a cut after it must not leave the name of the new version.
-        !insertmacro evbReturnEntry Str DisplayName
-        !insertmacro evbReturnEntry Str DisplayVersion
-        !insertmacro evbReturnEntry Str DisplayIcon
-        !insertmacro evbReturnEntry DWORD EstimatedSize
+        !insertmacro evbReturnEntries
         !insertmacro evbFlushRegistry
         ${if} $evbFlushed == "true"
           StrCpy $R4 0
@@ -1099,8 +1282,11 @@
       ${orIf} $R1 != $R2
         Return
       ${endIf}
-      ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
-      ${if} $R0 = 0
+      ReadRegStr $evbUserFolder HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+      !insertmacro evbTrimFolder $evbUserFolder
+      Call evbIsRunning
+      Pop $R0
+      ${if} $R0 == "true"
         Return
       ${endIf}
       ; A replacement of this version that is not finished comes first.
@@ -1176,7 +1362,7 @@
 ; Asks to close the app, and tries again from AGAIN. A silent setup stops here. So
 ; far nothing is deleted, and the record stays for the next one.
 !macro evbAskToClose AGAIN
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY ${AGAIN}
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)$\r$\n$\r$\n$(evbElsewhere)" /SD IDCANCEL IDRETRY ${AGAIN}
   !insertmacro evbGiveUp
   SetErrorLevel ${EVB_IN_USE}
   Quit
@@ -1359,8 +1545,10 @@
       ${endIf}
       IntOp $R2 $R2 + 1
       ${if} ${FileExists} "$R3\${APP_EXECUTABLE_FILENAME}"
-        ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R4
-        ${if} $R4 = 0
+        StrCpy $evbOldFolder $R3
+        Call evbIsRunning
+        Pop $R4
+        ${if} $R4 == "true"
           !insertmacro evbAskToClose evbClearAgain
         ${endIf}
       ${endIf}
@@ -1385,6 +1573,13 @@
   ${endIf}
 
   ReadRegStr $evbOldFolder SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ; After a cut the new version can be registered, and the other one still be there.
+  ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Other
+  ${if} $R0 != ""
+  ${andIf} $R0 != $INSTDIR
+  ${andIf} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
+    StrCpy $evbOldFolder $R0
+  ${endIf}
   ; Who started this setup, and does this person have a version of their own?
   ; The record of another person stays.
   StrCpy $evbUser ""
@@ -1499,6 +1694,37 @@
   ${endIf}
 !macroend
 
+; Every file has passed the last check. From now on this is the complete version: the
+; setup of a later one can prove it too, and does not put an older one back over it.
+!macro evbAccept
+  StrCpy $evbFlushed "true"
+  ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
+  ; It can have been accepted before.
+  ${if} $R1 != ""
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"
+    ${if} $evbFlushed == "true"
+      DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
+      !insertmacro evbFlushRegistry
+    ${endIf}
+  ${endIf}
+!macroend
+
+; Writes what electron-builder's section writes for the app, for the one in FOLDER.
+!macro evbRegister FOLDER
+  Push $INSTDIR
+  StrCpy $INSTDIR "${FOLDER}"
+  StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+  StrCpy $keepShortcuts "false"
+  !insertmacro registryAddInstallInfo
+  !insertmacro addStartMenuLink $keepShortcuts
+  !insertmacro addDesktopLink $keepShortcuts
+  !ifmacrodef registerFileAssociations
+    !insertmacro registerFileAssociations
+  !endif
+  !insertmacro customInstall
+  Pop $INSTDIR
+!macroend
+
 !macro evbEndSetup
   ; The record goes if the old version is proven in place, or if there was none.
   !insertmacro evbProve "$INSTDIR"
@@ -1549,6 +1775,11 @@
   !insertmacro evbKeepEntry DisplayVersion
   !insertmacro evbKeepEntry DisplayIcon
   !insertmacro evbKeepEntry EstimatedSize
+  ${if} $evbOldFolder != $INSTDIR
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Other "$evbOldFolder"
+  ${else}
+    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Other
+  ${endIf}
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged
   !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbStage" ""
@@ -1631,6 +1862,9 @@
 
   StrCpy $R1 0
   evbMove:
+  ; Ends an MCP proxy that has started again.
+  Call evbIsRunning
+  Pop $R0
   ClearErrors
   ${if} ${FileExists} "$INSTDIR\*.*"
     Rename "$INSTDIR" "$evbAside"
@@ -1653,7 +1887,7 @@
     Sleep 1000
     Goto evbMove
   ${endIf}
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY evbMove
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)$\r$\n$\r$\n$(evbElsewhere)" /SD IDCANCEL IDRETRY evbMove
   StrCpy $evbExit ${EVB_IN_USE}
   Goto evbStop
 
@@ -1700,11 +1934,9 @@
     Goto evbDamaged
   ${endIf}
 
-  ; The new version takes over the entries of the one it replaced in the same
-  ; folder. The uninstaller of any other version removes its entries.
+  ; The new version takes over the entries. Shortcuts to another folder are made anew.
   ${if} $evbOldElsewhere == "true"
     StrCpy $keepShortcuts "false"
-    !insertmacro evbRemoveOther SHELL_CONTEXT SHELL_CONTEXT $evbOldFolder
   ${endIf}
 !macroend
 
@@ -1733,6 +1965,9 @@
     !insertmacro evbRecord "${EVB_BACK_KEY}" "$R0" "$R1"
     !insertmacro evbFlushRegistry
     ${if} $evbFlushed == "true"
+      ; Ends an MCP proxy that has started again.
+      Call evbIsRunning
+      Pop $R1
       ClearErrors
       Rename "${FOLDER}" "$R0"
       ${ifNot} ${errors}
@@ -1809,6 +2044,17 @@
   !insertmacro evbProve "$INSTDIR"
   ${if} $evbFlushed == "true"
   ${andIf} $evbProven == "true"
+  ${andIf} $evbOldElsewhere == "true"
+    !insertmacro evbAccept
+    ${if} $evbFlushed == "true"
+      !insertmacro evbRemoveOther SHELL_CONTEXT SHELL_CONTEXT $evbOldFolder
+      !insertmacro evbRegister $INSTDIR
+      StrCpy $evbFlushed "true"
+      !insertmacro evbFlushRegistry
+    ${endIf}
+  ${endIf}
+  ${if} $evbFlushed == "true"
+  ${andIf} $evbProven == "true"
     ${if} $evbUser != ""
     ${andIf} ${FileExists} "$EXEPATH"
       ; Explorer starts it with the rights of the person at the computer. Before
@@ -1848,19 +2094,22 @@
     ${if} $evbProven == "false"
       ; The app does not start, and setup has not succeeded. Without an old version in
       ; this folder the damaged one stays registered until setup runs again.
+      ${if} $evbOldElsewhere == "true"
+        ; The version in the other folder is as it was. The entries lead to it again,
+        ; before the damaged one goes.
+        !insertmacro evbRegister $evbOldFolder
+        !insertmacro evbReturnEntries
+        !insertmacro evbFlushRegistry
+        ${ifNot} ${FileExists} "$evbAside"
+          Rename "$INSTDIR" "$evbStage"
+        ${endIf}
+      ${endIf}
       !insertmacro evbTakeBack
       MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)" /SD IDOK
       !insertmacro evbEndSetup
     ${endIf}
-    ; Every file is good, and only a flush has failed. From now on this is the complete
-    ; version: the setup of a later one must not put the older one back over it.
-    StrCpy $evbFlushed "true"
-    ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
-    !insertmacro evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"
-    ${if} $evbFlushed == "true"
-      DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
-      !insertmacro evbFlushRegistry
-    ${endIf}
+    ; Only a flush has failed.
+    !insertmacro evbAccept
     !insertmacro evbGiveUp
   ${endIf}
 !macroend

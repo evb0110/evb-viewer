@@ -9,7 +9,7 @@ param(
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)]
     [ValidateSet('update', 'blocked', 'redirect', 'another-folder', 'failing-uninstaller',
-        'second-administrator', 'one-to-all', 'repair-again', 'damaged', 'last-page', 'all-cut', 'all-open-folder', 'both-scopes')]
+        'second-administrator', 'one-to-all', 'repair-again', 'damaged', 'last-page', 'mcp-proxy', 'all-cut', 'all-open-folder', 'both-scopes')]
     [string]$Part)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Expected a disposable Windows runner' }
@@ -355,6 +355,22 @@ function Test-AnotherFolder {
     Assert ((Get-Leftovers $first).Count -eq 0) 'setup in another folder left a folder behind'
     $left = @(Get-ChildItem -LiteralPath $first -Recurse -File | ForEach-Object { $_.FullName.Substring($first.Length + 1) })
     Assert (-not (Compare-Object $left $userFiles)) "setup in another folder left: $($left -join ', ')"
+    # The new version is registered once, and nothing leads to the old one.
+    $roots = 'HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node'
+    $entries = @($roots | ForEach-Object { Get-ChildItem "$_\Microsoft\Windows\CurrentVersion\Uninstall" -ErrorAction SilentlyContinue } |
+        Where-Object { "$($_.GetValue('DisplayName'))" -like 'EVB Viewer*' })
+    Assert ($entries.Count -eq 1) "setup in another folder left $($entries.Count) entries"
+    foreach ($name in $entries[0].GetValueNames()) {
+        Assert (-not "$($entries[0].GetValue($name))".Contains("$first\")) "setup in another folder left the old folder in $name"
+    }
+    Assert ($entries[0].GetValue('UninstallString').Contains("$second\Uninstall EVB Viewer.exe")) 'setup in another folder registered no uninstaller'
+    Assert ((Value $combine '').Contains("$second\EVB Viewer.exe")) 'setup in another folder left the old Combine command'
+    foreach ($menu in 'Desktop', 'Programs') {
+        $link = Join-Path ([Environment]::GetFolderPath($menu)) 'EVB Viewer.lnk'
+        Assert (Test-Path -LiteralPath $link) "setup in another folder left no shortcut: $menu"
+        $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+        Assert ($target -eq (Join-Path $second 'EVB Viewer.exe')) "setup in another folder left a shortcut to $target"
+    }
     Write-Host 'ok: another folder'
 }
 
@@ -562,7 +578,52 @@ switch ($Part) {
     'another-folder' {
         Invoke-Setup $old "/S /currentuser /D=$first"
         Add-UserFiles $first
+        $names = Get-Names $first
+        $oldSize = Value "HKCU:\$uninstall" EstimatedSize
+
+        # A scanner takes a file of the new version once that is registered, so the last
+        # check fails. The old version is whole, registered, and starts.
+        [Scanner]::Start((Join-Path $second 'evb-engine.exe'), '', $uninstall, $Version)
+        Invoke-Setup $Setup "/S /currentuser /D=$second" 2
+        [Scanner]::End()
+        Assert ([Scanner]::Taken) 'no file of the version in the other folder was taken'
+        $when = 'A damaged version in another folder'
+        Assert (-not (Compare-Object $names (Get-Names $first))) "$when changed the old one"
+        Assert-UserFiles $first $when
+        Assert ((Value $settings InstallLocation) -eq $first) "$when stayed registered"
+        Assert ((Value "HKCU:\$uninstall" DisplayVersion) -eq $oldVersion) "$when left its number"
+        Assert ((Value "HKCU:\$uninstall" DisplayName) -eq "EVB Viewer $oldVersion") "$when left its name"
+        Assert ((Value "HKCU:\$uninstall" EstimatedSize) -eq $oldSize) "$when left its size"
+        Assert ((Value "HKCU:\$uninstall" UninstallString).Contains("$first\Uninstall EVB Viewer.exe")) "$when left its uninstaller"
+        Assert ((Value $combine '').Contains("$first\EVB Viewer.exe")) "$when left its Combine command"
+        foreach ($menu in 'Desktop', 'Programs') {
+            $link = Join-Path ([Environment]::GetFolderPath($menu)) 'EVB Viewer.lnk'
+            Assert (Test-Path -LiteralPath $link) "$when left no shortcut: $menu"
+            $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+            Assert ($target -eq (Join-Path $first 'EVB Viewer.exe')) "$when left a shortcut to $target"
+        }
+        Assert (-not (Test-Path -LiteralPath $second)) "$when is still there"
+        Assert ((Get-Leftovers $second).Count -eq 0) "$when left a folder behind"
+        Assert (-not (Test-Path -LiteralPath "HKCU:\$record")) "$when left its record"
+        Assert-NoEntry $when
+        $running = Start-Process -FilePath (Join-Path $first 'EVB Viewer.exe') -PassThru
+        Assert (-not $running.WaitForExit(8000)) 'the old version does not start'
+        $running.Kill($true)
+        $running.WaitForExit()
+        Start-Sleep -Seconds 2
+        Write-Host 'ok: a damaged version in another folder leaves the old one'
+
         Test-AnotherFolder
+        Invoke-Setup (Join-Path $second 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$second"
+        Assert (-not (Test-Path -LiteralPath (Join-Path $second 'EVB Viewer.exe'))) 'the uninstaller left the app'
+        foreach ($key in "HKCU:\$uninstall", $settings, $combine) {
+            Assert (-not (Test-Path -LiteralPath $key)) "the uninstaller left $key"
+        }
+        foreach ($menu in 'Desktop', 'Programs') {
+            Assert (-not (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath($menu)) 'EVB Viewer.lnk'))) "the uninstaller left a shortcut: $menu"
+        }
+        Assert-UserFiles $first 'The uninstaller'
+        Write-Host 'ok: the uninstaller after another folder'
     }
 
     'failing-uninstaller' {
@@ -746,6 +807,72 @@ switch ($Part) {
         Assert (Test-Path -LiteralPath (Join-Path $second 'EVB Viewer.exe')) 'the version of the user is gone'
         Assert-UserFiles $second 'A visible setup for all users'
         Write-Host 'ok: the last page names the version that stays'
+    }
+
+    'mcp-proxy' {
+        # An assistant keeps a proxy of the app running. It ends when its input does.
+        function Start-Proxy($argument, $folder = $app) {
+            $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $folder 'EVB Viewer.exe'), $argument)
+            $start.UseShellExecute = $false
+            $start.RedirectStandardInput = $true
+            $start.Environment['ELECTRON_RUN_AS_NODE'] = '1'
+            $start.Environment['EVB_MCP_URL'] = 'http://127.0.0.1:9/mcp'
+            $start.Environment['EVB_MCP_TOKEN'] = 'none'
+            $process = [Diagnostics.Process]::Start($start)
+            Start-Sleep -Seconds 3
+            Assert (-not $process.HasExited) "the proxy does not stay open: $argument"
+            $process
+        }
+        $script = "`"$app\resources\app.asar\scripts\evb-mcp-proxy.mjs`""
+        Invoke-Setup $old "/S /currentuser /D=$app"
+        Add-UserFiles $app
+        $proxy = Start-Proxy $script
+
+        # The app is open too: setup ends neither.
+        $window = Start-Process -FilePath (Join-Path $app 'EVB Viewer.exe') -PassThru
+        Start-Sleep -Seconds 5
+        Assert (-not $window.HasExited) 'the old version does not start'
+        Invoke-Setup $Setup '--updated /S /currentuser' 32
+        Assert (-not $window.HasExited) 'setup ended the open app'
+        Assert (-not $proxy.HasExited) 'setup ended a proxy beside the open app'
+        $window.Kill($true)
+        $window.WaitForExit()
+        Start-Sleep -Seconds 2
+        Write-Host 'ok: the open app is asked about'
+
+        # The same argument, but the program of another folder.
+        $other = Join-Path $root 'other'
+        New-Item -ItemType Directory -Force $other | Out-Null
+        Copy-Item -LiteralPath (Get-Command node.exe).Source (Join-Path $other 'EVB Viewer.exe')
+        $wait = Join-Path $other 'app.asar\scripts\evb-mcp-proxy.mjs'
+        New-Item -ItemType Directory -Force (Split-Path $wait) | Out-Null
+        Set-Content -LiteralPath $wait -Value 'process.stdin.resume()'
+        $foreign = Start-Proxy "`"$wait`"" $other
+        Invoke-Setup $Setup '--updated /S /currentuser' 32
+        Assert (-not $foreign.HasExited) 'setup ended a program of another folder'
+        Assert (-not $proxy.HasExited) 'setup ended a proxy beside another program'
+        $foreign.Kill()
+        $foreign.WaitForExit()
+        Write-Host 'ok: a program of another folder is asked about'
+
+        $second = Start-Proxy $script.Replace('\', '/')
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert ($proxy.HasExited -and $second.HasExited) 'a proxy of the old version outlived setup'
+        Assert-Installed $app 'The update beside a proxy'
+        Assert-UserFiles $app 'The update beside a proxy'
+        Write-Host 'ok: the proxies of the old version'
+
+        # The new version knows both arguments.
+        $proxy = Start-Proxy $script
+        $second = Start-Proxy '--mcp-proxy'
+        Invoke-Setup $Setup '/S /currentuser'
+        Assert ($proxy.HasExited -and $second.HasExited) 'a proxy of the new version outlived setup'
+        Assert-Installed $app 'Setup beside a proxy'
+        $proxy = Start-Proxy '--mcp-proxy'
+        Invoke-Setup (Join-Path $app 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$app"
+        Assert $proxy.HasExited 'a proxy outlived the uninstaller'
+        Assert (-not (Test-Path -LiteralPath (Join-Path $app 'EVB Viewer.exe'))) 'the uninstaller left the app beside a proxy'
+        Write-Host 'ok: the proxies of the new version'
     }
 
     'damaged' {

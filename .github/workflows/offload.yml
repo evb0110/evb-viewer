@@ -613,6 +613,7 @@ jobs:
           - repair-again
           - damaged
           - last-page
+          - mcp-proxy
           - all-cut
           - all-open-folder
           - both-scopes

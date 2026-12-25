@@ -197,7 +197,6 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
             '!insertmacro evbProve "$INSTDIR"',
             // A damaged new version makes way for the complete old one, with a message.
             '!insertmacro evbTakeBack\n    Goto evbDamaged',
-            'evbRemoveOther SHELL_CONTEXT SHELL_CONTEXT $evbOldFolder',
         ]);
         inOrder(evbTakeBack, ['evbRecord "${EVB_REPAIR_KEY}" Damaged "$R1"', 'Call evbPutBack']);
         // The record goes only for a version that is proven in place.
@@ -466,11 +465,11 @@ test('setup deletes nothing beside a program that runs, and asks to close it', (
             '!insertmacro evbAskToClose evbReturn',
             'evbClearAgain:\n    !insertmacro evbClearFolders',
             '${if} ${FileExists} "$R3\\${APP_EXECUTABLE_FILENAME}"',
-            'nsProcess::FindProcess',
+            'Call evbIsRunning',
             '!insertmacro evbAskToClose evbClearAgain',
         ]);
         inOrder(macros.evbAskToClose, [
-            '"$(appCannotBeClosed)" /SD IDCANCEL IDRETRY ${AGAIN}',
+            '"$(appCannotBeClosed)$\\r$\\n$\\r$\\n$(evbElsewhere)" /SD IDCANCEL IDRETRY ${AGAIN}',
             'evbGiveUp',
             'SetErrorLevel ${EVB_IN_USE}',
             'Quit',
@@ -545,7 +544,8 @@ test('a file lost after the new version is registered ends setup like an earlier
     for (const macros of setupMacros()) {
         inOrder(macros.customAfterReplace, [
             '!insertmacro evbProve "$INSTDIR"',
-            '!insertmacro evbForgetRepair\n  ${else}\n    ${if} $evbProven == "false"\n      !insertmacro evbTakeBack',
+            '!insertmacro evbForgetRepair\n  ${else}\n    ${if} $evbProven == "false"\n',
+            '!insertmacro evbTakeBack',
             '!insertmacro evbEndSetup',
         ]);
         // The list of Windows names the version that is there.
@@ -557,9 +557,58 @@ test('a file lost after the new version is registered ends setup like an earlier
             ['DWORD', 'EstimatedSize'],
         ]) {
             inOrder(macros.customReplace, [`!insertmacro evbKeepEntry ${name}\n`, 'evbFlushRegistry', 'Rename "$INSTDIR" "$evbAside"']);
-            inOrder(back, [`!insertmacro evbReturnEntry ${type} ${name}\n`, 'evbFlushRegistry', 'Rename "$R0" "$R2"']);
+            assert.ok(macros.evbReturnEntries.includes(`!insertmacro evbReturnEntry ${type} ${name}\n`));
             assert.ok(macros.evbForgetRepair.includes(`"\${EVB_REPAIR_KEY}" ${name}\n`));
         }
+        inOrder(back, ['!insertmacro evbReturnEntries\n', 'evbFlushRegistry', 'Rename "$R0" "$R2"']);
+    }
+});
+
+test('a version in another folder goes only after the last check of the new one', () => {
+    for (const macros of setupMacros()) {
+        // Until then it is neither moved nor unregistered, and a later setup knows it.
+        assert.doesNotMatch(macros.customReplace, /insertmacro evbRemoveOther/u);
+        inOrder(macros.customReplace, [
+            'evbRecord "${EVB_REPAIR_KEY}" Other "$evbOldFolder"',
+            '!insertmacro evbFlushRegistry',
+            'Rename "$evbStage" "$INSTDIR"',
+        ]);
+        inOrder(macros.customSectionStart, [
+            'ReadRegStr $evbOldFolder SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation',
+            'ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Other',
+            '${andIf} $R0 != $INSTDIR',
+            'StrCpy $evbOldFolder $R0',
+        ]);
+        assert.match(macros.evbForgetRepair, /EVB_REPAIR_KEY\}" Other/u);
+        inOrder(macros.customAfterReplace, [
+            '!insertmacro evbAwaitPackage',
+            '!insertmacro evbProve "$INSTDIR"',
+            '${if} $evbFlushed == "true"\n  ${andIf} $evbProven == "true"\n  ${andIf} $evbOldElsewhere == "true"',
+            '!insertmacro evbAccept\n    ${if} $evbFlushed == "true"\n      !insertmacro evbRemoveOther',
+            // The old uninstaller has taken the entries of both.
+            '!insertmacro evbRegister $INSTDIR',
+            '!insertmacro evbFlushRegistry',
+            '!insertmacro evbForgetRepair',
+            // The last check has failed: the entries lead back before the new one goes.
+            '${if} $evbProven == "false"\n',
+            '!insertmacro evbRegister $evbOldFolder',
+            '!insertmacro evbReturnEntries',
+            '!insertmacro evbFlushRegistry',
+            '${ifNot} ${FileExists} "$evbAside"\n          Rename "$INSTDIR" "$evbStage"',
+            '!insertmacro evbTakeBack',
+            '!insertmacro evbEndSetup',
+        ]);
+        inOrder(macros.evbRegister, [
+            'Push $INSTDIR',
+            'StrCpy $INSTDIR "${FOLDER}"',
+            'StrCpy $appExe',
+            '!insertmacro registryAddInstallInfo',
+            '!insertmacro addStartMenuLink',
+            '!insertmacro addDesktopLink',
+            '!insertmacro registerFileAssociations',
+            '!insertmacro customInstall',
+            'Pop $INSTDIR',
+        ]);
     }
 });
 
@@ -572,7 +621,11 @@ test('a failed flush never makes a good new version look unfinished', () => {
             'StrCpy $evbFlushed "true"',
             'evbFlushFile "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"',
             '!insertmacro evbEndSetup\n    ${endIf}\n',
+            '!insertmacro evbAccept\n    !insertmacro evbGiveUp',
+        ]);
+        inOrder(macros.evbAccept, [
             'ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp',
+            '${if} $R1 != ""',
             'evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"',
             '${if} $evbFlushed == "true"\n      DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp',
         ]);
@@ -608,6 +661,43 @@ test('where the first repair command has room, the second has too', () => {
     assert.equal(259 - `"" ${first} /currentuser`.length, 218);
     for (const { evbArm } of setupMacros()) {
         inOrder(evbArm, ['${if} $R3 >= 260', '/SHORT', '${if} $R3 < 260\n    WriteRegStr']);
+    }
+});
+
+test('setup ends only an MCP proxy of its own app, and only when nothing else runs', () => {
+    const languages = setupLanguages();
+    // The two starts that the app itself takes for a proxy.
+    const proxy = readFileSync(new URL('../src/assistant/proxy.rs', import.meta.url), 'utf8');
+    const native = proxy.match(/NATIVE_ARG: &str = "([^"]+)"/u)[1];
+    const legacy = `\\${proxy.match(/SUFFIX: &str = "([^"]+)"/u)[1].replaceAll('/', '\\')}`;
+    for (const macros of setupMacros()) {
+        const running = macros.evbClearFunctions.match(/Function \$\{UN\}evbIsRunning[\s\S]*?FunctionEnd/u)[0];
+        inOrder(running, [
+            // It never looks for ever.
+            '${if} $0 >= 10\n        ${ExitDo}',
+            'OpenProcess(i 0x101001, i 0, i r3) p .r5',
+            'QueryFullProcessImageNameW(p r5',
+            '${if} $6 == "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"',
+            'NtQueryInformationProcess(p r5, i 60',
+            '${if} $4 = 2\n',
+            `\${if} $6 S== "${native}"`,
+            `\${if} $6 == "${legacy}"`,
+            // Anything else is the app, and then nothing is ended.
+            'Push $5\n          ${else}\n            StrCpy $7 "true"',
+            '${if} $7 == "false"',
+            'TerminateProcess(p r5, i 0)',
+        ]);
+        assert.equal(running.split('TerminateProcess').length, 2);
+        // No other place looks for the name alone.
+        const others = Object.values(macros).join('\n').split('nsProcess::FindProcess').length;
+        assert.equal(others, 2);
+        inOrder(macros.customReplace, ['evbMove:', 'Call evbIsRunning', 'Rename "$INSTDIR" "$evbAside"']);
+        inOrder(macros.evbRemoveOther, ['Call evbIsRunning', 'Rename "${FOLDER}" "$R0"']);
+        const texts = [...macros.evbElsewhereTexts.matchAll(/LangString evbElsewhere \$\{LANG_(\w+)\} "([^"]+)"/gu)];
+        assert.deepEqual(texts.map(([, language]) => language).sort(), [...languages].sort());
+        assert.equal(new Set(texts.map(([, , text]) => text)).size, texts.length);
+        assert.ok(texts.every(([, , text]) => text.includes('${PRODUCT_NAME}')));
+        assert.ok(macros.customCheckAppRunning.includes('$(evbElsewhere)'));
     }
 });
 
@@ -663,13 +753,13 @@ test('a repair restores a moved folder and respects a removal', () => {
 const droppedOutputs = (script) =>
     [...script.matchAll(/^\s*System::Call (['"`])(.*)\1/gmu)]
         .flatMap(([, , call]) => call.slice(call.indexOf('(') + 1).split(/[,()]/u))
-        .filter((value) => /^\s*(?:&[a-z]\d+|\*?[a-z@])\s*[^\s.].*\./iu.test(value.replace(/"[^"]*"/gu, 'text')));
+        .filter((value) => /^\s*(?:&[a-z]\d+(?!\d)|\*?[a-z@])\s*[^\s.].*\./iu.test(value.replace(/"[^"]*"/gu, 'text')));
 
 test('setup reads every result of a Windows call', () => {
     for (const broken of ['*p 0 .R3', '*p 0.R3', 'i R1 .R2', 't "a" .R2']) {
         assert.equal(droppedOutputs(`System::Call 'a::B(i 0, ${broken}) i .R0'`).length, 1, broken);
     }
-    for (const sound of ['*p .R3', '*p.R3', '*p 0 R3', 't "a.b"', 'i 0x20119', '&i2 .R5']) {
+    for (const sound of ['*p .R3', '*p.R3', '*p 0 R3', 't "a.b"', 'i 0x20119', '&i2 .R5', '&w260 .R5']) {
         assert.deepEqual(droppedOutputs(`System::Call 'a::B(i 0, ${sound}) i .R0'`), [], sound);
     }
     for (const file of ['../../build/installer.nsh', './windows/stable.nsh']) {
