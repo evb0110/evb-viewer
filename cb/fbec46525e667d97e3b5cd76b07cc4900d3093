@@ -1,0 +1,11 @@
+desktop/updater/src/macos/successor.rs
+  ai_agent 40
+desktop/updater/src/macos/image.rs
+  ai_agent 16,43,257
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "cbfbec46525e667d97e3b5cd76b07cc4900d3093",
+  "prompts": {}
+}
