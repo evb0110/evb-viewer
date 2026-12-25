@@ -559,6 +559,8 @@ pub struct Preferences {
     pub agent_mcp: bool,
     /// `suppressUnencryptedSaveNotice`: skip confirmation before saving decrypted PDFs (M18).
     pub suppress_unencrypted_save_notice: bool,
+    /// `suppressUnencryptedCopyNotice`: the same for a save that leaves the protected PDF alone.
+    pub suppress_unencrypted_copy_notice: bool,
     /// `usageCountEnabled`: the anonymous daily count of `assistant::usage`, on by default.
     pub usage_count: bool,
     /// `clientDiagnosticsPreference`: what the user answered about `crash_report`.
@@ -672,6 +674,7 @@ impl Preferences {
             assistant: data["assistantPanelEnabled"] == true,
             agent_mcp: data["agentMcpEnabled"] == true,
             suppress_unencrypted_save_notice: data["suppressUnencryptedSaveNotice"] == true,
+            suppress_unencrypted_copy_notice: data["suppressUnencryptedCopyNotice"] == true,
             usage_count: crate::assistant::usage::State::from_settings(data).enabled,
             error_reports: Consent::from_settings(data),
             suppress_default_viewer_prompt: data["suppressDefaultViewerPrompt"] == true,
@@ -1226,21 +1229,29 @@ impl Settings {
         cx.refresh_windows();
     }
 
-    /// `suppressUnencryptedSaveNotice`: a Save of a protected PDF does not ask first (M18).
-    pub fn suppresses_unencrypted_notice(&self) -> bool {
+    /// Whether a save of a protected PDF does not ask first (M18). `copy`: it writes another file and
+    /// leaves the protected one alone.
+    pub fn suppresses_unencrypted_notice(&self, copy: bool) -> bool {
         self.active.suppress_unencrypted_save_notice
+            || copy && self.active.suppress_unencrypted_copy_notice
     }
 
-    /// The reader asked not to see the unencrypted-save notice again. A settings file that cannot be
-    /// written keeps it on, as `unencryptedSaveNoticeGate` does.
-    pub fn suppress_unencrypted_notice(cx: &mut App) {
+    /// The reader asked not to see the unencrypted-save notice again, for a `copy` only if that is what
+    /// they saved. A settings file that cannot be written keeps it on, as `unencryptedSaveNoticeGate`
+    /// does.
+    pub fn suppress_unencrypted_notice(copy: bool, cx: &mut App) {
         let store = cx.global_mut::<Self>();
-        if !store.writable || store.path.is_none() || store.suppresses_unencrypted_notice() {
+        if !store.writable || store.path.is_none() || store.suppresses_unencrypted_notice(copy) {
             return;
         }
-        store.active.suppress_unencrypted_save_notice = true;
         Preferences::migrate(&mut store.data);
-        store.data["suppressUnencryptedSaveNotice"] = true.into();
+        if copy {
+            store.active.suppress_unencrypted_copy_notice = true;
+            store.data["suppressUnencryptedCopyNotice"] = true.into();
+        } else {
+            store.active.suppress_unencrypted_save_notice = true;
+            store.data["suppressUnencryptedSaveNotice"] = true.into();
+        }
         store.pending = true;
         Self::flush(cx);
     }
@@ -1363,6 +1374,9 @@ impl Settings {
             PreferenceEdit::SuppressUnencryptedSaveNotice(suppress) => {
                 store.active.suppress_unencrypted_save_notice = suppress;
                 store.data["suppressUnencryptedSaveNotice"] = suppress.into();
+                // The switch speaks for every save, so an answer for copies alone ends here.
+                store.active.suppress_unencrypted_copy_notice = false;
+                store.data["suppressUnencryptedCopyNotice"] = false.into();
             }
             PreferenceEdit::UsageCount(enabled) => {
                 store.active.usage_count = enabled;

@@ -775,7 +775,7 @@ impl Viewer {
                     });
                 }
                 if dont_show {
-                    Settings::suppress_unencrypted_notice(cx);
+                    Settings::suppress_unencrypted_notice(copy, cx);
                 }
                 self.record(
                     json!({"event": "unprotected-accepted", "dontShow": dont_show, "copy": copy}),
@@ -1439,6 +1439,89 @@ fn a_protected_original_can_be_spared_by_saving_a_copy(cx: &mut gpui::TestAppCon
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// "Do not ask again" with a copy, from the button or from Save As, is no permission to write over a
+/// protected original: not in this document, not in another one, and not after a restart.
+#[cfg(test)]
+#[gpui::test]
+fn do_not_ask_again_for_a_copy_still_asks_for_the_original(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::PreferenceEdit;
+
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("protected-copy-tick", cx);
+    let profile = dir.join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    // As after a start of the app with this document open: only the settings remember an answer.
+    let restart = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, _, cx| {
+            cx.set_global(Settings::load(Some(&profile)));
+            viewer.shared().unwrap().update(cx, |shared, _| {
+                shared.protected = true;
+                shared.forget_unprotected_answers();
+            });
+        });
+    };
+    let asks = |saving: Saving, cx: &mut gpui::VisualTestContext| {
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.save_guarded(saving, window, cx);
+            let asks = !viewer.unprotected_rows().is_empty();
+            if asks {
+                viewer.dismiss(window, cx);
+            }
+            asks
+        })
+    };
+    // Ticks the box and presses `answer`.
+    let tick = |saving: Saving, answer: &str, cx: &mut gpui::VisualTestContext| {
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.save_guarded(saving, window, cx);
+            viewer.activate_row(0, 1, window, cx);
+            let rows = viewer.unprotected_rows();
+            assert_eq!(rows[0], "dont-show:true");
+            let row = rows.iter().position(|row| row == answer).unwrap();
+            viewer.activate_row(row, 1, window, cx);
+        });
+    };
+    let cancel_picker = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+    };
+
+    for (saving, answer) in [(Saving::Repair, "save-copy"), (Saving::SaveAs, "continue")] {
+        restart(cx);
+        tick(saving, answer, cx);
+        cancel_picker(cx);
+        assert!(asks(Saving::Repair, cx), "the original, in this document");
+        restart(cx);
+        assert!(asks(Saving::Repair, cx), "the original, after a restart");
+        assert!(!asks(Saving::SaveAs, cx), "a copy is not asked about again");
+        cancel_picker(cx);
+        // The switch in the settings, off and on again, takes the answer back.
+        cx.update(|_, cx| {
+            for suppress in [true, false] {
+                let edit = PreferenceEdit::SuppressUnencryptedSaveNotice(suppress);
+                Settings::set_preference(edit, cx);
+            }
+        });
+        restart(cx);
+        assert!(
+            asks(Saving::SaveAs, cx),
+            "the switch asks about copies again"
+        );
+    }
+
+    // Ticked while writing over the original, it holds for both.
+    tick(Saving::Repair, "continue", cx);
+    restart(cx);
+    cx.update(|_, cx| {
+        let settings = cx.global::<Settings>();
+        assert!(settings.suppresses_unencrypted_notice(false));
+        assert!(settings.suppresses_unencrypted_notice(true));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(test)]
 #[gpui::test]
 fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
@@ -1495,7 +1578,7 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
     cx.run_until_parked();
     assert!(cx.update(|_, cx| view.read(cx).controls.dialog.is_none()));
     assert!(
-        cx.update(|_, cx| !cx.global::<Settings>().suppresses_unencrypted_notice()),
+        cx.update(|_, cx| !cx.global::<Settings>().suppresses_unencrypted_notice(true)),
         "Cancel must not suppress future unencrypted-save notices"
     );
 
