@@ -5,6 +5,8 @@
 //! image is pasted, as in Electron, and removed before sending with its
 //! own button. Each driver receives it in its documented form: a data URL
 //! for Codex, a base64 content block for Claude and an `images` entry for Pi.
+//! The clipboards of Windows, macOS and X11 can hand over an uncompressed BMP
+//! or TIFF; Chromium gave Electron a PNG, and so does `admit`.
 use base64::Engine;
 use std::sync::Arc;
 
@@ -70,7 +72,12 @@ impl Refused {
     }
 }
 
+/// The types every provider takes as they are.
+const SENT_AS_IS: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
 /// Checks one image in Electron's order: type, size, count, then its header.
+/// The size limit holds for the bytes that are sent, so an image of another
+/// type is turned into a PNG first, once its header is within the limits.
 pub fn admit(
     existing: usize,
     id: u64,
@@ -78,11 +85,13 @@ pub fn admit(
     mime: &str,
     bytes: Vec<u8>,
 ) -> Result<Attachment, Refused> {
-    let mime = mime.trim().to_ascii_lowercase();
+    let mut mime = mime.trim().to_ascii_lowercase();
+    let mut bytes = bytes;
+    let convert = !SENT_AS_IS.contains(&mime.as_str());
     if !mime.starts_with("image/") {
         return Err(Refused::Unsupported(name));
     }
-    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+    if bytes.is_empty() || (!convert && bytes.len() > MAX_BYTES) {
         return Err(Refused::TooLarge(name));
     }
     if existing >= MAX_IMAGES {
@@ -103,12 +112,36 @@ pub fn admit(
             height: h,
         });
     }
+    if convert {
+        let Some(png) = to_png(&bytes) else {
+            return Err(Refused::ReadFailed(name));
+        };
+        if png.len() > MAX_BYTES {
+            return Err(Refused::TooLarge(name));
+        }
+        mime = "image/png".into();
+        bytes = png;
+    }
     Ok(Attachment {
         id,
         name: name.trim().chars().take(160).collect(),
         mime,
         bytes: Arc::new(bytes),
     })
+}
+
+fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let decoded = image::load_from_memory(bytes).ok()?;
+    let decoded: image::DynamicImage = if decoded.color().has_alpha() {
+        decoded.into_rgba8().into()
+    } else {
+        decoded.into_rgb8().into()
+    };
+    let mut png = Vec::new();
+    decoded
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(png)
 }
 
 impl Attachment {
@@ -189,5 +222,47 @@ mod tests {
         assert!(msg.contains("20 MP"));
         assert!(msg.contains("8192 px"));
         assert!(!msg.contains("Could not read"));
+    }
+
+    #[test]
+    fn a_pasted_bitmap_is_sent_as_png() {
+        let encoded = |image: image::DynamicImage, format| {
+            let mut out = Vec::new();
+            image
+                .write_to(&mut std::io::Cursor::new(&mut out), format)
+                .unwrap();
+            out
+        };
+        // Print Screen on a 2560x1440 screen: over 10 MB until it is compressed.
+        let screen = image::RgbaImage::from_fn(2560, 1440, |x, y| {
+            image::Rgba([(x / 16) as u8, (y / 16) as u8, 40, 255])
+        });
+        let bmp = encoded(screen.clone().into(), image::ImageFormat::Bmp);
+        assert!(bmp.len() > MAX_BYTES);
+        let sent = admit(0, 1, "Image 1".into(), "image/bmp", bmp).unwrap();
+        assert_eq!(sent.mime, "image/png");
+        assert!(sent.bytes.len() <= MAX_BYTES);
+        let read = image::load_from_memory_with_format(&sent.bytes, image::ImageFormat::Png);
+        assert_eq!(read.unwrap().into_rgba8(), screen);
+
+        let small = image::RgbImage::from_pixel(3, 2, image::Rgb([200, 10, 30]));
+        let tiff = encoded(small.into(), image::ImageFormat::Tiff);
+        let sent = admit(0, 2, "Image 2".into(), "image/tiff", tiff).unwrap();
+        assert_eq!(sent.mime, "image/png");
+
+        // Only the header is there: the limit is applied before any decoding.
+        let mut huge = encoded(
+            image::GrayImage::new(5000, 4001).into(),
+            image::ImageFormat::Bmp,
+        );
+        huge.truncate(2_000);
+        assert_eq!(
+            admit(0, 3, "Image 3".into(), "image/bmp", huge),
+            Err(Refused::DimensionsTooLarge {
+                name: "Image 3".into(),
+                width: 5000,
+                height: 4001,
+            })
+        );
     }
 }
