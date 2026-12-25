@@ -89,6 +89,7 @@ impl NoticeText {
             }
             UserReason::ImageFormat => Self::Key("errors.annotation.imageFormat"),
             UserReason::ImageTooLarge => Self::Key("errors.annotation.imageTooLarge"),
+            UserReason::ImageHtml => Self::Key("errors.annotation.imageHtml"),
             UserReason::ImageBytesMissing => Self::Key("errors.annotation.imageBytesMissing"),
             UserReason::FinishNote => Self::Key("errors.annotation.finishNote"),
             UserReason::FinishPicture => Self::Key("errors.annotation.finishPicture"),
@@ -549,6 +550,7 @@ mod tests {
             UserReason::MarkupFragments(128),
             UserReason::ImageFormat,
             UserReason::ImageTooLarge,
+            UserReason::ImageHtml,
             UserReason::ImageBytesMissing,
             UserReason::FinishNote,
             UserReason::FinishPicture,
@@ -585,6 +587,7 @@ mod tests {
                 NoticeText::Key("errors.save.savedUnacknowledged"),
                 NoticeText::Key("errors.save.savedUnadopted"),
                 NoticeText::Key("errors.save.savedLostRights"),
+                NoticeText::Key("errors.save.savedWithoutRecovered"),
                 NoticeText::Key("errors.file.renderFailedDescription"),
                 NoticeText::Key("errors.file.renderEngineSilent"),
                 NoticeText::Key("errors.file.renderIncomplete"),

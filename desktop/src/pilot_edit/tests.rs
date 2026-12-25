@@ -1287,6 +1287,46 @@ fn prepare_image_converts_webp_to_png_and_draft_clamps_clicked_point_inside_page
 }
 
 #[test]
+fn an_svg_is_placed_at_its_own_size_with_the_pixels_to_enlarge_it() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#0a0"/></svg>"##;
+    let p = page();
+    let draft = PilotEdit::image_draft(0, p, svg).unwrap();
+    assert_eq!(draft.fields["image"]["mimeType"], "image/png");
+    assert_eq!(draft.fields["image"]["width"], 2048);
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgba8(40, 20)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let same_size = PilotEdit::image_draft(0, p, &png).unwrap();
+    for side in ["width", "height"] {
+        let of = |draft: &Entity| draft.fields["rect"][side].as_f64().unwrap();
+        assert!((of(&draft) - of(&same_size)).abs() < 1e-6, "{side}");
+    }
+    let error = super::prepare_image(b"<svg xmlns='http://www.w3.org/2000/svg'><g>")
+        .err()
+        .unwrap();
+    assert_eq!(error.message, super::ACCEPTED_IMAGES);
+    let labelled = b"<svg xmlns='http://www.w3.org/2000/svg'><foreignObject width='9' height='9'><p>A</p></foreignObject></svg>";
+    let error = super::prepare_image(labelled).err().unwrap();
+    assert_eq!(
+        error.user_reason,
+        Some(crate::engine::UserReason::ImageHtml)
+    );
+}
+
+#[test]
+fn a_long_thin_svg_keeps_its_proportions() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="8000" height="1"><rect width="8000" height="1"/></svg>"##;
+    let page = page();
+    let (_, pw, ph) =
+        crate::layout::page_transform(page.view_box, page.user_unit, 1., page.rotation);
+    let draft = PilotEdit::image_draft(0, page, svg).unwrap();
+    let side = |name: &str| draft.fields["rect"][name].as_f64().unwrap();
+    let ratio = side("width") * pw / (side("height") * ph);
+    assert!((ratio - 8000.).abs() < 1., "{ratio}");
+}
+
+#[test]
 fn prepare_image_refuses_the_pixel_count_that_save_refuses() {
     // Only the header says how large the picture is, so nothing of that size is decoded here.
     let sized = |width: u16, height: u16| {
@@ -1709,6 +1749,83 @@ fn a_start_without_a_copy_judges_the_file_by_its_content_and_pages() {
                 let edits = recover(792., 3).unwrap();
                 assert!(edits.dirty() && !edits.changed_since_crash(), "{case}");
             }
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Where the opened bytes are known, the same size and time under another device and file id do not pass for
+/// the opened file: the bytes decide.
+#[test]
+fn a_renumbered_file_is_the_opened_one_only_with_its_known_bytes() {
+    use crate::store::{manifest, witness};
+    let root = crate::store::testing::scratch("renumbered");
+    let page = |index: u32| {
+        (index < 3).then_some(PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        })
+    };
+    for (index, (copy, same)) in [
+        (Copy::Absent, true),
+        (Copy::Absent, false),
+        (Copy::Background, true),
+        (Copy::Background, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case = format!("{copy:?}, same bytes {same}");
+        let dir = root.join(index.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let (source, store, edits) = with_stored_note(&dir, copy);
+        if copy == Copy::Absent {
+            crate::store::fsio::NO_CLONE.set(true);
+            edits
+                .document
+                .copied
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            edits.keep_copy_with(|_, _| false, page);
+            crate::store::fsio::NO_CLONE.set(false);
+        }
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        if !same {
+            let modified = source.metadata().unwrap().modified().unwrap();
+            let mut bytes = std::fs::read(&source).unwrap();
+            *bytes.last_mut().unwrap() = b'!';
+            std::fs::write(&source, bytes).unwrap();
+            let file = File::options().write(true).open(&source).unwrap();
+            file.set_modified(modified).unwrap();
+        }
+        let fact = witness::path_fact(&source).unwrap().unwrap();
+        // The store wrote the fact the file had on the other disk, in every place.
+        let elsewhere = {
+            let parts: Vec<_> = fact.split(':').collect();
+            [parts[0], parts[1], parts[2], "1", "2"].join(":")
+        };
+        let path = dir.join("store/documents").join(&id).join("manifest.json");
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains(&fact), "{case}");
+        std::fs::write(&path, written.replace(&fact, &elsewhere)).unwrap();
+
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (edits, _) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", page).unwrap();
+        assert!(edits.dirty(), "{case}");
+        let found = manifest::decode_bytes(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(found.baseline == Some(fact), same, "{case}");
+        if copy == Copy::Absent {
+            assert_eq!(edits.changed_since_crash(), !same, "{case}");
+        } else {
+            let mut slot = edits.document.directory.lock().unwrap();
+            let directory = slot.as_mut().unwrap();
+            assert_eq!(
+                edits.document.destination(directory).unwrap().is_some(),
+                same,
+                "{case}"
+            );
         }
     }
     std::fs::remove_dir_all(root).unwrap();
@@ -2729,4 +2846,73 @@ fn undo_without_its_revision_is_refused_and_keeps_the_timeline() {
     }
     assert!(edits.can_undo() && !edits.can_redo());
     assert_eq!((edits.bytes(), edits.generation()), (bytes, generation));
+}
+
+/// A crash leaves changed bookmarks, and the next start cannot read the catalog: they stay stored, are not
+/// shown or written, and come back once a start can read it.
+#[test]
+fn recovered_metadata_waits_until_the_catalog_can_be_read() {
+    use crate::history::metadata::{Metadata, Opening, normalize};
+    let root = store::testing::scratch("metadata-waits");
+    let source = root.join("open.pdf");
+    std::fs::write(&source, b"%PDF-1.7\nthe opened version\n").unwrap();
+    let store = Store::open(&root.join("store")).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let pages = |index: u32| (index < 4).then(page);
+    let read = Metadata {
+        labels: Some(normalize(&[], 4)),
+        bookmarks: Some(Vec::new()),
+        opening: Some(Opening(None)),
+    };
+    let persist = |edits: &PilotEdit| {
+        let permit = Arc::new(());
+        edits
+            .clone()
+            .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+            .unwrap();
+    };
+
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    edits.import_metadata(read.clone());
+    let changed = Metadata {
+        bookmarks: Some(cr2_tree(1)),
+        opening: Some(Opening(Some(2))),
+        ..read.clone()
+    };
+    assert!(edits.set_metadata(changed.clone()).unwrap());
+    persist(&edits);
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+
+    let recover = |read: Metadata| {
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (mut edits, _) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", pages).unwrap();
+        edits.import(vec![], &revision).unwrap();
+        edits.import_metadata(read);
+        edits
+    };
+    for _ in 0..2 {
+        let mut edits = recover(Metadata::default());
+        assert!(edits.dirty() && edits.metadata_waits());
+        assert_eq!(edits.metadata(), &Metadata::default());
+        let turn = PageOp::Rotate {
+            pages: vec![0],
+            angle: 90,
+        };
+        let four: Arc<[PageBox]> = vec![page(); 4].into();
+        assert!(edits.begin_pages(turn, &revision, four.clone()).is_err());
+        // The Save has nothing it could write.
+        edits.save(None, &revision, &four).unwrap();
+        assert!(edits.dirty() && edits.only_metadata_waits());
+        persist(&edits);
+    }
+    let edits = recover(read);
+    assert!(edits.dirty() && !edits.metadata_waits());
+    assert_eq!(edits.metadata().opening, changed.opening);
+    let shown = edits.metadata().bookmarks.as_ref().unwrap();
+    assert_eq!(shown[0]["title"], "Level 0");
+    drop(edits);
+    std::fs::remove_dir_all(root).unwrap();
 }

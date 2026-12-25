@@ -429,6 +429,7 @@ export default {
             inkPlacementTooLarge:
                 'O posicionamento por tinta não está disponível para documentos com mais de 20.000 páginas. Selecione um intervalo limitado ou outro alinhamento.',
             corruptXref: 'O índice do PDF está corrompido e não pôde ser lido.',
+            damagedImage: 'Uma imagem deste PDF está danificada e não pôde ser lida.',
             unsupportedFilter: 'Este PDF usa um filtro de imagem não compatível.',
             invalidRequest:
                 'A solicitação de limpeza da digitalização é inválida. Revise o documento e as configurações e tente novamente.',
@@ -1088,6 +1089,24 @@ export default {
         annotations: 'Anotações',
         select: 'Selecionar',
         searchAnnotations: 'Pesquisar anotações, texto, autor, página...',
+        copyOrSave: 'Copiar ou salvar anotações',
+        copyAll: 'Copiar tudo',
+        copyShown: plural({
+            one: 'Copiar {count} exibida',
+            other: 'Copiar {count} exibidas',
+        }),
+        saveAsText: 'Salvar como texto…',
+        saveAsWord: 'Salvar como Word…',
+        copied: plural({
+            one: '{count} anotação copiada',
+            other: '{count} anotações copiadas',
+        }),
+        saved: 'Anotações salvas',
+        onPage: 'p. {page}',
+        onPrintedPage: 'p. {printed} (página {page} do PDF)',
+        noMarkedText: '[sem texto sob esta marca]',
+        unreadMarkedText: '[não foi possível ler o texto desta página]',
+        unreadMarks: 'Marcas cujo texto não pôde ser lido: {count}.',
         openNote: 'Abrir Nota',
         delete: 'Excluir',
         inventoryIncompleteTitle: 'Lista de anotações incompleta',
@@ -1320,8 +1339,11 @@ export default {
         logsCopyFailed: 'Falha ao copiar os logs',
     },
     djvu: {
-        sourceTextOmitted:
-            'O texto de origem não foi incluído. O PDF convertido contém apenas imagens das páginas. Execute OCR para adicionar texto para pesquisa e cópia.',
+        sourceTextOmitted: 'Não foi possível manter parte do texto de origem. Execute OCR para adicionar texto para pesquisa e cópia.',
+        textLostPages: plural({
+            one: 'O texto não foi mantido em {count} página: {pages}.',
+            other: 'O texto não foi mantido em {count} páginas: {pages}.',
+        }),
         bannerHint: 'Este arquivo DjVu é somente leitura — converta-o para PDF para editar',
         convertToPdf: 'Converter para PDF...',
         overlayConverting: 'Convertendo DjVu para PDF...',
@@ -1376,6 +1398,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'Página {page} do PDF',
         pageRenderFailed: 'Não foi possível exibir esta página',
+        pageImageIncomplete: 'Uma imagem desta página está danificada. Só uma parte é exibida.',
         pageInteractionFailed: 'Não foi possível carregar os links e as interações com as anotações da página {page}.',
     },
     print: {
@@ -1854,6 +1877,10 @@ export default {
             one: '{count} arquivo não suportado foi ignorado.',
             other: '{count} arquivos não suportados foram ignorados.',
         }),
+        notAdded: plural({
+            one: 'Não foi possível adicionar {count} arquivo. Abra o aplicativo e tente novamente.',
+            other: 'Não foi possível adicionar {count} arquivos. Abra o aplicativo e tente novamente.',
+        }),
         discardPending: 'Descartar resultado pendente',
         leaveWhileRunning: 'Cancele a combinação ou aguarde até que ela termine.',
         matchImagePageWidths: 'Igualar a largura das páginas de imagem',
@@ -1998,6 +2025,9 @@ export default {
         deleteSquiggly: 'Excluir sublinhado ondulado',
         openPopUpNote: 'Abrir Nota Pop-up',
         copyTextToClipboard: 'Copiar Texto para a Área de Transferência',
+        copyWithPageNumber: 'Copiar com número da página',
+        citedPage: '(p. {page})',
+        citedPages: '(p. {first}-{last})',
         copySelectionToClipboard: 'Copiar Seleção para a Área de Transferência',
         markupSelection: 'Anotar Seleção',
         highlight: 'Destaque',
@@ -2026,7 +2056,11 @@ export default {
         pageRange: 'Intervalo de Páginas',
         style: 'Estilo',
         prefix: 'Prefixo',
+        printedAs: 'Número impresso na página exibida',
         startAt: 'Começar Em',
+        startsTooEarly: 'A página {page} só pode ter o número {number} se o intervalo começar na página {first} ou depois.',
+        startsTooHigh:
+            'A página {page} não pode ter o número {number}: a numeração começaria em {start}, mas este estilo começa no máximo em {max}.',
         startAdjusted: 'O valor inicial foi ajustado para {value} para este estilo de numeração.',
         clear: 'Limpar',
         applyNumbering: 'Aplicar numeração',
@@ -2332,6 +2366,8 @@ export default {
         availableTitle: 'Atualização disponível',
         availableDescription: 'A versão {version} está disponível. Baixar em segundo plano?',
         offerDescription: 'A versão {version} está disponível.',
+        byHandDescription:
+            'A versão {version} está disponível. Esta cópia do EVB Viewer não consegue se atualizar sozinha: baixe a nova versão e instale-a.',
         toolbarAvailableTooltip: 'A atualização {version} está disponível. Clique para baixar.',
         toolbarDownloadFailedTooltip: 'Falha ao baixar {version}. Clique para tentar novamente.',
         toolbarReadyTooltip: 'A versão {version} está pronta. Clique para instalar e reiniciar.',
@@ -2360,6 +2396,15 @@ export default {
             'Depois de solicitar a atualização, uma versão diferente foi iniciada. A instalação não foi confirmada. Tente atualizar novamente ou baixe a versão manualmente.',
         installPermissionDenied:
             'Você não tem permissão para atualizar este aplicativo. Peça ao administrador para instalar a atualização ou use uma cópia na sua pasta Aplicativos.',
+        installPasswordReason: 'É necessária a senha de administrador para atualizar o {name}.',
+        installNotAuthorized:
+            'A atualização não foi instalada porque a senha não foi aceita ou a janela dela foi fechada. Sua versão atual continua funcionando: tente novamente ou baixe a versão e instale-a manualmente.',
+        noPasswordDialog:
+            'Este sistema não tem uma janela que possa pedir a senha de administrador, mas sua versão atual continua funcionando: baixe a nova versão e instale-a manualmente.',
+        packagesBusy:
+            'Outro programa está instalando software neste momento, mas sua versão atual continua funcionando: tente novamente em alguns minutos ou baixe a versão e instale-a manualmente.',
+        dependenciesMissing:
+            'O sistema não conseguiu fornecer os pacotes de que esta atualização precisa, mas sua versão atual continua funcionando: atualize o sistema e tente novamente, ou baixe a versão e instale-a manualmente.',
         installPreparationFailed: 'Não foi possível preparar a atualização para instalação. Tente novamente mais tarde.',
         storeUpdates: 'As atualizações desta versão são fornecidas pela Microsoft Store.',
         signedBuildRequired: 'As atualizações exigem uma versão do aplicativo empacotada e assinada.',
@@ -2376,6 +2421,7 @@ export default {
         systemInstalling: 'Instalando atualização…',
         installAction: 'Instalar e reiniciar',
         downloadAction: 'Baixar',
+        downloadPageAction: 'Abrir página de download',
         deferAction: 'Mais tarde',
         skipAction: 'Ignorar esta versão',
         checkingAction: 'Verificando...',
@@ -2497,6 +2543,8 @@ export default {
             chooseName: 'Escolha um novo nome de arquivo para salvar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para salvar.',
             reopenFailed: 'O arquivo foi salvo, mas não foi possível reabri-lo. Suas alterações continuam abertas aqui.',
+            savedWithoutRecovered:
+                'O arquivo foi salvo, exceto as alterações recuperadas nos marcadores, rótulos de página ou página inicial. Não foi possível ler este PDF por completo. Essas alterações foram mantidas e haverá uma nova tentativa na próxima inicialização.',
             savedLostRights:
                 'O arquivo foi salvo. Não foi possível manter os direitos de acesso dele. Agora ele tem os direitos de acesso da pasta.',
             savedOtherKept:
@@ -2627,8 +2675,9 @@ export default {
             inkTooShort: 'Faça um traço mais longo.',
             inkTooComplex: 'Este desenho é complexo demais. Divida-o em traços separados.',
             markupFragments: 'Este destaque abrange fragmentos de texto demais (máximo: {limit}). Divida-o em destaques menores.',
-            imageFormat: 'Escolha uma imagem PNG, JPEG, WebP, TIFF, GIF ou BMP.',
+            imageFormat: 'Escolha uma imagem PNG, JPEG, WebP, TIFF, GIF, BMP ou SVG.',
             imageTooLarge: 'Esta imagem é grande demais para ser inserida.',
+            imageHtml: 'Este SVG contém texto HTML que não pode ser inserido. Exporte-o como imagem PNG.',
             imageBytesMissing: 'Os dados da imagem não estão mais disponíveis. A imagem continua sem ser salva.',
             finishNote: 'Primeiro, conclua ou cancele a nota que está sendo escrita.',
             finishPicture: 'Primeiro, conclua ou cancele a inserção da imagem.',
@@ -2675,6 +2724,11 @@ export default {
             sessionRestoreDescription: 'Não foi possível reabrir as abas da última sessão. Os dados de recuperação foram mantidos.',
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os arquivos dele foram mantidos em {path}.',
             windowLeftOut: 'Não foi possível reabrir as abas de uma janela anterior. Os dados delas foram mantidos em {path}.',
+            folderLeftOut: 'Não foi possível ler alguns dados de recuperação de sessões anteriores. Eles foram mantidos em {path}.',
+            protectionLeftOut:
+                'O registro que protege um arquivo assinado estava danificado. Ao salvar esse documento, o EVB Viewer pedirá um novo arquivo. O registro foi mantido em {path}.',
+            secretsNotCarried:
+                'Não é possível ler os segredos do assistente salvos pela versão anterior. Digite-os novamente nas configurações para: {accounts}.',
             graphicsDriverFailed:
                 'O driver de vídeo falhou e o aplicativo agora desenha sem ele. Seus documentos não são afetados, mas a rolagem pode ficar mais lenta. Atualizar o driver de vídeo costuma ajudar.',
             documentNotReopenedTitle: 'Documento não reaberto',
@@ -2705,6 +2759,13 @@ export default {
             description: 'O aplicativo encontrou um erro inesperado e pode não funcionar corretamente até ser recarregado.',
             startupTitle: 'Falha ao iniciar o aplicativo',
             startupDescription: 'O aplicativo não conseguiu concluir a inicialização. Recarregue e tente novamente.',
+            startupOtherComputer:
+                'Este perfil está marcado como aberto em outro computador, “{name}”. Se o EVB Viewer ainda estiver aberto nele, feche-o primeiro. Usar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho salvo.',
+            startupSameNameComputer:
+                'Este perfil está marcado como aberto, possivelmente em outro computador com o mesmo nome deste. Se o EVB Viewer ainda estiver aberto nele, feche-o primeiro. Usar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho salvo.',
+            startupOpenAnyway: 'Abrir mesmo assim',
+            cannotDraw:
+                'O aplicativo não conseguiu desenhar a janela, com ou sem o driver de vídeo. Reinicie o computador. Se isso não ajudar, instale o driver de vídeo mais recente e as atualizações do Windows e abra o aplicativo novamente.',
             reload: 'Recarregar aplicativo',
             copy: 'Copiar detalhes',
             copied: 'Copiado',

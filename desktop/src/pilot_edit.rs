@@ -16,8 +16,8 @@ use crate::{
     store::{
         self, Store, StoreError,
         directory::{
-            Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, Name, SaveOptions,
-            SaveResult, Source,
+            Change, DocumentDirectory, DraftGuard, DraftResult, DraftsAfter, Init, Mutation, Name,
+            SaveOptions, SaveResult, Source,
         },
         kept_notices::{KeptCause, KeptOriginal},
         publication::Expected,
@@ -210,6 +210,7 @@ impl Slot {
                 directory: None,
                 requires_save_as: false,
                 working: None,
+                version: self.fact.clone(),
             };
         };
         let state = document.state();
@@ -223,6 +224,7 @@ impl Slot {
             directory: Some(state.id),
             requires_save_as: !published_destination || state.protected_original.is_some(),
             working,
+            version: state.baseline,
         }
     }
 
@@ -619,6 +621,8 @@ pub(crate) struct DocumentProjection {
     pub directory: Option<String>,
     pub requires_save_as: bool,
     pub working: Option<store::lease::ReadLease>,
+    /// The version of the destination's file these edits were made on.
+    pub(crate) version: Option<String>,
 }
 
 #[derive(Clone)]
@@ -696,6 +700,8 @@ pub struct SaveTicket {
     written: Vec<Entity>,
     /// The metadata parts the working bytes lack (M18).
     metadata: serde_json::Map<String, Value>,
+    /// Recovered metadata this Save cannot write, and the edits' generation: the commit keeps it.
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: Arc<[PageBox]>,
     /// Repair PDF and Save (M18): the bytes are rebuilt and validated before they publish.
     repair: bool,
@@ -1334,6 +1340,10 @@ impl PilotEdit {
             Self::with_opened(source, Some(store.clone()), None)
         };
         edits.unpublished = directory.snapshot().needs_publication();
+        // On a failure the file counts as changed, and the edits still come back.
+        if let Err(error) = directory.follow_renumbered() {
+            log::warn!("Could not follow a renumbered file: {error}");
+        }
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         slot.changed_since_crash = directory.snapshot().current.is_none()
             && slot.fact.as_deref().is_some_and(|fact| {
@@ -1375,19 +1385,13 @@ impl PilotEdit {
         let mut notes = NoteDrafts::new();
         if let Some(drafts) = directory.drafts().map_err(|error| error.to_string())? {
             edits.baseline = Baseline::Recovering;
-            let recovered = if crate::version::product_name() == crate::version::NEXT_NAME
-                && drafts["annotationRecovery"]["payload"]["native"] == 1
-            {
-                recovery::legacy(&drafts, tab, &page)?
-            } else {
-                recovery::decode(
-                    &drafts,
-                    &directory.path(""),
-                    directory.snapshot(),
-                    tab,
-                    &page,
-                )?
-            };
+            let recovered = recovery::decode(
+                &drafts,
+                &directory.path(""),
+                directory.snapshot(),
+                tab,
+                &page,
+            )?;
             edits.generation = recovered.generation;
             Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
@@ -1998,11 +2002,11 @@ impl PilotEdit {
         prepared: PreparedImage,
         at: Option<[f64; 2]>,
     ) -> Entity {
-        let PreparedImage { raster, rotation } = prepared;
-        let (w, h) = (
-            raster["width"].as_f64().unwrap(),
-            raster["height"].as_f64().unwrap(),
-        );
+        let PreparedImage {
+            raster,
+            rotation,
+            size: [w, h],
+        } = prepared;
         let (_, pw, ph) =
             crate::layout::page_transform(page.view_box, page.user_unit, 1., page.rotation);
         // Points at 96 pixels to the inch. Fit the half-page limit to the turned
@@ -2547,6 +2551,11 @@ impl PilotEdit {
             deletes,
             written,
             metadata,
+            waiting: self
+                .history
+                .metadata()
+                .waiting()
+                .map(|parts| (parts.clone(), self.generation)),
             pages,
             repair,
             optimize_lossless,
@@ -2733,6 +2742,7 @@ impl SaveTicket {
             deletes,
             written,
             metadata,
+            waiting,
             pages,
             repair,
             optimize_lossless,
@@ -2772,6 +2782,7 @@ impl SaveTicket {
                     &deletes,
                     &written,
                     &metadata,
+                    waiting,
                     &pages,
                     repair,
                     optimize_lossless,
@@ -2908,6 +2919,7 @@ fn publish(
     deletes: &[Removal],
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: &[PageBox],
     repair: bool,
     optimize_lossless: bool,
@@ -3008,11 +3020,21 @@ fn publish(
     let target_destination = save_as
         .map(Path::to_path_buf)
         .or_else(|| state.destination.as_ref().map(PathBuf::from));
+    let next = document.snapshot().next;
+    let drafts = waiting.map_or(DraftsAfter::Clear, |(parts, generation)| {
+        DraftsAfter::Replace(recovery::encode_waiting(
+            parts,
+            generation,
+            document.id(),
+            next,
+        ))
+    });
     let saved = document.save(SaveOptions {
         expected,
         byte_revision: Some(state.byte_revision),
-        commit: output.as_deref().map(|output| {
-            Mutation::new(Change::Rewrite {
+        commit: output.as_deref().map(|output| Mutation {
+            drafts,
+            ..Mutation::new(Change::Rewrite {
                 source: Source::Path(output),
                 imported: false,
                 open_only: false,
@@ -3386,7 +3408,7 @@ fn resolve_targets(source: &Path, removals: &[Removal]) -> Result<Vec<Target>, E
         .collect())
 }
 
-const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, or BMP image.";
+const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, BMP or SVG image.";
 /// The largest image a placement takes (Electron's `ANNOTATION_RASTER_MAX_BYTES`).
 const MAX_RASTER: usize = kinds::limits::PLACED_IMAGE_BYTES;
 /// The largest image file read. A TIFF or BMP often holds bare pixels: as a PNG it is far smaller.
@@ -3401,6 +3423,8 @@ const MAX_IMAGE_PIXELS: u64 = 80_000_000;
 pub(crate) struct PreparedImage {
     pub raster: Value,
     pub rotation: u16,
+    /// The picture's own width and height: the raster's, except for a drawn SVG.
+    pub size: [f64; 2],
 }
 
 fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
@@ -3413,9 +3437,10 @@ fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
         "byteLength": bytes.len(), "sha256": sha256, "width": width, "height": height})
 }
 
-/// File name endings of the formats `places_image` takes, for the picker.
-pub(crate) const IMAGE_EXTENSIONS: [&str; 8] =
-    ["png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp"];
+/// File name endings of the formats `places_image` and `svg` take, for the picker.
+pub(crate) const IMAGE_EXTENSIONS: [&str; 10] = [
+    "png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp", "svg", "svgz",
+];
 
 pub(crate) fn places_image(format: image::ImageFormat) -> bool {
     use image::ImageFormat::*;
@@ -3445,6 +3470,22 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     };
     if bytes.len() > MAX_IMAGE_FILE {
         return Err(too_large());
+    }
+    if crate::svg::is_svg(bytes) {
+        use crate::svg::{Drawn, Refused, drawn};
+        let Drawn { png, size } = drawn(bytes)?.map_err(|refused| match refused {
+            Refused::Unreadable => refuse(),
+            Refused::TooLarge => too_large(),
+            Refused::Html => Error::new(
+                "image",
+                "This SVG contains HTML text that cannot be placed. Export it as a PNG image.",
+            )
+            .with_reason(crate::engine::UserReason::ImageHtml),
+        })?;
+        return Ok(PreparedImage {
+            size: size.map(f64::from),
+            ..prepare_image(&png)?
+        });
     }
     let format = image::guess_format(bytes).map_err(|_| refuse())?;
     if !places_image(format) || (format == image::ImageFormat::Gif && !gif_has_block(bytes)) {
@@ -3477,24 +3518,28 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 0,
+                    size: [width, height].map(f64::from),
                 });
             }
             Orientation::Rotate90 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 90,
+                    size: [width, height].map(f64::from),
                 });
             }
             Orientation::Rotate180 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 180,
+                    size: [width, height].map(f64::from),
                 });
             }
             Orientation::Rotate270 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 270,
+                    size: [width, height].map(f64::from),
                 });
             }
             _ => {}
@@ -3516,6 +3561,7 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     Ok(PreparedImage {
         raster: raster_record(&png, "image/png", out_w, out_h),
         rotation: 0,
+        size: [out_w, out_h].map(f64::from),
     })
 }
 

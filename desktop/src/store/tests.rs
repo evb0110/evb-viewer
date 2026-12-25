@@ -1461,6 +1461,69 @@ fn exchange_supported() -> bool {
     supported
 }
 
+/// OneDrive marks each folder it syncs with a reparse point that leads nowhere else. Those tags are its own,
+/// so this folder carries another harmless one. A junction does lead elsewhere and stays refused.
+#[cfg(windows)]
+#[test]
+fn a_synced_folder_is_not_a_link() {
+    use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::{
+        Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT},
+        System::IO::DeviceIoControl,
+    };
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    let mark = |folder: &Path, reparse: &[u8]| {
+        fs::create_dir(folder).unwrap();
+        let folder = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(folder)
+            .unwrap();
+        let mut returned = 0;
+        let marked = unsafe {
+            DeviceIoControl(
+                folder.as_raw_handle(),
+                FSCTL_SET_REPARSE_POINT,
+                reparse.as_ptr().cast(),
+                reparse.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(marked, 0, "{}", std::io::Error::last_os_error());
+    };
+    let fixture = Fixture::new("synced");
+
+    // REPARSE_GUID_DATA_BUFFER: a tag, the data's length, two reserved bytes, a GUID and the data. Bit 28
+    // lets a folder that is a reparse point hold files, as OneDrive's do.
+    let synced = fixture.files.join("synced");
+    let mut reparse = 0x1000_0055_u32.to_le_bytes().to_vec();
+    reparse.extend([4, 0, 0, 0]);
+    reparse.extend([0x5A; 16]);
+    reparse.extend([0; 4]);
+    mark(&synced, &reparse);
+    super::fsio::assert_no_symlink(&synced.join("Book.pdf")).unwrap();
+
+    // REPARSE_DATA_BUFFER of a junction: offsets and lengths of the target and of the name to show.
+    let junction = fixture.files.join("junction");
+    let target: Vec<u8> = std::ffi::OsString::from(format!(r"\??\{}", fixture.base.display()))
+        .encode_wide()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let length = target.len() as u16;
+    let mut reparse = 0xA000_0003_u32.to_le_bytes().to_vec();
+    for field in [length + 12, 0, 0, length, length + 2, 0] {
+        reparse.extend(field.to_le_bytes());
+    }
+    reparse.extend(target);
+    reparse.extend([0; 4]);
+    mark(&junction, &reparse);
+    let refused = super::fsio::assert_no_symlink(&junction.join("Book.pdf")).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+}
+
 // ---- NTFS sharing (D25): another process holds the file open without delete sharing.
 
 #[cfg(windows)]

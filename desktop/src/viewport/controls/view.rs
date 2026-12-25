@@ -487,8 +487,8 @@ impl Viewer {
         ) {
             button = button.navigates();
         }
-        if action == Action::Reader(Command::ContinuousScroll) {
-            button = button.pressed(selected);
+        if state.toggles {
+            button = button.pressed(state.selected);
         }
         if action == Action::Reader(Command::QuickNote) {
             let hint = if state.selected {
@@ -1673,11 +1673,7 @@ impl Viewer {
             .id(trigger.id)
             .role(Role::Button)
             .aria_label(label.clone())
-            .aria_toggled(if active_state {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
-            })
+            .aria_expanded(self.menu_opened_by(trigger.id, cx))
             .flex_none()
             .flex()
             .items_center()
@@ -2511,6 +2507,29 @@ impl Viewer {
             ));
         }
 
+        // Beside the editor's own notice: a Save can have both to tell.
+        if self.editor.recovered_left
+            && self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).saved_without_waiting())
+        {
+            let dismiss_viewer = weak.clone();
+            items.push(
+                ToastItem::new(
+                    format!("viewer-recovered-{tab_id}"),
+                    ToastTone::Warning,
+                    text(cx, "errors.save.savedWithoutRecovered"),
+                )
+                .lifetime(ToastLifetime::Persistent)
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                        viewer.editor.recovered_left = false;
+                        cx.notify();
+                    });
+                }),
+            );
+        }
+
         if let Some(toast) = self.editor_toast(tab_id, &weak, cx) {
             items.push(toast);
         }
@@ -2645,25 +2664,24 @@ impl Viewer {
         };
         let strings = &cx.global::<Settings>().active.strings;
         let mut item = match toast.kind {
-            update::UpdateToastKind::OfferAvailable { version } => ToastItem::new(
-                id,
-                ToastTone::Info,
-                strings.text("updates.availableTitle").to_owned(),
-            )
-            .description(
-                strings
-                    .text("updates.offerDescription")
-                    .replace("{version}", &version),
-            )
-            .lifetime(ToastLifetime::Persistent)
-            .action(
-                ToastAction::new(
-                    "download-update",
-                    strings.text("updates.downloadAction").to_owned(),
-                    |_, cx| update::perform(update::Command::Download, cx),
+            update::UpdateToastKind::OfferAvailable { version } => {
+                let (command, description) = update::offer(cx);
+                ToastItem::new(
+                    id,
+                    ToastTone::Info,
+                    strings.text("updates.availableTitle").to_owned(),
                 )
-                .primary(),
-            ),
+                .description(strings.text(description).replace("{version}", &version))
+                .lifetime(ToastLifetime::Persistent)
+                .action(
+                    ToastAction::new(
+                        "download-update",
+                        strings.text(command.label(cx)).to_owned(),
+                        move |_, cx| update::perform(command, cx),
+                    )
+                    .primary(),
+                )
+            }
             update::UpdateToastKind::ReadyToInstall { version } => ToastItem::new(
                 id,
                 ToastTone::Info,
@@ -2727,9 +2745,13 @@ impl Viewer {
                     Some(details),
                 );
                 if let Some(command) = retry {
+                    let label = match command {
+                        update::Command::DownloadPage => command.label(cx),
+                        _ => "common.retry",
+                    };
                     err = err.action(ToastAction::new(
                         "retry-update",
-                        strings.text("common.retry").to_owned(),
+                        strings.text(label).to_owned(),
                         move |_, cx| update::perform(command, cx),
                     ));
                 }

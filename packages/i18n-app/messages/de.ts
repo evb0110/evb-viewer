@@ -430,6 +430,7 @@ export default {
             inkPlacementTooLarge:
                 'Die Tintenplatzierung ist für Dokumente mit mehr als 20.000 Seiten nicht verfügbar. Wählen Sie einen begrenzten Seitenbereich oder eine andere Ausrichtung.',
             corruptXref: 'Der PDF-Index ist beschädigt und konnte nicht gelesen werden.',
+            damagedImage: 'Ein Bild in dieser PDF ist beschädigt und konnte nicht gelesen werden.',
             unsupportedFilter: 'Diese PDF-Datei verwendet einen nicht unterstützten Bildfilter.',
             invalidRequest:
                 'Die Anfrage zur Scanbereinigung ist ungültig. Prüfen Sie Dokument und Einstellungen und versuchen Sie es erneut.',
@@ -1094,6 +1095,24 @@ export default {
         annotations: 'Anmerkungen',
         select: 'Zeichnung auswählen',
         searchAnnotations: 'Anmerkungen, Text, Autor, Seite suchen...',
+        copyOrSave: 'Anmerkungen kopieren oder speichern',
+        copyAll: 'Alle kopieren',
+        copyShown: plural({
+            one: '{count} angezeigte kopieren',
+            other: '{count} angezeigte kopieren',
+        }),
+        saveAsText: 'Als Text speichern…',
+        saveAsWord: 'Als Word-Datei speichern…',
+        copied: plural({
+            one: '{count} Anmerkung kopiert',
+            other: '{count} Anmerkungen kopiert',
+        }),
+        saved: 'Anmerkungen gespeichert',
+        onPage: 'S. {page}',
+        onPrintedPage: 'S. {printed} (PDF-Seite {page})',
+        noMarkedText: '[kein Text unter dieser Markierung]',
+        unreadMarkedText: '[der Text dieser Seite konnte nicht gelesen werden]',
+        unreadMarks: 'Markierungen, deren Text nicht gelesen werden konnte: {count}.',
         openNote: 'Notiz öffnen',
         delete: 'Löschen',
         inventoryIncompleteTitle: 'Unvollständige Anmerkungsliste',
@@ -1326,7 +1345,11 @@ export default {
     },
     djvu: {
         sourceTextOmitted:
-            'Der Quelltext wurde nicht übernommen. Die konvertierte PDF enthält nur Seitenbilder. Führen Sie OCR aus, um Text für die Suche und das Kopieren hinzuzufügen.',
+            'Ein Teil des Quelltexts konnte nicht übernommen werden. Führen Sie OCR aus, um Text für die Suche und das Kopieren hinzuzufügen.',
+        textLostPages: plural({
+            one: 'Auf {count} Seite wurde der Text nicht übernommen: {pages}.',
+            other: 'Auf {count} Seiten wurde der Text nicht übernommen: {pages}.',
+        }),
         bannerHint: 'Diese DjVu-Datei ist schreibgeschützt – zum Bearbeiten in PDF konvertieren',
         convertToPdf: 'In PDF konvertieren...',
         overlayConverting: 'DjVu wird in PDF konvertiert...',
@@ -1381,6 +1404,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF-Seite {page}',
         pageRenderFailed: 'Diese Seite konnte nicht dargestellt werden',
+        pageImageIncomplete: 'Ein Bild auf dieser Seite ist beschädigt. Es wird nur teilweise angezeigt.',
         pageInteractionFailed: 'Links und Annotationsfunktionen auf Seite {page} konnten nicht geladen werden.',
     },
     print: {
@@ -1871,6 +1895,10 @@ export default {
             one: '{count} nicht unterstützte Datei wurde übersprungen.',
             other: '{count} nicht unterstützte Dateien wurden übersprungen.',
         }),
+        notAdded: plural({
+            one: '{count} Datei konnte nicht hinzugefügt werden. Öffnen Sie die App und versuchen Sie es erneut.',
+            other: '{count} Dateien konnten nicht hinzugefügt werden. Öffnen Sie die App und versuchen Sie es erneut.',
+        }),
         discardPending: 'Ausstehendes Ergebnis verwerfen',
         leaveWhileRunning: 'Brechen Sie das Zusammenführen ab oder warten Sie, bis es abgeschlossen ist.',
         matchImagePageWidths: 'Bildseiten auf gleiche Breite bringen',
@@ -2015,6 +2043,9 @@ export default {
         deleteSquiggly: 'Wellenlinie löschen',
         openPopUpNote: 'Popup-Notiz öffnen',
         copyTextToClipboard: 'Text in Zwischenablage kopieren',
+        copyWithPageNumber: 'Mit Seitenzahl kopieren',
+        citedPage: '(S. {page})',
+        citedPages: '(S. {first}-{last})',
         copySelectionToClipboard: 'Auswahl in Zwischenablage kopieren',
         markupSelection: 'Auswahl markieren',
         highlight: 'Hervorheben',
@@ -2043,7 +2074,11 @@ export default {
         pageRange: 'Seitenbereich',
         style: 'Stil',
         prefix: 'Präfix',
+        printedAs: 'Gedruckte Zahl der angezeigten Seite',
         startAt: 'Beginnen bei',
+        startsTooEarly: 'Seite {page} kann nur dann die Zahl {number} tragen, wenn der Bereich erst ab Seite {first} beginnt.',
+        startsTooHigh:
+            'Seite {page} kann nicht die Zahl {number} tragen: Die Nummerierung würde bei {start} beginnen, dieser Stil beginnt aber höchstens bei {max}.',
         startAdjusted: 'Der Startwert wurde für diesen Nummerierungsstil auf {value} angepasst.',
         clear: 'Löschen',
         applyNumbering: 'Nummerierung anwenden',
@@ -2346,6 +2381,8 @@ export default {
         availableTitle: 'Update verfügbar',
         availableDescription: 'Version {version} ist verfügbar. Im Hintergrund herunterladen?',
         offerDescription: 'Version {version} ist verfügbar.',
+        byHandDescription:
+            'Version {version} ist verfügbar. Diese Kopie von EVB Viewer kann sich nicht selbst aktualisieren: Laden Sie die neue Version herunter und installieren Sie sie.',
         toolbarAvailableTooltip: 'Update {version} ist verfügbar. Zum Herunterladen klicken.',
         toolbarDownloadFailedTooltip: 'Download für {version} fehlgeschlagen. Zum Wiederholen klicken.',
         toolbarReadyTooltip: 'Version {version} ist bereit. Zum Installieren und Neustarten klicken.',
@@ -2375,6 +2412,15 @@ export default {
             'Nach Anforderung des Updates wurde eine andere Version gestartet. Die Installation ist nicht bestätigt. Versuchen Sie die Aktualisierung erneut oder laden Sie die Version manuell herunter.',
         installPermissionDenied:
             'Sie haben keine Berechtigung, diese App zu aktualisieren. Bitten Sie Ihren Administrator, das Update zu installieren, oder verwenden Sie eine Kopie in Ihrem eigenen Programme-Ordner.',
+        installPasswordReason: 'Zum Aktualisieren von {name} wird das Administratorpasswort benötigt.',
+        installNotAuthorized:
+            'Das Update wurde nicht installiert, weil das Passwort nicht akzeptiert oder der Dialog geschlossen wurde. Ihre aktuelle Version funktioniert weiter: Versuchen Sie es erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
+        noPasswordDialog:
+            'Dieses System hat keinen Dialog, der nach dem Administratorpasswort fragen kann, Ihre aktuelle Version funktioniert aber weiter: Laden Sie die neue Version herunter und installieren Sie sie selbst.',
+        packagesBusy:
+            'Ein anderes Programm installiert gerade Software, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
+        dependenciesMissing:
+            'Das System konnte die für dieses Update benötigten Pakete nicht bereitstellen, Ihre aktuelle Version funktioniert aber weiter: Aktualisieren Sie Ihr System und versuchen Sie es erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         installPreparationFailed: 'Das Update konnte nicht für die Installation vorbereitet werden. Versuchen Sie es später erneut.',
         storeUpdates: 'Updates für diese Version werden über Microsoft Store bereitgestellt.',
         signedBuildRequired: 'Updates erfordern eine signierte, verpackte Anwendungsversion.',
@@ -2391,6 +2437,7 @@ export default {
         systemInstalling: 'Update wird installiert…',
         installAction: 'Installieren und neu starten',
         downloadAction: 'Herunterladen',
+        downloadPageAction: 'Downloadseite öffnen',
         deferAction: 'Später',
         skipAction: 'Diese Version überspringen',
         checkingAction: 'Prüfung...',
@@ -2519,6 +2566,8 @@ export default {
             chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
             reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden. Ihre Änderungen sind weiterhin geöffnet.',
+            savedWithoutRecovered:
+                'Gespeichert, außer wiederhergestellten Änderungen an Lesezeichen, Seitenlabels oder der Startseite. Diese PDF konnte nicht vollständig gelesen werden. Die Änderungen bleiben erhalten, beim nächsten Start folgt ein neuer Versuch.',
             savedLostRights:
                 'Gespeichert. Die Zugriffsrechte dieser Datei konnten nicht beibehalten werden. Sie hat jetzt die Zugriffsrechte ihres Ordners.',
             savedOtherKept:
@@ -2662,8 +2711,9 @@ export default {
             inkTooComplex: 'Diese Zeichnung ist zu komplex. Teilen Sie sie in einzelne Striche auf.',
             markupFragments:
                 'Diese Hervorhebung umfasst zu viele Textfragmente (maximal {limit}). Teilen Sie sie in kleinere Hervorhebungen auf.',
-            imageFormat: 'Wählen Sie ein Bild im Format PNG, JPEG, WebP, TIFF, GIF oder BMP.',
+            imageFormat: 'Wählen Sie ein Bild im Format PNG, JPEG, WebP, TIFF, GIF, BMP oder SVG.',
             imageTooLarge: 'Dieses Bild ist zu groß, um es einzufügen.',
+            imageHtml: 'Diese SVG-Datei enthält HTML-Text, der nicht eingefügt werden kann. Exportieren Sie sie als PNG-Bild.',
             imageBytesMissing: 'Die Bilddaten sind nicht mehr verfügbar. Das Bild bleibt ungespeichert.',
             finishNote: 'Schließen Sie zuerst die Eingabe der Notiz ab oder brechen Sie sie ab.',
             finishPicture: 'Schließen Sie zuerst das Platzieren des Bildes ab oder brechen Sie es ab.',
@@ -2714,6 +2764,12 @@ export default {
             documentLeftOut:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
+            folderLeftOut:
+                'Einige Wiederherstellungsdaten aus früheren Sitzungen konnten nicht gelesen werden. Sie liegen weiterhin in {path}.',
+            protectionLeftOut:
+                'Der Eintrag, der eine signierte Datei schützt, war beschädigt. Beim Speichern dieses Dokuments fragt EVB Viewer nach einer neuen Datei. Der Eintrag liegt in {path}.',
+            secretsNotCarried:
+                'Die von der früheren Version gespeicherten Geheimnisse des Assistenten können nicht gelesen werden. Geben Sie sie in den Einstellungen erneut ein für: {accounts}.',
             graphicsDriverFailed:
                 'Der Grafiktreiber ist ausgefallen, deshalb zeichnet die App jetzt ohne ihn. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein. Oft hilft es, den Grafiktreiber zu aktualisieren.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
@@ -2745,6 +2801,13 @@ export default {
                 'Die App ist auf einen unerwarteten Fehler gestoßen und funktioniert möglicherweise erst nach einem Neuladen wieder korrekt.',
             startupTitle: 'App-Start fehlgeschlagen',
             startupDescription: 'Die App konnte nicht vollständig gestartet werden. Laden Sie sie neu und versuchen Sie es erneut.',
+            startupOtherComputer:
+                'Dieses Profil ist als auf einem anderen Computer geöffnet markiert: „{name}“. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
+            startupSameNameComputer:
+                'Dieses Profil ist als geöffnet markiert, möglicherweise auf einem anderen Computer mit demselben Namen wie dieser. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
+            startupOpenAnyway: 'Trotzdem öffnen',
+            cannotDraw:
+                'Die App konnte ihr Fenster weder mit noch ohne den Grafiktreiber zeichnen. Starten Sie den Computer neu. Hilft das nicht, installieren Sie den neuesten Grafiktreiber und die Windows-Updates und starten Sie die App dann erneut.',
             reload: 'App neu laden',
             copy: 'Details kopieren',
             copied: 'Kopiert',

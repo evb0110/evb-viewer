@@ -3,7 +3,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import * as v from 'valibot';
-import { policySchema, releaseFromDirectory, startPrivateUpdateFeed, syntheticDesktopRelease } from './privateUpdateFeed';
+import { openDrillTls, policySchema, releaseFromDirectory, startPrivateUpdateFeed, syntheticDesktopRelease } from './privateUpdateFeed';
 import { runPrivateFeedSmoke, smokeTags } from './privateUpdateFeedSmoke';
 
 const catalogSchema = v.strictObject({
@@ -21,10 +21,17 @@ async function main() {
             'http-port': { type: 'string' },
             'https-port': { type: 'string' },
             seconds: { type: 'string' },
+            tls: { type: 'string' },
         },
     });
+    const tlsDir = values.tls ? resolve(values.tls) : undefined;
+    if (tlsDir && !values.work && !values.catalog && !values.smoke) {
+        const { caDerPath } = await openDrillTls(tlsDir);
+        process.stdout.write((await readFile(caDerPath)).toString('base64') + '\n');
+        return;
+    }
     if (!values.work || Boolean(values.catalog) === Boolean(values.smoke)) {
-        throw new Error('Expected --work <new directory> with --smoke or --catalog <json>');
+        throw new Error('Expected --work <new directory> with --smoke or --catalog <json>, or only --tls <directory>');
     }
     const seconds = v.parse(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(14400)), Number(values.seconds ?? 1800));
     const workDir = resolve(values.work);
@@ -53,6 +60,7 @@ async function main() {
         policy: spec?.policy ?? { activeNightlyTag: smokeTags.nightly },
         httpPort: v.parse(port, Number(values['http-port'] ?? 0)),
         httpsPort: v.parse(port, Number(values['https-port'] ?? 0)),
+        ...(tlsDir ? { tlsDir } : {}),
     });
     const control = join(workDir, 'control.token');
     try {
