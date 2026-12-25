@@ -226,7 +226,7 @@ fn malformed_requests_get_the_typescript_errors() {
         assert_eq!(layout(mode), "No active tab is available.");
     }
     assert!(layout(7).contains("did not match its advertised schema"));
-    let offered = &super::capability("ocr.start").unwrap()["inputSchema"]["properties"];
+    let offered = &super::template("ocr.start").unwrap()["inputSchema"]["properties"];
     assert_eq!(offered["pageSegmentationMode"]["enum"], json!([3, 6, 11]));
     // A view capability needs a tab to run in.
     let later = tool(&cx, "evb_run_action", json!({"id": "ocr.start"}));
