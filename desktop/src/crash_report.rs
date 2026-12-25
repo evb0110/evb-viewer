@@ -77,10 +77,18 @@ fn consents(to: Consent) -> bool {
     CONSENT.load(Ordering::SeqCst) == to as u8
 }
 
+#[cfg(test)]
+thread_local!(pub(crate) static OBEYED: std::cell::Cell<Consent> = const { std::cell::Cell::new(Consent::Unknown) });
+
 /// Follows the choice in the settings, whoever makes it. A waiting report is
-/// then sent or deleted.
+/// then sent or deleted. `Settings` calls it for a refusal at once, for a
+/// consent when that is on disk.
 pub fn obey(consent: Consent) {
-    CONSENT.store(consent as u8, Ordering::SeqCst);
+    #[cfg(test)]
+    OBEYED.set(consent);
+    if CONSENT.swap(consent as u8, Ordering::SeqCst) == consent as u8 {
+        return;
+    }
     if let Some(outbox) = OUTBOX.get() {
         let _ = outbox.wake.unbounded_send(());
     }
@@ -120,20 +128,110 @@ const PANIC: &str = "NATIVE_PANIC";
 const ENGINE_PANIC: &str = "NATIVE_ENGINE_PANIC";
 const ENGINE_CRASH: &str = "NATIVE_ENGINE_CRASH";
 
-/// Whether `text` is one of our names: short, and nothing a path or a sentence needs.
-fn plain(text: &str, max: usize, also: &str) -> bool {
-    !text.is_empty()
-        && text.len() <= max
-        && text
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || also.contains(c))
+/// Every job an engine is given. One that is missing here is reported without its name.
+const JOBS: [&str; 10] = [
+    "combine",
+    "djvu-read",
+    "djvu-to-pdf",
+    "image-export",
+    "images-to-pdf",
+    "ocr",
+    "pdf-operation",
+    "pdf-structure",
+    "scan-convert",
+    "scan-detect",
+];
+/// What a `pdf-operation` or a `pdf-structure` does.
+const OPERATIONS: [&str; 30] = [
+    "annotationNameIndex",
+    "check",
+    "conformance",
+    "conformance-repair",
+    "decryptFile",
+    "deletePagesAndPruneBookmarks",
+    "equalizePageSizes",
+    "equalizeSizes",
+    "extractPages",
+    "getPageGeometry",
+    "insertPages",
+    "inspectPdfOptimize",
+    "lossless-rewrite",
+    "ocrTextLayer",
+    "ocrTextVisibility",
+    "optimize",
+    "optimize-rewrite",
+    "parseAnnotationsToSink",
+    "printLayoutFile",
+    "readCatalog",
+    "readOpeningCatalog",
+    "readPageSizes",
+    "readPageSizesSidecar",
+    "readViewerData",
+    "renderPageTile",
+    "reorderPages",
+    "rewrite",
+    "saveMutations",
+    "saveMutationsReported",
+    "textBoxAppearance",
+];
+
+fn known_work(work: &str) -> bool {
+    match work.split_once(' ') {
+        Some((job, operation)) => JOBS.contains(&job) && OPERATIONS.contains(&operation),
+        None => work == "view" || JOBS.contains(&work),
+    }
 }
 
-fn plain_source(file: &str) -> bool {
-    plain(file, 200, "/_-.+")
-        && !file.starts_with('/')
-        && file.ends_with(".rs")
-        && !file.contains("..")
+/// What `crash` can say.
+fn known_exit(exit: &str) -> bool {
+    #[cfg(unix)]
+    if FAULTS
+        .iter()
+        .any(|signal| exit == format!("signal {signal}"))
+    {
+        return true;
+    }
+    exit == "code 101"
+        || exit.strip_prefix("0x").is_some_and(|code| {
+            u32::from_str_radix(code, 16)
+                .is_ok_and(|number| number >= 0xC000_0000 && code == format!("{number:08X}"))
+        })
+}
+
+/// A source file of this program, by the list `build.rs` makes. Of a dependency only the name is
+/// known: its files have the names Rust modules have.
+fn known_source(file: &str) -> bool {
+    const KNOWN: &str = include_str!(concat!(env!("OUT_DIR"), "/known-sources.txt"));
+    let known = |name: &str| KNOWN.lines().any(|line| line == name);
+    let Some(path) = file.strip_suffix(".rs").filter(|_| file.len() <= 200) else {
+        return false;
+    };
+    if known(file) {
+        return true;
+    }
+    let Some((package, path)) = path.split_once('/') else {
+        return false;
+    };
+    let numbers = |text: &str| {
+        text.starts_with(|c: char| c.is_ascii_digit())
+            && text.chars().all(|c| c.is_ascii_digit() || c == '.')
+    };
+    let dependency = if package == "library" {
+        ["core/", "alloc/", "std/"]
+            .iter()
+            .any(|library| path.starts_with(library))
+    } else {
+        package
+            .match_indices('-')
+            .any(|(at, _)| known(&package[..=at]) && numbers(&package[at + 1..]))
+    };
+    dependency
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        })
 }
 
 /// The source file as its own project names it, without the folders of the machine that built it.
@@ -154,7 +252,7 @@ fn source_name(file: &str) -> Option<String> {
     } else {
         file.as_str()
     };
-    plain_source(name).then(|| name.to_owned())
+    known_source(name).then(|| name.to_owned())
 }
 
 impl Report {
@@ -172,34 +270,18 @@ impl Report {
         }
     }
 
-    /// The one check before a report is used, for a file on disk can hold anything.
+    /// The one check before a report is used, for a file on disk can hold anything:
+    /// every text in it is one that this program can write.
     fn valid(&self) -> bool {
-        plain(&self.id, 32, "")
-            && self.id.len() == 32
-            && plain(&self.version, 40, ".-+")
+        (self.version == crate::version::APP_VERSION
+            || evb_updater::ReleaseTag::parse_version(&self.version).is_some())
             && [PANIC, ENGINE_PANIC, ENGINE_CRASH].contains(&self.code.as_str())
             && self
                 .source
                 .as_ref()
-                .is_none_or(|source| plain_source(&source.file))
-            && self
-                .work
-                .as_deref()
-                .is_none_or(|work| plain(work, 80, "-_ "))
-            && self.exit.as_deref().is_none_or(|exit| plain(exit, 20, " "))
-    }
-
-    fn read(file: &Path) -> Option<Self> {
-        use io::Read as _;
-        let mut bytes = Vec::new();
-        fs::File::open(file)
-            .ok()?
-            .take(MAX_BYTES)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        serde_json::from_slice::<Self>(&bytes)
-            .ok()
-            .filter(Self::valid)
+                .is_none_or(|source| known_source(&source.file))
+            && self.work.as_deref().is_none_or(known_work)
+            && self.exit.as_deref().is_none_or(known_exit)
     }
 
     fn event(&self) -> Value {
@@ -281,19 +363,57 @@ fn os(description: &str) -> Value {
     }
 }
 
-/// The reports in `dir` that can still be sent. Others are deleted.
+fn is_folder(dir: &Path) -> bool {
+    fs::symlink_metadata(dir).is_ok_and(|dir| dir.is_dir())
+}
+
+/// The report in a file that this app made: named after the id its content begins with. `None` is a
+/// file of someone else, `Some(None)` a report of ours that cannot be used.
+fn read_own(file: &Path) -> Option<Option<Report>> {
+    use io::Read as _;
+    let id = file.file_name()?.to_str()?.strip_suffix(".json")?;
+    let hex = |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    if id.len() != 32 || !id.bytes().all(hex) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(file)
+        .ok()?
+        .take(MAX_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    bytes
+        .starts_with(format!("{{\"id\":\"{id}\"").as_bytes())
+        .then(|| serde_json::from_slice(&bytes).ok().filter(Report::valid))
+}
+
+/// The files of this app directly in `dir`. A link, a folder or any other file is not ours to
+/// read or delete.
+fn own_files(dir: &Path) -> Vec<(PathBuf, Option<Report>)> {
+    if !is_folder(dir) {
+        return Vec::new();
+    }
+    let Ok(files) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    files
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| {
+            let file = entry.path();
+            read_own(&file).map(|report| (file, report))
+        })
+        .collect()
+}
+
+/// The reports in `dir` that can still be sent. Our others are deleted.
 fn waiting(dir: &Path) -> Vec<(PathBuf, Report)> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_secs());
-    let Ok(files) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
     let mut found = Vec::new();
-    for file in files.flatten().map(|entry| entry.path()) {
-        match Report::read(&file)
-            .filter(|report| now.saturating_sub(report.at) <= MAX_AGE.as_secs())
-        {
+    for (file, report) in own_files(dir) {
+        match report.filter(|report| now.saturating_sub(report.at) <= MAX_AGE.as_secs()) {
             Some(report) => found.push((file, report)),
             None => {
                 let _ = fs::remove_file(&file);
@@ -304,9 +424,19 @@ fn waiting(dir: &Path) -> Vec<(PathBuf, Report)> {
     found
 }
 
+/// Deletes our reports, and the folder if nothing else is in it.
+fn discard(dir: &Path) {
+    for (file, _) in own_files(dir) {
+        let _ = fs::remove_file(file);
+    }
+    if is_folder(dir) {
+        let _ = fs::remove_dir(dir);
+    }
+}
+
 fn keep(dir: &Path, report: &Report) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    if fs::read_dir(dir)?.count() >= MAX_WAITING {
+    if !is_folder(dir) || own_files(dir).len() >= MAX_WAITING {
         return Ok(());
     }
     fs::write(
@@ -340,23 +470,24 @@ pub fn record_panic(place: Option<&std::panic::Location<'_>>) {
     });
 }
 
+#[cfg(unix)]
+const FAULTS: [i32; 7] = [
+    libc::SIGILL,
+    libc::SIGTRAP,
+    libc::SIGABRT,
+    libc::SIGBUS,
+    libc::SIGFPE,
+    libc::SIGSEGV,
+    libc::SIGSYS,
+];
+
 /// How a crashed process ended. `None` for one that ended in order, was asked to, or was killed.
 fn crash(status: ExitStatus) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt as _;
         if let Some(signal) = status.signal() {
-            let fault = [
-                libc::SIGILL,
-                libc::SIGTRAP,
-                libc::SIGABRT,
-                libc::SIGBUS,
-                libc::SIGFPE,
-                libc::SIGSEGV,
-                libc::SIGSYS,
-            ]
-            .contains(&signal);
-            return fault.then(|| format!("signal {signal}"));
+            return FAULTS.contains(&signal).then(|| format!("signal {signal}"));
         }
     }
     let code = status.code()? as u32;
@@ -386,7 +517,7 @@ pub fn record_engine(work: &str, error: &Error, status: Option<ExitStatus>) {
         .insert(format!("{code} {work} {exit:?}"))
     {
         record(&Report {
-            work: Some(work.into()),
+            work: known_work(work).then(|| work.into()),
             exit,
             ..Report::new(code)
         });
@@ -505,9 +636,7 @@ pub fn watch((dir, mut woken): Waiting, cx: &mut App) {
                 .spawn(async move {
                     match consent {
                         Consent::Granted => deliver_all(),
-                        Consent::Denied => {
-                            let _ = fs::remove_dir_all(&dir);
-                        }
+                        Consent::Denied => discard(&dir),
                         Consent::Unknown => return !waiting(&dir).is_empty(),
                     }
                     false
@@ -656,7 +785,7 @@ pub(crate) mod tests {
     fn a_source_file_is_named_without_the_folders_of_its_builder() {
         for (file, name) in [
             ("src/viewport.rs", Some("src/viewport.rs")),
-            (r"src\viewport\tab.rs", Some("src/viewport/tab.rs")),
+            (r"src\viewport\figures.rs", Some("src/viewport/figures.rs")),
             (
                 "/home/someone/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-0.3.0/src/window.rs",
                 Some("gpui-0.3.0/src/window.rs"),
@@ -674,6 +803,10 @@ pub(crate) mod tests {
                 Some("vendor/gpui_platform_windows/src/events.rs"),
             ),
             ("/home/someone/src/secret.rs", None),
+            ("src/letter_to_someone.rs", None),
+            ("letter-1.0.0/src/lib.rs", None),
+            ("gpui-0.3.0/src/Letter to someone.rs", None),
+            ("library/letters/src/lib.rs", None),
             (r"C:\Users\someone\secret.rs", None),
         ] {
             assert_eq!(source_name(file).as_deref(), name, "{file}");
@@ -681,29 +814,79 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_file_that_holds_anything_else_is_deleted_unsent() {
+    fn a_report_that_holds_anything_else_is_deleted_unsent() {
         let dir = tempfile::tempdir().unwrap();
-        let mut foreign = Vec::new();
         for change in [
-            |report: &mut Report| report.work = Some("/home/someone/letter.pdf".into()),
-            |report: &mut Report| report.exit = Some("see letter.pdf".into()),
+            |report: &mut Report| report.work = Some("ocr of my letter".into()),
+            |report: &mut Report| report.work = Some("letter".into()),
+            |report: &mut Report| report.exit = Some("letter".into()),
+            |report: &mut Report| report.exit = Some("code 7".into()),
             |report: &mut Report| {
-                report.source.as_mut().unwrap().file = "/home/someone/a.rs".into()
+                report.source.as_mut().unwrap().file = "src/letter.rs".into();
             },
-            |report: &mut Report| report.version = "1.0 for someone".into(),
-            |report: &mut Report| report.code = "Dear someone".into(),
+            |report: &mut Report| report.version = "Letter".into(),
+            |report: &mut Report| report.code = "LETTER".into(),
             |report: &mut Report| report.at = 1,
         ] {
             let mut report = panic_report();
             change(&mut report);
-            foreign.push(serde_json::to_vec(&report).unwrap());
+            keep(dir.path(), &report).unwrap();
+            assert!(waiting(dir.path()).is_empty(), "{report:?}");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "{report:?}");
         }
-        foreign.push(b"not a report".to_vec());
-        for (index, bytes) in foreign.iter().enumerate() {
-            fs::write(dir.path().join(format!("{index}.json")), bytes).unwrap();
+        let mut report = Report::new(ENGINE_CRASH);
+        report.work = Some("pdf-operation readCatalog".into());
+        for exit in ["code 101", "0xC0000005"] {
+            report.exit = Some(exit.into());
+            assert!(report.valid(), "{exit}");
         }
-        assert!(waiting(dir.path()).is_empty());
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn only_reports_of_this_app_are_deleted() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join(DIR);
+        let id = |digit: &str| digit.repeat(32);
+        let mut foreign = vec![
+            ("notes.txt".into(), "my notes".to_owned()),
+            (format!("{}.json", id("a")), "my notes".into()),
+            (format!("{}.txt", id("b")), "my notes".into()),
+            // A report of ours that somebody renamed.
+            (
+                "copy.json".into(),
+                serde_json::to_string(&panic_report()).unwrap(),
+            ),
+        ];
+        fs::create_dir(&dir).unwrap();
+        // A folder with a report's name.
+        fs::create_dir(dir.join(format!("{}.json", id("c")))).unwrap();
+        foreign.push((format!("{}.json/notes.txt", id("c")), "my notes".into()));
+        for (name, text) in &foreign {
+            fs::write(dir.join(name), text).unwrap();
+        }
+        let unchanged = || {
+            for (name, text) in &foreign {
+                assert_eq!(&fs::read_to_string(dir.join(name)).unwrap(), text, "{name}");
+            }
+        };
+        // They do not take the place of a report either.
+        keep(&dir, &panic_report()).unwrap();
+        assert_eq!(waiting(&dir).len(), 1);
+        unchanged();
+        discard(&dir);
+        assert!(waiting(&dir).is_empty());
+        unchanged();
+
+        #[cfg(unix)]
+        {
+            let link = root.path().join("link");
+            std::os::unix::fs::symlink(&dir, &link).unwrap();
+            keep(&dir, &panic_report()).unwrap();
+            keep(&link, &panic_report()).unwrap();
+            discard(&link);
+            assert_eq!(waiting(&dir).len(), 1, "a linked folder is not ours");
+            assert!(link.exists());
+        }
     }
 
     #[test]
