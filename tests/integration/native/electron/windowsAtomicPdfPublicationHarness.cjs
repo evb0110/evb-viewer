@@ -35,7 +35,7 @@ async function main() {
     await Promise.all([
         esbuild.build({
             ...bundleOptions,
-            entryPoints: [join(process.cwd(), 'tests/integration/native/windowsAtomicPdfPublicationHarnessMain.ts')],
+            entryPoints: [join(process.cwd(), 'tests/integration/native/electron/windowsAtomicPdfPublicationHarnessMain.ts')],
             outfile: bundlePath,
         }),
         writeFile(join(runtimeDirectory, 'package.json'), '{"type":"module"}\n'),

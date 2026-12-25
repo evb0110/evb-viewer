@@ -3,10 +3,9 @@ import { access, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { decodePDFRawStream, PDFArray, PDFDocument, PDFRawStream, StandardFonts, rgb } from 'pdf-lib';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
-import { verifyPdfStructureStrict } from '@electron/features/page-ops/main/pdfStructure';
-import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
+import { afterEach, describe, expect, it } from 'vitest';
+import { runEngine } from '@scripts/lib/runEngine';
+import { verifyPdfStructureStrict, getPdfPageCount } from '@tests/helpers/enginePdf';
 
 const TIMEOUT_MS = 120_000;
 
@@ -72,10 +71,6 @@ describe('desktop evb-engine PDF structure contract', () => {
         }
     });
 
-    afterAll(async () => {
-        await shutdownDesktopEngine();
-    });
-
     it(
         'enforces object inspection, strict duplicate-key refusal, corrupt-input recovery, and damaged-xref warnings',
         async () => {
@@ -115,13 +110,13 @@ describe('desktop evb-engine PDF structure contract', () => {
                 push(enc(xref));
                 await writeFile(binaryStreamPdf, Buffer.concat(chunks));
             }
-            const inspectValid = await runDesktopEngine(
+            const inspectValid = await runEngine(
                 { kind: 'pdf-structure', options: { kind: 'inspect', objects: ['1 0 R', '4 0 R'] } },
                 [binaryStreamPdf],
             );
             expect(inspectValid.report).toEqual({ pageCount: 1, warnings: [] });
             await expect(
-                runDesktopEngine(
+                runEngine(
                     { kind: 'pdf-structure', options: { kind: 'inspect', objects: ['99 0 R'] } },
                     [binaryStreamPdf],
                 ),
@@ -130,7 +125,7 @@ describe('desktop evb-engine PDF structure contract', () => {
             // Strict conformance rejects duplicate dictionary keys.
             const duplicateDatesFixture = resolve('native/pdf-page-ops/tests/fixtures/page-engine/duplicate-info-dates.pdf');
             await expect(
-                runDesktopEngine(
+                runEngine(
                     { kind: 'pdf-operation', options: { operation: 'conformance', afterPage: 1 } },
                     [duplicateDatesFixture],
                 ),
@@ -141,7 +136,7 @@ describe('desktop evb-engine PDF structure contract', () => {
             const refusedOutput = join(tempRoot, 'refused.pdf');
             await writeFile(corruptPath, Buffer.from('%PDF-1.4\nnot-a-valid-pdf\n', 'ascii'));
             await expect(
-                runDesktopEngine(
+                runEngine(
                     { kind: 'pdf-structure', options: { kind: 'rewrite' } },
                     [corruptPath],
                     { outputPath: refusedOutput },
@@ -159,7 +154,7 @@ describe('desktop evb-engine PDF structure contract', () => {
             const repairedPath = join(tempRoot, 'repaired.pdf');
             const damagedBytes = Buffer.from(rawBytes.toString('latin1').replace(/startxref\s+\d+/u, 'startxref\n1'), 'latin1');
             await writeFile(damagedPath, damagedBytes);
-            const repairedResult = await runDesktopEngine(
+            const repairedResult = await runEngine(
                 { kind: 'pdf-structure', options: { kind: 'rewrite' } },
                 [damagedPath],
                 { outputPath: repairedPath },
@@ -178,14 +173,14 @@ describe('desktop evb-engine PDF structure contract', () => {
             const cancelReason = new Error('Canceled rewrite before publish');
             controller.abort(cancelReason);
             await expect(
-                runDesktopEngine(
+                runEngine(
                     { kind: 'pdf-structure', options: { kind: 'rewrite' } },
                     [unicodeInput],
                     { outputPath: destinationPath, signal: controller.signal },
                 ),
             ).rejects.toBe(cancelReason);
             expect(await readFile(destinationPath, 'utf8')).toBe('Previously published PDF');
-            await runDesktopEngine(
+            await runEngine(
                 { kind: 'pdf-structure', options: { kind: 'rewrite' } },
                 [unicodeInput],
                 { outputPath: destinationPath },
@@ -205,7 +200,7 @@ describe('desktop evb-engine PDF structure contract', () => {
         const expected = await readPages(input);
         for (const [index, source] of [input, link].entries()) {
             const outputPath = join(tempRoot, `output-${index}.pdf`);
-            await runDesktopEngine(
+            await runEngine(
                 {
                     kind: 'pdf-structure',
                     options: { kind: 'assemble-pages', primary: 0, selections: [{ input: 0, range: null }], coalesce: false },
@@ -237,7 +232,7 @@ describe('desktop evb-engine PDF structure contract', () => {
                 [420, 590],
             ]);
 
-            await runDesktopEngine(
+            await runEngine(
                 {
                     kind: 'pdf-structure',
                     options: {
@@ -263,7 +258,7 @@ describe('desktop evb-engine PDF structure contract', () => {
                 expect(outputPages).toEqual(await readPages(oraclePath));
             }
 
-            await runDesktopEngine(
+            await runEngine(
                 {
                     kind: 'pdf-structure',
                     options: {

@@ -20,7 +20,6 @@ import {
     PDFString,
 } from 'pdf-lib';
 import {
-    afterAll,
     afterEach,
     describe,
     expect,
@@ -28,7 +27,7 @@ import {
 } from 'vitest';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import { formatCompactPdfAnnotationRef } from '@contracts/pdfAnnotationRefs';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
+import { runEngine } from '@scripts/lib/runEngine';
 
 const NATIVE_LIFECYCLE_TIMEOUT_MS = 120_000;
 const ONE_PIXEL_JPEG = Buffer.from([
@@ -135,10 +134,6 @@ describe('native placed-image lifecycle integration', () => {
         }
     });
 
-    afterAll(async () => {
-        await shutdownDesktopEngine();
-    });
-
     it('places, reopens, updates, reopens, deletes, and reopens one stable live image graph', async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-native-image-lifecycle-'));
         const pdfPath = join(tempRoot, 'lifecycle.pdf');
@@ -163,7 +158,7 @@ describe('native placed-image lifecycle integration', () => {
             sequence: number,
             extraInputs: readonly string[] = [],
         ) => {
-            const { output, report } = await runDesktopEngine(
+            const { output, report } = await runEngine(
                 {
                     kind: 'pdf-operation',
                     options: {
@@ -180,7 +175,7 @@ describe('native placed-image lifecycle integration', () => {
             );
             expect(output).toBe(pdfPath);
             expect(report.appended).toBe(true);
-            const structure = await runDesktopEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [pdfPath]);
+            const structure = await runEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [pdfPath]);
             expect(structure.report).toEqual({ pageCount: 1, warnings: [] });
             checkWithExternalQpdf(pdfPath);
         };

@@ -1,4 +1,4 @@
-import type { IAgentCapabilityTemplate } from '@electron/features/agent/mcp/mcpDefinitionTypes';
+import type { IAgentCapabilityTemplate } from '@contracts/mcp/mcpDefinitionTypes';
 import {
     ALLOW_INTERNAL_AND_EXTERNAL,
     ANNOTATION_COLOR_INPUT_SCHEMA,
@@ -34,7 +34,7 @@ import {
     SEARCH_INPUT_SCHEMA,
     TAB_INPUT_SCHEMA,
     VIEW_MODE_INPUT_SCHEMA,
-} from '@electron/features/agent/mcp/mcpCapabilitySchemas';
+} from '@contracts/mcp/mcpCapabilitySchemas';
 
 export const AGENT_CAPABILITY_TEMPLATES = [
     {

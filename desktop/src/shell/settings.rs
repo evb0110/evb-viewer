@@ -880,7 +880,8 @@ fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
     fsio::write_atomic(path, bytes)
 }
 
-fn quarantine_corrupt_file(path: &Path) -> io::Result<PathBuf> {
+/// Moves a damaged profile file aside as `<file>.<ms>.corrupt`.
+pub(crate) fn quarantine_corrupt_file(path: &Path) -> io::Result<PathBuf> {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
