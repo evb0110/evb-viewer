@@ -86,8 +86,8 @@ enum Place {
     At(usize, Area, Grip),
     /// Halfway down the line at this share of the sheet's width.
     Line(f64),
-    /// Halfway down the gap between the two sheets of a spread.
-    Gap,
+    /// Halfway down the gap between the two sheets of a spread, which moves with their widths.
+    Gap([f32; 2]),
 }
 
 impl Place {
@@ -103,7 +103,7 @@ impl Place {
                 let sheet = sheets.first()?;
                 point(sheet.left() + sheet.size.width * x as f32, sheet.center().y)
             }
-            Self::Gap => {
+            Self::Gap(_) => {
                 let [left, right] = sheets else {
                     return None;
                 };
@@ -241,8 +241,9 @@ impl Viewer {
                     ));
                 }
             }
-            if outputs.len() == 2 {
-                places.push((Target::Cutter, Place::Gap));
+            if let [left, right] = outputs[..] {
+                let widths = [left, right].map(|output| output.canvas_size.0);
+                places.push((Target::Cutter, Place::Gap(widths)));
             }
         }
         places
@@ -301,6 +302,23 @@ impl Viewer {
             self.scan.placement_drag = None;
         }
         let places = self.scan_handle_places(cx);
+        // Also when a new preview moves it, some frames after the key.
+        if window.last_input_was_keyboard()
+            && let Some(focused) = self
+                .scan
+                .handles
+                .iter()
+                .find(|h| h.focus.is_focused(window))
+            && places
+                .iter()
+                .any(|(target, place)| *target == focused.target && *place != focused.place)
+        {
+            let target = focused.target;
+            // Its sheet is painted by the frame being drawn.
+            cx.defer_in(window, move |viewer, _, cx| {
+                viewer.scan_show_handle(target, cx)
+            });
+        }
         let mut old = std::mem::take(&mut self.scan.handles);
         self.scan.handles = places
             .into_iter()
@@ -349,6 +367,12 @@ impl Viewer {
         if let Target::Zone(kind, index) = target {
             self.scan_select_zone(kind, index, cx);
         }
+        self.scan_show_handle(target, cx);
+        cx.notify();
+    }
+
+    /// Scrolls a zoomed preview to a handle, where the last frame painted its sheet.
+    fn scan_show_handle(&mut self, target: Target, cx: &mut Context<Self>) {
         let sheets: Vec<_> = if self.scan_showing_original(&self.scan_options(cx)) {
             self.scan.image.into_iter().collect()
         } else {
@@ -359,7 +383,6 @@ impl Viewer {
         if let Some(bounds) = handle.and_then(|handle| handle.place.bounds(&sheets)) {
             self.scan_pan_into_view(bounds, cx);
         }
-        cx.notify();
     }
 
     pub(super) fn scan_focused_handle(&self, window: &Window) -> Option<Target> {
