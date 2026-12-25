@@ -534,11 +534,12 @@ impl Recent {
             .reading_view
             .as_ref()?;
         let (size, modified) = version(path)?;
-        (stored.source_size == size && stored.source_modified_at_ms == modified).then(|| {
-            ReadingView {
-                anchor: stored.beside_page.or(stored.view.anchor),
-                ..stored.view.clone()
-            }
+        let read = stored.source_modified_at_ms;
+        // The predecessor cuts the time of a DjVu to whole milliseconds.
+        let cut = crate::djvu::is_djvu(path) && read == modified.trunc();
+        (stored.source_size == size && (read == modified || cut)).then(|| ReadingView {
+            anchor: stored.beside_page.or(stored.view.anchor),
+            ..stored.view.clone()
         })
     }
 
@@ -1274,6 +1275,46 @@ pub(super) mod tests {
         let recent = Recent::load(Some(&dir), true).unwrap();
         assert_eq!(Recent::view(recent.entries(), &book), Some(left));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The predecessor writes `Math.trunc(stat.mtimeMs)` for a DjVu and `stat.mtimeMs` for a PDF.
+    #[test]
+    fn the_whole_milliseconds_of_the_predecessor_count_for_a_djvu_only() {
+        let dir = crate::store::testing::scratch("recent-djvu-time");
+        for (name, comes_back) in [("book.djvu", true), ("book.pdf", false)] {
+            let book = dir.join(name);
+            std::fs::write(&book, b"content").unwrap();
+            let at = UNIX_EPOCH + std::time::Duration::from_micros(1_780_000_000_123_400);
+            fs::File::options()
+                .write(true)
+                .open(&book)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+            let mut recent = Recent::load(Some(&dir), false).unwrap();
+            recent.opened(&book).unwrap();
+            assert!(recent.remember(&book, view(1)).unwrap());
+            let mut entries = recent.entries().to_vec();
+            let entry = entries
+                .iter_mut()
+                .find(|entry| Path::new(&entry.original_path) == book)
+                .unwrap();
+            let stored = entry.reading_view.as_mut().unwrap();
+            stored.source_modified_at_ms = 1_780_000_000_123.;
+            assert_eq!(
+                Recent::view(&entries, &book).is_some(),
+                comes_back,
+                "{name}"
+            );
+            let entry = entries
+                .iter_mut()
+                .find(|entry| Path::new(&entry.original_path) == book)
+                .unwrap();
+            let stored = entry.reading_view.as_mut().unwrap();
+            stored.source_modified_at_ms = 1_780_000_000_122.;
+            assert!(Recent::view(&entries, &book).is_none(), "{name}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

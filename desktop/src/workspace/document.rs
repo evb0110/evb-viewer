@@ -13,6 +13,7 @@ use super::{
 use crate::{
     application::grant::Grant,
     engine::Error,
+    history::pages::PageMap,
     jobs::Stop,
     pilot_edit::{
         AnnotationInventory, DocumentProjection, NoteDraft, NoteDrafts, PilotEdit, SaveDone,
@@ -82,6 +83,8 @@ pub struct SharedDocument {
     /// Set while the most recent save attempt on this document failed (C5).
     pub failed_save: Option<FailedSave>,
     pub requires_save_as: bool,
+    /// The document is a repaired copy that may lack pages of its damaged file.
+    pub pages_missing: bool,
     views: usize,
     notes: NoteDrafts,
     pictures: Vec<std::sync::Weak<()>>,
@@ -111,7 +114,7 @@ pub struct SharedDocument {
     /// A page operation runs (M18): editing, Save and OCR wait.
     pub paging: bool,
     /// The page maps of the latest changes of the bytes, by the generation each made current (M18).
-    moves: Vec<(u64, std::sync::Arc<crate::history::pages::PageMap>)>,
+    moves: Vec<(u64, std::sync::Arc<PageMap>)>,
     /// The newest generation whose page map is no longer kept: pages chosen before it cannot be followed.
     forgotten: u64,
     /// A protected PDF opened decrypted (M18), and whether this session's saves may drop the protection.
@@ -151,6 +154,7 @@ impl SharedDocument {
                 published_destination: true,
                 directory: None,
                 requires_save_as: false,
+                pages_missing: false,
                 working: None,
                 version: None,
             },
@@ -166,6 +170,7 @@ impl SharedDocument {
             working: projection.working.map(std::sync::Arc::new),
             version: projection.version,
             requires_save_as: projection.requires_save_as,
+            pages_missing: projection.pages_missing,
             protected: edits.as_ref().is_some_and(PilotEdit::opened_decrypted),
             edits,
             generation: 0,
@@ -447,6 +452,7 @@ impl SharedDocument {
         self.published_destination = projection.published_destination;
         self.directory = projection.directory;
         self.requires_save_as = projection.requires_save_as;
+        self.pages_missing = projection.pages_missing;
         self.working = projection.working.map(std::sync::Arc::new);
         self.version = projection.version;
     }
@@ -561,13 +567,17 @@ impl SharedDocument {
     }
 
     /// Advances the document's byte generation and drops any queued scan run whose admitted basis
-    /// is now stale so its working read lease is released immediately.
-    pub(super) fn advance_generation(&mut self) {
+    /// is now stale so its working read lease is released immediately. `edits` hold the new bytes
+    /// already; `map` says where the change moved pages.
+    pub(super) fn advance_generation(&mut self, map: Option<&PageMap>) {
         // A draft receipt still naming the previous bytes cannot change the new
         // revision's directory, lease, or flush acknowledgement.
         self.drafts.reset();
         self.generation += 1;
         self.scan.expire_queued_run(self.generation);
+        if let (Some(offer), Some(edits)) = (&mut self.scan.ocr_offer, &self.edits) {
+            offer.revised(edits.file_revision(), map);
+        }
     }
 
     /// Replaces the history after a change made in one view; every view projects it.
@@ -598,18 +608,21 @@ impl SharedDocument {
             }
             self.adopt_projection(edits.projection());
         }
-        if changed_bytes {
-            self.advance_generation();
-            if !edits.same_page_order() {
-                self.moved(edits.moved(), edits.moved_checkpoint());
-            }
-        }
+        let movement = (changed_bytes && !edits.same_page_order())
+            .then(|| (edits.moved(), edits.moved_checkpoint()));
         if self.saving
             && let Some(current) = &self.edits
         {
             edits.keep_saves_of(current);
         }
         self.edits = Some(edits);
+        if changed_bytes {
+            let map = movement.as_ref().and_then(|(moved, _)| moved.as_deref());
+            self.advance_generation(map);
+        }
+        if let Some((moved, checkpoint)) = movement {
+            self.moved(moved, checkpoint);
+        }
         self.persist_drafts(cx);
         if !changed_bytes {
             self.refresh_previews(cx);
@@ -1005,6 +1018,7 @@ impl SharedDocument {
         let intent = self.saving_intent.take();
         let save_as = matches!(intent, Some(FailedSave::SaveAs { .. }));
         let kept_originals = std::mem::take(&mut done.kept_originals);
+        let left_out = done.left_out.take();
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
@@ -1030,10 +1044,13 @@ impl SharedDocument {
             if !matches!(saved, crate::pilot_edit::Saved::Unadopted) {
                 // The file it wrote has no protection to lose.
                 self.protected = false;
+                // The reader has kept the cleanup's result, so its notice has done its work.
+                self.scan.made = None;
+                self.scan.made_partial = false;
             }
         }
         if changed_bytes {
-            self.advance_generation();
+            self.advance_generation(None);
         }
         self.drafts.stored = None;
         self.persist_drafts(cx);
@@ -1051,6 +1068,9 @@ impl SharedDocument {
                 );
             }
             session::add_kept_notice(notice, cx);
+        }
+        if let Some(copy) = left_out {
+            session::add_unsaved_copy_notice(copy, cx);
         }
         cx.notify();
         result

@@ -816,3 +816,65 @@ fn a_narrow_split_under_a_drawn_frame_keeps_its_strip_controls_apart(cx: &mut Te
     }
     rig.finish();
 }
+
+/// Two documents open together. The one behind draws its first view after the one in front has
+/// shown its own, so the first switch to it shows the page at once.
+#[gpui::test]
+fn a_tab_opened_behind_has_its_first_page_ready(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("opened-behind");
+    let (wake, _requests) = std::sync::mpsc::sync_channel(1);
+    cx.update(|cx| {
+        let mut options = session::tests::test_session(cx);
+        // Enough for a tab kept warm and for read-ahead, whatever this machine has.
+        options.memory = Some(16 << 30);
+        let seeds = ["behind.pdf", "front.pdf"].map(|name| {
+            let path = root.join(name);
+            std::fs::write(&path, format!("%PDF-1.4\n%{name}\n")).unwrap();
+            let readers = &cx.global::<Session>().readers;
+            Seed::opened(Ok(readers.unanswered_pdf_pages(
+                path,
+                vec![PAGE; 3],
+                wake.clone(),
+            )))
+        });
+        open(options, seeds.into(), None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| session::workspaces(cx)[0]);
+    let mut view = VisualTestContext::from_window(handle.window(), cx);
+    let (front, behind) = view.read(|cx| {
+        let workspace = handle.read(cx).unwrap();
+        let front = workspace.model.active_tab().unwrap().clone();
+        let behind = (workspace.tabs.keys().find(|id| **id != front)).unwrap();
+        (
+            workspace.tabs[&front].clone(),
+            (behind.clone(), workspace.tabs[behind].clone()),
+        )
+    });
+    let deliver = |viewer: &Entity<Viewer>, view: &mut VisualTestContext| {
+        viewer.update(view, |viewer, cx| viewer.upload_planned_tiles_for_test(cx));
+        view.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        view.run_until_parked();
+    };
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    deliver(&front, &mut view);
+    view.read(|cx| assert!(front.read(cx).painted_a_page_for_test()));
+    deliver(&behind.1, &mut view);
+    view.read(|cx| assert!(behind.1.read(cx).first_view_ready_for_test()));
+
+    handle
+        .update(&mut view, |w, window, cx| w.activate(&behind.0, window, cx))
+        .unwrap();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.read(|cx| {
+        let viewer = behind.1.read(cx);
+        assert!(
+            viewer.painted_a_page_for_test(),
+            "the first frame has the page"
+        );
+    });
+    let _ = std::fs::remove_dir_all(root);
+}

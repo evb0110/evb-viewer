@@ -474,6 +474,7 @@ export default {
         },
         completedTitle: 'Scanbereinigung abgeschlossen',
         completedPartialTitle: 'Ausgewählte Seiten bereinigt',
+        notSavedYet: 'Noch nicht gespeichert.',
         openResultFailed: 'Das bereinigte PDF konnte nicht geöffnet werden',
         outputClosedBeforeSaveAs:
             '„Speichern unter“ ist über diese Benachrichtigung nicht mehr verfügbar. Verwenden Sie „Speichern unter“ im Tab des bereinigten PDFs oder öffnen Sie das PDF erneut.',
@@ -904,8 +905,8 @@ export default {
         saveOptions: 'Speicheroptionen',
         print: 'Drucken',
         printCurrentPage: 'Aktuelle Seite drucken',
-        exportDocx: 'DOCX exportieren',
-        cancelDocxExport: 'DOCX-Export abbrechen',
+        exportDocx: 'Word-Dokument exportieren',
+        cancelDocxExport: 'Word-Export abbrechen',
         undo: 'Rückgängig',
         redo: 'Wiederholen',
         navigateBack: 'Zurück',
@@ -1337,8 +1338,9 @@ export default {
         partialComplete: 'OCR mit Warnungen abgeschlossen',
         existingTextKept: 'Seiten, die ihren vorhandenen Text behalten haben: {count}',
         noPagesToProcess: 'Für keine Seite war OCR erforderlich',
-        exportDocx: 'DOCX exportieren',
+        exportDocx: 'Word-Dokument exportieren',
         start: 'OCR starten',
+        keepReading: 'Sie können dieses Fenster schließen und weiterlesen oder Notizen hinzufügen.',
         cancel: 'OCR abbrechen',
         stillRunning: {
             title: 'Die OCR läuft noch',
@@ -2569,6 +2571,8 @@ export default {
             applyingOperation: 'Änderungen werden noch angewendet. Versuchen Sie in einem Moment erneut zu speichern.',
             signedOriginal:
                 'Diese Datei ist ein signiertes Original. Wählen Sie einen anderen Dateinamen. Ihre Änderungen sind weiterhin geöffnet.',
+            incompleteOriginal:
+                'Diese Datei ist beschädigt und enthält möglicherweise noch Seiten, die hier fehlen. Wählen Sie einen anderen Dateinamen. Ihre Änderungen sind weiterhin geöffnet.',
             reservedTarget:
                 'Die Datei kann dort nicht gespeichert werden. Wählen Sie einen anderen Ordner. Ihre Änderungen sind weiterhin geöffnet.',
             chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
@@ -2576,6 +2580,8 @@ export default {
             reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden. Ihre Änderungen sind weiterhin geöffnet.',
             savedWithoutRecovered:
                 'Gespeichert, außer wiederhergestellten Änderungen an Lesezeichen, Seitenlabels oder der Startseite. Diese PDF konnte nicht vollständig gelesen werden. Die Änderungen bleiben erhalten, beim nächsten Start folgt ein neuer Versuch.',
+            savedWithoutLeftOut:
+                'Gespeichert, außer wiederhergestellten Änderungen, die nicht gelesen werden konnten. Eine vollständige Kopie liegt in {path}.',
             savedLostRights:
                 'Gespeichert. Die Zugriffsrechte dieser Datei konnten nicht beibehalten werden. Sie hat jetzt die Zugriffsrechte ihres Ordners.',
             savedOtherKept:
@@ -2771,6 +2777,8 @@ export default {
                 'Die Tabs Ihrer letzten Sitzung konnten nicht erneut geöffnet werden. Die Wiederherstellungsdaten wurden aufbewahrt.',
             documentLeftOut:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
+            changesLeftOut:
+                'Einige nicht gespeicherte Änderungen konnten nicht gelesen werden. Die übrigen sind geöffnet, eine vollständige Kopie liegt in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
             folderLeftOut:
                 'Einige Wiederherstellungsdaten aus früheren Sitzungen konnten nicht gelesen werden. Sie liegen weiterhin in {path}.',
@@ -2781,6 +2789,8 @@ export default {
             graphicsDriverFailed:
                 'Der Grafiktreiber ist ausgefallen, deshalb zeichnet die App jetzt ohne ihn. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein. Oft hilft es, den Grafiktreiber zu aktualisieren.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
+            pagesMissingDescription:
+                '{fileName} ist beschädigt oder unvollständig. Geöffnet ist eine reparierte Kopie, in der Seiten fehlen können. Speichern Sie sie unter einem neuen Namen. Die Originaldatei bleibt unverändert.',
             documentNotReopenedDescription:
                 '{fileName} hat die Anzeige beim Öffnen beendet und wurde deshalb nicht wieder geöffnet. Sie können es über „Zuletzt verwendete Dateien“ erneut öffnen.',
             workingCopyLostTitle: 'Ungespeicherte Änderungen nicht gefunden',

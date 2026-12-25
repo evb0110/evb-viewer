@@ -8,12 +8,21 @@ use crate::{
 use serde_json::json;
 use std::path::PathBuf;
 
+fn failed(error: Error) -> Error {
+    Error::new("extract", error.message)
+}
+
 impl Source {
+    /// Approves `path` with the file that is there now. Call it when the chooser closes.
+    pub fn choose_copy(&self, path: PathBuf, strings: &Strings) -> Result<PdfCopy, Error> {
+        PdfCopy::select(path, &self.protected(), self.store.root(), strings).map_err(failed)
+    }
+
     /// `stop` ends the engine. The destination then stays as it was, unless the new file was complete.
     pub fn extract(
         &self,
         mut pages: Vec<u32>,
-        path: PathBuf,
+        copy: PdfCopy,
         strings: &Strings,
         stop: &Stop,
     ) -> Result<PathBuf, Error> {
@@ -25,9 +34,6 @@ impl Source {
         {
             return Err(Error::new("extract", "Invalid pages"));
         }
-        let failed = |error: Error| Error::new("extract", error.message);
-        let copy =
-            PdfCopy::select(path, &self.protected(), self.store.root(), strings).map_err(failed)?;
         let snapshot = self.snapshot(stop)?;
         let stopped = || stop.stopped();
         let input = &snapshot.inputs[0];
