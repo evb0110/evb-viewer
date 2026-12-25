@@ -290,6 +290,13 @@ impl Viewer {
                 if !viewer.hand && viewer.consume_held_page_press(event, window, cx) {
                     return;
                 }
+                // The text of the page can be selected and copied while a note stays open.
+                if !modifier && viewer.text_beside_note(event.position) {
+                    window.focus(&viewer.focus, cx);
+                    viewer.press_text(event, cx);
+                    cx.notify();
+                    return;
+                }
                 let select = tablet && source == Pointer::Mouse && !viewer.editor.composing();
                 if !select && viewer.note_pointer(event.position, event.modifiers.shift, window, cx)
                 {
@@ -465,6 +472,19 @@ impl Viewer {
                 .on_mouse_up_out(button, cx.listener(Self::end_selection));
         }
         area
+    }
+
+    /// Whether a press here is on page text, with a note open and nothing else to do.
+    fn text_beside_note(&self, position: Point<Pixels>) -> bool {
+        self.editor.composing_sticky_note()
+            && self.editor.tool.is_none()
+            && !self.editor.busy()
+            && !self.hand
+            && !self.area_armed
+            && self.document.as_ref().is_some_and(|doc| {
+                doc.note_entity_at(position).is_none()
+                    && doc.text.cursor(position) == gpui::CursorStyle::IBeam
+            })
     }
 
     fn press_text(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
@@ -851,6 +871,45 @@ mod pointer_tests {
                 v.toggle_sidebar(window, cx);
                 assert!(!Edit.state(v.focus_state(window, cx)).selected);
             })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn page_text_is_selected_and_copied_while_a_note_stays_open(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("text-beside-note", cx);
+        let [start, end] = mount(&view, cx, false);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.tool = Some(crate::viewport::editor::Tool::Note);
+                // Away from the text, near the lower right corner of the page.
+                let area = viewer.page_hitbox.as_ref().unwrap().bounds;
+                let at = area.bottom_right() - point(px(60.), px(60.));
+                assert!(viewer.note_pointer(at, false, window, cx));
+                viewer.editor.tool = None;
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Draft");
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        // The keys of the page must not reach the open note.
+        cx.simulate_keystrokes("delete");
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.document.as_ref().unwrap().text.has_selection());
+                assert!(viewer.focus.is_focused(window));
+                assert_eq!(viewer.editor.note_draft(cx).unwrap().text, "Draft");
+                viewer.platform(crate::shell::commands::Action::Copy, window, cx);
+                assert_eq!(viewer.editor.note_draft(cx).unwrap().text, "Draft");
+            })
+        });
+        // Escape goes back to the note first, and only then closes it.
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("ed");
+        cx.read(|cx| {
+            assert_eq!(view.read(cx).editor.note_draft(cx).unwrap().text, "Drafted");
         });
         let _ = std::fs::remove_dir_all(dir);
     }

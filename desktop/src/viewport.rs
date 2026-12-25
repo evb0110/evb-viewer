@@ -2871,6 +2871,19 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
+        if event.keystroke.key == "escape"
+            && self.editor.composing_sticky_note()
+            && let Some(note) = self.editor.draft_focus(cx)
+        {
+            // Text beside the open note was selected: Escape leaves it and returns to the note.
+            if let Some(document) = &mut self.document {
+                document.text.clear();
+            }
+            window.focus(&note, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // Local text and composition never enter the document shortcuts or log.
         let modifiers = event.keystroke.modifiers;
         if self.editor.composing()
