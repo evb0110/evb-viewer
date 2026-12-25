@@ -1,0 +1,29 @@
+desktop/src/output/printing.rs
+  s_8a3809da10e7ee::t_5b2c14890aade9 111,117,130
+desktop/Cargo.toml
+  s_8a3809da10e7ee::t_5b2c14890aade9 100
+desktop/src/viewport/export.rs
+  s_8a3809da10e7ee::t_5b2c14890aade9 1370-1371,1381,1383,1385,1390,1580-1600
+desktop/src/print/platform/tests.rs
+  s_8a3809da10e7ee::t_2c2b9dc7479c27 1-352
+desktop/src/print.rs
+  s_8a3809da10e7ee::t_5b2c14890aade9 33,92,149,160,234-235,237-244,250-264,267-270,272-280,284-287,289-299,303,305,309-310,317,322,327,330,376-390,392-393,397,401-403,455-458,465-468,471,499-501,510,521,530,532-533,546,552,554-559,570-596,598,607-608,611,619,637-644,657-694,697-700,708-729,733-747,750-754,756-758
+  s_8a3809da10e7ee::t_2c2b9dc7479c27 363,621-636,645-656,701-707
+  s_8a3809da10e7ee::t_81e86f995ce779 265-266,271
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "3be4429198f6a2c3b363a28f867c640bbb4470e8",
+  "prompts": {},
+  "sessions": {
+    "s_8a3809da10e7ee": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "718e8c04-2de8-41dc-a3bc-8ce2f3c52780",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": null
+    }
+  }
+}
