@@ -843,6 +843,8 @@ impl Viewer {
                             "ph:export",
                             strings.text("annotations.copyOrSave").to_owned(),
                         )
+                        // As high as the search field: the row takes nothing from the list.
+                        .size(px(tokens::CONTROL_HEIGHT_SM * scale))
                         .disabled(nothing_to_take)
                         .on_click(cx.listener(
                             move |viewer, _, window, cx| {
