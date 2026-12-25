@@ -96,6 +96,31 @@ fn unread_name(folder: &Path) -> PathBuf {
     folder.with_file_name(format!("{name}{UNREAD}{}", fsio::random_hex(4)))
 }
 
+/// Renames an unreadable folder. macOS 15 refuses that for a folder its owner cannot write to, so the
+/// owner gets access for the rename only. The folder keeps its own permissions.
+fn set_aside(folder: &Path, target: &Path) -> io::Result<()> {
+    let renamed = std::fs::rename(folder, target);
+    #[cfg(unix)]
+    if let Err(error) = &renamed
+        && error.kind() == io::ErrorKind::PermissionDenied
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = folder.symlink_metadata()?;
+        // Changing the permissions of a link would change its target.
+        if meta.is_dir() {
+            let own = meta.permissions();
+            let mut open = own.clone();
+            open.set_mode(own.mode() | 0o700);
+            std::fs::set_permissions(folder, open)?;
+            let renamed = std::fs::rename(folder, target);
+            let place = if renamed.is_ok() { target } else { folder };
+            std::fs::set_permissions(place, own)?;
+            return renamed;
+        }
+    }
+    renamed
+}
+
 /// Puts back what an earlier start could not read. Returns whether anything came back: no window
 /// record may name it any more.
 pub(super) fn take_back(root: &Path) -> bool {
@@ -151,7 +176,7 @@ pub(super) fn keep(root: &Path, checked: Checked) -> io::Result<BTreeSet<String>
         let target = unread_name(&folder);
         if folder == root {
             // The list below lives in it, so it moves first.
-            std::fs::rename(root, &target)?;
+            set_aside(root, &target)?;
             folders.push((None, target));
         } else if folder == root.join(signed::DIR) {
             folders.push((None, folder));
@@ -184,7 +209,7 @@ pub(super) fn keep(root: &Path, checked: Checked) -> io::Result<BTreeSet<String>
     }
     for (folder, target) in folders {
         if let Some(folder) = folder {
-            std::fs::rename(folder, target)?;
+            set_aside(&folder, &target)?;
         }
     }
     for (id, original, kept) in originals {

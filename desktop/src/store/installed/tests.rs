@@ -134,7 +134,11 @@ impl Copy {
 
 impl Drop for Copy {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.base).unwrap();
+        let removed = fs::remove_dir_all(&self.base);
+        // A second panic would end the whole test run and hide the first.
+        if !std::thread::panicking() {
+            removed.unwrap();
+        }
     }
 }
 
@@ -485,6 +489,8 @@ fn an_unreadable_folder_of_the_store_is_kept_beside_it_and_returns() {
             .find(|name| name.starts_with(&format!("{folder}.unread-")))
             .unwrap();
         assert!(notices[0].contains(&aside), "{notices:?}");
+        let kept = fs::symlink_metadata(copy.root.join(&aside)).unwrap();
+        assert_eq!(kept.permissions().mode() & 0o777, 0);
         untold.told(&copy.root).unwrap();
         // New work goes to a new folder and stays when the old one returns.
         fs::create_dir(&place).unwrap();
