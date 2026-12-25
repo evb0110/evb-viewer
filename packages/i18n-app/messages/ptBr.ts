@@ -2724,6 +2724,7 @@ export default {
         },
         annotation: {
             gone: 'Essa anotação não está mais disponível.',
+            lockedNote: 'Este comentário está bloqueado no arquivo. Ele pode ser lido aqui, mas não alterado.',
             readOnlyLabel: 'Não é possível editar o estilo da borda desta caixa de texto aqui. A aparência original é mantida.',
             enterText: 'Digite o texto desta caixa de texto.',
             textBoxMoved: 'A caixa de texto foi movida. Seu rascunho foi mantido.',

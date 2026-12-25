@@ -259,6 +259,9 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
             for key in ["contents", "position", "color", "open"] {
                 put(key, take(key));
             }
+            if entry.get("readOnly") == Some(&Value::Bool(true)) {
+                put("readOnly", Value::Bool(true));
+            }
             if let Some(value) = entry.get("recoveryData") {
                 put("recoveryData", value.clone());
             }
@@ -1574,6 +1577,14 @@ mod tests {
         assert_eq!(line.identity.pdf_ref.as_deref(), Some("17 0 R"));
         assert_eq!(line.fields["tool"], "draw");
         assert!(line.fields["strokes"].is_array());
+        // Locked in the file: kept as such, so nothing changes it.
+        let mut locked = parsed()
+            .into_iter()
+            .find(|entry| entry["kind"] == "note")
+            .unwrap();
+        locked["readOnly"] = json!(true);
+        let locked = from_parse(&locked).unwrap();
+        assert!(crate::pilot_edit::locked(&locked) && !movable(&locked));
         // A foreign record is not taken.
         assert!(
             from_parse(&json!({"kind": "foreign", "name": "x", "objectNumber": 3,

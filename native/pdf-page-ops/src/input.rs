@@ -412,16 +412,6 @@ pub(crate) fn validate_markup_mutation(markup: &MarkupMutation) -> Result<()> {
                 validate_marker_rect(*rect)?;
             }
         }
-        if hint
-            .contents
-            .as_ref()
-            .is_some_and(|value| value.len() > 3 * 65_536)
-        {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                "Text-markup hint string is too long",
-            ));
-        }
         for value in [
             hint.annotation_id.as_deref(),
             hint.color.as_deref(),
@@ -1722,7 +1712,8 @@ mod bounded_input_tests {
                     annotation_id: None,
                     author: None,
                     color: Some("#ffdf40".to_string()),
-                    contents: Some("x".repeat(4_096)),
+                    // Far more than a text field of 65,536 characters: a comment is saved whole.
+                    contents: Some("x".repeat(300_000)),
                     created_at: None,
                     modified_at: None,
                     id: None,
@@ -1734,7 +1725,7 @@ mod bounded_input_tests {
             ..NativeMutationsFile::default()
         };
         validate_native_mutations(dense_highlight)
-            .expect("2,000-quad highlight with 4 KiB comment must pass save admission");
+            .expect("2,000-quad highlight with a long comment must pass save admission");
 
         // Hostile oversized ink (MAX_SHAPE_MUTATION_POINTS + 1) and highlight (MAX_MARKUP_GEOMETRY_ITEMS + 1)
         // must still be refused with TooLarge.

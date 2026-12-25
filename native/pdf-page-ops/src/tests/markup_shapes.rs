@@ -234,7 +234,7 @@ fn rewrites_existing_markup_geometry_for_all_text_markup_subtypes() {
                     author: None,
                     created_at: None,
                     modified_at: None,
-                    contents: None,
+                    contents: Some("long ".repeat(60_000)),
                     id: None,
                     page_markup_index: Some(0),
                     source: Some("editor".to_string()),
@@ -245,6 +245,8 @@ fn rewrites_existing_markup_geometry_for_all_text_markup_subtypes() {
         .unwrap();
 
         let annotation = document.get_dictionary(markup_id).unwrap();
+        let comment = annotation.get(b"Contents").unwrap();
+        assert_eq!(lopdf::decode_text_string(comment).unwrap().len(), 300_000);
         let quad_points = read_markup_quad_points(&document, annotation).unwrap();
         assert_quad_points_approximately(&quad_points, &expected_quad_points);
         let rect = annotation.get(b"Rect").unwrap().as_array().unwrap();
