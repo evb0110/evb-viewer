@@ -1,0 +1,51 @@
+native/evb-ocr-inference/src/page/imagefind.rs
+  s_229e389bfcdc35::t_08bfd2e182d96d 17
+native/pdf-image-combine/Cargo.toml
+  s_229e389bfcdc35::t_7b796dc8ecd262 31
+native/evb-ocr-inference/src/page/lept.rs
+  s_229e389bfcdc35::t_08bfd2e182d96d 608,644
+native/evb-ocr-inference/src/page/bbgrid.rs
+  s_229e389bfcdc35::t_08bfd2e182d96d 14
+native/evb-ocr-inference/src/page/outline.rs
+  s_229e389bfcdc35::t_08bfd2e182d96d 1320
+native/evb-ocr-inference/src/page/tabfind.rs
+  s_229e389bfcdc35::t_08bfd2e182d96d 419
+native/evb-ocr-inference/src/page/recog.rs
+  s_229e389bfcdc35::t_08bfd2e182d96d 171
+native/evb-ocr-inference/src/page/colpart.rs
+  s_229e389bfcdc35::t_08bfd2e182d96d 17,273
+native/evb-ocr-inference/src/lib.rs
+  s_229e389bfcdc35::t_08bfd2e182d96d 35-37
+native/evb-ocr-inference/src/act.rs
+  s_229e389bfcdc35::t_08bfd2e182d96d 48,95,203,302,315,334,356,366,379
+native/evb-ocr-inference/src/page/ocr.rs
+  s_229e389bfcdc35::t_08bfd2e182d96d 15,69,101
+native/evb-ocr-inference/src/page/tabvector.rs
+  s_229e389bfcdc35::t_08bfd2e182d96d 17,47
+native/evb-ocr-inference/src/page/thresh.rs
+  s_229e389bfcdc35::t_08bfd2e182d96d 489
+native/evb-ocr-inference/src/page/linefind.rs
+  s_229e389bfcdc35::t_08bfd2e182d96d 737
+native/evb-ocr-inference/src/page/blobbox.rs
+  s_229e389bfcdc35::t_08bfd2e182d96d 88,311
+desktop/src/ui/tooltip.rs
+  s_229e389bfcdc35::t_3917025fa3558a 12-15
+native/evb-ocr-inference/src/page/topitch.rs
+  s_229e389bfcdc35::t_08bfd2e182d96d 874
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "12da11883e93da42491f48cb8eb74ddb45be438f",
+  "prompts": {},
+  "sessions": {
+    "s_229e389bfcdc35": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8734ffd3-2b1f-4885-a684-ae3e330cf992",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
