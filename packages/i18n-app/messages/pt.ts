@@ -2592,6 +2592,8 @@ export default {
                 'A gravação deste PDF falhou depois de o ficheiro já ter sido substituído, por isso a versão anterior a essa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
             earlierVersionKept:
                 'Foi conservada uma versão anterior deste PDF ao lado, como {path}. Se este PDF estiver correto, pode eliminar {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
+            unclearVersionKept:
+                'Foi conservada como {path} uma versão anterior deste PDF, ou de outro cujo nome só difere nas maiúsculas. Compare os ficheiros antes de eliminar {path}. Este aviso volta sempre que abrir um dos dois PDF, até o fechar.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
             browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
             xfaFormUnsupportedTitle: 'Formulário XFA não suportado',
@@ -2842,8 +2844,10 @@ export default {
                 'As alterações não guardadas em {fileName} estão numa cópia de trabalho que falta ou não pôde ser lida neste computador, por isso o documento foi aberto tal como foi guardado pela última vez. São mantidas caso a cópia de trabalho seja encontrada num arranque posterior.',
             changedWhileClosedDescription:
                 '{fileName} foi alterado enquanto a aplicação estava fechada. As suas alterações não guardadas são mostradas na nova versão. Verifique se estão no lugar certo e use «Guardar como».',
+            earlierVersionShownDescription:
+                '{fileName} foi alterado enquanto a aplicação estava fechada. Está a ver a versão anterior com as suas alterações não guardadas, não o ficheiro novo. Para manter as suas alterações, use «Guardar como».',
             changesDoNotFitDescription:
-                '{fileName} foi alterado enquanto a aplicação estava fechada e as suas alterações não guardadas não correspondem às páginas, por isso não são mostradas. São mantidas. Para as recuperar, volte a colocar a versão anterior do ficheiro no seu lugar e reinicie a aplicação.',
+                '{fileName} foi alterado enquanto a aplicação estava fechada e não foi possível associar as suas alterações não guardadas às páginas, por isso não são mostradas. São mantidas em {path}. Para as recuperar, volte a colocar a versão anterior do ficheiro no seu lugar e reinicie a aplicação.',
         },
         settings: {
             load: 'Não foi possível carregar as definições',

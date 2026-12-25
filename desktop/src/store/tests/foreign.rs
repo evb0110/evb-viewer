@@ -153,7 +153,7 @@ fn a_described_version_is_judged_by_its_bytes() {
     let baseline = doc.snapshot().baseline.clone().unwrap();
     assert_eq!(witness::content_fact(&baseline), None);
     let content = witness::content_of_path(&path, ORIGINAL.len() as u64).unwrap();
-    doc.describe_opened(&content, None).unwrap();
+    doc.describe_opened(&content, None, None).unwrap();
     assert_eq!(
         doc.judge_destination().unwrap(),
         Destination::Same(baseline)
@@ -1385,5 +1385,60 @@ fn a_save_names_the_bytes_it_published() {
     assert!(
         matches!(&again, SaveResult::Saved { sha256: Some(second), .. } if *second == first),
         "{again:?}"
+    );
+}
+
+/// A start after a crash goes without a read only where the look that approved the file proves that nothing
+/// changed it since. A volume without file ids, a file changed just before that look, and one changed between
+/// it and the commit prove nothing.
+#[test]
+fn a_look_that_proves_nothing_costs_a_start_one_read() {
+    let mut outcomes = Vec::new();
+    for case in [
+        "proven",
+        "no id",
+        "just changed",
+        "changed before the commit",
+    ] {
+        let fixture = Fixture::new("foreign-look");
+        let path = fixture.file("a.pdf", ORIGINAL);
+        let length = ORIGINAL.len() as u64;
+        let content = witness::content_of_path(&path, length).unwrap();
+        if case != "just changed" {
+            hooks::let_time_pass();
+        }
+        if case == "no id" {
+            hooks::no_file_ids();
+        }
+        if case == "changed before the commit" {
+            let path = path.clone();
+            let mut is_done = false;
+            hooks::on("commit", move || {
+                if !std::mem::replace(&mut is_done, true) {
+                    // Into another step of the clock.
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    change_in_place(&path)?;
+                }
+                Ok(())
+            });
+        }
+        let mut doc = fixture.open_from(&path);
+        doc.describe_opened(&content, None, None).unwrap();
+        drop(doc);
+        let doc = fixture.reopen();
+        hooks::take_read();
+        let (found, _) = doc.judge_destination_to_show().unwrap();
+        let read = hooks::take_read();
+        hooks::clear();
+        outcomes.push((case, read / length, matches!(found, Destination::Same(_))));
+    }
+    assert_eq!(
+        outcomes,
+        [
+            ("proven", 0, true),
+            ("no id", 1, true),
+            ("just changed", 1, true),
+            ("changed before the commit", 1, false),
+        ]
     );
 }

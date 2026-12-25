@@ -26,6 +26,7 @@ use super::manifest::{
 use super::signed::{self, Protected};
 use super::{Store, StoreError, drill, fsio, publication, witness};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
@@ -243,6 +244,11 @@ pub struct DocumentDirectory {
     protected: Option<Protected>,
     /// Pairs of `(destination, kept_path)` produced when settling interrupted publishes (ED-24).
     kept_originals: Vec<KeptOriginal>,
+    /// The drafts file this process wrote or read last, by name, and the hash of its bytes.
+    drafts_seen: Option<(String, [u8; 32])>,
+    /// The `witness::approval` of every revision file as this process wrote or found it, by name. Only in
+    /// memory: the next process finds the files anew.
+    files_seen: BTreeMap<String, String>,
 }
 
 fn extension_of(name: &str) -> String {
@@ -279,6 +285,8 @@ impl DocumentDirectory {
             retained: BTreeSet::new(),
             leases: Leases::default(),
             kept_originals: Vec::new(),
+            drafts_seen: None,
+            files_seen: BTreeMap::new(),
         }
     }
 
@@ -319,18 +327,19 @@ impl DocumentDirectory {
         let created = (|| match init {
             Init::Destination(destination) | Init::Prepared(destination, _) => {
                 let destination = &fsio::resolve_destination(destination)?;
-                let baseline = publication::witness(destination, false)?.ok_or_else(|| {
+                let look = witness::Seen::at_path(destination)?.ok_or_else(|| {
                     StoreError::Invalid("the destination has no readable content".into())
                 })?;
                 let mut initial = Manifest {
                     destination: Some(destination.to_string_lossy().into_owned()),
-                    baseline: Some(baseline),
+                    baseline: Some(look.fact().into()),
                     destination_text_identity: Some(manifest::mint_text_identity()),
                     ..base
                 };
                 if let Init::Prepared(_, kind) = init {
                     initial.mark_prepared_open(kind);
                 }
+                initial.note_approval(look.lasting());
                 doc.commit_with(initial, true)
             }
             Init::Source {
@@ -498,6 +507,7 @@ impl DocumentDirectory {
                 fsio::sync_file(&file)?;
             }
         }
+        self.see_new_files();
         // 2. Delete what the manifest does not name, including drafts and temporary files of unfinished commits.
         // The copy of a takeover that was under way stays: it can be the only one.
         let mut keep = self.manifest.named_files();
@@ -509,10 +519,10 @@ impl DocumentDirectory {
         }
         self.leases.retire(keep, Vec::new());
         if let Some(drafts) = &self.manifest.drafts {
-            crate::bounded_json::from_slice::<serde::de::IgnoredAny>(&fs::read(
-                self.dir.join(drafts),
-            )?)
-            .map_err(unreadable_drafts)?;
+            let bytes = fs::read(self.dir.join(drafts))?;
+            crate::bounded_json::from_slice::<serde::de::IgnoredAny>(&bytes)
+                .map_err(unreadable_drafts)?;
+            self.drafts_seen = Some((drafts.clone(), Sha256::digest(&bytes).into()));
         }
         // 3. Settle a publish that was under way.
         self.resolve_pending()
@@ -538,6 +548,100 @@ impl DocumentDirectory {
         crate::bounded_json::from_slice(&fs::read(self.dir.join(name))?)
             .map(Some)
             .map_err(unreadable_drafts)
+    }
+
+    /// Whether the next start finds the unsaved work of this directory: the manifest, the working bytes
+    /// and the drafts, all read back from the disk. Another program can restore or remove any of them.
+    pub fn holds_unsaved_work(&self) -> bool {
+        let manifest = &self.manifest;
+        let recorded = fs::read(self.dir.join(MANIFEST_NAME))
+            .ok()
+            .and_then(|bytes| manifest::decode_bytes(&bytes).ok());
+        self.admit().is_ok()
+            && manifest.is_dirty()
+            && !manifest.is_unedited_prepared_open()
+            && recorded.is_some_and(|recorded| {
+                manifest::encode_bytes(&recorded) == manifest::encode_bytes(manifest)
+            })
+            && match (&manifest.current, &manifest.destination) {
+                (Some(current), _) => self.holds_revision(current).unwrap_or(false),
+                // The drafts belong to one version of the person's own file, as the next start judges it.
+                (None, Some(destination)) => {
+                    fsio::retry_windows(|| self.judge_destination())
+                        .is_ok_and(|found| matches!(found, publication::Destination::Same(_)))
+                        && fsio::retry_windows(|| File::open(destination)).is_ok()
+                }
+                (None, None) => false,
+            }
+            && manifest.drafts.as_ref().is_none_or(|name| {
+                self.drafts_seen.as_ref().is_some_and(|(seen, hash)| {
+                    seen == name
+                        && fs::read(self.dir.join(name))
+                            .is_ok_and(|bytes| Sha256::digest(&bytes).as_slice() == hash)
+                })
+            })
+    }
+
+    /// Whether the file of `revision` opens and still has the bytes this process knows. A file that nothing
+    /// changed is not read. One that was touched proves itself by its content, where the store noted that.
+    /// The next start opens the name, so another file may not have taken it meanwhile.
+    fn holds_revision(&self, revision: &Revision) -> io::Result<bool> {
+        let path = self.dir.join(&revision.file);
+        let file = fsio::retry_windows(|| File::open(&path))?;
+        if file.metadata()?.len() < revision.length {
+            return Ok(false);
+        }
+        let found = witness::approval_of_file(&file)?;
+        if self
+            .files_seen
+            .get(&revision.file)
+            .is_some_and(|seen| witness::proves_unchanged(seen, &found))
+            && witness::approval(&path)?.as_ref() == Some(&found)
+        {
+            return Ok(true);
+        }
+        let noted = revision.witness.as_deref();
+        let Some(content) = noted
+            .and_then(witness::content_fact)
+            .or_else(|| revision.taken_content())
+            .or_else(|| {
+                self.known_content()
+                    .filter(|_| witness::same(noted, self.manifest.baseline.as_deref()))
+            })
+        else {
+            return Ok(false);
+        };
+        let read = witness::read_unchanged(&path, |file, _| {
+            witness::content_of_file(file, revision.length)
+        })?;
+        Ok(read.is_some_and(|read| read == content))
+    }
+
+    /// Notes the revision files the manifest names now and did not name before. One it named before keeps
+    /// its note: an undo back to a file that another program changed must not approve the change.
+    fn see_new_files(&mut self) {
+        let files: BTreeSet<String> = self
+            .manifest
+            .history
+            .iter()
+            .filter_map(HistoryRevision::as_file)
+            .chain(&self.manifest.current)
+            .map(|revision| revision.file.clone())
+            .collect();
+        self.files_seen.retain(|name, _| files.contains(name));
+        for name in files {
+            if !self.files_seen.contains_key(&name) {
+                self.see_file(name);
+            }
+        }
+    }
+
+    /// Notes a revision file this process just wrote. Without a note only its content can prove it.
+    fn see_file(&mut self, name: String) {
+        match witness::approval(&self.dir.join(&name)) {
+            Ok(Some(approval)) => self.files_seen.insert(name, approval),
+            _ => self.files_seen.remove(&name),
+        };
     }
 
     pub fn state(&self) -> State {
@@ -668,6 +772,8 @@ impl DocumentDirectory {
                 file.write_all(bytes)?;
                 drill::point("s2-appended")?;
                 fsio::sync_file(&file)?;
+                drop(file);
+                self.see_file(extended.file.clone());
                 Revision {
                     text_identity: Some(text_identity),
                     ocr_applied: extended.ocr_applied,
@@ -678,6 +784,7 @@ impl DocumentDirectory {
                 let path = self.dir.join(&extended.file);
                 let file = open_rw(&path)?;
                 fsio::sync_file(&file)?;
+                self.see_file(extended.file.clone());
                 Revision {
                     text_identity: Some(text_identity),
                     ocr_applied: ocr_applied || extended.ocr_applied,
@@ -943,13 +1050,23 @@ impl DocumentDirectory {
         let path = self.dir.join(&current.file);
         if file_len(&path)? > current.length {
             open_rw(&path)?.set_len(current.length)?;
+            self.see_file(current.file.clone());
         }
         Ok(Some(current))
     }
 
     /// The destination holds the baseline's bytes under other metadata, `fact`. The revisions that hold
     /// those bytes keep naming them, and a baseline that names its content keeps that.
-    pub fn rebaseline(&mut self, mut fact: String) -> Result<(), StoreError> {
+    pub fn rebaseline(&mut self, fact: String) -> Result<(), StoreError> {
+        self.rebaseline_seen(fact, None)
+    }
+
+    /// As `rebaseline`, with the `witness::Seen::lasting` of the file whose bytes were compared.
+    pub fn rebaseline_seen(
+        &mut self,
+        mut fact: String,
+        lasting: Option<String>,
+    ) -> Result<(), StoreError> {
         self.admit()?;
         if witness::content_fact(&fact).is_none()
             && let Some(content) = self
@@ -979,6 +1096,7 @@ impl DocumentDirectory {
                 *witness = fact.clone();
             }
         }
+        next.note_approval(lasting);
         self.commit(next)
     }
 
@@ -987,10 +1105,11 @@ impl DocumentDirectory {
         &mut self,
         content: &str,
         pages: Option<&str>,
+        marks: Option<&str>,
     ) -> Result<(), StoreError> {
         self.admit()?;
         let mut next = self.manifest.clone();
-        next.describe_opened(content, pages);
+        next.describe_opened(content, pages, marks);
         self.commit(next)
     }
 
@@ -1073,6 +1192,28 @@ impl DocumentDirectory {
             return Ok(publication::Destination::Missing);
         };
         publication::judge(Path::new(path), baseline, self.original())
+    }
+
+    /// As `judge_destination`, to show the document after a crash. Where the system tells that nothing has
+    /// changed the file since it became the baseline, that settles it without a read; otherwise the file is
+    /// read once, and its `witness::Seen::lasting` comes along for `rebaseline_seen`. Neither is enough to
+    /// replace the file: a Save compares the bytes itself.
+    pub fn judge_destination_to_show(
+        &self,
+    ) -> io::Result<(publication::Destination, Option<String>)> {
+        let manifest = &self.manifest;
+        let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
+            return Ok((publication::Destination::Missing, None));
+        };
+        let path = Path::new(path);
+        if let Some(noted) = manifest.baseline_approval()
+            && let Some(found) = witness::approval(path)?
+            && witness::proves_unchanged(&found, noted)
+            && let Some(fact) = witness::approved_fact(&found)
+        {
+            return Ok((publication::Destination::Same(fact.into()), None));
+        }
+        publication::judge_to_show(path, baseline, self.original())
     }
 
     fn is_destination(&self, path: &Path) -> bool {
@@ -2281,6 +2422,7 @@ impl DocumentDirectory {
             failure = Some(error);
         }
         self.manifest = next;
+        self.see_new_files();
         if !initial {
             self.record_revision_change(&before);
         }
@@ -2328,7 +2470,7 @@ impl DocumentDirectory {
     }
 
     /// Writes the drafts a change leaves as a new file, for the change's manifest to name.
-    fn write_drafts(&self, after: DraftsAfter) -> Result<Option<String>, StoreError> {
+    fn write_drafts(&mut self, after: DraftsAfter) -> Result<Option<String>, StoreError> {
         match after {
             DraftsAfter::Keep => Ok(self.manifest.drafts.clone()),
             DraftsAfter::Clear | DraftsAfter::Replace(Value::Null) => Ok(None),
@@ -2343,6 +2485,7 @@ impl DocumentDirectory {
                     }
                     log::warn!("Unsaved edits were written with a sync error: {error}");
                 }
+                self.drafts_seen = Some((name.clone(), Sha256::digest(&bytes).into()));
                 Ok(Some(name))
             }
         }

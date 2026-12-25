@@ -320,7 +320,7 @@ fn file_of(root: &Path, id: &str) -> Option<String> {
 fn is_present(root: &Path, dir: &str, name: &str) -> bool {
     let path = root.join(dir).join(name);
     if dir == DOCUMENTS_DIR {
-        manifest::is_in(&path).unwrap_or(false) && inspection::document(&path).is_ok()
+        manifest::is_in(&path).unwrap_or(false) && matches!(inspection::document(&path), Ok(true))
     } else {
         inspection::window(&path).is_ok()
     }
@@ -858,6 +858,7 @@ fn prepare(
         checked
             .refused
             .iter()
+            .chain(&checked.changed)
             .map(|id| format!("{DOCUMENTS_DIR}/{id}")),
     );
     left.extend(

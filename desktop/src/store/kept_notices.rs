@@ -11,12 +11,14 @@
 //! over it, and the list does not say which. The record stays then, and the copy is told as an earlier
 //! version until it is dismissed here. So a copy dismissed in the old app can be told here once more.
 //!
-//! A key of an earlier build of this app is in lower case on macOS and Windows. It is found too.
+//! A key of an earlier build of this app is in lower case on macOS and Windows. It is found too, and the
+//! copy's name says which of two PDFs that differ only in case it is about. Where that does not help, both
+//! show the copy, until it is dismissed at one of them, and say that it can be of the other.
 use super::fsio;
 use crate::shell::catalog::Strings;
 use serde_json::{Map, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -31,6 +33,8 @@ pub enum KeptCause {
     FailedSave,
     /// The old app no longer lists it, so the reader may know of it already.
     Earlier,
+    /// It is a copy of `original` or of a PDF whose name differs from that only in case.
+    Unclear,
 }
 
 /// The earlier version of `original` that a Save kept beside it.
@@ -188,73 +192,105 @@ pub(super) fn earlier_key(path: &Path) -> String {
     folded(&resolved.to_string_lossy())
 }
 
+/// The file in `folder` that a key is about which ends in `name`, in whatever case, and has the copy
+/// `kept`. `None` where it can be one of several, or one that is gone.
+fn owner(folder: &Path, name: &str, kept: &str) -> Option<PathBuf> {
+    let is_named = |other: &str| folded(other) == folded(name);
+    // A save names the copy after its PDF.
+    let copied = Path::new(kept)
+        .file_name()
+        .and_then(|kept| copied_from(kept.to_str()?))
+        .filter(|copied| is_named(copied));
+    if let Some(found) = copied
+        .as_ref()
+        .and_then(|copied| fs::canonicalize(folder.join(copied)).ok())
+    {
+        return Some(found);
+    }
+    let mut there: BTreeSet<PathBuf> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| is_named(&entry.file_name().to_string_lossy()))
+        .filter_map(|entry| fs::canonicalize(entry.path()).ok())
+        .collect();
+    match (there.pop_first(), there.is_empty()) {
+        (None, _) => Some(folder.join(name)),
+        (one, true) if copied.is_none() => one,
+        _ => None,
+    }
+}
+
+/// Whether an entry is about a PDF.
+#[derive(Clone, Copy, PartialEq)]
+enum Claim {
+    Sure,
+    /// It can be about another whose name differs only in case.
+    Unclear,
+    No,
+}
+
 /// A PDF whose notices are looked for.
-struct Wanted<'a> {
-    path: &'a Path,
+struct Wanted {
     /// Its real path, while it is there.
     real: Option<PathBuf>,
+    folder: PathBuf,
+    name: String,
     key: String,
     /// The spellings its keys can have, folded.
     folded: [String; 2],
 }
 
-impl<'a> Wanted<'a> {
-    fn new(path: &'a Path) -> Self {
+impl Wanted {
+    fn new(path: &Path) -> Self {
         let key = normalize_key(path);
+        let real = fs::canonicalize(path).ok();
+        let whole = real.as_deref().unwrap_or(path);
+        let name = whole.file_name().unwrap_or_default();
         Self {
-            path,
-            real: fs::canonicalize(path).ok(),
+            folder: whole.parent().unwrap_or(whole).to_owned(),
+            name: name.to_string_lossy().into_owned(),
             folded: [folded(&key), plain(&earlier_key(path))],
+            real,
             key,
         }
     }
 
     /// Whether `pdf`, from a key, is this PDF, of which `kept` is a copy.
-    fn is(&self, pdf: &str, kept: &str) -> bool {
-        if pdf == self.key {
-            return true;
-        }
+    fn claim(&self, pdf: &str, kept: &str) -> Claim {
         if !self.folded.contains(&folded(&plain(pdf))) {
-            return false;
+            return Claim::No;
         }
-        // The key of the old app for another file, in a folder that minds case.
-        if fs::canonicalize(pdf).is_ok_and(|real| Some(real) != self.real)
-            && normalize_key(Path::new(pdf)) == pdf
-        {
-            return false;
-        }
-        // An earlier build's key has no case. The copy has: a save names it after its PDF.
-        match self.path.file_name().and_then(|name| {
-            let copied = copied_from(Path::new(kept).file_name()?.to_str()?)?;
-            (folded(&copied) == folded(name.to_str()?)).then_some(copied)
-        }) {
-            Some(copied) if Path::new(&copied).file_name() == self.path.file_name() => true,
-            Some(copied) => {
-                self.real.is_some()
-                    && fs::canonicalize(self.path.with_file_name(copied)).ok() == self.real
+        // A key with its case is exact. One without can be of an earlier build.
+        if folded(pdf) != pdf {
+            if pdf == self.key {
+                return Claim::Sure;
             }
-            None => !self.has_neighbour(),
+            if fs::canonicalize(pdf).is_ok_and(|real| Some(real) != self.real)
+                && normalize_key(Path::new(pdf)) == pdf
+            {
+                return Claim::No;
+            }
+        }
+        match owner(&self.folder, &self.name, kept) {
+            Some(owner) if fs::canonicalize(&owner).ok() == self.real => Claim::Sure,
+            Some(_) => Claim::No,
+            None => Claim::Unclear,
         }
     }
 
-    /// Whether the folder has another file whose name differs only in case.
-    fn has_neighbour(&self) -> bool {
-        let Some((folder, name)) = self.path.parent().zip(self.path.file_name()) else {
-            return false;
-        };
-        let name = folded(&name.to_string_lossy());
-        let mut entries = fs::read_dir(folder).into_iter().flatten().flatten();
-        entries.any(|entry| {
-            folded(&entry.file_name().to_string_lossy()) == name
-                && fs::canonicalize(entry.path()).ok() != self.real
-        })
-    }
-
-    /// The copies `notices` tells of this PDF.
+    /// The copies `notices` surely tells of this PDF.
     fn copies(&self, notices: &Notices) -> Vec<Copy> {
         let mut copies = copies(notices);
-        copies.retain(|copy| self.is(&copy.pdf, &copy.kept));
+        copies.retain(|copy| self.claim(&copy.pdf, &copy.kept) == Claim::Sure);
         copies
+    }
+
+    /// Takes out what `notices` tells of `kept` without saying of which PDF.
+    fn settle(&self, notices: &mut Notices, kept: &str) {
+        notices.retain(|key, copy| {
+            copy != kept || self.claim(parts(key, copy).0, copy) != Claim::Unclear
+        });
     }
 }
 
@@ -440,7 +476,8 @@ fn tell(notices: &mut Notices, wanted: &Wanted, mut told: Vec<Copy>) {
     notices.retain(|key, kept| {
         let (pdf, name) = parts(key, kept);
         let mut known = CAUSES.iter().chain(&RECORDS);
-        name.is_some_and(|name| !known.any(|(known, _)| *known == name)) || !wanted.is(pdf, kept)
+        name.is_some_and(|name| !known.any(|(known, _)| *known == name))
+            || wanted.claim(pdf, kept) != Claim::Sure
     });
     for copy in told {
         let pdf = wanted.key.clone();
@@ -458,6 +495,7 @@ pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
     let before = notices.clone();
     let wanted = Wanted::new(&notice.original);
     let kept = notice.kept.to_string_lossy().into_owned();
+    wanted.settle(&mut notices, &kept);
     let mut told = wanted.copies(&notices);
     if !told.iter().any(|copy| copy.kept == kept) {
         told.push(Copy {
@@ -472,6 +510,18 @@ pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
         return Ok(());
     }
     write_map(&file, &notices)
+}
+
+/// The key of `pdf`, from another list, here. A `lower` one can be about a file whose name has capitals, and
+/// stays lower where nobody can tell.
+fn key_here(pdf: &str, lower: bool, kept: &str) -> String {
+    let path = Path::new(pdf);
+    let place = path.parent().zip(path.file_name());
+    match place.filter(|_| lower) {
+        Some((folder, name)) => owner(folder, &name.to_string_lossy(), kept)
+            .map_or_else(|| folded(pdf), |owner| normalize_key(&owner)),
+        None => normalize_key(path),
+    }
 }
 
 /// Adds the notices in `from` to those of `profile`. `rename` gives a path its name here.
@@ -492,10 +542,10 @@ pub(super) fn merge(
             copy.held = Held::Own;
         }
         let mut pdf = rename(&copy.pdf);
-        if Path::new(&pdf).is_absolute() {
-            pdf = normalize_key(Path::new(&pdf));
-        }
         let kept = rename(&copy.kept);
+        if Path::new(&pdf).is_absolute() {
+            pdf = key_here(&pdf, folded(&copy.pdf) == copy.pdf, &kept);
+        }
         let known = copies(&notices);
         if !known
             .iter()
@@ -515,15 +565,17 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
     let Ok(notices) = read_map(&path(profile)) else {
         return Vec::new();
     };
-    Wanted::new(original)
-        .copies(&notices)
+    let wanted = Wanted::new(original);
+    copies(&notices)
         .into_iter()
-        .map(|copy| {
-            let cause = match copy.held {
-                Held::Left => KeptCause::Earlier,
-                Held::Plain | Held::Own => copy.cause,
+        .filter_map(|copy| {
+            let cause = match (wanted.claim(&copy.pdf, &copy.kept), copy.held) {
+                (Claim::No, _) => return None,
+                (Claim::Unclear, _) => KeptCause::Unclear,
+                (Claim::Sure, Held::Left) => KeptCause::Earlier,
+                (Claim::Sure, Held::Plain | Held::Own) => copy.cause,
             };
-            KeptOriginal::new(original, copy.kept.into(), cause)
+            Some(KeptOriginal::new(original, copy.kept.into(), cause))
         })
         .filter(|notice| fs::metadata(&notice.kept).is_ok())
         .collect()
@@ -539,6 +591,7 @@ pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
     let before = notices.clone();
     let wanted = Wanted::new(&notice.original);
     let kept = notice.kept.to_string_lossy();
+    wanted.settle(&mut notices, &kept);
     let mut told = wanted.copies(&notices);
     told.retain(|copy| copy.kept != kept);
     tell(&mut notices, &wanted, told);
@@ -556,6 +609,7 @@ pub fn format_notice(notice: &KeptOriginal, strings: &Strings) -> String {
             KeptCause::OtherProgram => "errors.file.recoveryKeptOriginal",
             KeptCause::FailedSave => "errors.file.failedSaveKeptOriginal",
             KeptCause::Earlier => "errors.file.earlierVersionKept",
+            KeptCause::Unclear => "errors.file.unclearVersionKept",
         })
         .replace("{path}", &display)
 }

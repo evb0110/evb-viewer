@@ -20,7 +20,7 @@ const ALREADY_EXISTS_UPLOAD_ERROR_PATTERN = /already_exists|asset (?:with|under)
 
 /** @typedef {(args: string[]) => string} TGitHubCliRunner */
 /** @typedef {(args: string[]) => Promise<string>} TAsyncGitHubCliRunner */
-/** @typedef {{assets?: Array<{digest?: unknown, name?: unknown}>}} IReleasePayload */
+/** @typedef {{assets?: Array<{digest?: unknown, name?: unknown, state?: unknown}>}} IReleasePayload */
 
 /** @param {string[]} args @returns {string} */
 function runGh(args) {
@@ -88,6 +88,33 @@ export async function getReleaseAssetDigests(repo, tag, runAsync = runGhAsync) {
         }
     }
     return digests;
+}
+
+/**
+ * A draft that is used again may hold files of an earlier try. They would be
+ * published with this release, so nothing goes on until a person removed them.
+ * @param {string} repo @param {string} tag @param {string[]} localNames @param {TAsyncGitHubCliRunner} runAsync
+ * @returns {Promise<Map<string, string | null>>}
+ */
+async function readOwnReleaseAssets(repo, tag, localNames, runAsync) {
+    /** @type {IReleasePayload} */
+    const release = JSON.parse(await runAsync(['release', 'view', tag, '--repo', repo, '--json', 'assets']));
+    const assets = (release.assets ?? []).flatMap(({ name, digest, state }) => (typeof name === 'string' ? [{ name, digest, state }] : []));
+    const foreign = assets.filter(({ name }) => !localNames.includes(name)).map(({ name }) => name);
+    if (foreign.length) {
+        throw new Error(
+            `GitHub release ${tag} has files that are not part of this release: ${foreign.join(', ')}. ` +
+                'Find out where they come from, delete them from the draft, then run the failed job again.',
+        );
+    }
+    const unfinished = assets.filter(({ state }) => typeof state === 'string' && state !== 'uploaded').map(({ name }) => name);
+    if (unfinished.length) {
+        throw new Error(
+            `GitHub release ${tag} has files that were not completely uploaded: ${unfinished.join(', ')}. ` +
+                'Delete them from the draft, then run the failed job again.',
+        );
+    }
+    return new Map(assets.map(({ name, digest }) => [name, parseSha256Digest(digest)]));
 }
 
 /** @param {string} repo @param {string} tag @param {string} assetName @param {string} temporaryRoot @param {TAsyncGitHubCliRunner} runAsync @returns {Promise<string>} */
@@ -242,7 +269,9 @@ async function uploadReleaseAssetWithRetry({ assetPath, repo, retryDelayMs, runA
 }
 
 /**
- * @param {{assetPaths?: string[], channel?: string | undefined, concurrency?: number, drill?: boolean, repo?: string, runAsync?: TAsyncGitHubCliRunner, tag?: string | undefined, uploadRetryDelayMs?: number | undefined}} options
+ * Leaves a release that holds exactly these files with exactly these bytes.
+ * With `verifyOnly` it changes nothing and fails instead.
+ * @param {{verifyOnly?: boolean, assetPaths?: string[], channel?: string | undefined, concurrency?: number, drill?: boolean, repo?: string, runAsync?: TAsyncGitHubCliRunner, tag?: string | undefined, uploadRetryDelayMs?: number | undefined}} options
  */
 export async function ensureGithubReleaseAssets({
     assetPaths,
@@ -253,6 +282,7 @@ export async function ensureGithubReleaseAssets({
     runAsync = runGhAsync,
     tag,
     uploadRetryDelayMs = DEFAULT_UPLOAD_RETRY_DELAY_MS,
+    verifyOnly = false,
 } = {}) {
     if (!repo) {
         throw new Error('GH_REPO is required when checking immutable release assets.');
@@ -273,13 +303,17 @@ export async function ensureGithubReleaseAssets({
         }
     }
 
-    const existingDigests = await getReleaseAssetDigests(repo, tag, runAsync);
+    const localNames = normalizedAssetPaths.map((assetPath) => path.basename(assetPath));
+    const existingDigests = await readOwnReleaseAssets(repo, tag, localNames, runAsync);
     const existingAssets = normalizedAssetPaths.filter((assetPath) => existingDigests.has(path.basename(assetPath)));
     // Dispatch largest installers first (LPT) so 156 MB / 146 MB assets never
     // wait behind small metadata files at the tail of the upload pool.
     const newAssets = normalizedAssetPaths
         .filter((assetPath) => !existingDigests.has(path.basename(assetPath)))
         .sort((left, right) => safeAssetSize(right) - safeAssetSize(left));
+    if (verifyOnly && newAssets.length > 0) {
+        throw new Error(`GitHub release ${tag} is missing ${newAssets.map((assetPath) => path.basename(assetPath)).join(', ')}`);
+    }
     const temporaryRoot = mkdtempSync(path.join(tmpdir(), 'evb-release-asset-'));
     try {
         /** @param {string} assetPath @param {string | null | undefined} digest @param {string} message */
@@ -309,7 +343,7 @@ export async function ensureGithubReleaseAssets({
                     tag,
                 });
             });
-            const uploadedDigests = await getReleaseAssetDigests(repo, tag, runAsync);
+            const uploadedDigests = await readOwnReleaseAssets(repo, tag, localNames, runAsync);
             await runWithConcurrency(newAssets, concurrency, async (assetPath) => {
                 const assetName = path.basename(assetPath);
                 if (!uploadedDigests.has(assetName)) {
@@ -331,14 +365,11 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve
 if (isMain) {
     try {
         const [tag, ...assetPaths] = process.argv.slice(2);
-        const drill = assetPaths.at(-1) === '--drill';
-        if (drill) {
-            assetPaths.pop();
-        }
         await ensureGithubReleaseAssets({
-            assetPaths,
-            drill,
+            assetPaths: assetPaths.filter((argument) => !argument.startsWith('--')),
+            drill: assetPaths.includes('--drill'),
             tag,
+            verifyOnly: assetPaths.includes('--verify-only'),
         });
     } catch (error) {
         console.error(getCliErrorMessage(error));
