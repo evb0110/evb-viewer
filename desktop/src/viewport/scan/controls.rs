@@ -25,12 +25,12 @@ use crate::{
         theme::{KeyboardControl as _, Theme},
     },
     ui::{
-        Badge, BadgeTone, BadgeVariant, CaretSide, Checkbox, CheckboxState, Disclosure,
-        Heading as _, IconButton, Menu, MenuAnchor, MenuChosen, MenuEntry, MenuItem, NumberChanged,
-        NumberCommitted, NumberField, NumberFieldConfig, Popover, PopoverAlign, PopoverSide,
-        SegmentOption, SegmentedControl, Select, SelectChanged, SelectOption, Slider,
-        SliderChanged, SliderRange, SliderReleased, TooltipExt as _, menu_layer, number_field,
-        popover, select, slider, tokens,
+        Badge, BadgeTone, BadgeVariant, CaretSide, Checkbox, CheckboxState, ControlStates as _,
+        Disclosure, Heading as _, Held, IconButton, Menu, MenuAnchor, MenuChosen, MenuEntry,
+        MenuItem, NumberChanged, NumberCommitted, NumberField, NumberFieldConfig, Popover,
+        PopoverAlign, PopoverSide, SegmentOption, SegmentedControl, Select, SelectChanged,
+        SelectOption, Slider, SliderChanged, SliderRange, SliderReleased, TooltipExt as _,
+        menu_layer, number_field, popover, select, slider, tokens,
     },
 };
 use gpui::{
@@ -1132,7 +1132,7 @@ fn auto_value_row(
                 .pr(s(tokens::SPACE_SM))
                 .gap(s(tokens::SPACE_XS))
                 .rounded_full()
-                .bg(theme.accent_soft)
+                .bg(theme.raised.on)
                 .text_color(theme.primary)
                 .child(
                     div()
@@ -1234,8 +1234,6 @@ fn placement_picker(
 ) -> AnyElement {
     let s = |v: f32| px(v * scale);
     let palette = crate::ui::contrast::palette(dark);
-    let primary_fg: Hsla = rgba(palette.primary_fg).into();
-    let hover_bg = theme.elevated;
     let is_open = pop.read(cx).is_open();
 
     let trigger_text = if mixed {
@@ -1271,7 +1269,7 @@ fn placement_picker(
         .when(disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
         .when(!disabled, |el| {
             el.keyboard_control(*theme)
-                .hover(move |st| st.bg(hover_bg))
+                .control_states(theme.raised, if is_open { Held::Open } else { Held::Off })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_, window, cx| {
                     pop_toggle.update(cx, |p, cx| p.toggle(window, cx));
@@ -1326,18 +1324,13 @@ fn placement_picker(
         } else {
             gpui::transparent_black()
         })
-        .bg(if ink_selected {
-            theme.accent_soft
-        } else {
-            gpui::transparent_black()
-        })
         .text_color(if ink_selected {
             theme.primary
         } else {
             theme.text
         })
         .keyboard_control(*theme)
-        .hover(move |st| st.bg(hover_bg))
+        .control_states(theme.raised, ink_selected)
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
             choose_ink(Alignment::Ink, window, cx);
@@ -1395,7 +1388,7 @@ fn placement_picker(
             let pop_cell = pop.clone();
             let choose_cell = on_choose.clone();
             let cell_label = strings.text(alignment_key(alignment)).to_owned();
-            let mut btn = IconButton::new(
+            let btn = IconButton::new(
                 SharedString::from(format!("{id_prefix}-anchor-{row_idx}-{col_idx}")),
                 alignment_icon(alignment),
                 cell_label,
@@ -1407,14 +1400,8 @@ fn placement_picker(
             .on_click(move |_, window, cx| {
                 choose_cell(alignment, window, cx);
                 pop_cell.update(cx, |p, cx| p.close(true, window, cx));
-            });
-            if is_selected {
-                btn = btn
-                    .bg(theme.primary)
-                    .icon_color(primary_fg)
-                    .hover_bg(theme.primary)
-                    .hover_fg(primary_fg);
-            }
+            })
+            .states(theme.raised);
             row_el = row_el.child(
                 div()
                     .debug_selector(move || format!("{id_prefix}-anchor-{row_idx}-{col_idx}"))
@@ -3587,7 +3574,7 @@ impl Viewer {
                     Some("ph:arrow-u-up-left"),
                     None,
                     theme.chrome,
-                    theme.hover,
+                    theme.raised.hover,
                     theme.text,
                     theme.strong_border,
                     wait.is_some(),
@@ -3652,10 +3639,7 @@ impl Viewer {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text)
                                     .keyboard_control(*theme)
-                                    .hover({
-                                        let hover = theme.hover;
-                                        move |st| st.bg(hover)
-                                    })
+                                    .control_states(theme.raised, false)
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default()
                                     })
@@ -3783,7 +3767,7 @@ impl Viewer {
                     .rounded(s(tokens::RADIUS_MD))
                     .border_1()
                     .border_color(theme.border)
-                    .bg(theme.accent_soft)
+                    .bg(theme.raised.on)
                     .child(
                         div()
                             .text_size(s(tokens::TEXT_SIZE_SECONDARY))
@@ -4426,7 +4410,6 @@ impl Viewer {
         let apply_bounds = handles.apply_scope_bounds.clone();
         let viewer_apply_menu = cx.entity();
         let apply_label = t("scanCleanup.settings.applyThisPageTo");
-        let apply_hover = theme.hover;
         let apply_trigger = div()
             .id("scan-page-apply-scope-btn")
             .debug_selector(|| "scan-page-apply-scope-btn".into())
@@ -4461,7 +4444,14 @@ impl Viewer {
                     .app_tooltip(wait, ""),
                 None => el
                     .keyboard_control(*theme)
-                    .hover(move |st| st.bg(apply_hover))
+                    .control_states(
+                        theme.raised,
+                        if apply_menu_open {
+                            Held::Open
+                        } else {
+                            Held::Off
+                        },
+                    )
                     .on_click(move |_, window, cx| {
                         viewer_apply_menu.update(cx, |viewer, cx| {
                             viewer.scan_open_apply_scope_menu(window, cx);
@@ -4536,8 +4526,8 @@ impl Viewer {
                 clean_pages_label,
                 Some("ph:play"),
                 None,
-                theme.accent_soft,
-                theme.selected,
+                theme.raised.on,
+                theme.raised.on_hover,
                 theme.primary,
                 gpui::transparent_black(),
                 !can_clean_selection,
@@ -4557,7 +4547,7 @@ impl Viewer {
                     Some("ph:arrow-u-up-left"),
                     None,
                     gpui::transparent_black(),
-                    theme.hover,
+                    theme.raised.hover,
                     theme.text,
                     gpui::transparent_black(),
                     wait.is_some(),
@@ -4623,7 +4613,6 @@ impl Viewer {
                     .text(findings::answer_label_key(answer, record, size_review))
                     .to_owned();
                 let viewer_ans = cx.entity();
-                let hover_bg = theme.hover;
                 actions_row = actions_row.child(
                     div()
                         .id(SharedString::from(format!(
@@ -4649,7 +4638,7 @@ impl Viewer {
                                 .app_tooltip(wait, ""),
                             None => el
                                 .keyboard_control(*theme)
-                                .hover(move |st| st.bg(hover_bg))
+                                .control_states(theme.raised, false)
                                 .on_click(move |_, window, cx| {
                                     viewer_ans.update(cx, |viewer, cx| {
                                         viewer.scan_apply_finding_answer(answer, window, cx);

@@ -13,6 +13,7 @@
 //! marked as updating, and a preview of other choices, bytes or detection never replaces a newer one.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     ocr::session::fill,
     scan::{
@@ -1129,7 +1130,6 @@ impl Viewer {
         let can_run = !loading && self.scan_has_included_page(cx);
         let back_label = strings.text("common.back").to_owned();
         let title_text = strings.text("scanCleanup.workspaceTitle").to_owned();
-        let hover_bg = theme.hover;
 
         // Left zone: Back button + serif display title (matches Stable's
         // `ScanCleanupToolbar.vue`; Undo/Redo remain on keyboard and Edit menu).
@@ -1161,7 +1161,7 @@ impl Viewer {
                     .text_color(theme.text)
                     .map(crate::ui::navigation_cursor)
                     .keyboard_control(*theme)
-                    .hover(move |st| st.bg(hover_bg))
+                    .control_states(theme.bar, false)
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
                     })
@@ -1230,7 +1230,6 @@ impl Viewer {
                 None => detail_text.clone(),
             };
             let trigger_pop = pop_entity.clone();
-            let trigger_hover = theme.hover;
             let trigger = div()
                 .id("scan-status")
                 .debug_selector(|| "scan-status".into())
@@ -1244,7 +1243,7 @@ impl Viewer {
                 .rounded(s(tokens::CONTROL_RADIUS))
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .hover(move |st| st.bg(trigger_hover))
+                .control_states(theme.bar, false)
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                     window.prevent_default()
                 })
@@ -1575,7 +1574,7 @@ impl Viewer {
                     .text_color(theme.strong)
                     .whitespace_nowrap()
                     .keyboard_control(*theme)
-                    .hover(move |st| st.bg(hover_bg))
+                    .control_states(theme.bar, false)
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
                     })
@@ -4016,7 +4015,7 @@ mod tests {
         assert_eq!(bg_off, gpui::transparent_black());
         assert_eq!(fg_off, light.muted);
         let (bg_on, fg_on) = rail::needs_review_button_colors(&light, true);
-        assert_eq!(bg_on, light.accent_soft);
+        assert_eq!(bg_on, light.bar.on);
         assert_eq!(fg_on, light.primary);
 
         let _ = std::fs::remove_dir_all(dir);
@@ -4917,12 +4916,12 @@ mod tests {
         let light = Theme::new(false);
         assert_eq!(
             rail::needs_review_button_colors(&light, true),
-            (light.accent_soft, light.primary)
+            (light.bar.on, light.primary)
         );
         let dark = Theme::new(true);
         assert_eq!(
             rail::needs_review_button_colors(&dark, true),
-            (dark.accent_soft, dark.primary)
+            (dark.bar.on, dark.primary)
         );
 
         let (dir, view, cx) =
