@@ -476,10 +476,10 @@ export default {
         completedPartialTitle: 'Ausgewählte Seiten bereinigt',
         choicesNotStored: {
             title: 'Diese Bereinigungseinstellungen werden nicht gespeichert',
-            fileChanged: 'Die Datei wurde nach dem Öffnen geändert. Ihre Einstellungen gelten, bis Sie sie schließen.',
+            fileChanged: 'Die Datei wurde nach dem Öffnen geändert. Ihre Einstellungen gelten, bis Sie die Datei schließen.',
             tooManyPages:
                 'Einstellungen für mehr als {max} Seiten können nicht gespeichert werden. Sie gelten, bis Sie die Datei schließen.',
-            failed: 'Die Einstellungsdatei konnte nicht geschrieben werden. Ihre Einstellungen gelten, bis Sie die Datei schließen.',
+            failed: 'Diese Einstellungen konnten nicht gespeichert werden. Sie gelten, bis Sie das Dokument schließen.',
         },
         notSavedYet: 'Noch nicht gespeichert.',
         openResultFailed: 'Das bereinigte PDF konnte nicht geöffnet werden',
