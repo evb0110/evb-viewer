@@ -104,6 +104,28 @@ fn read_directory(data: &[u8]) -> Result<(Vec<File>, Vec<usize>)> {
     }
     Ok((files, pages))
 }
+
+fn pages_by_name(files: &[File]) -> BTreeMap<&str, usize> {
+    let mut names = BTreeMap::new();
+    let mut titles = Vec::new();
+    for file in files {
+        let Some(page) = file.page_number else {
+            continue;
+        };
+        names.insert(file.id.as_str(), page);
+        if !file.name.is_empty() {
+            names.entry(file.name.as_str()).or_insert(page);
+        }
+        if !file.title.is_empty() {
+            titles.push((file.title.as_str(), page));
+        }
+    }
+    for (title, page) in titles {
+        names.entry(title).or_insert(page);
+    }
+    names
+}
+
 fn be24(b: &[u8]) -> usize {
     u32::from_be_bytes([0, b[0], b[1], b[2]]) as usize
 }
@@ -192,6 +214,12 @@ fn parse_document(data: &[u8]) -> Result<DjVuDocument> {
 }
 
 impl Document {
+    /// The page numbers, counted from 1, that a bookmark's `#name` can mean. A page's id wins over
+    /// another page's file name, and both over a page title.
+    pub fn pages_by_name(&self) -> BTreeMap<&str, usize> {
+        pages_by_name(&self.files)
+    }
+
     fn legacy(data: &[u8], mut directory: &[u8]) -> Result<Self> {
         let mut files = vec![];
         let mut pages = vec![];
@@ -299,7 +327,10 @@ impl Document {
         let outline = if let Some(doc) = &source {
             doc.bookmarks().to_vec()
         } else {
-            chunk(b"NAVM").map(outline).transpose()?.unwrap_or_default()
+            // The pages can be read without a table of contents, so a damaged one counts as none.
+            chunk(b"NAVM")
+                .and_then(|data| outline(data).ok())
+                .unwrap_or_default()
         };
         let mut shared_metadata = Vec::new();
         for c in &form.chunks {
@@ -429,7 +460,7 @@ impl Document {
     ) -> Result<BTreeMap<String, String>> {
         let mut values = BTreeMap::new();
         for (id, raw) in &self.shared_metadata {
-            merge_annotation(&mut values, id, raw)?;
+            merge_annotation(&mut values, id, raw);
         }
         if self.source.is_none() {
             if let Some(file) = self.files.iter().find(|f| f.kind == "shared-anno") {
@@ -439,7 +470,7 @@ impl Document {
                     return Err(Error::Invalid("Invalid shared annotation"));
                 }
                 for chunk in form.chunks {
-                    merge_annotation(&mut values, &chunk.id, chunk.data)?;
+                    merge_annotation(&mut values, &chunk.id, chunk.data);
                 }
             }
         }
@@ -447,7 +478,7 @@ impl Document {
             let page = self.page(1, read)?;
             for id in [b"METa", b"METz", b"ANTa", b"ANTz"] {
                 for raw in page.all_chunks(id) {
-                    merge_annotation(&mut values, id, raw)?;
+                    merge_annotation(&mut values, id, raw);
                 }
             }
         }
@@ -455,18 +486,21 @@ impl Document {
     }
 }
 
-fn merge_annotation(values: &mut BTreeMap<String, String>, id: &[u8; 4], raw: &[u8]) -> Result<()> {
+/// Title, author and the like never stop a conversion: a chunk that cannot be unpacked says nothing.
+fn merge_annotation(values: &mut BTreeMap<String, String>, id: &[u8; 4], raw: &[u8]) {
     let decoded;
     let payload = match id {
         b"ANTa" | b"METa" => raw,
         b"ANTz" | b"METz" => {
-            decoded = bzz_decode(raw)?;
+            let Ok(unpacked) = bzz_decode(raw) else {
+                return;
+            };
+            decoded = unpacked;
             &decoded
         }
-        _ => return Ok(()),
+        _ => return,
     };
     merge_metadata(values, payload);
-    Ok(())
 }
 
 fn decode_lenient_text(bytes: &[u8]) -> String {

@@ -129,7 +129,7 @@ pub(super) fn decode_image_with_pool(
     let mut layout = LayoutState::new(image_height);
 
     // Main decode loop — capped to prevent infinite spin when ZP input is exhausted
-    let max_sym_px = MAX_PAGE_SYMBOL_WORK;
+    let max_sym_px = page_symbol_budget(page_size);
     let mut record_count = 0usize;
     let max_records = page_record_budget(page_size);
     loop {
@@ -366,8 +366,27 @@ pub(super) fn decode_image_with_pool(
                 bm.recycle_into(pool);
             }
 
-            // 9 — required-dict-or-reset (already consumed in preamble; ignore here)
-            9 => {}
+            // 9 — the preamble took the required dictionary, so this is a reset. DjVuLibre
+            // writes one whenever its number contexts pass 20,000 nodes.
+            9 => {
+                for ctx in [
+                    &mut record_type_ctx,
+                    &mut image_size_ctx,
+                    &mut symbol_width_ctx,
+                    &mut symbol_height_ctx,
+                    &mut inherit_dict_size_ctx,
+                    &mut symbol_index_ctx,
+                    &mut symbol_width_diff_ctx,
+                    &mut symbol_height_diff_ctx,
+                    &mut horiz_abs_loc_ctx,
+                    &mut vert_abs_loc_ctx,
+                    &mut comment_length_ctx,
+                    &mut comment_octet_ctx,
+                ] {
+                    ctx.reset();
+                }
+                coord_ctx.reset_numbers();
+            }
 
             // 10 — comment: skip bytes
             10 => {
@@ -481,7 +500,7 @@ pub(super) fn decode_image_indexed_with_pool(
     let mut layout = LayoutState::new(image_height);
     let mut blit_count: i32 = 0;
 
-    let max_sym_px = MAX_PAGE_SYMBOL_WORK;
+    let max_sym_px = page_symbol_budget(page_size);
     let mut record_count = 0usize;
     let max_records = page_record_budget(page_size);
     loop {
@@ -716,7 +735,25 @@ pub(super) fn decode_image_indexed_with_pool(
                 blit_count += 1;
                 bm.recycle_into(pool);
             }
-            9 => {}
+            9 => {
+                for ctx in [
+                    &mut record_type_ctx,
+                    &mut image_size_ctx,
+                    &mut symbol_width_ctx,
+                    &mut symbol_height_ctx,
+                    &mut inherit_dict_size_ctx,
+                    &mut symbol_index_ctx,
+                    &mut symbol_width_diff_ctx,
+                    &mut symbol_height_diff_ctx,
+                    &mut horiz_abs_loc_ctx,
+                    &mut vert_abs_loc_ctx,
+                    &mut comment_length_ctx,
+                    &mut comment_octet_ctx,
+                ] {
+                    ctx.reset();
+                }
+                coord_ctx.reset_numbers();
+            }
             10 => {
                 let length = decode_num(&mut zp, &mut comment_length_ctx, 0, 262142) as usize;
                 record_count += length;

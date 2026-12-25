@@ -54,8 +54,8 @@ pub(crate) const MAX_TOTAL_SYMBOL_PIXELS: usize = 256 * 1024 * 1024;
 // with `ImageTooLarge`. Any stream that passed the old 16 MP pixel cap still passes.
 //
 // Native builds take pages up to 160 MP (600 DPI A3 is 70 MP). The direct
-// allowance grows with the page limit; a refinement pixel costs more units, so
-// refinement stays at 16 MP. wasm32 keeps the 64 MP limits.
+// allowance grows with the page limit, and refinement with the page itself, see
+// `page_symbol_budget`. wasm32 keeps the 64 MP limits.
 pub(crate) const MAX_PAGE_PIXELS: usize = if cfg!(target_arch = "wasm32") {
     64 * 1024 * 1024
 } else {
@@ -71,6 +71,13 @@ pub(crate) const REFINE_PIXEL_WORK: usize = if cfg!(target_arch = "wasm32") { 4 
 pub(super) const MAX_TOTAL_BLIT_PIXELS: usize = 256 * 1024 * 1024; // 256 MP total blit work — prevents type-7 DoS
 pub(super) const MAX_RECORDS: usize = 65_536; // 64 K records per stream — prevents DoS via record-loop spin on exhausted ZP input
 
+/// Record limit of one shared dictionary stream. A comment octet costs one record.
+///
+/// A dictionary holds one record per symbol, and a long bundle can share more
+/// than 64 K of them. The stream has no page size to scale by and equal small
+/// symbols shrink to a few bytes, so the limit is fixed.
+pub(super) const MAX_DICT_RECORDS: usize = 1 << 20;
+
 /// Record budget of one page stream. A comment octet costs one record.
 ///
 /// ZP decodes a skewed record type from a fraction of a bit, so a stream of
@@ -83,6 +90,22 @@ pub(super) const MAX_RECORDS: usize = 65_536; // 64 K records per stream — pre
 /// pages get no more records than that.
 pub(super) fn page_record_budget(page_pixels: usize) -> usize {
     MAX_RECORDS + page_pixels.min(64 * 1024 * 1024) / 4
+}
+
+/// Work units one page stream may spend on decoding symbols.
+///
+/// Every page gets [`MAX_PAGE_SYMBOL_WORK`], of which refinement can use 16 MP.
+/// An encoder that matches shapes refines most of the ink of a text page, and the
+/// boxes around that ink approach the page area, so a larger native page may
+/// refine every one of its pixels once. The size comes from the stream header; a
+/// stream that ends early still stops at [`ZP_EOF_SLACK_BYTES`]. wasm32 keeps the
+/// fixed limit.
+pub(super) fn page_symbol_budget(page_pixels: usize) -> usize {
+    if cfg!(target_arch = "wasm32") {
+        MAX_PAGE_SYMBOL_WORK
+    } else {
+        MAX_PAGE_SYMBOL_WORK.max(page_pixels.saturating_mul(REFINE_PIXEL_WORK))
+    }
 }
 
 /// Check that decoding a `w × h` symbol won't exceed per-symbol or stream-total budgets.

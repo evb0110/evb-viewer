@@ -51,3 +51,9 @@ back from the PDF.
 3.5.30 `cjb2 -dpi 300` of a 1500 by 1500 bitonal page with 3 by 3 dots on a
 5-pixel pitch. Its single JB2 stream holds 90,001 records, more than the
 65,536 the upstream decoder accepts, as dense 400 DPI scans do.
+
+`limits/refined-jb2-symbols.djvu` is not part of the corpus either. It is a 9030
+by 3000 bitonal page with three 3000-pixel frames, encoded with djvu-rs 0.46.0
+(`encode_jb2_dict_with_blits_refined`, its own work limit lifted). Two frames are
+refined from the first, 18 million refined pixels, more than the 16 million the
+upstream decoder accepts, as large text pages with matched shapes have.

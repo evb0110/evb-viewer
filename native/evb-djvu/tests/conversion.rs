@@ -14,6 +14,8 @@ const PHOTO: &[u8] = include_bytes!("../../../tests/fixtures/djvu/sources/photo-
 const LAYERED: &[u8] = include_bytes!("../../../tests/fixtures/djvu/sources/layered.djvu");
 const INDIRECT: &[u8] = include_bytes!("../../../tests/fixtures/djvu/sources/indirect/index.djvu");
 const DENSE: &[u8] = include_bytes!("../../../tests/fixtures/djvu/limits/dense-jb2-records.djvu");
+const REFINED: &[u8] =
+    include_bytes!("../../../tests/fixtures/djvu/limits/refined-jb2-symbols.djvu");
 
 fn compact() -> ConversionOptions {
     ConversionOptions {
@@ -285,6 +287,86 @@ fn unicode_source_metadata_survives_the_pdf_round_trip() {
     }
 }
 
+/// The indirect book with these bookmarks.
+fn with_outline(tree: &[u8]) -> Vec<u8> {
+    let payload = djvu_rs::bzz_encode::bzz_encode(tree);
+    let mut index = INDIRECT.to_vec();
+    if !index.len().is_multiple_of(2) {
+        index.push(0);
+    }
+    index.extend_from_slice(b"NAVM");
+    index.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    index.extend(payload);
+    let length = (index.len() - 12) as u32;
+    index[8..12].copy_from_slice(&length.to_be_bytes());
+    index
+}
+
+#[test]
+fn a_bookmark_can_name_a_page_by_its_title() {
+    // The second page is titled "1", which is not the file's first page.
+    let mut directory = vec![0; 6];
+    directory.extend([0x41, 0x41]);
+    directory.extend(b"low-dpi.djvu\0iv\0high-dpi.djvu\x001\0");
+    let mut outline = vec![0, 3];
+    for (title, url) in [
+        ("Preface", "#iv"),
+        ("Start", "#1"),
+        ("By id", "#low-dpi.djvu"),
+    ] {
+        outline.push(0);
+        for text in [title, url] {
+            outline.extend([0, 0, text.len() as u8]);
+            outline.extend(text.as_bytes());
+        }
+    }
+    let mut index = b"AT&TFORM\0\0\0\0DJVM".to_vec();
+    let mut chunk = |name: &[u8], head: &[u8], packed: &[u8]| {
+        if !index.len().is_multiple_of(2) {
+            index.push(0);
+        }
+        index.extend(name);
+        index.extend(((head.len() + packed.len()) as u32).to_be_bytes());
+        index.extend(head);
+        index.extend(packed);
+    };
+    chunk(
+        b"DIRM",
+        &[1, 0, 2],
+        &djvu_rs::bzz_encode::bzz_encode(&directory),
+    );
+    chunk(b"NAVM", &[], &djvu_rs::bzz_encode::bzz_encode(&outline));
+    let length = (index.len() - 12) as u32;
+    index[8..12].copy_from_slice(&length.to_be_bytes());
+    let dir = std::path::Path::new("../../tests/fixtures/djvu/sources/indirect");
+    let result = convert_with_resolver(
+        &index,
+        &compact(),
+        |id| Ok(fs::read(dir.join(id))?),
+        |_, _| true,
+    )
+    .unwrap();
+    let pdf = read(&result.pdf);
+    let pages = pdf.get_pages();
+    let root = dictionary(&pdf, reference(pdf.catalog().unwrap(), b"Outlines"));
+    let mut item = dictionary(&pdf, reference(root, b"First"));
+    let mut targets = Vec::new();
+    loop {
+        let place = item
+            .get(b"Dest")
+            .ok()
+            .map(|dest| dest.as_array().unwrap()[0].as_reference().unwrap());
+        targets.push(
+            place
+                .and_then(|id| pages.iter().find(|(_, page)| **page == id))
+                .map(|(n, _)| *n),
+        );
+        let Ok(next) = item.get(b"Next") else { break };
+        item = dictionary(&pdf, next.as_reference().unwrap());
+    }
+    assert_eq!(targets, [Some(1), Some(2), Some(1)]);
+}
+
 #[test]
 fn nested_indirect_outline_keeps_a_heading_without_a_selected_destination() {
     let mut tree = vec![0, 2];
@@ -298,16 +380,7 @@ fn nested_indirect_outline_keeps_a_heading_without_a_selected_destination() {
             tree.extend_from_slice(text.as_bytes());
         }
     }
-    let payload = djvu_rs::bzz_encode::bzz_encode(&tree);
-    let mut index = INDIRECT.to_vec();
-    if !index.len().is_multiple_of(2) {
-        index.push(0);
-    }
-    index.extend_from_slice(b"NAVM");
-    index.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    index.extend(payload);
-    let length = (index.len() - 12) as u32;
-    index[8..12].copy_from_slice(&length.to_be_bytes());
+    let index = with_outline(&tree);
     let dir = std::path::Path::new("../../tests/fixtures/djvu/sources/indirect");
     let result = convert_with_resolver(
         &index,
@@ -338,6 +411,60 @@ fn nested_indirect_outline_keeps_a_heading_without_a_selected_destination() {
             .unwrap(),
         pdf.get_pages()[&1]
     );
+}
+
+#[test]
+fn bookmarks_open_the_web_addresses_they_had() {
+    let bookmarks = [
+        ("https://example.org/a(b", true),
+        ("MAILTO:reader@example.org", true),
+        ("file:///x", false),
+        ("javascript:x", false),
+        ("chapter", false),
+    ];
+    let mut tree = vec![0, bookmarks.len() as u8];
+    for (url, _) in bookmarks {
+        tree.push(0);
+        for text in ["Title", url] {
+            tree.extend_from_slice(&[0, 0, text.len() as u8]);
+            tree.extend_from_slice(text.as_bytes());
+        }
+    }
+    let dir = std::path::Path::new("../../tests/fixtures/djvu/sources/indirect");
+    let result = convert_with_resolver(
+        &with_outline(&tree),
+        &compact(),
+        |id| Ok(fs::read(dir.join(id))?),
+        |_, _| true,
+    )
+    .unwrap();
+    let pdf = read(&result.pdf);
+    let root = dictionary(&pdf, reference(pdf.catalog().unwrap(), b"Outlines"));
+    let mut next = root.get(b"First").ok();
+    for (url, opens) in bookmarks {
+        let item = dictionary(&pdf, next.unwrap().as_reference().unwrap());
+        let address = item.get(b"A").ok().map(|action| {
+            let action = action.as_dict().unwrap();
+            assert_eq!(action.get(b"S").unwrap().as_name().unwrap(), b"URI");
+            action.get(b"URI").unwrap().as_str().unwrap()
+        });
+        assert_eq!(address, opens.then_some(url.as_bytes()), "{url}");
+        assert!(item.get(b"Dest").is_err());
+        next = item.get(b"Next").ok();
+    }
+    assert!(next.is_none());
+}
+
+#[test]
+fn a_damaged_table_of_contents_leaves_the_pages_of_an_indirect_book() {
+    let entry = b"\0\0\0\x05Title\0\0\x0d#low-dpi.djvu";
+    let sound = [&[0, 1], entry.as_slice()].concat();
+    let cut_off = &sound[..8];
+    let one_too_many = [&[0, 2], entry.as_slice()].concat();
+    for (tree, entries) in [(&sound[..], 1), (cut_off, 0), (&one_too_many[..], 0)] {
+        let book = evb_djvu::Document::open(&with_outline(tree)).unwrap();
+        assert_eq!((book.page_count, book.outline.len()), (2, entries));
+    }
 }
 
 #[test]
@@ -587,6 +714,31 @@ fn distinct_bibliographic_fields_stay_separate_and_subject_wins_in_pdf() {
     }
 }
 
+/// The damaged chunk holds only the title and author, so the pages still convert.
+#[test]
+fn a_damaged_annotation_chunk_does_not_stop_the_conversion() {
+    for id in [b"ANTz", b"METz"] {
+        let mut input = append_anta(PHOTO, r#"(metadata (Title "Kept"))"#);
+        if !input.len().is_multiple_of(2) {
+            input.push(0);
+        }
+        input.extend_from_slice(id);
+        input.extend_from_slice(&2u32.to_be_bytes());
+        // Zeroes, as a lost disk block leaves them, name a block size above the limit.
+        input.extend_from_slice(&[0, 0]);
+        let length = (input.len() - 12) as u32;
+        input[8..12].copy_from_slice(&length.to_be_bytes());
+
+        let pdf = read(&convert(&input, &compact(), |_, _| true).unwrap().pdf);
+        assert_eq!(pdf.get_pages().len(), 1);
+        let info = dictionary(&pdf, reference(&pdf.trailer, b"Info"));
+        assert_eq!(
+            decode_text_string(info.get(b"Title").unwrap()).unwrap(),
+            "Kept"
+        );
+    }
+}
+
 #[test]
 fn dense_jb2_page_over_64k_records_keeps_every_dot() {
     // DjVuLibre cjb2 writes 90,001 records for 3 x 3 dots on a 5 px pitch.
@@ -604,4 +756,24 @@ fn dense_jb2_page_over_64k_records_keeps_every_dot() {
     }
     let pdf = read(&convert(DENSE, &compact(), |_, _| true).unwrap().pdf);
     assert_eq!(pdf.get_pages().len(), 1);
+}
+
+#[test]
+fn large_jb2_page_of_refined_symbols_keeps_every_line() {
+    // Three 3000 px frames, two of them refined from the first: 18 million refined
+    // pixels, over the 16 million every page may have, on a page of 27 million.
+    let mut doc = evb_djvu::Document::open(REFINED).unwrap();
+    let page = doc.page(1, |_| unreachable!()).unwrap();
+    let options = RenderOptions {
+        mode: Mode::Mask,
+        ..Default::default()
+    };
+    let mask = render(page, &options).unwrap().unwrap();
+    assert_eq!((mask.width, mask.height), (9030, 3000));
+    for (i, pixel) in mask.bytes.chunks_exact(3).enumerate() {
+        let (frame, x, y) = (i % 9030 / 3010, i % 3010, i / 9030);
+        let line = x < 3000 && (x < 3 || y < 3 || x >= 2997 || y >= 2997);
+        let gap = y == 0 && x == 100 + frame;
+        assert_eq!(pixel[0] == 0, line && !gap, "pixel {i}");
+    }
 }

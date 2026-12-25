@@ -50,33 +50,23 @@ fn flat(rgb: &[u8]) -> bool {
         }
     }
     let total = (rgb.len() / 3) as u64;
-    nonwhite * 500 <= total || (low >= 220 && high - low <= 20 && colored * 50 <= total)
+    (nonwhite * 500 <= total && low >= 200)
+        || (low >= 220 && high - low <= 20 && colored * 50 <= total)
 }
 
+/// Whether a visible share of the ink has a colour. The mask is drawn black, so
+/// an average over all ink would hide a few coloured words among black text.
 fn colored_ink(rgb: &[u8]) -> bool {
-    let (mut nonwhite, mut colored, mut weight) = (0u64, 0u64, 0u64);
-    let mut sums = [0u64; 3];
+    let (mut ink, mut colored) = (0u64, 0u64);
     for c in rgb.chunks_exact(3) {
         let min = c[0].min(c[1]).min(c[2]);
         let max = c[0].max(c[1]).max(c[2]);
         if min < 245 {
-            nonwhite += 1;
-            colored += u64::from(max - min > 12);
-        }
-        if max < 230 {
-            let w = u64::from(255 - max);
-            weight += w;
-            for (sum, &v) in sums.iter_mut().zip(c) {
-                *sum += u64::from(v) * w;
-            }
+            ink += 1;
+            colored += u64::from(max >= 80 && max - min > 24);
         }
     }
-    if weight == 0 || colored * 20 <= nonwhite {
-        return false;
-    }
-    let [r, g, b] = sums.map(|v| (v + weight / 2) / weight);
-    let max = r.max(g).max(b);
-    max >= 80 && max - r.min(g).min(b) > 24
+    colored * 100 > ink
 }
 
 fn layer(page: &DjVuPage, mode: Mode) -> Result<Option<Raster>> {
@@ -236,5 +226,38 @@ impl Page {
             images,
             text,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn samples(parts: &[(usize, [u8; 3])]) -> Vec<u8> {
+        parts
+            .iter()
+            .flat_map(|&(count, color)| color.repeat(count))
+            .collect()
+    }
+
+    #[test]
+    fn a_few_coloured_words_keep_their_colour_among_black_ones() {
+        let black = [10, 10, 10];
+        for color in [[200, 30, 30], [230, 20, 20], [30, 50, 180]] {
+            assert!(colored_ink(&samples(&[(900, black), (100, color)])));
+        }
+        assert!(!colored_ink(&samples(&[(1000, black)])));
+        // Brown-black ink of an old book is black text.
+        assert!(!colored_ink(&samples(&[(1000, [60, 40, 30])])));
+        // Compression noise.
+        assert!(!colored_ink(&samples(&[(995, black), (5, [120, 60, 60])])));
+    }
+
+    #[test]
+    fn a_small_stamp_keeps_the_background() {
+        let white = [255; 3];
+        let page = |mark| samples(&[(500 * 700 - 400, white), (400, mark)]);
+        assert!(!flat(&page([40, 60, 160])));
+        assert!(flat(&page([225, 225, 220])));
     }
 }

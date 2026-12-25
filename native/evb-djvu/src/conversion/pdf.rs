@@ -223,6 +223,14 @@ impl<W: Write> Pdf<W> {
             });
             if let Some(&target) = number.and_then(|n| self.targets.get(&n)) {
                 item.set("Dest", vec![Object::Reference(target), "Fit".into()]);
+            } else if is_web_address(&node.url) {
+                item.set(
+                    "A",
+                    dictionary! {
+                        "S" => "URI",
+                        "URI" => Object::string_literal(node.url.as_str()),
+                    },
+                );
             }
             count += self.outline(ids[i], &mut item, &node.children, components, depth + 1)?;
             self.put(ids[i], item)?;
@@ -246,15 +254,7 @@ impl<W: Write> Pdf<W> {
         )?;
         let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => PAGES };
         if bookmarks && !doc.outline.is_empty() {
-            let mut components = BTreeMap::new();
-            for file in &doc.files {
-                if let Some(n) = file.page_number {
-                    components.insert(file.id.as_str(), n);
-                    if !file.name.is_empty() {
-                        components.entry(file.name.as_str()).or_insert(n);
-                    }
-                }
-            }
+            let components = doc.pages_by_name();
             let id = self.reserve();
             let mut outlines = dictionary! { "Type" => "Outlines" };
             self.outline(id, &mut outlines, &doc.outline, &components, 1)?;
@@ -310,6 +310,15 @@ impl<W: Write> Pdf<W> {
         self.dst.flush()?;
         Ok(())
     }
+}
+
+/// The addresses a bookmark of the converted file still opens. A file's or a script's is not one.
+fn is_web_address(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| {
+        ["http", "https", "mailto"]
+            .iter()
+            .any(|known| scheme.eq_ignore_ascii_case(known))
+    })
 }
 
 /// Moves an object's references to the numbers its document has here.

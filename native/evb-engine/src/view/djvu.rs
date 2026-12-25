@@ -22,6 +22,8 @@ use std::{
 /// Bytes of converted RGB a session keeps. A page larger than this at its
 /// target size is rendered per rectangle instead.
 const TILE_BUDGET: usize = 128 << 20;
+/// Converted pages an idle session keeps, besides the newest one.
+const IDLE_TILE_BUDGET: usize = 40 << 20;
 /// The tile limits of the PDF executor.
 const MAX_TILE_SIDE: u32 = 32_768;
 const MAX_TILE_PIXELS: u64 = 16_777_216;
@@ -444,7 +446,14 @@ impl Session {
         Ok(serde_json::to_string(&report)?)
     }
 
-    pub(super) fn release(&mut self) {
+    /// Lets go of old pages while the reader rests. The page on the screen
+    /// stays, so moving over it does not decode it again.
+    pub(super) fn trim(&mut self) {
+        self.tiles.trim(IDLE_TILE_BUDGET);
+    }
+
+    /// Forgets everything a failed request may have left half done.
+    pub(super) fn reset(&mut self) {
         self.tiles.release();
         self.source.clear();
         self.current.take();
