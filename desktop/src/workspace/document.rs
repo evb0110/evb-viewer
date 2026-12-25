@@ -123,6 +123,10 @@ pub struct SharedDocument {
     moves: Vec<(u64, std::sync::Arc<PageMap>, Carried)>,
     /// The newest generation whose page map is no longer kept: pages chosen before it cannot be followed.
     forgotten: u64,
+    /// The page changes since the last Save, without the ones taken back.
+    unsaved_pages: Vec<pages::Unsaved>,
+    /// The Assistant asked for the step that runs now; its change goes here.
+    agent_step: Option<crate::pilot_edit::Commit>,
     /// A protected PDF opened decrypted (M18), and whether this session's saves may drop the protection.
     pub protected: bool,
     unprotected_ok: bool,
@@ -214,6 +218,7 @@ impl SharedDocument {
             requires_save_as: projection.requires_save_as,
             pages_missing: projection.pages_missing,
             protected: edits.as_ref().is_some_and(PilotEdit::opened_decrypted),
+            unsaved_pages: Self::recovered_removals(edits.as_ref()),
             edits,
             generation: 0,
             saving: false,
@@ -241,6 +246,7 @@ impl SharedDocument {
             paging: false,
             moves: Vec::new(),
             forgotten: 0,
+            agent_step: None,
             unprotected_ok: false,
             unprotected_copy_ok: false,
         }
@@ -366,15 +372,24 @@ impl SharedDocument {
             self.refresh_previews(cx);
             return;
         }
-        let stop = Stop::default();
-        self.importing = Some(stop.clone());
-        self.inventory = None;
         if let Some(edits) = self.edits.clone() {
             cx.background_executor()
                 .spawn(async move { edits.remember_content(CONTENT_AT_OPEN_BYTES) })
                 .detach();
         }
         let path = self.view_path();
+        // The application wrote this page itself. Reading it back would only show a new
+        // whiteboard with its editing controls disabled first.
+        if crate::whiteboard::is_untouched(&path) {
+            self.imported(
+                Ok(crate::pilot_edit::kinds::blank_inventory(self.total_pages)),
+                cx,
+            );
+            return;
+        }
+        let stop = Stop::default();
+        self.importing = Some(stop.clone());
+        self.inventory = None;
         let lease = self.lease();
         let generation = self.generation;
         let total_pages = self.total_pages;
@@ -403,60 +418,74 @@ impl SharedDocument {
                     document.import(cx);
                     return;
                 }
-                let revision = document.revision.clone();
-                let pages = document.pages.clone();
-                let Some(edits) = document.edits.as_mut() else {
-                    return;
-                };
-                let was_recovering = edits.recovering_drafts();
-                let result = read.and_then(|(entities, inventory, metadata)| {
-                    let count = entities.len();
-                    edits.import_with_pages(entities, &revision, &pages)?;
-                    edits.set_untitled(cx.global::<crate::shell::settings::Settings>()
-                        .active.strings.text("bookmarks.untitled"));
-                    edits.import_metadata(metadata);
-                    Ok((count, inventory))
-                });
-                if was_recovering
-                    && result.is_ok()
-                    && let Some(edits) = document.edits.as_ref()
-                {
-                    edits.reconcile_recovered_notes(&mut document.notes, &pages);
-                }
-                let (count, inventory) = match result {
-                    Ok(applied) => applied,
-                    Err(error) => {
-                        document.inventory = Some(AnnotationInventory::interrupted(
-                            document.total_pages, crate::pilot_edit::InventoryOmission::DocumentParseFailure,
-                        ));
-                        session::log(
-                            serde_json::json!({"event": "annotations-unreadable", "code": error.code}),
-                            cx,
-                        );
-                        document.settle_flushes();
-                        cx.notify();
-                        return;
-                    }
-                };
-                let inv_json = inventory.to_json();
-                document.inventory = Some(inventory);
-                session::log(
-                    serde_json::json!({
-                        "event": "annotations-read",
-                        "count": count,
-                        "inventory": inv_json,
-                    }),
-                    cx,
-                );
-                document.persist_drafts(cx);
-                // The PDF read may change a recovered pending label's exact
-                // paint fields (e.g. geometry/font rounding). Shape the
-                // reconciled history, not the pre-import envelope.
-                document.refresh_previews(cx);
-                cx.notify();
+                document.imported(read, cx);
             });
         })
         .detach();
+    }
+
+    /// Takes the read of the whole document into the live history.
+    fn imported(
+        &mut self,
+        read: Result<crate::pilot_edit::kinds::Inventoried, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let revision = self.revision.clone();
+        let pages = self.pages.clone();
+        let Some(edits) = self.edits.as_mut() else {
+            return;
+        };
+        let was_recovering = edits.recovering_drafts();
+        let result = read.and_then(|(entities, inventory, metadata)| {
+            let count = entities.len();
+            edits.import_with_pages(entities, &revision, &pages)?;
+            edits.set_untitled(
+                cx.global::<crate::shell::settings::Settings>()
+                    .active
+                    .strings
+                    .text("bookmarks.untitled"),
+            );
+            edits.import_metadata(metadata);
+            Ok((count, inventory))
+        });
+        if was_recovering
+            && result.is_ok()
+            && let Some(edits) = self.edits.as_ref()
+        {
+            edits.reconcile_recovered_notes(&mut self.notes, &pages);
+        }
+        let (count, inventory) = match result {
+            Ok(applied) => applied,
+            Err(error) => {
+                self.inventory = Some(AnnotationInventory::interrupted(
+                    self.total_pages,
+                    crate::pilot_edit::InventoryOmission::DocumentParseFailure,
+                ));
+                session::log(
+                    serde_json::json!({"event": "annotations-unreadable", "code": error.code}),
+                    cx,
+                );
+                self.settle_flushes();
+                cx.notify();
+                return;
+            }
+        };
+        let inv_json = inventory.to_json();
+        self.inventory = Some(inventory);
+        session::log(
+            serde_json::json!({
+                "event": "annotations-read",
+                "count": count,
+                "inventory": inv_json,
+            }),
+            cx,
+        );
+        self.persist_drafts(cx);
+        // The PDF read may change a recovered pending label's exact
+        // paint fields (e.g. geometry/font rounding). Shape the
+        // reconciled history, not the pre-import envelope.
+        self.refresh_previews(cx);
+        cx.notify();
     }
 
     /// Whether `grant` names this document: the file it opened, even if renamed since, or the one it
@@ -1021,6 +1050,7 @@ impl SharedDocument {
                 }
             }
         }
+        edits.set_removed_by_assistant(self.agent_removals().iter().map(|(_, pages)| pages).sum());
         let revision = self.revision.clone();
         let notes = wanted.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
@@ -1222,6 +1252,7 @@ impl SharedDocument {
             if !matches!(saved, crate::pilot_edit::Saved::Unadopted) {
                 // The file it wrote has no protection to lose.
                 self.protected = false;
+                self.unsaved_pages.clear();
                 // The reader has kept the cleanup's result, so its notice has done its work.
                 self.scan.close_notice();
             }

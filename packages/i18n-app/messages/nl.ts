@@ -2659,6 +2659,11 @@ export default {
             unencryptedDontShowAgain: 'Niet meer vragen',
             unencryptedContinue: 'Opslaan zonder wachtwoord',
             unencryptedSaveCopy: 'Kopie opslaan…',
+            assistantRemovedTitle: 'Opslaan zonder de verwijderde pagina’s?',
+            assistantRemovedDescription: plural({
+                one: 'De assistent heeft sinds de laatste keer opslaan {count} pagina uit dit document verwijderd. Als u nu opslaat, verdwijnt die pagina ook uit het bestand. Als u annuleert, blijven het bestand en uw niet-opgeslagen wijzigingen zoals ze zijn.',
+                other: 'De assistent heeft sinds de laatste keer opslaan {count} pagina’s uit dit document verwijderd. Als u nu opslaat, verdwijnen die pagina’s ook uit het bestand. Als u annuleert, blijven het bestand en uw niet-opgeslagen wijzigingen zoals ze zijn.',
+            }),
         },
         export: {
             documentChanged:

@@ -2645,6 +2645,11 @@ export default {
             unencryptedDontShowAgain: 'No volver a preguntar',
             unencryptedContinue: 'Guardar sin contraseña',
             unencryptedSaveCopy: 'Guardar una copia…',
+            assistantRemovedTitle: '¿Guardar sin las páginas eliminadas?',
+            assistantRemovedDescription: plural({
+                one: 'El asistente eliminó {count} página de este documento desde el último guardado. Si guarda ahora, esa página también desaparecerá del archivo. Si cancela, el archivo y sus cambios sin guardar quedan como están.',
+                other: 'El asistente eliminó {count} páginas de este documento desde el último guardado. Si guarda ahora, esas páginas también desaparecerán del archivo. Si cancela, el archivo y sus cambios sin guardar quedan como están.',
+            }),
         },
         export: {
             documentChanged: 'El documento cambió antes de exportarlo. No se escribió nada. Vuelve a abrirlo e inténtalo de nuevo.',

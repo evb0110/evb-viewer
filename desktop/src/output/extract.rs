@@ -37,29 +37,41 @@ impl Source {
         {
             return Err(Error::new("extract", "Invalid pages"));
         }
-        let snapshot = self.snapshot(stop)?;
         let stopped = || stop.stopped();
-        let input = &snapshot.inputs[0];
-        if engine::read_page_sizes_cancellable(input, &stopped)?.page_count != self.total {
-            return Err(Error::new(
-                "revision",
-                "The document changed. Nothing was written.",
-            ));
-        }
-        let scratch = engine::Scratch::create()?;
-        let count = pages.len() as u32;
-        let pages: Vec<_> = pages.into_iter().map(|i| i + 1).collect();
-        let job = json!({"kind": "pdf-operation",
+        let written = (|| {
+            let snapshot = self.snapshot(stop)?;
+            let input = &snapshot.inputs[0];
+            if engine::read_page_sizes_cancellable(input, &stopped)?.page_count != self.total {
+                return Err(Error::new(
+                    "revision",
+                    "The document changed. Nothing was written.",
+                ));
+            }
+            let count = pages.len() as u32;
+            let pages: Vec<_> = pages.into_iter().map(|i| i + 1).collect();
+            let job = json!({"kind": "pdf-operation",
             "options": {"operation": "extractPages", "pages": pages}});
-        let output = engine::run_cancellable(&[input], &scratch, job, &stopped, |_, _| {})?
-            .output
-            .ok_or_else(|| Error::new("extract", "No PDF was produced"))?;
-        if engine::read_page_sizes_cancellable(&output, &stopped)?.page_count != count {
-            return Err(Error::new(
-                "extract",
-                "The new PDF did not reopen as expected",
-            ));
-        }
-        copy.write_unless(stop, &output, strings).map_err(failed)
+            let (output, _) =
+                super::run_job(self.owner, vec![input.clone()], job, stop, &mut |_, _| {})?;
+            if engine::read_page_sizes_cancellable(&output.path, &stopped)?.page_count != count {
+                return Err(Error::new(
+                    "extract",
+                    "The new PDF did not reopen as expected",
+                ));
+            }
+            copy.write_unless(stop, &output.path, strings)
+                .map_err(|error| {
+                    if error.code == "cancelled" {
+                        error
+                    } else {
+                        failed(error)
+                    }
+                })
+        })();
+        // Whatever step the stop reached, it is the same end.
+        written.map_err(|error: Error| match stop.stopped() {
+            true => Error::new("cancelled", "Job stopped"),
+            false => error,
+        })
     }
 }

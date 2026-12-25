@@ -174,6 +174,7 @@ pub struct PagesDone {
 pub enum Paged {
     Done {
         text_lost: Vec<super::combine::LostText>,
+        change: super::Committed,
     },
     /// The engine found nothing to change (a crop removal on uncropped pages).
     Unchanged,
@@ -314,6 +315,7 @@ impl PilotEdit {
             })?;
         history.limit_file_bytes(&self.document.revision_bytes.lock().unwrap());
         self.unpublished = true;
+        let before = self.content();
         self.generation += 1;
         self.bytes += 1;
         self.moved = Some((self.bytes, super::PageChange::Moved(map, Some(key))));
@@ -322,7 +324,13 @@ impl PilotEdit {
                 changed: true,
                 outcome,
             },
-            None => Paged::Done { text_lost },
+            None => Paged::Done {
+                text_lost,
+                change: super::Committed {
+                    before,
+                    after: self.content(),
+                },
+            },
         })
     }
 

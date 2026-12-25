@@ -79,7 +79,10 @@ impl PdfCopy {
                 io::copy(&mut File::open(output)?, file)?;
                 Ok(())
             })
-            .map_err(|failure| Error::new("destination", failure.notice(strings)))?;
+            .map_err(|failure| match failure {
+                Failure::Failed(_) if stop.stopped() => Error::new("cancelled", "Job stopped"),
+                failure => Error::new("destination", failure.notice(strings)),
+            })?;
         Ok(Written { path, content })
     }
 }
