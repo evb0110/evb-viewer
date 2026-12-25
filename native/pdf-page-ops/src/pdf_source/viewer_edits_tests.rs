@@ -511,6 +511,55 @@ fn append_works_on_page_with_no_existing_annots_and_supports_annotation_id_and_i
 }
 
 #[test]
+fn draws_more_than_256_unsaved_text_boxes_that_all_look_different() {
+    const BOXES: usize = 257;
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Resources" => dictionary! {},
+    });
+    doc.set_object(
+        pages_id,
+        dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page_id)], "Count" => 1 },
+    );
+    let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog_id);
+    let pdf_bytes = save_pdf(&mut doc);
+
+    // The application sends one document for each different look.
+    let documents: Vec<String> = (0..BOXES)
+        .map(|index| {
+            let (x, y) = ((index % 16) as f64 * 38.0, (index / 16) as f64 * 45.0);
+            let text = format!("B{index}");
+            b64(&build_writer_pdf(&[(
+                "box",
+                &text,
+                [x, y, x + 36.0, y + 40.0],
+            )]))
+        })
+        .collect();
+    let entries: Vec<serde_json::Value> = (0..BOXES)
+        .map(|index| {
+            json!({
+                "action": "append", "id": format!("new-{index}"),
+                "appearanceDocument": index, "appearanceIndex": 0
+            })
+        })
+        .collect();
+    let tail = serde_json::to_vec(&json!({
+        "intent": "display",
+        "edits": { "documents": documents, "entries": entries }
+    }))
+    .unwrap();
+    let sliced = read_viewer_slice(pdf_bytes.as_slice(), pdf_bytes.len() as u64, 1, &tail).unwrap();
+    let out = Document::load_mem(&sliced).unwrap();
+    assert_eq!(flattened_xobject_draw_order(&out).len(), BOXES);
+}
+
+#[test]
 fn respects_hidden_noview_print_flags_oc_and_avoids_writer_double_opacity() {
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
@@ -1206,8 +1255,8 @@ fn rejects_malformed_plans_stale_ids_wrong_subtype_and_size_or_count_limits() {
         Some(NativeErrorCode::TooLarge)
     );
 
-    // 11. Too many documents (> 256) -> TooLarge.
-    let too_many_docs: Vec<&str> = vec![writer_b64.as_str(); edits::MAX_EDIT_DOCUMENTS + 1];
+    // 11. More documents than entries can name -> TooLarge.
+    let too_many_docs = vec![""; edits::MAX_EDIT_DOCUMENTS + 1];
     assert_eq!(
         err_code(
             run(json!({

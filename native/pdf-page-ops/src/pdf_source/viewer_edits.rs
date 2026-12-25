@@ -24,8 +24,9 @@ use std::error::Error;
 
 pub(super) const MAX_ORDINARY_TAIL_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const MAX_EDITS_TAIL_BYTES: usize = 52 * 1024 * 1024;
-pub(super) const MAX_EDIT_DOCUMENTS: usize = 256;
 pub(super) const MAX_EDIT_ENTRIES: usize = 16_384;
+/// Each changed text box can bring its own document; their bytes are bounded below.
+pub(super) const MAX_EDIT_DOCUMENTS: usize = MAX_EDIT_ENTRIES;
 pub(super) const MAX_EDIT_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_EDIT_AGGREGATE_BYTES: usize = 32 * 1024 * 1024;
 
