@@ -466,6 +466,7 @@ export default {
         },
         completedTitle: 'Limpieza del escaneo completada',
         completedPartialTitle: 'Páginas seleccionadas limpiadas',
+        notSavedYet: 'Aún sin guardar.',
         openResultFailed: 'El PDF limpio no se pudo abrir',
         outputClosedBeforeSaveAs:
             'Guardar como ya no está disponible desde esta notificación. Use Guardar como en la pestaña del PDF limpio o vuelva a abrir el PDF.',
@@ -893,8 +894,8 @@ export default {
         saveOptions: 'Opciones de guardado',
         print: 'Imprimir',
         printCurrentPage: 'Imprimir página actual',
-        exportDocx: 'Exportar DOCX',
-        cancelDocxExport: 'Cancelar exportación DOCX',
+        exportDocx: 'Exportar documento de Word',
+        cancelDocxExport: 'Cancelar exportación a Word',
         undo: 'Deshacer',
         redo: 'Rehacer',
         navigateBack: 'Atrás',
@@ -1318,8 +1319,9 @@ export default {
         partialComplete: 'OCR completado con advertencias',
         existingTextKept: 'Páginas que conservaron su texto existente: {count}',
         noPagesToProcess: 'Ninguna página necesitaba OCR',
-        exportDocx: 'Exportar DOCX',
+        exportDocx: 'Exportar documento de Word',
         start: 'Iniciar OCR',
+        keepReading: 'Puede cerrar esta ventana y seguir leyendo o añadiendo notas.',
         cancel: 'Cancelar OCR',
         stillRunning: {
             title: 'El OCR sigue en curso',
@@ -2531,6 +2533,8 @@ export default {
             readingAnnotations: 'Espera a que termine la lectura de las anotaciones antes de guardar.',
             applyingOperation: 'Hay una operación que aún está aplicando cambios. Vuelve a intentar guardar en un momento.',
             signedOriginal: 'Ese archivo es un original firmado. Elige otro nombre. Tus cambios siguen disponibles en el editor.',
+            incompleteOriginal:
+                'Ese archivo está dañado y puede contener todavía páginas que faltan aquí. Elige otro nombre. Tus cambios siguen disponibles en el editor.',
             reservedTarget: 'No se puede guardar el archivo ahí. Elige otra carpeta. Tus cambios siguen disponibles en el editor.',
             chooseName: 'Elige un nuevo nombre de archivo para guardar una copia.',
             noPendingEdits: 'No hay cambios pendientes de guardar.',
@@ -2729,6 +2733,8 @@ export default {
             graphicsDriverFailed:
                 'El controlador de gráficos ha fallado y la aplicación ahora dibuja sin él. Tus documentos no se ven afectados, pero el desplazamiento puede ser más lento. Actualizar el controlador de gráficos suele ayudar.',
             documentNotReopenedTitle: 'Documento no reabierto',
+            pagesMissingDescription:
+                '{fileName} está dañado o incompleto. Se ha abierto una copia reparada en la que pueden faltar páginas. Guárdala con un nombre nuevo. El archivo original no cambia.',
             documentNotReopenedDescription:
                 '{fileName} detuvo el visor mientras se abría, así que no se volvió a abrir. Puedes abrirlo de nuevo desde Archivos recientes.',
             unsavedWorkKeptDescription:

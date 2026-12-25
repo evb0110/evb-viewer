@@ -470,6 +470,7 @@ export default {
         },
         completedTitle: 'Limpeza de digitalizações concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
+        notSavedYet: 'Ainda não foi guardado.',
         openResultFailed: 'O PDF limpo não pôde ser aberto',
         outputClosedBeforeSaveAs:
             'Guardar como já não está disponível nesta notificação. Use Guardar como no separador do PDF limpo ou reabra o PDF.',
@@ -901,8 +902,8 @@ export default {
         saveOptions: 'Opções de gravação',
         print: 'Imprimir',
         printCurrentPage: 'Imprimir Página Atual',
-        exportDocx: 'Exportar DOCX',
-        cancelDocxExport: 'Cancelar exportação DOCX',
+        exportDocx: 'Exportar documento do Word',
+        cancelDocxExport: 'Cancelar exportação para Word',
         undo: 'Desfazer',
         redo: 'Refazer',
         navigateBack: 'Recuar',
@@ -1325,8 +1326,9 @@ export default {
         partialComplete: 'OCR concluído com avisos',
         existingTextKept: 'Páginas que mantiveram o texto existente: {count}',
         noPagesToProcess: 'Nenhuma página precisava de OCR',
-        exportDocx: 'Exportar DOCX',
+        exportDocx: 'Exportar documento do Word',
         start: 'Iniciar OCR',
+        keepReading: 'Pode fechar esta janela e continuar a ler ou a adicionar notas.',
         cancel: 'Cancelar OCR',
         stillRunning: {
             title: 'O OCR ainda está em curso',
@@ -2548,6 +2550,8 @@ export default {
             readingAnnotations: 'Aguarde que termine a leitura das anotações antes de guardar.',
             applyingOperation: 'Uma operação ainda está a aplicar alterações. Tente guardar novamente dentro de instantes.',
             signedOriginal: 'Esse ficheiro é um original assinado. Escolha outro nome. As suas alterações continuam disponíveis no editor.',
+            incompleteOriginal:
+                'Esse ficheiro está danificado e pode ainda conter páginas que faltam aqui. Escolha outro nome. As suas alterações continuam disponíveis no editor.',
             reservedTarget:
                 'Não é possível guardar o ficheiro nesse local. Escolha outra pasta. As suas alterações continuam disponíveis no editor.',
             chooseName: 'Escolha um novo nome de ficheiro para guardar uma cópia.',
@@ -2748,6 +2752,8 @@ export default {
             graphicsDriverFailed:
                 'O controlador gráfico falhou e a aplicação desenha agora sem ele. Os seus documentos não são afetados, mas o deslocamento pode ser mais lento. Atualizar o controlador gráfico costuma ajudar.',
             documentNotReopenedTitle: 'Documento não reaberto',
+            pagesMissingDescription:
+                '{fileName} está danificado ou incompleto. Está aberta uma cópia reparada, na qual podem faltar páginas. Guarde-a com um novo nome. O ficheiro original não será alterado.',
             documentNotReopenedDescription:
                 '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Pode abri-lo novamente a partir de Ficheiros Recentes.',
             unsavedWorkKeptDescription:

@@ -82,7 +82,7 @@ pub fn fsync_path(path: &Path) {
         File::open(path)
     };
     if let Ok(file) = file {
-        let _ = file.sync_all();
+        let _ = fsio::sync_file(&file);
     }
 }
 
@@ -428,7 +428,7 @@ fn prepare(
     } else {
         File::open(temp)?
     };
-    file.sync_all()?;
+    fsio::sync_file(&file)?;
     Ok(kept)
 }
 

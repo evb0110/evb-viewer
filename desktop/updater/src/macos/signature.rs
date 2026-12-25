@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::bundle::{self, BundleInfo};
 use super::process::run_tool;
 use super::{Error, HELPER_EXECUTABLE, Reason};
-use crate::{Arch, Os, PublisherPolicy, PublisherVerifier, ReleaseTag, Target};
+use crate::{Arch, Identity, Os, PublisherPolicy, PublisherVerifier, ReleaseTag, Target};
 
 const CODESIGN: &str = "/usr/bin/codesign";
 const SPCTL: &str = "/usr/sbin/spctl";
@@ -103,6 +103,20 @@ impl Trust {
     pub(super) fn assesses(self) -> bool {
         matches!(self, Self::DeveloperId { .. })
     }
+
+    /// Whether `bundle` is the edition without a helper or an acknowledgement.
+    pub(super) fn is_electron_edition(self, bundle: &Path) -> bool {
+        self.has_electron_edition() && bundle::is_electron(bundle)
+    }
+
+    /// Only EVB Viewer itself has an Electron edition to go back to.
+    fn has_electron_edition(self) -> bool {
+        match self {
+            Self::DeveloperId { bundle_id, .. } => bundle_id == Identity::Stable.bundle_id(),
+            #[cfg(feature = "fixture")]
+            Self::Fixture { bundle_id } => bundle_id == super::fixture::BUNDLE_ID,
+        }
+    }
 }
 
 /// The macOS [`PublisherVerifier`]. It reads the installed bundle's signature
@@ -172,6 +186,8 @@ impl MacVerifier {
 
     /// Full check of an app bundle: identity, the pinned and the installed
     /// requirement, nested code, hardened runtime and, in production, Gatekeeper.
+    /// Every bundle must bring its own update helper, except the Electron
+    /// edition of EVB Viewer, which updates itself without one.
     pub(crate) fn verify_bundle(
         &self,
         candidate: &Path,
@@ -200,7 +216,10 @@ impl MacVerifier {
         })?;
         let main = candidate.join("Contents/MacOS").join(&info.executable);
         let helper = candidate.join("Contents/MacOS").join(HELPER_EXECUTABLE);
-        self.verify_helper(&helper, trust)?;
+        let brings_helper = !trust.is_electron_edition(candidate);
+        if brings_helper {
+            self.verify_helper(&helper, trust)?;
+        }
         if !hardened_arm64(&main)? {
             return Err(Error::new(
                 Reason::Untrusted,
@@ -211,7 +230,7 @@ impl MacVerifier {
         for code in bundle::macho_files(candidate)
             .map_err(|error| Error::io("listing bundle code", error))?
         {
-            if code == main || code == helper {
+            if code == main || (brings_helper && code == helper) {
                 continue;
             }
             verify_code(&code, nested.as_deref(), false).map_err(|detail| {
@@ -357,6 +376,31 @@ fn designated_requirement(path: &Path) -> Result<String, Error> {
     }
 }
 
+/// The hash of the code directory, which seals this exact bundle.
+pub(super) fn code_hash(path: &Path) -> Option<String> {
+    let args = [
+        OsStr::new("-d"),
+        OsStr::new("--verbose=4"),
+        OsStr::new("--arch"),
+        OsStr::new("arm64"),
+        path.as_os_str(),
+    ];
+    let output = run_tool(CODESIGN, &args, CODESIGN_TIMEOUT).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_code_hash(&output.stderr)
+}
+
+fn parse_code_hash(details: &str) -> Option<String> {
+    details
+        .lines()
+        .find_map(|line| line.strip_prefix("CDHash="))
+        .map(str::trim)
+        .filter(|hash| !hash.is_empty())
+        .map(str::to_owned)
+}
+
 /// Parses the `CodeDirectory … flags=0x10000(runtime)` line of `codesign -dv`.
 fn runtime_flag(details: &str) -> bool {
     let flags = details
@@ -459,6 +503,24 @@ mod tests {
             Some(developer_id("ABCDE12345").as_str())
         );
         assert!(trust.assesses());
+    }
+
+    #[test]
+    fn the_code_hash_is_the_chosen_one_and_never_empty() {
+        let details = "CandidateCDHash sha256=aa11\nCDHash=bb22\nSignature size=9\n";
+        assert_eq!(parse_code_hash(details).as_deref(), Some("bb22"));
+        assert_eq!(parse_code_hash("CandidateCDHash sha256=aa11\n"), None);
+        assert_eq!(parse_code_hash("CDHash=\n"), None);
+    }
+
+    #[test]
+    fn only_evb_viewer_itself_has_an_electron_edition() {
+        let trust = |bundle_id| Trust::DeveloperId {
+            team: "ABCDE12345",
+            bundle_id,
+        };
+        assert!(trust("com.evb.viewer").has_electron_edition());
+        assert!(!trust("com.evb.viewer.next").has_electron_edition());
     }
 
     #[test]

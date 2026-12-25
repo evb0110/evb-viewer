@@ -128,7 +128,13 @@ inputs. The Store edition stays on Electron.
 - Every native release also carries `evb-viewer-native.json`. The last EVB Viewer
   Next offers the move to EVB Viewer only from a release that has this file.
   Never add it to an Electron release or remove it from a native one.
-- Way back: publish a higher version with `desktop=electron`.
+- Way back: publish a higher version with `desktop=electron`. Installed native
+  apps take it from the same update files on Windows and macOS. On macOS the
+  native helper keeps the native app until Electron has run for 10 seconds,
+  because Electron cannot confirm its start. If it does not start, or closes
+  sooner, the native app comes back. From then on Electron updates itself.
+  A native version is confirmed at its first drawn page or Start page. The
+  previous app goes only after the new one has passed its signature check again.
 - Unsigned packages of a topic branch, for layout and Windows or Linux tests:
   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f filter=<version>`.
   An installed macOS app refuses unsigned updates.

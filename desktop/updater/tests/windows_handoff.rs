@@ -127,6 +127,8 @@ struct FakePlatform {
     replace_app: Option<bool>,
     check_startup: Option<PathBuf>,
     fail_launch: bool,
+    /// The new version has no update launcher, as in the Electron edition.
+    drops_launcher: bool,
     events: RefCell<Vec<String>>,
     installer_args: RefCell<Vec<[String; 3]>>,
     launches: RefCell<Vec<PathBuf>>,
@@ -146,6 +148,7 @@ impl FakePlatform {
             replace_app: None,
             check_startup: None,
             fail_launch: false,
+            drops_launcher: false,
             events: RefCell::new(Vec::new()),
             installer_args: RefCell::new(Vec::new()),
             launches: RefCell::new(Vec::new()),
@@ -245,6 +248,9 @@ impl Platform for FakePlatform {
         {
             let dir = Path::new(args[2].strip_prefix("/D=").unwrap());
             fs::write(dir.join(APP_EXECUTABLE), b"new app").unwrap();
+            if self.drops_launcher {
+                fs::remove_file(dir.join(LAUNCHER_EXECUTABLE)).unwrap();
+            }
         }
         Ok(self.installer_exit)
     }
@@ -430,6 +436,29 @@ fn installs_silently_into_the_existing_directory_and_relaunches() {
     let result = fixture.result();
     assert_eq!(result["outcome"], "installed");
     assert_eq!(result["version"], VERSION);
+}
+
+#[test]
+fn a_new_version_without_an_update_launcher_is_installed_and_started() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform {
+        drops_launcher: true,
+        ..FakePlatform::new()
+    };
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+    assert_eq!(
+        outcome,
+        Outcome::Installed {
+            version: VERSION.to_owned()
+        }
+    );
+    assert!(!fixture.install.join(LAUNCHER_EXECUTABLE).exists());
+    assert_eq!(
+        *platform.events.borrow(),
+        ["wait-app", "run-installer", "launch"]
+    );
 }
 
 #[test]

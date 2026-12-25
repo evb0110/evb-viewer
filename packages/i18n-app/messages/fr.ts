@@ -466,6 +466,7 @@ export default {
         },
         completedTitle: 'Nettoyage des scans terminé',
         completedPartialTitle: 'Pages sélectionnées nettoyées',
+        notSavedYet: 'Pas encore enregistré.',
         openResultFailed: "Le PDF nettoyé n'a pas pu être ouvert",
         outputClosedBeforeSaveAs:
             'Enregistrer sous n’est plus disponible depuis cette notification. Utilisez Enregistrer sous dans l’onglet du PDF nettoyé, ou rouvrez le PDF.',
@@ -898,8 +899,8 @@ export default {
         saveOptions: 'Options d’enregistrement',
         print: 'Imprimer',
         printCurrentPage: 'Imprimer la page actuelle',
-        exportDocx: 'Exporter DOCX',
-        cancelDocxExport: 'Annuler l’export DOCX',
+        exportDocx: 'Exporter un document Word',
+        cancelDocxExport: 'Annuler l’export Word',
         undo: 'Annuler',
         redo: 'Rétablir',
         navigateBack: 'Précédent',
@@ -1325,8 +1326,9 @@ export default {
         partialComplete: 'OCR terminé avec des avertissements',
         existingTextKept: 'Pages ayant conservé leur texte existant : {count}',
         noPagesToProcess: 'Aucune page ne nécessitait d’OCR',
-        exportDocx: 'Exporter DOCX',
+        exportDocx: 'Exporter un document Word',
         start: 'Lancer l’OCR',
+        keepReading: 'Vous pouvez fermer cette fenêtre et continuer à lire ou à ajouter des notes.',
         cancel: 'Annuler l’OCR',
         stillRunning: {
             title: 'L’OCR est encore en cours',
@@ -2560,6 +2562,8 @@ export default {
             applyingOperation: 'Une opération applique encore des modifications. Réessayez d’enregistrer dans un instant.',
             signedOriginal:
                 'Ce fichier est un original signé. Choisissez un autre nom. Vos modifications restent disponibles dans l’éditeur.',
+            incompleteOriginal:
+                'Ce fichier est endommagé et contient peut-être encore des pages absentes ici. Choisissez un autre nom. Vos modifications restent disponibles dans l’éditeur.',
             reservedTarget:
                 'Le fichier ne peut pas être enregistré à cet emplacement. Choisissez un autre dossier. Vos modifications restent disponibles dans l’éditeur.',
             chooseName: 'Choisissez un nouveau nom de fichier pour enregistrer une copie.',
@@ -2764,6 +2768,8 @@ export default {
             graphicsDriverFailed:
                 'Le pilote graphique a échoué et l’application affiche désormais sans lui. Vos documents ne sont pas affectés, mais le défilement peut être plus lent. Mettre à jour le pilote graphique aide souvent.',
             documentNotReopenedTitle: 'Document non rouvert',
+            pagesMissingDescription:
+                '{fileName} est endommagé ou incomplet. Une copie réparée est ouverte et des pages peuvent y manquer. Enregistrez-la sous un nouveau nom. Le fichier d’origine reste inchangé.',
             documentNotReopenedDescription:
                 '{fileName} a arrêté la visionneuse pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
             unsavedWorkKeptDescription:

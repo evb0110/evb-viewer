@@ -550,7 +550,7 @@ impl Updater {
             file.write_all(&buffer[..read]).map_err(storage)?;
             left -= read as u64;
         }
-        file.sync_all().map_err(storage)?;
+        crate::sync_file(&file).map_err(storage)?;
         drop(file);
         self.seal(dir, &fresh, verifier)
     }
@@ -834,7 +834,7 @@ impl Updater {
         let (file, sha256, sha512) = sink.finish();
         let failure = match result {
             Ok(()) if asset.is((asset.size, sha256, sha512)) => {
-                file.sync_all().map_err(storage)?;
+                crate::sync_file(&file).map_err(storage)?;
                 drop(file);
                 fs::rename(&partial, dir.join(&asset.name)).map_err(storage)?;
                 return sync_dir(dir);
@@ -1430,7 +1430,7 @@ fn write_receipt(dir: &Path, candidate: &Candidate) -> Result<(), Refusal> {
     file.write_all(
         &serde_json::to_vec(&receipt).map_err(|error| Refusal::Storage(error.to_string()))?,
     )
-    .and_then(|()| file.sync_all())
+    .and_then(|()| crate::sync_file(&file))
     .map_err(storage)?;
     fs::rename(&temporary, dir.join(RECEIPT)).map_err(storage)?;
     sync_dir(dir)
@@ -1536,7 +1536,7 @@ fn measure(file: &File) -> io::Result<(u64, [u8; 32], [u8; 64])> {
 fn sync_dir(dir: &Path) -> Result<(), Refusal> {
     #[cfg(unix)]
     File::open(dir)
-        .and_then(|directory| directory.sync_all())
+        .and_then(|directory| crate::sync_file(&directory))
         .map_err(storage)?;
     #[cfg(not(unix))]
     let _ = dir;

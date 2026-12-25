@@ -488,6 +488,19 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
             retry: Some(Command::Check),
         });
     }
+    if let Some(PreviousHandoff::Unsettled(error)) = &report.previous_handoff {
+        let reason = format!("the previous update is not finished: {error}");
+        crate::app_log::error(&format!("update startup install failed: {reason}"));
+        return Some(UpdateToastKind::Error {
+            key: "updates.installPreparationFailed",
+            version: None,
+            reason,
+            step: UpdateStep::Install,
+            occurred_at: local_time_now(),
+            // A check looks at it again first.
+            retry: Some(Command::Check),
+        });
+    }
     let handoff_failure = match &report.previous_handoff {
         Some(PreviousHandoff::Windows {
             outcome,
@@ -734,13 +747,15 @@ pub(crate) fn empty_start_painted(cx: &mut App) {
     }
 }
 
-/// Records readiness after a document tile plan or an eligible Start page paints.
+/// The one milestone of a usable start: a document's tile plan or an eligible
+/// Start page has painted. Whatever has to wait for a usable start waits here.
 pub(crate) fn page_ready(cx: &mut App) {
     if cx.try_global::<Owner>().is_none_or(|owner| owner.launched) {
         return;
     }
     cx.global_mut::<Owner>().launched = true;
     cx.defer(|cx| {
+        confirm_start(cx);
         let owner = cx.global_mut::<Owner>();
         let result = owner.source.live().and_then(Updates::record_launch);
         match result {
@@ -764,6 +779,34 @@ pub(crate) fn page_ready(cx: &mut App) {
         }
         cx.refresh_windows();
     });
+}
+
+fn confirm_start(cx: &mut App) {
+    let owner = cx.global_mut::<Owner>();
+    let Some(confirm) = owner.source.live_mut().and_then(Updates::confirm_start) else {
+        return;
+    };
+    let executor = cx.background_executor().clone();
+    let timer = executor.clone();
+    executor
+        .spawn(async move {
+            // A full disk, for one, can have room again later.
+            let mut pause = Duration::from_secs(60);
+            loop {
+                match confirm() {
+                    Ok(Some(PreviousHandoff::Finalizing)) => crate::app_log::info(
+                        "the update is not confirmed yet, so the previous version is kept",
+                    ),
+                    Ok(Some(PreviousHandoff::Unsettled(error))) | Err(error) => {
+                        crate::app_log::error(&format!("cannot confirm the update: {error}"));
+                    }
+                    Ok(_) => return,
+                }
+                timer.timer(pause).await;
+                pause = (pause * 2).min(Duration::from_secs(60 * 60));
+            }
+        })
+        .detach();
 }
 
 pub(crate) fn supported(cx: &App) -> bool {
@@ -2506,6 +2549,17 @@ mod tests {
         }
         let report = startup_marker_report("0.1.626", 4.0);
         assert!(startup_report_toast(&report).is_none());
+    }
+
+    #[test]
+    fn an_unsettled_handoff_is_told_and_can_be_checked_again() {
+        let mut report = startup_marker_report("0.1.626", 4.0);
+        report.previous_handoff = Some(PreviousHandoff::Unsettled("cannot be read".into()));
+        assert!(matches!(
+            startup_report_toast(&report),
+            Some(UpdateToastKind::Error { key: "updates.installPreparationFailed", reason, retry: Some(Command::Check), .. })
+                if reason.contains("cannot be read")
+        ));
     }
 
     #[cfg(target_os = "macos")]

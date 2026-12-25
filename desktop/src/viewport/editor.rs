@@ -1720,6 +1720,7 @@ impl Viewer {
                 "errors.save.nativeFailure"
             }
             "signed-original" => "errors.save.signedOriginal",
+            "incomplete-original" => "errors.save.incompleteOriginal",
             "reserved-target" => "errors.save.reservedTarget",
             "save-as" => "errors.save.chooseName",
             "unchanged" => "errors.save.noPendingEdits",
@@ -1730,7 +1731,8 @@ impl Viewer {
         self.editor.feedback_error(key, &error);
     }
 
-    /// The `save-as` command: a destination from the picker, which proposes the current name.
+    /// The `save-as` command: a destination from the picker, which proposes the current name, or another
+    /// one beside a damaged original that must stay.
     pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
         self.save_as_with_receipt(None, cx);
     }
@@ -1765,9 +1767,7 @@ impl Viewer {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."))
             .to_owned();
-        let name = source
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned());
+        let name = shared.read(cx).save_as_name();
         let destination = cx.prompt_for_new_path(&directory, name.as_deref());
         self.editor.busy = Some(BusyKind::Picker);
         self.editor.feedback_key("");
@@ -1832,7 +1832,7 @@ impl Viewer {
     /// Saves on a worker through the shared document: the edits are frozen here, and the Save settles
     /// against the history as it is when it ends. Every view of the document then reopens the bytes that
     /// hold the edits, at the place it shows.
-    fn publish(&mut self, intent: FailedSave, cx: &mut Context<Self>) {
+    pub(super) fn publish(&mut self, intent: FailedSave, cx: &mut Context<Self>) {
         self.publish_with_receipt(intent, None, cx);
     }
 
@@ -1993,7 +1993,7 @@ impl Viewer {
                         viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx);
                         viewer.pick_save_as(Some(changed), receipt.take(), cx);
                     }
-                    Err(error) if error.code == "save-as" && !save_as && !repair => {
+                    Err(error) if error.code == "save-as" && !save_as => {
                         shared.update(cx, |shared, cx| {
                             shared.failed_save = None;
                             cx.notify();

@@ -185,7 +185,7 @@ fn write_new(path: &Path, token: &str) -> io::Result<()> {
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
     file.write_all(format!("{token}\n").as_bytes())?;
-    file.sync_all()
+    crate::store::fsio::sync_file(&file)
 }
 
 /// The persistent token, created or rotated as needed.
