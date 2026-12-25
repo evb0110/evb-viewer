@@ -1281,7 +1281,7 @@ impl Viewer {
             }
             _ => None,
         });
-        // Open the real anchored menu so PopupMenu takes focus, just like clicking the left button.
+        // Open the real anchored menu so the menu takes focus, just like clicking the left button.
         self.app_menu_from(gpui::Bounds::default(), window, cx);
         let (choice, shortcut) = found?;
         self.chosen(choice, window, cx);
