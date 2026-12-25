@@ -708,9 +708,9 @@ impl Context<'_> {
                     "excerpt": {
                         "prefix": hit.excerpt.prefix,
                         "suffix": hit.excerpt.suffix,
-                        "before": hit.excerpt.before,
-                        "match": hit.excerpt.matched,
-                        "after": hit.excerpt.after,
+                        "before": crate::search::text::joined(&hit.excerpt.before),
+                        "match": crate::search::text::joined(&hit.excerpt.matched),
+                        "after": crate::search::text::joined(&hit.excerpt.after),
                     },
                 })
             })

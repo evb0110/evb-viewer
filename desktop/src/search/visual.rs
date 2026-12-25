@@ -1,7 +1,7 @@
 //! One result window projected onto the text the reader actually placed.
 //! OCR decoding can give the index different separators or extra text.
 //! A connected search rematches drifted pages on its existing engine worker.
-use super::{Event, Hit, PageText, Query, Search, Window, Work, text::space as is_space};
+use super::{Event, Hit, PageText, Query, Search, Window, Work, text, text::space as is_space};
 use futures::channel::mpsc::UnboundedSender;
 use regex::{Regex, RegexBuilder};
 use std::sync::{
@@ -280,7 +280,7 @@ fn pattern(query: &Query) -> Option<Regex> {
         .ok()
 }
 
-/// Same presentation-ligature, long-s, and apostrophe folds as `native/pdf-search`.
+/// Same presentation-ligature, long-s, apostrophe and broken-line folds as `native/pdf-search`.
 fn fold_search_ligature(character: char) -> Option<&'static str> {
     match character {
         '\u{fb00}' => Some("ff"),
@@ -291,6 +291,7 @@ fn fold_search_ligature(character: char) -> Option<&'static str> {
         '\u{fb05}' | '\u{fb06}' => Some("st"),
         '\u{17f}' => Some("s"),
         '\u{2019}' => Some("'"),
+        text::BROKEN_LINE => Some(""),
         _ => None,
     }
 }

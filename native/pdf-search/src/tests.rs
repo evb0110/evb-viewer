@@ -2297,3 +2297,63 @@ fn fast_literal_matchers_preserve_unicode_case_edge_cases() {
         );
     }
 }
+
+/// A hyphen at a line's end belongs to the word or only broke it. Both spellings
+/// find the word and mark the same place; elsewhere a hyphen stays a hyphen.
+#[test]
+fn a_word_broken_at_a_line_end_is_found_with_and_without_its_hyphen() {
+    let pages = [
+        (1, "COVID\u{ad}19 exam\u{ad}ple, \u{fb01}n\u{ad}\u{fb01}n"),
+        (2, "COVID19 resign example"),
+        (3, "COVID-19 vacci\u{ad}nation state\u{ad}of-the-art"),
+    ];
+    let index = serialized_index(REVISION, &pages);
+    let spans = |query: &str, whole_word: bool, use_regex: bool| {
+        let options = SearchOptions {
+            whole_word,
+            use_regex,
+            ..options(query)
+        };
+        let found: Vec<_> = uncached_search(REVISION, &index, &options)
+            .results
+            .into_iter()
+            .map(|hit| (hit.page_number, hit.start_offset, hit.end_offset))
+            .collect();
+        // The first search reads the pages, the second its filters and folds.
+        for _ in 0..2 {
+            let cached = wasm_search(
+                REVISION,
+                &index,
+                serde_json::json!({"query": query, "wholeWord": whole_word, "useRegex": use_regex,
+                    "limit": MAX_RESULT_LIMIT, "contextChars": 24, "resultOffset": 0}),
+            );
+            let cached: Vec<_> = cached["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|hit| {
+                    let number = |key: &str| hit[key].as_u64().unwrap();
+                    let page = number("pageNumber") as u32;
+                    let start = number("startOffset") as usize;
+                    (page, start, number("endOffset") as usize)
+                })
+                .collect();
+            assert_eq!(cached, found, "{query}");
+        }
+        found
+    };
+    for whole_word in [false, true] {
+        let find = |query: &str| spans(query, whole_word, false);
+        assert_eq!(find("covid-19"), [(1, 0, 8), (3, 0, 8)]);
+        assert_eq!(find("covid19"), [(1, 0, 8), (2, 0, 7)]);
+        assert_eq!(find("example"), [(1, 9, 17), (2, 15, 22)]);
+        assert_eq!(find("exam-ple"), [(1, 9, 17)]);
+        assert_eq!(find("fin-fin"), [(1, 19, 24)]);
+        assert_eq!(find("re-sign"), []);
+        assert_eq!(find("covid-19 vaccination"), [(3, 0, 21)]);
+        assert_eq!(find("state-of-the-art"), [(3, 22, 38)]);
+    }
+    assert_eq!(spans("covid-", false, false), [(1, 0, 5), (3, 0, 6)]);
+    assert_eq!(spans("19", false, false)[0], (1, 6, 8));
+    assert_eq!(spans(r"exam\w+", false, true), [(1, 9, 17), (2, 15, 22)]);
+}
