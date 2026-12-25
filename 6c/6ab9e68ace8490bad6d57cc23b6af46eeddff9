@@ -1,0 +1,40 @@
+native/evb-ocr-inference/src/page/colfind.rs
+  ai_agent 1479-1481
+native/evb-ocr-inference/src/page/tordmain.rs
+  ai_agent 36-37
+native/evb-ocr-inference/src/page/bbgrid.rs
+  ai_agent 129
+native/evb-ocr-inference/src/page/outline.rs
+  ai_agent 1538
+native/evb-ocr-inference/src/page/pbits.rs
+  ai_agent 215-216
+native/evb-ocr-inference/src/page/ccnontextdetect.rs
+  ai_agent 36
+native/evb-ocr-inference/src/page/imagefind.rs
+  ai_agent 29,46
+native/evb-ocr-inference/src/page/linefind.rs
+  ai_agent 640-642,675,756-759
+native/evb-ocr-inference/src/page/textord.rs
+  ai_agent 177-179
+native/evb-ocr-inference/src/act.rs
+  s_229e389bfcdc35::t_63a33ca449fd43 69,121
+  ai_agent 141
+native/evb-ocr-inference/src/page/thresh.rs
+  ai_agent 99-100
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "6c6ab9e68ace8490bad6d57cc23b6af46eeddff9",
+  "prompts": {},
+  "sessions": {
+    "s_229e389bfcdc35": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8734ffd3-2b1f-4885-a684-ae3e330cf992",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
