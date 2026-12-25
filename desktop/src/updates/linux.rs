@@ -10,13 +10,15 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt as _;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PKEXEC: &str = "/usr/bin/pkexec";
 const POLL: Duration = Duration::from_millis(100);
+/// Both processes only have to pass a word on.
+const CONFIRMATION: Duration = Duration::from_secs(5);
 
 pub(super) struct Linux {
     pub(super) dir: PathBuf,
@@ -158,7 +160,7 @@ fn expect_ready(line: &[u8]) -> Result<(), Unprepared> {
             detail,
         } => Err(detail.into()),
         Reply::Refused { problem, detail } => Err(Unprepared::Blocked(problem, detail)),
-        Reply::Installed => Err("the installer did not wait".into()),
+        Reply::Committed | Reply::Installed => Err("the installer did not wait".into()),
     }
 }
 
@@ -166,19 +168,61 @@ fn expect_ready(line: &[u8]) -> Result<(), Unprepared> {
 /// ends the waiter first, before that sees the installer end and opens the app.
 struct Prepared {
     waiter: Started,
+    /// Where the waiter confirms the commit.
+    confirmation: ChildStdout,
+    /// Held by the waiter.
+    lock: PathBuf,
     installing: Started,
     stdin: ChildStdin,
     _stage: VerifiedStage,
 }
 
 impl Prepared {
-    fn commit(mut self) -> Result<(), String> {
-        self.stdin.write_all(COMMIT).map_err(|e| e.to_string())?;
-        self.waiter.0.take();
-        self.installing.0.take();
+    fn commit(self) -> Result<(), String> {
+        let Self {
+            mut waiter,
+            confirmation,
+            lock,
+            mut installing,
+            mut stdin,
+            _stage,
+        } = self;
+        if let Err(reason) = confirm(&mut waiter, confirmation, &lock, &mut stdin) {
+            // It must not open a second app when the installer ends.
+            drop(waiter);
+            // The end of the pipe alone would start a committed install.
+            let _ = stdin.write_all(b"\n");
+            return Err(reason);
+        }
+        waiter.0.take();
+        installing.0.take();
         // The installer starts when this process, and with it the pipe, ends.
-        std::mem::forget(self.stdin);
+        std::mem::forget(stdin);
         Ok(())
+    }
+}
+
+/// Commits, and returns once the installer has the word and the waiter, which
+/// reads the installer's answers, has passed that on.
+fn confirm(
+    waiter: &mut Started,
+    confirmation: ChildStdout,
+    lock: &Path,
+    stdin: &mut ChildStdin,
+) -> Result<(), String> {
+    let waits = matches!(waiter.0.as_mut().map(Child::try_wait), Some(Ok(None)));
+    if !waits || !super::lock_held(lock) {
+        return Err("the restart helper is gone".into());
+    }
+    stdin.write_all(COMMIT).map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + CONFIRMATION;
+    let line = match first_line(confirmation, &|| Instant::now() >= deadline) {
+        Ok((Ok(line), _)) => line,
+        _ => return Err("the restart helper did not confirm the install".into()),
+    };
+    match serde_json::from_slice(&line) {
+        Ok(Reply::Committed) => Ok(()),
+        _ => Err("the restart helper did not confirm the install".into()),
     }
 }
 
@@ -267,12 +311,14 @@ impl Installer for Linux {
         let output = child.stdout.take();
         let waiter = Started(Some(child));
         let output = output.ok_or("the restart helper has no pipe")?;
-        let (line, _) = first_line(output, cancelled)?;
+        let (line, confirmation) = first_line(output, cancelled)?;
         let line = line.map_err(|_| "the restart helper ended without an answer")?;
         expect_ready(&line)?;
 
         let prepared = Prepared {
             waiter,
+            confirmation,
+            lock: self.dir.join(HANDOFF_LOCK_FILE),
             installing,
             stdin,
             _stage: stage,

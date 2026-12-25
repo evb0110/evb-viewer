@@ -13,7 +13,29 @@ printf '%s' "$request" > "$1/request"
 head -c 22 > "$1/deb"
 "#;
 
+/// What the user's half does first.
+const HOLD: &str = r#"
+if ! (: > "$1/staging/handoff.lock") 2>/dev/null; then
+    echo '{"state":"refused","problem":"other","detail":"no lock"}'
+    exit 1
+fi
+exec 9> "$1/staging/handoff.lock"
+flock -n 9 || exit 1
+echo '{"state":"ready"}'
+"#;
+/// And what it does with the installer's answers.
+const RELAUNCH: &str = r#"
+read -r word
+[ "$word" = '{"state":"committed"}' ] || exit 1
+echo "$word"
+cat > "$1/partial" && mv "$1/partial" "$1/answers"
+"#;
+
 fn start(probe: &Probe, server: &Server, script: &str) -> Box<Updates> {
+    start_with(probe, server, script, &format!("{HOLD}{RELAUNCH}"))
+}
+
+fn start_with(probe: &Probe, server: &Server, script: &str, relaunch: &str) -> Box<Updates> {
     let root = probe.root.path();
     let sh = |name: &str, script: &str| {
         let path = root.join(name);
@@ -24,20 +46,7 @@ fn start(probe: &Probe, server: &Server, script: &str) -> Box<Updates> {
         dir: probe.dir.clone(),
         handoff: Some(Handoff {
             install: sh("install.sh", script),
-            relaunch: sh(
-                "relaunch.sh",
-                &format!(
-                    r#"
-if ! (: > "{}/handoff.lock") 2>/dev/null; then
-    echo '{{"state":"refused","problem":"other","detail":"no lock"}}'
-    exit 1
-fi
-echo '{{"state":"ready"}}'
-cat > "$1/partial" && mv "$1/partial" "$1/answers"
-"#,
-                    probe.dir.display()
-                ),
-            ),
+            relaunch: sh("relaunch.sh", relaunch),
         }),
     });
     let launch = Updates::assemble(
@@ -121,6 +130,7 @@ fn the_helper_gets_the_bytes_then_one_word_and_its_answer_outlives_the_app() {
         r#"{TAKE}
 echo '{{"state":"ready"}}'
 head -c 7 > "$1/commit"
+echo '{{"state":"committed"}}'
 echo '{{"state":"installed"}}'
 "#
     );
@@ -206,6 +216,71 @@ head -c 7 >> "$1/commit"
     std::thread::sleep(Duration::from_millis(300));
     assert!(!root.join("answers").exists());
     probe.uncharged();
+}
+
+/// The waiter was ready once. That says nothing about the moment of the commit.
+#[test]
+fn a_waiter_that_is_gone_keeps_the_app_open_and_the_install_away() {
+    // Root's half cannot be killed, so its stand-in leaves the shell that is.
+    let script = format!(
+        r#"{TAKE}
+echo '{{"state":"ready"}}'
+exec 3<&0
+(
+    head -c 7 > "$1/commit"
+    [ "$(cat "$1/commit")" != commit ] || echo '{{"state":"committed"}}'
+    cat > "$1/rest"
+    mv "$1/rest" "$1/end"
+) <&3 3<&- 2>/dev/null &
+exec 3<&-
+wait
+"#
+    );
+    for (relaunch, reason, commit, end) in [
+        (
+            // Ended after it said that it was ready.
+            format!("{HOLD}exit 0\n"),
+            "the restart helper is gone",
+            &b"\n"[..],
+            &b""[..],
+        ),
+        (
+            // Lives, but without the lock.
+            "echo '{\"state\":\"ready\"}'\nread -r word\n".into(),
+            "the restart helper is gone",
+            &b"\n"[..],
+            &b""[..],
+        ),
+        (
+            // Ends with the commit on its way: the word is taken back.
+            format!("{HOLD}read -r word\nexit 0\n"),
+            "the restart helper did not confirm the install",
+            &b"commit\n"[..],
+            &b"\n"[..],
+        ),
+    ] {
+        let (probe, server) = (Probe::new(), feed());
+        let mut app = start_with(&probe, &server, &script, &relaunch);
+        let ticket = app.begin_install().unwrap();
+        let prepared = preserved(&mut app, ticket).run();
+        let root = probe.root.path();
+        if reason.ends_with("gone") {
+            eventually("the waiter stayed", || {
+                !lock_held(&probe.dir.join("handoff.lock"))
+            });
+        }
+        let event = app.finish(prepared);
+        assert!(
+            matches!(&event, Event::InstallFailed(said) if said == reason),
+            "{event:?}"
+        );
+        assert!(app.accepts_mutations());
+        probe.uncharged();
+        eventually("the installer still waits", || root.join("end").exists());
+        assert_eq!(fs::read(root.join("commit")).unwrap(), commit);
+        assert_eq!(fs::read(root.join("end")).unwrap(), end);
+        assert!(!root.join("answers").exists());
+    }
 }
 
 /// The stand-in for the root installer ends when the app lets go of it.

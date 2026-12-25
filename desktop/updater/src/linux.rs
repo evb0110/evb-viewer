@@ -12,13 +12,15 @@
 //! - checks package name, architecture and version inside the deb;
 //! - lets apt resolve dependencies and take its lock while the app is open,
 //!   so whatever is likely to fail does so before anything closes;
-//! - says `ready` and installs only after the app sent [`COMMIT`] and exited,
-//!   in a system unit of its own that a logout does not end.
+//! - says `ready`, answers [`COMMIT`] with `committed` and installs only after
+//!   the app exited, in a system unit of its own that a logout does not end.
 //!
 //! No service stays behind. The user's half of the restart is
 //! `evb-update-helper --relaunch`. It says `ready` once it holds
-//! [`HANDOFF_LOCK_FILE`] and can write, and the app commits only then. It waits
-//! for the result, keeps it for the next start and opens the app again.
+//! [`HANDOFF_LOCK_FILE`] and the room for the result, and the app commits only
+//! then. It reads the installer's answers, so its own `committed` tells the app
+//! that both processes are there, and only that lets the app exit. It waits for
+//! the result, keeps it for the next start and opens the app again.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -37,7 +39,8 @@ pub use system::{install, relaunch};
 
 pub const HELPER_EXECUTABLE: &str = "evb-update-helper";
 pub const HANDOFF_SCHEMA: u32 = 1;
-/// Sent after the bytes. Anything else, or nothing, cancels the install.
+/// Sent after the bytes. Anything else, or nothing, cancels the install, and so
+/// does one more byte before the app exits.
 pub const COMMIT: &[u8] = b"commit\n";
 /// Held while the installer works and the app is closed.
 pub const HANDOFF_LOCK_FILE: &str = "handoff.lock";
@@ -59,12 +62,13 @@ pub struct Request {
     pub size: u64,
 }
 
-/// What the helper answers: first `Ready` or `Refused`, and after a commit
-/// `Installed` or `Refused`.
+/// What the helper answers: first `Ready` or `Refused`, then `Committed`, and
+/// after the app's exit `Installed` or `Refused`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum Reply {
     Ready,
+    Committed,
     Installed,
     Refused { problem: Problem, detail: String },
 }
@@ -159,18 +163,12 @@ pub fn serve(site: &Site<'_>, input: &mut dyn Read, output: &mut dyn Write) {
     let (tag, stage) = match prepare(site, input) {
         Ok(prepared) => prepared,
         Err(Refused(problem, detail)) => {
-            return answer(output, &Reply::Refused { problem, detail });
+            answer(output, &Reply::Refused { problem, detail });
+            return;
         }
     };
     answer(output, &Reply::Ready);
-    // The app leaves its end open, so the end of the stream is its exit.
-    let mut rest = Vec::new();
-    let committed = input
-        .take(COMMIT.len() as u64 + 1)
-        .read_to_end(&mut rest)
-        .is_ok()
-        && rest == COMMIT;
-    if committed {
+    if committed(input, output) {
         let reply = match stage.as_ref().map(|stage| finish(site, &tag, stage)) {
             None | Some(Ok(())) => Reply::Installed,
             Some(Err(Refused(problem, detail))) => Reply::Refused { problem, detail },
@@ -182,6 +180,18 @@ pub fn serve(site: &Site<'_>, input: &mut dyn Read, output: &mut dyn Write) {
         // A copy left behind is private and the next run removes it.
         let _ = Updater::discard(site.dir);
     }
+}
+
+/// Whether the app committed and exited while somebody waits to open it again.
+fn committed(input: &mut dyn Read, output: &mut dyn Write) -> bool {
+    let mut word = [0; COMMIT.len()];
+    if input.read_exact(&mut word).is_err() || word != *COMMIT || !answer(output, &Reply::Committed)
+    {
+        return false;
+    }
+    // The app leaves its end open, so the end of the stream is its exit.
+    let mut more = Vec::new();
+    input.take(1).read_to_end(&mut more).is_ok() && more.is_empty()
 }
 
 /// Everything short of installing. No stage means that this release, or a
@@ -339,11 +349,14 @@ pub fn read_line(input: &mut dyn Read) -> io::Result<Vec<u8>> {
     ))
 }
 
-/// A closed pipe means that nobody waits for the answer.
-fn answer(output: &mut dyn Write, reply: &Reply) {
+/// False when nobody waits for the answer.
+fn answer(output: &mut dyn Write, reply: &Reply) -> bool {
     let mut line = serde_json::to_vec(reply).expect("a reply is plain data");
     line.push(b'\n');
-    let _ = output.write_all(&line).and_then(|()| output.flush());
+    output
+        .write_all(&line)
+        .and_then(|()| output.flush())
+        .is_ok()
 }
 
 /// What the last handoff left in the app's staging directory. Reported once.
@@ -362,6 +375,7 @@ fn last_reply(bytes: &[u8]) -> Reply {
         .split(|byte| *byte == b'\n')
         .rfind(|line| !line.is_empty())
         .and_then(|line| serde_json::from_slice(line).ok())
+        .filter(|reply| matches!(reply, Reply::Installed | Reply::Refused { .. }))
         .unwrap_or_else(|| Reply::Refused {
             problem: Problem::Other,
             detail: "the installer ended without an answer".into(),

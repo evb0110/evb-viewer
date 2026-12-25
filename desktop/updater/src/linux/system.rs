@@ -2,7 +2,7 @@
 //! starts and the user's own waiter that opens the app again.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Read, Write as _};
+use std::io::{self, Read, Seek as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -10,11 +10,13 @@ use std::process::{Command, ExitCode, Stdio};
 
 use super::{
     Fields, HANDOFF_LOCK_FILE, Installed, Packages, Problem, RESULT_FILE, Refused, Reply, Site,
-    answer, serve,
+    answer, read_line, serve,
 };
 use crate::{Identity, Refusal, StageLock, Updater};
 
 const LOG_FILE: &str = "apt.log";
+/// Reserved for the result, which holds at most [`DETAIL_BYTES`] of output.
+const RESULT_BYTES: usize = 64 * 1024;
 /// The end of apt's output, where it says what went wrong.
 const DETAIL_BYTES: usize = 4 * 1024;
 /// All that a system tool gets to see of an environment.
@@ -54,8 +56,9 @@ pub fn install() -> ExitCode {
 }
 
 /// `--relaunch`, as the user. Standard input is the installer's output. The app
-/// commits the install only after `ready` on standard output, because from then
-/// on nobody else keeps the result or opens the app again.
+/// commits the install only after `ready` on standard output and exits only
+/// after `committed`, because from then on nobody else keeps the result or
+/// opens the app again.
 pub fn relaunch(staging: &Path) -> ExitCode {
     // The package replaces this file, so find the app beside it first.
     let app = std::env::current_exe()
@@ -74,9 +77,17 @@ pub fn relaunch(staging: &Path) -> ExitCode {
         }
     };
     answer(&mut output, &Reply::Ready);
+    let mut input = io::stdin().lock();
+    let first = read_line(&mut input).ok();
+    if first.and_then(|line| serde_json::from_slice::<Reply>(&line).ok()) != Some(Reply::Committed)
+    {
+        // Nothing was installed and the app was not asked to close.
+        return ExitCode::FAILURE;
+    }
+    answer(&mut output, &Reply::Committed);
     let mut answers = Vec::new();
     // What a broken pipe leaves is judged by its last whole answer.
-    let _ = io::stdin().lock().take(64 * 1024).read_to_end(&mut answers);
+    let _ = input.take(RESULT_BYTES as u64).read_to_end(&mut answers);
     if let Err(error) = keep_result(staging, partial, &answers) {
         eprintln!("evb-update-helper: {error}");
     }
@@ -91,7 +102,7 @@ pub fn relaunch(staging: &Path) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// The lock, and the file for the result while the folder is known to take one.
+/// The lock, and the file for the result with its room on the disk.
 fn hold(staging: &Path) -> io::Result<(StageLock, File)> {
     let lock = handoff_lock(staging)?;
     let partial = partial(staging);
@@ -100,7 +111,16 @@ fn hold(staging: &Path) -> io::Result<(StageLock, File)> {
     {
         return Err(error);
     }
-    Ok((lock, File::create_new(partial)?))
+    let mut file = File::create_new(partial)?;
+    reserve(&mut file)?;
+    Ok((lock, file))
+}
+
+/// Takes the room for the result now, because the update itself may fill the
+/// disk. Empty lines, so what the result does not overwrite says nothing.
+fn reserve(file: &mut File) -> io::Result<()> {
+    file.write_all(&[b'\n'; RESULT_BYTES])?;
+    file.sync_all()
 }
 
 fn partial(staging: &Path) -> PathBuf {
@@ -117,7 +137,9 @@ fn handoff_lock(staging: &Path) -> io::Result<StageLock> {
 }
 
 fn keep_result(staging: &Path, mut file: File, answers: &[u8]) -> io::Result<()> {
+    file.rewind()?;
     file.write_all(answers)?;
+    file.sync_all()?;
     fs::rename(partial(staging), staging.join(RESULT_FILE))
 }
 
@@ -439,8 +461,16 @@ mod tests {
         .unwrap();
         for answers in [&b"old"[..], b"{\"state\":\"installed\"}\n"] {
             let (_lock, file) = hold(staging.path()).unwrap();
+            let size = || fs::metadata(partial(staging.path())).unwrap().len();
+            assert_eq!(size(), RESULT_BYTES as u64);
             keep_result(staging.path(), file, answers).unwrap();
         }
+        // A full disk is met before the commit, not with the result in hand.
+        let mut full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+        assert_eq!(
+            reserve(&mut full).unwrap_err().kind(),
+            io::ErrorKind::StorageFull
+        );
         assert_eq!(
             super::super::take_result(staging.path()).unwrap(),
             Some(Reply::Installed)

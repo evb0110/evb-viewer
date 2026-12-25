@@ -105,10 +105,19 @@ fn sent(tag: &str, bytes: &[u8], end: &[u8]) -> Vec<u8> {
 
 /// Everything the helper answers to `input`.
 fn serve_with(release: &Release, dpkg: &Dpkg, input: &[u8]) -> Vec<Reply> {
+    let mut output = Vec::new();
+    serve_into(release, dpkg, input, &mut output);
+    output
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect()
+}
+
+fn serve_into(release: &Release, dpkg: &Dpkg, input: &[u8], output: &mut dyn std::io::Write) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("private");
     fs::create_dir(&dir).unwrap();
-    let mut output = Vec::new();
     serve(
         &Site {
             package: if release.tag.starts_with("next-") {
@@ -121,7 +130,7 @@ fn serve_with(release: &Release, dpkg: &Dpkg, input: &[u8]) -> Vec<Reply> {
             updater: &|_| Ok(release.updater(LINUX, PublisherPolicy::LinuxPackage)),
         },
         &mut &*input,
-        &mut output,
+        output,
     );
     let left: Vec<_> = fs::read_dir(&dir)
         .unwrap()
@@ -133,11 +142,6 @@ fn serve_with(release: &Release, dpkg: &Dpkg, input: &[u8]) -> Vec<Reply> {
         Vec::<std::ffi::OsString>::new(),
         "nothing stays behind"
     );
-    output
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.is_empty())
-        .map(|line| serde_json::from_slice(line).unwrap())
-        .collect()
 }
 
 fn refusal(replies: &[Reply]) -> (Problem, &str) {
@@ -153,7 +157,7 @@ fn a_committed_package_is_installed_once() {
     let dpkg = Dpkg::new();
     assert_eq!(
         serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT)),
-        [Reply::Ready, Reply::Installed]
+        [Reply::Ready, Reply::Committed, Reply::Installed]
     );
     assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (1, 1));
     // The helper took the bytes from the app and only their digest from GitHub.
@@ -169,12 +173,15 @@ fn a_committed_package_is_installed_once() {
 #[test]
 fn an_app_that_goes_away_without_a_commit_changes_nothing() {
     let release = Release::new(LINUX, TAG);
-    for end in [&b""[..], b"commit", b"cancel\n", b"commit\ncommit\n"] {
+    for (end, replies) in [
+        (&b""[..], &[Reply::Ready][..]),
+        (&b"commit"[..], &[Reply::Ready][..]),
+        (&b"cancel\n"[..], &[Reply::Ready][..]),
+        // Taken back, because nobody confirmed it to the app.
+        (&b"commit\n\n"[..], &[Reply::Ready, Reply::Committed][..]),
+    ] {
         let dpkg = Dpkg::new();
-        assert_eq!(
-            serve_with(&release, &dpkg, &sent(TAG, BYTES, end)),
-            [Reply::Ready]
-        );
+        assert_eq!(serve_with(&release, &dpkg, &sent(TAG, BYTES, end)), replies);
         assert_eq!(dpkg.installs.get(), 0);
     }
     let dpkg = Dpkg::new();
@@ -182,6 +189,25 @@ fn an_app_that_goes_away_without_a_commit_changes_nothing() {
     cut.extend_from_slice(&BYTES[..5]);
     refusal(&serve_with(&release, &dpkg, &cut));
     assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (0, 0));
+}
+
+/// The reader of the answers opens the app again. Without it nothing is installed.
+#[test]
+fn a_commit_that_nobody_waits_for_changes_nothing() {
+    let release = Release::new(LINUX, TAG);
+    let dpkg = Dpkg::new();
+    let mut ready = serde_json::to_vec(&Reply::Ready).unwrap();
+    ready.push(b'\n');
+    // Room for the first answer only.
+    let mut room = vec![0; ready.len()];
+    serve_into(
+        &release,
+        &dpkg,
+        &sent(TAG, BYTES, COMMIT),
+        &mut room.as_mut_slice(),
+    );
+    assert_eq!(room, ready);
+    assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (1, 0));
 }
 
 #[test]
@@ -245,7 +271,7 @@ fn an_installed_release_is_never_replaced_by_the_same_or_an_older_one() {
         // Installed by hand while the app ran: a restart is all that is left.
         assert_eq!(
             serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT)),
-            [Reply::Ready, Reply::Installed]
+            [Reply::Ready, Reply::Committed, Reply::Installed]
         );
         assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (0, 0));
     }
@@ -292,6 +318,7 @@ fn a_failed_install_is_judged_by_what_dpkg_holds() {
         serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT)),
         [
             Reply::Ready,
+            Reply::Committed,
             Reply::Refused {
                 problem: Problem::NoSpace,
                 detail: "dpkg: error: No space left on device".into(),
@@ -328,7 +355,7 @@ fn stable_updates_itself_from_its_own_releases() {
     let (release, dpkg) = stable();
     assert_eq!(
         serve_with(&release, &dpkg, &sent("v0.1.638", BYTES, COMMIT)),
-        [Reply::Ready, Reply::Installed]
+        [Reply::Ready, Reply::Committed, Reply::Installed]
     );
     assert_eq!(dpkg.installs.get(), 1);
 }
@@ -375,7 +402,7 @@ fn an_interrupted_install_is_finished_by_the_next_one() {
     dpkg.settled = Err("dpkg: error processing package evb-viewer-next");
     assert_eq!(
         serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT)),
-        [Reply::Ready, Reply::Installed]
+        [Reply::Ready, Reply::Committed, Reply::Installed]
     );
     assert_eq!(dpkg.installs.get(), 1);
     // A package that cannot be set up is never reported as installed.
@@ -422,5 +449,40 @@ fn the_waiter_says_so_when_it_cannot_write_to_the_cache() {
         assert!(!output.status.success());
         let reply: Reply = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(refusal(&[reply]).0, Problem::Other);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_waiter_confirms_the_commit_and_keeps_only_a_committed_result() {
+    use evb_updater::linux::{read_line, take_result};
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    for committed in [true, false] {
+        let staging = tempfile::tempdir().unwrap();
+        // No app lies beside this helper, so it opens none.
+        let mut waiter = Command::new(env!("CARGO_BIN_EXE_evb-update-helper"))
+            .arg("--relaunch")
+            .arg(staging.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = waiter.stdin.take().unwrap();
+        let mut output = waiter.stdout.take().unwrap();
+        let mut said =
+            || -> Reply { serde_json::from_slice(&read_line(&mut output).unwrap()).unwrap() };
+        assert_eq!(said(), Reply::Ready);
+        if committed {
+            input.write_all(b"{\"state\":\"committed\"}\n").unwrap();
+            assert_eq!(said(), Reply::Committed);
+        }
+        input.write_all(b"{\"state\":\"installed\"}\n").unwrap();
+        drop(input);
+        waiter.wait().unwrap();
+        assert_eq!(
+            take_result(staging.path()).unwrap(),
+            committed.then_some(Reply::Installed)
+        );
     }
 }
