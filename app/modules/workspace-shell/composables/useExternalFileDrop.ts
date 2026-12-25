@@ -1,7 +1,7 @@
 import { useEventListener } from '@vueuse/core';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { classifyDocumentOpenError } from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
-import { getDocumentPickerCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import { getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import { isSupportedWorkspaceDocumentPath } from '@app/utils/supportedDocumentPaths';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getFailureReceipt, type IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';

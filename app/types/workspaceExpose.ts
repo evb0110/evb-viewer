@@ -1,12 +1,10 @@
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { ICropMargins } from '@app/types/crop';
 import type { TPageMoveOperation } from '@contracts/pageNumbers';
-import type { IDocumentRevisionInfo, TDocumentCommitReceipt } from '@contracts/documentRevision';
-import type { TDocumentInstanceId } from '@contracts/documentInstanceId';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { TSplitPayload } from '@contracts/windowTabs';
 import type { IWorkspaceCheckpointTab } from '@contracts/workspaceCheckpoint';
-import type { TWorkspaceCommandTarget } from '@app/modules/workspace-shell/document-sessions/workspaceCommandTarget';
 import type { IWorkspaceReaderFollow } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import type { IPdfPageShapeRead } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
 import type {
@@ -210,16 +208,6 @@ export interface IWorkspaceOpenFailure {
     fileName?: string | null;
 }
 export type { TDocumentCommitReceipt } from '@contracts/documentRevision';
-
-export interface IWorkspaceAgentCommandContext {
-    signal: AbortSignal;
-    documentIdentity: IDocumentRevisionInfo | null;
-    documentInstanceId: TDocumentInstanceId | null;
-    commandTarget?: TWorkspaceCommandTarget;
-    assertCurrentDocument: (options?: { allowRevisionChange?: boolean }) => void;
-    /** Receives a revision the command itself committed; only that one may succeed it. */
-    recordDocumentCommit?: TDocumentCommitReceipt;
-}
 
 export interface IWorkspaceAutomationStateSnapshot {
     /** Revision identity for the bytes currently opened by the workspace. */

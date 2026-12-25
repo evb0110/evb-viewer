@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ref } from 'vue';
 import { ensurePdfPageIdentityScope, formatPdfAnnotationDomId } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import type { IRenderPdfAnnotationLayerOptions } from '@app/modules/pdf-viewer/runtime/rendering/createPdfAnnotationLayer';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 
 const structTreeLayerFactory = vi.fn();
 const annotationLayerRender = vi.fn();
@@ -29,7 +29,7 @@ vi.mock('@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer', ()
     createPdfStructTreeLayer: (...args: unknown[]) => structTreeLayerFactory(...args),
 }));
 
-const platformApi = createElectronPlatformApiFixture();
+const platformApi = createBrowserPlatformApiFixture();
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 
 vi.mock('@app/composables/useTypedI18n', () => ({

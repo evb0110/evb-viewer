@@ -15,7 +15,6 @@ const EXCLUDED_WORKSPACE_ENTRIES = new Set([
     '200.html',
     '404.html',
     'about',
-    'electron',
     'favicon-dev-16x16.png',
     'favicon-dev-32x32.png',
     'favicon-dev.ico',
@@ -64,7 +63,6 @@ export async function buildWorkspace(target, appVersion, consumeTransfer) {
                 EVB_APP_VERSION: appVersion,
                 EVB_BROWSER_EXTENSION_BUILD: target === 'chrome-extension' ? '1' : '0',
                 EVB_ANDROID_BUILD: target === 'android' ? '1' : '0',
-                EVB_DESKTOP_ONLY_BUILD: '0',
                 // Nitro applies NUXT_PUBLIC_* again while prerendering index.html,
                 // after nuxt.config.ts has disabled the hosted site's analytics.
                 NUXT_PUBLIC_ANALYTICS_ENABLED: 'false',

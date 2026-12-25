@@ -547,9 +547,7 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
         }
         await openedWorker.open(layout.documentBytes.slice().buffer, layout.hasComponents);
         throwIfCanceled(options.signal);
-        const directory = layout.hasComponents
-            ? await readValidatedDjvuComponentDirectory(openedWorker, layout.isIndirect)
-            : null;
+        const directory = layout.hasComponents ? await readValidatedDjvuComponentDirectory(openedWorker, layout.isIndirect) : null;
         reader.setDirectory(directory);
         if (layout.isIndirect && directory) {
             options.onIndirectComponents?.(components.engineInputs(directory));
@@ -1006,14 +1004,14 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
                     typeof options?.previewPriority === 'number' && Number.isFinite(options.previewPriority) ? options.previewPriority : 0;
                 const preview = await enqueueFallbackRender(requestController.signal, previewPriority, (assignedWorker) =>
                     runWithViewingWorker(requestController.signal, (primaryWorker) => {
-                            throwIfFallbackRenderCanceled(pageNumber, previewRequestId);
-                            return renderDjvuPagePreviewBlob(
-                                assignedWorker ?? primaryWorker,
-                                pageNumber,
-                                resolveDjvuPreviewTargetWidth(pageSize, options),
-                                requestController.signal,
-                                options?.targetHeightPx,
-                            );
+                        throwIfFallbackRenderCanceled(pageNumber, previewRequestId);
+                        return renderDjvuPagePreviewBlob(
+                            assignedWorker ?? primaryWorker,
+                            pageNumber,
+                            resolveDjvuPreviewTargetWidth(pageSize, options),
+                            requestController.signal,
+                            options?.targetHeightPx,
+                        );
                     }),
                 );
                 throwIfFallbackRenderCanceled(pageNumber, previewRequestId);

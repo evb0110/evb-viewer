@@ -54,13 +54,7 @@ export const STAGED_WASM_TESTS = Object.freeze([
     'tests/unit/scripts/webDeployAssets.test.ts',
 ]);
 
-const STAGED_WASM_TEST_PROJECTS = Object.freeze([
-    'integration-wasm',
-    'native-integration',
-    'unit-app',
-    'unit-core',
-    'unit-scripts',
-]);
+const STAGED_WASM_TEST_PROJECTS = Object.freeze(['integration-wasm', 'native-integration', 'unit-app', 'unit-core', 'unit-scripts']);
 
 /**
  * @param {string | undefined} mode

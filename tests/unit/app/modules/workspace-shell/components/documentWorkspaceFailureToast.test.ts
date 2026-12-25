@@ -1,4 +1,5 @@
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { setBrowserPlatformApi } from '@app/utils/platform';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -202,71 +203,8 @@ describe('document workspace failure presentation (C4)', () => {
     });
 });
 
-it.each(['reject'])('#1608 explains a failed Recent show-in-folder action (%s)', async () => {
-    const messages: string[] = [];
-    vi.stubGlobal('useToast', () => ({
-        add: (notice: { title: string; description?: string }) => {
-            messages.push([notice.title, notice.description].filter(Boolean).join(' '));
-        },
-    }));
-    vi.stubGlobal(
-        'window',
-        Object.assign(window, {
-            electronAPI: createElectronPlatformApiFixture({
-                documentWindow: {
-                    showItemInFolder: async () => {
-                        throw new Error('Recent file manager unavailable');
-                    },
-                },
-            }),
-        }),
-    );
-    const state = new Map<string, unknown>();
-    vi.stubGlobal('useState', (key: string, initial: () => unknown) => {
-        if (!state.has(key)) {
-            state.set(key, ref(initial()));
-        }
-        return state.get(key);
-    });
-    const { createWorkspaceDocumentController } =
-        await import('@app/modules/workspace-shell/document-sessions/workspaceDocumentController');
-    const { default: DocumentWorkspaceTab } = await import('@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue');
-    host = document.createElement('div');
-    document.body.append(host);
-    const recentSession = createWorkspaceDocumentController({ tabId: 'recent' });
-    app = createApp({
-        render: () =>
-            h(DocumentWorkspaceTab, {
-                tabId: 'recent',
-                documentSession: recentSession,
-                isActive: true,
-                isRenderActive: true,
-                isTabTransitionBusy: false,
-                startSection: 'recent',
-                isWorkspaceLayoutResizing: false,
-            }),
-    });
-    app.component(
-        'ClientOnly',
-        defineComponent({
-            setup:
-                (_props, { slots }) =>
-                () =>
-                    slots.default?.(),
-        }),
-    );
-    app.mount(host);
-    try {
-        host.querySelector('button')!.click();
-        await vi.waitFor(() => expect(messages.join(' ')).toMatch(/folder|reveal/i));
-    } finally {
-        Reflect.deleteProperty(window, 'electronAPI');
-    }
-});
-
 it('ends a cold Start Recent open whose claim another open took while its workspace mounts', async () => {
     vi.stubGlobal('useToast', () => ({ add: () => undefined }));
-    vi.stubGlobal('window', Object.assign(window, { electronAPI: createElectronPlatformApiFixture() }));
     const state = new Map<string, unknown>();
     vi.stubGlobal('useState', (key: string, initial: () => unknown) => {
         if (!state.has(key)) {
@@ -302,17 +240,13 @@ it('ends a cold Start Recent open whose claim another open took while its worksp
         }),
     );
     app.mount(host);
-    try {
-        recentOpen.followed = null;
-        [...host.querySelectorAll('button')].find((button) => button.textContent === 'Open recent')!.click();
-        await nextTick();
-        expect(session.snapshot.value.activeTransaction?.target?.originalPath).toBe('/docs/recent.djvu');
-        // The workspace never mounts; another open takes the tab meanwhile.
-        session.claimOpen({ kind: 'open', target: null });
-        await expect(recentOpen.followed).resolves.toBe(false);
-    } finally {
-        Reflect.deleteProperty(window, 'electronAPI');
-    }
+    recentOpen.followed = null;
+    [...host.querySelectorAll('button')].find((button) => button.textContent === 'Open recent')!.click();
+    await nextTick();
+    expect(session.snapshot.value.activeTransaction?.target?.originalPath).toBe('/docs/recent.djvu');
+    // The workspace never mounts; another open takes the tab meanwhile.
+    session.claimOpen({ kind: 'open', target: null });
+    await expect(recentOpen.followed).resolves.toBe(false);
 });
 
 describe('Start-page hold during file open', () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,6 @@ import { resolveNuxtTypecheckRun } from './run-nuxt-typecheck.mjs';
 
 const OXLINT_BASE_TARGETS = [
     'app',
-    'electron',
     'packages',
     'scripts',
     'server',
@@ -27,7 +26,7 @@ const OXLINT_FLAGS = ['--deny-warnings', '--report-unused-disable-directives'];
 const OXLINT_ARGS = ['exec', 'oxlint', ...OXLINT_BASE_TARGETS, ...OXLINT_FLAGS];
 
 const OXLINT_SCOPED_FILE_PATTERN =
-    /^(?:(?:app|electron|packages|scripts|server|tests|landing)\/.*\.(?:js|cjs|mjs|jsx|ts|cts|mts|tsx|vue)|vitest\.config\.ts|vitest\.shared\.config\.ts|oxlint-plugin-invariants\.mjs|\.dependency-cruiser\.cjs|nuxt\.config\.ts)$/u;
+    /^(?:(?:app|packages|scripts|server|tests|landing)\/.*\.(?:js|cjs|mjs|jsx|ts|cts|mts|tsx|vue)|vitest\.config\.ts|vitest\.shared\.config\.ts|oxlint-plugin-invariants\.mjs|\.dependency-cruiser\.cjs|nuxt\.config\.ts)$/u;
 const OXLINT_FULL_TRIGGER_PATTERN =
     /^(?:\.oxlintrc\.json|oxlint-plugin-invariants\.mjs|package\.json|nuxt\.config\.ts|vitest.*\.ts|\.dependency-cruiser\.cjs|tsconfig.*\.json)$/u;
 const DOCS_FILE_PATTERN = /^(?:docs\/.*|.*\.md)$/u;
@@ -38,9 +37,9 @@ const JS_DEPENDENCY_FILE_PATTERN = /^(?:package\.json|pnpm-lock\.yaml|pnpm-works
 // Rust under native/ embeds only the data, Rust and generated files of packages/contracts.
 const TS_CONTRACT_FILE_PATTERN = /^packages\/contracts\/(?!.*\.generated\.ts$).*\.(?:ts|mjs)$/u;
 const TYPECHECK_TRIGGER_PATTERN =
-    /^(?:(?:app|electron|packages|scripts|server|tests|landing|types)\/.*|.*tsconfig.*\.json|nuxt\.config\.ts|package\.json|pnpm-lock\.yaml|vitest.*\.ts)$/u;
+    /^(?:(?:app|packages|scripts|server|tests|landing|types)\/.*|.*tsconfig.*\.json|nuxt\.config\.ts|package\.json|pnpm-lock\.yaml|vitest.*\.ts)$/u;
 const WASM_INPUT_FILE_PATTERN =
-    /^(?:native\/.*|packages\/contracts\/annotationFontCoverage\.json|public\/fonts\/annotation\/.*|scripts\/.*wasm.*|scripts\/desktop-wasm-manifest\.json|rust-toolchain\.toml)$/u;
+    /^(?:native\/.*|packages\/contracts\/annotationFontCoverage\.json|public\/fonts\/annotation\/.*|scripts\/.*wasm.*|rust-toolchain\.toml)$/u;
 // The generated map is written only once every WASM file is staged, so a partial cache restore still builds the rest.
 const WASM_STAGED_SENTINELS = [
     'public/wasm/evb-engine.wasm',

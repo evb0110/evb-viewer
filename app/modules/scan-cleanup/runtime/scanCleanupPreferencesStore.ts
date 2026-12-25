@@ -174,10 +174,7 @@ export function invalidateScanCleanupDocumentPersistence(
 }
 
 function schedulePersistenceRetry() {
-    if (
-        persistenceRetryTimer !== null ||
-        (pendingDocumentUpdates.size === 0 && pendingPreferences === null)
-    ) {
+    if (persistenceRetryTimer !== null || (pendingDocumentUpdates.size === 0 && pendingPreferences === null)) {
         return;
     }
     if (persistenceRetryAttempt >= MAX_PERSISTENCE_RETRY_ATTEMPTS) {

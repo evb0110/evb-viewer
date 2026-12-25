@@ -290,7 +290,6 @@ const {
     view,
     search,
     navigation,
-    navigationHistory,
     handleCaptureRegion,
     fileOps,
     print,

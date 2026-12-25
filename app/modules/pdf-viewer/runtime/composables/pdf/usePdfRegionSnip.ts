@@ -349,14 +349,14 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
                 };
                 const capability = getImageExportCapability();
                 return capability.captureCurrentView(region, {
-                          target,
-                          signal: value.abort.signal,
-                          prepareFrame,
-                          assertCurrent,
-                          cancel: () => {
-                              void cancelCapture();
-                          },
-                      });
+                    target,
+                    signal: value.abort.signal,
+                    prepareFrame,
+                    assertCurrent,
+                    cancel: () => {
+                        void cancelCapture();
+                    },
+                });
             };
             return await capturePdfRegionAsPngBlob({
                 plan,

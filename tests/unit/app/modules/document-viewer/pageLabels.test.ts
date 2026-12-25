@@ -20,7 +20,6 @@ import {
     replacePageLabelRanges,
 } from '@pdf-core/pdfPageLabels';
 import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
-import { createDocumentAgentPageLabels } from '@app/modules/workspace-shell/agent/createDocumentAgentPageLabels';
 
 describe('document page labels', () => {
     it('reserves enough width for the longest formatted logical label', () => {
@@ -527,43 +526,6 @@ describe('page-label presentation and lazy semantics', () => {
             },
         ]);
         expect(findPageByPageLabelInput(formatPageLabelForDisplay(model.ranges[0]!), 2, model)).toBeNull();
-    });
-
-    it('keeps an agent plan over huge imported starts compact and semantically exact', () => {
-        const ranges = ref<IPdfPageLabelRange[]>([
-            {
-                startPage: 1,
-                style: 'A',
-                prefix: '',
-                startNumber: 20_000_000_000,
-            },
-        ]);
-        const agent = createDocumentAgentPageLabels({
-            pageLabelRanges: ranges,
-            pageLabels: ref(null),
-            pageLabelsDirty: ref(false),
-            totalPages: ref(3),
-            handlePageLabelRangesUpdate: (updated) => {
-                ranges.value = updated;
-            },
-        });
-        const result = agent.applyAgentPageLabelPlan(
-            {
-                segments: [
-                    {
-                        startPage: 2,
-                        endPage: 2,
-                        style: 'D',
-                        startNumber: 1,
-                    },
-                ],
-            },
-            'regression',
-        );
-        expect(result.plan.diff.changedPageCount).toBe(1);
-        expect(result.ranges.find((range) => range.startPage === 3)?.startNumber).toBe(20_000_000_002);
-        expect(result.labels).toBeNull();
-        expect(result.summary.firstLabel?.length).toBeLessThanOrEqual(65);
     });
 });
 

@@ -8,7 +8,7 @@ import { cast } from '@tests/helpers/cast';
 import { requireDocumentRef } from '@contracts/documentRef';
 import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
 import { registerTabsMenuBindings } from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 import { createWorkspaceExposeFixture } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
 
 async function flushMicrotasks() {
@@ -31,8 +31,6 @@ function createDeps(overrides: Partial<Parameters<typeof registerTabsMenuBinding
         loadRecentFiles: vi.fn(async () => {}),
         checkForUpdates: vi.fn(async () => {}),
         openNewPane: vi.fn(async (_direction) => {}),
-        handleWindowTabsAction: vi.fn(async (_action) => {}),
-        toggleAssistant: vi.fn(),
         toggleMaximizedPane: vi.fn(),
         togglePenTabletMode: vi.fn(),
         openNewWhiteboard: vi.fn(async () => true),
@@ -55,7 +53,7 @@ const MENU_COMMANDS = [
 
 function createRegistryMenuApi() {
     const callbacks = new Map<string, () => void>();
-    const platformApi = createElectronPlatformApiFixture();
+    const platformApi = createBrowserPlatformApiFixture();
     let externalPaths: Parameters<typeof platformApi.documentMenu.onMenuOpenExternalPaths>[0] | undefined;
     let recentFile: Parameters<typeof platformApi.documentMenu.onMenuOpenRecentFile>[0] | undefined;
     const documentMenu = platformApi.documentMenu;
@@ -93,7 +91,6 @@ function createRegistryMenuApi() {
             settings: platformApi.settings,
             updates: platformApi.updates,
             djvu,
-            windowTabs: platformApi.windowTabs,
         } satisfies Parameters<typeof registerTabsMenuBindings>[0],
         emit(commandName: string) {
             callbacks.get(commandName)?.();
@@ -218,8 +215,8 @@ describe('registerTabsMenuBindings', () => {
 });
 
 const shell = vi.hoisted(() => ({ showItemInFolder: vi.fn() }));
-const platform = createElectronPlatformApiFixture({ documentWindow: shell });
-vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platform, hasElectronAPI: () => true }));
+const platform = createBrowserPlatformApiFixture({ documentWindow: shell });
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platform }));
 afterEach(() => {
     vi.unstubAllGlobals();
 });
@@ -290,15 +287,13 @@ describe('#1608 tab shell action feedback', () => {
         }
     });
 
-    it('blocks cross-pane and cross-window moves for busy Start tabs while keeping idle moves and explicit close working', async () => {
+    it('blocks cross-pane moves for busy Start tabs while keeping idle moves and explicit close working', async () => {
         vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
         const busyTabIds = ref(new Set<string>(['tab-combine']));
         const paneLeft = { paneId: 'pane-left', tabIds: ['tab-combine'], activeTabId: 'tab-combine' };
         const paneRight = { paneId: 'pane-right', tabIds: ['tab-doc'], activeTabId: 'tab-doc' };
         const panes = ref([paneLeft, paneRight]);
         const moveTabToPane = vi.fn(() => true);
-        const moveTabToNewWindow = vi.fn(async () => undefined);
-        const moveTabToWindow = vi.fn(async () => undefined);
         const handleCloseTab = vi.fn(async () => undefined);
         const directional = useAppShellDirectionalTabs(
             cast<Parameters<typeof useAppShellDirectionalTabs>[0]>({
@@ -317,34 +312,20 @@ describe('#1608 tab shell action feedback', () => {
                 isSingletonPlaceholderCloseBlocked: () => false,
                 isTabStartBusy: (tabId: string) => busyTabIds.value.has(tabId),
                 enqueueTabTransition: async <T>(task: () => Promise<T>) => task(),
-                moveTabToNewWindow,
-                moveTabToWindow,
                 handleCloseTab,
             }),
         );
 
-        expect(directional.tabContextAvailabilityByPane.value['pane-left']).toMatchObject({
-            canClose: true,
-            canMoveToNewWindow: false,
-            canMoveToWindow: false,
-        });
+        expect(directional.tabContextAvailabilityByPane.value['pane-left']).toMatchObject({ canClose: true });
 
         await directional.performPaneAction('pane-right', { kind: 'move', tabId: 'tab-combine' });
-        await directional.handleTabContextCommand('pane-left', 'tab-combine', { kind: 'move-to-new-window' });
-        await directional.handleTabContextCommand('pane-left', 'tab-combine', { kind: 'move-to-window', targetWindowId: 2 });
         await flushMicrotasks();
         expect(moveTabToPane).not.toHaveBeenCalled();
-        expect(moveTabToNewWindow).not.toHaveBeenCalled();
-        expect(moveTabToWindow).not.toHaveBeenCalled();
 
         await directional.handleTabContextCommand('pane-left', 'tab-combine', { kind: 'close-tab' });
         expect(handleCloseTab).toHaveBeenCalledWith('pane-left', 'tab-combine');
 
         busyTabIds.value = new Set();
-        expect(directional.tabContextAvailabilityByPane.value['pane-left']).toMatchObject({
-            canMoveToNewWindow: true,
-            canMoveToWindow: true,
-        });
         await directional.performPaneAction('pane-right', { kind: 'move', tabId: 'tab-combine' });
         await flushMicrotasks();
         expect(moveTabToPane).toHaveBeenCalledWith('tab-combine', 'pane-right', true, undefined);

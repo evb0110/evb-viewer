@@ -5,7 +5,7 @@ capabilities need the desktop app.
 
 ## Runtime Matrix
 
-| Capability                 | Desktop (`/electron`)                                 | Browser (`/`)                                          |
+| Capability                 | Desktop                                               | Browser (`/`)                                          |
 | -------------------------- | ----------------------------------------------------- | ------------------------------------------------------ |
 | PDF viewing/editing        | Yes                                                   | Yes                                                    |
 | PDF + image combine        | Yes                                                   | Yes                                                    |

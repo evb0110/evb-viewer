@@ -662,6 +662,25 @@
     --app-combine-file-row-columns: var(--app-combine-drag-handle-width) var(--app-document-icon-width) var(--app-document-icon-width)
         minmax(0, 1fr) auto;
     --app-tab-context-menu-min-width: 13.125rem;
+    /* Assistant tokens of the native app: desktop/scripts/tokens.mjs reads them from here. */
+    --app-assistant-panel-default-width: 24rem;
+    --app-assistant-message-max-height: 12rem;
+    --app-assistant-image-preview-z-index: var(--app-z-preview);
+    --app-assistant-image-preview-padding: var(--app-space-16xl);
+    --app-assistant-image-preview-max-width: 72rem;
+    --app-assistant-card-radius: var(--app-radius-2xl);
+    --app-assistant-work-indent: 1.75rem;
+    --app-assistant-picker-height: 21.625rem;
+    --app-assistant-picker-row-height: 2rem;
+    --app-assistant-picker-stacked-list-height: 14rem;
+    --app-assistant-picker-stacked-effort-height: 16rem;
+    --app-assistant-provider-rail-width: 17rem;
+    --app-assistant-provider-rail-row-min-height: 4.25rem;
+    --app-assistant-accent-popover-width: 13rem;
+    --app-assistant-models-filter-width: 12rem;
+    --app-assistant-user-bg: var(--app-bg-accented);
+    --app-assistant-image-overlay-bg: rgb(0 0 0 / 85%);
+    --app-assistant-image-overlay-text: #fff;
     --app-pdf-annotation-properties-value-min-width: 44px;
     --app-workspace-transition-overlay-z-index: var(--app-z-modal);
     --app-pdf-zoom-menu-width: 22rem;

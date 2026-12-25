@@ -91,9 +91,6 @@ const DocumentWorkspace = defineAsyncComponent(() => import('@app/modules/worksp
 </script>
 
 <script setup lang="ts">
-import { captureFailureForPresentation } from '@app/utils/failureReporter';
-import { useFailureToast } from '@app/composables/useFailureToast';
-import { BrowserLogger } from '@app/utils/browserLogger';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { IRecentFile } from '@contracts/shared';
@@ -115,7 +112,7 @@ import type {
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { useWorkspaceRestoreTracker } from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
 import { useRecentFiles } from '@app/composables/useRecentFiles';
-import { getDocumentPickerCapability, getDocumentWindowCapability } from '@app/utils/platformDocuments';
+import { getDocumentPickerCapability } from '@app/utils/platformDocuments';
 import { onDocumentPickerSelection } from '@app/utils/documentPickerSelection';
 import { getErrorMessage } from '@app/utils/error';
 import {
@@ -141,7 +138,6 @@ const emit = defineEmits<{
     'request-close-tab': [];
 }>();
 const { t, locale } = useTypedI18n();
-const { presentFailureToast } = useFailureToast();
 const workspaceRestoreTracker = useWorkspaceRestoreTracker();
 const {
     recentFiles,
@@ -410,7 +406,6 @@ function openInWorkspace(request: IWorkspaceOpenRequest, open: (workspace: IWork
         .runOpen(request, () => withWorkspace((workspace) => (opened = open(workspace))).then(() => null))
         .finished.then(() => opened);
 }
-
 
 // A crash inside one tab's workspace is isolated to that tab: the tab offers a
 // retry or close in place of the workspace, the toast reports it, and the

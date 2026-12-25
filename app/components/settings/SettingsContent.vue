@@ -475,11 +475,7 @@ const matches = computed(() => {
             t('settings.performanceDescription'),
             t('settings.performanceModeDescription'),
         ),
-        privacy: includes(
-            t('settings.privacy'),
-            t('settings.clientDiagnostics'),
-            t('settings.clientDiagnosticsDescription'),
-        ),
+        privacy: includes(t('settings.privacy'), t('settings.clientDiagnostics'), t('settings.clientDiagnosticsDescription')),
         shortcuts: includes(
             t('settings.shortcuts'),
             shortcutsDescription.value,

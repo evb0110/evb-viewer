@@ -12,7 +12,7 @@ import { requireDocumentRef } from '@contracts/documentRef';
 import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { TJobId, TRequestId } from '@contracts/shared';
 import { requireJobId, requireRequestId } from '@contracts/shared';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 import { toastDescription } from '@tests/helpers/toastDescription';
 
 vi.mock('vue', async (importOriginal) => {
@@ -31,7 +31,7 @@ const mockConvertJobResult = vi.hoisted(() =>
 );
 const openCompleteListeners = new Set<(result: IDjvuOpenResult) => void>();
 const convertCompleteListeners = new Set<(result: IDjvuConvertResult) => void>();
-const mockElectronAPI = createElectronPlatformApiFixture({
+const mockElectronAPI = createBrowserPlatformApiFixture({
     djvu: {
         startOpenForViewing: vi.fn(),
         onProgress: vi.fn((_callback: (progress: IDjvuProgress) => void) => vi.fn()),

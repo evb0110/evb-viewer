@@ -335,41 +335,41 @@ export default defineNuxtConfig({
     },
 
     routeRules: {
-              '/robots.txt': { prerender: true, headers: withAppSecurityHeaders() },
-              ...(isNoIndexBuild ? {} : { '/sitemap.xml': { prerender: true, headers: withAppSecurityHeaders() } }),
-              '/': {
-                  prerender: true,
-                  headers: withAppSecurityHeaders({ ...appShellCacheHeaders, ...workspaceCameraHeaders }),
-              },
-              '/about': {
-                  prerender: true,
-                  headers: withAppSecurityHeaders({
-                      ...appShellCacheHeaders,
-                      'X-Robots-Tag': 'noindex, nofollow',
-                  }),
-              },
-              '/wasm/by-content/**': {
-                  headers: withAppSecurityHeaders({ 'cache-control': BROWSER_WASM_IMMUTABLE_CACHE }),
-              },
-              '/_nuxt/builds/**': {
-                  headers: withAppSecurityHeaders(appShellCacheHeaders),
-              },
-              '/workspace': {
-                  // Compatibility entry only. Redirect to the canonical workspace root.
-                  redirect: { to: '/', statusCode: 302 },
-                  headers: withAppSecurityHeaders({
-                      ...appShellCacheHeaders,
-                      ...workspaceCameraHeaders,
-                      'X-Robots-Tag': 'noindex, nofollow',
-                  }),
-              },
-              '/privacy': {
-                  prerender: true,
-                  headers: withAppSecurityHeaders(),
-              },
-              '/**': {
-                  headers: appSecurityHeaders,
-              },
+        '/robots.txt': { prerender: true, headers: withAppSecurityHeaders() },
+        ...(isNoIndexBuild ? {} : { '/sitemap.xml': { prerender: true, headers: withAppSecurityHeaders() } }),
+        '/': {
+            prerender: true,
+            headers: withAppSecurityHeaders({ ...appShellCacheHeaders, ...workspaceCameraHeaders }),
+        },
+        '/about': {
+            prerender: true,
+            headers: withAppSecurityHeaders({
+                ...appShellCacheHeaders,
+                'X-Robots-Tag': 'noindex, nofollow',
+            }),
+        },
+        '/wasm/by-content/**': {
+            headers: withAppSecurityHeaders({ 'cache-control': BROWSER_WASM_IMMUTABLE_CACHE }),
+        },
+        '/_nuxt/builds/**': {
+            headers: withAppSecurityHeaders(appShellCacheHeaders),
+        },
+        '/workspace': {
+            // Compatibility entry only. Redirect to the canonical workspace root.
+            redirect: { to: '/', statusCode: 302 },
+            headers: withAppSecurityHeaders({
+                ...appShellCacheHeaders,
+                ...workspaceCameraHeaders,
+                'X-Robots-Tag': 'noindex, nofollow',
+            }),
+        },
+        '/privacy': {
+            prerender: true,
+            headers: withAppSecurityHeaders(),
+        },
+        '/**': {
+            headers: appSecurityHeaders,
+        },
     },
 
     sourcemap: {

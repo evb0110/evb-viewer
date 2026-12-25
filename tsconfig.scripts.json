@@ -14,7 +14,7 @@
   "include": [
     "app/types/viteHot.d.ts",
     "app/types/vueShim.d.ts",
-    "app/types/electron.d.ts",
+    "app/types/automationWindow.d.ts",
     ".nuxt/nuxt.d.ts",
     "scripts/**/*.ts",
     "scripts/**/*.d.mts"

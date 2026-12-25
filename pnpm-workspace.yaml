@@ -7,11 +7,10 @@ packages:
 # This applies to direct and transitive dependencies.
 minimumReleaseAge: 10080
 
-# Release automation and Electron smoke need the real Electron binary on every
-# fresh install. Electron 43 downloads lazily when required, so the root
-# postinstall also runs check:electron:install. The allowlist is forward-
-# compatible with Electron versions that restore a dependency lifecycle script
-# and keeps strictDepBuilds from rejecting that script during an upgrade.
+# Electron is only a tool here: electron-builder packages the native app with its
+# version, and the PDF preview diagnostic runs its binary. It downloads lazily.
+# The entry keeps strictDepBuilds from rejecting a version that restores its
+# lifecycle script.
 onlyBuiltDependencies:
   - electron
   - fallow

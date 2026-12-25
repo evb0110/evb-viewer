@@ -50,13 +50,10 @@ interface IUseAppShellDirectionalTabsOptions {
     isTabStartBusy?: (tabId: string) => boolean;
     enqueueTabTransition: <T>(task: () => Promise<T>) => Promise<T | undefined>;
     changeWorkspaceLayout: TChangeWorkspaceLayout;
-    moveTabToNewWindow: (tabId: string) => Promise<void>;
-    moveTabToWindow: (windowId: number, tabId: string) => Promise<void>;
     handleCloseTab: (paneId: string, tabId: string) => Promise<void>;
 }
 
 type TStaticTabContextCommand = Exclude<TTabContextCommand, TDirectionalTabContextCommand>;
-type TStaticTabContextCommandWithoutTargetWindow = Exclude<TStaticTabContextCommand, { kind: 'move-to-window' }>;
 
 function createDirectionalAvailability(value: boolean): TDirectionalCommandAvailability {
     return {
@@ -71,7 +68,6 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
     const {
         activePaneId,
         panes,
-        tabs,
         isTabTransitionBusy,
         getPaneById,
         getPaneByTabId,
@@ -82,8 +78,6 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
         activateTab,
         isSingletonPlaceholderCloseBlocked,
         enqueueTabTransition,
-        moveTabToNewWindow,
-        moveTabToWindow,
         handleCloseTab,
     } = options;
 
@@ -93,15 +87,12 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
     function buildTabContextAvailabilityForPane(pane: IEditorPaneState, transitionsBusy: boolean): ITabContextAvailability {
         const activeTabIdForPane = pane.activeTabId;
         const hasActiveTab = Boolean(activeTabIdForPane);
-        const startBusy = activeTabIdForPane ? options.isTabStartBusy?.(activeTabIdForPane) === true : false;
         const closeBlocked = activeTabIdForPane ? isSingletonPlaceholderCloseBlocked(pane.paneId, activeTabIdForPane) : false;
         return {
             split: createDirectionalAvailability(hasActiveTab && !transitionsBusy),
             splitEmpty: createDirectionalAvailability(!transitionsBusy),
             canClose: hasActiveTab && !transitionsBusy && !closeBlocked,
             canCreate: true,
-            canMoveToNewWindow: false,
-            canMoveToWindow: false,
         };
     }
 
@@ -328,13 +319,6 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
     }
 
     function getStaticContextCommandRunner(paneId: string, tabId: string, command: TStaticTabContextCommand) {
-        if (command.kind === 'move-to-window') {
-            return () =>
-                options.isTabStartBusy?.(tabId)
-                    ? Promise.resolve()
-                    : enqueueTabTransition(() => moveTabToWindow(command.targetWindowId, tabId));
-        }
-
         const handlers = {
             'new-tab': () => {
                 createTab({
@@ -348,9 +332,7 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
             'close-right': () => closeTabsToRight(paneId, tabId),
             'reveal-in-folder': () => runTabPathAction(tabId, 'reveal-in-folder'),
             'copy-path': () => runTabPathAction(tabId, 'copy-path'),
-            'move-to-new-window': () =>
-                options.isTabStartBusy?.(tabId) ? Promise.resolve() : enqueueTabTransition(() => moveTabToNewWindow(tabId)),
-        } satisfies Record<TStaticTabContextCommandWithoutTargetWindow['kind'], () => Promise<void>>;
+        } satisfies Record<TStaticTabContextCommand['kind'], () => Promise<void>>;
 
         return handlers[command.kind];
     }

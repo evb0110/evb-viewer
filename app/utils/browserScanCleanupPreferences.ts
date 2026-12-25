@@ -24,7 +24,6 @@ import {
     type IScanCleanupDocumentPreferencePatch,
     type IScanCleanupGlobalPreferences,
     type IScanCleanupGlobalPreferencePatch,
-    type IScanCleanupLegacyStorageExport,
 } from '@contracts/scan-cleanup/scanCleanupSettings';
 import {
     decodeScanCleanupPageOverride,

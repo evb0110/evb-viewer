@@ -38,9 +38,7 @@ export const useBrowserInstallHint = () => {
         const url = typeof runtimeConfig.public.landingUrl === 'string' ? runtimeConfig.public.landingUrl.trim() : '';
         return url || undefined;
     });
-    const showBrowserInstallHint = computed(
-        () => Boolean(browserInstallUrl.value) && !browserInstallHintDismissed.value,
-    );
+    const showBrowserInstallHint = computed(() => Boolean(browserInstallUrl.value) && !browserInstallHintDismissed.value);
 
     function getBrowserInstallHost() {
         if (!browserInstallUrl.value) {

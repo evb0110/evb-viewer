@@ -98,7 +98,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         loadRecentFiles,
         checkForUpdates,
         openNewPane,
-        handleWindowTabsAction,
         toggleMaximizedPane,
         togglePenTabletMode,
         openNewWhiteboard,
@@ -460,67 +459,67 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
     // authorize and keeps it as evidence; a refused or failed restore reports
     // the lost session and lets startup continue.
     async function restoreStartupWorkspaceCheckpoint(windowTabsCapability: ReturnType<typeof getWindowTabsCapability>) {
-            let preservedExtensionLaunch: ReturnType<typeof preserveBrowserExtensionLaunchForRecovery> = null;
-            try {
-                const workspaceCheckpoint =
-                    typeof windowTabsCapability.claimWorkspaceCheckpoint === 'function'
-                        ? await windowTabsCapability.claimWorkspaceCheckpoint()
-                        : null;
+        let preservedExtensionLaunch: ReturnType<typeof preserveBrowserExtensionLaunchForRecovery> = null;
+        try {
+            const workspaceCheckpoint =
+                typeof windowTabsCapability.claimWorkspaceCheckpoint === 'function'
+                    ? await windowTabsCapability.claimWorkspaceCheckpoint()
+                    : null;
+            if (lifecycle.isDisposed.valueOf()) {
+                return;
+            }
+            if (workspaceCheckpoint) {
+                traceRendererStartup('tabs shell restoring workspace checkpoint', { tabCount: workspaceCheckpoint.tabs.length });
+                preservedExtensionLaunch = preserveBrowserExtensionLaunchForRecovery();
+                const failedCheckpointPaths = await restoreWorkspaceCheckpoint(
+                    {
+                        ...workspaceCheckpoint,
+                        tabs: workspaceCheckpoint.tabs.filter((tab) => !tab.workingCopyLost || tab.sourceRef),
+                    },
+                    {
+                        activeTabId,
+                        documentSessions,
+                        restoreGraph: restoreWorkspaceCheckpointGraph,
+                        activateTab,
+                        ...(isTabShown ? { isTabShown } : {}),
+                    },
+                );
                 if (lifecycle.isDisposed.valueOf()) {
                     return;
                 }
-                if (workspaceCheckpoint) {
-                    traceRendererStartup('tabs shell restoring workspace checkpoint', { tabCount: workspaceCheckpoint.tabs.length });
-                    preservedExtensionLaunch = preserveBrowserExtensionLaunchForRecovery();
-                    const failedCheckpointPaths = await restoreWorkspaceCheckpoint(
-                        {
-                            ...workspaceCheckpoint,
-                            tabs: workspaceCheckpoint.tabs.filter((tab) => !tab.workingCopyLost || tab.sourceRef),
-                        },
-                        {
-                            activeTabId,
-                            documentSessions,
-                            restoreGraph: restoreWorkspaceCheckpointGraph,
-                            activateTab,
-                            ...(isTabShown ? { isTabShown } : {}),
-                        },
-                    );
-                    if (lifecycle.isDisposed.valueOf()) {
-                        return;
-                    }
-                    reportDocumentsNotReopened(workspaceCheckpoint);
-                    if (failedCheckpointPaths.length === 0) {
-                        await windowTabsCapability.acknowledgeWorkspaceCheckpoint();
-                    } else {
-                        BrowserLogger.warn('tabs-shell', 'Workspace checkpoint restore was incomplete; keeping recovery evidence', {
-                            failedPathCount: failedCheckpointPaths.length,
-                        });
-                    }
-                }
-            } catch (error) {
-                if (lifecycle.isDisposed.valueOf()) {
-                    return;
-                }
-                const failure = BrowserLogger.error('tabs-shell', 'Workspace checkpoint restore failed', error, {
-                    code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-                });
-                presentFailureToast({
-                    failure,
-                    title: t('errors.workspace.sessionRestoreTitle'),
-                    description: t('errors.workspace.sessionRestoreDescription'),
-                    // Startup can still be covered by its overlay; the notice
-                    // must outlast it.
-                    persistent: true,
-                });
-            } finally {
-                if (preservedExtensionLaunch) {
-                    if (lifecycle.isDisposed.valueOf()) {
-                        preservedExtensionLaunch.discard();
-                    } else if (preservedExtensionLaunch.resume()) {
-                        createTab();
-                    }
+                reportDocumentsNotReopened(workspaceCheckpoint);
+                if (failedCheckpointPaths.length === 0) {
+                    await windowTabsCapability.acknowledgeWorkspaceCheckpoint();
+                } else {
+                    BrowserLogger.warn('tabs-shell', 'Workspace checkpoint restore was incomplete; keeping recovery evidence', {
+                        failedPathCount: failedCheckpointPaths.length,
+                    });
                 }
             }
+        } catch (error) {
+            if (lifecycle.isDisposed.valueOf()) {
+                return;
+            }
+            const failure = BrowserLogger.error('tabs-shell', 'Workspace checkpoint restore failed', error, {
+                code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
+            });
+            presentFailureToast({
+                failure,
+                title: t('errors.workspace.sessionRestoreTitle'),
+                description: t('errors.workspace.sessionRestoreDescription'),
+                // Startup can still be covered by its overlay; the notice
+                // must outlast it.
+                persistent: true,
+            });
+        } finally {
+            if (preservedExtensionLaunch) {
+                if (lifecycle.isDisposed.valueOf()) {
+                    preservedExtensionLaunch.discard();
+                } else if (preservedExtensionLaunch.resume()) {
+                    createTab();
+                }
+            }
+        }
     }
 
     onMounted(() => {
@@ -560,7 +559,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                     loadRecentFiles,
                     checkForUpdates,
                     openNewPane,
-                    handleWindowTabsAction,
                     toggleMaximizedPane,
                     togglePenTabletMode,
                     openNewWhiteboard,

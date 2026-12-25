@@ -23,7 +23,6 @@ const LARGE_CHECKER_MEMORY_MB = 16_384;
  * @typedef {{
  *   cargoBuildJobs: number | null,
  *   cpuCount: number,
- *   electronE2EMaxWorkers: number,
  *   isCgroupConstrained: boolean,
  *   memoryLimitMb: number,
  *   nativeIntegrationMaxWorkers: number,
@@ -300,7 +299,6 @@ export function resolveHostResourceBudget(options = {}) {
     return {
         cargoBuildJobs: cargoParallelism,
         cpuCount,
-        electronE2EMaxWorkers: memoryLimitMb <= SMALL_MEMORY_MB ? 1 : 2,
         isCgroupConstrained,
         memoryLimitMb,
         nativeIntegrationMaxWorkers: Math.min(3, vitestMaxWorkers),

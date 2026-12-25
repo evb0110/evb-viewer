@@ -242,7 +242,7 @@ function isLinuxProcStatAlive(stat: string) {
 // `kill(pid, 0)` succeeds for a zombie on every POSIX platform, so an exited
 // child whose parent has not reaped it yet still looks alive. Session stops
 // hit this window routinely: the E2E controller is a detached child of the
-// test worker that kills Electron and then probes identity in one synchronous
+// test worker that kills a child app and then probes identity in one synchronous
 // stretch, during which the controller exits and cannot be reaped.
 // The state `ps` reports, or null when `ps` could not report one (including
 // when the process left between kill(0) and the probe).

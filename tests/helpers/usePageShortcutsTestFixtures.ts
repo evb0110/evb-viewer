@@ -10,15 +10,9 @@ import {
 
 const pageShortcutsMocks = vi.hoisted(() => ({
     useEventListener: vi.fn(),
-    isBrowserPlatformActive: vi.fn(),
 }));
 
 vi.mock('@vueuse/core', () => ({ useEventListener: pageShortcutsMocks.useEventListener }));
-vi.mock('@app/utils/platform', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@app/utils/platform')>()),
-    isBrowserPlatformActive: pageShortcutsMocks.isBrowserPlatformActive,
-}));
-
 export function getPageShortcutsMocks() {
     return pageShortcutsMocks;
 }
@@ -87,7 +81,6 @@ export function resetPageShortcutsTest() {
     capturedOnEventFired = undefined;
     capturedKeyDown = undefined;
     capturedPaste = undefined;
-    pageShortcutsMocks.isBrowserPlatformActive.mockReturnValue(false);
     pageShortcutsMocks.useEventListener.mockImplementation(
         (
             target: { addEventListener?: (...args: unknown[]) => void } | null,

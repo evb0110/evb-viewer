@@ -57,11 +57,6 @@ interface ITabTransitionReportContext {
     tabId?: string;
 }
 
-interface IResolvedTabForAction {
-    tab: ITab;
-    pane: IEditorPaneState;
-}
-
 function serializeTransitionError(error: unknown) {
     if (error instanceof Error) {
         return {
@@ -79,7 +74,6 @@ interface IUseAppShellTabLifecycleResult {
     removeTabFromState: (tabId: string) => void;
     cleanupEmptyPanes: () => void;
     isSingletonPlaceholderCloseBlocked: (paneId: string, tabId: string) => boolean;
-    resolveTabForAction: (tabId: string | undefined) => IResolvedTabForAction | null;
     closeTabInState: (paneId: string, tabId: string) => void;
     handoffActiveTabBeforeClose: (paneId: string, tabId: string) => void;
     handleCloseTab: (paneId: string, tabId: string) => Promise<void>;
@@ -264,28 +258,6 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         }
 
         return !tabOccupied(tabId);
-    }
-
-    function resolveTabForAction(tabId: string | undefined) {
-        const resolvedTabId = tabId ?? activeTabId.value ?? undefined;
-        if (!resolvedTabId) {
-            return null;
-        }
-
-        const tab = getTabById(resolvedTabId);
-        if (!tab) {
-            return null;
-        }
-
-        const pane = getPaneByTabId(resolvedTabId);
-        if (!pane) {
-            return null;
-        }
-
-        return {
-            tab,
-            pane,
-        };
     }
 
     function scoreTabDocumentReadiness(tabId: string) {
@@ -542,7 +514,6 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         removeTabFromState,
         cleanupEmptyPanes,
         isSingletonPlaceholderCloseBlocked,
-        resolveTabForAction,
         closeTabInState,
         handoffActiveTabBeforeClose,
         handleCloseTab,

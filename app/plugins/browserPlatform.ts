@@ -2,12 +2,7 @@ import { startBrowserExtensionLaunch } from '@app/platform/browserExtensionLaunc
 import { browserPlatformApi, openBrowserExtensionLaunchDocument } from '@app/platform/browserPlatformApi';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { isBrowserExtensionPage } from '@app/utils/isBrowserExtensionPage';
-import {
-    isInstalledAndroidApp,
-    loadBrowserPlatformApi,
-    notifyBrowserWorkspaceMounted,
-    setBrowserPlatformApi,
-} from '@app/utils/platform';
+import { isInstalledAndroidApp, loadBrowserPlatformApi, notifyBrowserWorkspaceMounted, setBrowserPlatformApi } from '@app/utils/platform';
 
 // The hosted build binds its platform implementation once, before any page
 // mounts, so every caller reads one plain object without a post-entry chunk hop.

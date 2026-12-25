@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 import { ref } from 'vue';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { requireDocumentRef } from '@contracts/documentRef';
@@ -11,7 +11,7 @@ const { showItemInFolderMock, statFileMock } = vi.hoisted(() => ({
     statFileMock: vi.fn(async () => ({ size: 0 })),
 }));
 
-const platformApi = createElectronPlatformApiFixture({
+const platformApi = createBrowserPlatformApiFixture({
     documentWindow: { showItemInFolder: showItemInFolderMock },
     documentFiles: {
         statFile: statFileMock,

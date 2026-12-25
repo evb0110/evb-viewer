@@ -72,7 +72,6 @@ export function createWorkspaceExpose(
     viewContext: TDocumentViewContext,
     owners: IWorkspaceExposeOwners,
 ): IWorkspaceExpose {
-    const { t } = useTypedI18n();
     const {
         file,
         save,

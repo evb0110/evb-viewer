@@ -13,7 +13,7 @@ import { createDocumentOpenFlow } from '@app/modules/workspace-shell/composables
 import { clearPdfValidationRevisionCacheForTests } from '@app/modules/workspace-shell/composables/document-session/pdfValidationRevisionCache';
 import { useDocumentPasswordPrompt } from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
 import type * as FailureToastModule from '@app/composables/useFailureToast';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { createPdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 
@@ -49,7 +49,7 @@ const mocks = vi.hoisted(() => ({
     },
 }));
 
-const platformApi = createElectronPlatformApiFixture({
+const platformApi = createBrowserPlatformApiFixture({
     documentFiles: mocks.documentFiles,
     documentOpen: mocks.documentOpen,
     documentPdf: mocks.documentPdf,

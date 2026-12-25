@@ -237,7 +237,9 @@ export async function packWasmTransfer(root, archive, kind, tag = null) {
         await assertWasmAsset(path.join(root, 'public'), 'Transfer producer', asset);
     }
     const identity = checkoutIdentity(root);
-    const files = transferWasmPaths(kind).toSorted().map((relative) => fileEntry(root, relative));
+    const files = transferWasmPaths(kind)
+        .toSorted()
+        .map((relative) => fileEntry(root, relative));
     const manifest = /** @type {ITransferManifest} */ ({
         schemaVersion: 1,
         kind,

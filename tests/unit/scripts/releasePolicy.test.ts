@@ -12,69 +12,16 @@ interface IWorkflowStep {
     name?: string;
     run?: string;
 }
-type TReleasePlatform = 'linux' | 'mac' | 'win';
 type TReleaseEnv = Record<string, string>;
 interface IMacUpdaterFileInfo {
     sha512: string;
     size: number;
 }
-type TRunCommand = (command: string, args: string[], options: IRunCommandOptions) => unknown;
-
-interface IReleaseTarget {
-    arch: string;
-    expectsUpdaterMetadata?: boolean;
-    isPrimaryHostTarget?: boolean;
-    platform: string;
-}
-
-interface IRunCommandOptions {
-    env?: TReleaseEnv;
-    stdio?: 'inherit';
-}
 
 interface IReleasePolicyModule {
     assertPublishUpdaterMetadataReferences: (artifactNames: string[], readMetadataText: (fileName: string) => string) => boolean;
     assertPublishUpdaterMetadataPolicy: (artifactNames: string[], env?: TReleaseEnv) => void;
-    detectHostReleasePlatform: (nodePlatform?: string) => TReleasePlatform;
-    expectsUpdaterMetadata: (target: IReleaseTarget, env?: TReleaseEnv) => boolean;
-    getRequiredArtifactPatterns: (target: IReleaseTarget, env?: TReleaseEnv) => RegExp[];
     parseUpdaterMetadataFileUrls: (metadataFileName: string, metadataText: string) => string[];
-    shouldVerifyPackagedStartup: (target: IReleaseTarget, env?: TReleaseEnv) => boolean;
-}
-
-interface IReleaseChecksModule {
-    assertReleaseVerifySkipAcknowledged: (skippedScripts: string[], options?: { allowSkip?: boolean }) => void;
-    isReleaseVerifySkipAcknowledged: (options?: { argv?: string[]; env?: TReleaseEnv }) => boolean;
-    runLocalReleaseChecks: (options?: {
-        allowSkip?: boolean;
-        argv?: string[];
-        env?: TReleaseEnv;
-        runCommand?: TRunCommand;
-        skipList?: string;
-        stderr?: { write: (message: string) => void };
-        validateBuildReceipt?: (
-            receiptPath: string,
-            options: { env: TReleaseEnv },
-        ) => {
-            reason?: string;
-            valid: boolean;
-        };
-        writeBuildReceipt?: (receiptPath: string, options: { env: TReleaseEnv }) => unknown;
-    }) => void;
-}
-
-interface IReleaseVerifySnapshot {
-    stagedDiff: string;
-    trackedDiff: string;
-    untrackedFiles: string[];
-}
-
-interface IReleaseVerifyModule {
-    assertReleaseVerifyDidNotMutateWorktree: (before: IReleaseVerifySnapshot, after: IReleaseVerifySnapshot) => void;
-}
-
-interface IReleasePackageModule {
-    getPackagingArgs: (target: IReleaseTarget, env?: TReleaseEnv) => string[];
 }
 
 interface IMacDmgNotarizationModule {
@@ -104,24 +51,9 @@ interface IMacDmgNotarizationModule {
     }>;
 }
 
-const {
-    detectHostReleasePlatform,
-    assertPublishUpdaterMetadataReferences,
-    assertPublishUpdaterMetadataPolicy,
-    expectsUpdaterMetadata,
-    getRequiredArtifactPatterns,
-    parseUpdaterMetadataFileUrls,
-    shouldVerifyPackagedStartup,
-} = (await import(pathToFileURL(resolve(process.cwd(), 'scripts/release/policy.mjs')).href)) as IReleasePolicyModule;
-const { assertReleaseVerifySkipAcknowledged, isReleaseVerifySkipAcknowledged, runLocalReleaseChecks } = (await import(
-    pathToFileURL(resolve(process.cwd(), 'scripts/release/verify-local-checks.mjs')).href
-)) as IReleaseChecksModule;
-const { assertReleaseVerifyDidNotMutateWorktree } = (await import(
-    pathToFileURL(resolve(process.cwd(), 'scripts/release/verify-local.mjs')).href
-)) as IReleaseVerifyModule;
-const { getPackagingArgs } = (await import(
-    pathToFileURL(resolve(process.cwd(), 'scripts/release/verify-local-package.mjs')).href
-)) as IReleasePackageModule;
+const { assertPublishUpdaterMetadataReferences, assertPublishUpdaterMetadataPolicy, parseUpdaterMetadataFileUrls } = (await import(
+    pathToFileURL(resolve(process.cwd(), 'scripts/release/policy.mjs')).href
+)) as IReleasePolicyModule;
 const { assertMacUpdaterMetadataHashes, computeArtifactFileInfo, notarizeMacDmgArtifacts, parseMacUpdaterFileEntries } = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/release/notarize-macos-dmgs.mjs')).href
 )) as IMacDmgNotarizationModule;
@@ -165,69 +97,6 @@ function createFakeDmgNotaryTools(binDir: string): string {
 }
 
 describe('release policy', () => {
-    it('keeps updater metadata and startup verification aligned with signing state', () => {
-        const macTarget = {
-            arch: 'arm64',
-            expectsUpdaterMetadata: true,
-            isPrimaryHostTarget: true,
-            platform: 'mac',
-        };
-        const unsignedEnv = {};
-        const signedEnv = {
-            CSC_KEY_PASSWORD: 'secret',
-            CSC_LINK: 'base64://cert',
-        };
-
-        expect(expectsUpdaterMetadata(macTarget, unsignedEnv)).toBe(false);
-        expect(expectsUpdaterMetadata(macTarget, signedEnv)).toBe(true);
-        expect(expectsUpdaterMetadata(macTarget, { EVB_RELEASE_HAS_MAC_SIGNING: 'true' })).toBe(true);
-        expect(shouldVerifyPackagedStartup(macTarget, unsignedEnv)).toBe(false);
-        expect(shouldVerifyPackagedStartup(macTarget, signedEnv)).toBe(true);
-    });
-
-    it('reports supported host platforms and required packaged artifacts', () => {
-        expect(detectHostReleasePlatform('darwin')).toBe('mac');
-        expect(detectHostReleasePlatform('linux')).toBe('linux');
-        expect(detectHostReleasePlatform('win32')).toBe('win');
-        expect(() => detectHostReleasePlatform('freebsd')).toThrow('Unsupported local release platform "freebsd"');
-
-        expect(
-            getRequiredArtifactPatterns(
-                {
-                    arch: 'arm64',
-                    expectsUpdaterMetadata: true,
-                    platform: 'mac',
-                },
-                {
-                    CSC_KEY_PASSWORD: 'password',
-                    CSC_LINK: 'certificate',
-                },
-            ).map((pattern: RegExp) => pattern.source),
-        ).toEqual(['\\.dmg$', '\\.zip$']);
-
-        expect(
-            getRequiredArtifactPatterns(
-                {
-                    arch: 'arm64',
-                    expectsUpdaterMetadata: true,
-                    platform: 'mac',
-                },
-                { EVB_RELEASE_HAS_MAC_SIGNING: 'true' },
-            ).map((pattern: RegExp) => pattern.source),
-        ).toEqual(['\\.dmg$', '\\.zip$']);
-
-        expect(
-            getRequiredArtifactPatterns(
-                {
-                    arch: 'arm64',
-                    expectsUpdaterMetadata: true,
-                    platform: 'mac',
-                },
-                {},
-            ).map((pattern: RegExp) => pattern.source),
-        ).toEqual(['\\.dmg$']);
-    });
-
     it('rejects publish-time updater metadata that does not match signing policy', () => {
         expect(() =>
             assertPublishUpdaterMetadataPolicy(['EVB Viewer-0.1.0-arm64.dmg', 'latest-mac.yml', 'EVB Viewer-0.1.0-arm64.dmg.blockmap'], {
@@ -569,7 +438,7 @@ describe('release policy', () => {
         expect(runStep(signing, mirrorOnly)).toBe(1);
     });
 
-    it.skipIf(process.platform === 'win32')('isolates Next rehearsals, public Next and Electron', ({ onTestFinished }) => {
+    it.skipIf(process.platform === 'win32')('isolates Next rehearsals, public Next and Stable', ({ onTestFinished }) => {
         interface IJob {
             readonly steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
             readonly needs?: string[];
@@ -582,10 +451,9 @@ describe('release policy', () => {
         }
         const source = readFileSync('.github/workflows/release.yml', 'utf8');
         const workflow = cast<{
-            on: { workflow_dispatch: { inputs: { native_drill: unknown; publish_next: unknown; desktop: unknown } } };
+            on: { workflow_dispatch: { inputs: { native_drill: unknown; publish_next: unknown } } };
             jobs: {
                 gate: IJob;
-                package: IJob;
                 package_native: IJob;
                 reserve_next_tag: IJob;
                 draft_next: IJob;
@@ -601,7 +469,6 @@ describe('release policy', () => {
         const {
             gate,
             package_native: native,
-            package: shipping,
             finalize,
             reserve_next_tag: reserveNextTag,
             draft_next: next,
@@ -664,7 +531,11 @@ describe('release policy', () => {
         });
         expect(JSON.stringify(next)).not.toMatch(/MIRROR_|secrets\.|package_android|shared-build|npm install/u);
         expect(native.steps.some((step) => step.run?.includes('xvfb-run'))).toBe(true);
-        expect(native.strategy?.matrix).toEqual(shipping.strategy?.matrix);
+        expect(
+            cast<{ include: Array<{ platform: string; arch: string }> }>(native.strategy?.matrix).include.map(
+                (leg) => leg.platform + '-' + leg.arch,
+            ),
+        ).toEqual(['mac-arm64', 'win-x64', 'win-arm64', 'linux-x64', 'linux-arm64']);
         const { desktop_packages: selected, prepare_shared: shared } = workflow.jobs;
         expect(native.steps[0]?.with).toEqual({ ref: '${{ needs.gate.outputs.target_sha }}', 'persist-credentials': false });
         const toolchainsStep = native.steps.find((step) => step.id === 'toolchains');
@@ -693,8 +564,7 @@ describe('release policy', () => {
         expect(native.if).toContain("needs.gate.outputs.channel == 'nightly' && github.sha == needs.gate.outputs.target_sha");
         expect(native.if).toContain("needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native'");
         expect(native.if).toContain("needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run");
-        expect(selected.needs).toEqual(['gate', 'package', 'native_release']);
-        expect(shipping.if).toContain("needs.gate.outputs.desktop == 'electron'");
+        expect(selected.needs).toEqual(['gate', 'native_release']);
         for (const job of [shared, selected, workflow.jobs.package_android, finalize]) {
             expect(job.if).toContain("needs.gate.outputs.complete == 'true'");
         }
@@ -704,7 +574,6 @@ describe('release policy', () => {
         expect(finalize.if).toContain('!inputs.native_drill');
         expect(finalize.needs).toContain('desktop_packages');
         expect(finalize.needs).not.toContain('package_native');
-        expect(finalize.needs).not.toContain('package');
         expect(finalize.steps.find((step) => step.name === 'Download package matrix')?.with?.['artifact-ids']).toBe(
             '${{ needs.desktop_packages.outputs.ids }},${{ needs.package_android.outputs.artifact_id }}',
         );
@@ -713,7 +582,6 @@ describe('release policy', () => {
         expect(resolve?.env?.NATIVE_DRILL).toBe('${{ inputs.native_drill }}');
         expect(resolve?.env?.PUBLISH_NEXT).toBe('${{ inputs.publish_next }}');
         expect(resolve?.run).toContain('node scripts/release/cut-next.mjs --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"');
-        expect(resolve?.env?.NIGHTLY_DESKTOP).toBe('electron');
         const root = mkdtempSync(join(tmpdir(), 'native-gate-'));
         onTestFinished(() => rmSync(root, { recursive: true, force: true }));
         const output = join(root, 'output');
@@ -735,12 +603,12 @@ describe('release policy', () => {
                     env: {
                         GITHUB_EVENT_NAME: 'workflow_dispatch',
                         GITHUB_REF_PROTECTED: 'true',
+                        GITHUB_REF: 'refs/heads/main',
                         REF: 'refs/heads/main',
                         GITHUB_SHA: '1'.repeat(40),
                         GITHUB_OUTPUT: output,
                         RUN_ID: '42',
                         NATIVE_DRILL: 'true',
-                        NIGHTLY_DESKTOP: 'electron',
                         NIGHTLY_READY: 'true',
                         EVB_RELEASE_CHANNEL: 'nightly',
                         DRY_RUN: 'true',
@@ -759,7 +627,8 @@ describe('release policy', () => {
             INPUT_CANDIDATE_SHA: '1'.repeat(40),
             INPUT_VERSION: '0.1.632-nightly.20261220.1',
         };
-        expect(run(live).stdout).toContain('desktop=electron');
+        expect(run(live).stdout).toContain('The Nightly channel has no app of its own');
+        expect(run(live).status).toBe(1);
         const publish = { ...live, PUBLISH_NEXT: 'true' };
         const published = run(publish);
         expect(published.status).toBe(0);
@@ -782,14 +651,9 @@ describe('release policy', () => {
         ]) {
             expect(run({ ...publish, ...patch }).status, JSON.stringify(patch)).toBe(1);
         }
-        expect(run({ ...live, NIGHTLY_DESKTOP: 'native' }).status).toBe(1);
         expect(run({ ANDROID_DRILL: 'true' }).status).toBe(1);
         expect(run({ INPUT_VERSION: live.INPUT_VERSION }).status).toBe(1);
-        expect(run({ ...live, NIGHTLY_DESKTOP: 'unknown' }).status).toBe(1);
-        expect(run({ NATIVE_DRILL: 'false', NIGHTLY_DESKTOP: 'native', EVB_RELEASE_CHANNEL: 'stable' }).stdout).toContain(
-            'desktop=electron',
-        );
-        expect(run({ NATIVE_DRILL: 'false', NIGHTLY_DESKTOP: 'native' }).stdout).toContain('desktop=electron');
+        expect(run({ NATIVE_DRILL: 'false' }).status).toBe(1);
         for (const patch of [
             { EVB_RELEASE_CHANNEL: 'stable' },
             { DRY_RUN: 'false' },
@@ -800,12 +664,10 @@ describe('release policy', () => {
         ]) {
             expect(run(patch).status).toBe(1);
         }
-        expect(run({ EVB_RELEASE_CHANNEL: 'stable', NATIVE_DRILL: 'false' }).stdout).toContain('tag=v0.0.0-drill.42');
 
-        // A stable release selects its desktop app. A native dry run packages the
-        // version an installed app is offered and never reaches publication.
-        expect(workflow.on.workflow_dispatch.inputs.desktop).toMatchObject({ default: 'electron', options: ['electron', 'native'] });
-        const stable = { EVB_RELEASE_CHANNEL: 'stable', NATIVE_DRILL: 'false', STABLE_DESKTOP: 'native', INPUT_VERSION: '1.2.4' };
+        // A dry run packages the version an installed app is offered and never
+        // reaches publication.
+        const stable = { EVB_RELEASE_CHANNEL: 'stable', NATIVE_DRILL: 'false', INPUT_VERSION: '1.2.4' };
         const outputs = (patch: Record<string, string>) => {
             const { status, stdout } = run({ ...stable, ...patch });
             return status === 0
@@ -819,14 +681,10 @@ describe('release policy', () => {
         expect(outputs({ DRY_RUN: 'false', INPUT_CANDIDATE_SHA: '1'.repeat(40) })).toBe(
             'desktop=native complete=true tag=v1.2.4 version=1.2.4 drill=false',
         );
-        expect(outputs({ DRY_RUN: 'false', INPUT_CANDIDATE_SHA: '1'.repeat(40), STABLE_DESKTOP: 'electron' })).toBe(
-            'desktop=electron complete=true tag=v1.2.4 version=1.2.4 drill=false',
-        );
         for (const patch of [
             { INPUT_VERSION: '' },
             { INPUT_VERSION: '1.2.4-nightly.20261225.1' },
             { ANDROID_DRILL: 'true' },
-            { STABLE_DESKTOP: 'other' },
             { EVB_RELEASE_CHANNEL: 'nightly' },
             { NATIVE_DRILL: 'true' },
             { PUBLISH_NEXT: 'true' },
@@ -840,30 +698,18 @@ describe('release policy', () => {
         expect(nativeRelease.if).toContain("needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native'");
         expect(JSON.stringify(nativeRelease)).not.toMatch(/MIRROR_|secrets\.|gh release|git\/refs/u);
 
-        const ids = { mac_arm64: '10', win_x64: '11', win_arm64: '12', linux_x64: '13', linux_arm64: '14' };
-        const select = (desktop: string, electron: string, matrix = ids, nativeId = '') => {
+        const select = (nativeResult: string, nativeId: string) => {
             writeFileSync(output, '');
             const result = spawnSync('bash', ['-c', selected.steps[0]?.run ?? ''], {
                 encoding: 'utf8',
-                env: {
-                    PATH: process.env.PATH ?? '',
-                    GITHUB_OUTPUT: output,
-                    DESKTOP: desktop,
-                    ELECTRON_RESULT: electron,
-                    MATRIX: JSON.stringify(matrix),
-                    NATIVE_RESULT: nativeId ? 'success' : 'skipped',
-                    NATIVE_ID: nativeId,
-                },
+                env: { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: output, NATIVE_RESULT: nativeResult, NATIVE_ID: nativeId },
             });
             return result.status === 0 ? readFileSync(output, 'utf8').trim() : 'failed';
         };
-        expect(select('electron', 'success')).toBe('ids=10,11,12,13,14');
-        expect(select('electron', 'success', { ...ids, win_x64: '12' })).toBe('failed');
-        expect(select('electron', 'success', { ...ids, linux_x64: '' })).toBe('failed');
-        expect(select('electron', 'failure')).toBe('failed');
-        expect(select('native', 'success')).toBe('failed');
-        expect(select('native', 'skipped', ids, '20')).toBe('ids=20');
-        expect(select('rehearsal', 'success')).toBe('failed');
+        expect(select('success', '20')).toBe('ids=20');
+        expect(select('success', '')).toBe('failed');
+        expect(select('failure', '20')).toBe('failed');
+        expect(select('skipped', '')).toBe('failed');
     });
 
     it.skipIf(process.platform === 'win32')('keeps drill draft targets separate from verified release tags', () => {
@@ -933,87 +779,6 @@ describe('release policy', () => {
         expect(reuse('nightly', true, false, true)).toBe(1);
     });
 
-    it('fails closed instead of rebuilding when an all-gates receipt is stale', () => {
-        expect(() =>
-            runLocalReleaseChecks({
-                env: {
-                    CI: 'true',
-                    EVB_RELEASE_BUILD_RECEIPT: '/tmp/stale-release-build-receipt.json',
-                    EVB_RELEASE_VERIFY_REUSE_BUILD_RECEIPT: '1',
-                },
-                stderr: { write: () => {} },
-                validateBuildReceipt: () => ({
-                    reason: 'outputs-changed',
-                    valid: false,
-                }),
-            }),
-        ).toThrow('Cannot reuse strict-build receipt /tmp/stale-release-build-receipt.json: outputs-changed');
-    });
-
-    it('requires explicit acknowledgement before release verification skips gates', () => {
-        expect(
-            isReleaseVerifySkipAcknowledged({
-                argv: [],
-                env: {},
-            }),
-        ).toBe(false);
-        expect(
-            isReleaseVerifySkipAcknowledged({
-                argv: ['--allow-skip'],
-                env: {},
-            }),
-        ).toBe(true);
-        expect(
-            isReleaseVerifySkipAcknowledged({
-                argv: [],
-                env: { EVB_RELEASE_VERIFY_SKIP_ACK: '1' },
-            }),
-        ).toBe(true);
-        expect(() => assertReleaseVerifySkipAcknowledged(['check:electron:install'], { allowSkip: false })).toThrow(
-            /without explicit acknowledgement/u,
-        );
-        expect(() =>
-            runLocalReleaseChecks({
-                runCommand: () => {},
-                skipList: 'check:electron:install',
-                stderr: { write: () => {} },
-            }),
-        ).toThrow(/EVB_RELEASE_VERIFY_SKIP was set without explicit acknowledgement/u);
-    });
-
-    it('fails standalone release verification when the worktree snapshot changes', () => {
-        expect(() =>
-            assertReleaseVerifyDidNotMutateWorktree(
-                {
-                    stagedDiff: '',
-                    trackedDiff: '',
-                    untrackedFiles: [],
-                },
-                {
-                    stagedDiff: '',
-                    trackedDiff: 'diff --git a/package.json b/package.json',
-                    untrackedFiles: [],
-                },
-            ),
-        ).toThrow('tracked diff');
-    });
-
-    it('keeps ZIP generation for signed macOS arm64 builds with updater metadata', () => {
-        expect(
-            getPackagingArgs(
-                {
-                    arch: 'arm64',
-                    expectsUpdaterMetadata: true,
-                    platform: 'mac',
-                },
-                {
-                    CSC_KEY_PASSWORD: 'password',
-                    CSC_LINK: 'certificate',
-                },
-            ),
-        ).toEqual(['exec', 'electron-builder', '--publish', 'never', '--mac', '--arm64']);
-    });
-
     it('keeps setup-ci-env WASM cache shared between CI and release and saves pnpm toolchain before store restore', () => {
         const setupSource = readFileSync(resolve(process.cwd(), '.github/actions/setup-ci-env/action.yml'), 'utf8');
         const setupAction = cast<{
@@ -1054,7 +819,7 @@ describe('release policy', () => {
         expect(saveStoreStep?.if).toContain("steps.pnpm-store-ready.outputs.populated == 'true'");
     });
 
-    it('keeps release workflow lean finalization, tag cache cleanup, macOS notarization join, and protected cut-release dispatch', () => {
+    it('keeps release workflow lean finalization, tag cache cleanup, and protected cut-release dispatch', () => {
         const releaseSource = readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
         const releaseWorkflow = cast<{
             'run-name'?: string;
@@ -1066,14 +831,6 @@ describe('release policy', () => {
                     steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
                 };
                 gate: { steps: Array<IWorkflowStep & { with?: Record<string, string> }> };
-                package: {
-                    needs?: string[];
-                    permissions?: Record<string, string>;
-                    steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
-                };
-                prepare_shared: {
-                    steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
-                };
             };
         }>(parseYaml(releaseSource));
 
@@ -1084,21 +841,6 @@ describe('release policy', () => {
         const gateCheckout = releaseWorkflow.jobs.gate.steps[0];
         expect(gateCheckout?.with?.filter).toBe('blob:none');
         expect(releaseWorkflow.jobs.gate.steps.some((step) => step.name === 'Require exact-SHA push CI verdict')).toBe(false);
-
-        // prepare_shared builds desktop-only renderer and defers Sentry upload
-        // until after release-shared-build.tar is uploaded.
-        const prepareSharedSteps = releaseWorkflow.jobs.prepare_shared.steps;
-        const buildSharedStep = prepareSharedSteps.find((step) => step.name === 'Build shared renderer and Electron bundles');
-        expect(buildSharedStep?.env?.EVB_DESKTOP_ONLY_BUILD).toBe('1');
-        expect(buildSharedStep?.env?.EVB_SENTRY_SOURCEMAPS_STAGE_DIR).toBe('.tmp/sentry-renderer-maps');
-        const injectDebugIdsIdx = prepareSharedSteps.findIndex((step) => step.name === 'Inject Sentry Debug IDs');
-        const uploadSharedIdx = prepareSharedSteps.findIndex((step) => step.name === 'Upload shared build');
-        const uploadSentryIdx = prepareSharedSteps.findIndex((step) => step.name === 'Upload Sentry source maps');
-        expect(injectDebugIdsIdx).toBeGreaterThan(-1);
-        expect(uploadSharedIdx).toBeGreaterThan(injectDebugIdsIdx);
-        expect(uploadSentryIdx).toBeGreaterThan(uploadSharedIdx);
-        expect(prepareSharedSteps[injectDebugIdsIdx]?.run).toContain('--inject-only');
-        expect(prepareSharedSteps[uploadSentryIdx]?.run).toContain('--upload-only');
 
         // Zero-pnpm finalize: plain setup-node, full ancestry checkout, no tsx, and
         // concurrent GitHub draft + S3 mirror staging before atomic promotion.
@@ -1160,76 +902,11 @@ describe('release policy', () => {
         const cleanupRun = releaseWorkflow.jobs.cleanup_tag_caches.steps[0]?.run ?? '';
         expect(cleanupRun).toContain('refs/heads/$REF');
 
-        expect(releaseWorkflow.jobs.package.needs).toEqual(['gate']);
-        expect(releaseWorkflow.jobs.package.permissions).toEqual({
-            actions: 'read',
-            attestations: 'read',
-            contents: 'read',
-        });
-
-        const packageSteps = releaseWorkflow.jobs.package.steps;
-        const expectedPackagePrefix = [
-            'Checkout',
-            'Setup release environment',
-            'Set application version from release tag',
-            'Identify macOS PDF print dialog cache key',
-            'Cache macOS PDF print dialog helper',
-            'Build macOS PDF print dialog helper',
-            'Cache native tools',
-            'Build native tools',
-            'Upload strict build log on failure',
-            'Wait for shared build',
-            'Download shared build',
-            'Verify and restore shared build',
-        ];
-        expect(packageSteps.slice(0, expectedPackagePrefix.length).map((step) => step.name)).toEqual(expectedPackagePrefix);
-
-        const configureMacSigningIdx = packageSteps.findIndex((step) => step.name === 'Configure optional macOS signing and notarization');
-        expect(configureMacSigningIdx).toBe(expectedPackagePrefix.length);
-
-        const linuxPackageStep = packageSteps.find((step) => step.name === 'Package installer (Linux)');
-        expect(linuxPackageStep?.env?.XZ_OPT).toBe("${{ matrix.arch == 'x64' && '-T0 --x86 --lzma2=preset=7' || '-T0 -7' }}");
-        const winPackageStep = packageSteps.find((step) => step.name === 'Package installer (Windows)');
-        expect(winPackageStep?.env?.ELECTRON_BUILDER_COMPRESSION_LEVEL).toBe('5');
-        expect(packageSteps.some((step) => step.name === 'Verify packaged startup')).toBe(false);
-
-        const waitSharedStep = packageSteps.find((step) => step.name === 'Wait for shared build');
-        expect(waitSharedStep?.id).toBe('shared-build');
-        expect(waitSharedStep?.run).toContain('wait-for-shared-build.mjs');
-        expect(waitSharedStep?.env).toMatchObject({
-            GH_TOKEN: '${{ github.token }}',
-            GITHUB_REPOSITORY: '${{ github.repository }}',
-            GITHUB_RUN_ATTEMPT: '${{ github.run_attempt }}',
-            GITHUB_RUN_ID: '${{ github.run_id }}',
-        });
-
-        const downloadSharedStep = packageSteps.find((step) => step.name === 'Download shared build');
-        expect(downloadSharedStep?.with).toEqual({
-            'artifact-ids': '${{ steps.shared-build.outputs.artifact_id }}',
-            'github-token': '${{ github.token }}',
-        });
-
-        const recordBindingStep = packageSteps.find((step) => step.name === 'Record verified shared build binding');
-        expect(recordBindingStep?.env).toMatchObject({
-            BINDING_ATTEMPT: '${{ steps.shared-build.outputs.attempt }}',
-            BINDING_SHA256: '${{ steps.shared-build.outputs.sha256 }}',
-        });
-        const verifyStoreStep = finalizeSteps.find((step) => step.name === 'Verify shared Store inputs before publication');
-        expect(verifyStoreStep?.env).toMatchObject({
+        const verifySharedStep = finalizeSteps.find((step) => step.name === 'Verify shared WASM before publication');
+        expect(verifySharedStep?.env).toMatchObject({
             PREPARE_SHARED_RESULT: '${{ needs.prepare_shared.result }}',
         });
-        expect(verifyStoreStep?.run).toContain('shared-build-binding-');
-
-        const startNotarizeIdx = packageSteps.findIndex((step) => step.name === 'Start macOS DMG notarization and stapling');
-        const appSmokeIdx = packageSteps.findIndex((step) => step.name === 'Verify packaged macOS arm64 core PDF journey');
-        const waitNotarizeIdx = packageSteps.findIndex((step) => step.name === 'Wait for macOS DMG notarization');
-        const dmgVerifyIdx = packageSteps.findIndex((step) => step.name === 'Verify macOS DMG signature and staple');
-        const launchServicesIdx = packageSteps.findIndex((step) => step.name === 'Verify signed bundle through LaunchServices');
-        expect(startNotarizeIdx).toBeGreaterThan(-1);
-        expect(appSmokeIdx).toBeGreaterThan(startNotarizeIdx);
-        expect(waitNotarizeIdx).toBeGreaterThan(appSmokeIdx);
-        expect(dmgVerifyIdx).toBeGreaterThan(waitNotarizeIdx);
-        expect(launchServicesIdx).toBeGreaterThan(dmgVerifyIdx);
+        expect(verifySharedStep?.run).toContain('shared-build-binding-');
 
         const cutSource = readFileSync(resolve(process.cwd(), '.github/workflows/cut-release.yml'), 'utf8');
         const cutWorkflow = cast<{
@@ -1257,7 +934,7 @@ describe('release policy', () => {
         const releaseWorkflow = cast<{ jobs: Record<string, IJob> }>(
             parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8')),
         );
-        const { prepare_shared: prepareShared, package: packageJob, package_android: packageAndroid, finalize } = releaseWorkflow.jobs;
+        const { prepare_shared: prepareShared, package_android: packageAndroid, finalize } = releaseWorkflow.jobs;
         expect(prepareShared?.permissions).toEqual({ contents: 'read' });
         expect(prepareShared?.outputs).toMatchObject({
             artifact_id: '${{ steps.upload_shared.outputs.artifact-id }}',
@@ -1268,30 +945,6 @@ describe('release policy', () => {
             archive: false,
             path: 'release-shared-build-${{ github.run_attempt }}.tar',
             'if-no-files-found': 'error',
-        });
-
-        const waitStep = packageJob?.steps.find((step) => step.name === 'Wait for shared build');
-        expect(waitStep?.run).toContain('git archive "$GITHUB_WORKFLOW_SHA"');
-        expect(waitStep?.run).toContain('node "$helper_dir/scripts/release/wait-for-shared-build.mjs"');
-        // The poller runs from a sparse archive of the workflow revision, so
-        // every relative import of an archived file has to be archived too.
-        const archived = (waitStep?.run ?? '')
-            .split('git archive "$GITHUB_WORKFLOW_SHA"')[1]
-            ?.split('| tar')[0]
-            ?.split(/[\s\\]+/u)
-            .filter((path) => /\.(?:mjs|js|ts)$/u.test(path));
-        expect(archived).toContain('scripts/release/wait-for-shared-build.mjs');
-        for (const file of archived ?? []) {
-            const source = readFileSync(resolve(process.cwd(), file), 'utf8');
-            for (const [, specifier] of source.matchAll(/(?:from|import\()\s*['"](\.{1,2}\/[^'"]+)['"]/gu)) {
-                const target = join(dirname(file), specifier ?? '');
-                expect(archived, `${file} imports ${target}`).toContain(target);
-            }
-        }
-
-        expect(packageJob?.steps.find((step) => step.name === 'Verify and restore shared build')?.env).toMatchObject({
-            EVB_WASM_ARCHIVE_SHA256: '${{ steps.shared-build.outputs.sha256 }}',
-            EVB_WASM_PRODUCER_ATTEMPT: '${{ steps.shared-build.outputs.attempt }}',
         });
 
         expect(packageAndroid?.needs).toEqual(['gate', 'prepare_shared']);
@@ -1320,12 +973,12 @@ describe('release policy', () => {
         expect(finalize?.needs).toEqual(['gate', 'desktop_packages', 'prepare_shared', 'package_android']);
         expect(finalize?.steps[1]?.name).toBe('Require selected Android package before any publication');
         expect(finalize?.steps[1]?.if).toContain("needs.package_android.result != 'success'");
-        expect(finalize?.steps.find((step) => step.name === 'Download shared Store inputs')?.with).toEqual({
+        expect(finalize?.steps.find((step) => step.name === 'Download shared WASM')?.with).toEqual({
             'artifact-ids': '${{ needs.prepare_shared.outputs.artifact_id }}',
             'github-token': '${{ github.token }}',
             path: 'artifacts',
         });
-        expect(finalize?.steps.find((step) => step.name === 'Verify shared Store inputs before publication')?.env).toMatchObject({
+        expect(finalize?.steps.find((step) => step.name === 'Verify shared WASM before publication')?.env).toMatchObject({
             EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_shared.outputs.sha256 }}',
             EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
         });
@@ -1338,7 +991,7 @@ describe('release policy', () => {
         expect(finalize?.permissions).toMatchObject({ attestations: 'write', 'id-token': 'write' });
 
         const gateResolveRun = releaseWorkflow.jobs.gate?.steps.find((step) => step.name === 'Resolve and validate tag')?.run ?? '';
-        expect(gateResolveRun).toContain('if [[ "$desktop" == electron && "$drill" != true ]]; then');
+        expect(gateResolveRun).toContain('if [[ "$complete" == true && "$drill" != true ]]; then');
         expect(gateResolveRun).toContain('requireFullCiForDesktopFocus');
         const cutSource = readFileSync(resolve(process.cwd(), '.github/workflows/cut-release.yml'), 'utf8');
         expect(cutSource).toContain('requireFullCiForDesktopFocus');

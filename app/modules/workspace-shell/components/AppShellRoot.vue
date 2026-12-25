@@ -313,10 +313,9 @@ import { installAppShellE2EHooks } from '@app/modules/workspace-shell/automation
 import { isAutomationSession } from '@app/utils/isAutomationSession';
 import { hasNoShortcutModifiers } from '@app/utils/shortcutKey';
 import { useAppShellResilience } from '@app/modules/workspace-shell/composables/useAppShellResilience';
-import { useWorkspaceMemoryPressureMonitor } from '@app/modules/workspace-shell/composables/useWorkspaceMemoryPressureMonitor';
+import { resolveWorkspaceMemoryBudget, workspaceSurfaceBudgetController } from '@app/modules/document-viewer/public/memoryBudget';
 import { useUnencryptedSaveNotice } from '@app/modules/workspace-shell/composables/useUnencryptedSaveNotice';
 import { useAppShellToolPages } from '@app/modules/workspace-shell/composables/useAppShellToolPages';
-import { useWindowTabTransfers } from '@app/modules/workspace-shell/composables/useWindowTabTransfers';
 import { useBrowserInstallHint } from '@app/modules/workspace-shell/composables/useBrowserInstallHint';
 import { useBrowserDirtyUnloadGuard } from '@app/modules/workspace-shell/composables/useShutdownSaveFlushReporting';
 import { useDirectOpenAutomationDispatcherShell } from '@app/modules/workspace-shell/automation/directOpenAutomationDispatcher';
@@ -336,7 +335,6 @@ import { resolveTabRow, startTabLabelKey } from '@app/modules/workspace-shell/co
 import { hasRunningDocumentActivity } from '@app/modules/workspace-shell/documentActivity';
 import type { IHostZenModeState } from '@contracts/hostPlatformFeature';
 import { getHostCapability } from '@app/utils/getHostCapability';
-import { getDocumentWindowCapability } from '@app/utils/platformDocuments';
 traceRendererStartup('index.vue script setup start');
 useDirectOpenAutomationDispatcherShell();
 const editorPanesManager = useEditorPanesManager({
@@ -529,12 +527,14 @@ const isFullscreen = ref(false);
 // A divider drag and a split or collapse fence the views apart: one ending does not end the other.
 const isEditorDividerResizing = ref(false);
 const isEditorLayoutChanging = ref(false);
-const isWorkspaceLayoutResizing = computed(
-    () => isEditorDividerResizing.value || isEditorLayoutChanging.value,
-);
+const isWorkspaceLayoutResizing = computed(() => isEditorDividerResizing.value || isEditorLayoutChanging.value);
 const fullscreenSupported = ref(true);
 let zenModeRequestInFlight = false;
-const workspaceMemoryBudget = useWorkspaceMemoryPressureMonitor();
+const workspaceMemoryBudget = resolveWorkspaceMemoryBudget();
+workspaceSurfaceBudgetController.setBudget({
+    maxBytes: workspaceMemoryBudget.maxRasterSurfaceBytes,
+    pressureLevel: workspaceMemoryBudget.pressureLevel,
+});
 const tabActivationOrder = shallowRef<string[]>([]);
 watch(
     [activeTabId, tabs],
@@ -591,8 +591,8 @@ const tabLifecycleById = computed(() => {
             openingTabIds,
             startBusyTabIds: startBusyTabIds.value,
             viewHeldTabIds,
-            tier: workspaceMemoryBudget.value.deviceTier,
-            targetWarmViewers: workspaceMemoryBudget.value.targetWarmViewers,
+            tier: workspaceMemoryBudget.deviceTier,
+            targetWarmViewers: workspaceMemoryBudget.targetWarmViewers,
         }).map((state) => [state.tabId, state]),
     );
 });
@@ -662,9 +662,7 @@ useNativeWindowCloseHandshake({
     flushSettings: flushDesktopSettings,
     requestDirtyCloseConfirmation: requestDirtyWindowCloseConfirmation,
 });
-useBrowserDirtyUnloadGuard(
-    () => Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty),
-);
+useBrowserDirtyUnloadGuard(() => Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty));
 const cleanupExtensionAutoHandBackGuard = setBrowserExtensionAutoHandBackGuard(
     () => tabs.value.length <= 1 && !Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty),
 );
@@ -683,7 +681,6 @@ const {
     removeTabFromState,
     cleanupEmptyPanes,
     isSingletonPlaceholderCloseBlocked,
-    resolveTabForAction,
     closeTabInState,
     handoffActiveTabBeforeClose,
     handleCloseTab,
@@ -853,25 +850,6 @@ const updatesDialogBindings = useAppShellUpdatesDialog({
     installUpdateNow,
 });
 
-const { handleIncomingTabTransfer, moveTabToNewWindow, moveTabToWindow, mergeWindowInto } = useWindowTabTransfers({
-    activePaneId,
-    panes,
-    tabs,
-    layout,
-    createTab,
-    getPaneById,
-    getTabById,
-    getPaneByTabId,
-    activatePane,
-    activateTab,
-    removeTabFromState,
-    cleanupEmptyPanes,
-    closeTabInState,
-    documentSessions,
-    workspaceRestoreTracker,
-    handleCloseTab,
-    handoffActiveTabBeforeClose,
-});
 const {
     createTabInPane,
     handleFallbackToolbarOpenFile,
@@ -879,7 +857,6 @@ const {
     openPathInAppropriateTab,
     openPathsInAppropriateTab,
     beginOpenPathsInAppropriateTab,
-    handleWindowTabsAction,
 } = useAppShellWorkspaceRouting({
     activePaneId,
     activeTabId,
@@ -889,11 +866,7 @@ const {
     getTabById,
     isTabStartBusy: (tabId) => startBusyTabIds.value.has(tabId),
     removeTabFromState,
-    resolveTabForAction,
     handleCloseTab,
-    moveTabToNewWindow,
-    moveTabToWindow,
-    mergeWindowInto,
 });
 function setTabStartSection(tabId: string, section: TStartSection) {
     startPresentationByTabId.value[tabId] = { ...startPresentationByTabId.value[tabId], section };
@@ -1103,8 +1076,6 @@ const {
     isTabStartBusy: (tabId) => startBusyTabIds.value.has(tabId),
     enqueueTabTransition,
     changeWorkspaceLayout,
-    moveTabToNewWindow,
-    moveTabToWindow,
     handleCloseTab,
 });
 
@@ -1187,7 +1158,6 @@ useTabsShellBindings({
     checkForUpdates,
     openNewPane: splitEditorEmpty,
     canOpenNewPane,
-    handleWindowTabsAction,
     toggleMaximizedPane,
     togglePenTabletMode: penTabletMode.toggle,
     openNewWhiteboard,
@@ -1208,7 +1178,6 @@ traceRendererStartup('index.vue setup wiring complete');
 useAppShellLifecycle({
     cleanupEmptyPanes,
     ensureUpdatesInitialized,
-    handleIncomingTabTransfer,
     cleanupDirectionalTabs,
     cleanupExternalFileDrop,
 });

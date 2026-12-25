@@ -1,6 +1,6 @@
 import type { IPdfDocument } from '@app/types/pdfDocument';
 import { cast } from '@tests/helpers/cast';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 // @vitest-environment happy-dom
 
 import { requireDocumentRef } from '@contracts/documentRef';
@@ -22,7 +22,7 @@ import {
 
 vi.mock('@app/composables/useFailureToast', () => ({ useFailureToast: () => ({ presentNoticeToast: vi.fn() }) }));
 const revisionRead = vi.fn<IDocumentsFileIoCapability['getDocumentRevision']>();
-const electronApi = createElectronPlatformApiFixture({ documentFiles: { getDocumentRevision: revisionRead } });
+const electronApi = createBrowserPlatformApiFixture({ documentFiles: { getDocumentRevision: revisionRead } });
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => electronApi }));
 
 const { createPdfAnnotationSession } = await import('@app/modules/pdf-viewer/runtime/sessions/createPdfAnnotationSession');

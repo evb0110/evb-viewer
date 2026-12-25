@@ -116,8 +116,9 @@ anyone maintaining a personal library of scans.
 
 ## Engineering
 
-EVB Viewer is written and maintained by one person. The shell is Electron and
-Nuxt, with Rust WebAssembly engines and operating-system integrations.
+EVB Viewer is written and maintained by one person. The desktop
+app is native Rust on GPUI. The browser, extension and Android apps share a Nuxt
+workspace that runs the same Rust engines as WebAssembly.
 
 - **Rust WebAssembly engines** for scan cleanup (the largest crate, with its
   own JBIG2 codec and raster IO), page operations, image combination, and PDF
@@ -133,7 +134,7 @@ Nuxt, with Rust WebAssembly engines and operating-system integrations.
   random port behind a bearer token.
 - **Release engineering**: signed and notarized installers, an auto-update
   canary, and build provenance.
-- **Opt-in diagnostics.** Crash reporting through `@sentry/electron` is
+- **Opt-in diagnostics.** Crash reporting is
   consent-gated and off until you turn it on. One scrubber removes paths, file
   names, URLs and document text before anything leaves the machine.
 

@@ -14,7 +14,7 @@ import AppCheckbox from '@app/components/ui/AppCheckbox.vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computed, createApp, defineComponent, effectScope, h, nextTick, ref, type EffectScope } from 'vue';
 import type { IOcrResults, IOcrRunReport, IOcrSettings, IOcrUiProgress } from '@app/utils/ocr/ocrTypes';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 
 const popupSource = readFileSync('app/modules/ocr-panel/components/OcrPopup.vue', 'utf8');
 
@@ -43,7 +43,7 @@ vi.mock('@vueuse/core', async (importOriginal) => ({
         stop: vi.fn(),
     }),
 }));
-const platformApi = createElectronPlatformApiFixture();
+const platformApi = createBrowserPlatformApiFixture();
 vi.mock('@app/utils/platform', () => ({
     isInstalledAndroidApp: isAndroidAppMock,
     getPlatformAPI: () => platformApi,

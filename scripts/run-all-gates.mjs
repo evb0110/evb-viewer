@@ -17,10 +17,7 @@ export function getAllGateDefinitions() {
             id: 'release-cut-preflight',
         },
         {
-            args: [
-                '-c',
-                'pnpm run lint && pnpm run typecheck && pnpm run test:unit && pnpm run build:strict',
-            ],
+            args: ['-c', 'pnpm run lint && pnpm run typecheck && pnpm run test:unit && pnpm run build:strict'],
             command: 'bash',
             description: 'Consolidated lint, types, unit tests, and one strict build',
             id: 'validate',

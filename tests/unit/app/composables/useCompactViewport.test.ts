@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createApp, h, nextTick, reactive } from 'vue';
+import { createApp, h, nextTick } from 'vue';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { applyDocumentCompactLayout, COMPACT_SHELL_MEDIA_QUERY, useCompactViewport } from '@app/composables/useCompactViewport';
 
@@ -31,11 +31,9 @@ function createFakeMediaQueryList(initialMatches: boolean) {
 }
 
 it('shares one matchMedia listener across callers, evaluates before first paint, and syncs data-shell-layout', async () => {
-    const route = reactive({ path: '/' });
     const fakeMedia = createFakeMediaQueryList(true);
     const matchMediaSpy = vi.fn(() => fakeMedia);
     vi.stubGlobal('matchMedia', matchMediaSpy);
-    vi.stubGlobal('useRoute', () => route);
 
     const host = document.createElement('div');
     let duringSetup = false;
@@ -63,11 +61,6 @@ it('shares one matchMedia listener across callers, evaluates before first paint,
     applyDocumentCompactLayout(true);
     expect(document.documentElement.getAttribute('data-shell-layout')).toBe('compact');
 
-    route.path = '/electron';
-    await nextTick();
-    expect(host.textContent).toBe('false:false');
-
-    route.path = '/';
     fakeMedia.setMatches(false);
     await nextTick();
     expect(host.textContent).toBe('false:false');

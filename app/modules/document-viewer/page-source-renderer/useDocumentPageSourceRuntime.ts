@@ -367,8 +367,8 @@ export const useDocumentPageSourceRuntime = (options: {
     const renderConcurrency = resolveDocumentPageSourceRenderConcurrency(
         rasterBufferProfile,
         typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
-              ? { logicalCpus: navigator.hardwareConcurrency }
-              : null,
+            ? { logicalCpus: navigator.hardwareConcurrency }
+            : null,
     );
     const source = shallowRef<IDocumentPageSource | null>(null);
     const isLoading = ref(false);

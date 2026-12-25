@@ -11,7 +11,7 @@ import { useOcr } from '@app/composables/useOcr';
 import { useTypedI18n } from '@app/composables/useTypedI18n';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getSettingsCapability } from '@app/utils/getSettingsCapability';
-import type { IOcrRunReport, IOcrSearchablePdfResult, IOcrSettings } from '@app/utils/ocr/ocrTypes';
+import type { IOcrSearchablePdfResult, IOcrSettings } from '@app/utils/ocr/ocrTypes';
 import { resolveOcrExportLanguages } from '@app/utils/ocr/resolveOcrExportLanguages';
 import {
     buildOcrLanguagePickerItems,
@@ -22,9 +22,7 @@ import {
     resolveOcrLanguageShortCode,
     type TOcrLanguageModelDisplayState,
 } from '@app/modules/ocr-panel/runtime/ocrPopupLanguagePicker';
-import {
-    normalizeSelectedOcrLanguages,
-} from '@app/modules/ocr-panel/runtime/ocrPopupSettings';
+import { normalizeSelectedOcrLanguages } from '@app/modules/ocr-panel/runtime/ocrPopupSettings';
 
 export {
     buildOcrLanguagePickerItems,
@@ -533,14 +531,12 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
                 const runHasWarnings = error.value !== null;
                 const wasUiRun = isUiRunActive;
                 isUiRunActive = false;
-                const applying = applyResult(
-                    {
-                        ...searchablePdfResult,
-                        sourceWorkingCopyPath,
-                        sourcePageToRestore,
-                        ...(runHasWarnings ? { hasWarnings: true } : {}),
-                    },
-                );
+                const applying = applyResult({
+                    ...searchablePdfResult,
+                    sourceWorkingCopyPath,
+                    sourcePageToRestore,
+                    ...(runHasWarnings ? { hasWarnings: true } : {}),
+                });
                 clearActiveOcrSource();
                 const settledApply = (async () => {
                     try {

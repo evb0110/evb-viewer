@@ -1,8 +1,9 @@
+import { setBrowserPlatformApi } from '@app/utils/platform';
 import { readFileSync } from 'node:fs';
 // @vitest-environment happy-dom
 
 import { describe, expect, it, vi } from 'vitest';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 import type { IPagePreviewSource } from '@app/modules/document-viewer/pagePreviewSource';
 import { createDjvuPagePreviewSourceFromPath } from '@app/platform/browser-api/createDjvuWorkerFromPath';
 import { requireDocumentRef } from '@contracts/documentRef';
@@ -54,87 +55,6 @@ describe('document page sources', () => {
             rotation: 0,
         });
         source.dispose();
-    });
-
-    it('keeps small DjVu documents native above the browser page limit', async () => {
-        let pageCount = 10_000;
-        const nativeGetInfo = vi.fn(async () => ({
-            pageCount,
-            sourceDpi: 300,
-            hasBookmarks: false,
-            hasText: false,
-            metadata: {},
-        }));
-        const nativeGetPageSourceInfo = vi.fn(async (_path: string, pageNumber: number) => ({
-            pageCount,
-            pageNumber: requirePageNumber(pageNumber),
-            pageSize: {
-                width: 600,
-                height: 800,
-                dpi: 300,
-            },
-        }));
-        const nativeGetPageSizes = vi.fn(async () => []);
-        // A small bundled file: the routing reads the native page count, and
-        // the DjVu.js route then reads this file's own 501-page table.
-        const sourceBytes = new Uint8Array(readFileSync('tests/fixtures/djvu/sources/browser-boundary-501-pages.djvu'));
-        const browserGetComponentDirectory = vi.fn(async () => ({
-            names: Array.from({ length: 501 }, (_, index) => `page-${index}.djvu`),
-            flags: Array.from({ length: 501 }, () => 1),
-        }));
-        const worker = {
-            open: vi.fn(async () => undefined),
-            getComponentDirectory: browserGetComponentDirectory,
-            getDocInfo: vi.fn(),
-            getPageInfo: vi.fn(),
-            getOutline: vi.fn(async () => []),
-            getMetadata: vi.fn(async () => ({})),
-            hasText: vi.fn(async () => false),
-            getPageText: vi.fn(),
-            renderPageRgba: vi.fn(),
-            renderPagePpm: vi.fn(),
-            renderPageCompactLayer: vi.fn(),
-            terminate: vi.fn(),
-        };
-        djvuRouteMocks.createBrowserDjvuWorker.mockReturnValue(worker);
-        const electronApi = createElectronPlatformApiFixture({
-            documentFiles: {
-                readFile: vi.fn(async () => sourceBytes),
-                readFileRange: vi.fn(async (_path: string, offset: number, length: number) => sourceBytes.slice(offset, offset + length)),
-                statFile: vi.fn(async () => ({ size: sourceBytes.byteLength })),
-            },
-            djvu: {
-                getInfo: nativeGetInfo,
-                getPageSourceInfo: nativeGetPageSourceInfo,
-                getPageSizes: nativeGetPageSizes,
-            },
-        });
-        vi.stubGlobal('window', { electronAPI: electronApi });
-
-        try {
-            const browserPreview = await createDjvuPagePreviewSourceFromPath(requireDocumentRef('/tmp/small-many-pages.djvu'));
-            await expect(browserPreview.getPageSizes()).resolves.toHaveLength(501);
-            expect(nativeGetInfo).toHaveBeenCalledOnce();
-            expect(browserGetComponentDirectory).toHaveBeenCalledOnce();
-            browserPreview.terminate();
-
-            pageCount = 10_001;
-            const nativePreview = await createDjvuPagePreviewSourceFromPath(requireDocumentRef('/tmp/small-many-pages.djvu'));
-            const source = await createDjvuPageSource(
-                requireDocumentRef('/tmp/small-many-pages.djvu'),
-                nativePreview,
-                createWorkspaceSurfaceBudgetController(),
-            );
-
-            expect(source.pageCount).toBe(10_001);
-            expect(nativeGetInfo).toHaveBeenCalledTimes(2);
-            expect(nativeGetPageSourceInfo).toHaveBeenCalledWith('/tmp/small-many-pages.djvu', 1);
-            expect(nativeGetPageSizes).not.toHaveBeenCalled();
-            expect(djvuRouteMocks.createBrowserDjvuWorker).toHaveBeenCalledOnce();
-            source.dispose();
-        } finally {
-            vi.unstubAllGlobals();
-        }
     });
 
     it('does not start a full-resolution browser DjVu decode without a transient reservation', async () => {

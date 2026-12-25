@@ -4,7 +4,6 @@ node_modules/
 .output/
 nuxt-output/
 dist/
-dist-electron/
 dist-chrome-extension/
 coverage/
 /release/

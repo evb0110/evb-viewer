@@ -75,9 +75,7 @@ export function resolveOffloadE2EPlan({ suite, filter = '' }) {
         throw new Error(`Unknown browser-integration spec: ${trimmedFilter}`);
     }
 
-    throw new Error(
-        `Unknown e2e-targeted suite: ${suite} (expected browser-integration, scan-cleanup-export, or scan-cleanup-native)`,
-    );
+    throw new Error(`Unknown e2e-targeted suite: ${suite} (expected browser-integration, scan-cleanup-export, or scan-cleanup-native)`);
 }
 
 const isDirectRun = process.argv[1] !== undefined && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));

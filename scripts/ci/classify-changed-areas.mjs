@@ -151,15 +151,6 @@ export const SCAN_CLEANUP_BROWSER_SPECS = Object.freeze([
     'tests/integration/browser/browserScanCleanupUi.test.ts',
 ]);
 
-// Files in packages/scan-cleanup/ transitively imported outside scan-cleanup
-// (by DjVu, OCR or printHandoff). All other files under
-// packages/scan-cleanup/** are scan-cleanup-only. Verified by import-graph test.
-export const SHARED_SCAN_CLEANUP_PACKAGE_FILES = new Set([
-    'packages/scan-cleanup/core/pdfPageSizes.ts',
-    'packages/scan-cleanup/core/policy/scanCleanupPagePolicy.ts',
-    'packages/scan-cleanup/core/types.ts',
-]);
-
 // Fuzz crates declare their own [workspace] outside native/Cargo.toml and run only in nightly.
 const NATIVE_FUZZ_PATTERNS = Object.freeze(['native/*/fuzz/**']);
 
@@ -214,7 +205,6 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     '.github/workflows/offload.yml',
     '.github/workflows/process-safety-platform.yml',
     '.github/workflows/release.yml',
-    '.github/workflows/store-appx.yml',
     '.github/workflows/warm-ci-caches.yml',
     '.github/actions/setup-cargo-deny/**',
     '.github/actions/setup-release-env/**',
@@ -1207,7 +1197,7 @@ export function classifyChangedFiles(files, options = {}) {
             matched = true;
         }
 
-        if (matchesChangedAreaPattern(file, 'packages/scan-cleanup/**') && !SHARED_SCAN_CLEANUP_PACKAGE_FILES.has(file)) {
+        if (matchesChangedAreaPattern(file, 'packages/scan-cleanup/**')) {
             if (SCAN_CLEANUP_BROWSER_SPECS.some((spec) => !fileExists(spec))) {
                 return selectAll(file, 'scoped_scan_cleanup_package_missing_target');
             }
@@ -1219,11 +1209,7 @@ export function classifyChangedFiles(files, options = {}) {
         } else if (matchesAny(file, [...PRODUCT_PATTERNS, ...RENDERER_BUILD_PATTERNS])) {
             addJobs(selected, PRODUCT_JOBS);
             allBrowserSpecsRequired = true;
-            recordFallback(
-                file,
-                matchesAny(file, PRODUCT_PATTERNS) ? 'PRODUCT_PATTERNS' : 'RENDERER_BUILD_PATTERNS',
-                'all_browser_specs',
-            );
+            recordFallback(file, matchesAny(file, PRODUCT_PATTERNS) ? 'PRODUCT_PATTERNS' : 'RENDERER_BUILD_PATTERNS', 'all_browser_specs');
             matched = true;
         }
 

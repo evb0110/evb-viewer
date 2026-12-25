@@ -108,9 +108,6 @@
 import PaneSplitMenu from './PaneSplitMenu.vue';
 import { paneActionKey, type TPaneAction } from '@app/modules/workspace-shell/composables/useAppShellDirectionalTabs';
 import { resolveTabRow, startTabLabelKey } from '@app/modules/workspace-shell/composables/useTabRows';
-import { useFailureToast } from '@app/composables/useFailureToast';
-import { captureFailureForPresentation } from '@app/utils/failureReporter';
-import { BrowserLogger } from '@app/utils/browserLogger';
 import type { TTabView } from '@app/types/tabs';
 import { useTabDragReorder } from '@app/modules/workspace-shell/composables/useTabDragReorder';
 import { hasFocusLeftMenu } from '@app/utils/menuFocus';
@@ -120,7 +117,6 @@ import type { ITabContextAvailability, TDirectionalTabContextCommand, TTabContex
 import { hasNoShortcutModifiers } from '@app/utils/shortcutKey';
 
 const { t } = useTypedI18n();
-const { presentFailureToast } = useFailureToast();
 const SPLIT_DIRECTION_ORDER = ['right', 'down'] as const satisfies readonly TPaneDirection[];
 type TDirectionalAvailabilityKind = 'split' | 'splitEmpty';
 type TStaticCommandKind = Exclude<TTabContextCommand['kind'], 'split' | 'split-empty'>;
@@ -247,8 +243,6 @@ function isStaticCommandEnabled(command: Exclude<TTabContextCommand, TDirectiona
         'close-right': canCloseToRight.value,
         'reveal-in-folder': canRevealClickedPath.value,
         'copy-path': canRevealClickedPath.value,
-        'move-to-new-window': false,
-        'move-to-window': false,
     } satisfies Record<TStaticCommandKind, boolean>;
 
     return staticAvailabilityByKind[command.kind];

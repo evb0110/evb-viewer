@@ -45,7 +45,7 @@ export function collectPublicArtifactContentViolations(content, { target }) {
         violations.push('remote auth credential');
     }
     const endpoints = new Set(text.match(sentryEndpointPattern) ?? []);
-    // The desktop renderer reports through Electron main and carries no DSN.
+    // The packaged renderer carries no web DSN.
     // The SDK's own connectivity-check URL has no key and does not match.
     if (target === 'desktop-renderer' && endpoints.size > 0) {
         violations.push('web Sentry ingest endpoint in desktop renderer');

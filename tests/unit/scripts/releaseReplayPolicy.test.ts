@@ -57,20 +57,24 @@ describe.skipIf(process.platform === 'win32')('release continuation', () => {
                             INPUT_VERSION: channel.slice(1),
                             MAIN_SHA: sha,
                             NIGHTLY_READY: 'true',
-                            NIGHTLY_DESKTOP: 'electron',
+                            PUBLISH_NEXT: 'true',
                             REF: 'refs/heads/main',
                             RUN_ID: '111',
                             ...overrides,
                         },
                     },
                 );
+            const rehearsal = { DRY_RUN: 'true', INPUT_VERSION: '', NATIVE_DRILL: 'true', PUBLISH_NEXT: 'false' };
             expect(checked().status).toBe(0);
-            expect(checked({ DRY_RUN: 'true', NIGHTLY_READY: '' }).status).toBe(0);
+            expect(checked({ ...rehearsal, NIGHTLY_READY: '' }).status).toBe(0);
             expect(checked({ NIGHTLY_READY: '' }).status).toBe(1);
             expect(checked({ INPUT_CANDIDATE_SHA: other }).stdout).toContain('exact current protected-main workflow commit');
             expect(checked({ MAIN_SHA: other }).stdout).toContain('exact current protected-main workflow commit');
-            expect(checked({ DRY_RUN: 'true', GITHUB_SHA: other }).stdout).toContain('exact current protected-main workflow commit');
-            expect(checked({ EVB_RELEASE_CHANNEL: 'stable', INPUT_CANDIDATE_SHA: other, INPUT_VERSION: '0.1.606' }).status).toBe(0);
+            expect(checked({ ...rehearsal, GITHUB_SHA: other }).stdout).toContain('exact current protected-main workflow commit');
+            expect(
+                checked({ EVB_RELEASE_CHANNEL: 'stable', PUBLISH_NEXT: 'false', INPUT_CANDIDATE_SHA: other, INPUT_VERSION: '0.1.606' })
+                    .status,
+            ).toBe(0);
         } finally {
             rmSync(d, { recursive: true, force: true });
         }
