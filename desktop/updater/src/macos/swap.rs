@@ -84,7 +84,7 @@ pub(crate) fn classify(error: &io::Error) -> Reason {
 }
 
 pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
-    File::open(dir)?.sync_all()
+    crate::sync_file(&File::open(dir)?)
 }
 
 /// Writes `bytes` to a synced sibling temporary file and renames it over
@@ -104,7 +104,7 @@ pub(crate) fn write_durable(path: &Path, bytes: &[u8]) -> io::Result<()> {
         }
         let mut file = File::create_new(temporary)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        crate::sync_file(&file)?;
     }
     fs::rename(temporary, path)?;
     sync_dir(parent)

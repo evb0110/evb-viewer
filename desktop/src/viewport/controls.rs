@@ -351,6 +351,7 @@ impl Controls {
             Panel::Crop(_) => "crop",
             Panel::Equalize(_) => "equalize",
             Panel::Output(_) => "output",
+            Panel::Unprotected(_) => "unprotected",
             Panel::Optimize(_) => "optimize",
             Panel::MoreTools(_) => "more-tools",
             Panel::ConfirmClose { .. } => "confirm-close",

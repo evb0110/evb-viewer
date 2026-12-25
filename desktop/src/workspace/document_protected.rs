@@ -6,7 +6,7 @@ use super::{SharedDocument, session};
 use crate::{
     pilot_edit::PilotEdit,
     shell::settings::Settings,
-    store::{fsio, publication, signed, witness},
+    store::{fsio, publication::name_with_suffix, signed, witness},
 };
 use gpui::{App, AppContext, Entity};
 use std::path::{Path, PathBuf};
@@ -44,7 +44,7 @@ pub fn copy_name(source: &Path) -> Option<String> {
         } else {
             format!(" (copy {copy})")
         };
-        match publication::name_with_suffix(&name, &suffix) {
+        match name_with_suffix(&name, &suffix) {
             Ok(name) => std::fs::symlink_metadata(source.with_file_name(&name))
                 .is_err()
                 .then_some(Some(name)),
@@ -85,16 +85,23 @@ impl SharedDocument {
                     .is_some_and(|own| signed::is_same(path, &signed::capture(own))))
     }
 
-    /// The name a Save As proposes. A protected PDF is saved without its protection, so its own name
-    /// would invite writing over it.
+    /// The name Save As proposes: the document's own, except where that would invite writing over a file
+    /// that should stay. A repaired copy that may lack pages leaves its damaged original, and a protected
+    /// PDF is saved without its protection.
     pub fn save_as_name(&self) -> Option<String> {
-        self.published_path()
-            .filter(|_| self.protected)
-            .and_then(copy_name)
-            .or_else(|| {
-                let name = self.destination.file_name()?;
-                Some(name.to_string_lossy().into_owned())
-            })
+        let name = self
+            .destination()
+            .file_name()?
+            .to_string_lossy()
+            .into_owned();
+        let other = if self.pages_missing {
+            name_with_suffix(&name, "-repaired").ok()
+        } else if self.protected {
+            self.published_path().and_then(copy_name)
+        } else {
+            None
+        };
+        Some(other.unwrap_or(name))
     }
 
     /// Whether a Save must ask before it writes the file without its protection. `copy`: it writes
@@ -119,7 +126,30 @@ impl SharedDocument {
 
 #[cfg(test)]
 mod tests {
-    use super::copy_name;
+    use super::{SharedDocument, copy_name};
+    use gpui::AppContext;
+
+    /// A Save As proposes another name where the document's own would invite writing over a file that
+    /// should stay.
+    #[gpui::test]
+    fn save_as_proposes_a_name_that_spares_the_original(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Report.pdf");
+        std::fs::write(&source, b"original").unwrap();
+        let document = cx.new(|cx| SharedDocument::new(source, String::new(), None, cx));
+        document.update(cx, |document, _| {
+            for (protected, pages_missing, name) in [
+                (false, false, "Report.pdf"),
+                (true, false, "Report (copy).pdf"),
+                (false, true, "Report-repaired.pdf"),
+                (true, true, "Report-repaired.pdf"),
+            ] {
+                document.protected = protected;
+                document.pages_missing = pages_missing;
+                assert_eq!(document.save_as_name().as_deref(), Some(name));
+            }
+        });
+    }
 
     #[test]
     fn a_copy_is_proposed_under_a_free_name() {
