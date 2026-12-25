@@ -799,12 +799,15 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
     run("djvm", &args);
     fs::create_dir_all(docs.join("indirect")).unwrap();
     run("djvmcvt", &["-i", "bundled.djvu", "indirect", "index.djvu"]);
+    // The two books hold them now, and 80 large pages fill a small disk.
+    for page in &pages {
+        fs::remove_file(docs.join(page)).unwrap();
+    }
     let book = docs.join("book.pdf");
     pdf(&book, "Book", 2, "", &[]);
 
-    // A job folder of its own: other processes keep scratch in the shared one.
+    // Its own scratch folder: the one of the app also holds the jobs of the tests beside this one.
     let jobs_root = docs.join("jobs");
-    fs::create_dir_all(&jobs_root).unwrap();
     let supervisor = jobs::Supervisor::new(jobs::Config {
         root: jobs_root.clone(),
         ..jobs::Config::for_app().unwrap()
@@ -869,6 +872,7 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
         .unwrap()
         .output;
         println!("{name}: completed in {:?}", started.elapsed());
+        assert_eq!(scratch(), 1, "{name} works in this folder");
         assert!(engine::read_page_sizes(&output.path).unwrap().pages.len() >= 80);
         drop(output);
         assert_eq!(scratch(), 0, "{name} left scratch after success");
