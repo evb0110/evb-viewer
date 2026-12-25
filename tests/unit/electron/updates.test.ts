@@ -15,6 +15,7 @@ type TMockSettings = Record<string, unknown>;
 type TMockSettingsUpdater = (settings: TMockSettings) => Partial<TMockSettings> | undefined | Promise<Partial<TMockSettings> | undefined>;
 interface IMockPendingUpdateStartup {
     installationApplied: boolean;
+    shouldReportMismatch: boolean;
     installRequestedAt: number;
     pendingVersion: string;
     startupAttempts: number;
@@ -371,9 +372,10 @@ describe('updates robustness', () => {
         });
     });
 
-    it('surfaces a failed install when the old application version is relaunched', async () => {
+    it('reports that an older version started without asserting installation failed', async () => {
         mocks.recordPendingUpdateStartup.mockResolvedValue({
             installationApplied: false,
+            shouldReportMismatch: true,
             installRequestedAt: Date.now(),
             pendingVersion: '1.1.0',
             startupAttempts: 1,
@@ -386,18 +388,58 @@ describe('updates robustness', () => {
         await flushPromises();
 
         expect(statuses.at(-1)).toMatchObject({
-            message: 'Update installation failed: 1.1.0 could not be installed; version 1.0.0 was relaunched',
+            message: 'Update to 1.1.0 was requested, but version 1.0.0 started instead. Installation has not been confirmed.',
+            reason: 'install-not-confirmed',
             origin: 'manual',
             phase: 'error',
             version: '1.1.0',
         });
         expect(mocks.logger.error).toHaveBeenCalledWith(
-            expect.stringContaining('Update installation failed: 1.1.0 could not be installed'),
+            expect.stringContaining('Update to 1.1.0 was requested, but version 1.0.0 started instead.'),
             {
                 code: 'MAIN_UPDATE_STARTUP_FAILED',
                 cause: expect.objectContaining({ pendingVersion: '1.1.0' }),
             },
         );
+    });
+
+    it('logs the already reported mismatch without another startup report', async () => {
+        mocks.recordPendingUpdateStartup.mockResolvedValue({
+            installationApplied: false,
+            shouldReportMismatch: false,
+            installRequestedAt: Date.now(),
+            pendingVersion: '1.1.0',
+            startupAttempts: 2,
+            version: 1,
+        });
+        const updates = await loadUpdatesModule();
+        updates.initializeUpdates(() => {});
+        await flushPromises();
+        expect(updates.getUpdateStatus(requester)).toMatchObject({ phase: 'idle', requestedHere: false });
+        expect(mocks.logger.warn).toHaveBeenCalledWith(
+            expect.stringContaining('Update to 1.1.0 was requested, but version 1.0.0 started instead.'),
+            expect.anything(),
+        );
+        expect(mocks.logger.error).not.toHaveBeenCalled();
+    });
+
+    it('does not read the standalone update marker in the Store runtime', async () => {
+        Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' });
+        Object.defineProperty(process, 'windowsStore', { configurable: true, value: true });
+        mocks.recordPendingUpdateStartup.mockResolvedValue({
+            installationApplied: false,
+            shouldReportMismatch: true,
+            installRequestedAt: Date.now(),
+            pendingVersion: '1.1.0',
+            startupAttempts: 1,
+            version: 1,
+        });
+        const updates = await loadUpdatesModule();
+        updates.initializeUpdates(() => {});
+        await flushPromises();
+        expect(mocks.recordPendingUpdateStartup).not.toHaveBeenCalled();
+        expect(mocks.logger.info).toHaveBeenCalledWith('Automatic updates disabled in this runtime');
+        expect(updates.getUpdateStatus(requester)).toMatchObject({ phase: 'unsupported', requestedHere: false });
     });
 
     function useStoredChannelSettings(initial: TMockSettings = {}) {
@@ -1832,6 +1874,7 @@ describe('updates robustness', () => {
     it('presents an unreceived startup failure once after a late first subscription', async () => {
         mocks.recordPendingUpdateStartup.mockResolvedValue({
             installationApplied: false,
+            shouldReportMismatch: true,
             installRequestedAt: Date.now(),
             pendingVersion: '1.1.0',
             startupAttempts: 1,
@@ -1966,6 +2009,7 @@ describe('updates robustness', () => {
         });
         marker.resolve({
             installationApplied: false,
+            shouldReportMismatch: true,
             installRequestedAt: Date.now(),
             pendingVersion: '1.1.0',
             startupAttempts: 1,
@@ -1976,7 +2020,7 @@ describe('updates robustness', () => {
         expect(late!.dialog.value).toMatchObject({
             open: true,
             phase: 'error',
-            reason: 'install-failed',
+            reason: 'install-not-confirmed',
         });
         late!.closeDialog();
         const later = await renderers(owner, [1, 2, 3]);

@@ -948,6 +948,7 @@ fn open_refusals_keep_the_retry_path_and_select_the_localized_reason(
             ("empty.djv", "not-djvu-empty", "errors.file.notDjvuEmpty"),
             ("other.djv", "not-djvu", "errors.file.notDjvu"),
             ("broken.djvu", "native-failure", "errors.file.invalidDjvu"),
+            ("headless.djvu", "invalid-djvu", "errors.file.invalidDjvu"),
             (
                 "parts.djvu",
                 "component",

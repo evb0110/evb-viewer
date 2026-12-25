@@ -332,18 +332,6 @@ impl Recent {
             .then(|| stored.view.clone())
     }
 
-    /// A stale availability hint is never a reason to forget a document.
-    /// A protected file, an I/O error or a directory is not a missing file, nor is one whose disk is away.
-    pub fn remove_missing(&mut self, path: &Path) -> io::Result<bool> {
-        if !fs::metadata(path).is_err_and(|error| fsio::is_missing(&error)) || !volume_mounted(path)
-        {
-            return Ok(false);
-        }
-        let before = self.entries.len();
-        self.forget(Some(path))?;
-        Ok(self.entries.len() != before)
-    }
-
     pub fn clear(&mut self) -> io::Result<()> {
         self.forget(None)
     }
@@ -365,6 +353,12 @@ impl Recent {
         }
         Ok(())
     }
+}
+
+/// A stale availability hint is never a reason to forget a document.
+/// A protected file, an I/O error or a directory is not a missing file, nor is one whose disk is away.
+pub(super) fn is_missing(path: &Path) -> bool {
+    fs::metadata(path).is_err_and(|error| fsio::is_missing(&error)) && volume_mounted(path)
 }
 
 /// Filters recent entries case-insensitively across filename and full path (`StartRecentFiles.vue`).
@@ -499,13 +493,14 @@ mod tests {
             "first/Fixtures/Synthetic PDFs"
         );
         assert!(recent.remember(&second, view(7)).unwrap());
-        assert!(!recent.remove_missing(&first).unwrap());
+        assert!(!is_missing(&first));
         fs::remove_file(&first).unwrap();
         assert!(recent.mark_unavailable(&first.to_string_lossy()));
         assert!(!recent.entries()[0].unavailable);
         assert!(recent.entries()[1].unavailable);
-        assert!(recent.remove_missing(&first).unwrap());
-        assert!(!recent.remove_missing(&first).unwrap());
+        assert!(is_missing(&first));
+        assert!(recent.remove(&first).unwrap());
+        assert!(!recent.remove(&first).unwrap());
         let entries = Recent::load(Some(dir.path()), true).unwrap();
         assert_eq!(entries.entries().len(), 1);
         assert_eq!(entries.entries()[0].original_path, second.to_string_lossy());
@@ -536,8 +531,8 @@ mod tests {
             "originalPath": &path, "fileName": "book.pdf", "timestamp": 1, "fileSize": 9,
         }]});
         fs::write(dir.path().join(FILE), stored.to_string()).unwrap();
-        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
-        assert!(!recent.remove_missing(&path).unwrap());
+        let recent = Recent::load(Some(dir.path()), true).unwrap();
+        assert!(!is_missing(&path));
         assert_eq!(recent.entries().len(), 1);
     }
 

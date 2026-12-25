@@ -930,13 +930,13 @@ impl Viewer {
         }
     }
 
-    /// An export, a print or a combine reports to this view and stops with it.
     fn movable(&self) -> bool {
+        // The view owns a running export or combine, which ends when this window lets the view go.
         self.accepts_input()
-            && !matches!(self.status, Status::Opening)
-            && !self.tab.reopening
             && !self.exporting()
             && !self.combine_busy()
+            && !matches!(self.status, Status::Opening)
+            && !self.tab.reopening
     }
 
     /// What a move to another window carries, or `None` while the view is busy.

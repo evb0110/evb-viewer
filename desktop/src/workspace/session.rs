@@ -25,7 +25,7 @@ use super::{
 use crate::{
     engine::Error,
     pilot_edit::{PilotEdit, Unrecovered, recovery},
-    store::{Store, directory::DocumentDirectory},
+    store::{Store, directory::DocumentDirectory, installed::left_out},
     viewport::{Opened, Options},
 };
 use futures::channel::oneshot;
@@ -1908,6 +1908,36 @@ pub async fn start(
             }
         });
     }
+    let store_root = cx.update(|cx| {
+        let store = cx.global::<Session>().store.as_ref();
+        store.map(|store| store.root().to_owned())
+    });
+    let untold = match store_root {
+        Some(root) => {
+            cx.background_executor()
+                .spawn(async move {
+                    match left_out::untold(&root) {
+                        Ok(untold) if !untold.is_empty() => Some((root, untold)),
+                        Ok(_) => None,
+                        Err(error) => {
+                            stderr_line!("evb-viewer-next: what was left out: {error}");
+                            None
+                        }
+                    }
+                })
+                .await
+        }
+        None => None,
+    };
+    if let Some((root, untold)) = &untold {
+        cx.update(|cx| {
+            let strings = &cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings;
+            startup_notices.extend(untold.notices(root, strings));
+        });
+    }
     if session_restore_issue {
         cx.update(|cx| {
             let text = cx
@@ -1937,7 +1967,7 @@ pub async fn start(
         });
     }
     if !startup_notices.is_empty() || !kept_originals.is_empty() {
-        cx.update(|cx| {
+        let shown = cx.update(|cx| {
             let profile = profile(cx);
             for (original, kept) in &kept_originals {
                 if let Some(profile) = &profile
@@ -1950,17 +1980,28 @@ pub async fn start(
                     );
                 }
             }
-            if let Some(handle) = front(cx) {
-                let _ = handle.update(cx, |workspace, _, cx| {
-                    if !startup_notices.is_empty() {
-                        workspace.add_persistent_notices(startup_notices, cx);
-                    }
-                    for (original, kept) in kept_originals {
-                        workspace.add_kept_notice(original, &kept, cx);
-                    }
-                });
-            }
+            front(cx).is_some_and(|handle| {
+                handle
+                    .update(cx, |workspace, _, cx| {
+                        if !startup_notices.is_empty() {
+                            workspace.add_persistent_notices(startup_notices, cx);
+                        }
+                        for (original, kept) in kept_originals {
+                            workspace.add_kept_notice(original, &kept, cx);
+                        }
+                    })
+                    .is_ok()
+            })
         });
+        if shown && let Some((root, untold)) = untold {
+            let written = cx
+                .background_executor()
+                .spawn(async move { untold.told(&root) })
+                .await;
+            if let Err(error) = written {
+                stderr_line!("evb-viewer-next: what was left out is told again: {error}");
+            }
+        }
     }
     finish_stable_import(cx);
     empty_start

@@ -84,6 +84,8 @@ mod view_check;
 mod viewport;
 mod viewport_djvu;
 mod whiteboard;
+#[cfg(windows)]
+mod windows_job;
 mod workspace;
 
 use evb_desktop::version;
@@ -222,7 +224,8 @@ fn main() {
             // NSIS passes this to the successor on relaunch. It confers no
             // update authority. A literal path after "--" is still a file.
             Some("--updated")
-                if cfg!(windows) && option_env!("EVB_APP_DISTRIBUTION") == Some("direct") => {}
+                if cfg!(windows) && evb_desktop::version::Identity::THIS_BUILD.updates_itself() => {
+            }
             Some("--log") => options.log = value().map(PathBuf::from),
             Some("--reader-teardown") => {
                 reader_teardown = Some(value().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0));
