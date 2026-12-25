@@ -215,7 +215,7 @@ pub fn focused_edit_state(window: &Window, cx: &App) -> Option<EditState> {
     if field.disabled || !field.focus_handle.is_focused(window) {
         return None;
     }
-    let writable = !field.read_only && field.mode != Mode::Pending;
+    let writable = !field.is_locked();
     let has_selection = field.mode != Mode::Password && !field.selection().is_empty();
     Some(EditState {
         can_cut: writable && has_selection,
@@ -690,6 +690,16 @@ impl Field {
         self.disabled
     }
 
+    /// Whether the text cannot change now: by its owner's wish, or while it is being saved.
+    fn is_locked(&self) -> bool {
+        self.read_only || self.mode == Mode::Pending
+    }
+
+    /// Whether the user can change the text, by typing or through an assistive tool.
+    fn takes_input(&self) -> bool {
+        !self.disabled && !self.is_locked()
+    }
+
     pub(crate) fn set_disabled(
         &mut self,
         disabled: bool,
@@ -1016,11 +1026,7 @@ impl Field {
 
     /// The whole new text from an assistive tool: one undo step, with the caret after it.
     fn accept_value(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled
-            || self.read_only
-            || self.mode == Mode::Pending
-            || self.composition.is_some()
-        {
+        if !self.takes_input() || self.composition.is_some() {
             return;
         }
         // A field that keeps its text when it loses focus needs the focus first.
@@ -1825,7 +1831,7 @@ impl Field {
 
 impl EntityInputHandler for Field {
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.mode != Mode::Pending && !self.read_only && !self.disabled
+        self.takes_input()
     }
 
     fn text_for_range(
@@ -2129,7 +2135,7 @@ impl Render for Field {
             })
             // GPUI keeps one closure per element, so the state and the text share it.
             .a11y_synthetic_children({
-                let (disabled, read_only) = (self.disabled, self.read_only);
+                let (disabled, read_only) = (self.disabled, self.is_locked());
                 let access = access.clone();
                 move |tree| {
                     if disabled {
@@ -2146,11 +2152,13 @@ impl Render for Field {
             .when(!self.disabled, |el| {
                 el.key_context(context).track_focus(&self.focus_handle)
             })
-            .when_some(access.clone(), |input, access| access.attach(input, cx))
-            .when(
-                !self.disabled && !self.read_only && self.mode != Mode::Pending,
-                |input| accessibility::accept_value(input, cx),
+            .when_some(
+                access.clone().filter(|_| !self.disabled),
+                |input, access| access.attach(input, cx),
             )
+            .when(self.takes_input(), |input| {
+                accessibility::accept_value(input, cx)
+            })
             .cursor(if self.disabled {
                 CursorStyle::Arrow
             } else {
@@ -2886,6 +2894,48 @@ mod tests {
         );
         say("lost", cx);
         assert_eq!(text(&field, cx), composing);
+    }
+
+    #[gpui::test]
+    fn an_assistive_tool_is_told_what_a_field_refuses(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            install(cx);
+            cx.set_global(Settings::load(None));
+        });
+        let (field, cx) = cx.add_window_view(|_, cx| Field::note("a note", "Text".into(), cx));
+        cx.simulate_accessibility_activation();
+        // Whether it takes a value and a selection. GPUI's test tree does not show read-only.
+        let told = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| {
+                let nodes = crate::ui::a11y_nodes(window);
+                let node = nodes
+                    .values()
+                    .find(|node| node["aria"]["role"] == "MultilineTextInput")
+                    .expect("the field is in the tree");
+                let offers = |name: &str| {
+                    node["aria"]["on_action"]
+                        .as_array()
+                        .is_some_and(|actions| actions.iter().any(|action| action == name))
+                };
+                [offers("SetValue"), offers("SetTextSelection")]
+            })
+        };
+        assert_eq!(told(cx), [true, true]);
+
+        field.update(cx, |field, cx| {
+            assert!(!field.is_locked());
+            assert!(field.begin_commit(cx).is_some());
+            assert!(field.is_locked());
+        });
+        assert_eq!(told(cx), [false, true]);
+
+        field.update(cx, |field, cx| {
+            field.finish_commit(false, cx);
+            assert!(!field.is_locked());
+            field.set_disabled(true, None, cx);
+        });
+        assert_eq!(told(cx), [false, false]);
     }
 
     #[gpui::test]

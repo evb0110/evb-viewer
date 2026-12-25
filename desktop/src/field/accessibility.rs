@@ -86,7 +86,8 @@ impl Text {
                 return;
             };
             entity.update(cx, |field, cx| {
-                if field.mode == Mode::Pending
+                if field.disabled
+                    || field.mode == Mode::Pending
                     || field.composition.is_some()
                     || field.laid_out != field.text
                 {
