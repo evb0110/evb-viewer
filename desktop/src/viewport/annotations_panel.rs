@@ -112,17 +112,14 @@ fn format_stepper_value(
     value: f64,
     mixed: bool,
     mixed_label: &str,
-    decimal_sep: &str,
+    strings: &crate::shell::catalog::Strings,
 ) -> String {
     if mixed {
         mixed_label.to_owned()
     } else if stepper.percent {
-        format!(
-            "{}%",
-            ui::format_localized_number((value * 100.).round(), 0, decimal_sep)
-        )
+        strings.format_percent((value * 100.).round() as i64)
     } else {
-        ui::format_localized_number(value, 1, decimal_sep)
+        ui::format_localized_number(value, 1, strings.decimal_separator())
     }
 }
 
@@ -875,8 +872,7 @@ impl Viewer {
                     let v = f64::from(slider.read(cx).value(cx));
                     if stepper.percent { v / 100. } else { v }
                 };
-                let shown =
-                    format_stepper_value(stepper, live_value, false, &mixed_label, decimal_sep);
+                let shown = format_stepper_value(stepper, live_value, false, &mixed_label, labels);
                 let less_id = stepper.less.0;
                 let more_id = stepper.more.0;
                 let less_entity = entity.clone();

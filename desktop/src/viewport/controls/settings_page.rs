@@ -184,7 +184,11 @@ fn zoom_options(cx: &App) -> Vec<SelectOption<usize>> {
             let label = match *preset {
                 "fit-width" => text(cx, "zoom.fitWidth"),
                 "fit-height" => text(cx, "zoom.fitHeight"),
-                other => format!("{other}%"),
+                other => cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .format_percent(other.parse().unwrap_or_default()),
             };
             SelectOption::new(idx, label)
         })

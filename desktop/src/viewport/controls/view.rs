@@ -1184,9 +1184,10 @@ impl Viewer {
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let enabled = focus.document.is_some();
         let label = text(cx, "zoom.actualSize");
-        let tip = format!("{}  {}", text(cx, "zoom.zoomIn"), self.zoom_label());
+        let zoom = self.zoom_text(&active.strings);
+        let tip = format!("{}  {zoom}", text(cx, "zoom.zoomIn"));
         let ink = theme.text;
-        // Stable's `PdfZoomDropdown.vue` displays a bare percentage (`113%`, `160%`)
+        // Stable's `PdfZoomDropdown.vue` displays a bare percentage (`113%`, `113 %` in German)
         // with no chevron; clicking it still opens the zoom/view-mode popover.
         let mut display = div()
             .id("zoom-label")
@@ -1204,7 +1205,7 @@ impl Viewer {
             .font_family(crate::ui::mono_font(cx))
             .text_size(px(tokens::TEXT_SIZE_BODY * scale))
             .text_color(ink)
-            .child(self.zoom_label())
+            .child(zoom)
             .when(!enabled, |item| {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())

@@ -334,7 +334,7 @@ pub fn hint_text(
                                     .text("scanCleanup.pages.diagnostics.unavailable")
                                     .to_owned()
                             },
-                            |r| format!("{}%", (r.confidence * 100.0).round() as i64),
+                            |r| strings.format_percent((r.confidence * 100.0).round() as i64),
                         );
                         let classification = format!(
                             "{} · {confidence}",

@@ -1478,7 +1478,7 @@ fn diagnostic_groups(
                         ("layout", layout.to_owned()),
                         (
                             "confidence",
-                            format!("{:.0}%", (record.confidence * 100.0).round()),
+                            strings.format_percent((record.confidence * 100.0).round() as i64),
                         ),
                     ],
                 ),
@@ -4190,10 +4190,9 @@ impl Viewer {
         let split_scope = resolve_mixed(scope_overrides.iter().map(|p| p.manual_split));
         let split_state = match split_scope {
             ScopeValue::Uniform(None) => None,
-            ScopeValue::Uniform(Some(split)) => Some(AutoValueState::Manual(format!(
-                "{:.1}%",
-                split.x_normalized * 100.0
-            ))),
+            ScopeValue::Uniform(Some(split)) => Some(AutoValueState::Manual(
+                strings.format_percent_fixed(split.x_normalized * 100.0, 1),
+            )),
             ScopeValue::Mixed => Some(AutoValueState::Mixed),
             ScopeValue::Empty => None,
         };

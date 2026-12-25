@@ -925,7 +925,11 @@ impl Viewer {
         }
         let zoom_pct = self.zoom_percent();
         if zoom_pct > 0 {
-            parts.push(format!("{zoom_pct}%"));
+            parts.push(
+                strings
+                    .text("status.zoomValue")
+                    .replace("{zoom}", &zoom_pct.to_string()),
+            );
         }
         let details = (!parts.is_empty()).then(|| parts.join(" · "));
         (Some(title), details)
@@ -1634,6 +1638,9 @@ mod tests {
                 assert_eq!(viewer.zoom_label(), "113%");
                 let (_, details) = viewer.more_tools_document_summary(cx);
                 assert!(details.unwrap().ends_with("113%"));
+                let german =
+                    crate::shell::catalog::Strings::new(crate::shell::catalog::language("de"));
+                assert_eq!(viewer.zoom_text(&german), "113\u{a0}%");
                 viewer.open_zoom_popover(window, cx);
                 let field = viewer.controls.zoom_popover_field().unwrap();
                 assert_eq!(field.read(cx).text(), "113");
