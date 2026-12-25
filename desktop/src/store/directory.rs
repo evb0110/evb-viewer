@@ -1064,7 +1064,12 @@ impl DocumentDirectory {
         if store.refused.contains(id) {
             return Ok(());
         }
-        fsio::remove(&store.root().join(DOCUMENTS_DIR).join(id))?;
+        let dir = store.root().join(DOCUMENTS_DIR).join(id);
+        // A file with the name of a document is not the app's.
+        if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+            return Ok(());
+        }
+        fsio::remove(&dir)?;
         signed::clear(store.root(), id);
         Ok(())
     }
