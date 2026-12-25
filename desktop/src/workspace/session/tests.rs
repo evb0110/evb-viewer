@@ -5222,7 +5222,10 @@ fn acknowledgements_open_directly_and_back_leads_where_the_user_was(cx: &mut gpu
 
     // From the settings: back to them.
     view.update(|_, cx| {
-        run_in_window(Action::Reader(crate::shell::catalog::Command::Settings), cx)
+        run_in_window(
+            crate::shell::commands::Action::Reader(crate::shell::catalog::Command::Settings),
+            cx,
+        )
     });
     let (_, tabs, settings, _) = state(&mut view);
     assert_eq!((tabs, settings), (3, true));
@@ -5247,7 +5250,7 @@ fn acknowledgements_open_directly_and_back_leads_where_the_user_was(cx: &mut gpu
     assert_eq!(state(&mut view), (first, 3, false, false));
 
     // From the Start page: back to it, in the same tab.
-    view.update(|_, cx| run_in_window(Action::NewTab, cx));
+    view.update(|_, cx| run_in_window(crate::shell::commands::Action::NewTab, cx));
     let (_, tabs, ..) = state(&mut view);
     handle
         .update(&mut view, |workspace, window, cx| {
