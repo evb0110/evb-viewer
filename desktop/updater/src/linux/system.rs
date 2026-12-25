@@ -534,7 +534,8 @@ pub fn work(package: &str) -> Work {
 }
 
 fn work_of(file: &Path, systemctl: &mut Command, limit: Duration) -> Work {
-    if !file.exists() {
+    // systemd may know more than a look that failed.
+    if matches!(file.try_exists(), Ok(false)) {
         return Work::Ended;
     }
     // The exit status is the same for a unit that is just starting or stopping.
@@ -722,6 +723,11 @@ mod tests {
         for works in ["active", "activating", "deactivating", "reloading"] {
             let answer = says(&format!("echo {works}; exit 3"), long);
             assert_eq!(answer, Work::Running, "{works}");
+        }
+        // A look that fails does not say that there is no unit.
+        let unseen = file.join("x-update.service");
+        for (word, answer) in [("active", Work::Running), ("", Work::Unknown)] {
+            assert_eq!(work_of(&unseen, tool("echo").arg(word), long), answer);
         }
         // No connection to systemd, and no answer from it.
         assert_eq!(says("exit 1", long), Work::Unknown);
