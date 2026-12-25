@@ -1033,7 +1033,7 @@ impl Viewer {
                     window,
                     cx,
                 );
-                self.select_first_menu_row(window, cx);
+                self.select_first_menu_row(cx);
                 cx.notify();
             }
             RowTarget::Submenu(submenu_index) => {
