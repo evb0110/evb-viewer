@@ -945,7 +945,9 @@ mod tests {
             })
         });
         let position = view.read_with(cx, |viewer, _| {
-            viewer.rail.shown.expect("the page list is shown").center()
+            let [x, y, width, height] =
+                viewer.rail.logged_bounds().expect("the page list is shown");
+            point(px(x + width / 2.), px(y + height / 2.))
         });
         let mut paths = gpui::ExternalPaths(Default::default());
         paths.0.extend(names.iter().map(|name| dir.join(name)));
