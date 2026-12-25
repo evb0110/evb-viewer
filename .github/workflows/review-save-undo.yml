@@ -146,7 +146,7 @@ jobs:
                ("settle_displaced(destination, None, false, None, None)?", "settle_displaced(destination, expected.version(), true, original, None)?"),
                ("    if result.is_err() {", "    if result.is_err() && crate::store::replace::inspect(destination) == crate::store::replace::PathState::Missing {"),
                (" && !record.is_reported_failed()", ""))
-          undo("src/store/directory.rs", ("discard || !is_pending", "discard"))
+          undo("src/store/directory.rs", ("keep_replaced || !is_pending", "keep_replaced"))
           PY
           cargo test --locked --offline --target "$TARGET" -p evb-desktop --bins --no-run
           for test in a_save_reported_as_failed_keeps_the_version_it_replaced a_save_after_a_failed_save_as_keeps_the_other_files_version a_save_never_removes_what_another_documents_failed_save_left a_version_a_failed_save_left_hidden_is_never_removed; do

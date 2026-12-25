@@ -1666,12 +1666,9 @@ impl DocumentDirectory {
                     (Some((_, length)), true) => Some((*length, &mut expected)),
                     _ => None,
                 };
-<<<<<<< HEAD
-=======
             // The document went on to another file after a Save to this one did not finish: what that Save
             // replaced may be the only copy, so it always stays.
-            let keep_replaced = discard || !is_pending;
->>>>>>> fix/failed-save-keeps-original
+            let keep_replaced = keep_replaced || !is_pending;
             publication::settle(record, baseline, original, keep_replaced, expected).ok()
         };
         let mut kept_originals = Vec::new();
