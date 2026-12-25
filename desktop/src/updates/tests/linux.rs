@@ -348,6 +348,9 @@ fn cancelling_lets_go_of_an_installer_that_does_not_read() {
     installer.wait().unwrap();
 }
 
+/// Whether dpkg has finished with the package.
+type Complete = fn() -> Option<bool>;
+
 /// One user's app, with what the system says about the package.
 struct Desk {
     probe: Arc<Probe>,
@@ -389,7 +392,7 @@ impl Desk {
         }
     }
 
-    fn start(&self, version: &str, work: fn() -> Work, complete: fn() -> Option<bool>) -> Launch {
+    fn start(&self, version: &str, work: fn() -> Work, complete: Complete) -> Launch {
         Updates::assemble(
             admit(Some("direct"), ReleaseTag::parse_version(version)),
             self.probe.settings(),
@@ -493,7 +496,7 @@ fn work_of_which_nothing_is_known_holds_its_own_user_for_a_while() {
 #[test]
 fn a_version_that_runs_counts_as_installed_once_dpkg_has_finished() {
     let ended = || Work::Ended;
-    let cases: [(fn() -> Option<bool>, Option<Problem>); 3] = [
+    let cases: [(Complete, Option<Problem>); 3] = [
         (|| Some(true), None),
         (|| Some(false), Some(Problem::Incomplete)),
         (|| None, Some(Problem::Other)),
