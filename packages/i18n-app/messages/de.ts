@@ -564,10 +564,8 @@ export default {
                 other: '{count} ausgeschlossene Seiten wurden weggelassen.',
             }),
         },
-        sourceTextOmitted: plural({
-            one: 'Der Quelltext wurde bei der Ausgabe von {count} Quellseite weggelassen: {pages}. Auf den betroffenen Ausgabeseiten sind Textsuche und Kopieren nicht verfügbar. Führen Sie OCR für das bereinigte PDF aus, um durchsuchbaren Text wiederherzustellen.',
-            other: 'Der Quelltext wurde bei der Ausgabe von {count} Quellseiten weggelassen: {pages}. Auf den betroffenen Ausgabeseiten sind Textsuche und Kopieren nicht verfügbar. Führen Sie OCR für das bereinigte PDF aus, um durchsuchbaren Text wiederherzustellen.',
-        }),
+        sourceTextOmitted:
+            'Der Quelltext wurde bei der Ausgabe von {count} Quellseite(n) weggelassen: {pages}. Auf den betroffenen Ausgabeseiten sind Textsuche und Kopieren nicht verfügbar. Führen Sie OCR für die bereinigte PDF aus, um durchsuchbaren Text wiederherzustellen.',
         sourceTextOmittedMorePages: '{pages} und {remaining} weitere',
         accessibilityTagsRemoved:
             'Barrierefreiheits-Tags wurden entfernt, weil die bereinigten Seiten nicht mehr zur ursprünglichen Dokumentstruktur passen.',

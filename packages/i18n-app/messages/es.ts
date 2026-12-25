@@ -557,10 +557,8 @@ export default {
                 other: 'Se dejaron fuera {count} páginas excluidas.',
             }),
         },
-        sourceTextOmitted: plural({
-            one: 'Se omitió el texto original en la salida de {count} página de origen: {pages}. La búsqueda y la copia no están disponibles en las páginas de salida afectadas. Ejecuta OCR en el PDF limpio para recuperar el texto buscable.',
-            other: 'Se omitió el texto original en la salida de {count} páginas de origen: {pages}. La búsqueda y la copia no están disponibles en las páginas de salida afectadas. Ejecuta OCR en el PDF limpio para recuperar el texto buscable.',
-        }),
+        sourceTextOmitted:
+            'Se omitió el texto original en la salida de {count} página(s) de origen: {pages}. La búsqueda y la copia no están disponibles en las páginas de salida afectadas. Ejecute OCR en el PDF limpio para recuperar el texto buscable.',
         sourceTextOmittedMorePages: '{pages} y {remaining} más',
         accessibilityTagsRemoved:
             'Se eliminaron las etiquetas de accesibilidad porque las páginas limpiadas ya no coinciden con la estructura original del documento.',

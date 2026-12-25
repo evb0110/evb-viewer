@@ -1315,10 +1315,8 @@ export default {
                 other: '{count} excluded pages were left out.',
             }),
         },
-        sourceTextOmitted: plural({
-            one: 'Source text was omitted from the output of {count} source page: {pages}. Search and copy are unavailable on the affected output pages. Run OCR on the cleaned PDF to restore searchable text.',
-            other: 'Source text was omitted from the output of {count} source pages: {pages}. Search and copy are unavailable on the affected output pages. Run OCR on the cleaned PDF to restore searchable text.',
-        }),
+        sourceTextOmitted:
+            'Source text was omitted from outputs of {count} source page(s): {pages}. Search and copy are unavailable on the affected output pages. Run OCR on the cleaned PDF to restore searchable text.',
         sourceTextOmittedMorePages: '{pages} and {remaining} more',
         accessibilityTagsRemoved:
             'Accessibility tags were removed because the cleaned pages no longer match the original document structure.',

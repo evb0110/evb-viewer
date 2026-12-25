@@ -557,10 +557,8 @@ export default {
                 other: '{count} pages exclues ont été laissées de côté.',
             }),
         },
-        sourceTextOmitted: plural({
-            one: 'Le texte source a été omis dans le résultat de {count} page source : {pages}. La recherche et la copie sont indisponibles sur les pages de sortie concernées. Lancez l’OCR du PDF nettoyé pour rétablir la recherche de texte.',
-            other: 'Le texte source a été omis dans le résultat de {count} pages sources : {pages}. La recherche et la copie sont indisponibles sur les pages de sortie concernées. Lancez l’OCR du PDF nettoyé pour rétablir la recherche de texte.',
-        }),
+        sourceTextOmitted:
+            'Le texte source a été omis dans les résultats de {count} page(s) source : {pages}. La recherche et la copie sont indisponibles sur les pages de sortie concernées. Lancez l’OCR du PDF nettoyé pour rétablir la recherche de texte.',
         sourceTextOmittedMorePages: '{pages} et {remaining} autres',
         accessibilityTagsRemoved:
             'Les balises d’accessibilité ont été supprimées, car les pages nettoyées ne correspondent plus à la structure d’origine du document.',

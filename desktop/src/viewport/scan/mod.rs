@@ -1919,8 +1919,8 @@ fn summary_text(summary: &Summary, strings: &crate::shell::catalog::Strings) -> 
             listed
         };
         lines.push(fill(
-            &strings.count("scanCleanup.sourceTextOmitted", omission.count as usize),
-            &[("pages", pages)],
+            strings.text("scanCleanup.sourceTextOmitted"),
+            &[("count", omission.count.to_string()), ("pages", pages)],
         ));
     }
     if summary.accessibility_tags_removed == Some(true) {
