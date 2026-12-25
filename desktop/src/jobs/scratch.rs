@@ -25,6 +25,10 @@ pub const OWNER_FILE: &str = ".evb-owner";
 /// from under a worker that may still write there.
 static RETAINED: Mutex<Vec<File>> = Mutex::new(Vec::new());
 
+/// The scratch of versions before owner files, and where owner files do not work:
+/// `evb-viewer-next-<pid>-<nanos>-<sequence>` in the temp folder.
+pub const UNLOCKED_PREFIX: &str = "evb-viewer-next-";
+
 /// Unlocks and closes an owner file. The explicit unlock matters on Unix: a
 /// lock belongs to the open file, which a child forked meanwhile shares
 /// until it execs, so closing alone could leave the lock held a moment.
@@ -99,7 +103,11 @@ impl OwnedScratch {
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let path = root.join(name);
-        fs::create_dir(&path)?;
+        #[cfg_attr(not(unix), expect(unused_mut))]
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&path)?;
         // The sweep recognises scratch by OWNER_FILE. Publish that name
         // only once its lock is held, including on another instance's startup.
         let publish = || -> io::Result<File> {
@@ -176,6 +184,72 @@ pub fn sweep(root: &Path) -> usize {
     removed
 }
 
+/// Removes the unlocked scratch in the temp folder `temp` whose process has ended. A process id
+/// in use again keeps its folder for a later start.
+pub fn sweep_unlocked(temp: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(temp) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(unlocked_owner) else {
+            continue;
+        };
+        // Not a link, and on a shared temp folder not another user's.
+        let ours = entry.path().symlink_metadata().is_ok_and(|metadata| {
+            #[cfg(unix)]
+            // SAFETY: geteuid takes no arguments.
+            if std::os::unix::fs::MetadataExt::uid(&metadata) != unsafe { libc::geteuid() } {
+                return false;
+            }
+            metadata.is_dir()
+        });
+        if ours && has_ended(pid) && fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// The process in the name of an unlocked scratch folder. Other folders have the prefix too.
+fn unlocked_owner(name: &str) -> Option<u32> {
+    let parts: Vec<_> = name.strip_prefix(UNLOCKED_PREFIX)?.split('-').collect();
+    let number = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if parts.len() != 3 || !parts.iter().all(number) {
+        return None;
+    }
+    parts[0].parse().ok()
+}
+
+/// Whether no process has this id. Any doubt says no.
+#[cfg(unix)]
+fn has_ended(pid: u32) -> bool {
+    libc::pid_t::try_from(pid).is_ok_and(|pid| {
+        // SAFETY: signal 0 only asks whether the process is there.
+        pid > 0
+            && unsafe { libc::kill(pid, 0) } == -1
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    })
+}
+
+#[cfg(windows)]
+fn has_ended(pid: u32) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_INVALID_PARAMETER},
+        System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    // SAFETY: plain values in, a null handle on failure.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return pid != 0
+            && io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32);
+    }
+    // SAFETY: a fresh handle that nothing else owns.
+    unsafe { CloseHandle(handle) };
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +311,40 @@ mod tests {
         assert_eq!(sweep(&root), 0);
         assert!(path.is_dir());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unlocked_scratch_goes_only_when_its_process_has_ended() {
+        let temp = root("unlocked");
+        let mut child = process::Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let ended = child.id();
+        child.wait().unwrap();
+        drop(child);
+        let folder = |name: String| {
+            let path = temp.join(name);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("page.png"), b"page").unwrap();
+            path
+        };
+        let dead = folder(format!("evb-viewer-next-{ended}-1766650000000000000-3"));
+        let kept = [
+            folder(format!(
+                "evb-viewer-next-{}-1766650000000000000-3",
+                process::id()
+            )),
+            folder(format!("evb-viewer-next-djvu-{ended}")),
+            folder(format!("evb-viewer-next-{ended}-notes-3")),
+            folder(format!("evb-viewer-next-jobs-{ended}")),
+            folder(format!("evb-viewer-{ended}-1766650000000000000-3")),
+        ];
+        assert_eq!(sweep_unlocked(&temp), 1);
+        assert!(!dead.exists());
+        assert!(kept.iter().all(|path| path.join("page.png").exists()));
+        fs::remove_dir_all(temp).unwrap();
     }
 
     #[test]
