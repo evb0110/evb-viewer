@@ -153,11 +153,23 @@ impl Rect {
         }
     }
 
+    /// A move to the page edge can end a rounding step past it, and the
+    /// engine refuses a save with such a rectangle.
     pub(crate) fn translated(self, dx: f64, dy: f64) -> Self {
+        let (left, top) = (self.left + dx, self.top + dy);
+        let on_page = |start: f64, size: f64| {
+            let past = start + size - 1.;
+            if past > 0. && past <= 1e-9 {
+                1. - start
+            } else {
+                size
+            }
+        };
         Self {
-            left: self.left + dx,
-            top: self.top + dy,
-            ..self
+            left,
+            top,
+            width: on_page(left, self.width),
+            height: on_page(top, self.height),
         }
     }
 
@@ -304,6 +316,7 @@ pub(crate) fn union(rects: impl IntoIterator<Item = Rect>) -> Vec<Rect> {
 #[cfg(test)]
 mod union_tests {
     use super::{Rect, overlaps, union};
+    use crate::pilot_edit::kinds::clamp_delta;
 
     fn r(left: f64, top: f64, width: f64, height: f64) -> Rect {
         Rect {
@@ -312,6 +325,28 @@ mod union_tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn a_rectangle_moved_to_the_page_edge_ends_on_the_page() {
+        for i in 1..100 {
+            for j in 1..100 {
+                let from = r(f64::from(i) / 137., f64::from(j) / 149., 0.1, 24. / 841.89);
+                let (dx, dy) = clamp_delta(from, (1., 1.));
+                let to = from.translated(dx, dy);
+                assert!(
+                    to.left + to.width <= 1. && to.top + to.height <= 1.,
+                    "{to:?}"
+                );
+                assert!((to.width - from.width).abs() < 1e-12);
+                assert!((to.height - from.height).abs() < 1e-12);
+            }
+        }
+        // A turned label may lie outside the page and keeps its size.
+        assert_eq!(
+            r(0.9, 0.1, 0.2, 0.1).translated(0.05, 0.),
+            r(0.9 + 0.05, 0.1, 0.2, 0.1)
+        );
     }
 
     #[test]
