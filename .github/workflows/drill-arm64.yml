@@ -3,6 +3,7 @@ name: Drill ARM64 switch
 on:
   push:
     branches: [drill/arm64-switch]
+    paths: [scripts/release/rehearsal/armSwitch.ts]
 permissions:
   contents: read
   actions: read
