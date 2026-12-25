@@ -543,11 +543,14 @@ impl Field {
         field
     }
 
-    /// A compact single-line `#rrggbb` field for [`crate::ui::ColorPicker`].
+    /// A compact single-line `#rrggbb` field for [`crate::ui::ColorPicker`], in the text size of
+    /// the picker's label and buttons beside it.
     pub(crate) fn hex(initial: &str, label: String, cx: &mut Context<Self>) -> Self {
         let mut field = Self::search(initial, cx);
         field.label = Some(label);
         field.width = 112.;
+        field.font_size = tokens::FONT_SIZE_SM;
+        field.line_height = tokens::CONTROL_LINE_HEIGHT_SM;
         field
     }
 
@@ -3247,6 +3250,15 @@ mod tests {
         // Undo removes the committed composition in one step.
         cx.update(|window, cx| field.update(cx, |field, cx| field.undo(&Undo, window, cx)));
         assert_eq!(text(&field, cx), "ab");
+    }
+
+    #[gpui::test]
+    fn the_hex_field_is_as_large_as_the_text_beside_it(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|_, cx| Field::hex("#3b82f6", "Hex".to_owned(), cx));
+        let size = cx.update(|_, cx| field.read(cx).font_size);
+        // The picker's label and buttons use `text_sm`.
+        let beside = cx.update(|window, _| f32::from(window.rem_size()) * 0.875);
+        assert_eq!(size, beside);
     }
 
     #[gpui::test]

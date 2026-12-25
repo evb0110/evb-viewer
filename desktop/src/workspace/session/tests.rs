@@ -2777,6 +2777,54 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Each split arrow says what it opens and where: the document once more, or an empty pane when
+/// the tab holds none.
+#[gpui::test]
+fn split_arrows_name_what_opens_and_where(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("split-arrow-names");
+    let (handle, _) = three_tabs(&root, cx);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_accessibility_activation();
+    let names = |view: &mut gpui::VisualTestContext| {
+        view.run_until_parked();
+        handle
+            .update(view, |w, window, cx| {
+                let pane = w.model.active_pane.clone();
+                w.open_split_menu(&pane, window, cx);
+            })
+            .unwrap();
+        view.run_until_parked();
+        view.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json().unwrap()
+        })
+    };
+    let same = [
+        "Show this document again on the left",
+        "Show this document again on the right",
+        "Show this document again above",
+        "Show this document again below",
+    ];
+    let empty = [
+        "Open an empty pane on the left",
+        "Open an empty pane on the right",
+        "Open an empty pane above",
+        "Open an empty pane below",
+    ];
+    let tree = names(&mut view);
+    for name in same {
+        assert!(tree.contains(name), "{name}");
+    }
+    view.simulate_keystrokes("escape");
+    view.dispatch_action(crate::shell::commands::NewTab);
+    let tree = names(&mut view);
+    for name in empty {
+        assert!(tree.contains(name), "{name}");
+    }
+    assert!(!same.iter().any(|name| tree.contains(name)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// C2 follow-up: the title-row split-view menu opens on C3 `ui::Menu`, supports
 /// direction changes, linked Another View, Move Open Tab, and Join Panes.
 #[gpui::test]
