@@ -175,7 +175,7 @@ export default {
         resetProviderTitle: 'Сбросить провайдера',
         resetProviderConfirm: 'Сбросить настройки {name} к значениям по умолчанию?',
         deleteProviderTitle: 'Удалить провайдера',
-        deleteProviderConfirm: 'Удалить экземпляр провайдера {name}?',
+        deleteProviderConfirm: 'Удалить экземпляр провайдера {name}? Его разговоры в этой программе тоже будут удалены.',
         accentColor: 'Цвет метки',
         clearAccentColor: 'Убрать цвет',
         runtime: 'Среда запуска',

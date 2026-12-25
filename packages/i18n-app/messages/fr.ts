@@ -751,7 +751,8 @@ export default {
         resetProviderTitle: 'Réinitialiser le fournisseur',
         resetProviderConfirm: 'Rétablir les paramètres par défaut de {name} ?',
         deleteProviderTitle: 'Supprimer le fournisseur',
-        deleteProviderConfirm: 'Supprimer l’instance de fournisseur {name} ?',
+        deleteProviderConfirm:
+            'Supprimer l’instance de fournisseur {name} ? Ses conversations dans cette application seront aussi supprimées.',
         accentColor: 'Couleur d’accentuation',
         clearAccentColor: 'Effacer la couleur',
         runtime: 'Exécution',

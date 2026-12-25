@@ -554,6 +554,9 @@ impl SharedDocument {
         let file = self.destination();
         // A tab of the same file that just closed may still be storing its choices.
         let storing = session::scan_writes(Some(&file), cx);
+        let content = on_disk
+            .as_ref()
+            .and_then(|on_disk| self.opened_content(on_disk));
         let bytes = self.view_path();
         // The lease keeps the bytes until they are hashed.
         let lease = self.lease();
@@ -567,13 +570,18 @@ impl SharedDocument {
                 .transpose()?;
             let found = saved
                 .as_ref()
-                .filter(|saved| saved.has_documents())
+                // A file too large to be read at open is read here, while it still shows no change.
+                .filter(|saved| saved.has_documents() || (on_disk.is_some() && content.is_none()))
                 .and_then(|saved| {
                     let (file, sha256) = match &on_disk {
                         Some(known) => {
                             let sha256 = known.sha256.as_ref();
-                            let (file, sha256) =
-                                preferences::hash_unchanged(&file, &known.file, sha256)?;
+                            let (file, sha256) = preferences::hash_unchanged(
+                                &file,
+                                &known.file,
+                                sha256,
+                                content.as_ref(),
+                            )?;
                             (Some(file), sha256)
                         }
                         None => (None, crate::preview_cache::hash_file(&bytes).ok()?),
@@ -677,6 +685,12 @@ impl SharedDocument {
         }
     }
 
+    /// What was read of the file at open, while `on_disk` is that file.
+    fn opened_content(&self, on_disk: &OnDisk) -> Option<String> {
+        let version = on_disk.file.version.as_deref()?;
+        self.edits.as_ref()?.opened_content(version)
+    }
+
     /// This document's own choices, if they changed, by the pages of its file: unsaved page changes
     /// may still be discarded.
     fn take_document_write(&mut self) -> Option<preferences::DocumentWrite> {
@@ -708,6 +722,7 @@ impl SharedDocument {
             on_disk.restored = false;
         }
         Some(preferences::DocumentWrite {
+            content: self.opened_content(&on_disk),
             path: self.destination(),
             file: on_disk.file,
             sha256: on_disk.sha256,
@@ -906,6 +921,7 @@ impl SharedDocument {
                 .on_disk
                 .as_ref()
                 .and_then(|saved| saved.sha256.clone()),
+            content: None,
             options: Options::default(),
             base: None,
         };
@@ -1730,6 +1746,110 @@ mod tests {
         (1..=3)
             .filter(|page| options.page(*page).excluded)
             .collect()
+    }
+
+    /// Moves only the time of the last change, as macOS does when it writes the date of the last use on a
+    /// file just after it handed the file to the app. `rewritten` changes a byte as well.
+    fn touch(pdf: &std::path::Path, rewritten: bool) {
+        // Systems stamp a change with a clock that ticks every few milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let fact = witness::path_fact(pdf).unwrap();
+        let version = witness::approval(pdf).unwrap();
+        if cfg!(target_os = "macos") && !rewritten {
+            let marked = std::process::Command::new("/usr/bin/xattr")
+                .args(["-w", "com.apple.lastuseddate#PS", "0123456789abcdef"])
+                .arg(pdf)
+                .status()
+                .unwrap();
+            assert!(marked.success());
+        } else {
+            let time = fs::metadata(pdf).unwrap().modified().unwrap();
+            let mut bytes = fs::read(pdf).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            let mut file = fs::File::options().write(true).open(pdf).unwrap();
+            if rewritten {
+                std::io::Write::write_all(&mut file, &bytes).unwrap();
+            }
+            file.set_modified(time).unwrap();
+        }
+        assert_eq!(witness::path_fact(pdf).unwrap(), fact);
+        assert_ne!(witness::approval(pdf).unwrap(), version);
+    }
+
+    /// The document of a tab that opened `pdf` and has read it, as `import` does.
+    fn opened_and_read(pdf: &std::path::Path, cx: &mut App) -> gpui::Entity<SharedDocument> {
+        let revision = crate::engine::file_revision(pdf).unwrap();
+        let grant = Grant::acquire(pdf.to_owned()).unwrap();
+        let edits = PilotEdit::new(pdf.to_owned(), None);
+        edits.remember_content(u64::MAX);
+        cx.new(|cx| {
+            let mut document = SharedDocument::new(pdf.to_owned(), revision, Some(edits), cx);
+            document.adopt_grant(&grant);
+            document
+        })
+    }
+
+    #[gpui::test]
+    fn choices_are_stored_for_a_file_that_was_only_touched(cx: &mut gpui::TestAppContext) {
+        for (early, rewritten) in [(true, false), (false, false), (true, true), (false, true)] {
+            let case = format!("before the workspace: {early}, rewritten: {rewritten}");
+            let dir = tempfile::tempdir().unwrap();
+            let profile = dir.path().join("profile");
+            fs::create_dir_all(&profile).unwrap();
+            let pdf = dir.path().join("scan.pdf");
+            fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+            let document = cx.update(|cx| {
+                install_test_session(profile.clone(), cx);
+                opened_and_read(&pdf, cx)
+            });
+            if early {
+                touch(&pdf, rewritten);
+            }
+            cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+            cx.run_until_parked();
+            if !early {
+                touch(&pdf, rewritten);
+            }
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    let leave_out =
+                        |options: &mut Options| options.edit_page(2, |page| page.excluded = true);
+                    doc.edit_scan(3, leave_out, cx);
+                    doc.flush_scan_preferences_sync(cx);
+                });
+            });
+            cx.run_until_parked();
+            let (stored, reason) = if rewritten {
+                (vec![], Some(NotStored::FileChanged))
+            } else {
+                (vec![2], None)
+            };
+            assert_eq!(stored_exclusions(&profile, &pdf), stored, "{case}");
+            cx.read(|cx| assert_eq!(document.read(cx).scan.not_stored, reason, "{case}"));
+        }
+    }
+
+    #[gpui::test]
+    fn stored_choices_load_for_a_file_that_was_only_touched(cx: &mut gpui::TestAppContext) {
+        for rewritten in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = dir.path().join("profile");
+            fs::create_dir_all(&profile).unwrap();
+            let pdf = dir.path().join("scan.pdf");
+            fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+            write_old_choices(&profile, &pdf);
+            let document = cx.update(|cx| {
+                install_test_session(profile.clone(), cx);
+                opened_and_read(&pdf, cx)
+            });
+            touch(&pdf, rewritten);
+            cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let options = &document.read(cx).scan.options;
+                assert_eq!(options.page(2).excluded, !rewritten, "{rewritten}");
+            });
+        }
     }
 
     #[gpui::test]
