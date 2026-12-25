@@ -55,14 +55,18 @@ impl LabelRange {
     }
 }
 
-/// `admitPdfPageLabelStartNumber`: a new numbering start within the style's range.
-pub fn admit_start_number(style: Option<&str>, start: u64) -> u64 {
-    let max = match style {
+/// The highest number a new numbering in `style` starts from.
+pub fn max_start_number(style: Option<&str>) -> u64 {
+    match style {
         Some("A" | "a") => 26 * 4,
         Some("R" | "r") => 3999,
         _ => 4_294_967_295,
-    };
-    start.clamp(1, max)
+    }
+}
+
+/// `admitPdfPageLabelStartNumber`: a new numbering start within the style's range.
+pub fn admit_start_number(style: Option<&str>, start: u64) -> u64 {
+    start.clamp(1, max_start_number(style))
 }
 
 fn style_of(style: Option<&str>) -> Option<String> {

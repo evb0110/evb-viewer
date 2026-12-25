@@ -2029,6 +2029,8 @@ export default {
         printedAs: 'Número impreso en la página visible',
         startAt: 'Comenzar en',
         startsTooEarly: 'La página {page} solo puede llevar el número {number} si el rango empieza en la página {first} o después.',
+        startsTooHigh:
+            'La página {page} no puede llevar el número {number}: la numeración empezaría en {start}, pero este estilo empieza como máximo en {max}.',
         startAdjusted: 'El valor inicial se ha ajustado a {value} para este estilo de numeración.',
         clear: 'Borrar',
         applyNumbering: 'Aplicar numeración',

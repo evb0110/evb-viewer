@@ -2039,6 +2039,8 @@ export default {
         printedAs: 'Gedrukt nummer van de pagina op het scherm',
         startAt: 'Beginnen bij',
         startsTooEarly: 'Pagina {page} kan alleen nummer {number} krijgen als het bereik op pagina {first} of later begint.',
+        startsTooHigh:
+            'Pagina {page} kan niet nummer {number} krijgen: de nummering zou bij {start} beginnen, maar deze stijl begint hoogstens bij {max}.',
         startAdjusted: 'De startwaarde is aangepast naar {value} voor deze nummeringsstijl.',
         clear: 'Wissen',
         applyNumbering: 'Nummering toepassen',

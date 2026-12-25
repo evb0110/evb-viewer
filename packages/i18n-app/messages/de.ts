@@ -2053,6 +2053,8 @@ export default {
         printedAs: 'Gedruckte Zahl der angezeigten Seite',
         startAt: 'Beginnen bei',
         startsTooEarly: 'Seite {page} kann nur dann die Zahl {number} tragen, wenn der Bereich erst ab Seite {first} beginnt.',
+        startsTooHigh:
+            'Seite {page} kann nicht die Zahl {number} tragen: Die Nummerierung würde bei {start} beginnen, dieser Stil beginnt aber höchstens bei {max}.',
         startAdjusted: 'Der Startwert wurde für diesen Nummerierungsstil auf {value} angepasst.',
         clear: 'Löschen',
         applyNumbering: 'Nummerierung anwenden',
