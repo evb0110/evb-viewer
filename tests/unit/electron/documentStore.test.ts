@@ -558,6 +558,29 @@ describe('desktop document store', () => {
         expect(existsSync(displaced(pdf))).toBe(false);
     });
 
+    it('retains the only displaced original when the destination folder disappears during Discard', async () => {
+        const folder = await mkdtemp(join(tempRoot, 'volume-'));
+        const elsewhere = join(tempRoot, 'disconnected');
+        const pdf = join(folder, 'report.pdf');
+        await copyFile(join(pdfFixtures, 'report.pdf'), pdf);
+        const entry = await store.openDocumentFromFile(pdf, { ownerWebContentsId: 7 });
+        const staged = await crashDuringPublish(entry, await writeTemp('edited.pdf', EDITED));
+        await rename(pdf, displaced(pdf));
+        await rename(folder, elsewhere);
+        await expect(store.discardOpenDocument(entry)).resolves.toBe(true);
+        await restart();
+        expect(await store.unheldUnsavedDocuments()).not.toContain(entry.doc.id);
+        await store.collectStaleDocuments();
+        expect(await readFile(join(elsewhere, basename(displaced(pdf))))).toEqual(Buffer.from(ORIGINAL));
+        await rename(elsewhere, folder);
+        await restart();
+        expect(await store.unheldUnsavedDocuments()).not.toContain(entry.doc.id);
+        await store.collectStaleDocuments();
+        expect(await readFile(pdf)).toEqual(Buffer.from(ORIGINAL));
+        expect(existsSync(displaced(pdf))).toBe(false);
+        expect(existsSync(staged)).toBe(false);
+    });
+
     it('puts the PDF back when a crash left it displaced and the new bytes not yet installed', async () => {
         const { pdf, entry } = await openPdf();
         await crashDuringPublish(entry, await writeTemp('edited.pdf', EDITED));
