@@ -1,0 +1,67 @@
+packages/i18n-app/messages/it.ts
+  s_b23b612bb230f1::t_a50c06674551b5 2661-2665
+desktop/src/store/installed/left_out.rs
+  s_b23b612bb230f1::t_805028cc4e3894 8-9
+  s_b23b612bb230f1::t_58927e6ac54bad 224
+  s_b23b612bb230f1::t_063dcec225d207 6-7,10-12,18,20,31,41,46-49,73-81,89-162,166-168,170-182,185-196,206-207,215-223,225-230,248-249,255-258,277-291,301-306
+desktop/src/store/installed.rs
+  s_b23b612bb230f1::t_063dcec225d207 136-137,175-179,227
+packages/i18n-app/messages/de.ts
+  s_b23b612bb230f1::t_a50c06674551b5 2697-2702
+packages/i18n-app/messages/fr.ts
+  s_b23b612bb230f1::t_a50c06674551b5 2679-2683
+  s_b23b612bb230f1::t_805028cc4e3894 2684
+desktop/src/assistant/secrets/mod.rs
+  s_b23b612bb230f1::t_a50c06674551b5 25,117-119,174,183,230-244
+desktop/src/scan/completed.rs
+  s_b23b612bb230f1::t_a50c06674551b5 1-162
+packages/i18n-app/messages/en.ts
+  s_b23b612bb230f1::t_a50c06674551b5 2610-2614
+packages/i18n-app/messages/nl.ts
+  s_b23b612bb230f1::t_a50c06674551b5 2662-2666
+packages/i18n-app/messages/es.ts
+  s_b23b612bb230f1::t_a50c06674551b5 2646-2650
+desktop/src/pilot_edit/recovery.rs
+  s_b23b612bb230f1::t_76496e423d7678 875-879,1127
+  s_b23b612bb230f1::t_d10104a712cb7b 1125-1126
+desktop/src/assistant/secrets/tests.rs
+  s_b23b612bb230f1::t_a50c06674551b5 73-124
+desktop/src/workspace/session/tests.rs
+  s_b23b612bb230f1::t_a50c06674551b5 10359-10384
+desktop/src/store/installed/tests.rs
+  s_b23b612bb230f1::t_76496e423d7678 7,242,269-308,440-548,553,563-564
+desktop/src/pilot_edit/recovery/tests.rs
+  s_b23b612bb230f1::t_76496e423d7678 397,402-405
+desktop/src/workspace/session.rs
+  s_b23b612bb230f1::t_a50c06674551b5 27,1788,1790-1796,1972-1988,2044-2047
+packages/i18n-app/messages/pt.ts
+  s_b23b612bb230f1::t_a50c06674551b5 2665-2669
+packages/i18n-app/messages/ru.ts
+  s_b23b612bb230f1::t_a50c06674551b5 2708-2712
+desktop/src/scan/mod.rs
+  s_b23b612bb230f1::t_a50c06674551b5 5
+desktop/src/pilot_edit.rs
+  s_b23b612bb230f1::t_76496e423d7678 1317-1323
+desktop/src/assistant/providers/store.rs
+  s_b23b612bb230f1::t_a50c06674551b5 403-453
+packages/i18n-app/messages/ptBr.ts
+  s_b23b612bb230f1::t_a50c06674551b5 2660-2664
+desktop/src/store/installed/inspection.rs
+  s_b23b612bb230f1::t_063dcec225d207 30-35,38-49,52,56-66,69,236-274,276-279,281,284,290,292-293,296,299-322,325-327,339,344,354-356,358,360
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "137298d08cd7f6cf6388ac4b6113e5a8cd5357f0",
+  "prompts": {},
+  "sessions": {
+    "s_b23b612bb230f1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "91608946-1568-48ca-9b1a-fcd50d53900e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
