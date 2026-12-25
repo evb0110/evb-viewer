@@ -3,7 +3,7 @@ name: Review Save and Undo
 # TEST ONLY, this branch: the review tests of Save, failure, crash and Undo. There is no gates_ok here, so
 # the pull request can never pass the merge gate.
 concurrency:
-  group: ${{ format('ci-{0}-{1}-{2}', github.workflow, github.event_name, github.ref) }}
+  group: ${{ format('second-{0}-{1}-{2}', github.workflow, github.event_name, github.ref) }}
   cancel-in-progress: true
 
 on:
