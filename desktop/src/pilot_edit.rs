@@ -189,9 +189,9 @@ struct Slot {
     changed_since_crash: bool,
     /// The destination does not hold the version the edits were made on: the views show the store's copy.
     replaced: AtomicBool,
-    /// The fact of the file whose bytes were compared and are another version's, or could not be read after a
-    /// crash. While the file keeps it, its size, time and id prove nothing.
-    disproved: Mutex<Option<String>>,
+    /// The destination's bytes were compared and are another version's, or could not be read after a crash.
+    /// That it has the baseline's size, time and id then proves nothing until a comparison agrees.
+    disproved: AtomicBool,
     /// Whether a private copy was tried since the directory was made; one try is enough.
     copied: AtomicBool,
 }
@@ -313,15 +313,19 @@ impl Slot {
                 revision.as_file().is_none()
                     && store::witness::same(revision.witness(), Some(&baseline))
             });
-        let now = store::witness::path_fact(&path)?;
+        // Some systems do not even show the numbers of a file that cannot be read: it is not held.
+        let now = store::witness::path_fact(&path).ok().flatten();
         let held = holds(&path, &baseline);
         // The same bytes copied to a new file, or a volume that renumbers: the store refuses to replace a
         // file with another id, so the contents settle it now and the baseline follows.
         let renumbered = held && !store::witness::same(now.as_deref(), Some(&baseline));
-        let mut disproved = self.disproved.lock().unwrap();
-        let differs = now.is_some() && *disproved == now;
+        let differs = held && self.disproved.load(Ordering::Relaxed);
         let found = if self.changed_since_crash {
-            if held { Some(baseline) } else { now }
+            if held {
+                Some(baseline)
+            } else {
+                store::witness::path_fact(&path)?
+            }
         } else if differs && !by_content {
             None
         } else if held && !by_content && !renumbered {
@@ -343,7 +347,8 @@ impl Slot {
             // A file that cannot be read now is not judged, and what was found before stays.
             if same.is_some() || File::open(&path).is_ok() {
                 // Equal numbers and other bytes.
-                *disproved = now.filter(|_| same.is_none() && held && !renumbered);
+                let disproved = same.is_none() && held && (differs || !renumbered);
+                self.disproved.store(disproved, Ordering::Relaxed);
             }
             same
         };
@@ -1367,11 +1372,6 @@ impl PilotEdit {
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         // Only what was known before the crash can tell that the file is still the one the edits were made
         // on. The bytes read now would always agree with themselves.
-        let fact = directory
-            .snapshot()
-            .destination
-            .as_ref()
-            .and_then(|path| store::witness::path_fact(Path::new(path)).ok().flatten());
         let opened = match directory.judge_destination() {
             Ok(Destination::Same(fact)) if slot.fact.as_ref() == Some(&fact) => {
                 store::witness::same(directory.snapshot().baseline.as_deref(), Some(&fact))
@@ -1381,13 +1381,13 @@ impl PilotEdit {
                         .is_ok()
             }
             Ok(Destination::Other) => {
-                slot.disproved = Mutex::new(fact);
+                *slot.disproved.get_mut() = true;
                 false
             }
             Ok(_) => false,
             Err(error) => {
                 log::warn!("Could not compare a recovered document's file: {error}");
-                slot.disproved = Mutex::new(fact);
+                *slot.disproved.get_mut() = true;
                 false
             }
         };
