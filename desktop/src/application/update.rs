@@ -2739,7 +2739,7 @@ mod tests {
             assert_eq!(item.announcement, None);
         }
 
-        // Both checks take no click; only an explicit one replaces the version and is announced.
+        // Only an explicit check replaces the version, is announced and takes no click.
         let auto_checking = project_status(
             &StateSummary::Checking,
             Origin::Auto,
@@ -2750,7 +2750,7 @@ mod tests {
         .unwrap();
         assert_eq!(auto_checking.kind, StatusKind::Checking);
         assert_eq!(auto_checking.label, ver);
-        assert_eq!(auto_checking.action, None);
+        assert_eq!(auto_checking.action, Some(StatusAction::Check));
         assert_eq!(auto_checking.announcement, None);
 
         let manual_checking = project_status(
