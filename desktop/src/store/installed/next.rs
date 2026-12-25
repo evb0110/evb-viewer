@@ -488,14 +488,15 @@ fn place(staged: &Path, root: &Path, placed: &mut Vec<(PathBuf, PathBuf)>) -> io
 /// profile after its time.
 pub(crate) fn tidy(profile: &Path) {
     let next = profile.with_file_name(crate::version::NEXT_NAME);
-    if let Err(error) = tidy_at(&next, profile, SystemTime::now(), remove_app) {
+    if let Err(error) = tidy_at(&next, profile, SystemTime::now(), || remove_app(profile)) {
         log::warn!("cleaning up after EVB Viewer Next waits for the next start: {error}");
     }
 }
 
 /// Whether the Next app is gone.
-fn remove_app() -> io::Result<bool> {
-    if !evb_updater::successor::remove_next().map_err(io::Error::other)? {
+fn remove_app(profile: &Path) -> io::Result<bool> {
+    let record = profile.join("native-migration").join("next-app-removed");
+    if !evb_updater::successor::remove_next(&record).map_err(io::Error::other)? {
         log::info!("the EVB Viewer Next app is still there");
         return Ok(false);
     }

@@ -11,6 +11,7 @@ use evb_updater::health::{
     CandidateStatus, HealthError, HealthStore, INSTALL_HANDOFF_GRACE_MS, LaunchReport,
     LegacyStartup, StartTicket,
 };
+use evb_updater::successor::Native;
 use evb_updater::{
     Candidate, Channel, CheckRequest, Disposition, Identity, PublisherPolicy, PublisherVerifier,
     Refusal, ReleaseTag, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
@@ -137,7 +138,7 @@ trait Installer: Send + Sync {
     ) -> Result<Release, String>;
     /// An app that is installed already and no older than `tag`, so that nothing
     /// has to be downloaded.
-    fn ready_made(&self, _: &ReleaseTag) -> Option<PathBuf> {
+    fn ready_made(&self, _: &ReleaseTag) -> Option<Native> {
         None
     }
     /// Starts such an app and waits until it really runs.
@@ -805,12 +806,16 @@ impl Updates {
                     Err(reason) => return Ok(Done::Prepared(Err(reason))),
                 }
                 let request = engine.request();
-                if let Some(app) = engine.installer.ready_made(&tag) {
-                    let reason = match engine.installer.start(&app) {
+                if let Some(native) = engine.installer.ready_made(&tag) {
+                    let reason = match engine.installer.start(&native.app) {
                         Ok(release) => return Ok(Done::Prepared(Ok(release))),
                         Err(reason) => reason,
                     };
-                    // It is there and does not run. Install it again.
+                    // It is there and does not run. Install it again, but never an older one
+                    // over it: its profile may be newer than that one can read.
+                    if native.version != Some(tag.clone()) {
+                        return Ok(Done::Prepared(Err(reason)));
+                    }
                     log::warn!("the installed EVB Viewer is replaced: {reason}");
                     match engine.installer.occupied() {
                         Ok(false) => {}

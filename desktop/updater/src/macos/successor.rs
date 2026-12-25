@@ -2,8 +2,10 @@
 //! `EVB Viewer Next.app` from EVB Viewer. Both move whole bundles in one step
 //! on one volume, so an interruption leaves an app that works.
 
+use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -180,25 +182,25 @@ fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
     sync_dir(parent).map_err(|error| Error::io("syncing the installation", error))
 }
 
-pub(crate) fn remove_next(own: &Path) -> Result<bool, Error> {
+pub(crate) fn remove_next(own: &Path, record: &Path) -> Result<bool, Error> {
     let name = app_name(Identity::Next);
     let mut gone = true;
     for dir in own.parent().into_iter().chain([Path::new(APPLICATIONS)]) {
-        gone &= remove_app(&dir.join(&name), Identity::Next)?;
+        gone &= remove_app(&dir.join(&name), Identity::Next, record)?;
     }
     Ok(gone)
 }
 
 /// Takes the app out of sight first, so that a cut never leaves half an app
-/// under its name. Returns whether no such app is left there.
-fn remove_app(app: &Path, identity: Identity) -> Result<bool, Error> {
+/// under its name. `record` names it from before that until it is deleted, and
+/// nothing else is ever deleted. Returns whether no such app is left there.
+fn remove_app(app: &Path, identity: Identity, record: &Path) -> Result<bool, Error> {
+    let failed = |error| Error::io("removing EVB Viewer Next", error);
+    let hidden = format!(".{}.removed-", identity.bundle_id());
+    finish_removal(record, &hidden).map_err(failed)?;
     let Some(parent) = app.parent() else {
         return Ok(true);
     };
-    let aside = parent.join(format!(".{}.removed", identity.bundle_id()));
-    if exists(&aside) {
-        fs::remove_dir_all(&aside).map_err(|error| Error::io("removing EVB Viewer Next", error))?;
-    }
     let is_dir = app
         .symlink_metadata()
         .is_ok_and(|metadata| metadata.is_dir());
@@ -208,10 +210,46 @@ fn remove_app(app: &Path, identity: Identity) -> Result<bool, Error> {
     if !bundle_idle(app) {
         return Ok(false);
     }
-    fs::rename(app, &aside)
-        .and_then(|()| fs::remove_dir_all(&aside))
-        .map_err(|error| Error::io("removing EVB Viewer Next", error))?;
+    let aside = (0u32..)
+        .map(|number| parent.join(format!("{hidden}{number}")))
+        .find(|path| !exists(path))
+        .expect("some name is free");
+    write_record(record, &aside).map_err(failed)?;
+    if let Err(error) = fs::rename(app, &aside) {
+        let _ = fs::remove_file(record);
+        return Err(failed(error));
+    }
+    finish_removal(record, &hidden).map_err(failed)?;
     Ok(true)
+}
+
+fn write_record(record: &Path, aside: &Path) -> io::Result<()> {
+    if let Some(dir) = record.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut file = fs::File::create(record)?;
+    file.write_all(aside.as_os_str().as_bytes())?;
+    file.sync_all()
+}
+
+/// Deletes the app that `record` names. A record that a cut left incomplete
+/// was written before its app moved, so it names nothing.
+fn finish_removal(record: &Path, hidden: &str) -> io::Result<()> {
+    let aside = match fs::read(record) {
+        Ok(bytes) => PathBuf::from(OsString::from_vec(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let is_ours = aside.is_absolute()
+        && aside
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(hidden))
+            .is_some_and(|number| number.parse::<u32>().is_ok());
+    if is_ours && exists(&aside) {
+        fs::remove_dir_all(&aside)?;
+    }
+    fs::remove_file(record)
 }
 
 #[cfg(test)]
@@ -244,6 +282,12 @@ mod tests {
         apps: PathBuf,
         staging: PathBuf,
         staged: PathBuf,
+    }
+
+    impl Case {
+        fn record(&self) -> PathBuf {
+            self.staging.join("profile/next-app-removed")
+        }
     }
 
     fn case() -> Case {
@@ -314,7 +358,7 @@ mod tests {
             .arg("30")
             .spawn()
             .unwrap();
-        let gone = remove_app(&next, Identity::Next);
+        let gone = remove_app(&next, Identity::Next, &case.record());
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(!gone.unwrap());
@@ -326,13 +370,43 @@ mod tests {
         let case = case();
         let next = case.apps.join("EVB Viewer Next.app");
         app(&next, "org.example.other", "other");
-        assert!(remove_app(&next, Identity::Next).unwrap());
+        assert!(remove_app(&next, Identity::Next, &case.record()).unwrap());
         assert_eq!(mark(&next), "other");
         fs::remove_dir_all(&next).unwrap();
         app(&next, "com.evb.viewer.next", "next");
-        assert!(remove_app(&next, Identity::Next).unwrap());
+        assert!(remove_app(&next, Identity::Next, &case.record()).unwrap());
         assert_eq!(fs::read_dir(&case.apps).unwrap().count(), 0);
-        assert!(remove_app(&next, Identity::Next).unwrap());
+        assert!(remove_app(&next, Identity::Next, &case.record()).unwrap());
+    }
+
+    #[test]
+    fn only_a_folder_that_was_recorded_is_deleted() {
+        let case = case();
+        let next = case.apps.join("EVB Viewer Next.app");
+        let hidden = |end: &str| case.apps.join(format!(".com.evb.viewer.next.removed{end}"));
+        for end in ["", "-0", "-mine"] {
+            app(&hidden(end), "org.example.other", "other");
+        }
+        app(&next, "com.evb.viewer.next", "next");
+        assert!(remove_app(&next, Identity::Next, &case.record()).unwrap());
+        assert!(!exists(&next) && !exists(&hidden("-1")) && !case.record().exists());
+
+        // A cut after the app moved aside, with half of it deleted.
+        fs::create_dir_all(hidden("-1").join("Contents")).unwrap();
+        write_record(&case.record(), &hidden("-1")).unwrap();
+        assert!(remove_app(&next, Identity::Next, &case.record()).unwrap());
+        assert!(!exists(&hidden("-1")) && !case.record().exists());
+
+        // A cut while the record was written, before the app moved.
+        for torn in [case.apps.clone(), hidden(""), hidden("-"), hidden("-mine")] {
+            app(&next, "com.evb.viewer.next", "next");
+            write_record(&case.record(), &torn).unwrap();
+            assert!(remove_app(&next, Identity::Next, &case.record()).unwrap());
+            assert!(!exists(&next) && !case.record().exists());
+        }
+        for end in ["", "-0", "-mine"] {
+            assert_eq!(mark(&hidden(end)), "other");
+        }
     }
 
     #[test]

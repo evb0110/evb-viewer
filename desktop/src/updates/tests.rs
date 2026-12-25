@@ -1563,6 +1563,34 @@ fn an_installed_evb_viewer_that_does_not_run_is_installed_again() {
 }
 
 #[test]
+fn a_newer_evb_viewer_that_does_not_run_is_not_replaced_by_an_older_one() {
+    for start in [Start::Refused, Start::Silent, Start::Dies] {
+        let mut moving = Moving::new(true);
+        moving.computer.put("0.1.701", start);
+        for _ in 0..2 {
+            moving.ready();
+            let event = moving.install();
+            assert!(matches!(event, Event::InstallFailed(_)), "{start:?}");
+            moving.stays();
+            let installed = moving.computer.native().unwrap().version;
+            assert_eq!(installed, Some(release("0.1.701")));
+            assert!(!moving.downloaded());
+        }
+        moving.computer.put("0.1.701", Start::Works);
+        moving.ready();
+        assert_eq!(moving.install(), Event::Exit, "{start:?}");
+    }
+    // It arrives after Next has downloaded the older one.
+    let mut moving = Moving::new(true);
+    moving.ready();
+    assert!(moving.downloaded());
+    moving.computer.put("0.1.701", Start::Silent);
+    assert!(matches!(moving.install(), Event::InstallFailed(_)));
+    let installed = moving.computer.native().unwrap().version;
+    assert_eq!(installed, Some(release("0.1.701")));
+}
+
+#[test]
 fn next_stays_open_until_evb_viewer_runs() {
     for start in [Start::Refused, Start::Silent, Start::Dies] {
         let mut moving = Moving::new(true);

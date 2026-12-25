@@ -46,17 +46,23 @@ pub fn beside_next() -> Result<std::sync::Arc<dyn Place>, String> {
 /// profile stays. Does nothing while Next runs or where the package manager
 /// owns it. Returns whether no such app of this user is left: a Next that runs
 /// is, and so is one whose uninstaller has only just started.
-pub fn remove_next() -> Result<bool, String> {
+///
+/// `record` names the app while macOS deletes it, so that the next call can
+/// finish what was cut.
+pub fn remove_next(record: &Path) -> Result<bool, String> {
     #[cfg(windows)]
     {
+        let _ = record;
         crate::windows::successor::remove_next().map_err(|error| error.to_string())
     }
     #[cfg(target_os = "macos")]
     {
-        crate::macos::successor::remove_next(&own_bundle()?).map_err(|error| error.to_string())
+        crate::macos::successor::remove_next(&own_bundle()?, record)
+            .map_err(|error| error.to_string())
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
+        let _ = record;
         Ok(true)
     }
 }

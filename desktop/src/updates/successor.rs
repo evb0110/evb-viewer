@@ -73,6 +73,12 @@ impl Installer for Successor {
         _: CheckRequest<'_>,
         policy: &PublisherPolicy,
     ) -> Result<Release, String> {
+        // It can have been updated since the check.
+        if let Some(native) = self.ready_made(stage.tag())
+            && native.version.as_ref() != Some(stage.tag())
+        {
+            return Err("a newer EVB Viewer is installed already".into());
+        }
         let app = self.place.install(&stage, policy)?;
         if self.ready_made(stage.tag()).is_none() {
             return Err(format!(
@@ -83,12 +89,13 @@ impl Installer for Successor {
         self.start(&app)
     }
 
-    fn ready_made(&self, tag: &ReleaseTag) -> Option<PathBuf> {
-        let native = self.place.native()?;
-        native
-            .version
-            .is_some_and(|version| version >= *tag)
-            .then_some(native.app)
+    fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
+        self.place.native().filter(|native| {
+            native
+                .version
+                .as_ref()
+                .is_some_and(|version| version >= tag)
+        })
     }
 
     /// Runs while Next accepts no changes, away from its windows.
