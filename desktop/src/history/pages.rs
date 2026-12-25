@@ -149,6 +149,11 @@ impl PageMap {
         self.pages.len() as u32
     }
 
+    /// Whether zero-based result page `page` was turned, cropped or resized in place.
+    pub fn redrawn(&self, page: u32) -> bool {
+        self.touched.binary_search(&page).is_ok()
+    }
+
     /// Where each page of the result came from.
     pub fn slots(&self) -> &[Slot] {
         &self.pages
@@ -179,7 +184,7 @@ impl PageMap {
             .enumerate()
             .filter(|(index, slot)| {
                 !matches!(slot, Slot::From(page) if *page == *index as u32)
-                    || self.touched.binary_search(&(*index as u32)).is_ok()
+                    || self.redrawn(*index as u32)
             })
             .map(|(index, _)| index as u32)
     }

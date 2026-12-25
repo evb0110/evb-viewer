@@ -381,10 +381,21 @@ impl PageOverride {
             return;
         }
         self.rotation_degrees = degrees;
-        self.manual_split = None;
-        self.manual_skew_degrees = None;
-        self.manual_content_boxes = PerHalf::default();
-        self.manual_zones = ManualZones::default();
+        self.take_geometry(Self::default());
+    }
+
+    /// Takes what `other` places on the page by coordinates, or nothing if it turns the page
+    /// otherwise. Every other choice stays.
+    pub fn take_geometry(&mut self, other: Self) {
+        let other = if other.rotation_degrees == self.rotation_degrees {
+            other
+        } else {
+            Self::default()
+        };
+        self.manual_split = other.manual_split;
+        self.manual_skew_degrees = other.manual_skew_degrees;
+        self.manual_content_boxes = other.manual_content_boxes;
+        self.manual_zones = other.manual_zones;
     }
 
     /// Whether both turn the page alike and place the same things on it by coordinates.
