@@ -1,0 +1,49 @@
+desktop/src/assistant/panel/header.rs
+  s_9c2a81ab5ea3a2::t_b8b4bce0819610 185,306,350,398
+desktop/src/ui/markdown.rs
+  s_9c2a81ab5ea3a2::t_b8b4bce0819610 921,973,1061,1157,1199,1250
+  s_9c2a81ab5ea3a2::t_52f94ad08e3f30 1140,1148,1160,1188,1190-1192,1247
+desktop/src/assistant/panel/work.rs
+  s_9c2a81ab5ea3a2::t_b8b4bce0819610 283,414,422,449,463
+desktop/src/ui/mod.rs
+  s_9c2a81ab5ea3a2::t_52f94ad08e3f30 214-230,329,359,389-391
+desktop/src/assistant/panel/timeline.rs
+  s_9c2a81ab5ea3a2::t_b8b4bce0819610 410,624,633,760,787,864,923,946,970,1025,1035,1117
+  s_9c2a81ab5ea3a2::t_52f94ad08e3f30 634-635,784,1110
+desktop/src/viewport/editor/note.rs
+  s_9c2a81ab5ea3a2::t_52f94ad08e3f30 614,622,638
+desktop/src/viewport/review.rs
+  s_9c2a81ab5ea3a2::t_b8b4bce0819610 1543,1605,1982,2019,2178,2301,2304
+  s_9c2a81ab5ea3a2::t_52f94ad08e3f30 1544
+desktop/src/assistant/panel/mod.rs
+  s_9c2a81ab5ea3a2::t_52f94ad08e3f30 480
+desktop/src/ui/toast.rs
+  s_9c2a81ab5ea3a2::t_52f94ad08e3f30 1032-1034,1105,1162,1206,1275,1437
+desktop/src/viewport/comments.rs
+  s_9c2a81ab5ea3a2::t_b8b4bce0819610 995,1060
+  s_9c2a81ab5ea3a2::t_52f94ad08e3f30 1053
+desktop/src/assistant/panel/picker.rs
+  s_9c2a81ab5ea3a2::t_b8b4bce0819610 784,815,832,1278,1352,1436,1472,1522,1550,1594,1632,1695,1704,1713,1760,1796,1935,1962
+  s_9c2a81ab5ea3a2::t_52f94ad08e3f30 1930,1956
+desktop/src/assistant/panel/composer.rs
+  s_9c2a81ab5ea3a2::t_52f94ad08e3f30 67,69-76,347,664-665
+  s_9c2a81ab5ea3a2::t_b8b4bce0819610 352,663,685,883
+desktop/src/viewport/controls/view.rs
+  s_9c2a81ab5ea3a2::t_52f94ad08e3f30 1405-1406
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "4d5b6343896e963255dc4177cc0f910a8ee240d4",
+  "prompts": {},
+  "sessions": {
+    "s_9c2a81ab5ea3a2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3725aa16-b6c1-4ece-bb69-aa4b64d068cd",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
