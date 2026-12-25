@@ -1579,7 +1579,7 @@ impl Viewer {
         self.document.is_some()
             && !self.keeping_start_while_opening(cx)
             && !self.scan_open()
-            && self.controls.dialog.is_none()
+            && self.controls.dialog_kind().is_none()
             && !self.converting()
             && self
                 .found()
