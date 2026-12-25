@@ -10,7 +10,11 @@ pub(crate) fn set_start_mode(mode: PerformanceMode) {
 }
 
 pub(crate) fn memory_override() -> Option<u64> {
-    std::env::var("EVB_MEMORY_MIB").ok()?.parse::<u64>().ok().map(|mib| mib.saturating_mul(1 << 20))
+    std::env::var("EVB_MEMORY_MIB")
+        .ok()?
+        .parse::<u64>()
+        .ok()
+        .map(|mib| mib.saturating_mul(1 << 20))
 }
 
 #[derive(Clone, Copy)]
@@ -31,11 +35,19 @@ impl Resources {
     }
 
     pub(crate) fn scheduling_memory(self) -> Option<u64> {
-        self.total
+        if self.mode == PerformanceMode::Low {
+            Some(self.total.map_or(2 * GIB, |total| total.min(2 * GIB)))
+        } else {
+            self.total
+        }
     }
 
     pub(crate) fn worker(self, available: Option<u64>) -> (usize, Option<u64>) {
-        (self.cpus, available)
+        if self.mode == PerformanceMode::Low {
+            (1, Some(available.map_or(GIB, |free| free.min(GIB))))
+        } else {
+            (self.cpus, available)
+        }
     }
 }
 
@@ -44,9 +56,16 @@ mod tests {
     use super::*;
     #[test]
     fn low_limits_background_work_on_a_large_host_but_auto_keeps_available_capacity() {
-        let high = Resources { cpus: 16, total: Some(32 * GIB), mode: PerformanceMode::Auto };
+        let high = Resources {
+            cpus: 16,
+            total: Some(32 * GIB),
+            mode: PerformanceMode::Auto,
+        };
         assert_eq!(high.worker(Some(12 * GIB)), (16, Some(12 * GIB)));
-        let low = Resources { mode: PerformanceMode::Low, ..high };
+        let low = Resources {
+            mode: PerformanceMode::Low,
+            ..high
+        };
         assert_eq!(low.worker(Some(12 * GIB)), (1, Some(GIB)));
         assert_eq!(low.scheduling_memory(), Some(2 * GIB));
         assert_eq!(low.worker(Some(GIB / 2)), (1, Some(GIB / 2)));
