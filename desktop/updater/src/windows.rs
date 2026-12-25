@@ -47,6 +47,8 @@ pub mod sys;
 
 #[cfg(windows)]
 pub use rights::obstacle;
+#[cfg(windows)]
+pub use successor::setup_unfinished;
 
 /// Executable name the per-user NSIS package installs and its running-app
 /// check looks for (`APP_EXECUTABLE_FILENAME` in electron-builder's template).
