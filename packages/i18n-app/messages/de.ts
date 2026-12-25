@@ -969,6 +969,13 @@ export default {
         confirmCloseWindowDirtyTitle: 'Fenster mit ungespeicherten Änderungen schließen?',
         confirmCloseWindowDirtyDescription: 'Es gibt ungespeicherte Änderungen. Vor dem Schließen speichern, verwerfen oder abbrechen.',
         discardChanges: 'Änderungen verwerfen',
+        stopOcrTitle: 'Texterkennung in {name} beenden?',
+        stopCleanupTitle: 'Bereinigung von {name} beenden?',
+        jobPagesDone: '{done} von {total} Seiten sind fertig.',
+        closeStopsOcr: 'Beim Schließen wird die OCR beendet.',
+        closeStopsCleanup: 'Beim Schließen wird die Bereinigung beendet.',
+        keepJobRunning: 'Weiterlaufen lassen',
+        closeAndStopJob: 'Schließen und beenden',
         transferErrors: {
             targetWindowsUnavailable: 'Die anderen Fenster konnten nicht aufgelistet werden.',
             sourceChanged: 'Das Dokument wurde während des Verschiebens geändert.',
@@ -1087,6 +1094,24 @@ export default {
         annotations: 'Anmerkungen',
         select: 'Zeichnung auswählen',
         searchAnnotations: 'Anmerkungen, Text, Autor, Seite suchen...',
+        copyOrSave: 'Anmerkungen kopieren oder speichern',
+        copyAll: 'Alle kopieren',
+        copyShown: plural({
+            one: '{count} angezeigte kopieren',
+            other: '{count} angezeigte kopieren',
+        }),
+        saveAsText: 'Als Text speichern…',
+        saveAsWord: 'Als Word-Datei speichern…',
+        copied: plural({
+            one: '{count} Anmerkung kopiert',
+            other: '{count} Anmerkungen kopiert',
+        }),
+        saved: 'Anmerkungen gespeichert',
+        onPage: 'S. {page}',
+        onPrintedPage: 'S. {printed} (PDF-Seite {page})',
+        noMarkedText: '[kein Text unter dieser Markierung]',
+        unreadMarkedText: '[der Text dieser Seite konnte nicht gelesen werden]',
+        unreadMarks: 'Markierungen, deren Text nicht gelesen werden konnte: {count}.',
         openNote: 'Notiz öffnen',
         delete: 'Löschen',
         inventoryIncompleteTitle: 'Unvollständige Anmerkungsliste',
@@ -1306,6 +1331,13 @@ export default {
         exportDocx: 'DOCX exportieren',
         start: 'OCR starten',
         cancel: 'OCR abbrechen',
+        stillRunning: {
+            title: 'Die OCR läuft noch',
+            pages: 'Diese Änderung macht das OCR-Ergebnis unbrauchbar.',
+            save: 'Wenn Sie jetzt speichern, wird das OCR-Ergebnis unbrauchbar.',
+            wait: 'Auf OCR warten',
+            stop: 'OCR beenden und fortfahren',
+        },
         copyLogs: 'Protokolle kopieren',
         logsCopied: 'Protokolle kopiert',
         logsCopyFailed: 'Protokolle konnten nicht kopiert werden',
@@ -1857,6 +1889,10 @@ export default {
             one: '{count} nicht unterstützte Datei wurde übersprungen.',
             other: '{count} nicht unterstützte Dateien wurden übersprungen.',
         }),
+        notAdded: plural({
+            one: '{count} Datei konnte nicht hinzugefügt werden. Öffnen Sie die App und versuchen Sie es erneut.',
+            other: '{count} Dateien konnten nicht hinzugefügt werden. Öffnen Sie die App und versuchen Sie es erneut.',
+        }),
         discardPending: 'Ausstehendes Ergebnis verwerfen',
         leaveWhileRunning: 'Brechen Sie das Zusammenführen ab oder warten Sie, bis es abgeschlossen ist.',
         matchImagePageWidths: 'Bildseiten auf gleiche Breite bringen',
@@ -2001,6 +2037,9 @@ export default {
         deleteSquiggly: 'Wellenlinie löschen',
         openPopUpNote: 'Popup-Notiz öffnen',
         copyTextToClipboard: 'Text in Zwischenablage kopieren',
+        copyWithPageNumber: 'Mit Seitenzahl kopieren',
+        citedPage: '(S. {page})',
+        citedPages: '(S. {first}-{last})',
         copySelectionToClipboard: 'Auswahl in Zwischenablage kopieren',
         markupSelection: 'Auswahl markieren',
         highlight: 'Hervorheben',
@@ -2029,7 +2068,11 @@ export default {
         pageRange: 'Seitenbereich',
         style: 'Stil',
         prefix: 'Präfix',
+        printedAs: 'Gedruckte Zahl der angezeigten Seite',
         startAt: 'Beginnen bei',
+        startsTooEarly: 'Seite {page} kann nur dann die Zahl {number} tragen, wenn der Bereich erst ab Seite {first} beginnt.',
+        startsTooHigh:
+            'Seite {page} kann nicht die Zahl {number} tragen: Die Nummerierung würde bei {start} beginnen, dieser Stil beginnt aber höchstens bei {max}.',
         startAdjusted: 'Der Startwert wurde für diesen Nummerierungsstil auf {value} angepasst.',
         clear: 'Löschen',
         applyNumbering: 'Nummerierung anwenden',
@@ -2517,6 +2560,8 @@ export default {
             chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
             reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden. Ihre Änderungen sind weiterhin geöffnet.',
+            savedWithoutRecovered:
+                'Gespeichert, außer wiederhergestellten Änderungen an Lesezeichen, Seitenlabels oder der Startseite. Diese PDF konnte nicht vollständig gelesen werden. Die Änderungen bleiben erhalten, beim nächsten Start folgt ein neuer Versuch.',
             savedLostRights:
                 'Gespeichert. Die Zugriffsrechte dieser Datei konnten nicht beibehalten werden. Sie hat jetzt die Zugriffsrechte ihres Ordners.',
             savedOtherKept:
@@ -2712,6 +2757,12 @@ export default {
             documentLeftOut:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
+            folderLeftOut:
+                'Einige Wiederherstellungsdaten aus früheren Sitzungen konnten nicht gelesen werden. Sie liegen weiterhin in {path}.',
+            protectionLeftOut:
+                'Der Eintrag, der eine signierte Datei schützt, war beschädigt. Beim Speichern dieses Dokuments fragt EVB Viewer nach einer neuen Datei. Der Eintrag liegt in {path}.',
+            secretsNotCarried:
+                'Die von der früheren Version gespeicherten Geheimnisse des Assistenten können nicht gelesen werden. Geben Sie sie in den Einstellungen erneut ein für: {accounts}.',
             graphicsDriverFailed:
                 'Der Grafiktreiber ist ausgefallen, deshalb zeichnet die App jetzt ohne ihn. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein. Oft hilft es, den Grafiktreiber zu aktualisieren.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
@@ -2743,6 +2794,11 @@ export default {
                 'Die App ist auf einen unerwarteten Fehler gestoßen und funktioniert möglicherweise erst nach einem Neuladen wieder korrekt.',
             startupTitle: 'App-Start fehlgeschlagen',
             startupDescription: 'Die App konnte nicht vollständig gestartet werden. Laden Sie sie neu und versuchen Sie es erneut.',
+            startupOtherComputer:
+                'Dieses Profil ist als auf einem anderen Computer geöffnet markiert: „{name}“. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
+            startupSameNameComputer:
+                'Dieses Profil ist als geöffnet markiert, möglicherweise auf einem anderen Computer mit demselben Namen wie dieser. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
+            startupOpenAnyway: 'Trotzdem öffnen',
             cannotDraw:
                 'Die App konnte ihr Fenster weder mit noch ohne den Grafiktreiber zeichnen. Starten Sie den Computer neu. Hilft das nicht, installieren Sie den neuesten Grafiktreiber und die Windows-Updates und starten Sie die App dann erneut.',
             reload: 'App neu laden',
