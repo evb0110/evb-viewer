@@ -500,7 +500,10 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
                 ..Instance::slot(driver, &id)
             };
             let values = [(providers::store::env_field("HIDDEN"), "value".to_owned())].into();
-            assert!(providers::store::add(&copy.profile, &secret_store, instance, &values).is_ok());
+            assert!(
+                providers::store::whole::add(&copy.profile, &secret_store, instance, &values)
+                    .is_ok()
+            );
         }
         token::ensure(&copy.profile).unwrap();
         let copies = ["one.pdf", "two.pdf"].map(|name| copy.base.join(name));
