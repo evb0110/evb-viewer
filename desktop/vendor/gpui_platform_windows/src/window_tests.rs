@@ -117,9 +117,9 @@ fn unused_alt_letters_never_reach_the_system_menu() {
         let alt_held = 0x2000_0001;
         forget_seen();
         send(hwnd, WM_SYSCHAR, 'v' as usize, alt_held);
-        assert_eq!(seen(WM_SYSCOMMAND), []);
+        assert!(seen(WM_SYSCOMMAND).is_empty());
         send(hwnd, WM_SYSCOMMAND, SC_KEYMENU as usize, 0);
-        assert_eq!(seen(WM_ENTERMENULOOP), []);
+        assert!(seen(WM_ENTERMENULOOP).is_empty());
         send(hwnd, WM_SYSCHAR, VK_SPACE.0 as usize, alt_held);
         assert_eq!(seen(WM_SYSCOMMAND).last(), Some(&(SC_KEYMENU as usize)));
     });
