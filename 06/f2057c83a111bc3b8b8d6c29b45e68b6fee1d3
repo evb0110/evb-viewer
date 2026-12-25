@@ -1,0 +1,11 @@
+build/installer.nsh
+  ai_agent 2356-2364
+desktop/scripts/package.test.mjs
+  ai_agent 204
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "06f2057c83a111bc3b8b8d6c29b45e68b6fee1d3",
+  "prompts": {}
+}
