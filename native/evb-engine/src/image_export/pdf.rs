@@ -844,7 +844,7 @@ mod print_tests {
         let pixels: Vec<u8> = (32..97).collect();
         let source = String::from_utf8(pixels.clone()).unwrap();
         let image = format!("<< /Type /XObject /Subtype /Image /Width 13 /Height 5 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n{source}\nendstream",pixels.len());
-        let pdf=build_raw_pdf_with_extras("", &[( 
+        let pdf = build_raw_pdf_with_extras("", &[(
             "/MediaBox [10 20 23 27] /Rotate 90 /UserUnit 2 /Resources << /XObject << /Scan 5 0 R >> >>",
             "q 13 0 0 7 10 20 cm /Scan Do Q",
         )], &[image]);
