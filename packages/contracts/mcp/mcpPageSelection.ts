@@ -1,4 +1,4 @@
-import { getParamsObject } from '@electron/features/agent/mcp/mcpRequestParams';
+import { getParamsObject } from '@contracts/mcp/mcpRequestParams';
 
 export const MAX_READ_DOCUMENT_PAGES_PER_REQUEST = 50;
 export const MAX_SEARCH_DOCUMENT_FILTER_PAGES = 50_000;
