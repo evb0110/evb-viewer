@@ -114,6 +114,7 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         expanded_image: None,
         dismissed_banner: None,
         instance: None,
+        choose_again: false,
         copied: None,
     };
     cx.global_mut::<Assistant>()

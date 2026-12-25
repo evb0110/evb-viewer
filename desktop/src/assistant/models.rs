@@ -59,6 +59,9 @@ pub struct Preferences {
     pub version: u32,
     /// The provider instance the user chose last.
     pub selected: Option<String>,
+    /// The one chosen last was removed. Another account can get its id, so only the user chooses the
+    /// next one.
+    pub choose_again: bool,
     pub choices: HashMap<String, Choice>,
     pub favorites: HashMap<String, Vec<String>>,
     /// False when an existing file could not be read, parsed, or recognized, so later choices
@@ -72,6 +75,7 @@ impl Default for Preferences {
         Self {
             version: 1,
             selected: None,
+            choose_again: false,
             choices: HashMap::new(),
             favorites: HashMap::new(),
             writable: true,
@@ -142,7 +146,10 @@ impl Preferences {
             return Ok(None);
         }
         let before = merged.clone();
-        merged.selected = merged.selected.or(source.selected);
+        if merged.selected.is_none() && !merged.choose_again {
+            merged.selected = source.selected;
+            merged.choose_again = source.choose_again;
+        }
         for (instance, choice) in source.choices {
             merged.choices.entry(instance).or_insert(choice);
         }

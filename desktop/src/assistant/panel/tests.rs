@@ -1356,8 +1356,20 @@ fn receiver(owner: &DocumentTab, cx: &mut gpui::TestAppContext) -> Result<String
 }
 
 fn switch(id: &str, on: bool, cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| runtime::edit_instance(id, Vec::new(), |i| i.enabled = on, cx))
+    cx.update(|cx| runtime::edit_instance(id, |i| i.enabled = on, cx))
         .unwrap();
+}
+
+/// A second Claude account, always under the same id.
+fn add_work_account(cx: &mut gpui::TestAppContext) {
+    let mut added = cx.update(|cx| {
+        let mut work = cx.global::<Assistant>().instances.clone().unwrap()[1].clone();
+        work.id = "claude_work".into();
+        work.enabled = true;
+        runtime::add_instance(work, Vec::new(), cx)
+    });
+    cx.run_until_parked();
+    added.try_recv().unwrap().unwrap().unwrap();
 }
 
 const ASKED: &str = "Select or configure a provider instance in Settings.";
@@ -1415,12 +1427,8 @@ fn without_a_known_choice_the_user_is_asked(cx: &mut gpui::TestAppContext) {
 fn a_chosen_provider_that_cannot_be_used_is_not_replaced(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let owner = start(dir.path(), cx);
-    cx.update(|cx| {
-        let mut work = cx.global::<Assistant>().instances.clone().unwrap()[1].clone();
-        work.id = "claude_work".into();
-        runtime::add_instance(work, Vec::new(), cx).unwrap();
-        runtime::select_instance(&owner, "claude_work".into(), cx);
-    });
+    add_work_account(cx);
+    cx.update(|cx| runtime::select_instance(&owner, "claude_work".into(), cx));
     assert_eq!(receiver(&owner, cx).unwrap(), "claude_work");
 
     switch("claude_work", false, cx);
@@ -1459,6 +1467,58 @@ fn a_chosen_provider_that_cannot_be_used_is_not_replaced(cx: &mut gpui::TestAppC
     assert_eq!(receiver(&owner, cx), Err(ASKED.into()));
     let owner = start(dir.path(), cx);
     assert_eq!(receiver(&owner, cx), Err(ASKED.into()));
+}
+
+#[gpui::test]
+fn another_account_under_a_removed_id_is_not_the_chosen_one(cx: &mut gpui::TestAppContext) {
+    let asked = || Err(ASKED.to_owned());
+    // Chosen by the user, and used by itself as the only one switched on.
+    for by_itself in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = start(dir.path(), cx);
+        let other = DocumentTab {
+            tab: "other".into(),
+            document: Some(2),
+        };
+        add_work_account(cx);
+        cx.update(|cx| ensure(&other, cx));
+        if by_itself {
+            switch("codex", false, cx);
+            switch("claude", false, cx);
+        } else {
+            cx.update(|cx| runtime::select_instance(&owner, "claude_work".into(), cx));
+        }
+        assert_eq!(receiver(&owner, cx).unwrap(), "claude_work");
+        cx.update(|cx| runtime::remove_instance("claude_work", cx).unwrap());
+        add_work_account(cx);
+        assert_eq!(receiver(&owner, cx), asked(), "the tab that used it");
+        assert_eq!(receiver(&other, cx), asked(), "a tab that followed it");
+
+        let owner = start(dir.path(), cx);
+        assert_eq!(receiver(&owner, cx), asked(), "after a restart");
+        cx.update(|cx| runtime::select_instance(&owner, "claude_work".into(), cx));
+        assert_eq!(receiver(&owner, cx).unwrap(), "claude_work");
+        let owner = start(dir.path(), cx);
+        assert_eq!(receiver(&owner, cx).unwrap(), "claude_work");
+    }
+
+    // The tab used another one than the last chosen: it asks, and the last choice stays.
+    let dir = tempfile::tempdir().unwrap();
+    let owner = start(dir.path(), cx);
+    let other = DocumentTab {
+        tab: "other".into(),
+        document: Some(2),
+    };
+    add_work_account(cx);
+    cx.update(|cx| {
+        ensure(&other, cx);
+        runtime::select_instance(&owner, "claude_work".into(), cx);
+        runtime::select_instance(&other, "codex".into(), cx);
+        runtime::remove_instance("claude_work", cx).unwrap();
+    });
+    add_work_account(cx);
+    assert_eq!(receiver(&owner, cx), asked());
+    assert_eq!(receiver(&other, cx).unwrap(), "codex");
 }
 
 #[gpui::test]
