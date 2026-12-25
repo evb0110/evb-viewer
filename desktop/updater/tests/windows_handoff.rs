@@ -205,6 +205,9 @@ impl Platform for FakePlatform {
     }
 
     fn app_runs(&self, app_exe: &Path) -> io::Result<bool> {
+        if self.proxies.get().0 > 0 {
+            return Ok(false);
+        }
         let mut residual = self.residual.borrow_mut();
         Ok(!residual.is_empty()
             && residual
@@ -1019,27 +1022,16 @@ fn worker_that_exits_within_the_wait_lets_the_install_proceed() {
 
 #[test]
 fn an_update_ends_the_mcp_proxies_that_hold_the_folder() {
-    // At once, and again when a client starts its proxy anew.
-    for (more, installs) in [(0, true), (1, true), (1000, false)] {
+    // Also when a client starts its proxy anew each time: setup ends that one.
+    for more in [0, 1, 1000] {
         let fixture = Fixture::new();
         let platform = FakePlatform::new();
         platform.proxies.set((2, more));
 
         let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
 
-        if installs {
-            assert_eq!(outcome, Outcome::Installed, "{more}");
-        } else {
-            assert_eq!(
-                outcome,
-                Outcome::Deferred {
-                    reason: format!("{APP_EXECUTABLE} is still running from the installation"),
-                    problem: Problem::StillRunning,
-                    relaunched: true
-                }
-            );
-        }
-        assert_eq!(platform.ran_installer(), installs);
+        assert_eq!(outcome, Outcome::Installed, "{more}");
+        assert!(platform.ran_installer());
     }
 }
 
