@@ -41,8 +41,9 @@ const DRAFT_REVISION: &str = "draftRevision";
 const DRAFT_DETACHED: &str = "draftDetached";
 /// On a text box's identity: where its open editor was placed, while the text still sizes the box.
 const DRAFT_GROWS: &str = "draftGrows";
-/// An editor the predecessor has no draft for: a comment on a markup, whose text then also stands in the
-/// entity, and an editor of a deleted annotation. One draft that names no active entity of its kind stops
+/// An editor the predecessor has no draft for: a comment on a markup and an editor of a deleted annotation.
+/// Its text then also stands in the entity, the only part that outlives the predecessor. A deleted one is
+/// there with that text, not deleted, as a Save writes it; `deletion` names the changes it really has. One draft that names no active entity of its kind stops
 /// the predecessor's draft writer, and an unknown draft kind refuses its whole record.
 const DRAFT_EDITOR: &str = "draftEditor";
 const UNSUPPORTED: &str = "Unsupported or incomplete annotation recovery data";
@@ -422,7 +423,14 @@ impl Entry {
             if id.as_str() != Some(&self.entity.identity.id) || self.editor.is_some() {
                 return None;
             }
-            if let Some(committed) = folded.get("contents") {
+            if let Some(text) = folded.get("text") {
+                let deletion = folded.get("deletion")?.as_array()?.iter();
+                let names = deletion.map(|name| name.as_str().map(str::to_owned));
+                self.changed = Some(names.collect::<Option<_>>()?);
+                self.entity.deleted = true;
+                let key = text_key(self.entity.kind)?;
+                self.entity.fields.insert(key.into(), text.clone());
+            } else if let Some(committed) = folded.get("contents") {
                 if folded.get("changes") == Some(&Value::Bool(true)) {
                     self.withdraw(&["contents"])?;
                 }
@@ -643,7 +651,19 @@ pub(super) fn encode(
             .find(|entity| entity["identity"]["id"] == note.id())
             .expect("the editor has an entity");
         let mut folded = json!({"draft": draft});
-        if !pending_deletion {
+        if pending_deletion {
+            let key = text_key(entity.kind).expect("the editor has a text");
+            if !note.text.trim().is_empty() && recorded[key] != note.text.as_str() {
+                folded["text"] = std::mem::replace(&mut recorded[key], json!(note.text));
+                recorded["deleted"] = json!(false);
+                let names = changes[note.id()]
+                    .as_array_mut()
+                    .expect("changed fields are a list");
+                folded["deletion"] = json!(names);
+                names.retain(|name| name != "deleted" && name != key);
+                names.push(json!(key));
+            }
+        } else {
             folded["contents"] = recorded["contents"].take();
             recorded["contents"] = json!(note.text);
             if !detached && folded["contents"] != recorded["contents"] {
@@ -907,6 +927,15 @@ fn media_resolves(image: &Value, data_base64: Option<&str>) -> bool {
         && image["sha256"].as_str() == Some(digest.as_str())
 }
 
+/// The field that holds what the reader types into an annotation of `kind`.
+fn text_key(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::TextBox => Some("text"),
+        Kind::Note | Kind::TextMarkup => Some("contents"),
+        _ => None,
+    }
+}
+
 /// A new field is just a proposal. Reopening a nonempty label or sticky
 /// before its first Save gives the same id both a history entry and a field.
 fn has_pending_text(entity: &Entity) -> bool {
@@ -1058,7 +1087,8 @@ impl Reader<'_> {
         if entity.fields.len() != fields {
             self.unread();
         }
-        let detachment = editing(DRAFT_DETACHED);
+        // The predecessor keeps the mark on an annotation it wrote as its own: back, and changed.
+        let detachment = editing(DRAFT_DETACHED).filter(|_| entity.deleted || changed.is_none());
         let marked = detachment == Some(&Value::Bool(true));
         if detachment.is_some()
             && (!marked || editor.is_none() || entity.deleted != changed.is_some())
