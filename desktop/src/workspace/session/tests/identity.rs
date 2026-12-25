@@ -629,7 +629,10 @@ fn a_restored_tab_whose_comparison_is_cancelled_opens_nothing(cx: &mut TestAppCo
         let readers = cx.global::<Session>().readers.clone();
         let reader = readers.inert_pdf(book.clone(), PAGE);
         let gates = (readers.push_open_gate(), readers.push_open_gate());
-        let stored: crate::workspace::checkpoint::TabState = Default::default();
+        let stored = crate::workspace::checkpoint::TabState {
+            current_page: Some(7),
+            ..Default::default()
+        };
         let seed = Seed::of(crate::viewport::TabSeed {
             tab_id: Some("restored".into()),
             path: Some(book.clone()),
@@ -658,6 +661,7 @@ fn a_restored_tab_whose_comparison_is_cancelled_opens_nothing(cx: &mut TestAppCo
         assert!(tab.settled(), "nothing waits for the tab any more");
         let record = tab.checkpoint_tab("restored", "pane", cx);
         assert_eq!(record.source_ref.as_deref(), book.to_str());
+        assert_eq!(record.current_page, Some(7), "the place in the file stays");
         assert_eq!(documents[0].read(cx).views(), 1);
     });
     let done = ticket.unwrap().unwrap().run();
@@ -857,6 +861,41 @@ fn a_file_chosen_during_its_save_comes_back_to_its_tab(cx: &mut TestAppContext) 
     }
     assert!(front_document(handle, cx).1 == *saved);
     assert_eq!(tabs(handle, cx), 2);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A Save on a drive that no longer answers never ends. A file chosen meanwhile does not wait for ever: its
+/// tab stays as it is, and nothing opens.
+#[gpui::test]
+fn a_file_chosen_during_an_endless_save_is_given_up(cx: &mut TestAppContext) {
+    let root = scratch("chosen-during-an-endless-save");
+    let book = root.join("book.pdf");
+    let (handle, documents) = window_with(&root, &["book.pdf", "other.pdf"], cx);
+    save_over(&documents[0], &book, cx);
+    let ticket = cx.update(|cx| {
+        documents[0].update(cx, |doc, cx| {
+            let revision = crate::engine::file_revision(&book).unwrap();
+            let intent = document::FailedSave::SaveAs {
+                path: book.clone(),
+                fact: witness::choice(&book).unwrap(),
+            };
+            doc.begin_save(intent, &revision, [PAGE].into(), cx)
+        })
+    });
+    let done = ticket.unwrap().unwrap().run();
+    present_path(&book, None, cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(cancel(handle, cx).is_some(), "it waits for the Save");
+    for _ in 0..110 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    assert!(cancel(handle, cx).is_none(), "it still waits");
+    cx.read(|cx| assert!(documents[0].read(cx).saving));
+    documents[0].update(cx, |doc, cx| doc.finish_save(done, cx).unwrap());
+    cx.run_until_parked();
+    assert_eq!(shown(handle, cx).len(), 2, "nothing opens later");
     std::fs::remove_dir_all(root).unwrap();
 }
 

@@ -1,6 +1,7 @@
 //! A chosen file that only looks like the one an open document has, since a change could have left no trace.
 //! A tab that has just read its file reads it anew (`Viewer::read_anew`). A document with work is compared
-//! with the file here first, on a worker: the same bytes bring its tab to the front, others open beside it.
+//! with the file here first, on a thread of its own: the same bytes bring its tab to the front, others open
+//! beside it.
 use super::*;
 use crate::{application::grant::Standing, store::compare};
 
@@ -10,8 +11,51 @@ const SAVE_POLL: Duration = Duration::from_millis(50);
 /// A comparison that takes longer than this says so.
 const NOTICE: Duration = Duration::from_millis(400);
 
-/// A drive that gives no answer for this long is not waited for: the file counts as another one.
+/// A drive that gives no answer for this long is not waited for: the file counts as another one. Nor is a
+/// Save that does not end: its tab stays, and nothing opens.
 const SILENT: Duration = Duration::from_secs(10);
+
+/// How many comparisons can run at once. A drive that hangs keeps its thread, so more of them are not made,
+/// and the files count as other ones.
+const MOST: usize = 8;
+
+/// Runs `work`, which reads files, on a thread of its own: on the shared executor a few silent drives would
+/// take every worker, and then no draft is written. `None` when it was not done.
+async fn apart<T: Send + 'static>(
+    executor: gpui::BackgroundExecutor,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    struct Place;
+    impl Drop for Place {
+        fn drop(&mut self) {
+            RUNNING.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    // GPUI's test scheduler does not wait for other threads.
+    #[cfg(test)]
+    if executor.dispatcher().as_test().is_some() {
+        return Some(executor.spawn(async move { work() }).await);
+    }
+    #[cfg(not(test))]
+    drop(executor);
+    let is_full = RUNNING.fetch_add(1, Ordering::Relaxed) >= MOST;
+    let place = Place;
+    if is_full {
+        log::warn!("Too many comparisons with open documents do not end");
+        return None;
+    }
+    let (tx, rx) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("evb-compare".into())
+        .spawn(move || {
+            let _place = place;
+            let _ = tx.send(work());
+        })
+        .inspect_err(|error| log::warn!("No thread for a comparison: {error}"))
+        .ok()?;
+    rx.await.ok()
+}
 
 /// How the questions to the open documents ended.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,11 +122,7 @@ pub(super) fn settle(
     let (left, step) = (given_up.clone(), steps.clone());
     #[cfg(test)]
     let gate = cx.global::<Session>().readers.take_open_gate();
-    let task = cx.background_executor().spawn(async move {
-        #[cfg(test)]
-        if let Some(gate) = gate {
-            let _ = gate.await;
-        }
+    let compared = move || {
         let mut same = Vec::new();
         for (document, generation, edits, closed) in asked {
             let goes_on = || {
@@ -99,10 +139,18 @@ pub(super) fn settle(
             }
         }
         same
-    });
+    };
     let executor = cx.background_executor().clone();
     cx.spawn(async move |cx| {
-        let mut task = task.fuse();
+        let comparing = executor.clone();
+        let task = async move {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
+            apart(comparing, compared).await.unwrap_or_default()
+        };
+        let mut task = std::pin::pin!(task.fuse());
         let same = loop {
             let before = steps.load(Ordering::Relaxed);
             futures::select_biased! {
@@ -116,6 +164,7 @@ pub(super) fn settle(
             }
         };
         let mut is_rewritten = !saves.is_empty();
+        let end = executor.now() + SILENT;
         loop {
             let is_saving = cx.update(|cx| {
                 is_rewritten |= watched.iter().any(|(document, generation)| {
@@ -127,6 +176,9 @@ pub(super) fn settle(
                 (saves.iter().chain(watched.iter().map(|watched| &watched.0)))
                     .any(|document| document.upgrade().is_some_and(|it| it.read(cx).saving))
             });
+            if is_saving && executor.now() >= end {
+                stop.stop();
+            }
             if !is_saving || stop.stopped() {
                 break;
             }
@@ -258,5 +310,80 @@ pub(crate) fn cannot_read_again(path: &Path, cx: &mut App) {
         if is_told {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pilot_edit::NoteDraft;
+    use std::sync::mpsc;
+
+    #[test]
+    fn silent_drives_leave_the_workers_to_the_drafts() {
+        const PAGE: crate::layout::PageBox = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let root = crate::store::testing::scratch("silent-drives");
+        let book = root.join("book.pdf");
+        std::fs::write(&book, "%PDF-1.4\n").unwrap();
+        let revision = crate::engine::file_revision(&book).unwrap();
+        let store = Store::open(&root.join("store")).unwrap();
+        let mut edits = PilotEdit::new(book, Some(store));
+        edits.import(vec![], &revision).unwrap();
+        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        note.text = "Unsaved".into();
+        edits.accept_sticky(note).unwrap();
+
+        // Two workers on a computer with two cores, and a silent drive for each.
+        let dispatcher = Arc::new(gpui::ThreadedDispatcher::new());
+        let executor = gpui::BackgroundExecutor::new(dispatcher);
+        let workers = std::thread::available_parallelism().map_or(2, |count| count.get().max(2));
+        let (begun, begins) = mpsc::channel();
+        let hang = || {
+            let (end, ended) = mpsc::channel::<()>();
+            let begun = begun.clone();
+            let work = move || {
+                let _ = begun.send(());
+                let _ = ended.recv();
+            };
+            (end, executor.spawn(apart(executor.clone(), work)))
+        };
+        let silent: Vec<_> = (0..workers.max(MOST)).map(|_| hang()).collect();
+        for _ in 0..workers.min(MOST) {
+            begins.recv_timeout(Duration::from_secs(20)).unwrap();
+        }
+        let (written, writes) = mpsc::channel();
+        let draft = executor.spawn(async move {
+            let permit = Arc::new(());
+            let stored =
+                edits.store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit));
+            written.send(stored.map(|_| ())).unwrap();
+        });
+        let done = writes.recv_timeout(Duration::from_secs(10));
+        assert_eq!(done, Ok(Ok(())), "the draft waits for the silent drives");
+        // One more is not made.
+        assert_eq!(
+            futures::executor::block_on(apart(executor.clone(), || 1)),
+            None
+        );
+        for (end, task) in silent {
+            drop(end);
+            futures::executor::block_on(task);
+        }
+        futures::executor::block_on(draft);
+        // The places are free again.
+        let mut again = None;
+        for _ in 0..200 {
+            again = futures::executor::block_on(apart(executor.clone(), || 1));
+            if again.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(again, Some(1));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
