@@ -2491,11 +2491,14 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let Ok(grant) = crate::application::grant::Grant::acquire(path.to_owned()) else {
+            return false;
+        };
         let tab = self.model.tabs().into_iter().find(|tab| {
             self.tabs[tab]
                 .read(cx)
                 .owner()
-                .is_some_and(|owner| owner.read(cx).holds_file(path))
+                .is_some_and(|owner| owner.read(cx).shows(&grant))
         });
         let Some(tab) = tab else {
             return false;

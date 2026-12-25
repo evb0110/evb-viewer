@@ -790,7 +790,8 @@ impl Viewer {
             return shared.read(cx).shows(grant);
         }
         if let Some(cold) = &self.tab.cold {
-            return crate::store::fsio::same_file(&cold.path, &grant.path);
+            // It reads the file as it is now when it wakes.
+            return grant.names(&cold.path);
         }
         !self.tab.settled
             && self
@@ -798,9 +799,7 @@ impl Viewer {
                 .restoring
                 .as_ref()
                 .and_then(|tab| tab.source_ref.as_deref())
-                .is_some_and(|path| {
-                    crate::store::fsio::same_file(std::path::Path::new(path), &grant.path)
-                })
+                .is_some_and(|path| grant.names(std::path::Path::new(path)))
     }
 
     pub fn settled(&self) -> bool {
@@ -1212,12 +1211,7 @@ impl Viewer {
                 .tab
                 .shared
                 .clone()
-                .or_else(|| {
-                    // A linked view can still show the old version.
-                    (!replaced)
-                        .then(|| document::find(&grant, from_disk, cx))
-                        .flatten()
-                })
+                .or_else(|| document::find(&grant, from_disk, cx))
                 .unwrap_or_else(|| {
                     let edits = document.edits.clone();
                     let revision = document.revision.to_string();

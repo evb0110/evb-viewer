@@ -448,21 +448,32 @@ impl SharedDocument {
         .detach();
     }
 
-    /// Whether `grant` names this document: the file it opened, even if renamed since, or the one it
-    /// saves to.
+    /// Whether the chosen file is this document's: the version it opened or last saved, even if renamed
+    /// since. What another document or program wrote there meanwhile is another document. The one owner of
+    /// this question for every open.
     pub fn shows(&self, grant: &Grant) -> bool {
         if !self.published_destination {
             return false;
         }
-        match &self.grant {
-            Some(own) => own.same_document(grant),
-            None => grant.names(&self.destination),
+        let opened = self
+            .grant
+            .as_ref()
+            .map(|own| (own.path.as_path(), own.version()));
+        let saved = self
+            .version()
+            .map(|version| (self.destination.as_path(), version));
+        let mut known = opened.into_iter().chain(saved).peekable();
+        if known.peek().is_none() {
+            // No view has opened the file yet.
+            return grant.names(&self.destination);
         }
+        known.any(|(path, version)| grant.is_version(path, version))
     }
 
-    /// A view that attaches late can still hold the file a Save As left behind.
+    /// A view that attaches late can still hold the file a Save As left behind, or one another program
+    /// wrote since.
     pub fn adopt_grant(&mut self, grant: &Grant) {
-        if self.published_destination && self.grant.is_none() && grant.names(&self.destination) {
+        if self.grant.is_none() && self.shows(grant) {
             self.grant = Some(grant.clone());
             if let Some(on_disk) = &mut self.scan.on_disk {
                 on_disk

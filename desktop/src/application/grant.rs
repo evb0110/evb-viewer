@@ -52,6 +52,7 @@ impl Grant {
         &self.version
     }
 
+    /// Whether both name one file, whatever its version.
     pub fn same_document(&self, other: &Grant) -> bool {
         if self.source.ino == 0 || other.source.ino == 0 {
             return self.path == other.path;
@@ -59,7 +60,39 @@ impl Grant {
         (self.source.dev, self.source.ino) == (other.source.dev, other.source.ino)
     }
 
-    /// Match an unpinned destination against the file selected by this grant.
+    /// Whether this file is the `version` (a witness or an `approval`) that was last seen at `path`: the
+    /// same file, whatever its name is now, and unchanged since. A volume without stable file ids proves
+    /// that by the name, size and times.
+    pub fn is_version(&self, path: &Path, version: &str) -> bool {
+        let fact = self.source.fact();
+        let known = witness::approved_fact(version).unwrap_or(version);
+        if self.source.ino != 0 && witness::same(Some(&fact), Some(known)) {
+            return true;
+        }
+        witness::same_version(Some(&fact), Some(known))
+            && self.is_at(path)
+            && (self.source.ino == 0
+                || witness::file_id(known).is_none()
+                || witness::same_change(&self.version, version)
+                || self.is_renumbered())
+    }
+
+    /// Whether this file was chosen under the name `path`, spelled another way or through a link.
+    fn is_at(&self, path: &Path) -> bool {
+        self.path == path
+            || matches!(
+                (fs::canonicalize(&self.path), fs::canonicalize(path)),
+                (Ok(own), Ok(other)) if own == other
+            )
+    }
+
+    /// Whether the volume gives the unchanged file another id each time it is asked.
+    fn is_renumbered(&self) -> bool {
+        let now = witness::path_fact(&self.path).ok().flatten();
+        witness::renumbered(now.as_deref(), Some(&self.source.fact()))
+    }
+
+    /// Match an unpinned destination against the file selected by this grant, whatever its version.
     pub fn names(&self, path: &Path) -> bool {
         witness::path_stat(path).ok().flatten().is_some_and(|stat| {
             if self.source.ino == 0 || stat.ino == 0 {
@@ -136,15 +169,81 @@ mod tests {
         let alias = dir.join("alias.pdf");
         fs::hard_link(&path, &alias).unwrap();
         let grant = Grant::acquire(path.clone()).unwrap();
-        assert!(grant.same_document(&Grant::acquire(alias).unwrap()));
+        assert!(
+            Grant::acquire(alias.clone())
+                .unwrap()
+                .is_version(&path, grant.version())
+        );
         grant.recheck().unwrap();
         fs::remove_file(&path).unwrap();
         fs::write(&path, b"other").unwrap();
         let replacement = Grant::acquire(path).unwrap();
-        assert!(!grant.same_document(&replacement));
+        assert!(!replacement.is_version(&grant.path, grant.version()));
         assert_eq!(grant.recheck().unwrap_err().code, "revision");
         assert!(Grant::acquire(dir.clone()).is_err());
         drop((grant, replacement));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A network drive can number no file, or number one file anew each time.
+    #[test]
+    fn without_stable_file_ids_the_name_size_and_times_tell_a_version() {
+        let dir = crate::store::testing::scratch("grant-without-ids");
+        let (path, other) = (dir.join("sample.pdf"), dir.join("other.pdf"));
+        fs::write(&path, b"first").unwrap();
+        fs::write(&other, b"other").unwrap();
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        let file = File::options().write(true).open(&other).unwrap();
+        file.set_modified(time).unwrap();
+        drop(file);
+        let numbered = |path: &Path, ino: u64| {
+            let mut grant = Grant::acquire(path.to_owned()).unwrap();
+            grant.source.ino = ino;
+            grant.version = witness::approval_of(&grant.handle, &grant.source);
+            grant
+        };
+        let seen = numbered(&path, 0);
+        // The baseline of a Save names no last change.
+        for version in [seen.version().to_owned(), seen.fact()] {
+            assert!(numbered(&path, 0).is_version(&path, &version));
+            assert!(numbered(&dir.join(".").join("sample.pdf"), 0).is_version(&path, &version));
+            // Another file of the same size and time.
+            assert!(!numbered(&other, 0).is_version(&path, &version));
+        }
+        let (first, second) = (numbered(&path, 7), numbered(&path, 8));
+        assert!(second.is_version(&path, first.version()));
+        assert!(
+            second.is_version(&path, &first.fact()),
+            "numbered anew each time"
+        );
+        assert!(!numbered(&other, 8).is_version(&path, first.version()));
+
+        fs::write(&path, b"longer than before").unwrap();
+        for ino in [0, 7, 8] {
+            assert!(!numbered(&path, ino).is_version(&path, seen.version()));
+            assert!(!numbered(&path, ino).is_version(&path, first.version()));
+        }
+        drop((seen, first, second));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A disk with stable ids: the same size and time do not make another file the same one.
+    #[test]
+    fn a_replacement_of_the_same_size_and_time_is_another_version() {
+        let dir = crate::store::testing::scratch("grant-same-size-and-time");
+        let (path, other) = (dir.join("sample.pdf"), dir.join("other.pdf"));
+        fs::write(&path, b"first").unwrap();
+        let opened = Grant::acquire(path.clone()).unwrap();
+        fs::write(&other, b"other").unwrap();
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        let file = File::options().write(true).open(&other).unwrap();
+        file.set_modified(time).unwrap();
+        drop(file);
+        fs::rename(&other, &path).unwrap();
+        let now = Grant::acquire(path.clone()).unwrap();
+        assert!(!now.is_version(&path, opened.version()));
+        assert!(!now.is_version(&path, &opened.fact()));
+        drop((opened, now));
         fs::remove_dir_all(dir).unwrap();
     }
 }
