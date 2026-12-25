@@ -590,7 +590,7 @@ impl RenderOnce for Dialog {
                 ),
                 ButtonKind::Danger => (
                     theme.error,
-                    color(palette.primary_fg),
+                    color(palette.text_inverted),
                     theme.error,
                     theme.error.opacity(0.9),
                 ),

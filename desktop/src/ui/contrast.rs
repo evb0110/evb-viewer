@@ -47,9 +47,22 @@ pub fn on_fill(color: Hsla) -> Hsla {
     }
 }
 
+/// The ink on a control filled with a status colour: `color`, unless a contrast theme names its own.
+pub fn on_status(color: Hsla) -> Hsla {
+    match ACTIVE.get() {
+        Some(colors) => rgba(colors.palette().text_inverted).into(),
+        None => color,
+    }
+}
+
 /// Draw with the colours of a contrast theme, or with the app's own again.
 pub fn set(colors: Option<SystemColors>, cx: &mut App) {
     if ACTIVE.replace(colors) != colors {
+        // The library's own colours come back only when it loads its theme again.
+        if cx.has_global::<gpui_component::Theme>() {
+            let mode = gpui_component::Theme::global(cx).mode;
+            gpui_component::Theme::change(mode, None, cx);
+        }
         super::sync(cx);
         cx.refresh_windows();
     }
@@ -91,6 +104,19 @@ fn ratio(a: u32, b: u32) -> f32 {
     a.max(b) / a.min(b)
 }
 
+/// `own` as the ink on `fill` when it is readable there, else black or white.
+fn ink_on(fill: u32, own: u32) -> u32 {
+    const BLACK: u32 = 0x000000ff;
+    const WHITE: u32 = 0xffffffff;
+    if ratio(own, fill) >= 4.5 {
+        own
+    } else if ratio(BLACK, fill) >= ratio(WHITE, fill) {
+        BLACK
+    } else {
+        WHITE
+    }
+}
+
 impl SystemColors {
     fn is_dark(self) -> bool {
         luminance(self.window) < luminance(self.text)
@@ -109,13 +135,13 @@ impl SystemColors {
         let Self {
             window, text, gray, ..
         } = self;
-        // A person may choose a highlight that only works as a fill. It is also an ink here.
-        let (accent, on_accent) = if ratio(self.highlight, window) >= 3. {
-            (self.highlight, self.highlight_text)
-        } else {
-            (text, window)
-        };
         let (hover, selected, strong) = (self.tint(0.08), self.tint(0.12), self.tint(0.3));
+        // A person may choose a highlight that only works as a fill. It is also an ink here.
+        let (accent, on_accent) = if ratio(self.highlight, selected) >= 4.5 {
+            (self.highlight, ink_on(self.highlight, self.highlight_text))
+        } else {
+            (text, ink_on(text, window))
+        };
         Palette {
             bg: window,
             bg_elevated: window,
@@ -128,7 +154,8 @@ impl SystemColors {
             text_muted: text,
             text_dimmed: text,
             text_highlighted: text,
-            text_inverted: window,
+            // Also the ink on a status colour, which is the text colour here.
+            text_inverted: ink_on(text, window),
             border: text,
             border_accented: text,
             border_inverted: text,
@@ -265,13 +292,15 @@ pub(crate) mod tests {
 
     pub(crate) const AQUATIC: SystemColors =
         theme(0x202020ff, 0xffffffff, 0xa6a6a6ff, 0x8ee3f0ff, 0x263b50ff);
-    /// The themes Windows 11 comes with, and one whose highlight is no ink.
-    const THEMES: [SystemColors; 5] = [
+    /// The themes Windows 11 comes with, one whose highlight is no ink, and two with a grey one.
+    const THEMES: [SystemColors; 7] = [
         AQUATIC,
         theme(0xfffaefff, 0x3d3d3dff, 0x676767ff, 0x903909ff, 0xfff5e3ff),
         theme(0x2d3236ff, 0xffffffff, 0xa6a6a6ff, 0xa1bfdeff, 0x212d3bff),
         theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0xd6b4fdff, 0x2b2b2bff),
         theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0x000080ff, 0xffffffff),
+        theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0xa0a0a0ff, 0xffffffff),
+        theme(0xffffffff, 0x000000ff, 0x595959ff, 0x606060ff, 0x000000ff),
     ];
 
     fn hex(color: Hsla) -> u32 {
@@ -286,6 +315,16 @@ pub(crate) mod tests {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
             let own = [false, true].map(Theme::new);
+            let danger = |cx: &App| {
+                let library = gpui_component::Theme::global(cx);
+                [
+                    library.danger,
+                    library.danger_foreground,
+                    library.button_danger_foreground,
+                ]
+                .map(hex)
+            };
+            let own_danger = danger(cx);
             for colors in THEMES {
                 set(Some(colors), cx);
                 for dark in [false, true] {
@@ -300,10 +339,20 @@ pub(crate) mod tests {
                 let library = gpui_component::Theme::global(cx);
                 assert_eq!(hex(library.background), colors.window);
                 assert_eq!(library.mode.is_dark(), colors.is_dark());
+                let [fill, inks @ ..] = danger(cx);
+                for ink in inks {
+                    assert!(ratio(ink, fill) >= 4.5, "danger of {colors:x?}");
+                }
             }
             set(None, cx);
             assert_eq!([false, true].map(Theme::new), own);
             assert!(!gpui_component::Theme::global(cx).mode.is_dark());
+            assert_eq!(danger(cx), own_danger);
+            // Also when the contrast theme was as light as the app.
+            set(Some(THEMES[1]), cx);
+            assert!(!gpui_component::Theme::global(cx).mode.is_dark());
+            set(None, cx);
+            assert_eq!(danger(cx), own_danger);
         });
     }
 
@@ -323,8 +372,8 @@ pub(crate) mod tests {
                 assert!(ratio(p.primary, surface) >= 4.5, "accent of {colors:x?}");
             }
             // Filled controls: the main button, and one filled with a status colour.
-            for fill in [p.primary, p.error] {
-                assert!(ratio(p.primary_fg, fill) >= 4.5, "fill of {colors:x?}");
+            for (fill, ink) in [(p.primary, p.primary_fg), (p.error, p.text_inverted)] {
+                assert!(ratio(ink, fill) >= 4.5, "fill of {colors:x?}");
             }
             assert!(ratio(p.toolbar_control_disabled_fg, p.bg) >= 4.5);
         }

@@ -349,8 +349,8 @@ fn sync(cx: &mut App) {
         theme.overlay = colors.scrim;
         theme.danger = colors.error;
         if contrast::active() {
-            theme.danger_foreground = hsla(palette.primary_fg);
-            theme.button_danger_foreground = hsla(palette.primary_fg);
+            theme.danger_foreground = hsla(palette.text_inverted);
+            theme.button_danger_foreground = hsla(palette.text_inverted);
         }
         theme.warning = hsla(palette.warning);
         theme.info = colors.info;
