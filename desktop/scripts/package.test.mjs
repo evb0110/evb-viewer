@@ -285,7 +285,7 @@ test('a signed EVB Viewer comes only from the protected stable workflow', () => 
 
 test('a private feed drill never shares a version or a build with a release', () => {
     const stable = (patch) => packagePlan({ identity: 'stable', platform: 'win32', arch: 'x64', env: {}, ...patch });
-    const drill = { version: '0.1.60001', unsigned: true, drill: true };
+    const drill = { version: '999.0.1', unsigned: true, drill: true };
     for (const [platform, arch] of targets) {
         const plan = stable({ ...drill, platform, arch });
         assert.equal(plan.expected.rehearsal, true);
@@ -299,7 +299,7 @@ test('a private feed drill never shares a version or a build with a release', ()
         { ...drill, drill: false },
         { ...drill, unsigned: false },
         { ...drill, version: '0.1.638' },
-        { ...drill, version: '0.1.65536' },
+        { ...drill, version: '999.0.65536' },
         { ...drill, identity: 'next' },
     ]) {
         assert.throws(() => stable(patch));

@@ -105,7 +105,9 @@ describe.skipIf(process.platform === 'win32')('a release reaches users last', ()
         const result = await runStep(promote, { EVB_RELEASE_CHANNEL: 'stable' }, current, '*edit*');
         expect(result.status).toBe(1);
         expect(result.output).toContain('tag=v0.2.0');
-        expect((await runStep(promote, { EVB_RELEASE_CHANNEL: 'stable' }, current)).calls).toEqual(['gh release edit v0.2.0 --draft=false']);
+        expect((await runStep(promote, { EVB_RELEASE_CHANNEL: 'stable' }, current)).calls).toEqual([
+            'gh release edit v0.2.0 --draft=false',
+        ]);
         expect((await runStep(promote, { EVB_RELEASE_CHANNEL: 'nightly' }, current)).calls).toEqual([
             'gh release edit v0.2.0 --draft=false --prerelease --latest=false',
         ]);

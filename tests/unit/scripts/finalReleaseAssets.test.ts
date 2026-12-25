@@ -54,10 +54,14 @@ async function check(files: TFiles, version = stable, env: Record<string, string
     const directory = await mkdtemp(join(tmpdir(), 'evb-final-assets-'));
     directories.push(directory);
     await Promise.all([...files].map(([name, content]) => writeFile(join(directory, name), content)));
-    const { status, stderr } = spawnSync(process.execPath, ['scripts/release/assert-final-release-assets.mjs', directory, version, 'true'], {
-        encoding: 'utf8',
-        env: { EVB_RELEASE_CHANNEL: version.includes('-nightly.') ? 'nightly' : 'stable', ...env },
-    });
+    const { status, stderr } = spawnSync(
+        process.execPath,
+        ['scripts/release/assert-final-release-assets.mjs', directory, version, 'true'],
+        {
+            encoding: 'utf8',
+            env: { EVB_RELEASE_CHANNEL: version.includes('-nightly.') ? 'nightly' : 'stable', ...env },
+        },
+    );
     return { status, stderr };
 }
 

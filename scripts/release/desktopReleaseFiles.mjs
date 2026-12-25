@@ -112,7 +112,9 @@ export function readDesktopFeed(name, text, version, app) {
         throw new Error(`${name} is for version ${top.get('version')}, not ${version}`);
     }
     const prefix = `EVB-Viewer-${version}-`;
-    const wanted = windows ? [`${prefix}${windows}-setup.exe`] : [`${prefix}arm64.zip`, ...(app === 'electron' ? [`${prefix}arm64.dmg`] : [])];
+    const wanted = windows
+        ? [`${prefix}${windows}-setup.exe`]
+        : [`${prefix}arm64.zip`, ...(app === 'electron' ? [`${prefix}arm64.dmg`] : [])];
     if (top.get('path') !== wanted[0] || entries.map((entry) => entry.get('url')).join('\n') !== wanted.join('\n')) {
         throw new Error(`${name} must list only ${wanted.join(' and ')} in files[], and ${wanted[0]} in path`);
     }

@@ -9,7 +9,11 @@ import { verifyUpdateDelivery } from '@scripts/release/verify-update-delivery.mj
 
 const tag = 'v0.2.0';
 const setup = 'EVB-Viewer-0.2.0-x64-setup.exe';
-type TAnswer = { status?: number; body?: Buffer; cut?: boolean };
+interface IAnswer {
+    status?: number;
+    body?: Buffer;
+    cut?: boolean;
+}
 
 function feed(name: string, bytes: Buffer, floor = true) {
     const sha512 = createHash('sha512').update(bytes).digest('base64');
@@ -36,14 +40,19 @@ function nativeRelease() {
 /** GitHub, the mirror and the website on loopback. Like the real mirror, its HEAD answer has no length. */
 async function startSources() {
     const files = nativeRelease();
-    const answers = new Map<string, TAnswer[]>();
+    const answers = new Map<string, IAnswer[]>();
     let latest: unknown = { release: { tag }, assets: [] };
     const requests: string[] = [];
     const server = createServer((request, response) => {
         const path = request.url ?? '';
         requests.push(`${request.method} ${path}`);
         const [, source = '', , name = ''] = path.split('/');
-        const known = source === 'website' ? Buffer.from(JSON.stringify(latest)) : name === 'release-shared-build.tar' && source === 'mirror' ? undefined : files.get(name);
+        const known =
+            source === 'website'
+                ? Buffer.from(JSON.stringify(latest))
+                : name === 'release-shared-build.tar' && source === 'mirror'
+                  ? undefined
+                  : files.get(name);
         const queued = answers.get(`${source} ${name}`);
         const answer = (queued && queued.length > 1 ? queued.shift() : queued?.[0]) ?? {};
         const body = answer.body ?? known;
@@ -73,7 +82,7 @@ async function startSources() {
     return {
         requests,
         setLatest: (value: unknown) => (latest = value),
-        answer: (source: 'github' | 'mirror' | 'website', name: string, ...list: TAnswer[]) => answers.set(`${source} ${name}`, list),
+        answer: (source: 'github' | 'mirror' | 'website', name: string, ...list: IAnswer[]) => answers.set(`${source} ${name}`, list),
         check: (stage: 'before' | 'after') =>
             verifyUpdateDelivery({
                 stage,
@@ -120,7 +129,7 @@ describe('what installed apps download', () => {
         await expect(sources.check('before')).resolves.toBeUndefined();
     });
 
-    it.each<[string, string, TAnswer, string]>([
+    it.each<[string, string, IAnswer, string]>([
         ['a missing package', setup, { status: 404 }, 'HTTP 404'],
         ['other bytes of the same size', setup, { body: Buffer.from('bytes of x64-setup.exX') }, 'sha512'],
         ['a missing feed', 'latest-win-arm64.yml', { status: 404 }, 'HTTP 404'],
@@ -149,7 +158,7 @@ describe('what installed apps download', () => {
         expect(log.join('\n')).toContain('::notice::The website offers v0.1.637, not v0.2.0');
     });
 
-    it.each<[string, TAnswer, string]>([
+    it.each<[string, IAnswer, string]>([
         ['no release', { status: 503 }, 'HTTP 503'],
         ['more than installed apps read', { body: Buffer.alloc(16 * 1024 + 1, 0x20) }, '16384'],
         ['no stable release', { body: Buffer.from('{"release":{"tag":"v0.2.1-nightly.20261226.1"}}') }, 'no Stable release'],

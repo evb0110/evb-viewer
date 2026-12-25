@@ -51,7 +51,9 @@ function mirror(live: string, tags: string[]) {
         failDeletes: false,
         send: async (command: unknown) => {
             if (command instanceof ListObjectsV2Command) {
-                return { Contents: [...objects.keys()].filter((key) => key.startsWith(command.input.Prefix ?? '')).map((Key) => ({ Key })) };
+                return {
+                    Contents: [...objects.keys()].filter((key) => key.startsWith(command.input.Prefix ?? '')).map((Key) => ({ Key })),
+                };
             }
             if (command instanceof PutObjectCommand) {
                 return put(command.input.Key!, await bytesOf(command.input.Body), command.input.Metadata);
