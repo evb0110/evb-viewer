@@ -529,8 +529,9 @@ pub(crate) fn merge_profile(from: &Path, profile: &Path) -> io::Result<Merged> {
     let files: [(&str, SyncImporter); 8] = [
         ("settings.json", import_settings),
         ("settings.json", import_next_settings),
-        (recent::FILE, import_all_recent_files),
+        // First the check: reading the lists moves a damaged older one aside.
         (recent::OLDER_FILE, check_older_recent_files),
+        (recent::FILE, import_all_recent_files),
         (scan::preferences::FILE_NAME, import_scan_cleanup),
         (scan::preferences::FILE_NAME, import_scan_documents),
         ("assistant/providers.json", import_assistant_providers),
