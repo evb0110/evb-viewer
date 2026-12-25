@@ -1,0 +1,56 @@
+desktop/src/workspace/document_pages.rs
+  s_1f15482e47b125::t_a2f9ffc3dad837 978-1009
+desktop/src/workspace/session/tests.rs
+  s_1f15482e47b125::t_e4b464c198a21d 14,2640-2641,2675,2694-2700,2708,2732,2738,2744,2764,2767-2768,2790,7353-7356,7441-7444,7464-7467
+docs/gpui-next-parity.md
+  s_1f15482e47b125::t_e0b6cf7e04394c 529
+desktop/src/workspace/document.rs
+  s_1f15482e47b125::t_bcaae7c297dced 156-159,922-933,973-979,988-989,997,1003,1012-1018,1022-1023,1035,1044,1064
+  s_1f15482e47b125::t_96713b9fe1939a 934-940
+desktop/src/pilot_edit/tests.rs
+  s_1f15482e47b125::t_f36510d5584698 1758
+desktop/src/store/tests.rs
+  s_1f15482e47b125::t_a2f9ffc3dad837 2422-2449
+  s_1f15482e47b125::t_41fd33624a75bb 2337-2338,2353-2359,2366,2372-2393
+  s_1f15482e47b125::t_53dea03a8ea85e 2296-2336,2339-2352,2360-2365,2367-2371,2396-2421,2450-2473
+desktop/src/store/installed/space.rs
+  ai_agent 9-12,16-19
+desktop/src/store/directory.rs
+  s_1f15482e47b125::t_4140e24b1336cc 29,247-248,288,521-524,552-565,573-583,2439,2454
+  s_1f15482e47b125::t_41fd33624a75bb 586,588-589,598,603,609-616
+  s_1f15482e47b125::t_d68bffcda66338 249-251,289,509,566-571,584-585,587,590-597,599-602,604-608,617-645,774-775,786,1052,2391
+desktop/src/viewport/controls.rs
+  s_1f15482e47b125::t_bcaae7c297dced 1064-1065
+  s_1f15482e47b125::t_96713b9fe1939a 1066
+desktop/src/store/witness.rs
+  s_1f15482e47b125::t_f36510d5584698 558
+  s_1f15482e47b125::t_d68bffcda66338 95
+desktop/src/workspace/window.rs
+  s_1f15482e47b125::t_d05c225acb7615 4237-4243
+  s_1f15482e47b125::t_96713b9fe1939a 3684-3689
+  s_1f15482e47b125::t_071380b1ae0fa9 4233-4234,4236,4244-4245,4249,4282-4285
+desktop/src/workspace/session/tests/update_restart.rs
+  ai_agent 1-722
+desktop/src/pilot_edit.rs
+  s_1f15482e47b125::t_bcaae7c297dced 2533,2537-2538,2541,2548-2549,2551-2554,2560-2569,2575
+  s_1f15482e47b125::t_4140e24b1336cc 2536,2539-2540,2542-2547,2550,2555-2559
+desktop/src/workspace/session.rs
+  s_1f15482e47b125::t_bcaae7c297dced 728,740,744-750,753,2150
+  s_1f15482e47b125::t_96713b9fe1939a 729-739,741-743,752,754-755,772-776,778,780,782,787,792-795,2012,2014-2015,2140-2149,2151-2173,2194-2206,2211-2213
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "6b3a98cfff648a5c5e83bd1b5b671f8bc23fb12d",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
