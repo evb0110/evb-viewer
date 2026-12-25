@@ -25,6 +25,29 @@ fn long_pasted_note_round_trips_in_a_single_pdf_text_string() {
 }
 
 #[test]
+fn formatted_text_stays_with_the_same_text_and_goes_with_another() {
+    let same = "first line\nsecond line";
+    let other = "first line\nanother line";
+    for (contents, text, kept) in [
+        (Some(Object::string_literal("first line\rsecond line")), same, true),
+        (Some(Object::string_literal("first line\r\nsecond line")), same, true),
+        (Some(Object::string_literal("first line\nsecond line")), other, false),
+        (Some(Object::string_literal("first line")), "", false),
+        (Some(Object::Reference((9, 0))), other, true),
+        (None, "", true),
+        (None, other, false),
+    ] {
+        let mut dict = dictionary! { "RC" => Object::string_literal("<p>formatted</p>") };
+        if let Some(contents) = contents.clone() {
+            dict.set("Contents", contents);
+        }
+        set_annotation_dict_contents(&mut dict, text, "D:20260609123456Z");
+        assert_eq!(dict.has(b"RC"), kept, "{contents:?} -> {text:?}");
+        assert_eq!(pdf_string_to_text(dict.get(b"Contents").unwrap()).as_deref(), Some(text));
+    }
+}
+
+#[test]
 fn updates_note_text_on_target_and_popup() {
     let mut document = Document::with_version("1.7");
     let popup_id = document.add_object(dictionary! {
@@ -2445,9 +2468,10 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
     assert_unowned_keys_unchanged(
         &before,
         after,
-        &[b"Rect", b"Contents", b"M", b"Rotate", b"DA", b"AP", b"EVBTextGeometry"],
+        &[b"Rect", b"Contents", b"RC", b"M", b"Rotate", b"DA", b"AP", b"EVBTextGeometry"],
     )
     .unwrap();
+    assert!(!after.has(b"RC"), "it still held the old text");
     assert_eq!(pdf_string_to_text(after.get(b"T").unwrap()).as_deref(), Some("Foreign author"));
     assert_eq!(
         pdf_string_to_text(after.get(b"CreationDate").unwrap()).as_deref(),
