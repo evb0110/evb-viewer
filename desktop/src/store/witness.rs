@@ -116,11 +116,13 @@ pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
 
 /// What `read` finds in the file at `path`, given its length. `None` where the file changes while it is read, or
 /// the path names another one by then: who deletes a file by its bytes must keep it. A sync program can mark a
-/// file without changing it, so where only the time of the last change moved, it is read once more.
-pub fn read_unchanged<T>(
+/// file without changing it, so where only the time of the last change moved, it is read once more. Where that time
+/// is not told, two reads must find the same: the clock of such a volume can miss a write during the first.
+pub fn read_unchanged<T: PartialEq>(
     path: &Path,
     mut read: impl FnMut(&mut File, u64) -> io::Result<T>,
 ) -> io::Result<Option<T>> {
+    let mut first = None;
     for _ in 0..2 {
         let mut file = File::open(path)?;
         let before = stat(&file)?;
@@ -129,7 +131,10 @@ pub fn read_unchanged<T>(
         super::drill::point("content-read")?;
         let now = approval(path)?;
         if approval_of_file(&file)? == approved && now.as_ref() == Some(&approved) {
-            return Ok(Some(found));
+            if tells_last_change(&approved) || first.as_ref() == Some(&found) {
+                return Ok(Some(found));
+            }
+            first = Some(found);
         }
         if now.as_deref().and_then(approved_fact) != approved_fact(&approved) {
             break;

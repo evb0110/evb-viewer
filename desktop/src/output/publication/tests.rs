@@ -914,6 +914,27 @@ fn a_replaced_file_written_during_its_check_is_kept() {
     }
 }
 
+/// The same where the volume tells no last change, and its clock did not move: a second read finds the write.
+#[test]
+fn a_write_no_time_tells_during_a_check_is_found_by_the_second_read() {
+    let b = Batch::new();
+    let path = b.path("book.docx");
+    fs::write(&path, b"approved").unwrap();
+    let content = witness::content_of_path(&path, 8).unwrap();
+    testing::on("change-time", || Err(io::Error::other(drill::Forced)));
+    assert!(holds(&path, Some(&content)));
+    let (target, mut is_written) = (path.clone(), false);
+    testing::on("content-read", move || {
+        if std::mem::replace(&mut is_written, true) {
+            return Ok(());
+        }
+        change_unseen(&target, b"other's!")
+    });
+    assert!(!holds(&path, Some(&content)));
+    testing::clear();
+    assert_eq!(fs::read(&path).unwrap(), b"other's!");
+}
+
 /// Another program writes into the staged export while its bytes are checked.
 #[test]
 fn a_staged_export_written_during_its_check_is_not_removed() {
