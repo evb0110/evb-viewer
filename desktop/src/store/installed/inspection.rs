@@ -5,10 +5,9 @@ use super::left_out::Notice;
 use crate::{
     pilot_edit::recovery,
     store::{
-        drill, fsio, lease,
+        drill, fsio,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, PendingPublish},
-        publication::{self, Destination, Original},
-        replace, signed, witness,
+        publication, replace, signed, witness,
     },
     workspace::checkpoint::{Stored, WORKSPACES_DIR},
 };
@@ -236,21 +235,6 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
     Ok(())
 }
 
-/// The bytes the baseline of a document without a working copy names, as `DocumentDirectory` knows them. Opening
-/// the directory to ask it may already repair files.
-fn opened_bytes(dir: &Path, manifest: &manifest::Manifest) -> Option<Original> {
-    if let Some(content) = manifest.opened_content() {
-        return Some(Original::Content(content.into()));
-    }
-    let copy = manifest
-        .history
-        .iter()
-        .filter_map(|revision| revision.as_file())
-        .find(|copy| witness::same(copy.witness.as_deref(), manifest.baseline.as_deref()))?;
-    let lease = lease::Leases::default().acquire(dir, &copy.file, copy.length);
-    Some(Original::Copy(lease))
-}
-
 pub(super) fn document(dir: &Path) -> io::Result<()> {
     let names = files(dir)?;
     for name in &names {
@@ -305,14 +289,13 @@ pub(super) fn document(dir: &Path) -> io::Result<()> {
         let current = manifest.current.as_ref();
         if current.is_none() {
             let path = destination.ok_or_else(|| fsio::invalid("draft has no source"))?;
-            let baseline = manifest.baseline.as_deref().unwrap_or_default();
-            match publication::judge(path, baseline, opened_bytes(dir, &manifest))? {
-                // A PDF nobody could compare still shows the draft; only a Save refuses to replace it.
-                Destination::Same(_) | Destination::Unproven => {}
-                // The pages here are another file's. Only `PilotEdit::recover` decides whether the edits
-                // fit them; when they do not, it leaves the directory as it is.
-                Destination::Other => return Ok(()),
-                Destination::Missing => return Err(fsio::invalid("draft source is missing")),
+            // Reading all of it could hold up the first window, so nothing is compared here.
+            fs::File::open(path)?;
+            let fact = witness::path_fact(path)?;
+            if !witness::same_version(fact.as_deref(), manifest.baseline.as_deref()) {
+                // The pages can be another file's. Only `PilotEdit::recover` decides whether the edits fit
+                // them; when they do not, it leaves the directory as it is.
+                return Ok(());
             }
         }
         let view = current.map(|revision| dir.join(&revision.file));

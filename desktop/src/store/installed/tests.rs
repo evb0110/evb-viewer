@@ -93,11 +93,19 @@ impl Copy {
         assert_eq!(files_in(&dir), before);
     }
 
+    /// What the start refuses. It must not compare a PDF: a large one would hold up the first window.
+    fn refused_without_comparing(&self) -> BTreeSet<String> {
+        hooks::on("content-read", || Err(io::Error::other("compared")));
+        let (refused, _) = self.start().unwrap();
+        hooks::clear();
+        refused
+    }
+
     /// The start does not refuse the document and changes none of its files.
     fn accepts_unchanged(&self, id: &str) {
         let dir = self.root.join("documents").join(id);
         let before = files_in(&dir);
-        let (refused, _) = self.start().unwrap();
+        let refused = self.refused_without_comparing();
         assert!(refused.is_empty(), "{refused:?}");
         assert_eq!(files_in(&dir), before);
     }
@@ -597,7 +605,7 @@ fn baseline_in(dir: &Path) -> Option<String> {
 
 /// The start accepts the store, and the draft comes back. Tells whether its file counts as changed.
 fn recover_draft(copy: &Copy, source: &Path) -> bool {
-    let (refused, _) = copy.start().unwrap();
+    let refused = copy.refused_without_comparing();
     assert!(refused.is_empty(), "{refused:?}");
     let store = Store {
         root: copy.root.clone(),
@@ -616,7 +624,7 @@ fn recover_draft(copy: &Copy, source: &Path) -> bool {
 fn draft_stays_stored(copy: &Copy, source: &Path, case: &str) {
     let dir = copy.root.join("documents/moved");
     let before = (files_in(&dir), fs::read(source).unwrap());
-    let (refused, _) = copy.start().unwrap();
+    let refused = copy.refused_without_comparing();
     assert!(refused.is_empty(), "{case}: {refused:?}");
     let store = Store {
         root: copy.root.clone(),
@@ -667,6 +675,42 @@ fn a_draft_comes_back_on_a_pdf_with_its_known_bytes_whatever_its_numbers() {
             assert_eq!(baseline.split(' ').next(), fact.as_deref(), "{case}");
             let content = witness::content_fact(&baseline);
             assert_eq!(content.is_some(), known == Known::Baseline, "{case}");
+        }
+    }
+}
+
+/// The start does not know whether the PDF still fits, so it neither accepts the draft nor changes it. The
+/// draft comes back with the PDF.
+#[test]
+fn a_draft_waits_in_the_store_while_its_pdf_cannot_be_read() {
+    for known in [Known::Nothing, Known::Baseline, Known::Opened, Known::Copy] {
+        for changed in [&["device"][..], &["time"]] {
+            // Without known bytes another time leaves nothing to come back on.
+            if known == Known::Nothing && changed == ["time"] {
+                continue;
+            }
+            let (copy, source, dir) = draft_on_a_renumbered_pdf(known, changed);
+            let case = format!("{known:?}, other {changed:?}");
+            let before = files_in(&dir);
+            // A drive that is not there.
+            let away = copy.base.join("away.pdf");
+            fs::rename(&source, &away).unwrap();
+            for _ in 0..2 {
+                copy.refuses_only("moved");
+            }
+            fs::rename(&away, &source).unwrap();
+            #[cfg(unix)]
+            {
+                mode(&source, 0o000);
+                // Root reads everything.
+                if fs::File::open(&source).is_err() {
+                    copy.refuses_only("moved");
+                }
+                mode(&source, 0o600);
+            }
+            assert_eq!(files_in(&dir), before, "{case}");
+            let is_unproven = known == Known::Nothing;
+            assert_eq!(recover_draft(&copy, &source), is_unproven, "{case}");
         }
     }
 }
