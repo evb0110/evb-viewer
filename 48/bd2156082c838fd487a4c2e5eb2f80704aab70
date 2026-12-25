@@ -1,0 +1,27 @@
+desktop/src/viewport/controls/protected.rs
+  s_8ab9e4ce67c86a::t_e0b83531605f34 938
+desktop/src/viewport/health.rs
+  s_8ab9e4ce67c86a::t_e0b83531605f34 55,587
+desktop/src/application.rs
+  s_8ab9e4ce67c86a::t_e0b83531605f34 437
+native/evb-engine/src/view.rs
+  s_8ab9e4ce67c86a::t_e0b83531605f34 28,292-306,767
+native/evb-engine/tests/view.rs
+  s_8ab9e4ce67c86a::t_e0b83531605f34 835-855
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "48bd2156082c838fd487a4c2e5eb2f80704aab70",
+  "prompts": {},
+  "sessions": {
+    "s_8ab9e4ce67c86a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9e565591-fe2f-446d-8c8d-974db4af17d2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
