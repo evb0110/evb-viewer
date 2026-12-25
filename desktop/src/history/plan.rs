@@ -1,128 +1,17 @@
 //! The annotation part of one Save's immutable plan (`annotationSavePlan.ts`) and the writer's identity
 //! report (`nativePdfIdentityBindings.ts`).
 //!
-//! History keeps deleted drafts for undo, but the PDF never held them: a deletion becomes a step only for
-//! an entity with evidence of a PDF object. Every live dirty entity writes, then binds its identity. Steps
-//! run in one canonical order whatever the backend. Page operations, metadata and OCR join the plan with
-//! M18 and M20.
+//! History keeps deleted drafts for undo, but the PDF never held them: a deletion joins the plan only for
+//! an entity with evidence of a PDF object. Every live dirty entity joins it.
 
 use super::annotations::{Binding, Entity, Kind};
-use serde_json::{Map, Value, json};
-use std::collections::{BTreeSet, HashMap};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Operation {
-    PrepareFreeTextAppearance,
-    WriteFreeTextContents,
-    WriteTextMarkup,
-    WriteShape,
-    DeleteAnnotation,
-    BindIdentities,
-}
-
-impl Operation {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::PrepareFreeTextAppearance => "prepare-free-text-appearance",
-            Self::WriteFreeTextContents => "write-free-text-contents",
-            Self::WriteTextMarkup => "write-text-markup",
-            Self::WriteShape => "write-shape",
-            Self::DeleteAnnotation => "delete-annotation",
-            Self::BindIdentities => "bind-identities",
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Step {
-    pub id: String,
-    pub annotation_id: String,
-    pub operation: Operation,
-    pub depends_on: Vec<String>,
-    pub fields: Map<String, Value>,
-}
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 #[derive(Debug)]
 pub struct Plan {
-    pub steps: Vec<Step>,
     /// What the read-back must find, as the store held it at the frontier.
     pub expected: Vec<Entity>,
-    pub changed_object_refs: Vec<String>,
-}
-
-const MAX_TARGETED_OBJECT_REFS: usize = 128;
-
-fn fields_of(kind: Kind) -> &'static [&'static str] {
-    match kind {
-        Kind::TextBox => &[
-            "text",
-            "rect",
-            "rotation",
-            "fontSize",
-            "color",
-            "author",
-            "createdAt",
-            "modifiedAt",
-        ],
-        Kind::Note => &[
-            "contents",
-            "position",
-            "color",
-            "open",
-            "author",
-            "createdAt",
-            "modifiedAt",
-        ],
-        Kind::TextMarkup => &[
-            "subtype",
-            "contents",
-            "quadPoints",
-            "color",
-            "opacity",
-            "author",
-            "createdAt",
-            "modifiedAt",
-        ],
-        Kind::PlacedImage => &[
-            "rect",
-            "rotation",
-            "image",
-            "author",
-            "createdAt",
-            "modifiedAt",
-        ],
-        Kind::Shape => &[
-            "tool",
-            "pdfSubtype",
-            "lineStartStyle",
-            "lineEndStyle",
-            "rect",
-            "points",
-            "strokes",
-            "strokeColor",
-            "strokeWidth",
-            "fill",
-            "opacity",
-            "author",
-            "createdAt",
-            "modifiedAt",
-        ],
-    }
-}
-
-fn record(entity: &Entity) -> Map<String, Value> {
-    match serde_json::to_value(entity) {
-        Ok(Value::Object(map)) => map,
-        _ => unreachable!("an entity serializes to an object"),
-    }
-}
-
-fn allowed_fields(entity: &Entity) -> Map<String, Value> {
-    let record = record(entity);
-    fields_of(entity.kind)
-        .iter()
-        .filter_map(|field| Some(((*field).to_owned(), record.get(*field)?.clone())))
-        .collect()
 }
 
 fn digits(bytes: &[u8], at: usize) -> usize {
@@ -225,130 +114,13 @@ fn keeps_deletion(entity: &Entity) -> bool {
         || (entity.kind == Kind::Shape && entity.materialized)
 }
 
-pub fn build(dirty: &[&Entity], entities: &[&Entity]) -> Plan {
-    let serializable: Vec<&Entity> = dirty
-        .iter()
-        .copied()
-        .filter(|e| keeps_deletion(e))
-        .collect();
-    let known_refs: Vec<Value> = entities
-        .iter()
-        .filter_map(|entity| entity.identity.pdf_ref.clone())
-        .filter(|pdf_ref| !pdf_ref.is_empty())
-        .map(Value::String)
-        .collect();
-    let mut steps: Vec<Step> = Vec::new();
-    let mut earlier: HashMap<String, Vec<String>> = HashMap::new();
-    let add = |steps: &mut Vec<Step>, earlier: &mut HashMap<String, Vec<String>>, step: Step| {
-        earlier
-            .entry(step.annotation_id.clone())
-            .or_default()
-            .push(step.id.clone());
-        steps.push(step);
-    };
-    for entity in &serializable {
-        let id = entity.identity.id.clone();
-        let identity = serde_json::to_value(&entity.identity).unwrap();
-        let kind = serde_json::to_value(entity.kind).unwrap();
-        let step = |suffix: &str, operation, depends_on: Vec<String>, fields: Value| Step {
-            id: format!("{id}:{suffix}"),
-            annotation_id: id.clone(),
-            operation,
-            depends_on,
-            fields: match fields {
-                Value::Object(map) => map,
-                _ => Map::new(),
-            },
-        };
-        if entity.deleted {
-            add(
-                &mut steps,
-                &mut earlier,
-                step(
-                    "delete",
-                    Operation::DeleteAnnotation,
-                    vec![],
-                    json!({ "identity": identity, "pageIndex": entity.page_index, "kind": kind }),
-                ),
-            );
-            continue;
-        }
-        match entity.kind {
-            Kind::Note | Kind::TextBox => {
-                let position = if entity.kind == Kind::Note {
-                    "position"
-                } else {
-                    "rect"
-                };
-                let prepare = format!("{id}:prepare-free-text");
-                add(
-                    &mut steps,
-                    &mut earlier,
-                    step(
-                        "prepare-free-text",
-                        Operation::PrepareFreeTextAppearance,
-                        vec![],
-                        json!({ "position": entity.fields.get(position) }),
-                    ),
-                );
-                add(
-                    &mut steps,
-                    &mut earlier,
-                    step(
-                        "contents",
-                        Operation::WriteFreeTextContents,
-                        vec![prepare],
-                        Value::Object(allowed_fields(entity)),
-                    ),
-                );
-            }
-            // The native image writer owns placed-image appearances.
-            Kind::PlacedImage => {}
-            Kind::Shape | Kind::TextMarkup => add(
-                &mut steps,
-                &mut earlier,
-                step(
-                    "write",
-                    if entity.kind == Kind::Shape {
-                        Operation::WriteShape
-                    } else {
-                        Operation::WriteTextMarkup
-                    },
-                    vec![],
-                    Value::Object(allowed_fields(entity)),
-                ),
-            ),
-        }
-        let mut fields = json!({
-            "identity": identity, "pageIndex": entity.page_index, "kind": kind, "knownPdfRefs": known_refs,
-        });
-        if entity.kind == Kind::TextMarkup {
-            fields["subtype"] = entity.fields.get("subtype").cloned().unwrap_or(Value::Null);
-        }
-        let depends_on = earlier.get(&id).cloned().unwrap_or_default();
-        add(
-            &mut steps,
-            &mut earlier,
-            step("bind", Operation::BindIdentities, depends_on, fields),
-        );
-    }
-    steps.sort_by_key(|step| step.operation);
-    let expected: Vec<Entity> = serializable.iter().map(|e| (*e).clone()).collect();
-    let mut refs = Vec::new();
-    for entity in &expected {
-        if entity.deleted || refs.len() >= MAX_TARGETED_OBJECT_REFS {
-            continue;
-        }
-        if let Some(pdf_ref) = normalize_object_ref(entity.identity.pdf_ref.as_deref())
-            && !refs.contains(&pdf_ref)
-        {
-            refs.push(pdf_ref);
-        }
-    }
+pub fn build(dirty: &[&Entity]) -> Plan {
     Plan {
-        steps,
-        expected,
-        changed_object_refs: refs,
+        expected: dirty
+            .iter()
+            .filter(|entity| keeps_deletion(entity))
+            .map(|entity| (*entity).clone())
+            .collect(),
     }
 }
 

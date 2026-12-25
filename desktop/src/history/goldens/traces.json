@@ -1818,15 +1818,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "note:delete",
-              "operation": "delete-annotation",
-              "dependsOn": [],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            }
-          ],
           "expected": [
             {
               "id": "note",
@@ -1834,8 +1825,7 @@
               "persistedRevision": 0,
               "pdfRef": null
             }
-          ],
-          "changedObjectRefs": []
+          ]
         },
         "entities": [
           {
@@ -1935,29 +1925,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "survivor:prepare-free-text",
-              "operation": "prepare-free-text-appearance",
-              "dependsOn": [],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "survivor:contents",
-              "operation": "write-free-text-contents",
-              "dependsOn": ["survivor:prepare-free-text"],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "survivor:bind",
-              "operation": "bind-identities",
-              "dependsOn": ["survivor:prepare-free-text", "survivor:contents"],
-              "pdfRef": null,
-              "knownPdfRefs": []
-            }
-          ],
           "expected": [
             {
               "id": "survivor",
@@ -1965,8 +1932,7 @@
               "persistedRevision": -1,
               "pdfRef": null
             }
-          ],
-          "changedObjectRefs": []
+          ]
         },
         "entities": [
           {
@@ -2024,9 +1990,7 @@
       {
         "op": "save",
         "result": {
-          "steps": [],
-          "expected": [],
-          "changedObjectRefs": []
+          "expected": []
         },
         "entities": [
           {
@@ -2084,29 +2048,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "draft:prepare-free-text",
-              "operation": "prepare-free-text-appearance",
-              "dependsOn": [],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "draft:contents",
-              "operation": "write-free-text-contents",
-              "dependsOn": ["draft:prepare-free-text"],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "draft:bind",
-              "operation": "bind-identities",
-              "dependsOn": ["draft:prepare-free-text", "draft:contents"],
-              "pdfRef": null,
-              "knownPdfRefs": ["12R"]
-            }
-          ],
           "expected": [
             {
               "id": "draft",
@@ -2114,8 +2055,7 @@
               "persistedRevision": -1,
               "pdfRef": null
             }
-          ],
-          "changedObjectRefs": []
+          ]
         },
         "entities": [
           {
@@ -2173,9 +2113,7 @@
       {
         "op": "save",
         "result": {
-          "steps": [],
-          "expected": [],
-          "changedObjectRefs": []
+          "expected": []
         },
         "entities": [
           {
@@ -2227,29 +2165,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "note:prepare-free-text",
-              "operation": "prepare-free-text-appearance",
-              "dependsOn": [],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "note:contents",
-              "operation": "write-free-text-contents",
-              "dependsOn": ["note:prepare-free-text"],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "note:bind",
-              "operation": "bind-identities",
-              "dependsOn": ["note:prepare-free-text", "note:contents"],
-              "pdfRef": null,
-              "knownPdfRefs": []
-            }
-          ],
           "expected": [
             {
               "id": "note",
@@ -2257,8 +2172,7 @@
               "persistedRevision": -1,
               "pdfRef": null
             }
-          ],
-          "changedObjectRefs": []
+          ]
         },
         "entities": [
           {
@@ -2320,15 +2234,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "note:delete",
-              "operation": "delete-annotation",
-              "dependsOn": [],
-              "pdfRef": "12R",
-              "knownPdfRefs": null
-            }
-          ],
           "expected": [
             {
               "id": "note",
@@ -2336,8 +2241,7 @@
               "persistedRevision": 0,
               "pdfRef": "12R"
             }
-          ],
-          "changedObjectRefs": []
+          ]
         },
         "entities": [
           {
@@ -2399,29 +2303,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "note:prepare-free-text",
-              "operation": "prepare-free-text-appearance",
-              "dependsOn": [],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "note:contents",
-              "operation": "write-free-text-contents",
-              "dependsOn": ["note:prepare-free-text"],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "note:bind",
-              "operation": "bind-identities",
-              "dependsOn": ["note:prepare-free-text", "note:contents"],
-              "pdfRef": null,
-              "knownPdfRefs": []
-            }
-          ],
           "expected": [
             {
               "id": "note",
@@ -2429,8 +2310,7 @@
               "persistedRevision": -1,
               "pdfRef": null
             }
-          ],
-          "changedObjectRefs": []
+          ]
         },
         "entities": [
           {
@@ -2492,15 +2372,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "note:delete",
-              "operation": "delete-annotation",
-              "dependsOn": [],
-              "pdfRef": "24R",
-              "knownPdfRefs": null
-            }
-          ],
           "expected": [
             {
               "id": "note",
@@ -2508,8 +2379,7 @@
               "persistedRevision": 2,
               "pdfRef": "24R"
             }
-          ],
-          "changedObjectRefs": []
+          ]
         },
         "entities": [
           {
@@ -2593,15 +2463,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "thread:delete",
-              "operation": "delete-annotation",
-              "dependsOn": [],
-              "pdfRef": "10 0 R",
-              "knownPdfRefs": null
-            }
-          ],
           "expected": [
             {
               "id": "thread",
@@ -2609,8 +2470,7 @@
               "persistedRevision": 0,
               "pdfRef": "10 0 R"
             }
-          ],
-          "changedObjectRefs": []
+          ]
         },
         "entities": [
           {
@@ -2785,15 +2645,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "thread:delete",
-              "operation": "delete-annotation",
-              "dependsOn": [],
-              "pdfRef": "10 0 R",
-              "knownPdfRefs": null
-            }
-          ],
           "expected": [
             {
               "id": "thread",
@@ -2801,8 +2652,7 @@
               "persistedRevision": 0,
               "pdfRef": "10 0 R"
             }
-          ],
-          "changedObjectRefs": []
+          ]
         },
         "entities": [
           {
@@ -2888,9 +2738,7 @@
       {
         "op": "save",
         "result": {
-          "steps": [],
-          "expected": [],
-          "changedObjectRefs": []
+          "expected": []
         },
         "entities": [
           {
@@ -2974,9 +2822,7 @@
       {
         "op": "save",
         "result": {
-          "steps": [],
-          "expected": [],
-          "changedObjectRefs": []
+          "expected": []
         },
         "entities": [],
         "dirty": [],
@@ -3031,29 +2877,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "n:prepare-free-text",
-              "operation": "prepare-free-text-appearance",
-              "dependsOn": [],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:contents",
-              "operation": "write-free-text-contents",
-              "dependsOn": ["n:prepare-free-text"],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:bind",
-              "operation": "bind-identities",
-              "dependsOn": ["n:prepare-free-text", "n:contents"],
-              "pdfRef": "16 0 R",
-              "knownPdfRefs": ["16 0 R"]
-            }
-          ],
           "expected": [
             {
               "id": "n",
@@ -3061,8 +2884,7 @@
               "persistedRevision": 0,
               "pdfRef": "16 0 R"
             }
-          ],
-          "changedObjectRefs": ["16 0 R"]
+          ]
         },
         "entities": [
           {
@@ -3104,9 +2926,7 @@
       {
         "op": "save",
         "result": {
-          "steps": [],
-          "expected": [],
-          "changedObjectRefs": []
+          "expected": []
         },
         "entities": [
           {
@@ -3148,29 +2968,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "n:prepare-free-text",
-              "operation": "prepare-free-text-appearance",
-              "dependsOn": [],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:contents",
-              "operation": "write-free-text-contents",
-              "dependsOn": ["n:prepare-free-text"],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:bind",
-              "operation": "bind-identities",
-              "dependsOn": ["n:prepare-free-text", "n:contents"],
-              "pdfRef": "16 0 R",
-              "knownPdfRefs": ["16 0 R"]
-            }
-          ],
           "expected": [
             {
               "id": "n",
@@ -3178,8 +2975,7 @@
               "persistedRevision": 1,
               "pdfRef": "16 0 R"
             }
-          ],
-          "changedObjectRefs": ["16 0 R"]
+          ]
         },
         "entities": [
           {
@@ -3241,29 +3037,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "n:prepare-free-text",
-              "operation": "prepare-free-text-appearance",
-              "dependsOn": [],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:contents",
-              "operation": "write-free-text-contents",
-              "dependsOn": ["n:prepare-free-text"],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:bind",
-              "operation": "bind-identities",
-              "dependsOn": ["n:prepare-free-text", "n:contents"],
-              "pdfRef": "16 0 R",
-              "knownPdfRefs": ["16 0 R"]
-            }
-          ],
           "expected": [
             {
               "id": "n",
@@ -3271,8 +3044,7 @@
               "persistedRevision": 2,
               "pdfRef": "16 0 R"
             }
-          ],
-          "changedObjectRefs": ["16 0 R"]
+          ]
         },
         "entities": [
           {
@@ -3314,9 +3086,7 @@
       {
         "op": "save",
         "result": {
-          "steps": [],
-          "expected": [],
-          "changedObjectRefs": []
+          "expected": []
         },
         "entities": [
           {
@@ -3360,29 +3130,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "n:prepare-free-text",
-              "operation": "prepare-free-text-appearance",
-              "dependsOn": [],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:contents",
-              "operation": "write-free-text-contents",
-              "dependsOn": ["n:prepare-free-text"],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:bind",
-              "operation": "bind-identities",
-              "dependsOn": ["n:prepare-free-text", "n:contents"],
-              "pdfRef": null,
-              "knownPdfRefs": []
-            }
-          ],
           "expected": [
             {
               "id": "n",
@@ -3390,8 +3137,7 @@
               "persistedRevision": -1,
               "pdfRef": null
             }
-          ],
-          "changedObjectRefs": []
+          ]
         },
         "entities": [
           {
@@ -3453,15 +3199,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "n:delete",
-              "operation": "delete-annotation",
-              "dependsOn": [],
-              "pdfRef": "12R",
-              "knownPdfRefs": null
-            }
-          ],
           "expected": [
             {
               "id": "n",
@@ -3469,8 +3206,7 @@
               "persistedRevision": 0,
               "pdfRef": "12R"
             }
-          ],
-          "changedObjectRefs": []
+          ]
         },
         "entities": [
           {
@@ -3532,29 +3268,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "n:prepare-free-text",
-              "operation": "prepare-free-text-appearance",
-              "dependsOn": [],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:contents",
-              "operation": "write-free-text-contents",
-              "dependsOn": ["n:prepare-free-text"],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:bind",
-              "operation": "bind-identities",
-              "dependsOn": ["n:prepare-free-text", "n:contents"],
-              "pdfRef": null,
-              "knownPdfRefs": []
-            }
-          ],
           "expected": [
             {
               "id": "n",
@@ -3562,8 +3275,7 @@
               "persistedRevision": -1,
               "pdfRef": null
             }
-          ],
-          "changedObjectRefs": []
+          ]
         },
         "entities": [
           {
@@ -3605,9 +3317,7 @@
       {
         "op": "save",
         "result": {
-          "steps": [],
-          "expected": [],
-          "changedObjectRefs": []
+          "expected": []
         },
         "entities": [
           {
@@ -3671,29 +3381,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "n:prepare-free-text",
-              "operation": "prepare-free-text-appearance",
-              "dependsOn": [],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:contents",
-              "operation": "write-free-text-contents",
-              "dependsOn": ["n:prepare-free-text"],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:bind",
-              "operation": "bind-identities",
-              "dependsOn": ["n:prepare-free-text", "n:contents"],
-              "pdfRef": "10 0 R",
-              "knownPdfRefs": ["10 0 R"]
-            }
-          ],
           "expected": [
             {
               "id": "n",
@@ -3701,8 +3388,7 @@
               "persistedRevision": 0,
               "pdfRef": "10 0 R"
             }
-          ],
-          "changedObjectRefs": ["10 0 R"]
+          ]
         },
         "entities": [
           {
@@ -3744,9 +3430,7 @@
       {
         "op": "save",
         "result": {
-          "steps": [],
-          "expected": [],
-          "changedObjectRefs": []
+          "expected": []
         },
         "entities": [
           {
@@ -3830,29 +3514,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "n:prepare-free-text",
-              "operation": "prepare-free-text-appearance",
-              "dependsOn": [],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:contents",
-              "operation": "write-free-text-contents",
-              "dependsOn": ["n:prepare-free-text"],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:bind",
-              "operation": "bind-identities",
-              "dependsOn": ["n:prepare-free-text", "n:contents"],
-              "pdfRef": "10 0 R",
-              "knownPdfRefs": ["10 0 R"]
-            }
-          ],
           "expected": [
             {
               "id": "n",
@@ -3860,8 +3521,7 @@
               "persistedRevision": 0,
               "pdfRef": "10 0 R"
             }
-          ],
-          "changedObjectRefs": ["10 0 R"]
+          ]
         },
         "entities": [
           {
@@ -3969,29 +3629,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "n:prepare-free-text",
-              "operation": "prepare-free-text-appearance",
-              "dependsOn": [],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:contents",
-              "operation": "write-free-text-contents",
-              "dependsOn": ["n:prepare-free-text"],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:bind",
-              "operation": "bind-identities",
-              "dependsOn": ["n:prepare-free-text", "n:contents"],
-              "pdfRef": null,
-              "knownPdfRefs": []
-            }
-          ],
           "expected": [
             {
               "id": "n",
@@ -3999,8 +3636,7 @@
               "persistedRevision": -1,
               "pdfRef": null
             }
-          ],
-          "changedObjectRefs": []
+          ]
         },
         "entities": [
           {
@@ -4062,29 +3698,6 @@
       {
         "op": "save",
         "result": {
-          "steps": [
-            {
-              "id": "n:prepare-free-text",
-              "operation": "prepare-free-text-appearance",
-              "dependsOn": [],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:contents",
-              "operation": "write-free-text-contents",
-              "dependsOn": ["n:prepare-free-text"],
-              "pdfRef": null,
-              "knownPdfRefs": null
-            },
-            {
-              "id": "n:bind",
-              "operation": "bind-identities",
-              "dependsOn": ["n:prepare-free-text", "n:contents"],
-              "pdfRef": "30R",
-              "knownPdfRefs": ["30R"]
-            }
-          ],
           "expected": [
             {
               "id": "n",
@@ -4092,8 +3705,7 @@
               "persistedRevision": 0,
               "pdfRef": "30R"
             }
-          ],
-          "changedObjectRefs": ["30 0 R"]
+          ]
         },
         "entities": [
           {
@@ -4157,9 +3769,7 @@
       {
         "op": "save",
         "result": {
-          "steps": [],
-          "expected": [],
-          "changedObjectRefs": []
+          "expected": []
         },
         "entities": [
           {

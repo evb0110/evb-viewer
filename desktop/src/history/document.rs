@@ -531,9 +531,7 @@ impl DocumentHistory {
     /// get later revisions and stay dirty.
     pub fn begin_save(&mut self, revision: Option<String>) -> PendingSave {
         let frontier = self.annotations.begin_save(revision);
-        let dirty = self.annotations.dirty_entities();
-        let entities: Vec<&Entity> = self.annotations.list().collect();
-        let plan = plan::build(&dirty, &entities);
+        let plan = plan::build(&self.annotations.dirty_entities());
         PendingSave {
             frontier,
             plan,
@@ -544,9 +542,7 @@ impl DocumentHistory {
     /// What the working bytes lack, as a Save would write it, without freezing a frontier: a page
     /// operation writes it into its input first (M18), and its file entry keeps the state before.
     pub fn pending_plan(&self) -> Plan {
-        let dirty = self.annotations.dirty_entities();
-        let entities: Vec<&Entity> = self.annotations.list().collect();
-        plan::build(&dirty, &entities)
+        plan::build(&self.annotations.dirty_entities())
     }
 
     /// Takes over the running Saves of `current`, the history this one replaces.

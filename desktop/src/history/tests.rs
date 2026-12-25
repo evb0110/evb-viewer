@@ -339,20 +339,12 @@ fn saved_comparison_tracks_undo_pending_save_and_page_exchange() {
 fn plan_observation(save: &PendingSave) -> Value {
     let plan = &save.plan;
     json!({
-        "steps": plan.steps.iter().map(|step| json!({
-            "id": step.id,
-            "operation": step.operation.name(),
-            "dependsOn": step.depends_on,
-            "pdfRef": step.fields.get("identity").and_then(|identity| identity.get("pdfRef")).cloned().unwrap_or(Value::Null),
-            "knownPdfRefs": step.fields.get("knownPdfRefs").cloned().unwrap_or(Value::Null),
-        })).collect::<Vec<_>>(),
         "expected": plan.expected.iter().map(|entity| json!({
             "id": entity.identity.id,
             "deleted": entity.deleted,
             "persistedRevision": entity.persisted_revision,
             "pdfRef": entity.identity.pdf_ref,
         })).collect::<Vec<_>>(),
-        "changedObjectRefs": plan.changed_object_refs,
     })
 }
 
@@ -522,9 +514,9 @@ fn a27_undo_after_save_reverses_the_saved_edit_and_needs_a_new_write() {
     let save = history.begin_save(None);
     assert!(
         save.plan
-            .steps
+            .expected
             .iter()
-            .any(|step| step.operation == plan::Operation::WriteFreeTextContents),
+            .any(|entity| !entity.deleted && entity.fields["contents"] == "before"),
         "undo after a save writes the inverse, never truncates the file"
     );
     history.settle(save, Settled::Published(&[])).unwrap();
@@ -658,11 +650,8 @@ fn undo_while_another_view_saves_a_creation_queues_its_deletion() {
     assert!(removed.deleted && removed.is_dirty());
     assert_eq!(removed.identity.pdf_ref.as_deref(), Some("16 0 R"));
     let inverse = history.begin_save(Some("v2".into()));
-    assert_eq!(inverse.plan.steps.len(), 1);
-    assert_eq!(
-        inverse.plan.steps[0].operation,
-        plan::Operation::DeleteAnnotation
-    );
+    assert_eq!(inverse.plan.expected.len(), 1);
+    assert!(inverse.plan.expected[0].deleted);
     history.settle(inverse, Settled::Published(&[])).unwrap();
     assert!(!history.dirty());
     assert!(history.redo());
