@@ -3305,6 +3305,7 @@ mod tests {
                         input: dir.join("sample.pdf"),
                         generation: document.generation,
                         file_revision: None,
+                        copy_of: None,
                     };
                     let detection = document.scan.options.detection_signature();
                     let serial = document.scan.begin(basis.clone(), 4).serial;
@@ -4668,6 +4669,7 @@ mod tests {
                 let basis_v1 = crate::scan::job::Basis {
                     input: std::path::PathBuf::from("/tmp/book.pdf"),
                     file_revision: Some("rev-1".to_owned()),
+                    copy_of: None,
                     generation: 1,
                 };
                 let basis_v2 = crate::scan::job::Basis {
@@ -4936,6 +4938,7 @@ mod tests {
                             input: dir.join("sample.pdf"),
                             generation: doc.generation,
                             file_revision: None,
+                            copy_of: None,
                         };
                         let detection = doc.scan.options.detection_signature();
                         let serial = doc.scan.begin(basis.clone(), 1).serial;
@@ -5089,6 +5092,7 @@ mod tests {
                         input: dir.join("sample.pdf"),
                         generation: doc.generation,
                         file_revision: None,
+                        copy_of: None,
                     };
                     let detection = doc.scan.options.detection_signature();
                     let serial = doc.scan.begin(basis.clone(), 1).serial;
