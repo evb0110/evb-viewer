@@ -2421,6 +2421,8 @@ export default {
             'L’aggiornamento non è stato installato perché la password non è stata accettata o la sua finestra è stata chiusa. La versione attuale continua a funzionare: riprova, oppure scarica la versione e installala manualmente.',
         noPasswordDialog:
             'Questo sistema non ha una finestra che possa chiedere la password di amministratore, ma la versione attuale continua a funzionare: scarica la nuova versione e installala manualmente.',
+        stillInstalling:
+            'L’ultimo aggiornamento non è terminato: il sistema lo sta ancora installando. Attendi qualche minuto, poi riapri l’app. Se non termina, riavvia il computer.',
         packagesBusy:
             'Un altro programma sta installando software in questo momento, ma la versione attuale continua a funzionare: riprova tra qualche minuto, oppure scarica la versione e installala manualmente.',
         dependenciesMissing:

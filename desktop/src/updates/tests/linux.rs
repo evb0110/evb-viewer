@@ -47,7 +47,9 @@ fn start_with(probe: &Probe, server: &Server, script: &str, relaunch: &str) -> B
         handoff: Some(Handoff {
             install: sh("install.sh", script),
             relaunch: sh("relaunch.sh", relaunch),
+            notice: "still installing".into(),
         }),
+        installing: || false,
     });
     let launch = Updates::assemble(
         admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
@@ -306,6 +308,56 @@ fn cancelling_ends_the_password_dialog_and_never_commits() {
     let process = Path::new("/proc").join(fs::read_to_string(&pid).unwrap().trim());
     eventually("the dialog stayed", || !process.exists());
     probe.uncharged();
+}
+
+/// The waiter gave up, and a person opens the app while the package is still
+/// being replaced.
+#[test]
+fn an_installation_that_still_runs_stays_open_until_it_ends() {
+    let probe = Probe::new();
+    fs::create_dir_all(&probe.dir).unwrap();
+    let result = probe.dir.join("handoff-result.json");
+    let unanswered = format!("{{\"tag\":\"v{VERSION}\"}}\n\n");
+    fs::write(&result, &unanswered).unwrap();
+    let at = |installing: fn() -> bool| Linux {
+        dir: probe.dir.clone(),
+        handoff: None,
+        installing,
+    };
+    let (old, new) = (release("0.1.630"), release(VERSION));
+
+    let working = at(|| true);
+    assert_eq!(
+        working.recover(&old).unwrap(),
+        Some((PreviousHandoff::StillInstalling, None))
+    );
+    assert_eq!(
+        working.confirm(&old).unwrap(),
+        Some(PreviousHandoff::StillInstalling)
+    );
+    assert_eq!(fs::read_to_string(&result).unwrap(), unanswered);
+
+    let done = at(|| false);
+    assert_eq!(done.confirm(&old).unwrap(), None);
+    let receipt = done.recover(&old).unwrap().unwrap();
+    assert_eq!(receipt.0.problem(), Some(Problem::Other));
+    assert_eq!(receipt.1, Some(new.clone()));
+    assert_eq!(done.recover(&old).unwrap(), None);
+
+    // The version that was asked for runs, so the lost answer means nothing.
+    fs::write(&result, &unanswered).unwrap();
+    assert_eq!(
+        done.recover(&new).unwrap().unwrap().0,
+        PreviousHandoff::Linux(Reply::Installed)
+    );
+
+    // Without a result only the lock says that the waiter still works.
+    let lock = File::create(probe.dir.join("handoff.lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert_eq!(
+        done.recover(&old).unwrap(),
+        Some((PreviousHandoff::StillInstalling, None))
+    );
 }
 
 #[test]

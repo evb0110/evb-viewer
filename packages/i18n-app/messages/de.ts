@@ -2444,6 +2444,8 @@ export default {
             'Das Update wurde nicht installiert, weil das Passwort nicht akzeptiert oder der Dialog geschlossen wurde. Ihre aktuelle Version funktioniert weiter: Versuchen Sie es erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         noPasswordDialog:
             'Dieses System hat keinen Dialog, der nach dem Administratorpasswort fragen kann, Ihre aktuelle Version funktioniert aber weiter: Laden Sie die neue Version herunter und installieren Sie sie selbst.',
+        stillInstalling:
+            'Das letzte Update ist nicht abgeschlossen: Ihr System installiert es noch. Warten Sie einige Minuten und öffnen Sie die App dann erneut. Wenn das nicht endet, starten Sie den Computer neu.',
         packagesBusy:
             'Ein anderes Programm installiert gerade Software, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         dependenciesMissing:

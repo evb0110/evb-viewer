@@ -290,28 +290,18 @@ fn put_in_place(
     staging: &Path,
     bundle_id: &str,
 ) -> Result<(), Error> {
-    if there.is_some() && bundle::info(staged)?.version != bundle::info(target)?.version {
-        return Err(changed(target));
-    }
-    place_over(staged, target, there, staging, bundle_id)
-}
-
-/// The same with a `bundle_id` app of any version.
-pub(super) fn place_over(
-    staged: &Path,
-    target: &Path,
-    there: Option<&Folder>,
-    staging: &Path,
-    bundle_id: &str,
-) -> Result<(), Error> {
     let Some(there) = there else {
         return move_new(staged, target);
     };
-    if bundle::info(target)?.identifier != bundle_id {
+    let (new, old) = (bundle::info(staged)?, bundle::info(target)?);
+    if old.identifier != bundle_id {
         return Err(Error::new(
             Reason::Invalid,
             format!("{} is another application", target.display()),
         ));
+    }
+    if old.version != new.version {
+        return Err(changed(target));
     }
     check_target(target, staging)?;
     if !bundle_idle(target) {
@@ -323,7 +313,7 @@ pub(super) fn place_over(
     exchange(staged, target)?;
     // The system cannot check the folder in the same step.
     confirm_exchange(staged, target, there, staging)?;
-    // The new app is in place now, and the old one is only a leftover.
+    // The new app is in place now, and the broken one is only a leftover.
     let synced = sync_exchange(staged, target);
     let _ = fs::remove_dir_all(staged);
     synced
@@ -398,7 +388,7 @@ pub(super) fn check_new(target: &Path, staged: &Path) -> Result<(), Error> {
     check_writable(folder).map_err(|error| cannot_create(target, &error))
 }
 
-fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
+pub(super) fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
     check_new(target, staged)?;
     rename_new(staged, target).map_err(|error| cannot_create(target, &error))?;
     let parent = target.parent().expect("a checked target has a folder");
@@ -428,14 +418,14 @@ struct Removal {
 /// Which folder it is, under any name. The device is left out because its
 /// number can change when the computer restarts.
 #[derive(PartialEq, Serialize, Deserialize)]
-pub(super) struct Folder {
+struct Folder {
     inode: u64,
     created: SystemTime,
 }
 
 impl Folder {
     /// `None` only if nothing has this name.
-    pub(super) fn at(path: &Path) -> io::Result<Option<Self>> {
+    fn at(path: &Path) -> io::Result<Option<Self>> {
         match path.symlink_metadata() {
             Ok(metadata) => Ok(Some(Self {
                 inode: metadata.ino(),

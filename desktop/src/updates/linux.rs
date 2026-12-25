@@ -25,15 +25,19 @@ pub(super) struct Linux {
     /// `None` when this copy did not come from our package, or the system has
     /// no polkit. New versions are then installed by hand.
     pub(super) handoff: Option<Handoff>,
+    /// Whether the system still replaces the package.
+    pub(super) installing: fn() -> bool,
 }
 
 /// The two command lines of one install.
 pub(super) struct Handoff {
     pub(super) install: Vec<OsString>,
     pub(super) relaunch: Vec<OsString>,
+    /// What the waiter shows if the installation does not end.
+    pub(super) notice: String,
 }
 
-pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
+pub(super) fn for_this_process(notice: String) -> Result<Arc<dyn Installer>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = dirs::cache_dir()
         .ok_or("missing user cache directory")?
@@ -49,9 +53,14 @@ pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
                 "--install".into(),
             ],
             relaunch: vec![helper, "--relaunch".into(), dir.clone().into()],
+            notice,
         }
     });
-    Ok(Arc::new(Linux { dir, handoff }))
+    Ok(Arc::new(Linux {
+        dir,
+        handoff,
+        installing: || linux::installing(Identity::THIS_BUILD.package_name()),
+    }))
 }
 
 /// Whether `exe` is the file our package installed, with all it needs to ask
@@ -222,6 +231,14 @@ fn confirm(
     }
 }
 
+impl Linux {
+    /// The waiter ends before an installation that hangs, and a person can open
+    /// the app before either ends.
+    fn still_installing(&self) -> bool {
+        self.running() || (linux::has_result(&self.dir) && (self.installing)())
+    }
+}
+
 impl Installer for Linux {
     fn dir(&self) -> &Path {
         &self.dir
@@ -244,10 +261,27 @@ impl Installer for Linux {
         super::lock_held(&self.dir.join(HANDOFF_LOCK_FILE))
     }
 
-    fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
-        linux::take_result(&self.dir)
-            .map(|result| result.map(|(reply, tag)| (PreviousHandoff::Linux(reply), tag)))
-            .map_err(|e| e.to_string())
+    fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
+        if self.still_installing() {
+            return Ok(Some((PreviousHandoff::StillInstalling, None)));
+        }
+        let result = linux::take_result(&self.dir).map_err(|e| e.to_string())?;
+        Ok(result.map(|(reply, tag)| {
+            // It runs, whatever answer got lost.
+            let reply = if tag.as_ref() == Some(running) {
+                Reply::Installed
+            } else {
+                reply
+            };
+            (PreviousHandoff::Linux(reply), tag)
+        }))
+    }
+
+    /// Leaves the result for the next start, which reports it.
+    fn confirm(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+        Ok(self
+            .still_installing()
+            .then_some(PreviousHandoff::StillInstalling))
     }
 
     fn prepare(
@@ -305,6 +339,7 @@ impl Installer for Linux {
         // nothing would open the app again, so it has to be ready first.
         let mut child = command(&handoff.relaunch)
             .arg(stage.tag().to_string())
+            .arg(&handoff.notice)
             .stdin(Stdio::from(stdout))
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

@@ -493,3 +493,81 @@ fn the_waiter_confirms_the_commit_and_keeps_only_a_committed_result() {
         );
     }
 }
+
+/// A maintainer script can hang. The user then gets a message, and no app that
+/// is still being replaced.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_waiter_gives_up_on_an_installation_that_does_not_end() {
+    use evb_updater::linux::{has_result, read_line, take_result};
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let built = Path::new(env!("CARGO_BIN_EXE_evb-update-helper"));
+    let place = tempfile::tempdir_in(built.parent().unwrap()).unwrap();
+    let helper = place.path().join("evb-update-helper");
+    fs::hard_link(built, &helper).unwrap();
+    let script = |name: &str, text: &str| {
+        let path = place.path().join(name);
+        fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let (opened, told) = (place.path().join("opened"), place.path().join("told"));
+    script(
+        evb_updater::Identity::THIS_BUILD.package_name(),
+        &format!(": > '{}'", opened.display()),
+    );
+    script(
+        "notify-send",
+        &format!("printf '%s\\n' \"$@\" > '{}'", told.display()),
+    );
+    let run = |patience: &str, ends: bool| {
+        let staging = tempfile::tempdir().unwrap();
+        let mut waiter = Command::new(&helper)
+            .arg("--relaunch")
+            .arg(staging.path())
+            .args(["v0.2.0", "It is still being installed."])
+            .env("PATH", format!("{}:/usr/bin:/bin", place.path().display()))
+            .env("EVB_UPDATE_HELPER_PATIENCE_MS", patience)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = waiter.stdin.take().unwrap();
+        let mut output = waiter.stdout.take().unwrap();
+        read_line(&mut output).unwrap();
+        input.write_all(b"{\"state\":\"committed\"}\n").unwrap();
+        read_line(&mut output).unwrap();
+        let input = if ends {
+            input.write_all(b"{\"state\":\"installed\"}\n").unwrap();
+            None
+        } else {
+            Some(input)
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while waiter.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                waiter.kill().unwrap();
+                waiter.wait().unwrap();
+                panic!("the waiter still waits");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(input);
+        assert!(has_result(staging.path()));
+        take_result(staging.path()).unwrap().unwrap()
+    };
+
+    let (reply, tag) = run("300", false);
+    assert_eq!(refusal(&[reply]).0, Problem::Other);
+    assert_eq!(tag, ReleaseTag::parse_tag("v0.2.0"));
+    assert!(!opened.exists());
+    let said = fs::read_to_string(&told).unwrap();
+    assert!(said.ends_with("\nIt is still being installed.\n"), "{said}");
+
+    fs::remove_file(&told).unwrap();
+    assert_eq!(run("15000", true).0, Reply::Installed);
+    assert!(opened.exists());
+    assert!(!told.exists());
+}

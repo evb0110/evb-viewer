@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::bundle::{self, EXTRACTED_DIR};
 use super::handoff::HandoffManifest;
 use super::journal::{Journal, Phase, SWAP_APP};
-use super::process::{processes_inside, run_tool, runs, shipit_install_running};
+use super::process::{image, processes_inside, run_tool, shipit_install_running};
 use super::signature::{MacVerifier, Trust, code_hash};
 use super::successor::{check_new, exists};
 use super::swap::{classify, exchange, sync_exchange, write_durable};
@@ -441,6 +441,8 @@ pub(super) struct Session {
     bundle_id: String,
     /// The app that has to quit, if it does not run from the target.
     app: Option<u32>,
+    /// What opens again if the new version does not stay.
+    previous: PathBuf,
     journal: Journal,
 }
 
@@ -485,8 +487,12 @@ impl Session {
         })?;
         let wanted = ReleaseTag::parse_version(&handoff.version)
             .ok_or_else(|| Error::new(Reason::Invalid, "the handoff version is not a release"))?;
-        // The helper of Next replaces an app of any version.
-        if own == policy && trust.assesses() && ReleaseTag::this_build().as_ref() != Some(&old) {
+        // The helper of Next, or of the app for all users, replaces an app of any version.
+        if own == policy
+            && handoff.app.is_none()
+            && trust.assesses()
+            && ReleaseTag::this_build().as_ref() != Some(&old)
+        {
             return Err(Error::new(
                 Reason::Version,
                 "helper does not match the installed version",
@@ -526,6 +532,13 @@ impl Session {
             ));
         }
         remove_ack(&dir)?;
+        // An older copy could not read what the app that asked has written.
+        let previous = handoff
+            .app
+            .and_then(image)
+            .and_then(|image| image.ancestors().nth(3).map(Path::to_owned))
+            .filter(|app| app.extension().is_some_and(|extension| extension == "app"))
+            .unwrap_or_else(|| target.clone());
         let journal = Journal::new(
             target,
             swap,
@@ -543,6 +556,7 @@ impl Session {
             installed_requirement,
             bundle_id: installed.identifier,
             app: handoff.app,
+            previous,
             journal,
         })
     }
@@ -589,7 +603,7 @@ impl Session {
         if let Some(launcher) = relaunch
             && self.can_replace()
         {
-            let _ = launcher.launch(&self.journal.target);
+            let _ = launcher.launch(&self.previous);
         }
         Outcome::NotApplied { reason, detail }
     }
@@ -631,7 +645,7 @@ impl Session {
         #[cfg(feature = "fixture")]
         fixture::checkpoint("committed");
         if !wait_until(timeouts.app_exit, timeouts.poll, || {
-            bundle_idle(&target) && !self.app.is_some_and(runs)
+            bundle_idle(&target) && self.app.and_then(image).is_none()
         }) {
             return self.not_applied(
                 Reason::AppStillRunning,
@@ -791,7 +805,7 @@ impl Session {
             };
         }
         self.clean_up();
-        let _ = launcher.launch(&target);
+        let _ = launcher.launch(&self.previous);
         Outcome::RolledBack { reason, detail }
     }
 }
@@ -1044,7 +1058,10 @@ fn recover_with(
             }
             check_target(&journal.target, dir)?;
             let policy = policy()?;
-            if !of_next
+            // As with Next, the app that asked is not the one it replaced.
+            let of_another =
+                of_next || HandoffManifest::load(dir).is_ok_and(|handoff| handoff.app.is_some());
+            if !of_another
                 && make_verifier(journal.staged.clone())
                     .trust(&policy)?
                     .assesses()
@@ -1223,14 +1240,6 @@ pub mod fixture {
 
     pub fn artifact_name(version: &str) -> String {
         super::super::signature::archive_name(version).expect("a release version")
-    }
-
-    pub fn place_copy(
-        bundle: &Path,
-        target: &Path,
-        staging: &Path,
-    ) -> Result<crate::macos::Placed, super::Error> {
-        crate::macos::own_copy::place(bundle, target, staging, BUNDLE_ID)
     }
 
     pub(crate) fn checkpoint(step: &str) {

@@ -3,7 +3,8 @@
 
 use evb_updater::macos::{
     HANDOFF_SCHEMA, HELPER_EXECUTABLE, HELPER_IDENTIFIER, HandoffChannel, HandoffManifest, Journal,
-    MOVE_FLAG, MacVerifier, Outcome, Phase, Recovery, fixture, obstacle, prepare_helper, recover,
+    MOVE_FLAG, MacVerifier, Outcome, Phase, Recovery, fixture, obstacle, place_copy,
+    prepare_helper, recover,
 };
 use evb_updater::{Problem, PublisherPolicy, PublisherVerifier, Refusal, Updater};
 use fixture::acknowledge_launch;
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+const OLDER: &str = "0.1.0";
 const OLD: &str = "0.1.1";
 const NEW: &str = "0.1.2-nightly.20261219.1";
 const HIGHER: &str = "0.1.2";
@@ -236,14 +238,30 @@ impl Case {
         case
     }
 
-    /// The app at `target` was started and still runs.
-    fn runs(&self) -> bool {
-        let main = self.target.join("Contents/MacOS/fixture");
-        let found = Command::new("/usr/bin/pgrep")
-            .args(["-f", main.to_str().unwrap()])
-            .output()
-            .unwrap();
-        found.status.success()
+    /// An app for all users, and the older copy of this user that takes the
+    /// update instead. The helper of that copy is one that does nothing.
+    fn older_copy() -> (Self, PathBuf, Running) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let shared = path.join("Shared/Old install.app");
+        let helper = env!("CARGO_BIN_EXE_evb-update-helper");
+        make_bundle(&shared, OLD, Edition::Native { helper });
+        fs::copy(helper, shared.join("Contents/MacOS/fixture")).unwrap();
+        sign(&shared, fixture::BUNDLE_ID);
+        let target = path.join("home/Applications/Old install.app");
+        make_bundle(&target, OLDER, NATIVE);
+        let case = Self::replacing(root, target, NEW, NATIVE);
+        let asking = Running::from(&shared);
+        case.asked_by(&shared, asking.0.id());
+        (case, shared, asking)
+    }
+
+    /// The app `shared`, running as `pid`, asks for the update of the target.
+    fn asked_by(&self, shared: &Path, pid: u32) {
+        let mut manifest = HandoffManifest::load(&self.stage).unwrap();
+        manifest.app = Some(pid);
+        let verifier = MacVerifier::fixture(shared.to_owned());
+        prepare_helper(&self.stage, &manifest, &verifier, &fixture::POLICY).unwrap();
     }
 
     fn helper(&self) -> Command {
@@ -335,6 +353,16 @@ fn runnable() -> Case {
     )
 }
 
+/// `app` was started and still runs.
+fn runs(app: &Path) -> bool {
+    let main = app.join("Contents/MacOS/fixture");
+    let found = Command::new("/usr/bin/pgrep")
+        .args(["-f", main.to_str().unwrap()])
+        .output()
+        .unwrap();
+    found.status.success()
+}
+
 fn decide(child: &mut Child, decision: &str) {
     writeln!(child.stdin.take().unwrap(), "{decision}").unwrap();
 }
@@ -374,8 +402,9 @@ fn a_user_without_the_rights_updates_a_copy_of_their_own() {
             },
         );
         let target = path.join("home/Applications/Old install.app");
-        let placed = fixture::place_copy(&shared, &target, &path.join("stage")).unwrap();
-        let case = Case::replacing(root, placed.app().to_owned(), NEW, NATIVE);
+        let placed = place_copy(&shared, &target, &path.join("stage")).unwrap();
+        let placed = placed.expect("there was no copy yet");
+        let case = Case::replacing(root, target.clone(), NEW, NATIVE);
         let mut child = case.start(stop);
         decide(&mut child, "commit");
         placed.keep();
@@ -393,21 +422,60 @@ fn a_user_without_the_rights_updates_a_copy_of_their_own() {
     }
 }
 
+/// Until the new version has shown a page, the older copy can come back.
+#[test]
+fn an_older_copy_of_the_user_stays_until_the_new_version_has_a_page() {
+    for stop in ["", "swapped"] {
+        let (case, shared, asking) = Case::older_copy();
+        let swap = case.stage.join("swap.app");
+
+        let mut child = case.start("");
+        decide(&mut child, "cancel");
+        assert_eq!(child.wait().unwrap().code(), Some(10));
+        case.version(&case.target, OLDER);
+        assert!(!swap.exists());
+
+        let mut child = case.start(stop);
+        decide(&mut child, "commit");
+        drop(asking);
+        if stop.is_empty() {
+            case.wait_phase(Phase::Launched);
+            case.version(&swap, OLDER);
+            acknowledge_launch(&case.stage, &case.target, NEW).unwrap();
+            assert!(child.wait().unwrap().success());
+            case.version(&case.target, NEW);
+        } else {
+            assert_eq!(child.wait().unwrap().code(), Some(fixture::STOP_EXIT_CODE));
+            case.version(&swap, OLDER);
+            fixture::recover(&case.stage).unwrap();
+            case.version(&case.target, OLDER);
+        }
+        assert!(!swap.exists());
+        case.version(&shared, OLD);
+    }
+}
+
+/// The older copy could not read the files of the app that asked.
+#[test]
+fn after_a_failed_update_of_an_older_copy_the_app_that_asked_opens() {
+    let (mut case, shared, asking) = Case::older_copy();
+    case.runs_ms = Some("8000");
+    let mut child = case.start("");
+    decide(&mut child, "commit");
+    drop(asking);
+    assert_eq!(child.wait().unwrap().code(), Some(11));
+    assert!(runs(&shared));
+    case.version(&case.target, OLDER);
+    case.version(&shared, OLD);
+}
+
 /// The update of the user's own copy is asked for by the app for all users,
 /// which has to end before the new version may start.
 #[test]
 fn the_swap_waits_for_the_app_that_asked_for_it() {
     let case = Case::new();
     let mut asking = Command::new("/bin/sleep").arg("60").spawn().unwrap();
-    let mut manifest = HandoffManifest::load(&case.stage).unwrap();
-    manifest.app = Some(asking.id());
-    prepare_helper(
-        &case.stage,
-        &manifest,
-        &MacVerifier::fixture(case.target.clone()),
-        &fixture::POLICY,
-    )
-    .unwrap();
+    case.asked_by(&case.target, asking.id());
     let mut child = case.start("");
     decide(&mut child, "commit");
     std::thread::sleep(Duration::from_secs(1));
@@ -998,7 +1066,7 @@ fn a_move_whose_new_app_dies_puts_electron_back_and_starts_it() {
     assert_eq!(child.wait().unwrap().code(), Some(11));
     assert_eq!(case.phase(), Phase::RolledBack);
     case.version(&case.target, OLD);
-    assert!(case.runs());
+    assert!(runs(&case.target));
     assert!(!case.stage.join("swap.app").exists());
 }
 

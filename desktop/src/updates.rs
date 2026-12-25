@@ -66,6 +66,8 @@ pub struct Settings {
     pub profile_dir: PathBuf,
     pub channel: Channel,
     pub cohort: Option<String>,
+    /// Shown by the Linux helper if the system does not finish an installation.
+    pub still_installing: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -80,6 +82,8 @@ pub struct StartupReport {
 #[derive(Debug, PartialEq)]
 pub enum PreviousHandoff {
     Finalizing,
+    /// Linux still replaces the package, long after the app closed for it.
+    StillInstalling,
     /// Looking at it failed, which can pass. Until then it counts as open.
     Unsettled(String),
     Windows {
@@ -97,13 +101,16 @@ pub enum PreviousHandoff {
 impl PreviousHandoff {
     /// Asked again in this session, and nothing may be staged or discarded.
     fn is_open(&self) -> bool {
-        matches!(self, Self::Finalizing | Self::Unsettled(_))
+        matches!(
+            self,
+            Self::Finalizing | Self::StillInstalling | Self::Unsettled(_)
+        )
     }
 
     /// Why the version that was asked for is not in place.
     pub fn problem(&self) -> Option<Problem> {
         match self {
-            Self::Finalizing | Self::Unsettled(_) => None,
+            Self::Finalizing | Self::StillInstalling | Self::Unsettled(_) => None,
             Self::Windows { problem, .. } => *problem,
             #[cfg(target_os = "macos")]
             Self::Mac(outcome) => outcome.problem(),
@@ -338,7 +345,7 @@ impl Engine {
 /// Nothing may be staged over an earlier handoff that is still open.
 fn settled(previous: Result<Option<PreviousHandoff>, String>) -> Result<(), Refusal> {
     match previous.map_err(Refusal::Storage)? {
-        Some(PreviousHandoff::Finalizing) => Err(Refusal::Busy),
+        Some(PreviousHandoff::Finalizing | PreviousHandoff::StillInstalling) => Err(Refusal::Busy),
         Some(PreviousHandoff::Unsettled(error)) => Err(Refusal::Storage(error)),
         _ => Ok(()),
     }
@@ -472,11 +479,12 @@ impl Updates {
     /// and trust policy are all build inputs. Call once before the first window.
     pub fn start(settings: Settings) -> Launch {
         let profile = settings.profile_dir.clone();
+        let still_installing = settings.still_installing.clone();
         let mut launch = Self::assemble(
             compiled_admission(),
             settings,
             Updater::for_this_build,
-            || platform_installer(profile.clone()),
+            || platform_installer(profile.clone(), still_installing),
         );
         // On Linux the package manager replaces Next.
         if let Launch::Run(updates) = &mut launch
@@ -903,7 +911,8 @@ impl Updates {
                 // An earlier update of the own copy can have been interrupted,
                 // and the running app has not looked there.
                 if for_me {
-                    settled(engine.installer.recover(&engine.running))?;
+                    let receipt = engine.installer.recover(&engine.running);
+                    settled(receipt.map(|receipt| receipt.map(|(previous, _)| previous)))?;
                 }
                 if engine.installer.ready_made(&candidate.tag).is_some() {
                     return Ok(Done::Staged(candidate));
@@ -1343,20 +1352,25 @@ fn remove_electron_updater(caches: &Path, profile: &Path, settled: bool) {
     let _ = std::fs::remove_file(profile.join(".updaterId"));
 }
 
-fn platform_installer(profile: PathBuf) -> Result<Arc<dyn Installer>, String> {
+fn platform_installer(
+    profile: PathBuf,
+    still_installing: String,
+) -> Result<Arc<dyn Installer>, String> {
     #[cfg(windows)]
     {
         windows::for_this_process(profile)
     }
     #[cfg(not(windows))]
     let _ = profile;
+    #[cfg(not(target_os = "linux"))]
+    let _ = still_installing;
     #[cfg(target_os = "macos")]
     {
         macos::for_this_process()
     }
     #[cfg(target_os = "linux")]
     {
-        linux::for_this_process()
+        linux::for_this_process(still_installing)
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {

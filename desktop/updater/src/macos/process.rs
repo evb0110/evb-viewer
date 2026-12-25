@@ -98,42 +98,32 @@ pub(crate) fn processes_inside(dir: &Path) -> io::Result<Vec<(u32, PathBuf)>> {
     if count == 0 {
         return Err(io::Error::last_os_error());
     }
-    let mut found = Vec::new();
-    let mut path = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
-    for &pid in pids.iter().take(count as usize).filter(|&&pid| pid > 0) {
-        // SAFETY: the buffer holds PROC_PIDPATHINFO_MAXSIZE bytes.
-        let length = unsafe {
-            proc_pidpath(
-                pid,
-                path.as_mut_ptr().cast(),
-                PROC_PIDPATHINFO_MAXSIZE as u32,
-            )
-        };
-        // Exited, a zombie, or not ours to inspect: nothing runs from the bundle.
-        let Ok(length) = usize::try_from(length) else {
-            continue;
-        };
-        let image = &path[..length.min(path.len())];
-        if image.starts_with(&prefix) {
-            found.push((pid as u32, PathBuf::from(OsStr::from_bytes(image))));
-        }
-    }
-    Ok(found)
+    let running = pids.iter().take(count as usize).filter(|&&pid| pid > 0);
+    Ok(running
+        .filter_map(|&pid| {
+            let image = image(pid as u32)?;
+            let inside = image.as_os_str().as_bytes().starts_with(&prefix);
+            inside.then_some((pid as u32, image))
+        })
+        .collect())
 }
 
-/// Whether the process still runs, for any user. A zombie does not.
-pub(crate) fn runs(pid: u32) -> bool {
+/// The executable of a live process of any user. `None` if it has exited, is a
+/// zombie or is not ours to inspect.
+pub(crate) fn image(pid: u32) -> Option<PathBuf> {
+    let pid = c_int::try_from(pid).ok()?;
     let mut path = [0u8; PROC_PIDPATHINFO_MAXSIZE];
     // SAFETY: the buffer holds PROC_PIDPATHINFO_MAXSIZE bytes.
-    c_int::try_from(pid).is_ok_and(|pid| {
-        (unsafe {
-            proc_pidpath(
-                pid,
-                path.as_mut_ptr().cast(),
-                PROC_PIDPATHINFO_MAXSIZE as u32,
-            )
-        }) > 0
-    })
+    let length = unsafe {
+        proc_pidpath(
+            pid,
+            path.as_mut_ptr().cast(),
+            PROC_PIDPATHINFO_MAXSIZE as u32,
+        )
+    };
+    let length = usize::try_from(length).ok().filter(|&length| length > 0)?;
+    let image = &path[..length.min(path.len())];
+    Some(PathBuf::from(OsStr::from_bytes(image)))
 }
 
 /// Whether Squirrel.Mac's ShipIt is installing into `bundle_id`, from
@@ -220,10 +210,10 @@ mod tests {
         let mut child = Command::new(&tool).arg("5").spawn().unwrap();
         let dir_path = dir.path().canonicalize().unwrap();
         let found = processes_inside(&dir_path).unwrap();
-        assert!(runs(child.id()));
+        assert!(image(child.id()).is_some());
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(!runs(child.id()));
+        assert_eq!(image(child.id()), None);
         assert_eq!(
             found.iter().map(|(pid, _)| *pid).collect::<Vec<_>>(),
             vec![child.id()]

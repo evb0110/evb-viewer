@@ -2414,6 +2414,8 @@ export default {
             'La actualización no se instaló porque no se aceptó la contraseña o se cerró su ventana. Tu versión actual sigue funcionando: inténtalo de nuevo o descarga la versión e instálala manualmente.',
         noPasswordDialog:
             'Este sistema no tiene ninguna ventana que pueda pedir la contraseña de administrador, pero tu versión actual sigue funcionando: descarga la nueva versión e instálala manualmente.',
+        stillInstalling:
+            'La última actualización no ha terminado: tu sistema todavía la está instalando. Espera unos minutos y vuelve a abrir la aplicación. Si no termina, reinicia el ordenador.',
         packagesBusy:
             'Otro programa está instalando software en este momento, pero tu versión actual sigue funcionando: inténtalo de nuevo en unos minutos o descarga la versión e instálala manualmente.',
         dependenciesMissing:
