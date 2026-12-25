@@ -499,7 +499,7 @@ fn macos_graphics_adapter() -> Option<String> {
         .map(|device| device.name().to_string())
 }
 
-fn system_version() -> String {
+pub(crate) fn system_version() -> String {
     #[cfg(target_os = "macos")]
     {
         let product = sysctl_string("kern.osproductversion");

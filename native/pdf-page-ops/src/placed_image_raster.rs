@@ -90,12 +90,6 @@ pub(crate) fn build_placed_raster_streams(
     let header = decoder.read_header_info()?;
     validate_dimensions(header.width, header.height)?;
     let mut reader = decoder.read_info()?;
-    if reader.info().animation_control.is_some() {
-        return Err(domain_error(
-            NativeErrorCode::UnsupportedFilter,
-            "Animated PNG placement is not supported",
-        ));
-    }
     let len = reader
         .output_buffer_size()
         .filter(|len| *len <= MAX_DECODED_BYTES)
@@ -108,6 +102,7 @@ pub(crate) fn build_placed_raster_streams(
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(len)?;
     pixels.resize(len, 0);
+    // The still picture of an animated PNG comes first.
     let output = reader.next_frame(&mut pixels)?;
     reader.finish()?;
     pixels.truncate(output.buffer_size());

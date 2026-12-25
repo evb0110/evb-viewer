@@ -964,6 +964,13 @@ export default {
         confirmCloseWindowDirtyDescription:
             'Des modifications ne sont pas enregistrées. Enregistrez-les avant de fermer la fenêtre, abandonnez-les ou annulez.',
         discardChanges: 'Abandonner les modifications',
+        stopOcrTitle: 'Arrêter la reconnaissance du texte dans {name} ?',
+        stopCleanupTitle: 'Arrêter le nettoyage de {name} ?',
+        jobPagesDone: '{done} pages sur {total} sont terminées.',
+        closeStopsOcr: 'La fermeture arrête l’OCR.',
+        closeStopsCleanup: 'La fermeture arrête le nettoyage.',
+        keepJobRunning: 'Laisser continuer',
+        closeAndStopJob: 'Fermer et arrêter',
         transferErrors: {
             targetWindowsUnavailable: 'Impossible de lister les autres fenêtres.',
             sourceChanged: 'Le document a changé pendant le déplacement de l’onglet.',
@@ -1082,6 +1089,24 @@ export default {
         annotations: 'Annotations',
         select: 'Sélectionner',
         searchAnnotations: 'Rechercher annotations, texte, auteur, page...',
+        copyOrSave: 'Copier ou enregistrer les annotations',
+        copyAll: 'Tout copier',
+        copyShown: plural({
+            one: 'Copier {count} affichée',
+            other: 'Copier {count} affichées',
+        }),
+        saveAsText: 'Enregistrer en texte…',
+        saveAsWord: 'Enregistrer en Word…',
+        copied: plural({
+            one: '{count} annotation copiée',
+            other: '{count} annotations copiées',
+        }),
+        saved: 'Annotations enregistrées',
+        onPage: 'p. {page}',
+        onPrintedPage: 'p. {printed} (page {page} du PDF)',
+        noMarkedText: '[aucun texte sous cette marque]',
+        unreadMarkedText: '[le texte de cette page n’a pas pu être lu]',
+        unreadMarks: 'Marques dont le texte n’a pas pu être lu : {count}.',
         openNote: 'Ouvrir la note',
         delete: 'Supprimer',
         inventoryIncompleteTitle: "Liste d'annotations incomplète",
@@ -1302,6 +1327,13 @@ export default {
         exportDocx: 'Exporter DOCX',
         start: 'Lancer l’OCR',
         cancel: 'Annuler l’OCR',
+        stillRunning: {
+            title: 'L’OCR est encore en cours',
+            pages: 'Cette modification rend le résultat de l’OCR inutilisable.',
+            save: 'Enregistrer maintenant rend le résultat de l’OCR inutilisable.',
+            wait: 'Attendre la fin de l’OCR',
+            stop: 'Arrêter l’OCR et continuer',
+        },
         copyLogs: 'Copier les journaux',
         logsCopied: 'Journaux copiés',
         logsCopyFailed: 'Échec de la copie des journaux',
@@ -1848,6 +1880,10 @@ export default {
             one: '{count} fichier non pris en charge a été ignoré.',
             other: '{count} fichiers non pris en charge ont été ignorés.',
         }),
+        notAdded: plural({
+            one: '{count} fichier n’a pas pu être ajouté. Ouvrez l’application et réessayez.',
+            other: '{count} fichiers n’ont pas pu être ajoutés. Ouvrez l’application et réessayez.',
+        }),
         discardPending: 'Ignorer le résultat en attente',
         leaveWhileRunning: 'Annulez la combinaison ou attendez qu’elle se termine.',
         matchImagePageWidths: "Donner la même largeur aux pages d'images",
@@ -1994,6 +2030,9 @@ export default {
         deleteSquiggly: 'Supprimer le soulignement ondulé',
         openPopUpNote: 'Ouvrir la note contextuelle',
         copyTextToClipboard: 'Copier le texte dans le presse-papiers',
+        copyWithPageNumber: 'Copier avec le numéro de page',
+        citedPage: '(p. {page})',
+        citedPages: '(p. {first}-{last})',
         copySelectionToClipboard: 'Copier la sélection dans le presse-papiers',
         markupSelection: 'Annoter la sélection',
         highlight: 'Surligner',
@@ -2022,7 +2061,11 @@ export default {
         pageRange: 'Plage de pages',
         style: 'Style',
         prefix: 'Préfixe',
+        printedAs: 'Numéro imprimé sur la page affichée',
         startAt: 'Commencer à',
+        startsTooEarly: 'La page {page} ne peut porter le numéro {number} que si la plage commence à la page {first} ou après.',
+        startsTooHigh:
+            'La page {page} ne peut pas porter le numéro {number} : la numérotation commencerait à {start}, mais ce style commence au plus à {max}.',
         startAdjusted: 'La valeur de départ a été ajustée à {value} pour ce style de numérotation.',
         clear: 'Effacer',
         applyNumbering: 'Appliquer la numérotation',
@@ -2500,6 +2543,8 @@ export default {
             chooseName: 'Choisissez un nouveau nom de fichier pour enregistrer une copie.',
             noPendingEdits: 'Aucune modification en attente d’enregistrement.',
             reopenFailed: 'Le fichier a été enregistré mais n’a pas pu être rouvert. Vos modifications restent disponibles dans l’éditeur.',
+            savedWithoutRecovered:
+                'Enregistré, sauf les modifications récupérées des signets, des libellés de page ou de la page d’ouverture. Ce PDF n’a pas pu être lu entièrement. Ces modifications sont conservées et une nouvelle tentative aura lieu au prochain démarrage.',
             savedLostRights:
                 'Enregistré. Les droits d’accès de ce fichier n’ont pas pu être conservés. Il a maintenant les droits d’accès de son dossier.',
             savedOtherKept:
@@ -2683,6 +2728,12 @@ export default {
                 'Les onglets de votre dernière session n’ont pas pu être rouverts. Leurs données de récupération ont été conservées.',
             documentLeftOut: 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers sont conservés dans {path}.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
+            folderLeftOut:
+                'Certaines données de récupération de sessions précédentes n’ont pas pu être lues. Elles sont conservées dans {path}.',
+            protectionLeftOut:
+                'L’enregistrement qui protège un fichier signé était endommagé. À l’enregistrement de ce document, EVB Viewer demandera un nouveau fichier. L’enregistrement endommagé est conservé dans {path}.',
+            secretsNotCarried:
+                'Les secrets de l’assistant enregistrés par la version précédente ne peuvent pas être lus. Saisissez-les de nouveau dans les réglages pour : {accounts}.',
             graphicsDriverFailed:
                 'Le pilote graphique a échoué et l’application affiche désormais sans lui. Vos documents ne sont pas affectés, mais le défilement peut être plus lent. Mettre à jour le pilote graphique aide souvent.',
             documentNotReopenedTitle: 'Document non rouvert',
@@ -2714,6 +2765,13 @@ export default {
                 'L’application a rencontré une erreur inattendue et peut ne pas fonctionner correctement tant qu’elle n’est pas rechargée.',
             startupTitle: 'Le démarrage de l’application a échoué',
             startupDescription: 'L’application n’a pas pu terminer son démarrage. Rechargez-la puis réessayez.',
+            startupOtherComputer:
+                'Ce profil est indiqué comme ouvert sur un autre ordinateur, « {name} ». Si EVB Viewer y est encore ouvert, fermez-le d’abord. Utiliser le profil sur deux ordinateurs à la fois peut endommager le travail enregistré.',
+            startupSameNameComputer:
+                'Ce profil est indiqué comme ouvert, peut-être sur un autre ordinateur portant le même nom que celui-ci. Si EVB Viewer y est encore ouvert, fermez-le d’abord. Utiliser le profil sur deux ordinateurs à la fois peut endommager le travail enregistré.',
+            startupOpenAnyway: 'Ouvrir quand même',
+            cannotDraw:
+                'L’application n’a pas pu afficher sa fenêtre, avec ou sans le pilote graphique. Redémarrez l’ordinateur. Si cela ne suffit pas, installez le dernier pilote graphique et les mises à jour de Windows, puis relancez l’application.',
             reload: 'Recharger l’application',
             copy: 'Copier les détails',
             copied: 'Copié',
