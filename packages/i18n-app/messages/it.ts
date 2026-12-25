@@ -2655,6 +2655,11 @@ export default {
             unencryptedDontShowAgain: 'Non chiedere più',
             unencryptedContinue: 'Salva senza password',
             unencryptedSaveCopy: 'Salva una copia…',
+            assistantRemovedTitle: 'Salvare senza le pagine rimosse?',
+            assistantRemovedDescription: plural({
+                one: 'L’assistente ha rimosso {count} pagina da questo documento dopo l’ultimo salvataggio. Se salvi ora, la pagina sparirà anche dal file. Se annulli, il file e le modifiche non salvate restano come sono.',
+                other: 'L’assistente ha rimosso {count} pagine da questo documento dopo l’ultimo salvataggio. Se salvi ora, le pagine spariranno anche dal file. Se annulli, il file e le modifiche non salvate restano come sono.',
+            }),
         },
         export: {
             documentChanged: 'Il documento è stato modificato prima dell’esportazione. Non è stato scritto nulla. Riaprilo e riprova.',
