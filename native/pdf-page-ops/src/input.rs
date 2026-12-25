@@ -206,19 +206,30 @@ pub(crate) fn is_unit_number(value: f64) -> bool {
     value.is_finite() && (0.0..=1.0).contains(&value)
 }
 
-pub(crate) fn validate_shape_point(point: &ShapePoint) -> Result<()> {
-    if !is_unit_number(point.x) || !is_unit_number(point.y) {
+/// The app stops a drag at the page edge only to within rounding.
+const PAGE_EDGE_SLACK: f64 = 1e-6;
+
+fn is_on_page(value: f64) -> bool {
+    (-PAGE_EDGE_SLACK..=1.0 + PAGE_EDGE_SLACK).contains(&value)
+}
+
+fn validate_shape_point(point: &ShapePoint, coordinate: fn(f64) -> bool) -> Result<()> {
+    if !coordinate(point.x) || !coordinate(point.y) {
         return Err("Invalid shape point".into());
     }
     Ok(())
 }
 
-pub(crate) fn validate_shape_points(points: &[ShapePoint], min_len: usize) -> Result<()> {
+fn validate_shape_points(
+    points: &[ShapePoint],
+    min_len: usize,
+    coordinate: fn(f64) -> bool,
+) -> Result<()> {
     if points.len() < min_len {
         return Err("Shape has too few points".into());
     }
     for point in points {
-        validate_shape_point(point)?;
+        validate_shape_point(point, coordinate)?;
     }
     Ok(())
 }
@@ -230,8 +241,17 @@ pub(crate) fn validate_shape_geometry(shape: &ShapeAnnotation) -> Result<()> {
     ) {
         return Err("Invalid shape type".into());
     }
-    if !is_unit_number(shape.x)
-        || !is_unit_number(shape.y)
+    // A mark of the file may reach past the page edge. The reader hands out its points as they are
+    // and only brings rectangles onto the page.
+    let coordinate: fn(f64) -> bool = if shape.annotation_id.is_some()
+        && !matches!(shape.shape_type.as_str(), "rectangle" | "circle")
+    {
+        f64::is_finite
+    } else {
+        is_on_page
+    };
+    if !coordinate(shape.x)
+        || !coordinate(shape.y)
         || !shape.width.is_finite()
         || shape.width < 0.0
         || !shape.height.is_finite()
@@ -282,27 +302,27 @@ pub(crate) fn validate_shape_geometry(shape: &ShapeAnnotation) -> Result<()> {
         "rectangle" | "circle" => {
             if shape.width <= 0.0
                 || shape.height <= 0.0
-                || shape.x + shape.width > 1.0
-                || shape.y + shape.height > 1.0
+                || !is_on_page(shape.x + shape.width)
+                || !is_on_page(shape.y + shape.height)
             {
                 return Err("Invalid rectangular shape geometry".into());
             }
         }
         "line" | "arrow" => {
-            if !shape.x2.is_some_and(is_unit_number) || !shape.y2.is_some_and(is_unit_number) {
+            if !shape.x2.is_some_and(coordinate) || !shape.y2.is_some_and(coordinate) {
                 return Err("Invalid line shape geometry".into());
             }
         }
         "polyline" if shape.pdf_subtype.as_deref() == Some("Ink") => {
             if shape.strokes.is_empty() {
-                validate_shape_points(&shape.points, 2)?;
+                validate_shape_points(&shape.points, 2, coordinate)?;
             } else {
                 for stroke in &shape.strokes {
-                    validate_shape_points(stroke, 2)?;
+                    validate_shape_points(stroke, 2, coordinate)?;
                 }
             }
         }
-        "polyline" | "polygon" => validate_shape_points(&shape.points, 2)?,
+        "polyline" | "polygon" => validate_shape_points(&shape.points, 2, coordinate)?,
         _ => {}
     }
     Ok(())

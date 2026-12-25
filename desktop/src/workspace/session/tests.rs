@@ -4735,6 +4735,48 @@ fn an_open_failure_at_launch_reaches_the_window(cx: &mut gpui::TestAppContext) {
     });
 }
 
+/// After an update the restored file can be gone or locked. The app works all the
+/// same, so the update stays. An engine that does not start is another matter.
+#[gpui::test]
+fn a_painted_card_about_the_file_is_a_usable_start(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{StateSummary, test_support};
+    let root = tempfile::tempdir().unwrap();
+    for (code, usable) in [
+        ("not-found", true),
+        ("permission-denied", true),
+        ("exited", false),
+        ("timeout", false),
+    ] {
+        cx.update(|cx| {
+            test_support::install_mock(StateSummary::Idle, cx);
+            let mut options = test_session(cx);
+            options.file = Some(root.path().join("restored.pdf"));
+            let error = crate::engine::Error::new(code, "fixture");
+            window::open(options, vec![Seed::opened(Err(error))], None, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(test_support::launched), usable, "{code}");
+    }
+}
+
+#[gpui::test]
+fn a_painted_password_question_is_a_usable_start(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{StateSummary, test_support};
+    let (root, handle, mut view) = window_of("password-start", &[], cx);
+    let viewer = gpui::TestAppContext::read(&view, |cx| {
+        handle.read(cx).unwrap().agent_tabs().1[0].3.clone()
+    });
+    view.update(|window, cx| {
+        test_support::install_mock(StateSummary::Idle, cx);
+        viewer.update(cx, |viewer, cx| {
+            viewer.show_password_for_test(root.join("locked.pdf"), false, window, cx);
+        });
+        assert!(!test_support::launched(cx));
+    });
+    view.run_until_parked();
+    assert!(cx.read(test_support::launched));
+}
+
 #[gpui::test]
 fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
     cx: &mut gpui::TestAppContext,
