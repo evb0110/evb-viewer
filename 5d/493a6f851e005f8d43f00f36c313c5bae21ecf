@@ -1,0 +1,11 @@
+desktop/src/stable_import.rs
+  ai_agent 532,534
+desktop/src/store/installed/next_tests.rs
+  ai_agent 1511-1512,1514
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "5d493a6f851e005f8d43f00f36c313c5bae21ecf",
+  "prompts": {}
+}
