@@ -2233,7 +2233,7 @@ struct Reopen {
 
 /// Runs the recovery of one document as far as the drives of its files answer. `pages` reads the page
 /// boxes of a file, for the drafts that need them.
-fn reopen(
+fn recover_document(
     store: &Store,
     wanted: Reopen,
     pages: impl for<'a> Fn(&'a Path) -> PageBoxes<'a> + Clone + Send + 'static,
@@ -2339,7 +2339,7 @@ fn claim_reading(
                     .collect(),
                 is_unplaced: waiting.copies.contains(directory),
             };
-            let (reopened, kept) = reopen(store, found, pages.clone());
+            let (reopened, kept) = recover_document(store, found, pages.clone());
             kept_originals.extend(kept);
             recovered.insert(directory.clone(), reopened);
         }
@@ -2863,7 +2863,7 @@ fn ask_drive_reading(
         let Some((wanted, store)) = wanted else {
             return Asked::File;
         };
-        match reopen(&store, wanted, pages) {
+        match recover_document(&store, wanted, pages) {
             (Err(Unrecovered::Silent), _) => Asked::Silent,
             (found, kept) => Asked::Work(found, kept),
         }

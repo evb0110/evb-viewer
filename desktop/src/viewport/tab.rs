@@ -813,7 +813,7 @@ impl Viewer {
             .map(|lost| lost.directory.as_str())
     }
 
-    pub(crate) fn silent_file(&self) -> Option<&Path> {
+    pub(crate) fn silent_file(&self) -> Option<&std::path::Path> {
         self.options
             .file
             .as_deref()
