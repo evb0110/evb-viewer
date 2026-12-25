@@ -427,6 +427,7 @@ export default {
             inkPlacementTooLarge:
                 'Le placement par encre n’est pas disponible pour les documents de plus de 20 000 pages. Sélectionnez une plage limitée ou un autre alignement.',
             corruptXref: 'L’index du PDF est corrompu et n’a pas pu être lu.',
+            damagedImage: 'Une image de ce PDF est endommagée et n’a pas pu être lue.',
             unsupportedFilter: 'Ce PDF utilise un filtre d’image non pris en charge.',
             invalidRequest: 'La demande de nettoyage du scan est invalide. Vérifiez le document et les réglages, puis réessayez.',
             io: 'Le PDF n’a pas pu être lu ou le résultat nettoyé n’a pas pu être écrit.',
@@ -1340,7 +1341,11 @@ export default {
     },
     djvu: {
         sourceTextOmitted:
-            'Le texte source n’a pas été inclus. Le PDF converti ne contient que des images de pages. Lancez l’OCR pour ajouter du texte permettant la recherche et la copie.',
+            'Une partie du texte source n’a pas pu être conservée. Lancez l’OCR pour ajouter du texte permettant la recherche et la copie.',
+        textLostPages: plural({
+            one: 'Le texte n’a pas été conservé sur {count} page : {pages}.',
+            other: 'Le texte n’a pas été conservé sur {count} pages : {pages}.',
+        }),
         bannerHint: 'Ce fichier DjVu est en lecture seule — convertissez-le en PDF pour le modifier',
         convertToPdf: 'Convertir en PDF...',
         overlayConverting: 'Conversion de DjVu en PDF...',
@@ -1395,6 +1400,7 @@ export default {
         unitTerabyte: 'To',
         pdfPage: 'Page PDF {page}',
         pageRenderFailed: 'Impossible d’afficher cette page',
+        pageImageIncomplete: 'Une image de cette page est endommagée. Seule une partie est affichée.',
         pageInteractionFailed: 'Les liens et les interactions avec les annotations de la page {page} n’ont pas pu être chargés.',
     },
     print: {

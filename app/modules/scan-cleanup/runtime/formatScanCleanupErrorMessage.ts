@@ -8,6 +8,7 @@ const SCAN_CLEANUP_ERROR_MESSAGE_KEYS = {
     'needs-password': 'scanCleanup.errors.needsPassword',
     'too-large': 'scanCleanup.errors.tooLarge',
     'corrupt-xref': 'scanCleanup.errors.corruptXref',
+    'damaged-image': 'scanCleanup.errors.damagedImage',
     'unsupported-filter': 'scanCleanup.errors.unsupportedFilter',
     'no-pages': 'errors.file.noPages',
     'invalid-request': 'scanCleanup.errors.invalidRequest',
