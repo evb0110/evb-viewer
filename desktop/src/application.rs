@@ -434,6 +434,7 @@ pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
         "revision" | "stale-revision" => "errors.file.changedWhileOpening",
         "empty-pdf" => "errors.file.emptyPdf",
         "no-pages" => "errors.file.noPages",
+        "invalid-djvu" => "errors.file.invalidDjvu",
         "not-djvu-html" => "errors.file.notDjvuHtml",
         "not-djvu-pdf" => "errors.file.notDjvuPdf",
         "not-djvu-zip" => "errors.file.notDjvuZip",
