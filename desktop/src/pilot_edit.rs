@@ -1814,6 +1814,29 @@ impl PilotEdit {
         )
     }
 
+    /// One markup per page of a selection, all as one Undo step. A page of which no letter is inside its
+    /// visible area gets none. Returns the identity of the first.
+    pub fn markup_pages(
+        &mut self,
+        subtype: &str,
+        pages: &[(u32, PageBox, &[[f64; 8]])],
+        color: &str,
+        opacity: f64,
+    ) -> Result<String, Error> {
+        let before = self.history.step_key();
+        let mut first = None;
+        let mut empty = Error::new("selection-empty", "");
+        for &(index, page, quads) in pages {
+            match self.markup(subtype, index, page, quads, color, opacity) {
+                Ok(id) => _ = first.get_or_insert(id),
+                Err(error) if error.code == "selection-empty" => empty = error,
+                Err(error) => return Err(error),
+            }
+        }
+        Arc::make_mut(&mut self.history).join_steps(before);
+        first.ok_or(empty)
+    }
+
     /// A new highlight joins the live highlights of the same page and colour its rectangles overlap,
     /// directly or through one another (`buildHighlightSelectionPlan`): the preferred one takes the
     /// union, which never overlaps itself so its alpha applies once, and the rest are deleted, all as

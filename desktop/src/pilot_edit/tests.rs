@@ -68,6 +68,41 @@ fn a_sharing_violation_after_staging_is_identified_only_if_the_original_remains(
 }
 
 #[test]
+fn a_highlight_over_pages_is_one_step_and_joins_what_it_meets() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let quad = [[20., 60., 100., 60., 20., 50., 100., 50.]];
+    let outside = [[900., 960., 990., 960., 900., 950., 990., 950.]];
+    edits.highlight(1, page(), &quad).unwrap();
+    let marks = |edits: &PilotEdit| {
+        let mut pages: Vec<_> = edits.live().map(|entry| entry.page_index).collect();
+        pages.sort_unstable();
+        pages
+    };
+    let wider = [[60., 60., 140., 60., 60., 50., 140., 50.]];
+    let pages: [(u32, PageBox, &[[f64; 8]]); 4] = [
+        (0, page(), &quad),
+        (1, page(), &wider),
+        (2, page(), &outside),
+        (3, page(), &quad),
+    ];
+    let first = edits
+        .markup_pages("Highlight", &pages, "#ffdf40", 0.5)
+        .unwrap();
+    assert_eq!(edits.get(&first).unwrap().page_index, 0);
+    assert_eq!(marks(&edits), [0, 1, 3]);
+    assert!(edits.undo());
+    assert_eq!(marks(&edits), [1], "the highlight that was there stays");
+    assert!(edits.redo());
+    assert_eq!(marks(&edits), [0, 1, 3]);
+    assert!(edits.undo());
+    assert!(edits.undo());
+    assert!(marks(&edits).is_empty());
+
+    let none = edits.markup_pages("Highlight", &pages[2..3], "#ffdf40", 0.5);
+    assert_eq!(none.unwrap_err().code, "selection-empty");
+}
+
+#[test]
 fn markers_accepts_tilted_rtl_rotated_and_cropped_ocr_quads() {
     // Cropped scanned page: MediaBox 595x842, CropBox [9, 36, 568, 824].
     let cropped_page = PageBox {
