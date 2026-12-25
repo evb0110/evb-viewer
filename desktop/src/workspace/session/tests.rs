@@ -7,6 +7,7 @@ use crate::{
 use gpui::AppContext;
 
 mod ahead;
+mod assistant_save;
 mod pictures;
 mod recovery;
 mod scan_results;
@@ -20,6 +21,11 @@ fn delete_profile(root: &Path, cx: &mut gpui::TestAppContext) {
     // Whether the writes succeeded does not matter: one test makes them fail.
     futures::executor::block_on(written).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Sets the session's profile folder. Without one, new whiteboards go to a shared temporary folder.
+pub(in crate::workspace) fn use_profile(root: Option<PathBuf>, cx: &mut App) {
+    cx.global_mut::<Session>().profile = root;
 }
 
 pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {

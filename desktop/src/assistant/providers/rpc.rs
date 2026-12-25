@@ -15,6 +15,8 @@ pub enum Incoming {
     /// A request from the provider; the driver answers through `respond`.
     Request(Value, String),
     Exited(String),
+    /// Queued by the driver itself: the provider did not start the turn.
+    Refused(String),
 }
 
 type Pending = Arc<Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>>;
