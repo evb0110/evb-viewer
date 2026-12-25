@@ -1,0 +1,24 @@
+native/pdf-page-ops/src/tests/equalize_sizes.rs
+  s_82d9e1180e1f86::t_7fcb119a591953 853,1920-1927,1995-2129,2131-2141,2537-2548
+  s_82d9e1180e1f86::t_9321e009ba353e 2130
+desktop/src/workspace/session/tests/recovery.rs
+  s_82d9e1180e1f86::t_c5dbbffd3928d7 306
+desktop/src/pilot_edit/tests.rs
+  s_82d9e1180e1f86::t_c5dbbffd3928d7 2420-2421
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "5c8657d8d2c239fbca4fdd4f94c97f0a91faf469",
+  "prompts": {},
+  "sessions": {
+    "s_82d9e1180e1f86": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c9a97621-9b0d-4611-a0f0-91dbc82713c5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
