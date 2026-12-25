@@ -1,0 +1,40 @@
+desktop/src/pilot_edit/recovery/tests.rs
+  s_b23b612bb230f1::t_a32e77fc666534 476-482,545-547,666,908
+  s_b23b612bb230f1::t_dc5c9b7d9dd618 4-7,82-89,394,402-424,426-430,432,436-475,483-494,497-508,513-525,528-544,548-665,667-696,805,894,896-899,902-907,909-913,920,945,947-949,952,955,959,964,966,978,981-993,1231,1261-1270,1347-1353,1533-1537
+scripts/release/roundtrip/scenarios.ts
+  s_b23b612bb230f1::t_a32e77fc666534 75,79,82
+desktop/src/store/installed/tests.rs
+  s_b23b612bb230f1::t_a32e77fc666534 294-339
+desktop/ARCHITECTURE.md
+  ai_agent 62
+desktop/tests/roundtrip/work.rs
+  s_b23b612bb230f1::t_a32e77fc666534 30,32-36,273-294
+scripts/release/roundtrip/work.ts
+  s_b23b612bb230f1::t_a32e77fc666534 11,15,18,37-40,43-44,221-233,247,271-287,322
+desktop/src/workspace/session.rs
+  s_b23b612bb230f1::t_dc5c9b7d9dd618 1736
+tests/unit/scripts/releaseRoundtrip.test.ts
+  s_b23b612bb230f1::t_a32e77fc666534 124-126,134
+scripts/release/roundtrip/README.md
+  ai_agent 18
+desktop/src/pilot_edit/late_edits.rs
+  s_b23b612bb230f1::t_dc5c9b7d9dd618 4,106-120
+tests/fixtures/release/roundtrip/legacyWriter.ts
+  s_b23b612bb230f1::t_a32e77fc666534 38,49-52,56,88-94,99
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "52cafee7db94cb237e595bac8cb4a75f7121ebe9",
+  "prompts": {},
+  "sessions": {
+    "s_b23b612bb230f1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "91608946-1568-48ca-9b1a-fcd50d53900e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
