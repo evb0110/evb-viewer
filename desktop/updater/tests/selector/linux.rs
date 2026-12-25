@@ -458,10 +458,14 @@ fn the_waiter_confirms_the_commit_and_keeps_only_a_committed_result() {
     use evb_updater::linux::{read_line, take_result};
     use std::io::Write as _;
     use std::process::{Command, Stdio};
+    // Away from the app that Cargo builds beside it, which it would open.
+    let built = Path::new(env!("CARGO_BIN_EXE_evb-update-helper"));
+    let alone = tempfile::tempdir_in(built.parent().unwrap()).unwrap();
+    let helper = alone.path().join("evb-update-helper");
+    fs::hard_link(built, &helper).unwrap();
     for committed in [true, false] {
         let staging = tempfile::tempdir().unwrap();
-        // No app lies beside this helper, so it opens none.
-        let mut waiter = Command::new(env!("CARGO_BIN_EXE_evb-update-helper"))
+        let mut waiter = Command::new(&helper)
             .arg("--relaunch")
             .arg(staging.path())
             .stdin(Stdio::piped())
