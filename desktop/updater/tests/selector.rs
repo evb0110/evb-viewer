@@ -1099,14 +1099,39 @@ fn a_higher_electron_release_on_the_same_feed_is_accepted() {
                 "path: ",
                 &format!("  - url: {dmg}\n    sha512: {digest}\n    size: 7\npath: "),
             );
-        } else {
-            feed.push_str("minimumSystemVersion: 10.0.17134\n");
         }
+        let oldest = if target == MAC {
+            "23.0.0"
+        } else {
+            "10.0.17134"
+        };
+        feed.push_str(&format!("minimumSystemVersion: {oldest}\n"));
         release.replace_feed(feed);
         let updater = release.updater(target, policy);
         let root = tempfile::tempdir().unwrap();
         staged(&updater, &stable(&tag(NATIVE)), root.path(), signer).unwrap();
     }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_release_for_a_newer_system_is_no_update_and_no_error() {
+    let (target, policy) = if cfg!(windows) {
+        (WIN, UNSIGNED)
+    } else {
+        (MAC, APPLE)
+    };
+    let mut release = Release::new(target, LATER);
+    let feed = format!("{}minimumSystemVersion: 999.0.0\n", release.feed);
+    release.replace_feed(feed);
+    let selection = release
+        .updater(target, policy)
+        .check(&stable(&tag(NATIVE)))
+        .unwrap();
+    assert!(matches!(
+        selection,
+        Selection::UpToDate { latest: None, .. }
+    ));
 }
 
 #[test]

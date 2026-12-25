@@ -53,7 +53,8 @@ pub struct CheckRequest<'a> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selection {
-    /// Nothing newer is eligible. `latest` is the selected tag, if any.
+    /// Nothing newer is eligible, or it does not run on this system. `latest`
+    /// is the selected tag, if any and if it runs here.
     UpToDate {
         latest: Option<ReleaseTag>,
         cohort: Option<String>,
@@ -317,7 +318,16 @@ impl Updater {
                 });
             }
         };
-        let artifact = self.authenticate(&selected)?;
+        let artifact = match self.authenticate(&selected) {
+            // Nothing newer runs here, which is no failure.
+            Err(Refusal::SystemTooOld(_)) => {
+                return Ok(Selection::UpToDate {
+                    latest: None,
+                    cohort,
+                });
+            }
+            artifact => artifact?,
+        };
         let tag = selected.tag;
         match artifact {
             None => Ok(Selection::NoFeed { tag, cohort }),
@@ -388,8 +398,8 @@ impl Updater {
             metadata,
             &feed.artifact,
         )?;
-        if !entry.runs_on(windows_version()) {
-            return Ok(None);
+        if !entry.runs_on(system_version()) {
+            return Err(Refusal::SystemTooOld(tag.clone()));
         }
         if entry.size != artifact.size {
             return Err(Refusal::Metadata(format!(
@@ -973,8 +983,9 @@ fn github_tag(tag: &ReleaseTag) -> String {
     }
 }
 
-/// `major.minor.build` of the running Windows, as electron-updater compares it.
-fn windows_version() -> Option<[u64; 3]> {
+/// `major.minor.build` of the running Windows or the Darwin version of the
+/// running macOS, as electron-updater compares them (`os.release()`).
+fn system_version() -> Option<[u64; 3]> {
     #[cfg(windows)]
     {
         use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
@@ -989,7 +1000,37 @@ fn windows_version() -> Option<[u64; 3]> {
             [info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber].map(u64::from),
         )
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{c_char, c_int, c_void};
+        unsafe extern "C" {
+            // <sys/sysctl.h>
+            fn sysctlbyname(
+                name: *const c_char,
+                old: *mut c_void,
+                old_size: *mut usize,
+                new: *mut c_void,
+                new_size: usize,
+            ) -> c_int;
+        }
+        let mut text = [0u8; 64];
+        let mut size = text.len();
+        // SAFETY: the name is NUL-terminated, and `text` holds `size` bytes.
+        let status = unsafe {
+            sysctlbyname(
+                c"kern.osrelease".as_ptr(),
+                text.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let release = std::ffi::CStr::from_bytes_until_nul(&text).ok()?;
+        (status == 0)
+            .then(|| parse_system_version(release.to_str().ok()?))
+            .flatten()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         None
     }
@@ -1090,15 +1131,15 @@ impl ReleaseRecord {
 struct FeedEntry {
     size: u64,
     sha512: [u8; 64],
-    minimum_windows: Option<[u64; 3]>,
+    minimum_system: Option<[u64; 3]>,
 }
 
 impl FeedEntry {
     /// An unknown system version does not hold an update back. The installer
     /// checks the system itself.
-    fn runs_on(&self, windows: Option<[u64; 3]>) -> bool {
-        match (self.minimum_windows, windows) {
-            (Some(minimum), Some(windows)) => windows >= minimum,
+    fn runs_on(&self, system: Option<[u64; 3]>) -> bool {
+        match (self.minimum_system, system) {
+            (Some(minimum), Some(system)) => system >= minimum,
             _ => true,
         }
     }
@@ -1159,9 +1200,8 @@ fn parse_feed(
             "path" => set_once(&mut path, value),
             "sha512" => set_once(&mut sha512, value),
             "releaseDate" => set_once(&mut release_date, value),
-            // electron-updater compares it with the Darwin version on macOS, so
-            // only the Windows feeds of Stable may carry it.
-            "minimumSystemVersion" if metadata.starts_with("latest-win-") => {
+            // The Darwin version on macOS. Only the feeds of Stable may carry it.
+            "minimumSystemVersion" if metadata.starts_with("latest-") => {
                 set_once(&mut minimum, value)
             }
             "files" if value.is_empty() && !saw_files => {
@@ -1178,7 +1218,7 @@ fn parse_feed(
     if path.as_deref() != Some(artifact) {
         return Err(refuse(format!("path is not {artifact}")));
     }
-    let minimum_windows = minimum
+    let minimum_system = minimum
         .map(|value| {
             parse_system_version(&value)
                 .ok_or_else(|| refuse(format!("invalid minimumSystemVersion {value}")))
@@ -1230,7 +1270,7 @@ fn parse_feed(
     Ok(FeedEntry {
         size,
         sha512: digest,
-        minimum_windows,
+        minimum_system,
     })
 }
 
@@ -1636,7 +1676,7 @@ releaseDate: '2026-12-19T13:32:32.386Z'
     }
 
     #[test]
-    fn minimum_windows_version_is_read_from_the_stable_windows_feeds_only() {
+    fn the_oldest_system_is_read_from_the_stable_feeds_only() {
         let tag = ReleaseTag::parse_tag("v0.1.638").unwrap();
         let digest = base64::engine::general_purpose::STANDARD.encode([7_u8; 64]);
         let name = "EVB-Viewer-0.1.638-x64-setup.exe";
@@ -1656,7 +1696,20 @@ releaseDate: '2026-12-19T13:32:32.386Z'
             assert!(parse("latest-win-x64.yml", invalid).is_err(), "{invalid}");
         }
         assert!(parse("next-win-x64.yml", "10.0.17134").is_err());
-        assert!(parse("latest-mac.yml", "10.0.17134").is_err());
+        assert!(parse("next-mac.yml", "23.0.0").is_err());
+        // macOS 14 is Darwin 23.
+        let entry = parse("latest-mac.yml", "23.0.0").unwrap();
+        assert!(entry.runs_on(Some([23, 0, 0])));
+        assert!(entry.runs_on(Some([25, 1, 0])));
+        assert!(!entry.runs_on(Some([22, 6, 0])));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn the_running_system_has_a_version() {
+        // Windows 10 or macOS 11.
+        let oldest = if cfg!(windows) { 10 } else { 20 };
+        assert!(system_version().unwrap()[0] >= oldest);
     }
 
     #[test]
