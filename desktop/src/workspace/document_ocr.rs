@@ -37,7 +37,7 @@ impl SharedDocument {
         let models = ocr_session::models(cx);
         let request = Request {
             input: basis.input.clone(),
-            pages,
+            pages: pages.clone(),
             settings: self.ocr.settings.clone(),
             owner: self.key,
         };
@@ -113,7 +113,7 @@ impl SharedDocument {
                     })
                     .await;
                 let _ = this.update(cx, |document, cx| match committed {
-                    Ok(adopted) => document.ocr_committed(adopted, outline, cx),
+                    Ok(adopted) => document.ocr_committed(adopted, pages, outline, cx),
                     Err(error) if error.code == "cancelled" => {
                         document.end_ocr(Finish::Cancelled, cx)
                     }
@@ -206,11 +206,12 @@ impl SharedDocument {
     fn ocr_committed(
         &mut self,
         adopted: crate::pilot_edit::Adopted,
+        pages: Pages,
         outline: run::Outline,
         cx: &mut Context<Self>,
     ) {
         self.bytes_committed(adopted, cx);
-        self.finish_ocr(Outcome::Applied { outline }, cx);
+        self.finish_ocr(Outcome::Applied { pages, outline }, cx);
     }
 
     fn end_ocr(&mut self, finish: Finish, cx: &mut Context<Self>) {
@@ -224,8 +225,11 @@ impl SharedDocument {
     }
 
     pub(crate) fn finish_ocr(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
-        if matches!(outcome, Outcome::Applied { .. }) {
-            self.scan.made_offers_ocr = false;
+        // The errors name no page that a later run could be asked for: such a run covers none.
+        if let Outcome::Applied { pages, outline } = &outcome
+            && outline.errors.is_empty()
+        {
+            self.scan.recognized(pages, self.total_pages as u32);
         }
         let event = match &outcome {
             Outcome::Cancelled => "cancelled".to_owned(),

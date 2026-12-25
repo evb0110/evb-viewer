@@ -2305,6 +2305,7 @@ mod tests {
 
             doc.update(cx, |doc, _| {
                 doc.ocr.status = Status::Finished(Outcome::Applied {
+                    pages: chooser::Pages::All { count: 1 },
                     outline: Outline::default(),
                 });
                 doc.ocr.unseen = true;
@@ -2618,6 +2619,7 @@ mod tests {
         cx.update(|_, cx| {
             doc.update(cx, |doc, cx| {
                 doc.ocr.status = Status::Finished(Outcome::Applied {
+                    pages: chooser::Pages::All { count: 1 },
                     outline: Outline {
                         errors: vec!["Page 1 warning".to_owned()],
                         ..Outline::default()

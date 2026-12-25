@@ -1960,7 +1960,7 @@ mod tests {
         *,
     };
     use crate::{
-        ocr::session::Outcome,
+        ocr::{chooser::Pages, run::Outline, session::Outcome},
         scan::{
             findings,
             job::{self, Layout},
@@ -4658,14 +4658,24 @@ mod tests {
             assert!(view.read(cx).scan_toast("tab-1", &view, cx).is_some());
 
             let shared = view.read(cx).shared().cloned().unwrap();
+            shared.update(cx, |document, _| document.set_total_pages(8));
             let mut end_ocr = |outcome| {
                 shared.update(cx, |document, cx| document.finish_ocr(outcome, cx));
                 let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
                 toast.actions.len()
             };
             assert_eq!(end_ocr(Outcome::Cancelled), 2);
-            let outline = Default::default();
-            assert_eq!(end_ocr(Outcome::Applied { outline }), 1, "only Save as");
+            let applied = |first, last, errors: &[&str]| Outcome::Applied {
+                pages: Pages::Ranges(vec![(first, last)]),
+                outline: Outline {
+                    errors: errors.iter().map(ToString::to_string).collect(),
+                    ..Outline::default()
+                },
+            };
+            assert_eq!(end_ocr(applied(1, 1, &[])), 2, "seven pages are left");
+            assert_eq!(end_ocr(applied(1, 8, &["page 3 failed"])), 2);
+            assert_eq!(end_ocr(applied(2, 5, &[])), 2, "three pages are left");
+            assert_eq!(end_ocr(applied(6, 8, &[])), 1, "only Save as");
         });
         let _ = std::fs::remove_dir_all(dir);
     }

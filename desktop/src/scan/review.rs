@@ -20,6 +20,7 @@ use super::{
 use crate::{
     history::pages::{PageMap, Slot},
     jobs::Stop,
+    ocr::chooser::Pages,
 };
 use futures::channel::oneshot;
 use std::{
@@ -267,8 +268,10 @@ pub struct Review {
     pub made: Option<Summary>,
     /// Whether `made` came from a selected-pages partial cleanup run.
     pub made_partial: bool,
-    /// Some page of the output may have no text, and OCR has not run on it yet.
+    /// Some page of the output may have no text, and OCR has not run on all of them yet.
     pub made_offers_ocr: bool,
+    /// The pages of the output that OCR has read while `made_offers_ocr`.
+    recognized: BTreeSet<u32>,
     /// Whether the saved choices have been read (or failed to read).
     pub load_state: LoadState,
     /// Bumped by each edit; only the newest schedules a debounced write of the saved choices.
@@ -369,6 +372,25 @@ impl Review {
         self.redo.clear();
     }
 
+    /// OCR has read `pages` of this document's `total`. The offer of a cleanup ends with the last page.
+    pub fn recognized(&mut self, pages: &Pages, total: u32) {
+        if !self.made_offers_ocr {
+            return;
+        }
+        match pages {
+            Pages::All { count } => self.recognized.extend(1..=*count),
+            Pages::Ranges(ranges) => {
+                for &(first, last) in ranges {
+                    self.recognized.extend(first..=last);
+                }
+            }
+        }
+        if total > 0 && (1..=total).all(|page| self.recognized.contains(&page)) {
+            self.made_offers_ocr = false;
+            self.recognized.clear();
+        }
+    }
+
     pub fn moved(&mut self, map: &PageMap, checkpoint: Option<u64>) {
         let mut restored = checkpoint.and_then(|key| {
             let idx = self
@@ -388,6 +410,13 @@ impl Review {
         }
         self.undo.retain_mut(|delta| delta.remap(map));
         self.redo.retain_mut(|delta| delta.remap(map));
+        self.recognized = (1u32..)
+            .zip(map.slots())
+            .filter(
+                |(_, slot)| matches!(slot, Slot::From(old) if self.recognized.contains(&(old + 1))),
+            )
+            .map(|(page, _)| page)
+            .collect();
         self.invalidate_processed();
         self.matched_size_reviews.clear();
         self.acknowledged_size_keys.clear();
