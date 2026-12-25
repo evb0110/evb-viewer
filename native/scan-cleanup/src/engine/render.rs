@@ -21,11 +21,11 @@ use crate::mode_select::{
 use crate::{
     auto_dewarp::detect_curves_at_dpi_with_depth,
     background::{
-        apply_luminance_levels, light_print_levels, normalize_illumination_for_layout_prepared,
-        normalize_illumination_pair_with_masks, normalize_illumination_prepared_with_masks,
-        normalize_illumination_rgb_with_masks, normalize_illumination_with_masks,
-        normalize_region_with_reusable_model, normalize_rgb_region_with_reusable_model,
-        prepare_illumination, reusable_illumination_model,
+        normalize_illumination_for_layout_prepared, normalize_illumination_pair_with_masks,
+        normalize_illumination_prepared_with_masks, normalize_illumination_rgb_with_masks,
+        normalize_illumination_with_masks, normalize_region_with_reusable_model,
+        normalize_rgb_region_with_reusable_model, prepare_illumination,
+        reusable_illumination_model,
     },
     bw::{
         binarize_normalized_with_diagnostics_excluding_shared,
@@ -2398,12 +2398,6 @@ fn prepare_render_planes<'a, 'b>(
     } else if options.normalize_illumination {
         let normalized = if let Some(normalized) = paired_normalized_gray {
             normalized
-        } else if let Some(levels) = grayscale_light_print_levels(
-            &rotated_source,
-            options.output_mode == OutputMode::Grayscale,
-            normalization_model_exclusion,
-        ) {
-            apply_luminance_levels(&rotated_source, &levels)
         } else {
             normalize_illumination_with_masks(
                 &rotated_source,
@@ -2437,19 +2431,6 @@ fn prepare_render_planes<'a, 'b>(
         picture_mask: picture_mask.take(),
         trusted_foreground_mask,
     }
-}
-
-/// A Grayscale page of light print on a dark ground keeps its own tones: it has
-/// no paper to make white. A page with a picture has its own ownership rules.
-fn grayscale_light_print_levels(
-    source: &GrayImage,
-    grayscale: bool,
-    picture: Option<&BinaryImage>,
-) -> Option<[u8; 256]> {
-    if !grayscale || picture.is_some_and(|mask| mask.count_black() > 0) {
-        return None;
-    }
-    light_print_levels(source)
 }
 
 // Only an explicit Color request may apply the user's paper normalization
