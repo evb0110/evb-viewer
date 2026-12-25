@@ -2009,6 +2009,7 @@ mod equalize_sizes_tests {
             DirectPart,
             MissingPicture,
             OwnFormLoop,
+            Layer,
         }
         let book = |inherited: bool, change: Change| {
             let mut doc = Document::with_version("1.7");
@@ -2016,7 +2017,7 @@ mod equalize_sizes_tests {
             let gray = |doc: &mut Document, sample: u8, width: i64, mask: Option<ObjectId>| {
                 let mut entries = dictionary! {
                     "Type" => "XObject", "Subtype" => "Image", "Width" => width, "Height" => 8,
-                    "BitsPerComponent" => 8, "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8, "ColorSpace" => "DeviceGray", "OC" => layer,
                 };
                 if let Some(mask) = mask {
                     entries.set("SMask", mask);
@@ -2034,6 +2035,9 @@ mod equalize_sizes_tests {
                 }
                 Stream::new(entries, b"/In Do".to_vec())
             };
+            let layer = doc.add_object(dictionary! {
+                "Type" => "OCG", "Name" => Object::string_literal("First floor"),
+            });
             // The pictures of the first page change, those of the others stay.
             let mut shared = Dictionary::new();
             let mut own = Vec::new();
@@ -2091,7 +2095,17 @@ mod equalize_sizes_tests {
                 root.set("Resources", shared);
             }
             doc.set_object(pages_id, root);
-            let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            let shown = match change {
+                Change::Layer => "OFF",
+                _ => "ON",
+            };
+            let catalog = doc.add_object(dictionary! {
+                "Type" => "Catalog", "Pages" => pages_id,
+                "OCProperties" => dictionary! {
+                    "OCGs" => vec![layer.into()],
+                    "D" => dictionary! { shown => vec![layer.into()] },
+                },
+            });
             doc.trailer.set("Root", catalog);
             let path = temp_pdf_path(&format!("marks-{inherited}-{change:?}"));
             doc.save(&path).unwrap();
@@ -2122,6 +2136,7 @@ mod equalize_sizes_tests {
                 Change::DirectPart,
                 Change::MissingPicture,
                 Change::OwnFormLoop,
+                Change::Layer,
             ] {
                 let case = format!("inherited: {inherited}, {change:?}");
                 let now = book(inherited, change);
@@ -2131,13 +2146,63 @@ mod equalize_sizes_tests {
                 if matches!(change, Change::DirectPart | Change::OwnFormLoop) && now[0].is_some() {
                     wrong.push(format!("{case}: a mark"));
                 }
-                // The other pages stay known, unless they share the dictionary that changed.
-                if !inherited || matches!(change, Change::ContentOrder | Change::DirectPart) {
+                // The other pages stay known, unless they share what changed.
+                let shared = match change {
+                    Change::ContentOrder | Change::DirectPart => false,
+                    Change::Layer => true,
+                    _ => inherited,
+                };
+                if !shared {
                     assert_eq!(now[1..], opened[1..], "{case}");
                 }
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Prints how long the marks of pages take that inherit one direct dictionary with a picture each.
+    #[test]
+    #[ignore = "a measurement"]
+    fn page_marks_of_a_large_shared_dictionary() {
+        for count in [1250, 2500, 5000] {
+            let mut doc = Document::with_version("1.7");
+            let pages_id = doc.new_object_id();
+            let mut pictures = Dictionary::new();
+            let mut kids = Vec::new();
+            for page in 0..count {
+                let picture = Stream::new(
+                    dictionary! { "Type" => "XObject", "Subtype" => "Image" },
+                    page.to_string().into_bytes(),
+                );
+                pictures.set(format!("Im{page}"), doc.add_object(picture));
+                let text = format!("/Im{page} Do").into_bytes();
+                let contents = doc.add_object(Stream::new(Dictionary::new(), text));
+                kids.push(Object::from(doc.add_object(dictionary! {
+                    "Type" => "Page", "Parent" => pages_id, "Contents" => contents,
+                    "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+                })));
+            }
+            let pages = dictionary! {
+                "Type" => "Pages", "Kids" => kids, "Count" => count,
+                "Resources" => dictionary! { "XObject" => pictures },
+            };
+            doc.set_object(pages_id, pages);
+            let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog);
+            let path = temp_pdf_path(&format!("marks-shared-{count}"));
+            doc.save(&path).unwrap();
+            let time = |flag| {
+                let start = std::time::Instant::now();
+                assert_eq!(marks(&path, flag).len(), count as usize);
+                start.elapsed().as_millis()
+            };
+            println!(
+                "MARKS {count} pages: {} ms without, {} ms with",
+                time(0),
+                time(1)
+            );
+            let _ = remove_file(&path);
+        }
     }
 
     #[test]
