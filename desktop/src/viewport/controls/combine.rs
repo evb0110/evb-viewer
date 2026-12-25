@@ -644,11 +644,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let strings = &active.strings;
         let t = |key: &'static str| text(cx, key);
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let primary_fg: Hsla = gpui::rgba(palette.primary_fg).into();
         let primary_hover: Hsla = gpui::rgba(palette.primary_hover).into();
         let app_bg: Hsla = gpui::rgba(palette.bg).into();

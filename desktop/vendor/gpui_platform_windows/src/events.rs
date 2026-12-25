@@ -348,6 +348,7 @@ impl WindowsWindowInner {
             WM_IME_COMPOSITION => self.handle_ime_composition(handle, lparam),
             WM_SETCURSOR => self.handle_set_cursor(handle, lparam),
             WM_SETTINGCHANGE => self.handle_system_settings_changed(handle, wparam, lparam),
+            WM_SYSCOLORCHANGE => self.handle_system_colors_changed(),
             WM_INPUTLANGCHANGE => self.handle_input_language_changed(),
             WM_SHOWWINDOW => self.handle_window_visibility_changed(handle, wparam),
             DM_POINTERHITTEST => self.handle_dm_pointer_hit_test(wparam),
@@ -1490,6 +1491,9 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
+        if wparam.0 == SPI_SETHIGHCONTRAST.0 as usize {
+            self.handle_system_colors_changed();
+        }
         if wparam.0 != 0 {
             self.state.click_state.system_update(wparam.0);
             self.state.border_offset.update(handle).log_err();
@@ -1527,6 +1531,15 @@ impl WindowsWindowInner {
             }
         }
         Some(0)
+    }
+
+    /// A contrast theme came, changed or left. Light or dark may stay as it was, so the observers
+    /// are told either way. `None` lets the default procedure see the message too.
+    fn handle_system_colors_changed(&self) -> Option<isize> {
+        let mut callback = self.state.callbacks.appearance_changed.take()?;
+        callback();
+        self.state.callbacks.appearance_changed.set(Some(callback));
+        None
     }
 
     fn handle_input_language_changed(&self) -> Option<isize> {

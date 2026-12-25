@@ -663,7 +663,7 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let highlight_bg = palette.search_highlight_bg;
         let strings = active.strings.clone();
         let Some(sidebar) = self.tab.sidebar.as_mut() else {

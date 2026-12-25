@@ -592,11 +592,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let primary_fg = gpui::rgba(if active.dark {
-            ui::tokens::DARK.primary_fg
-        } else {
-            ui::tokens::LIGHT.primary_fg
-        });
+        let primary_fg = gpui::rgba(crate::ui::contrast::palette(active.dark).primary_fg);
         let total = numbering.total;
         let selected_empty = self.rail.selection.pages.is_empty();
         let target_valid = numbering.target().is_some();

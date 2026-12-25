@@ -5,6 +5,7 @@ pub mod checkbox;
 pub mod choice;
 pub mod chrome;
 pub mod color_picker;
+pub mod contrast;
 pub mod dialog;
 pub mod disclosure;
 pub mod handle;
@@ -313,7 +314,7 @@ fn sync(cx: &mut App) {
     if *gpui_component::locale() != *locale {
         gpui_component::set_locale(locale);
     }
-    let mode = if dark {
+    let mode = if contrast::is_dark(dark) {
         ThemeMode::Dark
     } else {
         ThemeMode::Light
@@ -322,7 +323,7 @@ fn sync(cx: &mut App) {
         Theme::change(mode, None, cx);
     }
     let colors = Colors::new(dark);
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let hsla = |value: u32| -> gpui::Hsla { gpui::rgba(value).into() };
     let mono = mono_font(cx);
     Theme::update(cx, |theme| {
@@ -347,6 +348,10 @@ fn sync(cx: &mut App) {
         theme.popover_foreground = colors.text;
         theme.overlay = colors.scrim;
         theme.danger = colors.error;
+        if contrast::active() {
+            theme.danger_foreground = hsla(palette.primary_fg);
+            theme.button_danger_foreground = hsla(palette.primary_fg);
+        }
         theme.warning = hsla(palette.warning);
         theme.info = colors.info;
         theme.success = colors.success;

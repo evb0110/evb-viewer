@@ -1055,11 +1055,7 @@ impl Viewer {
         let settings = &cx.global::<Settings>().active;
         let strings = settings.strings.clone();
         let scale = settings.scale();
-        let palette = if settings.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(settings.dark);
         let s = |v: f32| px(v * scale);
         let entity = cx.entity();
         let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();

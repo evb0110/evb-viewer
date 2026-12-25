@@ -51,7 +51,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
     let active = &cx.global::<Settings>().active;
     let dark = active.dark;
     let scale = active.scale();
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let theme = Theme::new(dark);
     let mono = crate::ui::mono_font(cx);
     let warning_color: Hsla = rgba(palette.warning).into();

@@ -69,7 +69,7 @@ impl RenderOnce for ProgressBar {
                 (settings.active.dark, settings.active.scale())
             });
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
 
         let (height, radius, track_bg, indicator_bg): (Pixels, Pixels, Hsla, Hsla) =

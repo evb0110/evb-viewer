@@ -144,7 +144,7 @@ pub(super) fn start_layout(viewport_width: f32, scale: f32) -> StartLayout {
 
 /// Stable's `--app-start-bg` surface colour in light and dark modes.
 pub(super) fn start_bg(dark: bool) -> Hsla {
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     rgba(palette.start_bg).into()
 }
 
@@ -983,11 +983,7 @@ impl Viewer {
     ) -> AnyElement {
         let settings = cx.global::<Settings>();
         let active = &settings.active;
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let t = |key: &'static str| text(cx, key);
 
         if let Some(error_key) = settings.error {
@@ -1942,11 +1938,7 @@ impl Viewer {
                 );
             }
 
-            let palette = if active.dark {
-                tokens::DARK
-            } else {
-                tokens::LIGHT
-            };
+            let palette = crate::ui::contrast::palette(active.dark);
             let primary_fg: gpui::Hsla = gpui::rgb(palette.primary_fg).into();
             let primary_hover: gpui::Hsla = gpui::rgb(palette.primary_hover).into();
             let action_btn = |id: &'static str,

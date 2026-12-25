@@ -2475,11 +2475,7 @@ impl Viewer {
         let theme = Theme::new(active.dark);
         let scale = active.scale();
         let strings = active.strings.clone();
-        let tokens = if active.dark {
-            crate::ui::tokens::DARK
-        } else {
-            crate::ui::tokens::LIGHT
-        };
+        let tokens = crate::ui::contrast::palette(active.dark);
         let synced = self.sync_outline();
         let Some(sidebar) = self.tab.sidebar.as_ref() else {
             return div().into_any_element();

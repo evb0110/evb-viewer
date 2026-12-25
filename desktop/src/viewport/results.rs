@@ -89,7 +89,7 @@ pub(super) fn preview(excerpt: &search::Excerpt) -> (String, Range<usize>) {
 /// `--app-document-search-result-focus-ring`.
 fn focus_ring(cx: &gpui::App) -> Hsla {
     let dark = cx.global::<Settings>().active.dark;
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     rgba(palette.document_search_result_focus_ring).into()
 }
 
@@ -600,11 +600,7 @@ impl Viewer {
         let title = strings
             .count("searchResults.pageWithCount", count)
             .replace("{page}", &printed);
-        let palette = if cx.global::<Settings>().active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
         let muted: Hsla = rgba(palette.bg_muted).into();
         let open = !found.folded.contains(&page);
         let cursor = found.header == Some(page);
@@ -687,7 +683,7 @@ impl Viewer {
         let current = found.current == Some(index);
         let cursor = current && found.header.is_none();
         let dark = cx.global::<Settings>().active.dark;
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let highlight: Hsla = rgba(if current {
             palette.search_highlight_current_bg
         } else {

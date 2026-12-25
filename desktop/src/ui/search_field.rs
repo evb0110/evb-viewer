@@ -50,7 +50,7 @@ impl EventEmitter<SearchChanged> for SearchField {}
 impl EventEmitter<SearchCleared> for SearchField {}
 
 impl Focusable for SearchField {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
+    fn focus_handle(&cx: &App) -> FocusHandle {
         self.field.focus_handle(cx)
     }
 }
@@ -316,11 +316,7 @@ impl RenderOnce for FieldFrame {
         let focus_ink = if self.invalid {
             theme.error
         } else if self.neutral {
-            let palette = if dark {
-                super::tokens::DARK
-            } else {
-                super::tokens::LIGHT
-            };
+            let palette = crate::ui::contrast::palette(dark);
             gpui::rgba(palette.border_inverted).into()
         } else {
             theme.primary

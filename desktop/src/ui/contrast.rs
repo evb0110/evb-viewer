@@ -1,0 +1,366 @@
+//! The system's contrast theme (Windows: Settings, Accessibility, Contrast themes). While one is
+//! on, its few colours replace both of the app's palettes, as `forced-colors` does in Stable.
+//! [`palette`] is the one place that chooses a palette; pages keep their own colours.
+use super::tokens::{DARK, LIGHT, Palette};
+use gpui::{App, Hsla, rgba};
+use std::cell::Cell;
+
+/// The colours a contrast theme sets, as 0xRRGGBBAA.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SystemColors {
+    pub window: u32,
+    pub text: u32,
+    /// Disabled text.
+    pub gray: u32,
+    pub highlight: u32,
+    pub highlight_text: u32,
+}
+
+thread_local! {
+    // Colours are read while GPUI's thread renders, often without an `App` at hand.
+    static ACTIVE: Cell<Option<SystemColors>> = const { Cell::new(None) };
+}
+
+/// The palette to draw with: the contrast theme's, else the light or dark one.
+pub fn palette(dark: bool) -> Palette {
+    match ACTIVE.get() {
+        Some(colors) => colors.palette(),
+        None if dark => DARK,
+        None => LIGHT,
+    }
+}
+
+/// Whether the interface is drawn light on dark. A contrast theme decides over the setting.
+pub fn is_dark(dark: bool) -> bool {
+    ACTIVE.get().map_or(dark, |colors| colors.is_dark())
+}
+
+pub fn active() -> bool {
+    ACTIVE.get().is_some()
+}
+
+/// The ink on a filled control: `color`, unless a contrast theme names its own.
+pub fn on_fill(color: Hsla) -> Hsla {
+    match ACTIVE.get() {
+        Some(colors) => rgba(colors.palette().primary_fg).into(),
+        None => color,
+    }
+}
+
+/// Draw with the colours of a contrast theme, or with the app's own again.
+pub fn set(colors: Option<SystemColors>, cx: &mut App) {
+    if ACTIVE.replace(colors) != colors {
+        super::sync(cx);
+        cx.refresh_windows();
+    }
+}
+
+/// Follows the system. Call it at start, when the system reports new colours and when a window
+/// comes to the front.
+pub fn follow_system(cx: &mut App) {
+    // Tests decide for themselves, on any machine.
+    if cfg!(test) {
+        return;
+    }
+    #[cfg(windows)]
+    set(windows::colors(), cx);
+    #[cfg(not(windows))]
+    let _ = cx;
+}
+
+fn channels(color: u32) -> [f32; 3] {
+    let [r, g, b, _] = color.to_be_bytes();
+    [r, g, b].map(f32::from)
+}
+
+fn luminance(color: u32) -> f32 {
+    let [r, g, b] = channels(color).map(|channel| {
+        let c = channel / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// WCAG's contrast ratio of two opaque colours.
+fn ratio(a: u32, b: u32) -> f32 {
+    let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+impl SystemColors {
+    fn is_dark(self) -> bool {
+        luminance(self.window) < luminance(self.text)
+    }
+
+    /// The window colour with a little of the text colour: a surface that stands out while the
+    /// text on it stays readable.
+    fn tint(self, amount: f32) -> u32 {
+        let (from, to) = (channels(self.window), channels(self.text));
+        let [r, g, b] =
+            std::array::from_fn(|i| (from[i] + (to[i] - from[i]) * amount).round() as u8);
+        u32::from_be_bytes([r, g, b, 0xff])
+    }
+
+    fn palette(self) -> Palette {
+        let Self {
+            window, text, gray, ..
+        } = self;
+        // A person may choose a highlight that only works as a fill. It is also an ink here.
+        let (accent, on_accent) = if ratio(self.highlight, window) >= 3. {
+            (self.highlight, self.highlight_text)
+        } else {
+            (text, window)
+        };
+        let (hover, selected, strong) = (self.tint(0.08), self.tint(0.12), self.tint(0.3));
+        Palette {
+            bg: window,
+            bg_elevated: window,
+            surface_overlay: window,
+            bg_muted: hover,
+            bg_accented: strong,
+            bg_inverted: text,
+            text,
+            text_toned: text,
+            text_muted: text,
+            text_dimmed: text,
+            text_highlighted: text,
+            text_inverted: window,
+            border: text,
+            border_accented: text,
+            border_inverted: text,
+            warning: text,
+            error: text,
+            info: text,
+            success: text,
+            progress_track: strong,
+            progress_indicator: accent,
+            progress_edge_accent: accent,
+            field_border: text,
+            choice_selected_bg: selected,
+            choice_selected_border: accent,
+            accent_soft_bg: strong,
+            primary: accent,
+            primary_hover: accent,
+            primary_fg: on_accent,
+            window_bg: window,
+            chrome: window,
+            chrome_hover: hover,
+            chrome_subtle_hover: hover,
+            tabbar_bg: window,
+            toolbar_bg: window,
+            toolbar_border: text,
+            toolbar_separator: text,
+            toolbar_control_hover_bg: hover,
+            toolbar_control_active_bg: selected,
+            toolbar_control_active_hover_bg: selected,
+            control_active_bg: selected,
+            control_active_hover_bg: selected,
+            sidebar_bg: window,
+            sidebar_border: text,
+            sidebar_control_hover_bg: hover,
+            toolbar_control_inactive_fg: text,
+            toolbar_control_hover_fg: text,
+            toolbar_control_disabled_fg: gray,
+            toolbar_focus_ring: accent,
+            toolbar_menu_trigger_fg: text,
+            toolbar_menu_popover_bg: window,
+            nav_bg_hover: hover,
+            nav_bg_active: selected,
+            nav_bg_active_hover: selected,
+            editor_pane_grid_bg: window,
+            status_bar_bg: window,
+            status_bar_divider: text,
+            status_folder_hover_bg: hover,
+            document_viewer_bg: window,
+            document_thumbnails_background: window,
+            pdf_viewer_bg: window,
+            start_bg: window,
+            start_card_bg: window,
+            start_card_border: text,
+            start_row_divider: text,
+            start_row_hover_bg: hover,
+            assistant_user_bg: selected,
+            pdf_color_swatch_border: text,
+            document_search_result_focus_ring: accent,
+            pdf_context_menu_divider: text,
+            pdf_context_menu_item_fg: text,
+            pdf_context_menu_swatch_border: text,
+            pdf_context_menu_panel_action_border: text,
+            scrollbar_thumb: text,
+            scrollbar_thumb_hover: accent,
+            ..if self.is_dark() { DARK } else { LIGHT }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::SystemColors;
+    use windows_sys::Win32::{
+        Graphics::Gdi::{
+            COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+            GetSysColor,
+        },
+        UI::{
+            Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+            WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW},
+        },
+    };
+
+    /// The colours of the contrast theme, if one is on.
+    pub(super) fn colors() -> Option<SystemColors> {
+        let size = size_of::<HIGHCONTRASTW>() as u32;
+        let mut contrast = HIGHCONTRASTW {
+            cbSize: size,
+            ..Default::default()
+        };
+        // SAFETY: the query writes one HIGHCONTRASTW of the size given.
+        let read = unsafe {
+            SystemParametersInfoW(SPI_GETHIGHCONTRAST, size, (&raw mut contrast).cast(), 0)
+        };
+        if read == 0 || contrast.dwFlags & HCF_HIGHCONTRASTON == 0 {
+            return None;
+        }
+        // GetSysColor answers 0x00BBGGRR.
+        let color = |index| {
+            // SAFETY: reads one system colour.
+            let [r, g, b, _] = unsafe { GetSysColor(index) }.to_le_bytes();
+            u32::from_be_bytes([r, g, b, 0xff])
+        };
+        Some(SystemColors {
+            window: color(COLOR_WINDOW),
+            text: color(COLOR_WINDOWTEXT),
+            gray: color(COLOR_GRAYTEXT),
+            highlight: color(COLOR_HIGHLIGHT),
+            highlight_text: color(COLOR_HIGHLIGHTTEXT),
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::shell::{settings::Settings, theme::Theme};
+    use gpui::{Rgba, TestAppContext};
+
+    const fn theme(
+        window: u32,
+        text: u32,
+        gray: u32,
+        highlight: u32,
+        highlight_text: u32,
+    ) -> SystemColors {
+        SystemColors {
+            window,
+            text,
+            gray,
+            highlight,
+            highlight_text,
+        }
+    }
+
+    pub(crate) const AQUATIC: SystemColors =
+        theme(0x202020ff, 0xffffffff, 0xa6a6a6ff, 0x8ee3f0ff, 0x263b50ff);
+    /// The themes Windows 11 comes with, and one whose highlight is no ink.
+    const THEMES: [SystemColors; 5] = [
+        AQUATIC,
+        theme(0xfffaefff, 0x3d3d3dff, 0x676767ff, 0x903909ff, 0xfff5e3ff),
+        theme(0x2d3236ff, 0xffffffff, 0xa6a6a6ff, 0xa1bfdeff, 0x212d3bff),
+        theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0xd6b4fdff, 0x2b2b2bff),
+        theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0x000080ff, 0xffffffff),
+    ];
+
+    fn hex(color: Hsla) -> u32 {
+        let color = Rgba::from(color);
+        let byte = |c: f32| (c * 255.).round() as u8;
+        u32::from_be_bytes([byte(color.r), byte(color.g), byte(color.b), byte(color.a)])
+    }
+
+    #[gpui::test]
+    fn a_contrast_theme_replaces_both_palettes_and_leaves_again(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            let own = [false, true].map(Theme::new);
+            for colors in THEMES {
+                set(Some(colors), cx);
+                for dark in [false, true] {
+                    let theme = Theme::new(dark);
+                    assert_eq!(hex(theme.chrome), colors.window);
+                    assert_eq!(hex(theme.text), colors.text);
+                    assert_eq!(hex(theme.border), colors.text);
+                    assert_eq!(hex(theme.page), 0xffffffff, "a page keeps its paper");
+                    let note = Theme::note(dark, Some([0xf5, 0x9e, 0x0b]));
+                    assert_eq!((hex(note.bg), hex(note.text)), (colors.window, colors.text));
+                }
+                let library = gpui_component::Theme::global(cx);
+                assert_eq!(hex(library.background), colors.window);
+                assert_eq!(library.mode.is_dark(), colors.is_dark());
+            }
+            set(None, cx);
+            assert_eq!([false, true].map(Theme::new), own);
+            assert!(!gpui_component::Theme::global(cx).mode.is_dark());
+        });
+    }
+
+    #[test]
+    fn every_ink_reads_on_every_surface_of_a_contrast_theme() {
+        for colors in THEMES {
+            let p = colors.palette();
+            for surface in [
+                p.bg,
+                p.chrome_hover,
+                p.toolbar_control_active_bg,
+                p.bg_accented,
+            ] {
+                assert!(ratio(p.text, surface) >= 4.5, "text of {colors:x?}");
+            }
+            for surface in [p.bg, p.chrome_hover, p.toolbar_control_active_bg] {
+                assert!(ratio(p.primary, surface) >= 4.5, "accent of {colors:x?}");
+            }
+            // Filled controls: the main button, and one filled with a status colour.
+            for fill in [p.primary, p.error] {
+                assert!(ratio(p.primary_fg, fill) >= 4.5, "fill of {colors:x?}");
+            }
+            assert!(ratio(p.toolbar_control_disabled_fg, p.bg) >= 4.5);
+        }
+    }
+
+    /// A light or dark palette named directly would ignore the contrast theme.
+    #[test]
+    fn only_this_module_chooses_a_palette() {
+        fn visit(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, found);
+                } else if path.extension().is_some_and(|ext| ext == "rs")
+                    && !path.ends_with("ui/contrast.rs")
+                {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+                    found.extend(
+                        code.lines()
+                            .filter(|line| line.contains(concat!("tokens::", "DARK")))
+                            .filter(|line| !line.trim_start().starts_with("//"))
+                            .map(|line| format!("{}: {}", path.display(), line.trim())),
+                    );
+                }
+            }
+        }
+        let mut found = Vec::new();
+        visit(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut found,
+        );
+        assert!(
+            found.is_empty(),
+            "use ui::contrast::palette:\n{}",
+            found.join("\n")
+        );
+    }
+}

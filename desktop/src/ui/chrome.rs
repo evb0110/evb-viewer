@@ -253,7 +253,11 @@ pub fn caption_controls(
                 .h_full()
                 .text_color(theme.text)
                 .when(danger, |button| {
-                    button.hover(move |style| style.bg(theme.error).text_color(theme.page))
+                    button.hover(move |style| {
+                        style
+                            .bg(theme.error)
+                            .text_color(super::contrast::on_fill(theme.page))
+                    })
                 })
                 .when(!danger, |button| {
                     button.hover(move |style| style.bg(theme.subtle_hover))

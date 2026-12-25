@@ -1450,7 +1450,7 @@ impl Viewer {
 
         let dark = cx.global::<Settings>().active.dark;
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let primary_fg: Hsla = rgba(palette.primary_fg).into();
         let primary_hover: Hsla = rgba(palette.primary_hover).into();
         let cell_bg: Hsla = rgba(palette.bg).into();

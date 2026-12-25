@@ -1100,7 +1100,7 @@ fn placement_picker(
     cx: &App,
 ) -> AnyElement {
     let s = |v: f32| px(v * scale);
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let primary_fg: Hsla = rgba(palette.primary_fg).into();
     let hover_bg = theme.elevated;
     let is_open = pop.read(cx).is_open();
@@ -2575,7 +2575,7 @@ impl Viewer {
         let inc_label = t("common.increment");
         let unit_mm = t("scanCleanup.margins.unit");
         let lossless = options.preserve_original_quality;
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let primary_fg: Hsla = rgba(palette.primary_fg).into();
 
         let shared = self.shared();
@@ -4419,7 +4419,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = |v: f32| px(v * scale);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let amber: Hsla = rgba(palette.warning).into();
 
         let mut card = div()

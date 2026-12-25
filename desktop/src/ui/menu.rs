@@ -1276,7 +1276,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                 (settings.active.dark, settings.active.scale())
             });
         let colors = Colors::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
         let owner_dismiss = self.owner.clone();
         let dot_border: gpui::Hsla = rgba(palette.pdf_context_menu_swatch_border).into();

@@ -8,7 +8,7 @@
 //! and suppresses active tooltips while open.
 
 use super::{
-    tokens::{self, RADIUS_MD, SPACE_3XL},
+    tokens::{RADIUS_MD, SPACE_3XL},
     tooltip::dismiss_active_tooltips,
 };
 use crate::shell::{settings::Settings, theme::Theme};
@@ -263,7 +263,7 @@ impl RenderOnce for PopoverElement {
                 (settings.active.dark, settings.active.scale())
             });
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let offset = self
             .offset
             .unwrap_or_else(|| px(POPOVER_OFFSET_DEFAULT * scale));

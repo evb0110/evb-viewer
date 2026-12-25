@@ -274,11 +274,7 @@ impl Viewer {
         let (label, top) = self.scrollbar_bubble(cx)?;
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let shadows: Vec<BoxShadow> = palette
             .shadow_sm
             .iter()

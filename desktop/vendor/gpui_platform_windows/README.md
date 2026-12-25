@@ -7,7 +7,7 @@ This is the source, normalized Cargo manifest and Apache 2.0 license from
 `Cargo.toml` adds the local `evb-pointer` dependency shared with the viewer.
 Its `picker` gives `prompt_for_paths` a title and the file types to list.
 
-`src/events.rs` carries four patches.
+`src/events.rs` carries five patches.
 
 **Window placement.** Ignore `WM_MOVE` for a minimized window before its
 deferred visibility notification can reach bounds observers.
@@ -31,6 +31,9 @@ band. `hit_test_tests` covers both caption buttons and top-edge resize bands.
 `WHEEL_PAGESCROLL` sentinel (`u32::MAX`), which jumped to the end of the document. A notch now
 scrolls the window's height or width; Control-wheel keeps three lines so that zoom is unchanged.
 `wheel_tests` covers it.
+
+**Contrast themes.** `WM_SYSCOLORCHANGE` and a changed `SPI_SETHIGHCONTRAST` call the window's
+appearance observers. Upstream calls them only when the system goes from light to dark or back.
 
 **Grab cursors.** `src/util.rs` shows the hand for `OpenHand` and `ClosedHand`, which fell back to
 the arrow. Windows has no stock grab cursor.
