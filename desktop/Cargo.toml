@@ -119,6 +119,11 @@ warnings = "deny"
 [lints.clippy]
 print_stderr = "deny"
 
+# Backtraces keep files and lines. For variables in a debugger, build with
+# CARGO_PROFILE_DEV_DEBUG=2.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 codegen-units = 1
 lto = "thin"

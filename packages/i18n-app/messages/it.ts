@@ -2465,6 +2465,8 @@ export default {
             chooseName: 'Scegli un nuovo nome di file per salvare una copia.',
             noPendingEdits: 'Non ci sono modifiche in sospeso da salvare.',
             reopenFailed: 'Il file è stato salvato, ma non è stato possibile riaprirlo. Le tue modifiche sono ancora aperte.',
+            savedLostRights:
+                'Salvato. Non è stato possibile conservare i diritti di accesso di questo file. Ora ha i diritti di accesso della sua cartella.',
             savedOtherKept:
                 'Salvato. Un altro programma ha modificato il file nel frattempo. La sua versione è stata conservata come {fileName}.',
             savedUnacknowledged: 'Salvato. Non è stato possibile registrare il salvataggio. Verrà verificato nuovamente al prossimo avvio.',

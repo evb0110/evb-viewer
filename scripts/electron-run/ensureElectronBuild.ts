@@ -2,10 +2,13 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { findMissingNativeTools } from '@scripts/stagedNativeTools';
 
 const ELECTRON_SOURCE_DIRS = ['electron', 'packages'] as const;
 const ELECTRON_BUILD_SCRIPT = join('scripts', 'build-electron.mjs');
 const ELECTRON_MAIN_OUTPUT = join('dist-electron', 'main.js');
+// Written only once every browser WASM file is staged.
+const BROWSER_WASM_MAP = join('app', 'platform', 'browser', 'browserWasmAssets.generated.json');
 
 function newestMtimeMsInDir(dirPath: string): number {
     if (!existsSync(dirPath)) {
@@ -94,12 +97,22 @@ export function ensureElectronBuild(options: { noBuild?: boolean; root?: string 
         return false;
     }
     const root = options.root ?? projectRoot;
+    // `worktree:ready` only restores compiled artifacts, so build what it could not.
+    if (findMissingNativeTools(root).length > 0) {
+        runNodeScript('scripts/build-native-tool.mjs', ['--all'], root);
+    }
+    const isWasmMissing = !existsSync(join(root, BROWSER_WASM_MAP));
+    if (isWasmMissing) {
+        runNodeScript('scripts/ensure-wasm-artifacts.mjs', [], root);
+    }
     if (!isElectronBuildStale(root)) {
         return false;
     }
     const startedAt = performance.now();
     runNodeScript('scripts/build-electron.mjs', [], root);
-    runNodeScript('scripts/ensure-wasm-artifacts.mjs', ['--restore-only'], root);
+    if (!isWasmMissing) {
+        runNodeScript('scripts/ensure-wasm-artifacts.mjs', ['--restore-only'], root);
+    }
     const elapsedSeconds = ((performance.now() - startedAt) / 1000).toFixed(2);
     console.log(`[electron:run] Rebuilt dist-electron and restored WASM artifacts (${elapsedSeconds}s)`);
     return true;

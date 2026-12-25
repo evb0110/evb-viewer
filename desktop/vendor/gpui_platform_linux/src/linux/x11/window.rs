@@ -7,8 +7,8 @@ use gpui::{
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
     Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, ScaledPixels, Scene, Size,
     Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowDecorations, WindowKind, WindowParams, WindowVisibility, popup::PopupNotSupportedError,
-    px,
+    WindowDecorations, WindowKind, WindowParams, WindowVisibility, point,
+    popup::PopupNotSupportedError, px,
 };
 use gpui_renderer_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig};
 
@@ -18,7 +18,7 @@ use x11rb::{
     connection::Connection,
     cookie::{Cookie, VoidCookie},
     errors::ConnectionError,
-    properties::{WmHints, WmSizeHints},
+    properties::{WmHints, WmSizeHints, WmSizeHintsSpecification},
     protocol::{
         sync,
         xinput::{self, ConnectionExt as _},
@@ -308,6 +308,10 @@ pub struct X11WindowState {
     edge_constraints: Option<EdgeConstraints>,
     pub handle: AnyWindowHandle,
     last_insets: [u32; 4],
+    mapped: bool,
+    /// The shadow to announce once the window has appeared.
+    awaited_inset: Option<Pixels>,
+    appeared: bool,
     accesskit_adapter: Option<accesskit_unix::Adapter>,
 }
 
@@ -557,7 +561,7 @@ impl X11WindowState {
                     visual.depth,
                     x_window,
                     visual_set.root,
-                    bounds.origin.x.0 + 2,
+                    bounds.origin.x.0,
                     bounds.origin.y.0,
                     bounds.size.width.0,
                     bounds.size.height.0
@@ -567,7 +571,7 @@ impl X11WindowState {
                 visual.depth,
                 x_window,
                 visual_set.root,
-                (bounds.origin.x.0 + 2) as i16,
+                bounds.origin.x.0 as i16,
                 bounds.origin.y.0 as i16,
                 bounds.size.width.0 as u16,
                 bounds.size.height.0 as u16,
@@ -806,6 +810,14 @@ impl X11WindowState {
                 size_hints.min_size = Some(scaled_min_size(size, scale_factor));
             }
             size_hints.max_size = Some((max_texture_size as i32, max_texture_size as i32));
+            if params.kind == WindowKind::Normal {
+                // Without this hint the window manager places the window itself.
+                size_hints.position = Some((
+                    WmSizeHintsSpecification::UserSpecified,
+                    bounds.origin.x.0,
+                    bounds.origin.y.0,
+                ));
+            }
             check_reply(
                 || {
                     format!(
@@ -870,6 +882,9 @@ impl X11WindowState {
                 client_side_decorations_supported,
                 decorations: WindowDecorations::Server,
                 last_insets: [0, 0, 0, 0],
+                mapped: false,
+                awaited_inset: None,
+                appeared: params.kind != WindowKind::Normal,
                 edge_constraints: None,
                 accesskit_adapter: None,
                 counter_id: sync_request_counter,
@@ -990,6 +1005,22 @@ impl X11Window {
         prop2: u32,
     ) -> anyhow::Result<()> {
         let state = self.0.state.borrow();
+        if !state.mapped {
+            // A window manager reads the property when the window appears and
+            // ignores requests before that.
+            let states = [prop1, prop2];
+            let count = if prop2 == 0 { 1 } else { 2 };
+            return check_reply(
+                failure_context,
+                self.0.xcb.change_property32(
+                    xproto::PropMode::APPEND,
+                    self.0.x_window,
+                    state.atoms._NET_WM_STATE,
+                    xproto::AtomEnum::ATOM,
+                    &states[..count],
+                ),
+            );
+        }
         let message = ClientMessageEvent::new(
             32,
             self.0.x_window,
@@ -1396,6 +1427,72 @@ impl X11WindowStatePtr {
         }
     }
 
+    /// The opening bounds are the visible frame. The window manager keeps that
+    /// frame when the shadow is announced after it took over the window, but
+    /// cuts the shadow out of the window when it reads the shadow at takeover.
+    /// It has read the window's properties once the window is mapped.
+    pub fn set_appeared(&self) {
+        let awaited = {
+            let mut state = self.state.borrow_mut();
+            state.appeared = true;
+            state.awaited_inset.take()
+        };
+        if let Some(inset) = awaited {
+            self.set_client_inset(inset);
+        }
+    }
+
+    fn set_client_inset(&self, inset: Pixels) {
+        let mut state = self.state.borrow_mut();
+        if !state.appeared {
+            state.awaited_inset = Some(inset);
+            return;
+        }
+
+        let dp = (f32::from(inset) * state.scale_factor) as u32;
+
+        let insets = if state.fullscreen {
+            [0, 0, 0, 0]
+        } else if let Some(edge_constraints) = &state.edge_constraints {
+            let left = if edge_constraints.left_tiled { 0 } else { dp };
+            let top = if edge_constraints.top_tiled { 0 } else { dp };
+            let right = if edge_constraints.right_tiled { 0 } else { dp };
+            let bottom = if edge_constraints.bottom_tiled { 0 } else { dp };
+
+            [left, right, top, bottom]
+        } else {
+            let (left, right) = if state.maximized_horizontal {
+                (0, 0)
+            } else {
+                (dp, dp)
+            };
+            let (top, bottom) = if state.maximized_vertical {
+                (0, 0)
+            } else {
+                (dp, dp)
+            };
+            [left, right, top, bottom]
+        };
+
+        if state.last_insets != insets {
+            state.last_insets = insets;
+
+            check_reply(
+                || "X11 ChangeProperty for _GTK_FRAME_EXTENTS failed.",
+                self.xcb.change_property(
+                    xproto::PropMode::REPLACE,
+                    self.x_window,
+                    state.atoms._GTK_FRAME_EXTENTS,
+                    xproto::AtomEnum::CARDINAL,
+                    size_of::<u32>() as u8 * 8,
+                    4,
+                    bytemuck::cast_slice::<u32, u8>(&insets),
+                ),
+            )
+            .log_err();
+        }
+    }
+
     pub fn set_visibility(&self, visibility: WindowVisibility) {
         if std::mem::replace(&mut self.state.borrow_mut().visibility, visibility) == visibility {
             return;
@@ -1440,10 +1537,11 @@ impl PlatformWindow for X11Window {
 
     fn window_bounds(&self) -> WindowBounds {
         let state = self.0.state.borrow();
-        if self.is_maximized() {
-            WindowBounds::Maximized(state.bounds)
+        if state.fullscreen {
+            WindowBounds::Fullscreen(state.bounds)
         } else {
-            WindowBounds::Windowed(state.bounds)
+            drop(state);
+            self.inner_window_bounds()
         }
     }
 
@@ -1453,6 +1551,13 @@ impl PlatformWindow for X11Window {
             WindowBounds::Maximized(state.bounds)
         } else {
             let mut bounds = state.bounds;
+            // A resize event carries no usable origin.
+            if let Some(origin) = self.get_root_position(Point::default()).log_err() {
+                bounds.origin = point(
+                    px(f32::from(origin.dst_x) / state.scale_factor),
+                    px(f32::from(origin.dst_y) / state.scale_factor),
+                );
+            }
             let [left, right, top, bottom] = state.last_insets;
 
             let [left, right, top, bottom] = [
@@ -1661,6 +1766,7 @@ impl PlatformWindow for X11Window {
             || "X11 MapWindow failed.",
             self.0.xcb.map_window(self.0.x_window),
         )?;
+        self.0.state.borrow_mut().mapped = true;
         Ok(())
     }
 
@@ -1911,50 +2017,7 @@ impl PlatformWindow for X11Window {
     }
 
     fn set_client_inset(&self, inset: Pixels) {
-        let mut state = self.0.state.borrow_mut();
-
-        let dp = (f32::from(inset) * state.scale_factor) as u32;
-
-        let insets = if state.fullscreen {
-            [0, 0, 0, 0]
-        } else if let Some(edge_constraints) = &state.edge_constraints {
-            let left = if edge_constraints.left_tiled { 0 } else { dp };
-            let top = if edge_constraints.top_tiled { 0 } else { dp };
-            let right = if edge_constraints.right_tiled { 0 } else { dp };
-            let bottom = if edge_constraints.bottom_tiled { 0 } else { dp };
-
-            [left, right, top, bottom]
-        } else {
-            let (left, right) = if state.maximized_horizontal {
-                (0, 0)
-            } else {
-                (dp, dp)
-            };
-            let (top, bottom) = if state.maximized_vertical {
-                (0, 0)
-            } else {
-                (dp, dp)
-            };
-            [left, right, top, bottom]
-        };
-
-        if state.last_insets != insets {
-            state.last_insets = insets;
-
-            check_reply(
-                || "X11 ChangeProperty for _GTK_FRAME_EXTENTS failed.",
-                self.0.xcb.change_property(
-                    xproto::PropMode::REPLACE,
-                    self.0.x_window,
-                    state.atoms._GTK_FRAME_EXTENTS,
-                    xproto::AtomEnum::CARDINAL,
-                    size_of::<u32>() as u8 * 8,
-                    4,
-                    bytemuck::cast_slice::<u32, u8>(&insets),
-                ),
-            )
-            .log_err();
-        }
+        self.0.set_client_inset(inset);
     }
 
     fn request_decorations(&self, mut decorations: gpui::WindowDecorations) {

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { pruneStaleE2ESessions } from '@scripts/electron-run/electronRunE2ESessionPrune';
 import { buildE2ERunEnv } from '@scripts/electron-run/electronRunRunId';
 import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { assertNativeToolsStaged } from '@scripts/stagedNativeTools';
 
 const RENDERER_ENTRY = join(projectRoot, 'nuxt-output', 'public', 'electron', 'index.html');
 const RENDERER_SOURCES = ['app', 'packages', 'nuxt.config.ts'];
@@ -47,6 +48,7 @@ function assertRendererBuildIsCurrent() {
 
 export default async function setup() {
     assertRendererBuildIsCurrent();
+    assertNativeToolsStaged();
     Object.assign(process.env, buildE2ERunEnv(process.env));
 
     const result = await pruneStaleE2ESessions();

@@ -109,8 +109,8 @@ pub(super) struct Rasters {
     previews: HashMap<String, Preview>,
     /// Saved pictures asked for, those that cannot be read too: each is read once.
     asked: HashSet<String>,
-    /// How many of those are being read now.
-    reading: usize,
+    /// Outstanding requests, including ones draining from a previous reader.
+    pending: HashSet<(u64, String)>,
     /// Pixels nothing paints any more, still in the renderer.
     retired: Vec<Arc<RenderImage>>,
 }
@@ -231,6 +231,12 @@ impl Rasters {
             .map(|preview| preview.pixels)
             .chain(self.turns.into_values().flatten().flatten())
             .chain(self.retired)
+    }
+
+    /// Retain already drawn pixels across the document's own revision change,
+    /// but requests for the previous reader do not belong to the new one.
+    pub(super) fn reset_reads(&mut self) {
+        self.asked.clear();
     }
 
     fn quarter_turn(
@@ -397,18 +403,21 @@ impl Viewer {
         }
         let pixels = (MAX_PAINTED_PIXELS / painted().count().max(1) as f64).min(MAX_READ_PIXELS);
         for picture in painted() {
-            if pictures.reading >= MAX_READS {
+            if pictures.pending.len() >= MAX_READS {
                 break;
             }
             let image = &picture.fields["image"];
             let (Some(key), Some(object)) = (raster_key(image), saved_object(image)) else {
                 continue;
             };
-            if pictures.holds(picture) || !pictures.asked.insert(key.clone()) {
+            let (id, page) = (doc.id, picture.page_index + 1);
+            if pictures.holds(picture)
+                || pictures.pending.contains(&(id, key.clone()))
+                || !pictures.asked.insert(key.clone())
+            {
                 continue;
             }
-            pictures.reading += 1;
-            let (id, page) = (doc.id, picture.page_index + 1);
+            pictures.pending.insert((id, key.clone()));
             let (path, revision) = (doc.path.clone(), doc.revision.to_string());
             cx.spawn(async move |this, cx| {
                 let read = cx
@@ -432,15 +441,19 @@ impl Viewer {
             return;
         };
         let pictures = doc.pictures.get_mut();
-        pictures.reading = pictures.reading.saturating_sub(1);
+        if !pictures.pending.remove(&(id, key.clone())) {
+            return;
+        }
+        if doc.id != id {
+            // A carried cache still owns the old request's slot, but its
+            // contents can no longer be used by the new reader.
+            cx.notify();
+            return;
+        }
         match read {
             Ok(image) => {
                 pictures.turns.entry(key).or_default()[0] = Some(Arc::new(image));
                 doc.update_slices();
-            }
-            // A Save replaced the file meanwhile: read it from the new one.
-            Err(_) if doc.id != id => {
-                pictures.asked.remove(&key);
             }
             Err(error) => log::warn!("saved picture not read: [{}] {}", error.code, error.message),
         }
@@ -1116,12 +1129,13 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
         view.update(cx, |viewer, cx| {
-            let doc = viewer.document.as_ref().unwrap();
+            let doc = viewer.document.as_mut().unwrap();
             assert_eq!(doc.painted_annotations().count(), 1);
             assert!(doc.changed_pages.is_empty(), "the page still shows it");
 
             let id = doc.id;
             let key = raster_key(&picture.fields["image"]).unwrap();
+            doc.pictures.get_mut().pending.insert((id, key.clone()));
             let pixels = || RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 2))]);
             viewer.picture_read(id, key, Ok(pixels()), cx);
             let doc = viewer.document.as_ref().unwrap();
@@ -1145,6 +1159,67 @@ mod tests {
             assert_eq!(viewer.retired_stand_ins.len(), 2);
             let doc = viewer.document.as_ref().unwrap();
             assert!(doc.changed_pages.is_empty());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_late_picture_receipt_does_not_hide_the_current_original(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("late-picture", cx);
+        let picture: Entity = serde_json::from_value(json!({
+            "kind": "placed-image", "identity": {"id": "picture", "pdfRef": "15 0 R"}, "pageIndex": 0,
+            "revision": 1, "persistedRevision": 1, "deleted": false, "rotation": 0,
+            "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2},
+            "image": {"objectNumber": 12, "generationNumber": 0, "byteLength": 8, "sha256": "ab"}
+        })).unwrap();
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.import(vec![picture.clone()], "rev-1").unwrap();
+            assert!(edits.move_by("picture", 0.3, 0.).unwrap());
+            viewer.commit_edits(edits, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            assert!(doc.changed_pages.is_empty());
+            let id = doc.id;
+            let key = raster_key(&picture.fields["image"]).unwrap();
+            let previous_id = id.wrapping_sub(1);
+            let rasters = doc.pictures.get_mut();
+            rasters.pending.insert((previous_id, key.clone()));
+            rasters.asked.insert(key.clone());
+            rasters.reset_reads();
+            assert_eq!(rasters.pending.len(), 1, "the old read still counts");
+            assert!(!rasters.asked.contains(&key));
+            rasters.pending.insert((id, key.clone()));
+            rasters.asked.insert(key.clone());
+            let pixels = || RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 2))]);
+            viewer.picture_read(id.wrapping_sub(2), key.clone(), Ok(pixels()), cx);
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .pictures
+                    .borrow()
+                    .pending
+                    .len(),
+                2
+            );
+            viewer.picture_read(previous_id, key.clone(), Ok(pixels()), cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(
+                doc.changed_pages.is_empty(),
+                "unrelated receipt must not hide the current original"
+            );
+            assert_eq!(doc.pictures.borrow().pending.len(), 1);
+            viewer.picture_read(id, key, Ok(pixels()), cx);
+            assert_eq!(
+                viewer.document.as_ref().unwrap().changed_pages[&1].0["edits"]["entries"],
+                json!([{"action": "delete", "id": "15R"}])
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }

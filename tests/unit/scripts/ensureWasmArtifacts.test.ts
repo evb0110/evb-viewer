@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import * as v from 'valibot';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ArtifactCacheMissError } from '@scripts/lib/local-artifact-cache.mjs';
 import { stageWasmArtifact } from '@scripts/build-wasm-tool.mjs';
 import { readDesktopWasmPins } from '@scripts/desktopWasmManifest.mjs';
 import type { IWasmArtifact } from '@scripts/wasm-artifacts.mjs';
@@ -229,7 +229,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
                 restoreOnly: true,
                 root: tempWorktree,
             }),
-        ).rejects.toThrow(/WASM cache miss in --restore-only mode for:/u);
+        ).rejects.toThrow(ArtifactCacheMissError);
         expect(existsSync(path.join(tempWorktree, VERIFIED_WASM_RECEIPT))).toBe(true);
     });
 
@@ -420,7 +420,7 @@ describe('ensure-wasm-artifacts build lanes', () => {
     });
 });
 
-describe('local WASM cache retention and worktree:ready policy', () => {
+describe('local WASM cache retention', () => {
     it('refreshes cached WASM mtime on restore so active entries survive pruning up to keepCount', () => {
         const sharedCacheDir = mkdtempSync(path.join(tmpdir(), 'evb-lru-wasm-cache-'));
         const root = mkdtempSync(path.join(tmpdir(), 'evb-lru-wasm-root-'));
@@ -520,17 +520,5 @@ describe('local WASM cache retention and worktree:ready policy', () => {
         expect(existsSync(path.join(artifactDir, 'key-0.wasm'))).toBe(true);
         expect(existsSync(path.join(artifactDir, 'key-1.wasm'))).toBe(false);
         expect(existsSync(path.join(artifactDir, 'key-new.wasm'))).toBe(true);
-    });
-
-    it('lets worktree:ready build missing WASM artifacts on cache miss instead of failing --restore-only', () => {
-        const pkgSchema = v.object({
-            scripts: v.record(v.string(), v.string()),
-        });
-        const pkg = v.parse(pkgSchema, JSON.parse(readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')));
-        const worktreeReady = pkg.scripts['worktree:ready'] ?? '';
-        expect(worktreeReady).toBe('node scripts/worktree-ready.mjs');
-        const worktreeReadyScript = readFileSync(path.join(process.cwd(), 'scripts/worktree-ready.mjs'), 'utf8');
-        expect(worktreeReadyScript).toContain("'ensure-wasm-artifacts.mjs'");
-        expect(worktreeReadyScript).not.toMatch(/ensure-wasm-artifacts\.mjs['"],\s*['"]--restore-only['"]/u);
     });
 });

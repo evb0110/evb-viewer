@@ -25,17 +25,32 @@ pub struct Sheet {
 /// Match the inventory reducer's area-first ordering. A mask belongs to the
 /// image it selects, so that image cannot also be the continuous background.
 fn raster_facts(page: &V) -> (Option<f64>, bool, Option<f64>) {
-    let unit = page["userUnit"].as_f64().unwrap_or(1.);
-    let scale = |dpi: u64| (dpi as f64 / unit).round().max(1.);
+    let unit = page["userUnit"]
+        .as_f64()
+        .filter(|unit| unit.is_finite() && *unit > 0.)
+        .unwrap_or(1.);
     let mut masks = std::collections::BTreeSet::new();
     let mut tones = Vec::new();
-    let mut image = (0, 0);
-    let mut binary = (0, 0);
+    let mut image = (0, 0, 0);
+    let mut binary = (0, 0, 0);
     let mut bilevel = false;
     for row in page["rasterUses"].as_array().into_iter().flatten() {
         let field = |k: &str| row[k].as_u64().unwrap_or(0);
         let area = field("widthPx").saturating_mul(field("heightPx"));
         let dpi = field("xPpi").max(field("yPpi"));
+        // The shared inventory's integer PPI is a legacy presentation value.
+        // On UserUnit pages use the exact existing placement before rounding.
+        let precise = (unit != 1.)
+            .then(|| {
+                let placement = row["placement"].as_array().filter(|p| p.len() == 6)?;
+                let x = placement[0].as_f64()?.hypot(placement[1].as_f64()?);
+                let y = placement[2].as_f64()?.hypot(placement[3].as_f64()?);
+                (x.is_finite() && y.is_finite() && x > 0. && y > 0.).then(|| {
+                    (72. * field("widthPx") as f64 / x).max(72. * field("heightPx") as f64 / y)
+                })
+            })
+            .flatten();
+        let physical = (precise.unwrap_or(dpi as f64) / unit).round().max(1.) as u64;
         let valid = area > 0 && area <= 9_007_199_254_740_991 && dpi > 0;
         let id = field("objectNumber");
         let kind = row["kind"].as_str().unwrap_or_default();
@@ -46,13 +61,13 @@ fn raster_facts(page: &V) -> (Option<f64>, bool, Option<f64>) {
                 masks.insert(id);
             }
             if valid {
-                binary = binary.max((area, dpi));
+                binary = binary.max((area, dpi, physical));
             }
         }
         if kind == "image" && valid {
-            image = image.max((area, dpi));
+            image = image.max((area, dpi, physical));
             if field("bitsPerComponent") > 1 && id > 0 {
-                tones.push((id, area, dpi));
+                tones.push((id, area, dpi, physical));
             }
         }
     }
@@ -60,17 +75,30 @@ fn raster_facts(page: &V) -> (Option<f64>, bool, Option<f64>) {
         return (None, false, None);
     }
     let dpi = if binary.0 * 100 >= image.0 * 95 {
-        binary.1.max(image.1)
+        (binary.1, binary.2).max((image.1, image.2)).1
     } else {
-        image.1
+        image.2
     };
     let background = tones
         .into_iter()
-        .filter(|(id, _, _)| bilevel && !masks.contains(id))
-        .map(|(_, area, dpi)| (area, dpi))
+        .filter(|(id, _, _, _)| bilevel && !masks.contains(id))
+        .map(|(_, area, dpi, physical)| (area, dpi, physical))
         .max()
-        .map(|(_, dpi)| scale(dpi));
-    (Some(scale(dpi)), bilevel, background)
+        .map(|(_, _, physical)| physical as f64);
+    (Some(dpi as f64), bilevel, background)
+}
+
+#[test]
+fn physical_raster_resolution_is_rounded_only_after_user_unit() {
+    let page = json!({
+        "userUnit": 2,
+        "rasterUses": [{
+            "kind": "image", "objectNumber": 1, "widthPx": 401, "heightPx": 401,
+            "bitsPerComponent": 8, "xPpi": 201, "yPpi": 201,
+            "placement": [143.9, 0, 0, 143.9, 0, 0],
+        }],
+    });
+    assert_eq!(raster_facts(&page), (Some(100.), false, None));
 }
 
 #[test]

@@ -1598,12 +1598,54 @@ fn import_ocr_models(
     })
 }
 
+// The importer runs once under the profile's instance claim. An interrupted
+// copy can leave a private sibling temporary file; no other files belong to it.
+fn clean_import_temps(next_tess: &Path, known: impl Fn(&str) -> bool) {
+    if !fs::symlink_metadata(next_tess).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(next_tess) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some((code, id)) = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(".import.tmp"))
+            .and_then(|n| n.split_once(".traineddata."))
+        else {
+            continue;
+        };
+        let id = id.as_bytes();
+        if !profile_inspect::is_language_code(code)
+            || !known(code)
+            || id.len() != 36
+            || id[14] != b'4'
+            || !id.iter().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    *b == b'-'
+                } else {
+                    b.is_ascii_digit() || matches!(b, b'a'..=b'f')
+                }
+            })
+            || !entry.file_type().is_ok_and(|ty| ty.is_file())
+        {
+            continue;
+        }
+        if let Err(error) = fs::remove_file(entry.path()) {
+            log::warn!("discarding an incomplete OCR model import failed: {error}");
+        }
+    }
+}
+
 fn import_ocr_models_with_pins(
     stable_dir: &Path,
     next_dir: &Path,
     available_space: &dyn Fn(&Path) -> io::Result<u64>,
     lookup_pin: impl Fn(&str) -> Option<(u64, String)>,
 ) -> StepResult {
+    let next_tess = next_dir.join("tessdata");
+    clean_import_temps(&next_tess, |code| lookup_pin(code).is_some());
     let stable_tess = stable_dir.join("tessdata");
     match fs::symlink_metadata(&stable_tess) {
         Ok(meta) if meta.is_dir() => {}
@@ -1620,7 +1662,6 @@ fn import_ocr_models_with_pins(
     };
     entries.sort();
 
-    let next_tess = next_dir.join("tessdata");
     let mut copied_any = false;
     let mut retryable_any = false;
 
@@ -2335,10 +2376,26 @@ mod tests {
             _ => None,
         };
 
+        let abandoned =
+            next_tess.join("eng.traineddata.00000000-0000-4000-8000-000000000000.import.tmp");
+        let unrelated = next_tess.join("keep.user.tmp");
+        let unknown =
+            next_tess.join("unknown.traineddata.00000000-0000-4000-8000-000000000000.import.tmp");
+        fs::write(&abandoned, b"partial").unwrap();
+        fs::write(&unrelated, b"other").unwrap();
+        fs::write(&unknown, b"unknown").unwrap();
         // Low disk space skips copy and returns Retry without writing anything.
         let low_space = import_ocr_models_with_pins(&stable, &next, &|_| Ok(1024), lookup);
         assert_eq!(low_space, StepResult::Retry { copied: false });
         assert!(!next_tess.join("eng.traineddata").exists());
+        assert!(
+            !abandoned.exists(),
+            "an interrupted import must not accumulate partial files"
+        );
+        assert_eq!(fs::read(&unrelated).unwrap(), b"other");
+        assert_eq!(fs::read(&unknown).unwrap(), b"unknown");
+        fs::remove_file(&unrelated).unwrap();
+        fs::remove_file(&unknown).unwrap();
 
         // Sufficient space copies only verified `eng`, skips corrupt `deu`, keeps existing `fra`, ignores `unknown`.
         let ok = import_ocr_models_with_pins(

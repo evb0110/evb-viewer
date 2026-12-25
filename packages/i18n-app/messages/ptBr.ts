@@ -2471,6 +2471,8 @@ export default {
             chooseName: 'Escolha um novo nome de arquivo para salvar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para salvar.',
             reopenFailed: 'O arquivo foi salvo, mas não foi possível reabri-lo. Suas alterações continuam abertas aqui.',
+            savedLostRights:
+                'O arquivo foi salvo. Não foi possível manter os direitos de acesso dele. Agora ele tem os direitos de acesso da pasta.',
             savedOtherKept:
                 'O arquivo foi salvo. Outro programa alterou o arquivo nesse meio-tempo; a versão dele foi mantida como {fileName}.',
             savedUnacknowledged:

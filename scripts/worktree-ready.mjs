@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { ARTIFACT_CACHE_MISS_EXIT_CODE } from './lib/local-artifact-cache.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -206,6 +207,31 @@ function runCommandChecked(command, args, root) {
 }
 
 /**
+ * Restores compiled artifacts from the per-host cache. A cache miss is not an
+ * error: the command that first needs the artifact builds it.
+ * @param {string} scriptPath
+ * @param {string[]} args
+ * @param {{build: boolean, root: string}} options
+ */
+export function restoreArtifacts(scriptPath, args, { build, root }) {
+    if (build) {
+        runCommandChecked(process.execPath, [scriptPath, ...args], root);
+        return 'ready';
+    }
+    const result = spawnSync(process.execPath, [scriptPath, ...args, '--restore-only'], { cwd: root, stdio: 'inherit' });
+    if (result.error) {
+        throw result.error;
+    }
+    if (result.status === ARTIFACT_CACHE_MISS_EXIT_CODE) {
+        return 'not cached, so built on first use; build now with pnpm run worktree:ready --build';
+    }
+    if (result.status !== 0) {
+        throw new Error(`${path.basename(scriptPath)} --restore-only failed with status ${result.status ?? 'unknown'}`);
+    }
+    return 'ready';
+}
+
+/**
  * @param {string} label
  * @param {() => string | void} action
  */
@@ -218,10 +244,11 @@ function runTimedStep(label, action) {
 }
 
 /**
- * Runs the idempotent worktree bootstrap contract.
- * @param {{root?: string}} [options]
+ * Runs the idempotent worktree bootstrap contract. WASM and native tools are
+ * only restored from the per-host cache unless `build` is set.
+ * @param {{build?: boolean, root?: string}} [options]
  */
-export function runWorktreeReady({ root = projectRoot } = {}) {
+export function runWorktreeReady({ build = false, root = projectRoot } = {}) {
     const totalStart = performance.now();
 
     runTimedStep('1/7 pnpm install', () => {
@@ -243,13 +270,14 @@ export function runWorktreeReady({ root = projectRoot } = {}) {
     });
 
     runTimedStep('3/7 restore WASM + SIMD oracles', () => {
-        runCommandChecked(process.execPath, [path.join(root, 'scripts', 'ensure-wasm-artifacts.mjs')], root);
+        const detail = restoreArtifacts(path.join(root, 'scripts', 'ensure-wasm-artifacts.mjs'), [], { build, root });
         runCommandChecked(process.execPath, [path.join(root, 'scripts', 'build-scan-primitives-simd-oracle.mjs'), '--restore-only'], root);
+        return detail;
     });
 
-    runTimedStep('4/7 native tools', () => {
-        runCommandChecked(process.execPath, [path.join(root, 'scripts', 'build-native-tool.mjs'), '--all'], root);
-    });
+    runTimedStep('4/7 native tools', () =>
+        restoreArtifacts(path.join(root, 'scripts', 'build-native-tool.mjs'), ['--all'], { build, root }),
+    );
 
     runTimedStep('5/7 build:electron', () => {
         runCommandChecked('pnpm', ['run', 'build:electron'], root);
@@ -270,7 +298,11 @@ export function runWorktreeReady({ root = projectRoot } = {}) {
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirectRun) {
     try {
-        runWorktreeReady();
+        const args = process.argv.slice(2);
+        if (args.some((arg) => arg !== '--build')) {
+            throw new Error('Usage: pnpm run worktree:ready [--build]');
+        }
+        runWorktreeReady({ build: args.includes('--build') });
     } catch (error) {
         console.error(getCliErrorMessage(error));
         process.exitCode = 1;

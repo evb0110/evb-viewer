@@ -74,7 +74,7 @@ if(process.type==='browser'){
     const recovery=JSON.parse(Buffer.from(bytes).toString('utf8')).annotationRecovery?.payload;
     if(fs.existsSync(gate+'.arm')&&recovery?.drafts?.some(draft=>draft.kind==='text-box'&&draft.text.trim())){
      fs.writeFileSync(gate+'.held','');
-     if(!fs.existsSync(gate+'.release'))await new Promise(resolve=>{const watcher=fs.watch(${JSON.stringify(directory)},()=>{if(fs.existsSync(gate+'.release')){watcher.close();resolve()}})});
+     if(!fs.existsSync(gate+'.release'))await new Promise((resolve,reject)=>{const check=()=>{if(fs.existsSync(gate+'.release')){watcher.close();resolve()}};const watcher=fs.watch(${JSON.stringify(directory)},check);watcher.once('error',error=>{watcher.close();reject(error)});check()});
      if(fs.existsSync(gate+'.reject'))throw Object.assign(new Error(${JSON.stringify(message)}),{code:'ENOSPC'});
     }
     return write(bytes,...options);

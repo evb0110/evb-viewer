@@ -259,6 +259,15 @@ function getPagesMenuSubmenu(template: IMenuItemLike[]) {
     return Array.isArray(pagesMenu?.submenu) ? pagesMenu.submenu : [];
 }
 
+function closeFixtureWindows() {
+    mocks.focusWindow(null);
+    for (const window of mocks.windows.splice(0)) {
+        if (!window.isDestroyed()) {
+            window.close();
+        }
+    }
+}
+
 describe('menu per-window document state', () => {
     beforeEach(() => {
         vi.useFakeTimers();
@@ -268,6 +277,7 @@ describe('menu per-window document state', () => {
     });
 
     afterEach(() => {
+        closeFixtureWindows();
         vi.clearAllTimers();
         vi.useRealTimers();
     });
@@ -472,6 +482,8 @@ describe('automation menu item activation', () => {
         mocks.focusWindow(null);
         mocks.config.isMac = false;
     });
+
+    afterEach(closeFixtureWindows);
 
     it.each([false, true])('runs the item a key resolves to in the first window when none is focused (macOS %s)', (isMac) => {
         mocks.config.isMac = isMac;
