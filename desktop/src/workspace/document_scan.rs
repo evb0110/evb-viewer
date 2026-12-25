@@ -576,7 +576,7 @@ impl SharedDocument {
                         }
                         None => (None, crate::preview_cache::hash_file(&bytes).ok()?),
                     };
-                    let own = saved.document_options(&sha256, now);
+                    let own = saved.document_options(&sha256);
                     Some((own, file.map(|file| (file, sha256))))
                 });
             drop(lease);
@@ -1601,7 +1601,7 @@ mod tests {
         let now = preferences::now_ms();
         let options = preferences::load(profile, now)
             .unwrap()
-            .document_options(&hash, now)
+            .document_options(&hash)
             .unwrap_or_default();
         (1..=3)
             .filter(|page| options.page(*page).excluded)
@@ -1883,7 +1883,7 @@ mod tests {
         let hash = crate::preview_cache::hash_file(pdf).unwrap();
         let now = preferences::now_ms();
         let saved = preferences::load(profile, now).unwrap();
-        saved.document_options(&hash, now).unwrap().page(page)
+        saved.document_options(&hash).unwrap().page(page)
     }
 
     /// A page turned here but not in the file keeps there what it had, also when that is no crop and
@@ -2169,7 +2169,7 @@ mod tests {
         let excluded = |page| {
             preferences::load(&profile, preferences::now_ms())
                 .unwrap()
-                .document_options(&hash, preferences::now_ms())
+                .document_options(&hash)
                 .is_some_and(|options| options.page(page).excluded)
         };
         let quit = |cx: &mut App| {

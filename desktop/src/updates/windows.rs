@@ -2,16 +2,35 @@ use super::*;
 use evb_updater::windows::{
     HANDOFF_FILE, HANDOFF_SCHEMA, LAUNCHER_EXECUTABLE, LOCK_FILE, RESULT_FILE,
 };
+use serde::Deserialize as _;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 
 pub(super) struct Windows {
     pub(super) dir: PathBuf,
     pub(super) install: PathBuf,
+    /// Of this app's profile.
+    pub(super) store: HealthStore,
+    /// What stands in the way of a setup that replaces this folder.
+    pub(super) rights: fn(&Path) -> Option<Blocked>,
+}
+
+impl Windows {
+    /// Older launchers do not say which version they were to install. It is the
+    /// one that was asked for, if that was certainly asked before this result.
+    fn asked_for(&self, result: &serde_json::Value) -> Option<ReleaseTag> {
+        let asked = self.store.requested_install()?;
+        // In whole seconds, rounded down.
+        let finished = result.get("finished_at_unix")?.as_f64()?;
+        if asked.install_requested_at >= finished * 1000.0 {
+            return None;
+        }
+        ReleaseTag::parse_version(&asked.pending_version)
+    }
 }
 
 #[cfg(windows)]
-pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
+pub(super) fn for_this_process(profile: PathBuf) -> Result<Arc<dyn Installer>, String> {
     use evb_updater::windows::APP_EXECUTABLE;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let install = exe
@@ -30,7 +49,13 @@ pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
     if dir.starts_with(&install) || install.starts_with(&dir) {
         return Err("staging and installation directories overlap".into());
     }
-    Ok(Arc::new(Windows { dir, install }))
+    let store = HealthStore::new(profile);
+    Ok(Arc::new(Windows {
+        dir,
+        install,
+        store,
+        rights: evb_updater::windows::obstacle,
+    }))
 }
 
 impl PublisherVerifier for Windows {
@@ -63,11 +88,15 @@ impl Installer for Windows {
         self
     }
 
+    fn obstacle(&self, _: &ReleaseTag) -> Option<Blocked> {
+        (self.rights)(&self.install)
+    }
+
     fn running(&self) -> bool {
         super::lock_held(&self.dir.join(LOCK_FILE))
     }
 
-    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+    fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
         let path = self.dir.join(RESULT_FILE);
         let file = match File::open(&path) {
             Ok(file) => file,
@@ -85,11 +114,33 @@ impl Installer for Windows {
         }
         let result = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
         Ok(result.and_then(|value| {
-            Some(PreviousHandoff::Windows {
-                outcome: value.get("outcome")?.as_str()?.to_owned(),
+            let text = |name| value.get(name).and_then(serde_json::Value::as_str);
+            let outcome = text("outcome")?.to_owned();
+            // It is in place whatever became of its first start, or a newer one
+            // came another way since.
+            let attempted = text("version")
+                .and_then(ReleaseTag::parse_version)
+                .or_else(|| self.asked_for(&value));
+            let installed = outcome == "installed"
+                || attempted.as_ref().is_some_and(|version| version <= running);
+            // Launchers up to 0.1.637 name no problem.
+            let unnamed = if outcome == "replaced" {
+                Problem::Changed
+            } else {
+                Problem::Other
+            };
+            let previous = PreviousHandoff::Windows {
+                outcome,
+                problem: (!installed).then(|| {
+                    value
+                        .get("problem")
+                        .and_then(|problem| Problem::deserialize(problem).ok())
+                        .unwrap_or(unnamed)
+                }),
                 relaunched: value.get("relaunched").and_then(serde_json::Value::as_bool),
                 raw: value.to_string(),
-            })
+            };
+            Some((previous, attempted))
         }))
     }
 
@@ -99,15 +150,16 @@ impl Installer for Windows {
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
         _: &Attempt,
-    ) -> Result<Release, Unprepared> {
+    ) -> Result<Release, Blocked> {
         if self.running() {
-            return Err("another launcher is active".into());
+            return Err(Blocked::new(Problem::Busy, "another launcher is active"));
         }
         let source = self.install.join(LAUNCHER_EXECUTABLE);
         let launcher = self.dir.join(LAUNCHER_EXECUTABLE);
         let handoff = self.dir.join(HANDOFF_FILE).with_extension("partial");
         let manifest = serde_json::json!({
             "schema": HANDOFF_SCHEMA, "app_pid": std::process::id(), "install_dir": self.install,
+            "version": stage.tag().version(),
             "channel": match request.channel { Channel::Stable => "stable", Channel::Nightly => "nightly" },
             "cohort": request.cohort,
         });
@@ -159,7 +211,7 @@ struct Pending {
 }
 
 impl Pending {
-    fn start(&mut self) -> Result<(), String> {
+    fn start(&mut self) -> Result<(), Blocked> {
         // The launcher waits for this process to exit, then rechecks under
         // its own lock. Keep our verified bytes locked through process creation.
         let dir = self.stage.artifact_path().parent().ok_or("invalid stage")?;
