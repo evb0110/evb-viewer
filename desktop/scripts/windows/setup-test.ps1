@@ -1054,44 +1054,49 @@ switch ($Part) {
         Write-Host 'ok: a client that starts the proxy of the native version again'
 
         # One without any pause can win every try. Then setup gives up and changes nothing.
-        Reset-Old
-        $whole = Get-Whole $app
-        [Client]::Start((Join-Path $app 'EVB Viewer.exe'), $script, 0)
-        Start-Sleep -Seconds 3
-        $setupRun = Start-Setup $Setup '--updated /S /currentuser'
-        $null = $setupRun.Handle
-        Assert ($setupRun.WaitForExit(180000)) 'setup beside a client without a pause did not end'
-        $code = $setupRun.ExitCode
-        if ($code -eq 32) {
-            $window = Start-Process -FilePath (Join-Path $app 'EVB Viewer.exe') -PassThru
-            $watch = [Diagnostics.Stopwatch]::StartNew()
-            do { Start-Sleep -Milliseconds 500; $window.Refresh() } while (-not $window.HasExited -and $window.MainWindowHandle -eq 0 -and $watch.Elapsed.TotalSeconds -lt 60)
-            Assert (-not $window.HasExited -and $window.MainWindowHandle -ne 0) 'the old app opens no window beside the client'
-            $window.Kill($true)
-            $window.WaitForExit()
+        # With a file of the old version held, no try can succeed, so it surely gives up.
+        foreach ($held in $true, $false) {
+            Reset-Old
+            $whole = Get-Whole $app
+            [Client]::Start((Join-Path $app 'EVB Viewer.exe'), $script, 0)
+            $lock = if ($held) { [IO.File]::Open((Join-Path $app 'ffmpeg.dll'), 'Open', 'Read', 'ReadWrite') }
+            Start-Sleep -Seconds 3
+            $setupRun = Start-Setup $Setup '--updated /S /currentuser'
+            $null = $setupRun.Handle
+            Assert ($setupRun.WaitForExit(180000)) 'setup beside a client without a pause did not end'
+            $code = $setupRun.ExitCode
+            if ($code -eq 32) {
+                $window = Start-Process -FilePath (Join-Path $app 'EVB Viewer.exe') -PassThru
+                $watch = [Diagnostics.Stopwatch]::StartNew()
+                do { Start-Sleep -Milliseconds 500; $window.Refresh() } while (-not $window.HasExited -and $window.MainWindowHandle -eq 0 -and $watch.Elapsed.TotalSeconds -lt 60)
+                Assert (-not $window.HasExited -and $window.MainWindowHandle -ne 0) 'the old app opens no window beside the client'
+                $window.Kill($true)
+                $window.WaitForExit()
+            }
+            [Client]::End()
+            if ($lock) { $lock.Dispose() }
+            Assert ($code -eq 32 -or ($code -eq 0 -and -not $held)) "setup beside a client without a pause ended with $code"
+            if ($code -eq 32) {
+                Assert (-not (Compare-Object @($whole.Keys) @((Get-Whole $app).Keys))) 'setup that gave up changed the old version'
+                Assert-OneWhole $whole $app 'setup that gave up'
+                Assert-UserFiles $app 'Setup that gave up'
+                Assert ((Value "HKCU:\$uninstall" DisplayVersion) -eq $oldVersion) 'setup that gave up registered itself'
+                Assert ((Get-Leftovers $app).Count -eq 0) 'setup that gave up left a folder behind'
+                Assert (-not (Test-Path -LiteralPath "HKCU:\$record")) 'setup that gave up left its record'
+                Assert-NoEntry 'Setup that gave up'
+                $window = Start-Process -FilePath (Join-Path $app 'EVB Viewer.exe') -PassThru
+                Start-Sleep -Seconds 5
+                Assert (-not $window.HasExited) 'the old version does not run after setup gave up'
+                $window.Kill($true)
+                $window.WaitForExit()
+                Start-Sleep -Seconds 2
+            }
+            # Without the client the next one succeeds.
+            Invoke-Setup $Setup '--updated /S /currentuser'
+            Assert-Installed $app 'The update after a client without a pause'
+            Assert-UserFiles $app 'The update after a client without a pause'
+            Write-Host "$(if ($code -eq 32) { 'gave up cleanly' } else { 'installed' }): a client without a pause, a file held: $held"
         }
-        [Client]::End()
-        Assert ($code -in 0, 32) "setup beside a client without a pause ended with $code"
-        if ($code -eq 32) {
-            Assert (-not (Compare-Object @($whole.Keys) @((Get-Whole $app).Keys))) 'setup that gave up changed the old version'
-            Assert-OneWhole $whole $app 'setup that gave up'
-            Assert-UserFiles $app 'Setup that gave up'
-            Assert ((Value "HKCU:\$uninstall" DisplayVersion) -eq $oldVersion) 'setup that gave up registered itself'
-            Assert ((Get-Leftovers $app).Count -eq 0) 'setup that gave up left a folder behind'
-            Assert (-not (Test-Path -LiteralPath "HKCU:\$record")) 'setup that gave up left its record'
-            Assert-NoEntry 'Setup that gave up'
-            $window = Start-Process -FilePath (Join-Path $app 'EVB Viewer.exe') -PassThru
-            Start-Sleep -Seconds 5
-            Assert (-not $window.HasExited) 'the old version does not run after setup gave up'
-            $window.Kill($true)
-            $window.WaitForExit()
-            Start-Sleep -Seconds 2
-        }
-        # Without the client the next one succeeds.
-        Invoke-Setup $Setup '--updated /S /currentuser'
-        Assert-Installed $app 'The update after a client without a pause'
-        Assert-UserFiles $app 'The update after a client without a pause'
-        Write-Host "$(if ($code -eq 32) { 'gave up cleanly' } else { 'installed' }): a client without a pause"
 
         # The new version knows both arguments.
         $proxy = Start-Proxy $script
