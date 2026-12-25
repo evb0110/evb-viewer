@@ -47,7 +47,7 @@ mod tab;
 pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;
 pub use tab::{
     LostWork, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, WorkspaceContext,
-    resolve_tab_lifecycle,
+    opening_state, resolve_tab_lifecycle,
 };
 pub(crate) mod pilot;
 mod thumbnails;
@@ -401,6 +401,11 @@ enum Source {
 }
 
 pub(crate) use crate::ui::motion::DelayedLoading;
+#[cfg(test)]
+thread_local! {
+    /// A file a tab reads now never answers, as on a drive that is waking up.
+    pub(crate) static SLOW_FILES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 #[cfg(test)]
 pub(crate) use crate::ui::motion::{LOADING_REVEAL_DELAY, NO_LOADING_INDICATORS};
 
@@ -1272,6 +1277,11 @@ impl Viewer {
         self.opening_delay.active(true, cx);
         self.next_document += 1;
         let id = self.next_document;
+        #[cfg(test)]
+        if SLOW_FILES.get() {
+            cx.notify();
+            return;
+        }
         let edits = self.options.edits.clone();
         let readers = cx
             .global::<crate::workspace::session::Session>()

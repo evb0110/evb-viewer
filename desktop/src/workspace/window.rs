@@ -19,7 +19,7 @@ pub(crate) mod teardown;
 
 use super::{
     actions::*,
-    checkpoint::{NotReopened, PaneState, Stored, Workspace},
+    checkpoint::{NotReopened, PaneState, Stored, TabState, Workspace},
     close::{Confirmations, Decision, Scope},
     document::SharedDocument,
     layout::{Direction, Node, Orientation},
@@ -136,7 +136,11 @@ pub fn seeds(
         .map(|tab| {
             let directory = stored.directories.get(&tab.tab_id);
             let document = directory.and_then(|d| shared.get(d)).cloned();
-            let view = tab.has_document().then(|| ViewState::from_checkpoint(tab));
+            // A file that was still opening for the first time has no view yet, and opens as any file.
+            let view = (document.is_some() || tab.current_page.is_some())
+                .then_some(tab)
+                .filter(|tab| tab.has_document())
+                .map(ViewState::from_checkpoint);
             let path = tab.source_ref.clone().map(PathBuf::from);
             Seed {
                 tab: TabSeed {
@@ -420,6 +424,7 @@ struct TabPlace {
 pub struct WorkspaceWindow {
     /// The checkpoint owner id.
     pub id: String,
+    window: WindowId,
     model: Model,
     tabs: HashMap<String, Entity<Viewer>>,
     /// Most-recently-activated tab ids, front = newest (W22 inactive tab memory policy).
@@ -431,7 +436,8 @@ pub struct WorkspaceWindow {
     checkpoint_due: bool,
     checkpoint_scheduled: bool,
     last_written: Option<Vec<u8>>,
-    /// Tabs of a restored checkpoint still opening; the checkpoint stays marked until they have.
+    /// Tabs of a restored checkpoint still opening; the checkpoint stays marked until they have, or until
+    /// an orderly end shows that they did not stop the app.
     restoring: BTreeSet<String>,
     incoming: HashMap<String, Incoming>,
     outgoing: HashMap<String, Rc<()>>,
@@ -747,6 +753,7 @@ impl WorkspaceWindow {
         let chrome = SharedChrome::new(cx);
         let mut workspace = Self {
             id: id.unwrap_or_else(|| new_id("window")),
+            window: window.window_handle().window_id(),
             model,
             tabs: HashMap::new(),
             activation_order: Vec::new(),
@@ -4183,11 +4190,49 @@ impl WorkspaceWindow {
                 model.remove(&tab);
             }
         }
+        let mut opening = HashMap::new();
+        for (pane, new_tab, state) in session::unpresented(self.window, cx) {
+            let known = |tab: &String| {
+                let shown = self.tabs.get(tab).map(|viewer| viewer.read(cx));
+                shown.is_some_and(|viewer| {
+                    viewer.checkpoint_tab(tab, "", cx).source_ref == state.source_ref
+                })
+            };
+            if model.tabs().iter().any(known) {
+                continue;
+            }
+            // As when it opens: in the tab in front if that is empty, else in one of its own.
+            let pane = pane.filter(|pane| model.pane(pane).is_some());
+            let front = model.pane(pane.as_ref().unwrap_or(&model.active_pane));
+            let front = front.and_then(|pane| pane.active.clone()).filter(|tab| {
+                let viewer = self.tabs.get(tab).map(|viewer| viewer.read(cx));
+                !new_tab
+                    && !opening.contains_key(tab)
+                    && viewer.is_some_and(Viewer::can_reuse_for_open)
+            });
+            let tab = front.unwrap_or_else(|| {
+                let tab = new_id("tab");
+                model.insert(tab.clone(), pane.as_deref(), false);
+                tab
+            });
+            model.activate(&tab);
+            opening.insert(tab, state);
+        }
         let mut directories = BTreeMap::new();
         let mut first_view: HashMap<u64, String> = HashMap::new();
         let mut tabs = Vec::new();
         for pane in &model.panes {
             for tab in &pane.tabs {
+                if let Some(state) = opening.remove(tab) {
+                    let viewer = self.tabs.get(tab).map(|viewer| viewer.read(cx));
+                    tabs.push(TabState {
+                        tab_id: tab.clone(),
+                        pane_id: Some(pane.id.clone()),
+                        holders: viewer.map_or(0, |v| v.checkpoint_tab(tab, &pane.id, cx).holders),
+                        ..state
+                    });
+                    continue;
+                }
                 let Some(viewer) = self.tabs.get(tab) else {
                     continue;
                 };
@@ -4233,7 +4278,7 @@ impl WorkspaceWindow {
                     .collect(),
                 tabs,
                 not_reopened: None,
-                restoring: !self.restoring.is_empty(),
+                restoring: !self.restoring.is_empty() && !session::ends_in_order(cx),
             },
         }
     }
