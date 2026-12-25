@@ -8,8 +8,8 @@ use super::{
     findings::{MANUAL_SPLIT_MAX, MANUAL_SPLIT_MIN},
     settings::{
         Alignment, Binarization, Despeckle, Half, LayoutMode, MANUAL_SKEW_MAX_DEGREES,
-        MANUAL_SKEW_MIN_DEGREES, MARGIN_MAX_MM, Margins, Options, OutputMode, PageLayout,
-        PageOverride, ReadingOrder, Rect, ZonePolygon,
+        MANUAL_SKEW_MIN_DEGREES, MARGIN_MAX_MM, Margins, Options, OutputMode, PageOverride,
+        ReadingOrder, Rect, ZonePolygon,
     },
 };
 use crate::store::{fsio, witness};

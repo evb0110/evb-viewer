@@ -953,11 +953,12 @@ mod tests {
     use super::*;
     use crate::{
         application::grant::Grant,
-        scan::settings::{Binarization, LayoutMode},
+        scan::settings::{Binarization, LayoutMode, Margins},
+        store::lease::ReadLease,
         workspace::recent::Recent,
     };
     use gpui::{App, AppContext};
-    use std::fs;
+    use std::{fs, sync::Arc};
 
     #[test]
     fn scan_failure_explains_when_blank_filtering_leaves_no_output() {
@@ -2140,10 +2141,7 @@ mod tests {
     fn queued_run_freezes_settings_across_edits_while_waiting(cx: &mut gpui::TestAppContext) {
         use crate::{
             layout::PageBox,
-            scan::{
-                job::{Layout, PageRecord, Records},
-                settings::Margins,
-            },
+            scan::job::{Layout, PageRecord, Records},
         };
 
         let dir = tempfile::tempdir().unwrap();

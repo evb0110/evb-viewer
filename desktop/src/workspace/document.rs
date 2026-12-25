@@ -190,10 +190,7 @@ impl SharedDocument {
             search: Default::default(),
             review: Default::default(),
             correcting: false,
-            scan: Review {
-                on_disk,
-                ..Default::default()
-            },
+            scan: Review::of_file(on_disk),
             paging: false,
             moves: Vec::new(),
             forgotten: 0,

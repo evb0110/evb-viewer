@@ -321,6 +321,14 @@ pub struct Review {
 }
 
 impl Review {
+    /// The review of a document whose pages `on_disk` holds, `None` when no file does.
+    pub fn of_file(on_disk: Option<OnDisk>) -> Self {
+        Self {
+            on_disk,
+            ..Default::default()
+        }
+    }
+
     fn note_prefs_change(&mut self, before: &Options) {
         let patch = preferences::GeneralPatch::diff(before, &self.options);
         let own = preferences::document_choices_differ(before, &self.options);
