@@ -191,13 +191,29 @@ pub(super) fn open_anyway(_: Option<&str>) -> bool {
     false
 }
 
+/// Asks with a desktop helper. None if the user saw nothing, as the helper is
+/// missing, crashed or has no display: then it cannot even tell its version.
+/// Escape also ends with an error, but is an answer.
+#[cfg(target_os = "linux")]
+fn helper(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Option<i32> {
+    use std::process::{Command, Stdio};
+    let program = program.as_ref();
+    let code = Command::new(program).args(args).status().ok()?.code()?;
+    let works = || {
+        Command::new(program)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    (code == 0 || works()).then_some(code)
+}
+
 #[cfg(target_os = "linux")]
 fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
-    use std::process::{Command, Stdio};
-    // None if the helper is missing or crashed, so the user saw no question.
-    let ask = |program: &str, args: &[&str]| Command::new(program).args(args).status().ok()?.code();
     // Return presses kdialog's "yes" button, so that one has to be Quit.
-    let answer = ask(
+    let answer = helper(
         "kdialog",
         &[
             "--title",
@@ -211,16 +227,9 @@ fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
         ],
     );
     if let Some(code) = answer {
-        // kdialog also ends with 1 when it loses the display, at a logout for
-        // example. Without a display it cannot even tell its version.
-        return code == 1
-            && Command::new("kdialog")
-                .arg("--version")
-                .stdout(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success());
+        return code == 1;
     }
-    ask(
+    helper(
         "zenity",
         &[
             "--question",
@@ -262,26 +271,56 @@ fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 fn dialog(title: &str, description: &str) {
-    use std::process::Command;
-    // Both desktop helpers are optional. Do not show a second dialog if
-    // the user closed the first one with Escape (a non-zero exit status).
-    if std::env::var_os("PATH").is_some()
-        && Command::new("kdialog")
-            .args(["--title", title, "--error", description])
-            .status()
-            .is_err()
+    let zenity = [
+        "--error",
+        "--no-markup",
+        "--title",
+        title,
+        "--text",
+        description,
+    ];
+    // All helpers are optional. The first one that the user saw is the last.
+    if helper("kdialog", &["--title", title, "--error", description]).is_none()
+        && helper("zenity", &zenity).is_none()
+        && let Err(error) = futures_lite::future::block_on(notify(title, description))
     {
-        let _ = Command::new("zenity")
-            .args([
-                "--error",
-                "--no-markup",
-                "--title",
-                title,
-                "--text",
-                description,
-            ])
+        stderr_line!("Could not show the message: {error}");
+        let text = format!("{title}\n\n{description}");
+        let _ = std::process::Command::new("xmessage")
+            .args(["-center", &text])
             .status();
     }
+}
+
+/// A desktop notification that stays until the user closes it.
+#[cfg(target_os = "linux")]
+async fn notify(title: &str, description: &str) -> zbus::Result<()> {
+    use std::collections::HashMap;
+    use zbus::zvariant::Value;
+    let critical = HashMap::from([("urgency", Value::from(2_u8))]);
+    // The text may hold markup.
+    let text = description.replace('&', "&amp;").replace('<', "&lt;");
+    let name = "org.freedesktop.Notifications";
+    zbus::Connection::session()
+        .await?
+        .call_method(
+            Some(name),
+            "/org/freedesktop/Notifications",
+            Some(name),
+            "Notify",
+            &(
+                crate::version::product_name(),
+                0_u32,
+                "evb-viewer",
+                title,
+                text.as_str(),
+                [""; 0].as_slice(),
+                critical,
+                0_i32,
+            ),
+        )
+        .await?;
+    Ok(())
 }
 
 /// On a thread of its own, as the modal call would otherwise run the messages of
@@ -415,6 +454,35 @@ mod tests {
         assert_eq!(language_in(b"\0\0"), None);
         let german = Strings::new(language_in(br#"{"locale":"de"}"#).unwrap());
         assert!(describe(&german, &io::ErrorKind::Other.into()).starts_with("Die App"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_helper_that_showed_its_window_has_an_answer() {
+        let folder = tempfile::tempdir().unwrap();
+        let version = |code| format!("[ \"$1\" = --version ] && exit {code}\n");
+        for (name, script, answer) in [
+            ("return", version(0) + "exit 0", Some(0)),
+            ("escape", version(0) + "exit 2", Some(2)),
+            ("no-display", version(1) + "exit 1", None),
+            ("no-library", "exit 127".to_owned(), None),
+            ("crash", "kill -ABRT $$".to_owned(), None),
+        ] {
+            let program = folder.path().join(name);
+            // Written by another process: a file this one has open for writing cannot start.
+            let written = std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    "printf '#!/bin/sh\\n%s\\n' \"$1\" >\"$2\"; chmod +x \"$2\"",
+                    "sh",
+                ])
+                .arg(script)
+                .arg(&program)
+                .status();
+            assert!(written.unwrap().success());
+            assert_eq!(helper(&program, &["--error"]), answer, "{name}");
+        }
+        assert_eq!(helper(folder.path().join("missing"), &[]), None);
     }
 
     #[test]
