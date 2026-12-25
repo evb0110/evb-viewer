@@ -449,7 +449,6 @@ pub(super) fn paint_original_overlays(
                 to_bounds(item.area),
                 stroke,
                 item.dragging || item.focused,
-                true,
             );
         }
     }
@@ -571,7 +570,7 @@ pub(super) fn paint_content_box(
     colors: OverlayColors,
 ) {
     let bounds = cleaned_content_bounds(fitted, canvas_content);
-    paint_crop_outline(window, over, bounds, colors.primary, focused, false);
+    paint_crop_outline(window, over, bounds, colors.primary, focused);
 }
 
 /// `position` while nothing covers the preview there, so a menu above it keeps its own pointer.
@@ -587,13 +586,13 @@ fn crop_grips_visible(
     active || mouse.is_some_and(|mouse| hit_bounds.contains(&mouse))
 }
 
+/// The outline always shows what is kept. Only the grips wait for the pointer.
 fn paint_crop_outline(
     window: &mut Window,
     over: &Hitbox,
     bounds: Bounds<Pixels>,
     stroke: Hsla,
     active: bool,
-    always_outline: bool,
 ) {
     let (bw, bh) = (bounds.size.width, bounds.size.height);
     if bw < px(4.0) || bh < px(4.0) {
@@ -604,9 +603,7 @@ fn paint_crop_outline(
         .intersect(&window.content_mask().bounds);
     let mouse = pointer_over(over, window.mouse_position(), window);
     let show_grips = crop_grips_visible(hit_bounds, mouse, active);
-    if crop_outline_visible(always_outline, show_grips) {
-        paint_rect_outline(window, bounds, 1.0, stroke);
-    }
+    paint_rect_outline(window, bounds, 1.0, stroke);
     if !show_grips {
         let over = over.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
@@ -899,10 +896,6 @@ impl MarginGeometry {
 
 pub(super) fn cleaned_overlay_flags(eligible: bool, margin_active: bool) -> (bool, bool) {
     (eligible && !margin_active, eligible && margin_active)
-}
-
-fn crop_outline_visible(always: bool, grips: bool) -> bool {
-    always || grips
 }
 
 pub(super) fn paint_cleaned_overlays(
@@ -2191,9 +2184,6 @@ mod margin_tests {
         assert_eq!(cleaned_overlay_flags(true, false), (true, false));
         assert_eq!(cleaned_overlay_flags(true, true), (false, true));
         assert_eq!(cleaned_overlay_flags(false, true), (false, false));
-        assert!(!crop_outline_visible(false, false));
-        assert!(crop_outline_visible(false, true));
-        assert!(crop_outline_visible(true, false));
     }
 }
 

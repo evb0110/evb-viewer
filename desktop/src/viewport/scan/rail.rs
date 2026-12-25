@@ -33,7 +33,6 @@ const SCAN_RAIL_TOP: f32 = 25.0;
 pub(super) const SCAN_RAIL_GAP: f32 = 14.0;
 pub(super) const SCAN_RAIL_LABEL_HEIGHT: f32 = 42.0;
 pub(super) const SCAN_RAIL_SCROLLBAR: f32 = 8.0;
-pub(super) const SCAN_RAIL_MIN_THUMB: f64 = 24.0;
 
 /// One mounted virtualized row in the scan-cleanup thumbnail rail (PR-S14).
 #[derive(Clone)]
@@ -43,45 +42,6 @@ pub(in crate::viewport) struct ScanRailItem {
     pub(super) bounds: Bounds<Pixels>,
     pub(in crate::viewport) visible: bool,
     pub(in crate::viewport) key: Option<TileKey>,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct ScanRailBar {
-    pub(super) viewport: f64,
-    pub(super) range: f64,
-    pub(super) top: f64,
-    pub(super) length: f64,
-}
-
-impl ScanRailBar {
-    pub(super) fn new(viewport: f64, content: f64, scroll: f64) -> Option<Self> {
-        if content <= viewport || viewport <= SCAN_RAIL_MIN_THUMB {
-            return None;
-        }
-        let range = content - viewport;
-        let length = (viewport * viewport / content).max(SCAN_RAIL_MIN_THUMB);
-        let top = (viewport - length) * (scroll / range).clamp(0.0, 1.0);
-        Some(Self {
-            viewport,
-            range,
-            top,
-            length,
-        })
-    }
-
-    pub(super) fn scroll_at(&self, y: f64, grab: f64) -> f64 {
-        ((y - grab) / (self.viewport - self.length).max(1.0)).clamp(0.0, 1.0) * self.range
-    }
-
-    pub(super) fn page_delta(&self, y: f64) -> f64 {
-        if y < self.top {
-            -self.viewport
-        } else if y >= self.top + self.length {
-            self.viewport
-        } else {
-            0.0
-        }
-    }
 }
 
 /// Neutral inactive / soft-accent active colours for the "Needs review" filter button,
@@ -161,9 +121,9 @@ impl ScanRail {
         start..end.max(start)
     }
 
-    pub(super) fn bar(&self) -> Option<ScanRailBar> {
+    pub(super) fn bar(&self) -> Option<thumbnails::RailBar> {
         let shown = self.shown?;
-        ScanRailBar::new(
+        thumbnails::RailBar::new(
             f64::from(f32::from(shown.size.height)),
             self.content_height,
             f64::from(self.scroll),

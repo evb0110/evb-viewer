@@ -3,6 +3,7 @@
 //! the UI thread to a size-bounded rotating log file when the process owns a
 //! profile. Diagnostic and test runs that claim no profile write no file.
 
+use crate::version::Identity;
 use regex::Regex;
 use std::{
     fmt, fs,
@@ -18,7 +19,10 @@ use std::{
 };
 
 /// Active log file name inside the platform log directory.
-pub const LOG_FILE_NAME: &str = "evb-viewer-next.log";
+pub const LOG_FILE_NAME: &str = match Identity::THIS_BUILD {
+    Identity::Development | Identity::Next => "evb-viewer-next.log",
+    Identity::Stable | Identity::Store => "evb-viewer.log",
+};
 const LOCK_FILE_NAME: &str = ".evb-viewer-next.log.lock";
 
 // Match Stable's rotation and queue bounds (`electron/utils/createLogger.ts`).
@@ -178,7 +182,7 @@ pub fn default_log_dir() -> Option<PathBuf> {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .or_else(|| dirs::home_dir().map(|home| home.join(".local").join("state")))
-            .map(|base| base.join("evb-viewer-next"))
+            .map(|base| base.join(Identity::THIS_BUILD.package_name()))
     }
 }
 

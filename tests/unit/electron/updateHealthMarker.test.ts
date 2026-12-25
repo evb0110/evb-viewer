@@ -56,13 +56,85 @@ describe('updateHealthMarker', () => {
             installRequestedAt: 1234,
             startupAttempts: 3,
             installationApplied: false,
+            startupMismatchReported: true,
+            shouldReportMismatch: true,
         });
         expect(JSON.parse(readFileSync(markerPath, 'utf-8'))).toEqual({
             version: 1,
             pendingVersion: '2.0.0',
             installRequestedAt: 1234,
             startupAttempts: 3,
+            startupMismatchReported: true,
         });
+    });
+
+    it('retires a provably superseded marker', async () => {
+        const marker = await import('@electron/updateHealthMarker');
+        await marker.markUpdateInstallPending('v0.1.626+build.1');
+        await expect(marker.recordPendingUpdateStartup('0.1.637')).resolves.toBeNull();
+        expect(readdirSync(mocks.userDataPath)).toEqual([]);
+    });
+
+    it('leaves incomparable and newer markers pending', async () => {
+        const marker = await import('@electron/updateHealthMarker');
+        await marker.markUpdateInstallPending('0.1.626');
+        await expect(marker.recordPendingUpdateStartup('0.1.516')).resolves.toMatchObject({ installationApplied: false });
+        await expect(marker.recordPendingUpdateStartup('v0.1.626+build.5')).resolves.toMatchObject({ installationApplied: true });
+        await marker.markUpdateInstallPending('unknown');
+        await expect(marker.recordPendingUpdateStartup('0.1.637')).resolves.toMatchObject({ installationApplied: false });
+        expect(readdirSync(mocks.userDataPath)).toContain('update-health.json');
+    });
+
+    it('reports once per attempt even across launches, preserving suppression history', async () => {
+        let marker = await import('@electron/updateHealthMarker');
+        await marker.markUpdateInstallPending('2.0.0');
+        const first = await marker.recordPendingUpdateStartup('1.0.0');
+        expect(first).toMatchObject({ startupAttempts: 1, shouldReportMismatch: true });
+        vi.resetModules();
+        marker = await import('@electron/updateHealthMarker');
+        await expect(marker.recordPendingUpdateStartup('1.0.0')).resolves.toMatchObject({
+            startupAttempts: 2,
+            shouldReportMismatch: false,
+        });
+        await expect(marker.recordPendingUpdateStartup('1.0.0')).resolves.toMatchObject({
+            startupAttempts: 3,
+            shouldReportMismatch: false,
+        });
+        await expect(marker.getSuppressedUpdateVersion('1.0.0')).resolves.toBe('2.0.0');
+        await marker.markUpdateInstallPending('2.0.0');
+        await expect(marker.recordPendingUpdateStartup('1.0.0')).resolves.toMatchObject({
+            startupAttempts: 4,
+            shouldReportMismatch: true,
+            installRequestedAt: first?.installRequestedAt,
+        });
+        await marker.markUpdateInstallPending('3.0.0');
+        await expect(marker.recordPendingUpdateStartup('1.0.0')).resolves.toMatchObject({ startupAttempts: 1, shouldReportMismatch: true });
+    });
+
+    it('matching starts do not spend the one-time mismatch report', async () => {
+        const marker = await import('@electron/updateHealthMarker');
+        await marker.markUpdateInstallPending('2.0.0');
+        await expect(marker.recordPendingUpdateStartup('2.0.0')).resolves.toMatchObject({ shouldReportMismatch: false });
+        await expect(marker.recordPendingUpdateStartup('2.0.0')).resolves.toMatchObject({ shouldReportMismatch: false });
+        await expect(marker.recordPendingUpdateStartup('1.0.0')).resolves.toMatchObject({ startupAttempts: 3, shouldReportMismatch: true });
+    });
+
+    it('leaves the standalone marker byte-identical in Store edition', async () => {
+        const marker = await import('@electron/updateHealthMarker');
+        await marker.markUpdateInstallPending('2.0.0');
+        const markerPath = join(mocks.userDataPath, 'update-health.json');
+        const before = readFileSync(markerPath, 'utf-8');
+        vi.stubGlobal('process', Object.create(process, { windowsStore: { value: true } }));
+        try {
+            expect(marker.readPendingUpdateMarkerSync(mocks.userDataPath)).toBeNull();
+            await expect(marker.recordPendingUpdateStartup('1.0.0')).resolves.toBeNull();
+            await expect(marker.markPendingUpdateHealthy('2.0.0')).resolves.toBe(false);
+            await expect(marker.getSuppressedUpdateVersion('3.0.0')).resolves.toBeNull();
+            await marker.markUpdateInstallPending('3.0.0');
+            expect(readFileSync(markerPath, 'utf-8')).toBe(before);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it('ignores a malformed marker without quarantining it', async () => {

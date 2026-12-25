@@ -247,7 +247,7 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         inputs,
         &scratch.0,
         &job,
-        job_budget(1),
+        run_budget(1),
         move |event| {
             let _ = sender.send(event);
         },
@@ -309,7 +309,7 @@ fn run_typed<R: DeserializeOwned + Send>(
     scratch: &Scratch,
     job: Value,
 ) -> Result<TypedOutcome<R>, Error> {
-    let request = build_run_request(inputs, &scratch.0, &job, job_budget(1))?;
+    let request = build_run_request(inputs, &scratch.0, &job, run_budget(1))?;
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
     let mut engine = Engine::spawn(&engine_path()?, "run")?;
@@ -368,31 +368,41 @@ pub fn job_budget_for(
 ) -> JobBudget {
     let slots = active_jobs.max(1);
     let cores = (logical_cpus.max(1) / slots).max(1);
-    let pool_bytes = available_ram_bytes
-        .filter(|&bytes| bytes > 0)
-        .or_else(|| total_ram_bytes.filter(|&bytes| bytes > 0).map(|b| b / 2))
-        .unwrap_or(2048 * 1024 * 1024);
-    let per_job_mb = (pool_bytes / (1024 * 1024)) / (slots as u64);
+    let total = total_ram_bytes.filter(|&bytes| bytes > 0);
+    let available = available_ram_bytes.map(|bytes| total.map_or(bytes, |cap| bytes.min(cap)));
+    let pool = available
+        .or_else(|| total.map(|b| b / 2))
+        .unwrap_or(2048 << 20);
+    let share = |bytes: u64| (bytes >> 20) / (slots as u64);
+    let nominal = share(pool).max(512);
     JobBudget {
         cores,
-        memory_mb: per_job_mb.max(512),
+        // Keep the usual floor unless it promises more than the known ceiling.
+        memory_mb: total.map_or(nominal, |cap| {
+            nominal.min(share(available.unwrap_or(cap)).max(1))
+        }),
     }
 }
 
-/// Live host resource budget for one `evb-engine run` process among `active_jobs`.
+/// Memory for a persistent viewing session, not a background conversion.
 pub fn job_budget(active_jobs: usize) -> JobBudget {
-    let logical_cpus = thread::available_parallelism().map_or(1, usize::from);
-    let env_mem = env::var("EVB_MEMORY_MIB")
-        .ok()
-        .and_then(|mib| mib.parse::<u64>().ok())
-        .map(|mib| mib.saturating_mul(1024 * 1024));
-    let total = env_mem.or_else(crate::ledger::host_memory);
-    let available = match (env_mem, crate::ledger::host_available_memory()) {
-        (Some(cap), Some(avail)) => Some(avail.min(cap)),
-        (Some(cap), None) => Some(cap),
-        (None, avail) => avail,
+    budget(active_jobs, false)
+}
+
+pub(crate) fn run_budget(active_jobs: usize) -> JobBudget {
+    budget(active_jobs, true)
+}
+
+fn budget(active_jobs: usize, background: bool) -> JobBudget {
+    let host = crate::ledger::resources::Resources::current();
+    let available =
+        crate::ledger::host_available_memory().or_else(crate::ledger::resources::memory_override);
+    let (cpus, free) = if background {
+        host.worker(available)
+    } else {
+        (host.cpus, available)
     };
-    job_budget_for(logical_cpus, available, total, active_jobs)
+    job_budget_for(cpus, free, host.total, active_jobs)
 }
 
 /// Builds the JSON payload sent to `evb-engine run` (always carrying `cores` and `memoryMb`).
@@ -427,7 +437,7 @@ impl RunProcess {
         job: &Value,
         events: impl FnMut(RunEvent) + Send + 'static,
     ) -> Result<Self, Error> {
-        Self::spawn_with_budget(engine, inputs, scratch, job, job_budget(1), events)
+        Self::spawn_with_budget(engine, inputs, scratch, job, run_budget(1), events)
     }
 
     /// Starts `engine` on one job with an explicit per-job resource `budget` (PR-P08).
@@ -639,7 +649,7 @@ pub fn engine_path() -> io::Result<PathBuf> {
 struct Engine {
     child: Child,
     #[cfg(windows)]
-    job: Option<job::Control>,
+    job: Option<crate::windows_job::Control>,
 }
 
 impl Engine {
@@ -654,7 +664,12 @@ impl Engine {
 
     #[cfg(windows)]
     fn spawn(engine: &Path, mode: &str) -> io::Result<Self> {
-        let (command, control) = job::command(engine, mode)?;
+        let (command, control) = crate::windows_job::command(
+            &engine.with_file_name("evb-windows-job-launcher.exe"),
+            engine,
+            [mode],
+            "",
+        )?;
         Ok(Self {
             child: piped(command).spawn()?,
             job: Some(control),
@@ -1139,70 +1154,6 @@ impl Drop for Scratch {
     }
 }
 
-/// On Windows the engine runs inside a Job Object owned by
-/// `evb-windows-job-launcher`, which ships next to the engine. The launcher
-/// kills the job when its control pipe closes, so the engine dies with this
-/// process however it exits.
-#[cfg(windows)]
-mod job {
-    use std::{
-        ffi::OsStr,
-        fs::File,
-        io,
-        os::windows::{ffi::OsStrExt, io::FromRawHandle, process::CommandExt},
-        path::Path,
-        process::Command,
-        sync::atomic::{AtomicU32, Ordering},
-    };
-    use windows_sys::Win32::{
-        Foundation::INVALID_HANDLE_VALUE,
-        Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX},
-        System::{
-            Pipes::{CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT},
-            Threading::CREATE_NO_WINDOW,
-        },
-    };
-
-    /// The server end of the launcher's control pipe. It is not inheritable.
-    pub type Control = File;
-
-    pub fn command(engine: &Path, mode: &str) -> io::Result<(Command, Control)> {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let name = format!(
-            r"\\.\pipe\evb-viewer-next-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let wide: Vec<u16> = OsStr::new(&name).encode_wide().chain([0]).collect();
-        let pipe = unsafe {
-            CreateNamedPipeW(
-                wide.as_ptr(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                1,
-                4096,
-                4096,
-                0,
-                std::ptr::null(),
-            )
-        };
-        if pipe == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: a fresh handle that nothing else owns.
-        let control = unsafe { File::from_raw_handle(pipe) };
-        let mut command = Command::new(engine.with_file_name("evb-windows-job-launcher.exe"));
-        command
-            .arg(&name)
-            .arg("1")
-            .arg("--")
-            .arg(engine)
-            .arg(mode)
-            .creation_flags(CREATE_NO_WINDOW);
-        Ok((command, control))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1262,7 +1213,14 @@ mod tests {
     #[test]
     #[ignore = "requires evb-engine and evb-windows-job-launcher beside the test executable"]
     fn stop_running_view_without_a_supervisor_fault() {
-        let (command, control) = job::command(&engine_path().unwrap(), "view").unwrap();
+        let engine_path = engine_path().unwrap();
+        let (command, control) = crate::windows_job::command(
+            &engine_path.with_file_name("evb-windows-job-launcher.exe"),
+            &engine_path,
+            ["view"],
+            "",
+        )
+        .unwrap();
         let mut engine = Engine {
             child: piped(command).stderr(Stdio::piped()).spawn().unwrap(),
             job: Some(control),
@@ -1617,6 +1575,14 @@ mod tests {
         let reply = br#"{"type":"error","code":"ENOENT","message":"missing"}"#;
         let error = parse_reply(&reply[..], &mut |_| ()).err().unwrap();
         assert_eq!(error, Error::new("ENOENT", "missing"));
+    }
+
+    #[test]
+    fn parent_memory_ceiling_limits_the_engine_request() {
+        let budget = job_budget_for(16, Some(24 << 30), Some(2 << 30), 2);
+        assert_eq!(budget.memory_mb, 1024);
+        let tiny = job_budget_for(4, Some(1 << 30), Some(128 << 20), 1);
+        assert_eq!(tiny.memory_mb, 128);
     }
 
     #[test]

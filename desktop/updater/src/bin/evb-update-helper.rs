@@ -10,7 +10,7 @@
 //! `--recover` resolves an interrupted transaction in its directory.
 //!
 //! It is versioned and identified by the property list embedded below, so
-//! `codesign` signs it as `com.evb.viewer.next.update-helper` at the release
+//! `codesign` signs it as [`HELPER_IDENTIFIER`] at the release
 //! version: `codesign --force --options runtime --timestamp --sign <Developer
 //! ID Application> <app>/Contents/MacOS/evb-update-helper`, before the bundle.
 
@@ -21,25 +21,42 @@ const USAGE: u8 = 2;
 
 #[cfg(target_os = "macos")]
 mod embedded {
+    use evb_updater::macos::HELPER_IDENTIFIER;
+
     /// `__TEXT,__info_plist`: what `codesign` and `Info.plist entries=` read
-    /// from a bare Mach-O. The identifier must equal `HELPER_IDENTIFIER`.
+    /// from a bare Mach-O.
     const PREFIX: &str = concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
         "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
         "<plist version=\"1.0\"><dict>",
-        "<key>CFBundleIdentifier</key><string>com.evb.viewer.next.update-helper</string>",
-        "<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>",
+        "<key>CFBundleIdentifier</key><string>",
+    );
+    const NAME: &str = concat!(
+        "</string><key>CFBundleInfoDictionaryVersion</key><string>6.0</string>",
         "<key>CFBundleName</key><string>evb-update-helper</string>",
         "<key>CFBundleShortVersionString</key><string>",
     );
     const MIDDLE: &str = "</string><key>CFBundleVersion</key><string>";
     const END: &str = "</string></dict></plist>\n";
-    const SIZE: usize = PREFIX.len() + MIDDLE.len() + 2 * super::VERSION.len() + END.len();
+    const SIZE: usize = PREFIX.len()
+        + HELPER_IDENTIFIER.len()
+        + NAME.len()
+        + MIDDLE.len()
+        + 2 * super::VERSION.len()
+        + END.len();
 
     #[used]
     #[unsafe(link_section = "__TEXT,__info_plist")]
     static INFO_PLIST_SECTION: [u8; SIZE] = {
-        let parts = [PREFIX, super::VERSION, MIDDLE, super::VERSION, END];
+        let parts = [
+            PREFIX,
+            HELPER_IDENTIFIER,
+            NAME,
+            super::VERSION,
+            MIDDLE,
+            super::VERSION,
+            END,
+        ];
         let mut bytes = [0; SIZE];
         let mut tail = bytes.as_mut_slice();
         let mut i = 0;
