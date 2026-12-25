@@ -1,0 +1,41 @@
+desktop/vendor/gpui_platform_macos/README.md
+  ai_agent 21,72-76
+desktop/vendor/gpui_platform_windows/src/clipboard_data.rs
+  ai_agent 1-120
+desktop/vendor/gpui_platform_windows/src/gpui_platform_windows.rs
+  ai_agent 4
+desktop/src/workspace/session/tests.rs
+  s_ccca6e8737f894::t_0cda6e660a8c84 9062
+desktop/vendor/gpui_platform_linux/src/linux/wayland/clipboard.rs
+  ai_agent 98-107,213,229,264-300
+desktop/vendor/gpui_platform_macos/src/gpui_platform_macos.rs
+  ai_agent 51
+desktop/vendor/gpui_platform_windows/README.md
+  ai_agent 33-40
+desktop/vendor/gpui_platform_macos/src/platform.rs
+  ai_agent 1565-1568,1573-1579
+desktop/vendor/gpui_platform_macos/src/window.rs
+  ai_agent 924,926-927,929
+desktop/vendor/gpui_platform_windows/src/platform.rs
+  ai_agent 1643
+desktop/vendor/gpui_platform_linux/README.md
+  ai_agent 48-51
+desktop/vendor/gpui_platform_windows/src/clipboard.rs
+  ai_agent 1,21,311-314,319-324
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "74dd56e5af91879ceb3398fe7724edca4749bc25",
+  "prompts": {},
+  "sessions": {
+    "s_ccca6e8737f894": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "77e54318-1142-4a3b-86d3-a95b9c7295ff",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
