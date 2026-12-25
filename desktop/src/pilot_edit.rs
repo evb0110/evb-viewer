@@ -3321,6 +3321,9 @@ const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, or BMP image
 const MAX_RASTER: usize = kinds::limits::PLACED_IMAGE_BYTES;
 /// The largest image file read. A TIFF or BMP often holds bare pixels: as a PNG it is far smaller.
 const MAX_IMAGE_FILE: usize = 4 * MAX_RASTER;
+/// The most pixels a placed image may have: Save refuses a larger one (`placed_image_raster.rs`), and
+/// with it every other change of the document.
+const MAX_IMAGE_PIXELS: u64 = 80_000_000;
 
 /// A validated PNG or JPEG prepared off the UI thread: keeps original bytes and starting
 /// rotation (`0`, `90`, `180`, `270`) for upright and plain quarter-turn EXIF tags, and
@@ -3349,6 +3352,16 @@ pub(crate) fn places_image(format: image::ImageFormat) -> bool {
     matches!(format, Png | Jpeg | WebP | Tiff | Gif | Bmp)
 }
 
+/// Whether a GIF block follows the header and its colour table. Any bytes after the signature read as
+/// a picture size, so without this other data would be called too large.
+fn gif_has_block(bytes: &[u8]) -> bool {
+    let table: usize = match bytes.get(10) {
+        Some(flags) if flags & 0x80 != 0 => 3 << ((flags & 7) + 1),
+        _ => 0,
+    };
+    matches!(bytes.get(13 + table), Some(0x21 | 0x2C | 0x3B))
+}
+
 /// Reads the picture formats `ACCEPTED_IMAGES` names and resolves EXIF orientation; those a PDF does
 /// not hold as they are become a PNG. Runs on a worker thread: conversion never blocks the UI thread.
 pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
@@ -3364,7 +3377,7 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
         return Err(too_large());
     }
     let format = image::guess_format(bytes).map_err(|_| refuse())?;
-    if !places_image(format) {
+    if !places_image(format) || (format == image::ImageFormat::Gif && !gif_has_block(bytes)) {
         return Err(refuse());
     }
     let direct_mime = match format {
@@ -3379,7 +3392,12 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
         .into_decoder()
         .map_err(|_| refuse())?;
     let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 || width > 32_768 || height > 32_768 {
+    if width == 0
+        || height == 0
+        || width > 32_768
+        || height > 32_768
+        || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS
+    {
         return Err(too_large());
     }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
