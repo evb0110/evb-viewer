@@ -1,0 +1,9 @@
+desktop/src/viewport/scan/mod.rs
+  ai_agent 2638
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "372723fa42f1823e32887c9f4257c915be439608",
+  "prompts": {}
+}
