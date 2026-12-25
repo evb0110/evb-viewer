@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -13,6 +15,7 @@ import { macBundleInfo, macDmgOptions, selectDeveloperId, stageLegacyLauncher } 
 import { nativeInstallerNames } from '../../scripts/release/nativeArtifacts.ts';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
 import { polkitPolicy } from './deb/polkit-policy.mjs';
+import { preinst } from './deb/preinst.mjs';
 import { linuxFloor, linuxMimeTypes, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
 import { findRejectedWindowsDlls } from './windows-dll-policy.mjs';
@@ -407,6 +410,43 @@ test('the Linux password dialog allows one program of the package and nothing wi
         assert.ok(messages.every(([, , message]) => message.includes(plan.productName) && !message.includes('{')));
     }
 });
+
+test(
+    'the deb is refused while the Electron app it replaces is open, and never otherwise',
+    { skip: process.platform !== 'linux' },
+    async (t) => {
+        const installRoot = scratch(t);
+        const plan = packagePlan({ identity: 'stable', unsigned: true, platform: 'linux', arch: 'x64', version: '0.1.638', env: {} });
+        const folder = path.join(installRoot, plan.productName);
+        const program = path.join(folder, plan.executable);
+        const marker = path.join(folder, 'resources/app.asar');
+        mkdirSync(path.dirname(marker), { recursive: true });
+        copyFileSync('/bin/sleep', program);
+        const run = (...args) => {
+            const script = preinst({ ...plan, installRoot });
+            const { status, stderr } = spawnSync('/bin/sh', ['-c', script, 'preinst', ...args], { encoding: 'utf8' });
+            return [status, stderr];
+        };
+        const open = async (file) => {
+            const app = spawn(file, ['60']);
+            t.after(() => app.kill());
+            await once(app, 'spawn');
+            return app;
+        };
+
+        writeFileSync(marker, '');
+        await open('/bin/sleep');
+        assert.deepEqual(run('upgrade', '0.1.637'), [0, ''], 'closed');
+        const app = await open(program);
+        const [status, message] = run('upgrade', '0.1.637');
+        assert.equal(status, 1);
+        assert.match(message, /^EVB Viewer is open\. Save your work, close EVB Viewer, then install this package again\./u);
+        assert.equal(app.exitCode, null, 'the open app is left alone');
+        assert.deepEqual(run('install'), [0, ''], 'a first install');
+        rmSync(marker);
+        assert.deepEqual(run('upgrade', '0.1.638'), [0, ''], 'native over native');
+    },
+);
 
 test('each Next feed describes the actual bytes and one architecture', (t) => {
     const dir = scratch(t);
