@@ -1606,7 +1606,7 @@ mod tests {
         let area = cx.debug_bounds("sidebar-scroll").unwrap();
         assert!(footer.bottom() <= area.bottom() + px(1.0), "{footer:?}");
 
-        // The open Number Pages form keeps room for its fields.
+        // The open Number Pages form is whole, and scrolls with the panel.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 let labels = crate::history::metadata::normalize(&[], viewer.pages().len() as u32);
@@ -1621,7 +1621,11 @@ mod tests {
         });
         cx.run_until_parked();
         let fields = cx.debug_bounds("sidebar-number-pages-body").unwrap();
-        assert!(fields.size.height >= px(64.0), "{fields:?}");
+        let form = cx.debug_bounds("sidebar-number-pages-form").unwrap();
+        assert!(
+            form.size.height > px(200.0) && form.bottom() <= fields.bottom() + px(1.0),
+            "{form:?} in {fields:?}"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
