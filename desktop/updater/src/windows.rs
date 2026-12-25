@@ -988,7 +988,10 @@ impl Launcher<'_> {
             if matches!(exit, Ok(InstallerExit::TreeUnconfirmed(_))) {
                 return Outcome::InstallerStillRunning;
             }
-            if !before.is_ok_and(|before| still_whole(install_dir, &before)) {
+            let replaced = open_image(&app)
+                .and_then(|file| fingerprint(&file))
+                .is_ok_and(|found| found != original);
+            if replaced || !before.is_ok_and(|before| still_whole(install_dir, &before)) {
                 return recovery(
                     Some(code),
                     1,
