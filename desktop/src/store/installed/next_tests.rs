@@ -1045,7 +1045,12 @@ fn a_backup_of_next_moves_again_when_the_store_is_gone_or_its_record_is_torn() {
         assert!(pair.run().unwrap());
         let ids = fsio::list(&pair.root.join("documents")).unwrap();
         assert_eq!(ids.len(), if torn { 5 } else { 2 });
-        assert!(pair.refused().is_empty());
+        // A restored file is another file, so the draft on the board is kept but not opened.
+        let refused = pair.refused();
+        assert_eq!(refused.len(), 1);
+        let records = pair.records();
+        let left: Vec<_> = records.iter().map(|record| &record["left"]).collect();
+        assert!(left.contains(&&json!([format!("documents/{}", refused[0])])));
     }
 }
 
