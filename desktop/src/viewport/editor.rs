@@ -1592,7 +1592,10 @@ impl Viewer {
         self.optimize_saved(published, cx);
         if let Some((scope, changes)) = self.controls.closing.take() {
             cx.emit(if published {
-                super::TabEvent::Discarded { scope, changes }
+                super::TabEvent::Discarded {
+                    scope,
+                    changes: Box::new(changes),
+                }
             } else {
                 super::TabEvent::Cancelled(scope)
             });

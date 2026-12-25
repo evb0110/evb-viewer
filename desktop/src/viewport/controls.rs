@@ -2722,7 +2722,7 @@ impl Viewer {
                 } else if index == close && current {
                     let event = super::TabEvent::Discarded {
                         scope: *scope,
-                        changes: changes.clone(),
+                        changes: Box::new(changes.clone()),
                     };
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
