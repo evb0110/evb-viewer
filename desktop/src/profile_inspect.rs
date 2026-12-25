@@ -601,6 +601,7 @@ fn namespace_entry(name: &str, path: &Path, meta: &Metadata) -> Found {
             "namespace owner marker (appTempDir.ts)",
             read_json(path, meta).and_then(|value| namespace_owner(&value, path)),
         ),
+        "native-store.lock" if !dir => known("evb", "lock of the running native app"),
         "document-store" if dir => within("document store (documentStore.ts)", Scope::Store),
         "pinned-revisions" if dir => known("evb", "pinned document revisions"),
         ".evb-scan-cleanup-sidecars" if dir => known("evb", "managed native process registry"),

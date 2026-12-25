@@ -8,10 +8,9 @@
 //! Clicking or pressing Space on `Indeterminate` emits `true`, matching Stable.
 
 use super::tokens::{
-    self, CONTROL_ICON_2XS, CONTROL_ICON_MD, CONTROL_ICON_SM, CONTROL_ICON_XS,
-    DROP_INDICATOR_HEIGHT, FOCUS_RING_WIDTH, FONT_SIZE_SM, FONT_SIZE_XS, ICON_SIZE_XS,
-    LINE_HEIGHT_SM, LINE_HEIGHT_XS, OPACITY_DISABLED, RADIUS_2XL, RADIUS_XS, SPACE_3XL, SPACE_3XS,
-    SPACE_10XL,
+    CONTROL_ICON_2XS, CONTROL_ICON_MD, CONTROL_ICON_SM, CONTROL_ICON_XS, DROP_INDICATOR_HEIGHT,
+    FOCUS_RING_WIDTH, FONT_SIZE_SM, FONT_SIZE_XS, ICON_SIZE_XS, LINE_HEIGHT_SM, LINE_HEIGHT_XS,
+    OPACITY_DISABLED, RADIUS_2XL, RADIUS_XS, SPACE_3XL, SPACE_3XS, SPACE_10XL,
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use accesskit::Toggled;
@@ -213,7 +212,7 @@ impl RenderOnce for Checkbox {
                 (settings.active.dark, settings.active.scale())
             });
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
 
         let handle: FocusHandle = window

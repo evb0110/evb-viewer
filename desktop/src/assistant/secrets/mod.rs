@@ -139,6 +139,19 @@ pub struct Store {
     credentials: Box<dyn Credentials>,
 }
 
+/// Whether `profile` refers to a key that the user has not deleted. The key itself is in the
+/// credential service, under that profile's name.
+pub(crate) fn holds_keys(profile: &Path) -> bool {
+    match std::fs::read(profile.join("assistant").join(FILE)) {
+        Ok(bytes) => serde_json::from_slice::<File>(&bytes).map_or(true, |file| {
+            file.entries
+                .iter()
+                .any(|entry| entry.state == State::Active)
+        }),
+        Err(error) => !fsio::is_missing(&error),
+    }
+}
+
 fn profile_id(profile: &Path) -> String {
     let digest = Sha256::digest(profile.to_string_lossy().as_bytes());
     digest[..8].iter().map(|b| format!("{b:02x}")).collect()

@@ -89,8 +89,8 @@ const CHECKPOINT_DELAY: Duration = Duration::from_millis(400);
 pub struct Seed {
     pub tab: TabSeed,
     pub pane: Option<String>,
-    /// Restored with this message about the unsaved changes of the named file.
-    notice: Option<(&'static str, String)>,
+    /// Restored with this message about the unsaved changes of its file.
+    notice: Option<String>,
     from: Option<String>,
     /// Toast countdowns and retirement state carried across a tab transfer.
     toasts: Option<ui::ToastCarryover>,
@@ -124,6 +124,7 @@ pub fn seeds(
     stored: &Stored,
     shared: &BTreeMap<String, Entity<SharedDocument>>,
     notices: &BTreeMap<String, &'static str>,
+    documents: &Path,
     cx: &App,
 ) -> Vec<Seed> {
     stored
@@ -150,9 +151,22 @@ pub fn seeds(
                     ..TabSeed::default()
                 },
                 pane: tab.pane_id.clone(),
-                notice: directory
-                    .and_then(|d| notices.get(d))
-                    .map(|key| (*key, tab.file_name.clone().unwrap_or_default())),
+                notice: directory.and_then(|d| Some((d, *notices.get(d)?))).map(
+                    |(directory, key)| {
+                        let kept = documents.join(directory).display().to_string();
+                        let strings = &cx.global::<Settings>().active.strings;
+                        let mut text = strings.text(key).to_owned();
+                        // A draft that was never saved has no file to open instead.
+                        if key == "errors.workspace.unsavedWorkKeptDescription"
+                            && tab.source_ref.is_some()
+                        {
+                            text.push(' ');
+                            text.push_str(strings.text("errors.workspace.openedAsLastSaved"));
+                        }
+                        text.replace("{path}", &kept)
+                            .replace("{fileName}", tab.file_name.as_deref().unwrap_or_default())
+                    },
+                ),
                 from: None,
                 toasts: None,
             }
@@ -241,6 +255,7 @@ fn open_window(
     build: impl FnOnce(Placement, &mut Window, &mut Context<WorkspaceWindow>) -> WorkspaceWindow
     + 'static,
 ) -> gpui::Task<gpui::Result<WindowHandle<ui::Root>>> {
+    session::window_opens(cx);
     // The `systemTitleBar` setting chooses how a window is built when it opens.
     let frame = Frame::chosen(cx);
     let (display_id, bounds) =
@@ -249,6 +264,8 @@ fn open_window(
     let options = window_options(frame, display_id, bounds);
     let activate = !options.show;
     cx.open_window(options, move |window, cx| {
+        // A quit can also come while the system makes the window.
+        session::window_opens(cx);
         if activate {
             window.activate_window();
         }
@@ -546,8 +563,13 @@ fn window_options(
     )
 }
 
-/// Opens a window with `seeds` as its tabs. `ready` fires once the window exists.
-pub fn open(options: Options, seeds: Vec<Seed>, ready: Option<oneshot::Sender<()>>, cx: &mut App) {
+/// Opens a window with `seeds` as its tabs. `ready` tells which window it is, once that exists.
+pub fn open(
+    options: Options,
+    seeds: Vec<Seed>,
+    ready: Option<oneshot::Sender<WorkspaceHandle>>,
+    cx: &mut App,
+) {
     // The process is about to exit: nothing done in a new window would be asked about or kept.
     if session::quit_ended(cx) {
         return;
@@ -564,8 +586,10 @@ pub fn open(options: Options, seeds: Vec<Seed>, ready: Option<oneshot::Sender<()
     let task = open_window(placement, cx, |initial, window, cx| {
         let workspace =
             WorkspaceWindow::new(options, Model::new(), seeds, initial, None, window, cx);
-        if let Some(ready) = ready {
-            let _ = ready.send(());
+        if let Some(ready) = ready
+            && let Some(handle) = WorkspaceHandle::of(window.window_handle())
+        {
+            let _ = ready.send(handle);
         }
         workspace
     });
@@ -576,6 +600,7 @@ pub fn open(options: Options, seeds: Vec<Seed>, ready: Option<oneshot::Sender<()
                 if cx.windows().is_empty() {
                     crate::application::startup::show(
                         &cx.global::<Settings>().active.strings,
+                        &std::io::Error::other(error.to_string()),
                         cx.global::<session::Session>().viewer_log.as_deref(),
                     );
                     crate::application::shutdown::quit(cx);
@@ -672,6 +697,7 @@ impl WorkspaceWindow {
             if window.is_window_active() {
                 workspace.record_placement(window, cx);
                 ui::motion::follow_system(cx);
+                ui::contrast::follow_system(cx);
                 let settings_shown = workspace.has_visible_settings_page(cx);
                 crate::default_app::refresh_on_activation(settings_shown, cx);
                 session::set_front(window.window_handle(), cx);
@@ -685,6 +711,9 @@ impl WorkspaceWindow {
                 viewer.update(cx, |viewer, cx| viewer.share_open_note(window, cx));
             }
         });
+        // A contrast theme can change while the window stays in front.
+        cx.observe_window_appearance(window, |_, _, cx| ui::contrast::follow_system(cx))
+            .detach();
         let restored = !model.tabs().is_empty();
         let split_menu = ui::Menu::new(cx);
         let _split_menu_chosen = cx.subscribe_in(
@@ -784,8 +813,8 @@ impl WorkspaceWindow {
         Settings::remember_placement(&workspace.placement, cx);
         for seed in seeds {
             let has_document = seed.tab.shared.is_some() || seed.tab.path.is_some();
-            if let Some((key, name)) = &seed.notice {
-                workspace.persistent_notice(key, name, cx);
+            if let Some(notice) = &seed.notice {
+                workspace.add_persistent_notices(vec![notice.clone()], cx);
                 // Lost work with no file to show as last saved (#1609): only the notice comes back.
                 if !has_document {
                     continue;
@@ -1885,6 +1914,65 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
+    /// Tells once that this app took the place of EVB Viewer Next, or that it still has to.
+    pub(super) fn show_next_import_notice(
+        &mut self,
+        notice: crate::store::installed::next::Notice,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::store::installed::next::Notice;
+        let strings = &cx.global::<Settings>().active.strings;
+        let with_path = |title, key, path: &std::path::Path| {
+            let path = format!("\u{2068}{}\u{2069}", path.display());
+            (
+                strings.text(title),
+                strings.text(key).replace("{path}", &path),
+            )
+        };
+        let blocked = |key, path| with_path("nextImport.laterTitle", key, path);
+        // Apart from the others, because it can come after one of them.
+        let id = match notice {
+            Notice::AppKept(_) => "next-app-notice",
+            _ => "next-import-notice",
+        };
+        let (title, description) = match notice {
+            Notice::Moved(left) => {
+                let mut description = strings.text("nextImport.movedDescription").to_owned();
+                if !left.is_empty() {
+                    let folders: Vec<_> = left
+                        .iter()
+                        .map(|folder| format!("\u{2068}{}\u{2069}", folder.display()))
+                        .collect();
+                    let kept = strings.text("nextImport.leftDescription");
+                    let kept = kept.replace("{path}", &folders.join(", "));
+                    description = format!("{description} {kept}");
+                }
+                (strings.text("nextImport.movedTitle"), description)
+            }
+            Notice::Later => (
+                strings.text("nextImport.laterTitle"),
+                strings.text("nextImport.laterDescription").to_owned(),
+            ),
+            Notice::Full => (
+                strings.text("nextImport.laterTitle"),
+                strings.text("nextImport.fullDescription").to_owned(),
+            ),
+            Notice::Shared(path) => blocked("nextImport.sharedDescription", &path),
+            Notice::Linked(path) => blocked("nextImport.linkedDescription", &path),
+            Notice::AppKept(path) => with_path(
+                "nextImport.appKeptTitle",
+                "nextImport.appKeptDescription",
+                &path,
+            ),
+            Notice::Unfinished(path) => blocked("nextImport.unfinishedDescription", &path),
+        };
+        let item = ui::ToastItem::new(id, ui::ToastTone::Info, title.to_owned())
+            .description(description)
+            .lifetime(ui::ToastLifetime::Persistent);
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
+        cx.notify();
+    }
+
     fn has_visible_settings_page(&self, cx: &App) -> bool {
         self.model.panes.iter().any(|pane| {
             pane.active
@@ -2961,18 +3049,13 @@ impl WorkspaceWindow {
                 cx.spawn_in(window, async move |this, cx| {
                     let outcome = response.await;
                     let _ = this.update_in(cx, |workspace, window, cx| {
-                        if let Ok(Ok(Some(paths))) = outcome
-                            && !paths.is_empty()
-                        {
-                            workspace.split_and_open_files(
-                                &pane_id,
-                                NEW_PANE_SIDE,
-                                paths,
-                                handle,
-                                window,
-                                cx,
-                            );
-                        }
+                        workspace.open_picked_in_split(
+                            &pane_id,
+                            outcome.unwrap_or_else(|error| Err(error.into())),
+                            handle,
+                            window,
+                            cx,
+                        );
                     });
                 })
                 .detach();
@@ -3147,6 +3230,26 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(super) fn open_picked_in_split(
+        &mut self,
+        target: &str,
+        picked: gpui::Result<Option<Vec<PathBuf>>>,
+        handle: WorkspaceHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match picked {
+            Ok(Some(paths)) if !paths.is_empty() => {
+                self.split_and_open_files(target, NEW_PANE_SIDE, paths, handle, window, cx);
+            }
+            Ok(_) => {}
+            Err(_) => {
+                let strings = &cx.global::<Settings>().active.strings;
+                self.add_notices(vec![strings.text("errors.file.open").to_owned()], cx);
+            }
+        }
+    }
+
     fn split_and_open_files(
         &mut self,
         target: &str,
@@ -3218,35 +3321,52 @@ impl WorkspaceWindow {
         Some(pane)
     }
 
-    fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut missing = Vec::new();
-        let mut reopened = None;
-        while let Some(entry) = session::pop_closed_tab(cx) {
-            match entry.path.metadata() {
-                Ok(metadata) if metadata.is_file() => {
-                    reopened = Some(entry);
-                    break;
-                }
-                // A folder took the name: there is no file to come back to.
-                Ok(_) => missing.push(entry.title),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    missing.push(entry.title);
-                }
-                Err(_) => {
-                    let strings = &cx.global::<Settings>().active.strings;
-                    self.add_notices(
-                        vec![format!(
-                            "{}: {}",
-                            strings.text("errors.file.open"),
-                            entry.title
-                        )],
-                        cx,
-                    );
-                    session::push_closed_tab(entry, cx);
-                    break;
+    /// Looks for the newest closed file away from the UI thread: its drive may not answer.
+    pub(super) fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut missing = Vec::new();
+            let mut found = None;
+            while let Ok(Some(entry)) = this.update(cx, |_, cx| session::pop_closed_tab(cx)) {
+                let path = entry.path.clone();
+                let metadata = cx
+                    .background_executor()
+                    .spawn(async move { path.metadata() })
+                    .await;
+                match metadata {
+                    Ok(metadata) if metadata.is_file() => {
+                        found = Some((entry, true));
+                        break;
+                    }
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        found = Some((entry, false));
+                        break;
+                    }
+                    // Gone, or a folder took the name: there is no file to come back to.
+                    _ => missing.push(entry.title),
                 }
             }
-        }
+            let shown = this.update_in(cx, |workspace, window, cx| {
+                workspace.show_reopened(&missing, found.take(), window, cx);
+            });
+            // The window closed meanwhile. Another one can still reopen the tab.
+            if shown.is_err()
+                && let Some((entry, _)) = found
+            {
+                let app: &gpui::AsyncApp = cx;
+                app.update(|cx| session::push_closed_tab(entry, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// `found` is the closed tab whose file answered, and whether it can be read.
+    fn show_reopened(
+        &mut self,
+        missing: &[String],
+        found: Option<(session::ClosedTab, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !missing.is_empty() {
             let strings = &cx.global::<Settings>().active.strings;
             let notice = if missing.len() == 1 {
@@ -3260,7 +3380,12 @@ impl WorkspaceWindow {
             };
             self.add_notices(vec![notice], cx);
         }
-        if let Some(entry) = reopened {
+        if let Some((entry, false)) = found {
+            let strings = &cx.global::<Settings>().active.strings;
+            let notice = format!("{}: {}", strings.text("errors.file.open"), entry.title);
+            self.add_notices(vec![notice], cx);
+            session::push_closed_tab(entry, cx);
+        } else if let Some((entry, true)) = found {
             let reopen_path = entry.path.clone();
             let reuse_vacant = self.active_viewer().is_some_and(|v| v.read(cx).vacant());
             if reuse_vacant && let Some(viewer) = self.active_viewer().cloned() {
@@ -3287,6 +3412,22 @@ impl WorkspaceWindow {
 
     pub(super) fn close_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.try_close_tab(tab, &Confirmations::default(), window, cx);
+    }
+
+    /// Closes `tab` if it is still empty and unused.
+    pub(super) fn close_vacant_tab(
+        &mut self,
+        tab: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .tabs
+            .get(tab)
+            .is_some_and(|viewer| viewer.read(cx).can_reuse_for_open())
+        {
+            self.close_tab(tab, window, cx);
+        }
     }
 
     fn try_close_tab(
@@ -3701,7 +3842,7 @@ impl WorkspaceWindow {
             };
             let Some(destination) = destination else {
                 let _ = source.update(cx, |workspace, window, cx| {
-                    workspace.decide(&tab, false, window, cx)
+                    workspace.decide(&tab, None, window, cx)
                 });
                 return;
             };
@@ -3714,7 +3855,7 @@ impl WorkspaceWindow {
                     workspace.abandon_incoming(&tab, window, cx)
                 });
                 let _ = source.update(cx, |workspace, window, cx| {
-                    workspace.decide(&tab, false, window, cx)
+                    workspace.decide(&tab, None, window, cx)
                 });
             }
         })
@@ -3803,9 +3944,10 @@ impl WorkspaceWindow {
                 }) {
                     return;
                 }
+                let heir = me.read(cx).ok().filter(|_| ok).map(|me| me.id.clone());
                 let committed = source
                     .update(cx, |workspace, window, cx| {
-                        workspace.decide(&tab, ok, window, cx)
+                        workspace.decide(&tab, heir, window, cx)
                     })
                     .unwrap_or(false);
                 let _ = me.update(cx, |workspace, window, cx| {
@@ -3829,13 +3971,20 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    /// The source's decision: commit drops the tab here; otherwise it stays, with a notice.
-    fn decide(&mut self, tab: &str, ok: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// The source's decision: commit drops the tab here, for the window `heir` has it on disk;
+    /// otherwise it stays, with a notice.
+    fn decide(
+        &mut self,
+        tab: &str,
+        heir: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.outgoing.remove(tab).is_none() {
             return false;
         }
         session::add_held_to_combine(tab, cx);
-        if !ok {
+        let Some(heir) = heir else {
             self.merge = None;
             self.sync_chrome(window, cx);
             self.sync_context(cx);
@@ -3845,7 +3994,7 @@ impl WorkspaceWindow {
             session::log(json!({"event": "transfer-rolled-back", "tab": tab}), cx);
             self.notice("tabs.transferErrors.rolledBack", "", cx);
             return false;
-        }
+        };
         let last = self.tabs.len() <= 1;
         if let Some(viewer) = self.tabs.remove(tab) {
             self.activation_order.retain(|id| id != tab);
@@ -3855,7 +4004,7 @@ impl WorkspaceWindow {
             self.model.remove(tab);
         }
         if last {
-            session::retire_checkpoint_tagged(&self.id, "transfer-source-written", cx);
+            session::retire_checkpoint_tagged(&self.id, heir, "transfer-source-written", cx);
             window.remove_window();
         } else {
             if self.model.tabs().is_empty() {

@@ -25,11 +25,12 @@ use crate::{
         theme::{KeyboardControl as _, Theme},
     },
     ui::{
-        Badge, BadgeTone, BadgeVariant, CaretSide, Checkbox, CheckboxState, Disclosure, IconButton,
-        Menu, MenuAnchor, MenuChosen, MenuEntry, MenuItem, NumberChanged, NumberCommitted,
-        NumberField, NumberFieldConfig, Popover, PopoverAlign, PopoverSide, SegmentOption,
-        SegmentedControl, Select, SelectChanged, SelectOption, Slider, SliderChanged, SliderRange,
-        SliderReleased, menu_layer, number_field, popover, select, slider, tokens,
+        Badge, BadgeTone, BadgeVariant, CaretSide, Checkbox, CheckboxState, Disclosure,
+        Heading as _, IconButton, Menu, MenuAnchor, MenuChosen, MenuEntry, MenuItem, NumberChanged,
+        NumberCommitted, NumberField, NumberFieldConfig, Popover, PopoverAlign, PopoverSide,
+        SegmentOption, SegmentedControl, Select, SelectChanged, SelectOption, Slider,
+        SliderChanged, SliderRange, SliderReleased, TooltipExt as _, menu_layer, number_field,
+        popover, select, slider, tokens,
     },
 };
 use gpui::{
@@ -1078,6 +1079,7 @@ fn auto_value_row(
     label: String,
     state: AutoValueState,
     entry: Option<AnyElement>,
+    wait: Option<SharedString>,
     on_reset: ClickCallback,
     strings: &Strings,
     theme: &Theme,
@@ -1149,6 +1151,8 @@ fn auto_value_row(
                     .size(s(18.0))
                     .icon_size(s(11.0))
                     .icon_color(theme.primary)
+                    .disabled(wait.is_some())
+                    .disabled_reason(wait.unwrap_or_default())
                     .on_click(move |event, window, cx| on_reset(event, window, cx)),
                 )
                 .into_any_element()
@@ -1229,7 +1233,7 @@ fn placement_picker(
     cx: &App,
 ) -> AnyElement {
     let s = |v: f32| px(v * scale);
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let primary_fg: Hsla = rgba(palette.primary_fg).into();
     let hover_bg = theme.elevated;
     let is_open = pop.read(cx).is_open();
@@ -2704,8 +2708,7 @@ impl Viewer {
         let inc_label = t("common.increment");
         let unit_mm = t("scanCleanup.margins.unit");
         let lossless = options.preserve_original_quality;
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
-        let primary_fg: Hsla = rgba(palette.primary_fg).into();
+        let palette = crate::ui::contrast::palette(dark);
 
         let shared = self.shared();
         let pages = shared
@@ -2862,6 +2865,7 @@ impl Viewer {
         // --- 2. Layout group ---
         // Native detection publishes the complete batch, so progress cannot hide this row early.
         let show_reading_order = show_reading_order(options, pages, self.scan_page_count());
+        let wait = self.scan_geometry_wait(cx);
         let doc_rotation = options.page_override_defaults.rotation_degrees;
         let viewer_doc_rot = cx.entity();
         let viewer_ro = cx.entity();
@@ -2885,6 +2889,7 @@ impl Viewer {
             doc_rotation,
         )
         .equal_widths(true)
+        .disabled(wait.is_some())
         .on_change(move |deg, _, cx| {
             viewer_doc_rot.update(cx, |viewer, cx| {
                 viewer.scan_edit(|o| o.edit_all_pages(|p| p.rotate_to(deg)), cx);
@@ -2902,7 +2907,9 @@ impl Viewer {
                 .child(t("scanCleanup.settings.rotation"))
                 .into_any_element(),
             div()
+                .id("scan-doc-rotation-control")
                 .debug_selector(|| "scan-doc-rotation-control".into())
+                .when_some(wait.clone(), |el, wait| el.app_tooltip(wait, ""))
                 .when(stacked_rows, |el| el.w_full())
                 .when(!stacked_rows, |el| el.flex_none().min_w(s(164.0)))
                 .child(doc_rotation_control)
@@ -3552,6 +3559,7 @@ impl Viewer {
                         t("scanCleanup.advanced.autoDewarpDepth"),
                         depth_state,
                         Some(depth_entry),
+                        None,
                         Box::new(move |_, _, cx| {
                             viewer_dewarp_reset.update(cx, |viewer, cx| {
                                 viewer.scan_edit(|o| o.auto_dewarp_depth = None, cx);
@@ -3582,7 +3590,7 @@ impl Viewer {
                     theme.hover,
                     theme.text,
                     theme.strong_border,
-                    false,
+                    wait.is_some(),
                     move |_, window, cx| {
                         pop_reset.update(cx, |p, cx| p.toggle(window, cx));
                     },
@@ -3671,7 +3679,7 @@ impl Viewer {
                                     .bg(theme.error)
                                     .text_size(s(tokens::TEXT_SIZE_BODY_SM))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(primary_fg)
+                                    .text_color(rgba(palette.text_inverted))
                                     .keyboard_control(*theme)
                                     .hover({
                                         let err_hover = theme.error.opacity(0.88);
@@ -3909,6 +3917,7 @@ impl Viewer {
         let rotation_overridden = scope_overrides
             .iter()
             .any(|p| p.rotation_degrees != defaults.rotation_degrees);
+        let wait = self.scan_geometry_wait(cx);
         let default_rotation = defaults.rotation_degrees;
         let viewer_rot = cx.entity();
         let viewer_rot_reset = cx.entity();
@@ -3932,11 +3941,13 @@ impl Viewer {
             rotation_overridden,
             rotation_mixed,
             true,
-            Some(Box::new(move |_, _, cx| {
-                viewer_rot_reset.update(cx, |viewer, cx| {
-                    viewer.scan_edit_scope(|p| p.rotate_to(default_rotation), cx);
-                });
-            })),
+            wait.is_none().then(|| -> ClickCallback {
+                Box::new(move |_, _, cx| {
+                    viewer_rot_reset.update(cx, |viewer, cx| {
+                        viewer.scan_edit_scope(|p| p.rotate_to(default_rotation), cx);
+                    });
+                })
+            }),
             strings,
             theme,
             scale,
@@ -3948,6 +3959,7 @@ impl Viewer {
             rotation_selected,
         )
         .equal_widths(true)
+        .disabled(wait.is_some())
         .on_change(move |next, _, cx| {
             if let Some(deg) = next {
                 viewer_rot.update(cx, |viewer, cx| {
@@ -3964,7 +3976,9 @@ impl Viewer {
                 .child(page_rotation_label)
                 .into_any_element(),
             div()
+                .id("scan-page-rotation-control")
                 .debug_selector(|| "scan-page-rotation-control".into())
+                .when_some(wait.clone(), |el, wait| el.app_tooltip(wait, ""))
                 .when(stacked_rows, |el| el.w_full())
                 .when(!stacked_rows, |el| el.flex_none().min_w(s(164.0)))
                 .child(page_rotation_seg)
@@ -4040,13 +4054,19 @@ impl Viewer {
             })
             .decrement_disabled(skew_mixed)
             .increment_disabled(skew_mixed)
-            .into_any_element();
+            .disabled(wait.is_some());
+            let skew_entry = div()
+                .id("scan-page-skew-entry")
+                .when_some(wait.clone(), |el, wait| el.app_tooltip(wait, ""))
+                .child(skew_entry)
+                .into_any_element();
 
             layout_section = layout_section.child(auto_value_row(
                 "scan-page-skew",
                 t("scanCleanup.settings.manualSkew"),
                 skew_state,
                 Some(skew_entry),
+                wait.clone(),
                 Box::new(move |_, _, cx| {
                     viewer_skew_reset.update(cx, |viewer, cx| {
                         viewer.scan_edit_scope(|p| p.manual_skew_degrees = None, cx);
@@ -4359,6 +4379,7 @@ impl Viewer {
                     t("scanCleanup.settings.manualSplit"),
                     state,
                     None,
+                    wait.clone(),
                     Box::new(move |_, _, cx| {
                         viewer_split_reset.update(cx, |viewer, cx| {
                             viewer.scan_edit_scope(|p| p.manual_split = None, cx);
@@ -4384,6 +4405,7 @@ impl Viewer {
                     t("scanCleanup.settings.contentBox"),
                     crop_state,
                     None,
+                    wait.clone(),
                     Box::new(move |_, _, cx| {
                         viewer_crop_reset.update(cx, |viewer, cx| {
                             viewer.scan_edit_scope(
@@ -4432,13 +4454,20 @@ impl Viewer {
             .text_color(theme.text)
             .text_size(s(tokens::TEXT_SIZE_BODY_SM))
             .font_weight(FontWeight::MEDIUM)
-            .keyboard_control(*theme)
-            .hover(move |st| st.bg(apply_hover))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(move |_, window, cx| {
-                viewer_apply_menu.update(cx, |viewer, cx| {
-                    viewer.scan_open_apply_scope_menu(window, cx);
-                });
+            .map(|el| match wait.clone() {
+                Some(wait) => el
+                    .opacity(tokens::OPACITY_DISABLED)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                    .app_tooltip(wait, ""),
+                None => el
+                    .keyboard_control(*theme)
+                    .hover(move |st| st.bg(apply_hover))
+                    .on_click(move |_, window, cx| {
+                        viewer_apply_menu.update(cx, |viewer, cx| {
+                            viewer.scan_open_apply_scope_menu(window, cx);
+                        });
+                    }),
             })
             .child(
                 div()
@@ -4463,9 +4492,14 @@ impl Viewer {
                 .inset_0(),
             );
 
-        let clean_pages_label = clean_up_pages_label(&selected_pages, page, strings);
+        let loading = self.scan_loading(cx);
+        let clean_pages_label = if loading {
+            t("scanCleanup.runDisabled.loadingChoices")
+        } else {
+            clean_up_pages_label(&selected_pages, page, strings)
+        };
         let all_selected_excluded = selected_pages.iter().all(|&p| options.page(p).excluded);
-        let can_clean_selection = !run_active && !all_selected_excluded;
+        let can_clean_selection = !run_active && !loading && !all_selected_excluded;
         let viewer_clean = cx.entity();
 
         let scope_pages = self.scan_scope_pages();
@@ -4527,7 +4561,7 @@ impl Viewer {
                     theme.hover,
                     theme.text,
                     gpui::transparent_black(),
-                    false,
+                    wait.is_some(),
                     move |_, _, cx| {
                         viewer_reset_page.update(cx, |viewer, cx| {
                             viewer.scan_reset_page_overrides(cx);
@@ -4560,8 +4594,9 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = |v: f32| px(v * scale);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let amber: Hsla = rgba(palette.warning).into();
+        let wait = self.scan_geometry_wait(cx);
 
         let mut card = div()
             .id("scan-page-findings-card")
@@ -4607,13 +4642,20 @@ impl Viewer {
                         .text_size(s(tokens::TEXT_SIZE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
-                        .keyboard_control(*theme)
-                        .hover(move |st| st.bg(hover_bg))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(move |_, window, cx| {
-                            viewer_ans.update(cx, |viewer, cx| {
-                                viewer.scan_apply_finding_answer(answer, window, cx);
-                            });
+                        .map(|el| match wait.clone() {
+                            Some(wait) => el
+                                .opacity(tokens::OPACITY_DISABLED)
+                                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                                .app_tooltip(wait, ""),
+                            None => el
+                                .keyboard_control(*theme)
+                                .hover(move |st| st.bg(hover_bg))
+                                .on_click(move |_, window, cx| {
+                                    viewer_ans.update(cx, |viewer, cx| {
+                                        viewer.scan_apply_finding_answer(answer, window, cx);
+                                    });
+                                }),
                         })
                         .child(label),
                 );
@@ -4703,7 +4745,7 @@ impl Viewer {
                     .child(
                         div()
                             .id(group.heading)
-                            .role(Role::Heading)
+                            .heading(3)
                             .aria_label(t(group.heading))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(s(tokens::TEXT_SIZE_CAPTION))

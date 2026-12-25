@@ -46,7 +46,7 @@ impl PilotEdit {
 
     /// Whether those recovered parts are all this document has unsaved.
     pub fn only_metadata_waits(&self) -> bool {
-        !self.unpublished && self.history.only_metadata_waits()
+        !self.unpublished && !self.unplaced() && self.history.only_metadata_waits()
     }
 
     /// What a crash left unsaved, as `recover` puts it before the read.
