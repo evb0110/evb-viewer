@@ -47,14 +47,6 @@ pub fn on_fill(color: Hsla) -> Hsla {
     }
 }
 
-/// The ink on a control filled with a status colour: `color`, unless a contrast theme names its own.
-pub fn on_status(color: Hsla) -> Hsla {
-    match ACTIVE.get() {
-        Some(colors) => rgba(colors.palette().text_inverted).into(),
-        None => color,
-    }
-}
-
 /// Draw with the colours of a contrast theme, or with the app's own again.
 pub fn set(colors: Option<SystemColors>, cx: &mut App) {
     if ACTIVE.replace(colors) != colors {
@@ -378,6 +370,21 @@ pub(crate) mod tests {
             }
             assert!(ratio(p.toolbar_control_disabled_fg, p.bg) >= 4.5);
         }
+    }
+
+    #[gpui::test]
+    fn the_icon_on_the_error_colour_reads_in_every_palette(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            for colors in [None].into_iter().chain(THEMES.map(Some)) {
+                set(colors, cx);
+                for dark in [false, true] {
+                    let theme = Theme::new(dark);
+                    let ratio = ratio(hex(theme.on_error), hex(theme.error));
+                    assert!(ratio >= 4.5, "{ratio}, dark: {dark}, {colors:x?}");
+                }
+            }
+            set(None, cx);
+        });
     }
 
     /// A light or dark palette named directly would ignore the contrast theme.

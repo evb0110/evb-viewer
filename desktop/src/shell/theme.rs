@@ -81,6 +81,8 @@ pub struct Theme {
     pub scrim: Hsla,
     /// `--app-error`.
     pub error: Hsla,
+    /// The ink on a control filled with `error`.
+    pub on_error: Hsla,
     /// The error ink under its earlier name (`--app-error`). Readers move to
     /// `error`; Stable's amber `--app-warning` is not used yet.
     pub warning: Hsla,
@@ -165,6 +167,7 @@ impl Theme {
             tab_bar: color(tokens.tabbar_bg),
             scrim: color(tokens.modal_scrim),
             error: color(tokens.error),
+            on_error: color(tokens.text_inverted),
             warning: color(tokens.error),
             info: color(tokens.info),
             success: color(tokens.success),

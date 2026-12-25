@@ -284,7 +284,7 @@ pub fn caption_controls(
                         .text_color(theme.text)
                         .when(danger, |icon| {
                             icon.group_hover("caption-close", move |style| {
-                                style.text_color(super::contrast::on_status(theme.text))
+                                style.text_color(theme.on_error)
                             })
                         }),
                 )
