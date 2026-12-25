@@ -1199,6 +1199,52 @@ mod tests {
         });
     }
 
+    /// Another pane turned or cropped page 2 while the stored choices were read.
+    #[gpui::test]
+    fn choices_stored_for_a_page_redrawn_during_the_load_come_without_boxes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::history::pages::PageMap;
+
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        write_old_choices(&profile, &pdf);
+        let file = preferences::path(&profile);
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let hash = crate::preview_cache::hash_file(&pdf).unwrap();
+        let page = json!({"rotationDegrees": 0, "layoutOverride": "single", "excluded": true,
+            "manualSplit": {"xNormalized": 0.4, "rotationDegrees": 0},
+            "manualContentBoxes": {"full": {"rotationDegrees": 0, "xNormalized": 0.1,
+                "yNormalized": 0.1, "widthNormalized": 0.5, "heightNormalized": 0.8}}});
+        saved["documentOverrides"][&hash]["overrides"] = json!({"1": page, "2": page});
+        fs::write(&file, saved.to_string()).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let document = cx.update(|cx| {
+            install_test_session(profile.clone(), cx);
+            cx.new(|cx| SharedDocument::new(pdf.clone(), revision, None, cx))
+        });
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.open_scan(3, cx);
+                doc.commit_moved(PageMap::touch(3, &[1]).unwrap(), cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let options = &document.read(cx).scan.options;
+            let (same, redrawn) = (options.page(1), options.page(2));
+            assert!(same.manual_split.is_some() && same.manual_content_boxes.full.is_some());
+            assert!(redrawn.manual_split.is_none());
+            assert!(redrawn.manual_content_boxes.is_empty());
+            assert!(redrawn.excluded);
+            assert_eq!(redrawn.layout_override, same.layout_override);
+        });
+    }
+
     #[gpui::test]
     fn a_cut_waits_for_the_saved_turn_of_its_page(cx: &mut gpui::TestAppContext) {
         use crate::scan::settings::Split;

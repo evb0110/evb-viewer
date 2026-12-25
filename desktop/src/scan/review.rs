@@ -176,11 +176,20 @@ impl EditDelta {
         }
     }
 
-    fn remap(&mut self, map: &PageMap) -> bool {
-        self.pages.retain_mut(|(page, _, _)| {
+    fn remap(&mut self, map: &PageMap, defaults: &PageOverride) -> bool {
+        self.pages.retain_mut(|(page, before, after)| {
             let Some(next) = map.map(page.saturating_sub(1)) else {
                 return false;
             };
+            if map.redrawn(next) {
+                for choice in [before, after] {
+                    let own = choice.get_or_insert_with(|| defaults.clone());
+                    own.take_geometry(PageOverride::default());
+                    if own == defaults {
+                        *choice = None;
+                    }
+                }
+            }
             *page = next + 1;
             true
         });
@@ -436,8 +445,9 @@ impl Review {
                 self.deleted_page_overrides.remove(0);
             }
         }
-        self.undo.retain_mut(|delta| delta.remap(map));
-        self.redo.retain_mut(|delta| delta.remap(map));
+        let defaults = &self.options.page_override_defaults;
+        self.undo.retain_mut(|delta| delta.remap(map, defaults));
+        self.redo.retain_mut(|delta| delta.remap(map, defaults));
         self.invalidate_processed();
         self.matched_size_reviews.clear();
         self.acknowledged_size_keys.clear();
@@ -452,13 +462,31 @@ impl Review {
         let mut previous = std::mem::take(&mut options.page_overrides);
         let mut survived = vec![false; map.previous_count() as usize];
         let mut next = BTreeMap::new();
+        let mut dropped = BTreeMap::new();
         for (page, slot) in (1u32..).zip(map.slots()) {
             match slot {
                 Slot::From(old) => {
                     if let Some(flag) = survived.get_mut(*old as usize) {
                         *flag = true;
                     }
-                    if let Some(choice) = previous.remove(&(old + 1)) {
+                    let own = previous.remove(&(old + 1));
+                    if map.redrawn(page - 1) {
+                        // A box placed on the page as it was could cut off print now.
+                        let before = own.unwrap_or_else(|| options.page_override_defaults.clone());
+                        let mut choice = before.clone();
+                        choice.take_geometry(
+                            restored
+                                .as_mut()
+                                .and_then(|restored| restored.remove(&page))
+                                .unwrap_or_default(),
+                        );
+                        if choice != before {
+                            dropped.insert(old + 1, before);
+                        }
+                        if choice != options.page_override_defaults {
+                            next.insert(page, choice);
+                        }
+                    } else if let Some(choice) = own {
                         next.insert(page, choice);
                     }
                 }
@@ -471,7 +499,6 @@ impl Review {
                 }
             }
         }
-        let mut dropped = BTreeMap::new();
         for (old_idx, &kept) in survived.iter().enumerate() {
             if !kept {
                 let old_page = old_idx as u32 + 1;
@@ -1393,6 +1420,49 @@ mod tests {
         review.moved(&insert_map, Some(12));
         assert!(!review.options.page(2).excluded);
         assert_eq!(review.options.page(2).rotation_degrees, 0);
+        assert_eq!(review.options.page(2).manual_content_boxes.full, None);
+    }
+
+    /// Turning or cropping a page in the document takes away what was placed on it by coordinates.
+    #[test]
+    fn a_redrawn_page_loses_its_boxes_until_undo_and_keeps_the_rest() {
+        use crate::scan::settings::CopyScope;
+
+        let mut review = Review::default();
+        let crop = Rect {
+            rotation_degrees: 0,
+            x_normalized: 0.1,
+            y_normalized: 0.1,
+            width_normalized: 0.5,
+            height_normalized: 0.8,
+        };
+        assert!(review.edit(|o| {
+            o.edit_page(1, |p| p.manual_content_boxes.full = Some(crop));
+            o.copy_page_to_scope(1, 3, &[1], CopyScope::All);
+        }));
+        assert!(review.edit(|o| o.edit_page(2, |p| p.excluded = true)));
+        let turned = PageMap::touch(3, &[1]).unwrap();
+        for _ in 0..2 {
+            review.moved(&turned, Some(7));
+            let page = review.options.page(2);
+            assert_eq!(page.manual_content_boxes.full, None);
+            assert!(page.excluded);
+            for other in [1, 3] {
+                let page = review.options.page(other);
+                assert_eq!(page.manual_content_boxes.full, Some(crop));
+            }
+            review.moved(&turned.invert(), Some(7));
+            let page = review.options.page(2);
+            assert_eq!(page.manual_content_boxes.full, Some(crop));
+            assert!(page.excluded);
+        }
+        // Undo of a choice does not bring the box back either.
+        review.moved(&turned, Some(7));
+        assert!(review.undo());
+        assert!(!review.options.page(2).excluded);
+        assert_eq!(review.options.page(2).manual_content_boxes.full, None);
+        assert!(review.redo());
+        assert!(review.options.page(2).excluded);
         assert_eq!(review.options.page(2).manual_content_boxes.full, None);
     }
 
