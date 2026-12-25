@@ -86,6 +86,17 @@ test('Next releases keep a separate install, updater and profile on every target
     assert.equal(info.LSUIElement, undefined);
 });
 
+test('the Mac bundle names every language of the app', () => {
+    const require = createRequire(import.meta.url);
+    const builder = createRequire(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib'));
+    const plist = builder('plist');
+    const info = plist.parse(plist.build(macBundleInfo(rehearsal('darwin', 'arm64'), shipping)));
+    assert.equal(info.CFBundleDevelopmentRegion, 'en');
+    // The Store package names the same languages with their regions.
+    const store = shipping.appx.languages.map((language) => (language.startsWith('pt-') ? language : language.split('-')[0]));
+    assert.deepEqual(info.CFBundleLocalizations.toSorted(), store.toSorted());
+});
+
 test('Next can open every Stable file type and never claims to be its default', () => {
     const extensions = shipping.fileAssociations.map(({ ext }) => ext);
     const info = macBundleInfo(rehearsal('darwin', 'arm64'), shipping);
@@ -952,7 +963,7 @@ test('a signed EVB Viewer comes only from the protected stable workflow', () => 
 
 test('a private feed drill never shares a version or a build with a release', () => {
     const stable = (patch) => packagePlan({ identity: 'stable', platform: 'win32', arch: 'x64', env: {}, ...patch });
-    const drill = { version: '0.1.60001', unsigned: true, drill: true };
+    const drill = { version: '999.0.1', unsigned: true, drill: true };
     for (const [platform, arch] of targets) {
         const plan = stable({ ...drill, platform, arch });
         assert.equal(plan.expected.rehearsal, true);
@@ -966,7 +977,7 @@ test('a private feed drill never shares a version or a build with a release', ()
         { ...drill, drill: false },
         { ...drill, unsigned: false },
         { ...drill, version: '0.1.638' },
-        { ...drill, version: '0.1.65536' },
+        { ...drill, version: '999.0.65536' },
         { ...drill, identity: 'next' },
     ]) {
         assert.throws(() => stable(patch));

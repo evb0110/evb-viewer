@@ -127,6 +127,9 @@ pub struct WaylandWindowState {
     renderer: Option<WgpuRenderer>,
     gpu_context: gpui_renderer_wgpu::GpuContext,
     bounds: Bounds<Pixels>,
+    min_size: Option<Size<Pixels>>,
+    /// The room the compositor says a window has, without its panels.
+    room: Option<Size<Pixels>>,
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
     decorations: WindowDecorations,
@@ -289,10 +292,6 @@ impl WaylandSurfaceState {
         } else {
             None
         };
-
-        if let Some(size) = params.window_min_size {
-            toplevel.set_min_size(f32::from(size.width) as i32, f32::from(size.height) as i32);
-        }
 
         // Attempt to set up window decorations based on the requested configuration
         let decoration = globals
@@ -618,7 +617,7 @@ impl WaylandWindowState {
                 .set_max_size(max_texture_size, max_texture_size);
         }
 
-        Ok(Self {
+        let state = Self {
             surface_state,
             parent,
             children: FxHashMap::default(),
@@ -633,6 +632,8 @@ impl WaylandWindowState {
             renderer: Some(renderer),
             gpu_context,
             bounds,
+            min_size: options.window_min_size,
+            room: None,
             scale: 1.0,
             input_handler: None,
             decorations: WindowDecorations::Client,
@@ -657,7 +658,28 @@ impl WaylandWindowState {
             client_inset: None,
             client_corner_radii: Corners::default(),
             accesskit_adapter: None,
-        })
+        };
+        state.limit_min_size();
+        Ok(state)
+    }
+
+    /// The smallest size the app asked for, or the room on the window's output when that is less.
+    /// A larger minimum would keep a part of the window out of reach. Applies with the next commit.
+    fn limit_min_size(&self) {
+        let (WaylandSurfaceState::Xdg(xdg), Some(min_size)) = (&self.surface_state, self.min_size)
+        else {
+            return;
+        };
+        let output = self
+            .display
+            .as_ref()
+            .map(|(_, output)| output.bounds.size.to_pixels(output.scale as f32));
+        let size = match self.room.or(output) {
+            Some(room) => min_size.min(&room),
+            None => min_size,
+        };
+        xdg.toplevel
+            .set_min_size(f32::from(size.width) as i32, f32::from(size.height) as i32);
     }
 
     pub fn is_transparent(&self) -> bool {
@@ -1314,6 +1336,14 @@ impl WaylandWindowStatePtr {
 
                 false
             }
+            xdg_toplevel::Event::ConfigureBounds { width, height } => {
+                let mut state = self.state.borrow_mut();
+                // Zero means that the compositor does not know.
+                state.room =
+                    (width > 0 && height > 0).then(|| size(px(width as f32), px(height as f32)));
+                state.limit_min_size();
+                false
+            }
             xdg_toplevel::Event::Close => {
                 let mut cb = self.callbacks.borrow_mut();
                 if let Some(mut should_close) = cb.should_close.take() {
@@ -1453,6 +1483,7 @@ impl WaylandWindowStatePtr {
                 let scale = state.primary_output_scale();
                 let display_changed =
                     state.display.as_ref().map(|(id, _)| id) != previous_display.as_ref();
+                state.limit_min_size();
                 state.update_subpixel_layout();
 
                 // We use `PreferredBufferScale` instead to set the scale if it's available
@@ -1475,6 +1506,7 @@ impl WaylandWindowStatePtr {
                 let scale = state.primary_output_scale();
                 let display_changed =
                     state.display.as_ref().map(|(id, _)| id) != previous_display.as_ref();
+                state.limit_min_size();
                 state.update_subpixel_layout();
 
                 // We use `PreferredBufferScale` instead to set the scale if it's available
@@ -1685,6 +1717,7 @@ impl WaylandWindowStatePtr {
             && display_id == id
         {
             *display = output.clone();
+            state.limit_min_size();
         }
     }
 

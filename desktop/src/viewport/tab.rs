@@ -42,6 +42,12 @@ pub const SIDEBAR_DOCK_THRESHOLD: f32 = 548.0;
 /// Minimum horizontal space kept for the document canvas beside a docked
 /// sidebar (`PDF_SIDEBAR_MIN_VIEWER_WIDTH` in Stable).
 pub const SIDEBAR_MIN_DOCUMENT_WIDTH: f32 = 320.0;
+/// Holds a sidebar panel's heading, a piece of its list and the part below the list.
+const SIDEBAR_PANEL_MIN_HEIGHT: f32 = 220.0;
+/// Below this window height the open Number Pages form has no room for its own scrolling fields.
+const NUMBERING_WINDOW_MIN_HEIGHT: f32 = 440.0;
+/// Holds the heading and the whole Number Pages form.
+const NUMBERING_PANEL_HEIGHT: f32 = 620.0;
 
 /// Whether a viewer pane of `pane_width` logical pixels shows the sidebar as
 /// an overlay instead of docking it beside the pages.
@@ -2319,6 +2325,114 @@ impl Viewer {
             self.clear_note_bounds();
         }
 
+        // Below its least height the panel scrolls as a whole, or its lower part would be out of reach.
+        // Then the open Number Pages form is shown whole, so that only one area scrolls.
+        let whole_form = panel == Panel::Pages
+            && numbering_open
+            && window.viewport_size().height < px(NUMBERING_WINDOW_MIN_HEIGHT * scale);
+        let min_height = if whole_form {
+            NUMBERING_PANEL_HEIGHT
+        } else {
+            SIDEBAR_PANEL_MIN_HEIGHT
+        };
+        let panel_body = div()
+            .debug_selector(|| "sidebar-panel".into())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(min_height * scale))
+            .child(header)
+            .when_some(pages, |d, (rail, footer)| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            div()
+                                .debug_selector(|| "pages-rail-slot".into())
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .pb_2()
+                                .children(rail),
+                        )
+                        .children(footer),
+                )
+            })
+            .when_some(search, |d, (query, steps, body)| {
+                let entity = cx.entity();
+                let clear_query = query.clone();
+                let mut search_input = crate::ui::text_field(
+                    &query,
+                    "sidebar-search-input",
+                    strings.text("search.placeholder").to_owned(),
+                    cx,
+                )
+                .icon(Some("ph:magnifying-glass"))
+                .icon_size(tokens::TOOLBAR_ICON_SIZE)
+                .clear_button(
+                    strings.text("search.clearSearchLabel").to_owned(),
+                    move |window, cx| {
+                        clear_query.update(cx, |field, cx| field.clear_text(cx));
+                        let focus = clear_query.focus_handle(cx);
+                        window.focus(&focus, cx);
+                        entity.update(cx, |viewer, cx| {
+                            if let Some(sidebar) = viewer.tab.sidebar.as_mut() {
+                                sidebar.text.clear();
+                            }
+                            viewer.run_search("", cx);
+                        });
+                    },
+                );
+                if let Some(steps) = steps {
+                    search_input = search_input.trailing(steps);
+                }
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        // The list runs the sidebar's width (`DocumentSearchPanel.vue`).
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                                .py(px(tokens::SPACE_3XL * scale))
+                                .child(search_input),
+                        )
+                        .children(body),
+                )
+            })
+            .when_some(notes, |d, notes| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .px_2()
+                        .pb_2()
+                        .child(notes),
+                )
+            })
+            .when_some(outline, |d, outline| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .px_2()
+                        .pb_2()
+                        .child(outline),
+                )
+            });
+
         let shell =
             div()
                 .id("sidebar")
@@ -2354,97 +2468,18 @@ impl Viewer {
                     }
                 }))
                 .child(tabs)
-                .child(header)
-                .when_some(pages, |d, (rail, footer)| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .child(
-                                div()
-                                    .debug_selector(|| "pages-rail-slot".into())
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_hidden()
-                                    .pb_2()
-                                    .children(rail),
-                            )
-                            .children(footer),
-                    )
-                })
-                .when_some(search, |d, (query, steps, body)| {
-                    let entity = cx.entity();
-                    let clear_query = query.clone();
-                    let mut search_input = crate::ui::text_field(
-                        &query,
-                        "sidebar-search-input",
-                        strings.text("search.placeholder").to_owned(),
-                        cx,
-                    )
-                    .icon(Some("ph:magnifying-glass"))
-                    .icon_size(tokens::TOOLBAR_ICON_SIZE)
-                    .clear_button(
-                        strings.text("search.clearSearchLabel").to_owned(),
-                        move |window, cx| {
-                            clear_query.update(cx, |field, cx| field.clear_text(cx));
-                            let focus = clear_query.focus_handle(cx);
-                            window.focus(&focus, cx);
-                            entity.update(cx, |viewer, cx| {
-                                if let Some(sidebar) = viewer.tab.sidebar.as_mut() {
-                                    sidebar.text.clear();
-                                }
-                                viewer.run_search("", cx);
-                            });
-                        },
-                    );
-                    if let Some(steps) = steps {
-                        search_input = search_input.trailing(steps);
-                    }
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            // The list runs the sidebar's width (`DocumentSearchPanel.vue`).
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-                                    .py(px(tokens::SPACE_3XL * scale))
-                                    .child(search_input),
-                            )
-                            .children(body),
-                    )
-                })
-                .when_some(notes, |d, notes| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .px_2()
-                            .pb_2()
-                            .child(notes),
-                    )
-                })
-                .when_some(outline, |d, outline| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .px_2()
-                            .pb_2()
-                            .child(outline),
-                    )
-                });
+                .child(
+                    div()
+                        // Each panel opens at its top.
+                        .id(("sidebar-scroll", panel as usize))
+                        .debug_selector(|| "sidebar-scroll".into())
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(panel_body),
+                );
 
         if overlay {
             let scrim = div()
@@ -2731,6 +2766,57 @@ pub(super) mod tests {
         view.update_in(cx, |viewer, _, cx| {
             open(viewer, cx);
             assert_eq!(viewer.page, 3);
+        });
+    }
+
+    #[gpui::test]
+    fn the_previews_of_a_protected_pdf_stay_in_memory(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("protected.pdf");
+        let working = dir.path().join("r2.pdf");
+        fs::write(&source, b"%PDF-1.4\n").unwrap();
+        fs::write(&working, b"%PDF-1.4\n").unwrap();
+        install(cx, Some(dir.path().to_owned()), None);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(test_options(), "protected".into(), window, cx)
+        });
+        view.update_in(cx, |viewer, _, cx| {
+            let shared =
+                document::prepared(source.clone(), PilotEdit::new(source.clone(), None), cx);
+            shared.update(cx, |shared, _| shared.protected = true);
+            let readers = &cx.global::<session::Session>().readers;
+            let opened = readers.inert_pdf_pages(working.clone(), vec![PAGE; 4]);
+            viewer.set_owner(shared);
+            viewer.accept(opened, cx);
+            let doc = viewer.document.as_mut().unwrap();
+            assert!(
+                doc._preview_init_task.is_none(),
+                "no folder on the disk is opened for it"
+            );
+            assert!(doc.preview_cache.as_ref().unwrap().is_in_memory());
+
+            // A preview made while idle is kept for the page list.
+            doc.idle_preview_in_flight = Some((7, doc.idle_preview_key(1).unwrap()));
+            let (id, (width, height)) = (doc.id, doc.idle_preview_key(1).unwrap().raster);
+            let tile = crate::engine::Tile {
+                generation: 7,
+                width,
+                height,
+                reused: false,
+                pixels: vec![200; (width * height * 4) as usize],
+            };
+            viewer.reply(id, None, Ok(crate::engine::Reply::Tile(tile)), None, cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.preview_cached_jpegs.contains_key(&1));
+            assert_eq!(doc.preview_cache.as_ref().unwrap().disk_bytes(), 0);
+
+            // Freeing memory lets the page be made again: there is no copy on the disk.
+            viewer.free_rebuildable_caches(cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.preview_cached_jpegs.is_empty() && doc.preview_cached_pages.is_empty());
         });
     }
 
