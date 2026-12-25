@@ -2903,7 +2903,7 @@ fn write_sparse_page_structure_pdf(path: &Path) {
         );
     }
     for page in 0..3 {
-        let content = format!("% page {}\n", page + 1);
+        let content = format!("% page {}\n/Im Do\n", page + 1);
         write_object(
             &mut file,
             &mut offsets,
@@ -2997,7 +2997,9 @@ fn page_structure_edits_copy_a_sparse_pdf_beyond_four_gib_by_range() {
             .map(|page| {
                 String::from_utf8(written.get_page_content(*page))
                     .unwrap()
-                    .trim()
+                    .lines()
+                    .next()
+                    .unwrap()
                     .trim_start_matches("% ")
                     .to_string()
             })
