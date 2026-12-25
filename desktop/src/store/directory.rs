@@ -2072,15 +2072,6 @@ impl DocumentDirectory {
     }
 }
 
-fn kept_original(record: &PendingPublish, kept: PathBuf) -> KeptOriginal {
-    let cause = if record.is_reported_failed() {
-        KeptCause::FailedSave
-    } else {
-        KeptCause::OtherProgram
-    };
-    KeptOriginal::new(Path::new(&record.destination), kept, cause)
-}
-
 fn saved_result(revision: Option<Revision>, sha256: Option<String>) -> SaveResult {
     SaveResult::Saved {
         revision,
