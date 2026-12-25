@@ -89,6 +89,8 @@ pub struct TabSeed {
     pub preview_seed: Option<PreviewSeed>,
     /// Export toast outcome carried across a tab transfer to another window.
     pub export_outcome: Option<super::export::ExportOutcome>,
+    /// The Settings, Combine or Task Manager page of a moved tab.
+    pub tool: Option<super::controls::ToolPage>,
 }
 
 pub struct PreviewSeed {
@@ -513,6 +515,7 @@ impl Viewer {
             stand_ins,
             preview_seed,
             export_outcome,
+            tool,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         viewer.export.outcome = export_outcome;
@@ -636,6 +639,9 @@ impl Viewer {
             }
             viewer.start_open(path, cx);
         } else {
+            if let Some(tool) = tool {
+                viewer.open_tool_page(tool, window, cx);
+            }
             viewer.tab.settled = true;
         }
         viewer
@@ -924,8 +930,13 @@ impl Viewer {
         }
     }
 
+    /// An export, a print or a combine reports to this view and stops with it.
     fn movable(&self) -> bool {
-        self.accepts_input() && !matches!(self.status, Status::Opening) && !self.tab.reopening
+        self.accepts_input()
+            && !matches!(self.status, Status::Opening)
+            && !self.tab.reopening
+            && !self.exporting()
+            && !self.combine_busy()
     }
 
     /// What a move to another window carries, or `None` while the view is busy.
@@ -955,6 +966,7 @@ impl Viewer {
             generation: Some(self.tab.generation),
             view,
             export_outcome: self.export.outcome.clone(),
+            tool: self.tool_page(),
             ..TabSeed::default()
         })
     }

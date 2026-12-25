@@ -335,6 +335,19 @@ impl Viewer {
         self.password_dialog().unwrap().checking = checking;
     }
 
+    /// The answer to this view's password question: the engine decrypted the PDF.
+    #[cfg(test)]
+    pub(crate) fn unlock_for_test(
+        &mut self,
+        path: PathBuf,
+        edits: PilotEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_document;
+        self.unlocked(id, path, Ok(Unlock::Opened(Box::new(edits))), window, cx);
+    }
+
     fn password_dialog(&mut self) -> Option<&mut PasswordDialog> {
         match &mut self.controls.dialog {
             Some(Dialog {

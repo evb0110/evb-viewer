@@ -150,6 +150,16 @@ impl CombinePage {
         }
     }
 
+    /// The page as it opens in another window. Only an idle page moves.
+    pub(super) fn moved(&self) -> Self {
+        let mut page = Self::new();
+        page.files = self.files.clone();
+        page.next_id = self.next_id;
+        page.match_widths = self.match_widths;
+        page.selected = self.selected;
+        page
+    }
+
     pub(super) fn has_files(&self) -> bool {
         !self.files.is_empty()
     }
@@ -282,6 +292,25 @@ impl CombinePage {
 }
 
 impl Viewer {
+    #[cfg(test)]
+    pub(crate) fn queue_combine_for_test(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.combine_add_paths(paths, cx);
+    }
+
+    /// The files the Combine page lists, or `None` without one.
+    #[cfg(test)]
+    pub(crate) fn combine_names_for_test(&self) -> Option<Vec<String>> {
+        self.controls
+            .combine_page
+            .as_ref()
+            .map(CombinePage::file_names)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_combine_for_test(&mut self, stop: Stop) {
+        self.controls.combine_page.as_mut().unwrap().running = Some((stop, 0, 2));
+    }
+
     pub(crate) fn is_combine_page(&self) -> bool {
         self.controls.combine_page.is_some()
     }

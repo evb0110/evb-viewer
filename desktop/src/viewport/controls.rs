@@ -437,6 +437,15 @@ impl Choice {
     }
 }
 
+/// The page of a tab without a document, for a move to another window.
+pub struct ToolPage(Tool);
+
+enum Tool {
+    Combine(Box<combine::CombinePage>),
+    Settings,
+    TaskManager,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RestartState {
     Ready,
@@ -545,9 +554,42 @@ impl Viewer {
             && self.shared().is_none()
             && !self.controls.picker
             && self.controls.dialog.is_none()
-            && self.controls.settings_page.is_none()
-            && self.controls.combine_page.is_none()
-            && self.controls.task_manager_page.is_none()
+            && !self.is_tool_page()
+    }
+
+    /// Whether the tab shows Settings, Combine or the Task Manager.
+    pub(crate) fn is_tool_page(&self) -> bool {
+        self.is_settings_page() || self.is_combine_page() || self.is_task_manager_page()
+    }
+
+    /// The page a moved tab opens again in its new window.
+    pub(super) fn tool_page(&self) -> Option<ToolPage> {
+        let page = if let Some(page) = &self.controls.combine_page {
+            Tool::Combine(Box::new(page.moved()))
+        } else if self.is_settings_page() {
+            Tool::Settings
+        } else if self.is_task_manager_page() {
+            Tool::TaskManager
+        } else {
+            return None;
+        };
+        Some(ToolPage(page))
+    }
+
+    pub(super) fn open_tool_page(
+        &mut self,
+        page: ToolPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match page.0 {
+            Tool::Combine(page) => {
+                self.controls.combine_page = Some(*page);
+                self.open_combine_page(window, cx);
+            }
+            Tool::Settings => self.open_settings_page(window, cx),
+            Tool::TaskManager => self.open_task_manager_page(window, cx),
+        }
     }
 
     pub(crate) fn can_reuse_for_open(&self) -> bool {

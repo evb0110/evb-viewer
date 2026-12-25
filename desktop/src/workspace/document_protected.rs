@@ -8,7 +8,13 @@ use gpui::{App, AppContext, Entity};
 use std::path::{Path, PathBuf};
 
 /// Both a fresh open and recovery take the protection status from the working copy.
+/// The file can have been opened elsewhere while the engine made this copy (a second password
+/// question, a second repair): that document wins and this copy goes.
 pub fn prepared(path: PathBuf, edits: PilotEdit, cx: &mut App) -> Entity<SharedDocument> {
+    if let Some(open) = find_prepared(&path, cx) {
+        let _ = edits.retire(true);
+        return open;
+    }
     let entity = cx.new(|cx| SharedDocument::new(path, String::new(), Some(edits), cx));
     session::register(&entity, cx);
     entity

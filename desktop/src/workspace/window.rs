@@ -2478,10 +2478,7 @@ impl WorkspaceWindow {
             Action::NewWhiteboard => {
                 let has_doc = self.active_viewer().is_some_and(|v| {
                     let v = v.read(cx);
-                    !v.vacant()
-                        && !v.is_settings_page()
-                        && !v.is_combine_page()
-                        && !v.is_task_manager_page()
+                    !v.vacant() && !v.is_tool_page()
                 });
                 let split = has_doc.then(|| (self.model.active_pane.clone(), Direction::Right));
                 self.new_whiteboard(split, window, cx);
@@ -3659,7 +3656,7 @@ impl WorkspaceWindow {
         // A tab whose view is already open (a blank one) answers at once.
         let viewer = self.tabs[&id].read(cx);
         if viewer.settled() {
-            let ok = viewer.opened_ok() || viewer.vacant();
+            let ok = viewer.opened_ok() || viewer.vacant() || viewer.is_tool_page();
             self.arrived(&id, ok, window, cx);
         }
     }
@@ -3818,6 +3815,8 @@ impl WorkspaceWindow {
         let Some((target, mut remaining)) = self.merge.take() else {
             return;
         };
+        // A tab closed while it waited is no longer part of the merge.
+        remaining.retain(|tab| self.tabs.contains_key(tab));
         if let Some(tab) = remaining.pop_front() {
             self.transfer(&tab, Target::Window(target), window, cx);
             if self.outgoing.contains_key(&tab) && !remaining.is_empty() {
