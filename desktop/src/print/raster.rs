@@ -203,6 +203,20 @@ impl Bitmap {
         bytes
     }
 
+    /// The device columns and rows an area covers, as a part of the place of the whole page. Areas
+    /// meet on the same device row, so no gap shows between them.
+    pub(super) fn on_paper(&self, area: &Area, place: &Place) -> (Range<i32>, Range<i32>) {
+        let at = |origin: f64, size: f64, pixel: usize, pixels: u32| {
+            (origin + size * pixel as f64 / f64::from(pixels)).round() as i32
+        };
+        let column = |pixel| at(place.origin.0, place.size.0, pixel, self.width);
+        let row = |pixel| at(place.origin.1, place.size.1, pixel, self.height);
+        (
+            column(area.columns.start)..column(area.columns.end),
+            row(area.rows.start)..row(area.rows.end),
+        )
+    }
+
     /// What the areas take in the print queue.
     pub(super) fn queued(&self, areas: &[Area]) -> usize {
         let line = |area: &Area| (area.columns.len() * self.depth()).next_multiple_of(4);
@@ -424,6 +438,79 @@ mod tests {
         assert_eq!(page.cut(&areas[1])[24..], [0, 0, 9, 0]);
     }
 
+    /// The same black mark, printed from a page of 600 and of 300 dpi, upright and turned: it stands
+    /// where the whole page would put it, within a pixel of the page.
+    #[test]
+    fn neither_the_resolution_nor_white_left_out_moves_anything() {
+        for (width, height) in [(595.28, 841.89), (841.89, 595.28), (300., 200.)] {
+            let place = place(&page(width, height), &a4());
+            // The mark in inches from the left and the top of the page as it lies on the paper.
+            let mark = [(1.5, 2.25), (1., 1.5)];
+            let upright = if place.turned {
+                (height, width)
+            } else {
+                (width, height)
+            };
+            for dpi in [600., LEAST_DPI as f64] {
+                let pixels = |points: f64| (points / 72. * dpi).round() as u32;
+                let (across, down) = (pixels(upright.0), pixels(upright.1));
+                let stride = (across as usize).next_multiple_of(4);
+                let mut rows = vec![255; stride * down as usize];
+                let edge = |inches: f64| (inches * dpi) as usize;
+                for y in edge(mark[1].0)..edge(mark[1].1) {
+                    rows[y * stride..][edge(mark[0].0)..edge(mark[0].1)].fill(0);
+                }
+                let page = Bitmap {
+                    width: across,
+                    height: down,
+                    grey: true,
+                    rows,
+                };
+                let areas = page.areas();
+                let whole = Area {
+                    rows: 0..down as usize,
+                    columns: 0..across as usize,
+                };
+                let (sheet_x, sheet_y) = page.on_paper(&whole, &place);
+                assert_eq!(sheet_x.start, place.origin.0.round() as i32);
+                assert_eq!(sheet_x.end, (place.origin.0 + place.size.0).round() as i32);
+                assert_eq!(sheet_y.start, place.origin.1.round() as i32);
+                assert_eq!(sheet_y.end, (place.origin.1 + place.size.1).round() as i32);
+                let scale = place.size.0 / (upright.0 / 72.);
+                let near = |found: i32, origin: f64, inches: f64| {
+                    let wanted = origin + inches * scale;
+                    assert!(
+                        (f64::from(found) - wanted).abs() <= 2.,
+                        "{dpi} dpi: {found}, not {wanted}"
+                    );
+                };
+                let first = &areas[0];
+                for area in &areas {
+                    let (x, _) = page.on_paper(area, &place);
+                    near(x.start, place.origin.0, mark[0].0);
+                    near(x.end, place.origin.0, mark[0].1);
+                }
+                for pair in areas.windows(2) {
+                    let end = page.on_paper(&pair[0], &place).1.end;
+                    assert_eq!(end, page.on_paper(&pair[1], &place).1.start, "no gap");
+                }
+                // The first row with ink in the first strip.
+                let line = first.columns.len().next_multiple_of(4);
+                let bytes = page.cut(first);
+                let ink = bytes.chunks(line).position(|row| row[0] == 0).unwrap();
+                let ink = Area {
+                    rows: first.rows.start + ink..first.rows.end,
+                    columns: first.columns.clone(),
+                };
+                near(
+                    page.on_paper(&ink, &place).1.start,
+                    place.origin.1,
+                    mark[1].0,
+                );
+            }
+        }
+    }
+
     /// A printed page of 45 lines on A4 at 600 dpi goes to the printer sharp; one with a tinted
     /// background does not, and at 300 dpi even a sheet full of colour is a quarter of before.
     #[test]
@@ -465,14 +552,17 @@ mod tests {
     #[test]
     fn a_sheet_that_is_not_taken_is_drawn_again_at_the_least_resolution() {
         let mut seen = Vec::new();
+        let mut places = Vec::new();
         let run = |scratch: &Scratch, job: Value| sheet_at(None, scratch, job);
-        draw(3, 600, &Stop::default(), run, |png, _, dpi| {
+        draw(3, 600, &Stop::default(), run, |png, size, dpi| {
+            places.push(place(size, &a4()));
             let number = u32::from_be_bytes(png.try_into().unwrap());
             seen.push((number, dpi));
             Ok(number != 2 || dpi == LEAST_DPI)
         })
         .unwrap();
         assert_eq!(seen, [(1, 600), (2, 600), (2, LEAST_DPI), (3, 600)]);
+        assert!(places.iter().all(|place| *place == places[0]));
     }
 
     // Echo the requested sheet number as its content marker. A whole-book

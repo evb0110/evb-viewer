@@ -677,12 +677,8 @@ mod platform {
 
         /// Prints one page, or answers `false` if it would fill the print queue at this resolution.
         fn page(&self, png: &[u8], size: &raster::PageSize, dpi: u32) -> Result<bool, Error> {
-            let raster::Place {
-                origin: (x, y),
-                size: (w, h),
-                turned,
-            } = raster::place(size, &self.paper());
-            let page = raster::bitmap(png, turned)?;
+            let place = raster::place(size, &self.paper());
+            let page = raster::bitmap(png, place.turned)?;
             let areas = page.areas();
             if dpi > raster::LEAST_DPI && page.queued(&areas) > raster::QUEUE {
                 return Ok(false);
@@ -710,14 +706,9 @@ mod platform {
                 }
                 SetStretchBltMode(self.0, HALFTONE);
                 SetBrushOrgEx(self.0, 0, 0, ptr::null_mut());
-                // Areas meet on the same device row, so no gap shows between them.
-                let row = |at: usize| (y + h * at as f64 / f64::from(page.height)).round() as i32;
-                let column = |at: usize| (x + w * at as f64 / f64::from(page.width)).round() as i32;
                 for area in &areas {
-                    let (top, bottom) = (row(area.rows.start), row(area.rows.end));
-                    let left = column(area.columns.start);
-                    let right = column(area.columns.end).max(left + 1);
-                    if bottom == top {
+                    let (across_paper, down_paper) = page.on_paper(area, &place);
+                    if across_paper.is_empty() || down_paper.is_empty() {
                         continue;
                     }
                     let (across, count) = (area.columns.len() as i32, area.rows.len() as i32);
@@ -727,10 +718,10 @@ mod platform {
                     bitmap.header.biHeight = -count;
                     let drawn = StretchDIBits(
                         self.0,
-                        left,
-                        top,
-                        right - left,
-                        bottom - top,
+                        across_paper.start,
+                        down_paper.start,
+                        across_paper.end - across_paper.start,
+                        down_paper.end - down_paper.start,
                         0,
                         0,
                         across,
