@@ -2689,6 +2689,8 @@ export default {
             startupDescription: 'L’app non è riuscita a completare l’avvio. Ricaricala e riprova.',
             startupOtherComputer:
                 'Questo profilo risulta aperto su un altro computer, “{name}”. Se EVB Viewer è ancora aperto lì, chiudilo prima. L’uso del profilo su due computer contemporaneamente può danneggiare il lavoro salvato.',
+            startupSameNameComputer:
+                'Questo profilo risulta aperto, forse su un altro computer con lo stesso nome di questo. Se EVB Viewer è ancora aperto lì, chiudilo prima. L’uso del profilo su due computer contemporaneamente può danneggiare il lavoro salvato.',
             startupOpenAnyway: 'Apri comunque',
             reload: 'Ricarica app',
             copy: 'Copia dettagli',

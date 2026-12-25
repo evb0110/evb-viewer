@@ -162,7 +162,7 @@ impl Instance {
         paths: &[PathBuf],
         mut sender: Sender<Activation>,
         installed: bool,
-        open_anyway: &dyn Fn(&str) -> bool,
+        open_anyway: &dyn Fn(Option<&str>) -> bool,
     ) -> io::Result<Option<Self>> {
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]

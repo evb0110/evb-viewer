@@ -2688,6 +2688,8 @@ export default {
             startupDescription: 'O aplicativo não conseguiu concluir a inicialização. Recarregue e tente novamente.',
             startupOtherComputer:
                 'Este perfil está marcado como aberto em outro computador, “{name}”. Se o EVB Viewer ainda estiver aberto nele, feche-o primeiro. Usar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho salvo.',
+            startupSameNameComputer:
+                'Este perfil está marcado como aberto, possivelmente em outro computador com o mesmo nome deste. Se o EVB Viewer ainda estiver aberto nele, feche-o primeiro. Usar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho salvo.',
             startupOpenAnyway: 'Abrir mesmo assim',
             reload: 'Recarregar aplicativo',
             copy: 'Copiar detalhes',

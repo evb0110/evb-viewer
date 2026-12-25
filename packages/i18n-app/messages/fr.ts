@@ -2709,6 +2709,8 @@ export default {
             startupDescription: 'L’application n’a pas pu terminer son démarrage. Rechargez-la puis réessayez.',
             startupOtherComputer:
                 'Ce profil est indiqué comme ouvert sur un autre ordinateur, « {name} ». Si EVB Viewer y est encore ouvert, fermez-le d’abord. Utiliser le profil sur deux ordinateurs à la fois peut endommager le travail enregistré.',
+            startupSameNameComputer:
+                'Ce profil est indiqué comme ouvert, peut-être sur un autre ordinateur portant le même nom que celui-ci. Si EVB Viewer y est encore ouvert, fermez-le d’abord. Utiliser le profil sur deux ordinateurs à la fois peut endommager le travail enregistré.',
             startupOpenAnyway: 'Ouvrir quand même',
             reload: 'Recharger l’application',
             copy: 'Copier les détails',

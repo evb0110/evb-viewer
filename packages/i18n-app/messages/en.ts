@@ -2637,6 +2637,8 @@ export default {
             startupDescription: 'The app could not finish starting. Reload to try again.',
             startupOtherComputer:
                 'This profile is marked as open on another computer, “{name}”. If EVB Viewer is still open there, close it first. Using the profile on two computers at once can damage saved work.',
+            startupSameNameComputer:
+                'This profile is marked as open, possibly on another computer with the same name as this one. If EVB Viewer is still open there, close it first. Using the profile on two computers at once can damage saved work.',
             startupOpenAnyway: 'Open anyway',
             reload: 'Reload App',
             copy: 'Copy details',

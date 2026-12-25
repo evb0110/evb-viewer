@@ -10,7 +10,7 @@ pub(super) type Claim = std::fs::File;
 pub(super) fn claim(
     profile: &Path,
     _: &Path,
-    _: &dyn Fn(&str) -> bool,
+    _: &dyn Fn(Option<&str>) -> bool,
 ) -> io::Result<Option<Claim>> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -281,8 +281,9 @@ mod posix {
         /// The lock is a leftover, or there is none.
         Gone,
         Running,
-        /// The lock names a computer which this one cannot ask.
-        Elsewhere(String),
+        /// The lock can belong to a computer which this one cannot ask. None if
+        /// that one would have the same name, as copies of one system do.
+        Elsewhere(Option<String>),
     }
 
     /// Chromium's rule: a lock counts while its socket answers or its process
@@ -301,10 +302,10 @@ mod posix {
             return Owner::Running;
         }
         // A Mac takes another name on another network, with the same disk.
-        if name == host || local {
+        if local {
             Owner::Gone
         } else {
-            Owner::Elsewhere(name.to_owned())
+            Owner::Elsewhere((name != host).then(|| name.to_owned()))
         }
     }
 
@@ -314,7 +315,7 @@ mod posix {
         profile: &Path,
         host: &str,
         local: bool,
-        ask: &dyn Fn(&str) -> bool,
+        ask: &dyn Fn(Option<&str>) -> bool,
     ) -> io::Result<bool> {
         let lock = profile.join(LOCK);
         let socket = profile.join(SOCKET);
@@ -330,7 +331,7 @@ mod posix {
                 // The answer counts only for the lock in the question. The
                 // profile can change while the question is on the screen.
                 Owner::Elsewhere(computer) if allowed != old => {
-                    if !ask(&computer) {
+                    if !ask(computer.as_deref()) {
                         return Ok(false);
                     }
                     allowed = old;
@@ -354,7 +355,7 @@ mod posix {
     pub(in super::super) fn claim(
         profile: &Path,
         endpoint: &Path,
-        ask: &dyn Fn(&str) -> bool,
+        ask: &dyn Fn(Option<&str>) -> bool,
     ) -> io::Result<Option<Claim>> {
         claim_on(profile, endpoint, is_local(profile), ask)
     }
@@ -363,7 +364,7 @@ mod posix {
         profile: &Path,
         endpoint: &Path,
         local: bool,
-        ask: &dyn Fn(&str) -> bool,
+        ask: &dyn Fn(Option<&str>) -> bool,
     ) -> io::Result<Option<Claim>> {
         let directory = endpoint.parent().ok_or_else(busy)?;
         let host = hostname();
@@ -482,7 +483,7 @@ mod posix {
 
         /// A start on this computer's own disk, where there is nothing to ask.
         fn start(f: &Fixture) -> io::Result<Claim> {
-            let ask = |_: &str| panic!("asked about a lock on a local disk");
+            let ask = |_: Option<&str>| panic!("asked about a lock on a local disk");
             claim(&f.profile, &f.endpoint, &ask).map(Option::unwrap)
         }
 
@@ -490,40 +491,48 @@ mod posix {
         fn a_lock_of_another_computer_on_a_shared_disk_is_the_users_decision() {
             let f = Fixture::new();
             let lock = f.profile.join(LOCK);
-            let shared = |ask: &dyn Fn(&str) -> bool| claim_on(&f.profile, &f.endpoint, false, ask);
-            let never = |_: &str| panic!("asked without need");
+            let shared =
+                |ask: &dyn Fn(Option<&str>) -> bool| claim_on(&f.profile, &f.endpoint, false, ask);
             symlink("study-pc-1", &lock).unwrap();
             // Quit leaves everything as it was.
             let asked = std::cell::RefCell::new(Vec::new());
-            let quit = |computer: &str| {
-                asked.borrow_mut().push(computer.to_owned());
+            let quit = |computer: Option<&str>| {
+                asked.borrow_mut().push(computer.map(str::to_owned));
                 false
             };
             assert!(shared(&quit).unwrap().is_none());
             assert_eq!(fs::read_link(&lock).unwrap(), Path::new("study-pc-1"));
             // An answer about one computer does not count for the next.
-            let replaced = |computer: &str| {
-                asked.borrow_mut().push(computer.to_owned());
-                if computer == "study-pc" {
+            let replaced = |computer: Option<&str>| {
+                asked.borrow_mut().push(computer.map(str::to_owned));
+                if computer == Some("study-pc") {
                     fs::remove_file(&lock).unwrap();
                     symlink("laptop-1", &lock).unwrap();
                 }
                 true
             };
             let owner = shared(&replaced).unwrap().unwrap();
-            assert_eq!(*asked.borrow(), ["study-pc", "study-pc", "laptop"]);
+            assert_eq!(
+                *asked.borrow(),
+                ["study-pc", "study-pc", "laptop"].map(|name| Some(name.to_owned()))
+            );
             assert_eq!(
                 fs::read_link(&lock).unwrap(),
                 PathBuf::from(format!("{}-{}", hostname(), std::process::id()))
             );
             drop(owner);
-            // A leftover of this computer needs no question there either.
-            symlink(format!("{}-1", hostname()), &lock).unwrap();
-            assert!(shared(&never).unwrap().is_some());
+            // Copies of one system have one name, so this name proves nothing.
+            let same = PathBuf::from(format!("{}-1", hostname()));
+            symlink(&same, &lock).unwrap();
+            asked.borrow_mut().clear();
+            assert!(shared(&quit).unwrap().is_none());
+            assert_eq!(*asked.borrow(), [None]);
+            assert_eq!(fs::read_link(&lock).unwrap(), same);
+            assert!(shared(&|_| true).unwrap().is_some());
             // One that starts to answer during the question keeps its profile.
             symlink("study-pc-1", &lock).unwrap();
             let other = Fixture::new();
-            let answers = |_: &str| {
+            let answers = |_: Option<&str>| {
                 symlink(&other.endpoint, f.profile.join(SOCKET)).unwrap();
                 true
             };
