@@ -1505,8 +1505,9 @@ impl DocumentDirectory {
     }
 
     /// Makes the document one that only Save As can write, as a generated one is: its destination was never
-    /// the reader's choice. The bytes are copied in first, so the old file is not needed afterwards. The
-    /// directory, its current revision and its drafts keep their names.
+    /// the reader's choice. One commit takes the bytes and leaves the destination, so the old file is not
+    /// needed afterwards and a full disk leaves no clean copy in between. The directory, its current revision
+    /// and its drafts keep their names.
     pub fn leave_destination(&mut self) -> Result<(), StoreError> {
         self.admit()?;
         let Some(destination) = self.manifest.destination.clone() else {
@@ -1516,11 +1517,27 @@ impl DocumentDirectory {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .ok_or_else(|| StoreError::Invalid("the destination has no file name".into()))?;
-        let current = self.ensure_current(true)?.ok_or_else(|| {
-            StoreError::Invalid("the destination changed while it was copied".into())
-        })?;
-        let content = witness::content_of_path(&self.dir.join(&current.file), current.length)?;
-        self.commit_change(self.manifest.without_destination(name, current, content))
+        let current = match &self.manifest.current {
+            Some(current) => current.clone(),
+            None => {
+                let file = format!("r1.{}", self.manifest.ext);
+                let created = self.create_from_destination(&file, true, false)?;
+                let created = created.ok_or_else(|| {
+                    StoreError::Invalid("the destination changed while it was copied".into())
+                })?;
+                self.first_revision(file, created)
+            }
+        };
+        let file = self.dir.join(&current.file);
+        let left = witness::content_of_path(&file, current.length)
+            .map_err(StoreError::from)
+            .and_then(|content| {
+                self.commit_change(self.manifest.without_destination(name, current, content))
+            });
+        if self.manifest.current.is_none() {
+            let _ = fsio::remove(&file);
+        }
+        left
     }
 
     /// Whether this document without a destination holds all of what the file at `source` gave it: the
@@ -1612,20 +1629,25 @@ impl DocumentDirectory {
         self.commit_first(name, created).map(Some)
     }
 
-    /// Makes the file `name`, the destination's bytes, revision 1.
-    fn commit_first(&mut self, name: String, created: Created) -> Result<Revision, StoreError> {
+    /// Revision 1, the destination's bytes in the file `name`.
+    fn first_revision(&self, name: String, created: Created) -> Revision {
         let text_identity = match created.witness {
             None => Some(manifest::mint_text_identity()),
             Some(_) => {
                 manifest::parse_text_identity(self.manifest.destination_text_identity.as_deref())
             }
         };
-        let current = Revision {
+        Revision {
             foreign: created.witness.is_none().then_some(Foreign::Staged),
             witness: created.witness,
             text_identity,
             ..Revision::new(1, name, created.length)
-        };
+        }
+    }
+
+    /// Makes the file `name`, the destination's bytes, revision 1.
+    fn commit_first(&mut self, name: String, created: Created) -> Result<Revision, StoreError> {
+        let current = self.first_revision(name, created);
         let next = Manifest {
             current: Some(current.clone()),
             ..self.manifest.clone()

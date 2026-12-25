@@ -237,6 +237,7 @@ impl Slot {
     fn working_lease(&self, document: &DocumentDirectory) -> Option<store::lease::ReadLease> {
         (document.snapshot().destination.is_none()
             || document.snapshot().needs_publication()
+            || self.unplaced.load(Ordering::Relaxed)
             || self.replaced.load(Ordering::Relaxed))
         .then(|| document.lease_current())
         .flatten()

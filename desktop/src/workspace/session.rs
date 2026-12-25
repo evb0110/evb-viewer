@@ -1749,7 +1749,7 @@ fn claim_with(checkpoints: &Checkpoints, waiting: &Waiting) -> std::io::Result<R
     let root = store.root();
     let mut claim = checkpoints.plan_claim_with(waiting)?;
     // The claim reads the last published destination before a clean private copy is retired.
-    checkpoints.remove_leftovers();
+    checkpoints.remove_leftovers_but(waiting);
     let mut recovered = BTreeMap::new();
     let mut kept_originals = std::mem::take(&mut claim.kept_originals);
     for stored in &claim.windows {
@@ -1773,7 +1773,7 @@ fn claim_with(checkpoints: &Checkpoints, waiting: &Waiting) -> std::io::Result<R
                 continue;
             }
             if recovered.contains_key(directory)
-                || (!checkpoint::holds_unsaved_work(root, directory)
+                || (!waiting.unsaved(root, directory)
                     && !(tab.has_document() && tab.source_ref.is_none()))
             {
                 continue;

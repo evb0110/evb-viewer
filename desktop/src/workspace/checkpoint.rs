@@ -315,9 +315,9 @@ impl Checkpoints {
                 tab.source_ref = manifest.destination;
             }
         }
-        let unsaved = |dir: &str| uncopied.contains(dir) || holds_unsaved_work(root, dir);
+        let unsaved = |dir: &str| uncopied.contains(dir) || waiting.unsaved(root, dir);
         let mut claim = plan(found, &unsaved, |shown| {
-            let (recovered, kept) = self.unshown_settled(shown);
+            let (recovered, kept) = self.unshown_settled(shown, waiting);
             kept_originals = kept;
             recovered
         });
@@ -332,10 +332,6 @@ impl Checkpoints {
     fn keep_waiting(&self, found: &mut [Found], waiting: &Waiting) -> BTreeSet<String> {
         let root = self.store.root();
         let mut holders = waiting.results.clone();
-        for holder in holders.values_mut() {
-            // A copy without changes says no more than the file, and the claim removes it.
-            holder.take_if(|id| waiting.copies.contains(id) && !holds_unsaved_work(root, id));
-        }
         let mut uncopied = BTreeSet::new();
         for (_, stored) in found {
             let Ok(Some(stored)) = stored else { continue };
@@ -363,20 +359,23 @@ impl Checkpoints {
             });
             workspace.not_reopened = Some(left_out).filter(|entries| !entries.is_empty());
             for tab in &mut workspace.tabs {
+                let own = stored.directories.get(&tab.tab_id);
+                // Its own copy goes on, also when the old file is gone.
+                if own.is_some_and(|id| waiting.copies.contains(id)) {
+                    tab.requires_save_as_on_first_save = Some(true);
+                    continue;
+                }
                 let Some(path) = waiting.result(tab.source_ref.as_deref()) else {
                     continue;
                 };
-                let own = stored.directories.get(&tab.tab_id);
-                if let Some(id) = own.filter(|id| !waiting.broken.contains(*id)) {
-                    let manifest = root.join(DOCUMENTS_DIR).join(id).join(MANIFEST_NAME);
-                    if manifest.exists()
-                        && (!waiting.copies.contains(id) || holds_unsaved_work(root, id))
-                    {
-                        if waiting.copies.contains(id) {
-                            tab.requires_save_as_on_first_save = Some(true);
-                        }
-                        continue;
-                    }
+                if let Some(id) = own.filter(|id| !waiting.broken.contains(*id))
+                    && root
+                        .join(DOCUMENTS_DIR)
+                        .join(id)
+                        .join(MANIFEST_NAME)
+                        .exists()
+                {
+                    continue;
                 }
                 let holder = holders.get_mut(&path).unwrap().get_or_insert_with(|| {
                     let id = super::model::new_id("scan-cleanup");
@@ -392,12 +391,17 @@ impl Checkpoints {
         uncopied
     }
 
+    #[cfg(test)]
+    pub fn remove_leftovers(&self) {
+        self.remove_leftovers_but(&Waiting::default());
+    }
+
     /// The document directories a crash left behind that hold nothing to restore: private copies whose
     /// edits were saved or undone, and M18's own decrypted or repaired copies nobody edited, which must
     /// not outlive their session. They go before a start restores anything, while no view holds a
     /// document. A directory without a manifest goes only when every checkpoint was read and none names
-    /// it, as in the old app.
-    pub fn remove_leftovers(&self) {
+    /// it, as in the old app. Nothing that waits for a place of its own goes.
+    pub fn remove_leftovers_but(&self, waiting: &Waiting) {
         let root = self.store.root();
         let found = self.read_all().ok();
         // Keep a Save As receipt until every checkpoint has actually replaced the old
@@ -424,7 +428,7 @@ impl Checkpoints {
             Some(named)
         });
         for id in fsio::list(&root.join(DOCUMENTS_DIR)).unwrap_or_default() {
-            if !manifest::is_store_id(&id) || holds_unsaved_work(root, &id) {
+            if !manifest::is_store_id(&id) || waiting.unsaved(root, &id) {
                 continue;
             }
             let path = root.join(DOCUMENTS_DIR).join(&id).join(MANIFEST_NAME);
@@ -451,10 +455,14 @@ impl Checkpoints {
     /// (`findUnshownUnsavedDirectories`). Only PDFs, as the old app offers them.
     #[cfg(test)]
     pub fn unshown(&self, named: &BTreeSet<String>) -> Vec<Recovered> {
-        self.unshown_settled(named).0
+        self.unshown_settled(named, &Waiting::default()).0
     }
 
-    fn unshown_settled(&self, named: &BTreeSet<String>) -> (Vec<Recovered>, Vec<KeptOriginal>) {
+    fn unshown_settled(
+        &self,
+        named: &BTreeSet<String>,
+        waiting: &Waiting,
+    ) -> (Vec<Recovered>, Vec<KeptOriginal>) {
         let mut found = Vec::new();
         let mut kept_originals = Vec::new();
         let dir = self.store.root().join(DOCUMENTS_DIR);
@@ -478,8 +486,9 @@ impl Checkpoints {
                     continue;
                 }
             };
-            // M18: an open's own copy nobody edited is not offered; `remove_leftovers` takes it.
-            if !manifest.is_dirty() || manifest.is_unedited_prepared_open() {
+            let waits = waiting.copies.contains(&id);
+            // M18: an open's own copy nobody edited is not offered; `remove_leftovers_but` takes it.
+            if !waits && (!manifest.is_dirty() || manifest.is_unedited_prepared_open()) {
                 continue;
             }
             // Settle an unshown publish receipt (for example an unadopted Save As whose tab was
@@ -490,7 +499,7 @@ impl Checkpoints {
                     Ok(mut document) => {
                         kept_originals.extend(document.take_kept_originals());
                         let state = document.state();
-                        if !state.damaged && !state.dirty {
+                        if !waits && !state.damaged && !state.dirty {
                             let _ = document.remove();
                             continue;
                         }
@@ -501,7 +510,8 @@ impl Checkpoints {
             } else {
                 manifest
             };
-            if !manifest.is_dirty() || manifest.is_unedited_prepared_open() || manifest.ext != "pdf"
+            if !waits && (!manifest.is_dirty() || manifest.is_unedited_prepared_open())
+                || manifest.ext != "pdf"
             {
                 continue;
             }
@@ -513,7 +523,7 @@ impl Checkpoints {
                 .exists();
             found.push(Recovered {
                 file_name: recovered_name(&manifest, None),
-                requires_save_as: manifest.destination.is_none() || protected,
+                requires_save_as: manifest.destination.is_none() || protected || waits,
                 source_ref: manifest.destination,
                 directory: id,
             });

@@ -11,9 +11,9 @@ const DIRECTORY: &str = "0add493d-7973-4674-a1be-c98a6be21be4";
 const TAB: &str = "tab-0b7c2d1e-1111-4222-8333-444455556666";
 const NAME: &str = "Book-clean.pdf";
 
-/// What the old app leaves of a result: opened, with unsaved drafts, with changed bytes, and after a
-/// normal quit, which removes its copies.
-const CASES: [&str; 4] = ["open", "drafts", "edit", "quit"];
+/// What the old app leaves of a result: opened, with unsaved drafts, with changed bytes, with a private copy
+/// and no change, and after a normal quit, which removes its copies.
+const CASES: [&str; 5] = ["open", "drafts", "edit", "clean", "quit"];
 
 struct Old {
     _base: tempfile::TempDir,
@@ -66,6 +66,11 @@ fn old(case: &str, in_temp: bool) -> Old {
                 "textIdentity": "ti1:6944d6b6940b4451995aca16508accdb"}]);
             manifest["current"] = json!({"id": 2, "file": "r2.pdf", "length": bytes.len(),
                 "textIdentity": "ti1:48792fb686da44c992f17520fcc2cc33"});
+        }
+        if case == "clean" {
+            std::fs::write(directory.join("r1.pdf"), &bytes).unwrap();
+            manifest["current"] = json!({"id": 1, "file": "r1.pdf", "length": bytes.len(),
+                "witness": fact, "textIdentity": "ti1:6944d6b6940b4451995aca16508accdb"});
         }
         std::fs::write(directory.join("manifest.json"), manifest.to_string()).unwrap();
     }
@@ -342,6 +347,47 @@ fn a_result_that_cannot_be_copied_stays_unsaved_until_it_is() {
     }
 }
 
+/// The old app deletes its file while the store has the only other copy and cannot take it over yet.
+#[test]
+fn the_only_copy_of_a_result_stays_while_it_cannot_be_taken_over() {
+    for shown in [true, false] {
+        let old = old("clean", false);
+        std::fs::remove_file(&old.file).unwrap();
+        if !shown {
+            std::fs::remove_file(old.checkpoint("7aa853d6-14d7-4b9a-a158-b426608d0bca")).unwrap();
+        }
+        for _ in 0..2 {
+            assert_waits(&old, &old.start_without_space(), 1, &format!("{shown}"));
+        }
+        let restore = old.start_without_space();
+        let recovered = restore.recovered.into_values().next().unwrap();
+        let edits = recovered.ok().unwrap().edits;
+        let projection = edits.projection();
+        assert!(projection.requires_save_as && projection.working.is_some());
+        drop(edits);
+        old.assert_unsaved(&old.start(), 1, &format!("{shown}"));
+    }
+}
+
+/// The disk is full after the first commit of the takeover, and then the old app deletes its file.
+#[test]
+fn a_takeover_is_one_commit() {
+    let old = old("open", false);
+    let mut first = true;
+    hooks::on("commit", move || {
+        if std::mem::take(&mut first) {
+            return Ok(());
+        }
+        Err(std::io::Error::other("the disk is full"))
+    });
+    old.start();
+    hooks::clear();
+    std::fs::remove_file(&old.file).unwrap();
+    for _ in 0..2 {
+        old.assert_unsaved(&old.start_without_space(), 1, "one commit");
+    }
+}
+
 #[test]
 fn two_views_and_the_list_of_files_not_reopened_wait_for_one_copy() {
     for case in ["open", "drafts", "quit"] {
@@ -451,6 +497,7 @@ fn closing_a_taken_over_scan_cleanup_result_asks_and_save_as_writes_it(
         ("quit", true),
         ("open", false),
         ("edit", false),
+        ("clean", false),
         ("quit", false),
     ] {
         let old = old(case, false);
@@ -461,6 +508,9 @@ fn closing_a_taken_over_scan_cleanup_result_asks_and_save_as_writes_it(
         };
         let (_, recovered) = restore.recovered.into_iter().next().expect("a document");
         let recovered = recovered.ok().unwrap();
+        if case == "clean" {
+            std::fs::remove_file(&old.file).unwrap();
+        }
         let shared = cx.update(|cx| {
             let options = test_session(cx);
             let doc = document::recovered(recovered.source, recovered.edits, recovered.notes, cx);

@@ -14,7 +14,7 @@ use crate::{
         kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, Manifest},
     },
-    workspace::checkpoint::{Checkpoints, Stored},
+    workspace::checkpoint::{Checkpoints, Stored, holds_unsaved_work},
 };
 use serde_json::Value;
 use std::{
@@ -86,13 +86,19 @@ fn stays(what: &str, error: &dyn std::fmt::Display) {
 pub struct Waiting {
     /// Each result, with the document that holds it where only the checkpoint could not be written.
     pub results: BTreeMap<PathBuf, Option<String>>,
-    /// The copies of the store that still name the result as the file they save to.
+    /// The copies of the store that still name the result as the file they save to. The store itself sees
+    /// no change in one, though it can hold the only bytes.
     pub copies: BTreeSet<String>,
     /// Documents without the bytes of the result their tab shows.
     pub broken: BTreeSet<String>,
 }
 
 impl Waiting {
+    /// Whether the document `id` holds work that nothing else holds. This alone decides what a start keeps.
+    pub fn unsaved(&self, root: &Path, id: &str) -> bool {
+        self.copies.contains(id) || holds_unsaved_work(root, id)
+    }
+
     /// The key in `results` of the file a tab names.
     pub fn result(&self, source: Option<&str>) -> Option<PathBuf> {
         let path = Path::new(source?).canonicalize().ok()?;
@@ -180,10 +186,16 @@ impl Takeover<'_> {
                         Err(error) => stays("an open scan cleanup result", &error),
                     }
                 }
-                let place = manifest_of(self.store, &id).and_then(|found| found.destination);
-                if place.is_some_and(|place| result(Path::new(&place), &self.roots).is_some()) {
+                let Some(copy) = manifest_of(self.store, &id) else {
+                    continue;
+                };
+                let place = copy.destination.as_deref().map(Path::new);
+                if place.is_some_and(|place| result(place, &self.roots).is_some()) {
                     self.wait(&path, None);
-                    self.done.waiting.copies.insert(id);
+                    // Without the old file, an open that kept no bytes and no edits holds nothing.
+                    if copy.current.is_some() || copy.is_dirty() || path.is_file() {
+                        self.done.waiting.copies.insert(id);
+                    }
                 }
             }
         }
