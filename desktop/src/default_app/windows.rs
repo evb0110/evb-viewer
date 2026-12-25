@@ -114,33 +114,26 @@ fn windows_paths_equal(a: &Path, b: &Path) -> bool {
     normalize_windows_path(a) == normalize_windows_path(b)
 }
 
-fn is_installed_exe(current_exe: &Path) -> bool {
-    let has_registered_app = read_reg_string(
-        HKEY_CURRENT_USER,
-        REGISTERED_APPLICATIONS_KEY,
-        Some(REGISTERED_APP_NAME),
-    )
-    .or_else(|| {
-        read_reg_string(
-            HKEY_LOCAL_MACHINE,
-            REGISTERED_APPLICATIONS_KEY,
-            Some(REGISTERED_APP_NAME),
-        )
+/// The two places a setup can register the app in, each with the name Windows
+/// Settings knows it by: for this account only, or for the whole computer.
+const SCOPES: [(HKEY, &str); 2] = [
+    (HKEY_CURRENT_USER, "registeredAppUser"),
+    (HKEY_LOCAL_MACHINE, "registeredAppMachine"),
+];
+
+/// The scope whose registration opens `current_exe`. Another copy may be
+/// registered in the other one, so both values must come from the same place.
+fn registered_scope<S>(
+    scopes: impl IntoIterator<Item = (HKEY, S)>,
+    current_exe: &Path,
+) -> Option<S> {
+    let command_key = format!(r"Software\Classes\{}\shell\open\command", FILE_TYPES[0].1);
+    scopes.into_iter().find_map(|(root, scope)| {
+        read_reg_string(root, REGISTERED_APPLICATIONS_KEY, Some(REGISTERED_APP_NAME))?;
+        let command = read_reg_string(root, &command_key, None)?;
+        let exe = parse_command_executable(&command)?;
+        windows_paths_equal(Path::new(exe), current_exe).then_some(scope)
     })
-    .is_some();
-    if !has_registered_app {
-        return false;
-    }
-    let key = format!(r"Software\Classes\{}\shell\open\command", FILE_TYPES[0].1);
-    let command = read_reg_string(HKEY_CURRENT_USER, &key, None)
-        .or_else(|| read_reg_string(HKEY_LOCAL_MACHINE, &key, None));
-    let Some(command) = command else {
-        return false;
-    };
-    let Some(exe) = parse_command_executable(&command) else {
-        return false;
-    };
-    windows_paths_equal(Path::new(exe), current_exe)
 }
 
 fn assoc_query_string(assoc_str: ASSOCSTR, ext: &str) -> Option<String> {
@@ -175,7 +168,7 @@ pub(super) fn status() -> Status {
     let Ok(current_exe) = env::current_exe() else {
         return Status::Unknown;
     };
-    if !is_installed_exe(&current_exe) {
+    if registered_scope(SCOPES, &current_exe).is_none() {
         return Status::Unknown;
     }
     for &(ext, expected_progid) in FILE_TYPES {
@@ -205,11 +198,11 @@ pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
     let Ok(current_exe) = env::current_exe() else {
         return Err("cannot determine current executable".to_owned());
     };
-    if !is_installed_exe(&current_exe) {
+    let Some(scope) = registered_scope(SCOPES, &current_exe) else {
         return Err(format!(
             "{REGISTERED_APP_NAME} is not registered in Windows Default Apps"
         ));
-    }
+    };
     // SAFETY: Initializing STA COM on this worker thread for the Shell protocol handler.
     let com_hr = unsafe {
         CoInitializeEx(
@@ -221,7 +214,7 @@ pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
 
     let verb = wide("open");
     let uri = wide(&format!(
-        "ms-settings:defaultapps?registeredAppUser={}",
+        "ms-settings:defaultapps?{scope}={}",
         REGISTERED_APP_NAME.replace(' ', "%20")
     ));
     // SAFETY: Both strings are NUL-terminated and live through the ShellExecuteW call.
@@ -247,6 +240,105 @@ pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::Registry::{
+        KEY_ALL_ACCESS, REG_OPTION_VOLATILE, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
+    };
+
+    /// Stands in for one of the two registry roots.
+    struct Scratch(HKEY, Vec<u16>);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let path = format!(r"Software\EvbDefaultAppTest-{}-{name}", std::process::id());
+            Self(create(HKEY_CURRENT_USER, &path), wide(&path))
+        }
+
+        fn register(&self, exe: &str) {
+            set(
+                self.0,
+                REGISTERED_APPLICATIONS_KEY,
+                REGISTERED_APP_NAME,
+                "Capabilities",
+            );
+            let key = format!(r"Software\Classes\{}\shell\open\command", FILE_TYPES[0].1);
+            set(self.0, &key, "", &format!("\"{exe}\" \"%1\""));
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // SAFETY: The key is ours and its name is NUL-terminated.
+            unsafe {
+                RegCloseKey(self.0);
+                RegDeleteTreeW(HKEY_CURRENT_USER, self.1.as_ptr());
+            }
+        }
+    }
+
+    fn create(root: HKEY, path: &str) -> HKEY {
+        let mut key: HKEY = null_mut();
+        // SAFETY: The name is NUL-terminated and `key` outlives the call.
+        let status = unsafe {
+            RegCreateKeyExW(
+                root,
+                wide(path).as_ptr(),
+                0,
+                null(),
+                REG_OPTION_VOLATILE,
+                KEY_ALL_ACCESS,
+                null(),
+                &mut key,
+                null_mut(),
+            )
+        };
+        assert_eq!(status, ERROR_SUCCESS);
+        key
+    }
+
+    fn set(root: HKEY, path: &str, name: &str, text: &str) {
+        let key = create(root, path);
+        let data = wide(text);
+        // SAFETY: Both buffers are NUL-terminated and outlive the call.
+        let status = unsafe {
+            let bytes = data.len() as u32 * 2;
+            RegSetValueExW(
+                key,
+                wide(name).as_ptr(),
+                0,
+                REG_SZ,
+                data.as_ptr().cast(),
+                bytes,
+            )
+        };
+        // SAFETY: `create` opened the key.
+        unsafe { RegCloseKey(key) };
+        assert_eq!(status, ERROR_SUCCESS);
+    }
+
+    #[test]
+    fn settings_open_for_the_scope_that_registered_this_copy() {
+        let own = r"C:\Program Files\EVB Viewer\EVB Viewer.exe";
+        let other = r"C:\Users\example\AppData\Local\Programs\EVB Viewer\EVB Viewer.exe";
+        for (name, user, machine, expected) in [
+            ("neither", None, None, None),
+            ("user", Some(own), None, Some("user")),
+            ("machine", None, Some(own), Some("machine")),
+            ("older-user-copy", Some(other), Some(own), Some("machine")),
+            ("portable", Some(other), Some(other), None),
+        ] {
+            let scopes = ["user", "machine"].map(|scope| Scratch::new(&format!("{name}-{scope}")));
+            for (scope, exe) in scopes.iter().zip([user, machine]) {
+                if let Some(exe) = exe {
+                    scope.register(exe);
+                }
+            }
+            let found = registered_scope(
+                [(scopes[0].0, "user"), (scopes[1].0, "machine")],
+                Path::new(own),
+            );
+            assert_eq!(found, expected, "{name}");
+        }
+    }
 
     #[test]
     fn parses_quoted_and_unquoted_windows_open_commands() {
