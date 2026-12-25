@@ -1,6 +1,6 @@
 //! Use lopdf's object serializer with a streaming xref table. Holding an
 //! entire lopdf Document would retain every compressed page until save_to.
-use super::layers::Page;
+use super::{layers::Page, DrawnFont, DrawnText};
 use crate::{DjVuBookmark, Document, Error, Result};
 use lopdf::{dictionary, text_string, Dictionary, Object, ObjectId, Stream, Writer};
 use std::{
@@ -61,6 +61,8 @@ pub(super) struct Pdf<W> {
     offsets: Vec<u64>,
     pages: Vec<Object>,
     targets: BTreeMap<usize, ObjectId>,
+    /// The fonts already written, by key.
+    fonts: BTreeMap<Vec<u8>, ObjectId>,
     outline_nodes: usize,
     title_chars: usize,
 }
@@ -80,6 +82,7 @@ impl<W: Write> Pdf<W> {
             offsets: vec![0, 0],
             pages: Vec::new(),
             targets: BTreeMap::new(),
+            fonts: BTreeMap::new(),
             outline_nodes: 0,
             title_chars: 0,
         })
@@ -105,7 +108,24 @@ impl<W: Write> Pdf<W> {
         Ok(id)
     }
 
-    pub fn page(&mut self, number: usize, page: Page) -> Result<()> {
+    fn font(&mut self, font: DrawnFont) -> Result<ObjectId> {
+        if let Some(&id) = self.fonts.get(&font.key) {
+            return Ok(id);
+        }
+        let objects = font.objects.objects;
+        let ids: BTreeMap<_, _> = objects.keys().map(|&id| (id, self.reserve())).collect();
+        for (id, mut object) in objects {
+            relink(&mut object, &ids);
+            self.put(ids[&id], object)?;
+        }
+        let root = *ids
+            .get(&font.root)
+            .ok_or(Error::Invalid("Missing text font"))?;
+        self.fonts.insert(font.key, root);
+        Ok(root)
+    }
+
+    pub fn page(&mut self, number: usize, page: Page, text: Option<DrawnText>) -> Result<()> {
         let [w, h] = page.points;
         let mut images = Dictionary::new();
         let mut content = format!("q\n{w} 0 0 {h} 0 0 cm\n0 g\n");
@@ -131,12 +151,27 @@ impl<W: Write> Pdf<W> {
             content.push_str(&format!("/{name} Do\n"));
         }
         content.push_str("Q\n");
-        let contents = self.add(Stream::new(Dictionary::new(), content.into_bytes()))?;
+        let mut resources = dictionary! { "XObject" => images };
+        let image = self.add(Stream::new(Dictionary::new(), content.into_bytes()))?;
+        let mut contents = Object::Reference(image);
+        // The text comes first, as in the pages the engine recognizes. It is invisible either way.
+        if let Some(text) = text {
+            let mut fonts = Dictionary::new();
+            for mut font in text.fonts {
+                let name = std::mem::take(&mut font.name);
+                fonts.set(name, self.font(font)?);
+            }
+            resources.set("Font", fonts);
+            let mut stream = Stream::new(Dictionary::new(), text.content);
+            // Failure leaves the stream as it was.
+            let _ = stream.compress();
+            contents = vec![Object::Reference(self.add(stream)?), contents].into();
+        }
         let id = self.add(dictionary! {
             "Type" => "Page",
             "Parent" => PAGES,
             "MediaBox" => vec![0.into(), 0.into(), w.into(), h.into()],
-            "Resources" => dictionary! { "XObject" => images },
+            "Resources" => resources,
             "Contents" => contents,
         })?;
         self.pages.push(id.into());
@@ -274,6 +309,24 @@ impl<W: Write> Pdf<W> {
         writeln!(self.dst, "\nstartxref\n{xref}\n%%EOF")?;
         self.dst.flush()?;
         Ok(())
+    }
+}
+
+/// Moves an object's references to the numbers its document has here.
+fn relink(object: &mut Object, ids: &BTreeMap<ObjectId, ObjectId>) {
+    match object {
+        Object::Reference(id) => {
+            if let Some(&moved) = ids.get(id) {
+                *id = moved;
+            }
+        }
+        Object::Array(items) => items.iter_mut().for_each(|item| relink(item, ids)),
+        Object::Dictionary(dict) => dict.iter_mut().for_each(|(_, item)| relink(item, ids)),
+        Object::Stream(stream) => stream
+            .dict
+            .iter_mut()
+            .for_each(|(_, item)| relink(item, ids)),
+        _ => {}
     }
 }
 

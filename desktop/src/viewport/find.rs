@@ -29,7 +29,7 @@ use gpui::{
     MouseButton, ParentElement, Role, ScrollHandle, Styled, Window, div, prelude::*, px, svg,
 };
 use serde_json::json;
-use std::time::Instant;
+use std::{cell::Cell, time::Instant};
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -203,7 +203,6 @@ pub(super) mod tests {
     fn a_djvu_match_far_down_a_page_is_scrolled_into_view(cx: &mut gpui::TestAppContext) {
         use crate::engine::{DjvuDocument, DjvuPageSize};
         use serde_json::json;
-        use std::collections::BTreeSet;
         for (continuous, rotation, wide) in [
             (true, 0, false),
             (false, 0, false),
@@ -283,17 +282,13 @@ pub(super) mod tests {
                 cx.update(|_, cx| {
                     view.update(cx, |viewer, cx| {
                         let page = viewer.found().unwrap().results[select].page_number;
-                        let super::Source::Djvu(djvu) =
-                            &mut viewer.document.as_mut().unwrap().source
-                        else {
-                            unreachable!()
-                        };
-                        if djvu.zone_request(1, &BTreeSet::from([page])).is_some() {
-                            djvu.receive_zones(
-                                1,
-                                Some(&json!({"text": "hit hit",
+                        let text = &mut viewer.document.as_mut().unwrap().text;
+                        if !text.settled(page as usize) {
+                            text.answer_djvu_for_test(
+                                page as usize,
+                                json!({"text": "hit hit",
                                     "pageWidth": raw.0, "pageHeight": raw.1,
-                                    "zones": [zone(head), zone(foot)]})),
+                                    "zones": [zone(head), zone(foot)]}),
                             );
                         }
                         cx.notify();
@@ -1065,23 +1060,6 @@ impl Found {
     }
 }
 
-/// A DjVu match's quads in its page's upright pixels.
-fn djvu_quads(
-    view: &crate::viewport_djvu::Djvu,
-    pages: &[crate::layout::PageBox],
-    hit: &Hit,
-) -> Option<crate::viewport_djvu::Quads> {
-    let [.., width, height] = pages
-        .get((hit.page_number as usize).checked_sub(1)?)?
-        .view_box;
-    view.mark_quads(
-        hit.page_number,
-        (hit.start_offset, hit.end_offset),
-        &hit.excerpt.matched,
-        (width, height),
-    )
-}
-
 /// Focus targets of the panel, kept across renders.
 pub(super) struct Focuses {
     pub list: FocusHandle,
@@ -1094,6 +1072,9 @@ pub(super) struct Focuses {
     pub options: [FocusHandle; 3],
     action: FocusHandle,
     pub scroll: ScrollHandle,
+    /// The interface scale of the drawn matches. A search answers without a window, when the current
+    /// scale can be that of another one.
+    pub rows_scale: Cell<f32>,
 }
 
 impl Focuses {
@@ -1107,6 +1088,7 @@ impl Focuses {
             options: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
             action: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
+            rows_scale: Cell::new(1.0),
         }
     }
 }
@@ -1525,7 +1507,7 @@ impl Viewer {
         self.wheel.fence();
         // The painted match moved: the next rest reports it.
         self.rested = false;
-        self.reveal_rows(cx, |row, _| row == Row::Hit(index));
+        self.reveal_rows(|row, _| row == Row::Hit(index));
         self.record(
             json!({"event": "search-current", "index": index, "ordinal": ordinal,
             "page": page}),
@@ -1631,49 +1613,6 @@ impl Viewer {
             .collect()
     }
 
-    /// Placed DjVu pages with a match in the result window: their zones
-    /// are read for painting.
-    pub(super) fn djvu_mark_pages(&self) -> std::collections::BTreeSet<u32> {
-        let (Some(found), Some(document)) = (self.found(), self.document.as_ref()) else {
-            return Default::default();
-        };
-        let Source::Djvu(view) = &document.source else {
-            return Default::default();
-        };
-        if found.document != document.id {
-            return Default::default();
-        }
-        found
-            .results
-            .iter()
-            .map(|hit| hit.page_number)
-            .filter(|page| view.places.contains_key(page))
-            .collect()
-    }
-
-    /// The DjVu matches to paint: page, page-space quads, current.
-    pub(super) fn djvu_marks(
-        &self,
-        view: &crate::viewport_djvu::Djvu,
-    ) -> Vec<(u32, crate::viewport_djvu::Quads, bool)> {
-        let (Some(found), Some(document)) = (self.found(), self.document.as_ref()) else {
-            return Vec::new();
-        };
-        if found.document != document.id {
-            return Vec::new();
-        }
-        found
-            .results
-            .iter()
-            .enumerate()
-            .filter(|(_, hit)| view.places.contains_key(&hit.page_number))
-            .filter_map(|(index, hit)| {
-                let quads = djvu_quads(view, &document.pages, hit)?;
-                Some((hit.page_number, quads, found.current == Some(index)))
-            })
-            .collect()
-    }
-
     /// The current match and its window rectangle, for the lanes' log.
     pub(super) fn current_mark_json(&self) -> serde_json::Value {
         let Some(found) = self.found() else {
@@ -1683,16 +1622,7 @@ impl Viewer {
             return serde_json::Value::Null;
         };
         let hit = mark.hit;
-        let rect = self.document.as_ref().and_then(|d| match &d.source {
-            Source::Pdf(_) => d.text.mark_rect(&mark),
-            Source::Djvu(view) => self
-                .djvu_marks(view)
-                .into_iter()
-                .find(|(page, _, current)| *current && *page == hit.page_number)
-                .and_then(|(page, quads, _)| {
-                    crate::selection::layer::window_rect(view.places[&page], &quads)
-                }),
-        });
+        let rect = self.document.as_ref().and_then(|d| d.text.mark_rect(&mark));
         json!({"ordinal": hit.match_index, "page": hit.page_number, "matched": hit.excerpt.matched,
             "rect": rect, "index": found.current, "windowFirst": found.results[0].match_index,
             "windowLen": found.results.len()})
@@ -1721,17 +1651,10 @@ impl Viewer {
             return false;
         };
         // Either source waits for the page's text before it can be located.
-        let located = match &document.source {
-            Source::Pdf(_) if document.text.settled(page) => document.text.mark_fraction(&mark),
-            Source::Djvu(view) if view.settled(mark.hit.page_number) => {
-                let Some(&place) = view.places.get(&mark.hit.page_number) else {
-                    return false;
-                };
-                djvu_quads(view, &document.pages, mark.hit)
-                    .and_then(|quads| crate::selection::layer::quads_fraction(place, &quads))
-            }
-            _ => return false,
-        };
+        if !document.text.settled(page) {
+            return false;
+        }
+        let located = document.text.mark_fraction(&mark);
         if located.is_none()
             && matches!(&document.source, Source::Pdf(_))
             && found.visuals.waiting(mark.hit.page_number)
@@ -1868,10 +1791,7 @@ impl Viewer {
                 if let Some(found) = self.found_mut() {
                     found.header = Some(page);
                 }
-                self.reveal_rows(
-                    cx,
-                    |row, _| matches!(row, Row::Page { page: p, .. } if p == page),
-                );
+                self.reveal_rows(|row, _| matches!(row, Row::Page { page: p, .. } if p == page));
                 cx.notify();
             }
         }
