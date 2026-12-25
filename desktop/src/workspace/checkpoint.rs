@@ -24,6 +24,7 @@ use crate::{
         Store,
         directory::DocumentDirectory,
         fsio,
+        installed::next,
         kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
     },
@@ -139,6 +140,10 @@ pub struct Stored {
 }
 
 impl Stored {
+    pub fn has_document(&self) -> bool {
+        !self.directories.is_empty() || self.workspace.tabs.iter().any(TabState::has_document)
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let tabs: serde_json::Map<String, Value> = self
             .directories
@@ -183,6 +188,26 @@ impl Stored {
 
 /// One checkpoint file read back: `Err` when it cannot be read, `Ok(None)` when it holds no window.
 pub type Found = (String, Result<Option<Stored>, String>);
+
+/// Every window's checkpoint in a store. A crashed write's temporary file is no checkpoint.
+pub fn read_all(root: &Path) -> io::Result<Vec<Found>> {
+    let dir = root.join(WORKSPACES_DIR);
+    let mut found = Vec::new();
+    for name in fsio::list(&dir)? {
+        let Some(window) = name
+            .strip_suffix(SUFFIX)
+            .filter(|id| manifest::is_store_id(id))
+        else {
+            continue;
+        };
+        let read = fs::read(dir.join(&name))
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| Stored::decode(&bytes));
+        found.push((window.to_owned(), read));
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(found)
+}
 
 /// A store root's `workspaces/` folder.
 #[derive(Clone)]
@@ -241,31 +266,39 @@ impl Checkpoints {
         fsio::write_atomic(&self.path(window)?, &stored.encode())
     }
 
+    /// The user closed this window.
     pub fn remove(&self, window: &str) -> io::Result<()> {
-        match fs::remove_file(self.path(window)?) {
+        let path = self.path(window)?;
+        next::let_go(
+            self.store.root(),
+            WORKSPACES_DIR,
+            &format!("{window}{SUFFIX}"),
+        );
+        Self::delete(&path)
+    }
+
+    /// The windows `heirs`, whose checkpoints are on disk, hold the tabs of this one now.
+    pub fn hand_over(&self, window: &str, heirs: &[String]) -> io::Result<()> {
+        let path = self.path(window)?;
+        let heirs: Vec<_> = heirs.iter().map(|id| format!("{id}{SUFFIX}")).collect();
+        next::hand_over(self.store.root(), &format!("{window}{SUFFIX}"), &heirs);
+        Self::delete(&path)
+    }
+
+    /// Removes a checkpoint that a start could not use, without saying what became of its window.
+    pub fn discard(&self, window: &str) -> io::Result<()> {
+        Self::delete(&self.path(window)?)
+    }
+
+    fn delete(path: &Path) -> io::Result<()> {
+        match fs::remove_file(path) {
             Err(error) if !fsio::is_missing(&error) => Err(error),
             _ => Ok(()),
         }
     }
 
-    /// Every window's checkpoint. A crashed write's temporary file is no checkpoint.
     pub fn read_all(&self) -> io::Result<Vec<Found>> {
-        let dir = self.store.root().join(WORKSPACES_DIR);
-        let mut found = Vec::new();
-        for name in fsio::list(&dir)? {
-            let Some(window) = name
-                .strip_suffix(SUFFIX)
-                .filter(|id| manifest::is_store_id(id))
-            else {
-                continue;
-            };
-            let read = fs::read(dir.join(&name))
-                .map_err(|error| error.to_string())
-                .and_then(|bytes| Stored::decode(&bytes));
-            found.push((window.to_owned(), read));
-        }
-        found.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(found)
+        read_all(self.store.root())
     }
 
     #[cfg(test)]
@@ -504,7 +537,7 @@ impl Checkpoints {
                         kept_originals.extend(document.take_kept_originals());
                         let state = document.state();
                         if !waits && !state.damaged && !state.dirty {
-                            let _ = document.remove();
+                            let _ = document.clean_up();
                             continue;
                         }
                         document.snapshot().clone()
@@ -572,6 +605,8 @@ pub struct Claim {
     pub windows: Vec<Stored>,
     /// Checkpoints the claim consumed; removed once the new ones are written.
     pub taken: Vec<String>,
+    /// For each of those that held a window, the places in `windows` of the ones its tabs are in now.
+    pub heirs: BTreeMap<String, Vec<usize>>,
     /// Checkpoints kept as they are because they cannot be read.
     pub unreadable: Vec<String>,
     /// Kept-original copies produced while settling pending publish receipts for unshown directories.
@@ -621,9 +656,12 @@ fn plan(
 ) -> Claim {
     let mut claim = Claim::default();
     let mut windows = Vec::new();
+    let mut held = BTreeMap::<String, BTreeSet<String>>::new();
     for (owner, read) in found {
         match read {
             Ok(Some(stored)) => {
+                let tabs = stored.workspace.tabs.iter();
+                held.insert(owner.clone(), tabs.map(|tab| tab.tab_id.clone()).collect());
                 windows.push(stored);
                 claim.taken.push(owner);
             }
@@ -782,6 +820,18 @@ fn plan(
             });
         }
     }
+    claim.heirs = held
+        .into_iter()
+        .map(|(owner, held)| {
+            let has_one = |stored: &Stored| {
+                let mut tabs = stored.workspace.tabs.iter();
+                tabs.any(|tab| held.contains(&tab.tab_id))
+            };
+            let places = windows.iter().enumerate();
+            let heirs = places.filter(|(_, stored)| has_one(stored));
+            (owner, heirs.map(|(place, _)| place).collect())
+        })
+        .collect();
     claim.windows = windows;
     claim
 }
@@ -928,6 +978,8 @@ mod tests {
             "the destination held only the uncommitted copy"
         );
         assert_eq!(claim.taken, ["w-source", "w-dest"]);
+        assert_eq!(claim.heirs["w-source"], [0]);
+        assert_eq!(claim.heirs["w-dest"], [0]);
         // Crash after the source dropped it, before the destination cleared the mark.
         let committed = window(1, &[("tab-s", None, None)]);
         let claim = plan(

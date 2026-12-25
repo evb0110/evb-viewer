@@ -62,6 +62,8 @@ enum Job {
     },
     Remove {
         window: String,
+        /// The window its last tab went to.
+        heir: String,
         tag: &'static str,
     },
     /// Answers once every job queued before it is done: true when every open window's last write succeeded.
@@ -122,10 +124,10 @@ impl Writer {
                             let _ = done.send(unwritten.lock().unwrap().is_empty());
                             continue;
                         }
-                        Job::Remove { window, tag } => {
+                        Job::Remove { window, heir, tag } => {
                             let _closed = shut.lock().unwrap();
                             unwritten.lock().unwrap().remove(&window);
-                            if let Err(error) = store.remove(&window) {
+                            if let Err(error) = store.hand_over(&window, &[heir]) {
                                 stderr_line!(
                                     "evb-viewer-next: cannot remove a workspace checkpoint: {error}"
                                 );
@@ -298,6 +300,7 @@ pub struct Session {
     held: Vec<(String, Vec<PathBuf>)>,
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
+    next_import: Option<crate::store::installed::next::Notice>,
     pub options: Options,
     pub size: Option<(f32, f32)>,
 }
@@ -357,6 +360,7 @@ pub fn install(
         combining: None,
         held: Vec::new(),
         stable_import: None,
+        next_import: None,
         options,
         size,
     });
@@ -393,6 +397,10 @@ pub fn has_closed_tabs(cx: &App) -> bool {
 /// Records the synchronous Stable-to-Next profile import outcome for startup notice delivery.
 pub fn set_stable_import(outcome: crate::stable_import::SyncOutcome, cx: &mut App) {
     cx.global_mut::<Session>().stable_import = Some(outcome);
+}
+
+pub fn set_next_import(notice: crate::store::installed::next::Notice, cx: &mut App) {
+    cx.global_mut::<Session>().next_import = Some(notice);
 }
 
 /// Calls `callback` once the start-up claim has inspected the session; at once when it already has.
@@ -559,12 +567,13 @@ pub fn retire_checkpoint(window: &str, cx: &App) {
 }
 
 /// As `retire_checkpoint`, in order after the writes already queued: the source of a move whose last tab
-/// left. `tag` names a crash drill point.
-pub fn retire_checkpoint_tagged(window: &str, tag: &'static str, cx: &App) {
+/// left for `heir`. `tag` names a crash drill point.
+pub fn retire_checkpoint_tagged(window: &str, heir: String, tag: &'static str, cx: &App) {
     if let Some(writer) = &cx.global::<Session>().writer {
         writer.closed.lock().unwrap().insert(window.to_owned());
         let _ = writer.sender.send(Job::Remove {
             window: window.to_owned(),
+            heir,
             tag,
         });
     }
@@ -2297,6 +2306,7 @@ pub async fn start(
         }
     }
     finish_stable_import(cx);
+    cx.update(finish_next_import);
     empty_start
 }
 
@@ -2349,6 +2359,47 @@ fn finish_stable_import(cx: &mut AsyncApp) {
     });
 }
 
+fn finish_next_import(cx: &mut App) {
+    let Some(notice) = cx.global_mut::<Session>().next_import.take() else {
+        return;
+    };
+    tell_about_next(notice, cx);
+}
+
+/// Once there is a window to tell it in.
+pub fn tell_about_next_app(notice: crate::store::installed::next::Notice, cx: &mut App) {
+    on_session_inspected(move |_, cx| tell_about_next(notice, cx), cx);
+}
+
+fn tell_about_next(notice: crate::store::installed::next::Notice, cx: &mut App) {
+    use crate::store::installed::next::{self, Notice};
+    let told = notice.clone();
+    let shown = front(cx)
+        .or_else(|| workspaces(cx).into_iter().next())
+        .is_some_and(|handle| {
+            handle
+                .update(cx, |workspace, _, cx| {
+                    workspace.show_next_import_notice(notice, cx);
+                })
+                .is_ok()
+        });
+    if shown && let Some(profile) = profile(cx) {
+        cx.background_executor()
+            .spawn(async move {
+                match told {
+                    Notice::Moved(_) => next::acknowledge(&profile),
+                    Notice::AppKept(folder) => next::acknowledge_kept_app(&profile, &folder),
+                    Notice::Later
+                    | Notice::Full
+                    | Notice::Shared(_)
+                    | Notice::Linked(_)
+                    | Notice::Unfinished(_) => {}
+                }
+            })
+            .detach();
+    }
+}
+
 /// A working copy the predecessor decrypted says so in its tab only, not in its manifest.
 fn restore_protection(
     windows: &[Stored],
@@ -2381,6 +2432,12 @@ fn restore_windows(
     let mut shared: BTreeMap<String, Entity<SharedDocument>> = BTreeMap::new();
     let mut lost = false;
     let mut notices = BTreeMap::new();
+    let documents = cx
+        .global::<Session>()
+        .store
+        .as_ref()
+        .map(|store| store.root().join(crate::store::manifest::DOCUMENTS_DIR))
+        .unwrap_or_default();
     for (directory, result) in recovered {
         match result {
             Ok(recovered) => {
@@ -2401,13 +2458,14 @@ fn restore_windows(
                     cx,
                 );
                 lost = true;
-                notices.insert(
-                    directory,
-                    match error {
-                        Unrecovered::OtherPages => "errors.workspace.changesDoNotFitDescription",
-                        Unrecovered::Failed(_) => "errors.workspace.workingCopyLostDescription",
-                    },
-                );
+                let notice = match error {
+                    Unrecovered::OtherPages => "errors.workspace.changesDoNotFitDescription",
+                    Unrecovered::Failed(_) if documents.join(&directory).is_dir() => {
+                        "errors.workspace.unsavedWorkKeptDescription"
+                    }
+                    Unrecovered::Failed(_) => "errors.workspace.workingCopyLostDescription",
+                };
+                notices.insert(directory, notice);
             }
         }
     }
@@ -2427,8 +2485,9 @@ fn restore_windows(
             windows_ready: false,
         });
     }
+    let mut ids = Vec::with_capacity(claim.windows.len());
     for stored in claim.windows {
-        let seeds = window::seeds(&stored, &shared, &notices, cx);
+        let seeds = window::seeds(&stored, &shared, &notices, &documents, cx);
         log(
             json!({"event": "restore-window", "tabs": seeds.len(),
             "notReopened": stored.workspace.not_reopened.as_ref().map_or(0, Vec::len)}),
@@ -2436,6 +2495,7 @@ fn restore_windows(
         );
         // The window's own checkpoint, marked restoring, is durable before the claimed ones go.
         let id = super::model::new_id("window");
+        ids.push(id.clone());
         let mut marked = stored.clone();
         marked.workspace.restoring = true;
         if let Err(error) = checkpoints.write(&id, &marked) {
@@ -2456,7 +2516,14 @@ fn restore_windows(
         return windows;
     }
     for owner in claim.taken {
-        if let Err(error) = checkpoints.remove(&owner) {
+        let removed = match claim.heirs.get(&owner) {
+            Some(heirs) => {
+                let heirs: Vec<_> = heirs.iter().map(|place| ids[*place].clone()).collect();
+                checkpoints.hand_over(&owner, &heirs)
+            }
+            None => checkpoints.discard(&owner),
+        };
+        if let Err(error) = removed {
             stderr_line!("evb-viewer-next: cannot remove a claimed checkpoint: {error}");
         }
     }

@@ -2348,6 +2348,9 @@ export default {
         downloadingDescription: 'Downloading {version}: {percent}%',
         readyTitle: 'Update ready to install',
         readyDescription: 'Version {version} has been downloaded. Restart now to install it.',
+        successorDescription: 'Download EVB Viewer. It takes over your open documents, unsaved changes, whiteboards and settings.',
+        successorReadyDescription: 'EVB Viewer opens with all your work and replaces EVB Viewer Next.',
+        successorOccupied: 'EVB Viewer is open. Close it and try again.',
         upToDateTitle: 'You are up to date',
         upToDateDescription: 'You already have the latest version ({version}).',
         noNewerVersionTitle: 'No newer version available',
@@ -2688,6 +2691,7 @@ export default {
             documentLeftOut: 'One document from an earlier session could not be brought over. Its files are kept in {path}.',
             changesLeftOut: 'Some unsaved changes could not be read. The others are open, and a full copy is kept in {path}.',
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
+            storeLeftOut: 'Work from an earlier session is also in a second place, which the app did not open. It is kept in {path}.',
             folderLeftOut: 'Some recovery data from earlier sessions could not be read. It is kept in {path}.',
             protectionLeftOut:
                 'The record that protects a signed file was damaged. EVB Viewer will ask for a new file when you save that document. The record is kept in {path}.',
@@ -2700,6 +2704,9 @@ export default {
                 '{fileName} is damaged or incomplete. A repaired copy is open, and pages may be missing from it. Save it under a new name; the original file stays as it is.',
             documentNotReopenedDescription:
                 '{fileName} stopped the viewer while it was opening, so it was not reopened. You can open it again from Recent Files.',
+            unsavedWorkKeptDescription:
+                'The unsaved changes to {fileName} could not be opened. They were not deleted. They are kept in {path}, and the app tries again at the next start.',
+            openedAsLastSaved: 'The document opened as last saved.',
             workingCopyLostTitle: 'Unsaved changes not found',
             workingCopyLostDescription:
                 'The unsaved changes to {fileName} are in a working copy that is missing or could not be read on this computer, so the document opened as last saved. They are kept for a later start that finds the working copy.',
@@ -2724,6 +2731,14 @@ export default {
             description: 'The app hit an unexpected error and may not work correctly until it reloads.',
             startupTitle: 'App startup failed',
             startupDescription: 'The app could not finish starting. Reload to try again.',
+            startupFailed:
+                'The app could not start. Start it again. If that does not help, restart the computer. Your documents and your unsaved work stay on this computer.',
+            startupInUse:
+                'The app is already open but does not answer. Close it, then start it again. If you cannot see it, restart the computer.',
+            startupDiskFull:
+                'There is not enough free space on the disk to start the app. Free some space, then start it again. Your unsaved work is kept.',
+            startupNoAccess:
+                'The app cannot read or change its own files. Make sure that your account may change this folder and everything in it, then start the app again: {path}',
             startupOtherComputer:
                 'This profile is marked as open on another computer, “{name}”. If EVB Viewer is still open there, close it first. Using the profile on two computers at once can damage saved work.',
             startupSameNameComputer:
@@ -2937,5 +2952,22 @@ export default {
         partScanCleanup: 'scan cleanup',
         partAssistantProviders: 'assistant accounts',
         partOcrModels: 'OCR models',
+    },
+    nextImport: {
+        movedTitle: 'EVB Viewer Next is now EVB Viewer',
+        movedDescription: 'Your open documents, unsaved changes, whiteboards and settings are here.',
+        leftDescription: 'Some items stayed in the old folder and are kept there: {path}',
+        laterTitle: 'EVB Viewer Next has not moved yet',
+        laterDescription: 'Nothing is lost. EVB Viewer tries again the next time it starts.',
+        fullDescription: 'Nothing is lost, but there is not enough free disk space. Free some space, then start EVB Viewer again.',
+        sharedDescription:
+            '{path} leads to a folder that both apps use. Nothing was moved, and your work is still in EVB Viewer Next. Give each app its own folder, then start EVB Viewer again.',
+        linkedDescription:
+            'The data folder of EVB Viewer Next, {path}, is a link. Nothing was moved. Put the real folder in place of the link, then start EVB Viewer again.',
+        appKeptTitle: 'EVB Viewer Next is still installed',
+        appKeptDescription:
+            'Its folder {path} also holds files that are not part of the app, so nothing in it was deleted. Move your files out of it, and EVB Viewer removes the old app at a later start.',
+        unfinishedDescription:
+            'Part of your work from EVB Viewer Next has not arrived. The folder {path} has all of it. If the folder is missing, put it back from a backup. Then start EVB Viewer again.',
     },
 } as const;

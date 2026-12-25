@@ -1101,7 +1101,7 @@ fn write_queued(writes: &mpsc::Receiver<Job>, checkpoints: &Checkpoints) {
     for job in writes.try_iter() {
         match job {
             Job::Write { window, stored, .. } => checkpoints.write(&window, &stored).unwrap(),
-            Job::Remove { window, .. } => checkpoints.remove(&window).unwrap(),
+            Job::Remove { window, heir, .. } => checkpoints.hand_over(&window, &[heir]).unwrap(),
             Job::Barrier(done) => {
                 let _ = done.send(true);
             }
@@ -1375,6 +1375,108 @@ fn unreadable_checkpoint_surfaces_session_restore_notice(cx: &mut gpui::TestAppC
         notices.contains(&expected),
         "expected session restore notice in {notices:?}"
     );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A draft that is there but cannot be read is not lost, and the reader learns where it is.
+#[gpui::test]
+fn an_unreadable_draft_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("unreadable-draft");
+    let store_dir = root.join("document-store");
+    let draft = store_dir.join("documents").join("draft");
+    std::fs::create_dir_all(&draft).unwrap();
+    let manifest = draft.join(crate::store::manifest::MANIFEST_NAME);
+    std::fs::write(&manifest, b"{ not json").unwrap();
+
+    // A second one belongs to a tab with a file.
+    let named = store_dir.join("documents").join("named");
+    std::fs::create_dir_all(&named).unwrap();
+    std::fs::write(
+        named.join(crate::store::manifest::MANIFEST_NAME),
+        b"{ not json",
+    )
+    .unwrap();
+
+    let store = Store::open(&store_dir).unwrap();
+    let tab = checkpoint::TabState {
+        tab_id: "tab".into(),
+        pane_id: Some("pane".into()),
+        file_name: Some("report.pdf".into()),
+        source_ref: Some(root.join("report.pdf").to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let window = Stored {
+        directories: [("tab".to_owned(), "named".to_owned())].into(),
+        workspace: checkpoint::Workspace {
+            native_placement: None,
+            version: 1,
+            captured_at: 1,
+            active_pane_id: Some("pane".into()),
+            active_tab_id: Some("tab".into()),
+            layout: Some(
+                serde_json::from_value(json!({"type": "leaf", "paneId": "pane"})).unwrap(),
+            ),
+            panes: vec![checkpoint::PaneState {
+                pane_id: "pane".into(),
+                tab_ids: vec!["tab".into()],
+                active_tab_id: Some("tab".into()),
+            }],
+            tabs: vec![tab],
+            not_reopened: None,
+            restoring: false,
+        },
+    };
+    Checkpoints::new(store.clone())
+        .write("window-one", &window)
+        .unwrap();
+    let options = cx.update(|cx| {
+        cx.set_global(Settings::load(Some(&root)));
+        crate::application::install_test_workspace(cx);
+        crate::assistant::runtime::install_with(None, true, vec![], cx);
+        let options = Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: std::time::Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        install(
+            Some(root.clone()),
+            Some(store),
+            Recent::load(Some(&root), false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    let notices = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .flat_map(|handle| handle.read(cx).unwrap().notice_texts())
+            .collect::<Vec<_>>()
+    });
+    for (folder, name, saved) in [
+        (&draft, "Recovered document.pdf", false),
+        (&named, "report.pdf", true),
+    ] {
+        let folder = folder.display().to_string();
+        let text = notices
+            .iter()
+            .find(|text| text.contains(&folder))
+            .unwrap_or_else(|| panic!("no notice names {folder}: {notices:?}"));
+        assert!(text.contains(name), "{text}");
+        assert_eq!(text.contains("as last saved"), saved, "{text}");
+    }
+    assert_eq!(std::fs::read(manifest).unwrap(), b"{ not json");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -2214,7 +2316,13 @@ fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::Tes
             .global::<Session>()
             .readers
             .inert_pdf_pages(path, vec![page; 4]);
-        let seeds = window::seeds(&stored, &BTreeMap::new(), &BTreeMap::new(), cx);
+        let seeds = window::seeds(
+            &stored,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Path::new(""),
+            cx,
+        );
         let _mapped = window::open_restored(options, "window".into(), stored, seeds, cx);
         reader
     });
@@ -7645,6 +7753,30 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     assert!(cx.read(can_restart));
 
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn a_start_that_took_over_next_says_so_once(cx: &mut gpui::TestAppContext) {
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        let kept = std::path::PathBuf::from("/kept/EVB Viewer Next moved 1");
+        set_next_import(crate::store::installed::next::Notice::Moved(vec![kept]), cx);
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    cx.read(|cx| {
+        let host = handle.read(cx).unwrap().toasts().read(cx);
+        assert_eq!(host.ids().len(), 1);
+        let item = host.item_for_test("next-import-notice").unwrap();
+        assert_eq!(item.title.as_ref(), "EVB Viewer Next is now EVB Viewer");
+        // What did not move is named, so the reader can find it.
+        let description = item.description.as_ref().unwrap();
+        assert!(description.contains("EVB Viewer Next moved 1"));
+    });
+    assert!(cx.read(|cx| cx.global::<Session>().next_import.is_none()));
 }
 
 #[gpui::test]

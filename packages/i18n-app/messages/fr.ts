@@ -2399,6 +2399,10 @@ export default {
         downloadingDescription: 'Téléchargement de {version} : {percent}%',
         readyTitle: 'Mise à jour prête à installer',
         readyDescription: 'La version {version} a été téléchargée. Redémarrez maintenant pour l’installer.',
+        successorDescription:
+            'Téléchargez EVB Viewer. Il reprend vos documents ouverts, modifications non enregistrées, tableaux blancs et paramètres.',
+        successorReadyDescription: 'EVB Viewer s’ouvre avec tout votre travail et remplace EVB Viewer Next.',
+        successorOccupied: 'EVB Viewer est ouvert. Fermez-le, puis réessayez.',
         upToDateTitle: 'Votre version est à jour',
         upToDateDescription: 'Vous utilisez déjà la dernière version ({version}).',
         noNewerVersionTitle: 'Aucune version plus récente',
@@ -2761,6 +2765,8 @@ export default {
             changesLeftOut:
                 'Certaines modifications non enregistrées n’ont pas pu être lues. Les autres sont ouvertes et une copie complète est conservée dans {path}.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
+            storeLeftOut:
+                'Du travail d’une session précédente se trouve aussi à un second emplacement, que l’application n’a pas ouvert. Il est conservé dans {path}.',
             folderLeftOut:
                 'Certaines données de récupération de sessions précédentes n’ont pas pu être lues. Elles sont conservées dans {path}.',
             protectionLeftOut:
@@ -2774,6 +2780,9 @@ export default {
                 '{fileName} est endommagé ou incomplet. Une copie réparée est ouverte et des pages peuvent y manquer. Enregistrez-la sous un nouveau nom. Le fichier d’origine reste inchangé.',
             documentNotReopenedDescription:
                 '{fileName} a arrêté la visionneuse pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
+            unsavedWorkKeptDescription:
+                'Les modifications non enregistrées de {fileName} n’ont pas pu être ouvertes. Elles n’ont pas été supprimées. Elles sont conservées dans {path}, et l’application réessaiera au prochain démarrage.',
+            openedAsLastSaved: 'Le document a été ouvert dans sa dernière version enregistrée.',
             workingCopyLostTitle: 'Modifications non enregistrées introuvables',
             workingCopyLostDescription:
                 'Les modifications non enregistrées de {fileName} se trouvent dans une copie de travail absente de cet ordinateur ou qui n’a pas pu être lue ; le document a donc été ouvert dans sa dernière version enregistrée. Elles sont conservées pour un prochain démarrage qui retrouvera la copie de travail.',
@@ -2800,6 +2809,14 @@ export default {
                 'L’application a rencontré une erreur inattendue et peut ne pas fonctionner correctement tant qu’elle n’est pas rechargée.',
             startupTitle: 'Le démarrage de l’application a échoué',
             startupDescription: 'L’application n’a pas pu terminer son démarrage. Rechargez-la puis réessayez.',
+            startupFailed:
+                'L’application n’a pas pu démarrer. Relancez-la. Si cela ne suffit pas, redémarrez l’ordinateur. Vos documents et votre travail non enregistré restent sur cet ordinateur.',
+            startupInUse:
+                'L’application est déjà ouverte mais ne répond pas. Fermez-la, puis relancez-la. Si vous ne la voyez pas, redémarrez l’ordinateur.',
+            startupDiskFull:
+                'L’espace libre sur le disque est insuffisant pour démarrer l’application. Libérez de l’espace, puis relancez-la. Votre travail non enregistré est conservé.',
+            startupNoAccess:
+                'L’application ne peut pas lire ou modifier ses propres fichiers. Vérifiez que votre compte peut modifier ce dossier et tout son contenu, puis relancez l’application : {path}',
             startupOtherComputer:
                 'Ce profil est indiqué comme ouvert sur un autre ordinateur, « {name} ». Si EVB Viewer y est encore ouvert, fermez-le d’abord. Utiliser le profil sur deux ordinateurs à la fois peut endommager le travail enregistré.',
             startupSameNameComputer:
@@ -3014,5 +3031,22 @@ export default {
         partScanCleanup: 'nettoyage des scans',
         partAssistantProviders: 'comptes de l’assistant',
         partOcrModels: 'modèles OCR',
+    },
+    nextImport: {
+        movedTitle: 'EVB Viewer Next devient EVB Viewer',
+        movedDescription: 'Vos documents ouverts, modifications non enregistrées, tableaux blancs et paramètres sont ici.',
+        leftDescription: 'Certains éléments sont restés dans l’ancien dossier et y sont conservés : {path}',
+        laterTitle: 'EVB Viewer Next n’a pas encore été transféré',
+        laterDescription: 'Rien n’est perdu. EVB Viewer réessaiera au prochain démarrage.',
+        fullDescription: 'Rien n’est perdu, mais l’espace disque libre est insuffisant. Libérez de l’espace, puis redémarrez EVB Viewer.',
+        sharedDescription:
+            '{path} mène à un dossier utilisé par les deux applications. Rien n’a été transféré et votre travail est toujours dans EVB Viewer Next. Donnez à chaque application son propre dossier, puis redémarrez EVB Viewer.',
+        linkedDescription:
+            'Le dossier de données d’EVB Viewer Next, {path}, est un lien. Rien n’a été transféré. Mettez le vrai dossier à la place du lien, puis redémarrez EVB Viewer.',
+        appKeptTitle: 'EVB Viewer Next est toujours installé',
+        appKeptDescription:
+            'Son dossier {path} contient aussi des fichiers qui ne font pas partie de l’application, donc rien n’y a été supprimé. Déplacez vos fichiers ailleurs, et EVB Viewer supprimera l’ancienne application lors d’un prochain démarrage.',
+        unfinishedDescription:
+            'Une partie de votre travail dans EVB Viewer Next n’est pas arrivée. Le dossier {path} contient tout. S’il manque, restaurez-le depuis une sauvegarde. Redémarrez ensuite EVB Viewer.',
     },
 };

@@ -157,7 +157,7 @@ pub fn capture(path: &Path) -> io::Result<Snapshot> {
     Ok(after)
 }
 
-fn snapshot_json(snapshot: &Snapshot) -> Value {
+pub(super) fn snapshot_json(snapshot: &Snapshot) -> Value {
     let stat = &snapshot.stat;
     json!({
         "ctimeNs": stat.ctime_ns.to_string(),
@@ -251,6 +251,46 @@ fn read_journal(destination: &Path) -> io::Result<Option<Journal>> {
         destination: destination_snapshot,
         source,
     }))
+}
+
+/// Whether both journals belong to one replacement. The backup's name is random.
+pub(super) fn is_same_journal(one: &[u8], two: &[u8]) -> bool {
+    let paths = |bytes| {
+        let journal: Value = serde_json::from_slice(bytes).ok()?;
+        Some(["destinationPath", "backupPath"].map(|key| journal[key].clone()))
+    };
+    match (paths(one), paths(two)) {
+        (Some(one), Some(two)) => one == two,
+        _ => one == two,
+    }
+}
+
+/// `journal` with the identity of the copies instead of the files it was written for, or recovery
+/// would refuse them. `copies` pairs each file with its copy.
+pub(super) fn journal_of_copies(
+    journal: &[u8],
+    copies: &[(PathBuf, PathBuf)],
+) -> io::Result<Vec<u8>> {
+    let Ok(mut value) = serde_json::from_slice::<Value>(journal) else {
+        return Ok(journal.to_vec());
+    };
+    for key in ["destinationSnapshot", "sourceSnapshot"] {
+        let Some(mut snapshot) = snapshot_from(&value[key]) else {
+            continue;
+        };
+        for (from, to) in copies {
+            if let (Some(old), Some(new)) = (witness::path_stat(from)?, witness::path_stat(to)?)
+                && (old.dev, old.ino) == (snapshot.stat.dev, snapshot.stat.ino)
+                // Another file can have the number of one that is gone, and a changed one stays refused.
+                && (old.size, old.mtime_ns) == (snapshot.stat.size, snapshot.stat.mtime_ns)
+            {
+                snapshot.stat = new;
+                value[key] = snapshot_json(&snapshot);
+                break;
+            }
+        }
+    }
+    Ok(serde_json::to_vec(&value)?)
 }
 
 /// `writeJsonAtomic`: the journal through a sibling temp file, as one line of JSON.
