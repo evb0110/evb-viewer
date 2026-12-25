@@ -288,6 +288,94 @@ fn a_piece_without_a_certain_place_stays_apart() {
     );
 }
 
+#[test]
+fn numbers_side_by_side_in_a_right_to_left_cell_stay_apart() {
+    use Direction::{Ltr, Rtl};
+    // `טלפון` on the right, then a number, with room on both sides of it.
+    let row = |number: &str| {
+        line(
+            Rtl,
+            None,
+            vec![
+                word("טלפון", [150., 10., 190., 30.]),
+                word(number, [60., 10., 100., 30.]),
+            ],
+        )
+    };
+    for (first, second) in [("1234567", "02"), ("02", "1234567"), ("١٢٣٤", "٠٢")] {
+        for (left, right) in [(10., 50.), (105., 145.)] {
+            for direction in [Ltr, Rtl] {
+                assert_eq!(
+                    pieces(vec![row(first), piece(direction, second, left, right)]),
+                    [format!("טלפון {first}"), second.to_string()]
+                );
+            }
+        }
+    }
+    // A piece that only touches the number with a number of its own.
+    let own = |left: &str, right: &str| {
+        line(
+            Rtl,
+            None,
+            vec![
+                word(right, [32., 11., 52., 31.]),
+                word(left, [10., 11., 28., 31.]),
+            ],
+        )
+    };
+    assert_eq!(
+        pieces(vec![row("1234567"), own("בית", "02")]),
+        ["טלפון 1234567", "02 בית"]
+    );
+    assert_eq!(
+        pieces(vec![row("1234567"), own("02", "בית")]),
+        ["טלפון 1234567 בית 02"]
+    );
+}
+
+#[test]
+fn a_number_beside_a_word_or_in_a_latin_row_joins_it() {
+    use Direction::{Ltr, Rtl};
+    let hebrew = || {
+        line(
+            Rtl,
+            None,
+            vec![
+                word("מחיר", [150., 10., 190., 30.]),
+                word("כולל", [60., 10., 100., 30.]),
+            ],
+        )
+    };
+    for (left, right, whole) in [
+        (10., 50., "מחיר כולל 1,250"),
+        (105., 145., "מחיר 1,250 כולל"),
+    ] {
+        assert_eq!(
+            pieces(vec![hebrew(), piece(Ltr, "1,250", left, right)]),
+            [whole]
+        );
+    }
+    let latin = || {
+        line(
+            Ltr,
+            None,
+            vec![
+                word("Phone", [10., 10., 50., 30.]),
+                word("02", [100., 10., 140., 30.]),
+            ],
+        )
+    };
+    for (left, right, whole) in [
+        (145., 190., "Phone 02 1234567"),
+        (55., 95., "Phone 1234567 02"),
+    ] {
+        assert_eq!(
+            pieces(vec![latin(), piece(Ltr, "1234567", left, right)]),
+            [whole]
+        );
+    }
+}
+
 /// Every line of five words in two scripts, with one word recognized apart:
 /// the cell holds the text in its order, or the word on a line of its own.
 #[test]

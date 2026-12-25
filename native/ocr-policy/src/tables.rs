@@ -157,6 +157,17 @@ fn place(line: &LayerLine, piece: &LayerLine) -> Option<usize> {
     let by_center = |a: &usize, b: &usize| center(*a).total_cmp(&center(*b));
     let left = all.clone().filter(|&i| center(i) < start).max_by(by_center);
     let right = all.filter(|&i| center(i) > end).min_by(by_center);
+    // Two numbers side by side in right-to-left text can be one number in parts,
+    // read left to right, or two numbers, read right to left.
+    let bare = |w: Option<&LayerWord>| w.is_some_and(|w| !w.text.chars().any(letter));
+    let beside = |i: Option<usize>, own| bare(i.map(|i| &line.words[i])) && bare(own);
+    let by_left = |a: &&LayerWord, b: &&LayerWord| a.bbox[0].total_cmp(&b.bbox[0]);
+    if direction == Rtl
+        && (beside(left, piece.words.iter().min_by(by_left))
+            || beside(right, piece.words.iter().max_by(by_left)))
+    {
+        return None;
+    }
     let after_left = |i: usize, d| if d == Ltr { i + 1 } else { i };
     let before_right = |i: usize, d| if d == Ltr { i } else { i + 1 };
     match (left, right) {
