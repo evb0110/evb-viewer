@@ -187,34 +187,6 @@ describe('combinePdfFiles', () => {
         expect(onProgress.mock.calls.map(([progress]) => progress.percent)).toEqual([80, 80, 95, 100]);
     });
 
-    it.each([true, false])('keeps TIFF work-unit denominator through completion (electron=%s)', async (electron) => {
-        mocks.hasElectronAPI.mockReturnValue(electron);
-        mocks.documentPicker.getPathsForFiles.mockReturnValue(['/tmp/book.tif']);
-        const onProgress = vi.fn<(progress: IDocumentsBatchProgress) => void>();
-        const update = { processed: 2280, total: 2280, percent: 100, elapsedMs: 10, estimatedRemainingMs: null };
-        const opened = { kind: 'pdf', originalPath: '/tmp/combined.pdf', workingPath: '/tmp/combined-working.pdf', isGenerated: true };
-        mocks.documentOpen.openDocumentDirectBatch.mockImplementation(async (_paths: string[], requestId: string) => {
-            progressEvent.emit({ operation: 'document-open', requestId, ...update });
-            return opened;
-        });
-        mocks.documentPicker.createCombinedPdfWorkingCopyFromFiles.mockImplementation(
-            async (_files: File[], _filename: string, options: { onProgress?: (value: IDocumentsBatchProgress) => void }) => {
-                options.onProgress?.(update);
-                return 'browser://documents/working/combined.pdf';
-            },
-        );
-        await combinePdfFiles({
-            files: [{ file: createFile('book.tif') }],
-            outputName: 'combined.pdf',
-            openErrorMessage: 'open failed',
-            onProgress,
-        });
-        expect(onProgress.mock.calls.map(([p]) => [p.processed, p.total, p.percent])).toEqual([
-            [2280, 2280, 95],
-            [2280, 2280, 100],
-        ]);
-    });
-
     it('routes renderer cancellation to the active Electron combine request', async () => {
         vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const controller = new AbortController();

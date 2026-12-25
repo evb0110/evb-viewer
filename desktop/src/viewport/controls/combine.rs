@@ -629,8 +629,9 @@ impl Viewer {
         };
         let stop = Stop::default();
         let files: Vec<PathBuf> = page.files.iter().map(|f| f.path.clone()).collect();
+        let total = files.len() as u32;
         let match_widths = page.match_widths;
-        page.running = Some((stop.clone(), 0, 0));
+        page.running = Some((stop.clone(), 0, total));
         page.notice = None;
         self.record(
             json!({"event": "combine-started", "files": files.len(), "matchWidths": match_widths}),
@@ -1386,14 +1387,14 @@ impl Viewer {
 
             // Progress bar (only while combining).
             let progress_el = page.running.as_ref().map(|(_, done, total)| {
-                let pct = (*total > 0).then(|| (*done as f32 / *total as f32).clamp(0.0, 1.0));
-                let detail = if *total > 0 {
-                    t("combinePdf.progressDetail")
-                        .replace("{processed}", &done.to_string())
-                        .replace("{total}", &total.to_string())
+                let pct = if *total > 0 {
+                    (*done as f32 / *total as f32).clamp(0.0, 1.0)
                 } else {
-                    String::new()
+                    0.0
                 };
+                let detail = t("combinePdf.progressDetail")
+                    .replace("{processed}", &done.to_string())
+                    .replace("{total}", &total.to_string());
                 div()
                     .id("combine-progress")
                     .message(
@@ -1418,8 +1419,13 @@ impl Viewer {
                             .child(div().text_color(theme.muted).child(detail)),
                     )
                     .child(
-                        ui::ProgressBar::new("combine-progress-bar", t("combinePdf.progressTitle"))
-                            .value(pct),
+                        div()
+                            .w_full()
+                            .h(px(6.0 * scale))
+                            .rounded_full()
+                            .bg(theme.border)
+                            .overflow_hidden()
+                            .child(div().h_full().w(relative(pct)).bg(theme.primary)),
                     )
             });
 

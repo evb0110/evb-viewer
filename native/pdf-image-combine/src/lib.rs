@@ -6277,7 +6277,7 @@ mod tests {
         assert_eq!(count, 3);
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(String::from_utf8_lossy(&pdf).contains("/Count 3"));
-        assert_eq!(host.progress.into_inner(), vec![(1, 3), (2, 3), (3, 3)]);
+        assert_eq!(host.progress.into_inner(), vec![(1, 2), (1, 2), (2, 2)]);
     }
 
     struct TiffProgressHost {
@@ -6476,11 +6476,11 @@ mod tests {
         let host = TiffProgressHost {
             bytes: two_page_tiff(),
             progress: RefCell::new(Vec::new()),
-            cancel_after: Some(1),
+            cancel_after: Some(0),
         };
         let mut output = Vec::new();
         assert!(job::write_images(&host, &mut output, &["multi.tiff".into()], 0, 1, None).is_err());
-        assert_eq!(host.progress.into_inner(), vec![(1, 2)]);
+        assert_eq!(host.progress.into_inner(), vec![(0, 1)]);
         assert!(!output.windows(5).any(|part| part == b"%%EOF"));
     }
 
@@ -6527,7 +6527,7 @@ mod tests {
     }
 
     #[test]
-    fn job_write_images_big_tiff_progress_counts_every_frame() {
+    fn job_write_images_big_tiff_reports_every_page() {
         let mut bytes = Vec::new();
         {
             let mut encoder = TiffEncoder::new_big(Cursor::new(&mut bytes)).unwrap();
@@ -6548,7 +6548,7 @@ mod tests {
         assert_eq!(pages, 5);
         assert_eq!(
             host.progress.into_inner(),
-            (1..=5).map(|page| (page, 5)).collect::<Vec<_>>()
+            [(0, 1), (0, 1), (0, 1), (0, 1), (1, 1)]
         );
         assert!(String::from_utf8_lossy(&output).contains("/Count 5"));
     }
@@ -6727,7 +6727,7 @@ mod tests {
             cancel_after: None,
         };
         let plan = job::plan_images(&host, &["book.tiff".into()], 0, 1).unwrap();
-        assert_eq!(plan.total(), 10_000);
+        assert_eq!(plan.tiff_pages(), 10_000);
         assert!(host.progress.into_inner().is_empty());
     }
 

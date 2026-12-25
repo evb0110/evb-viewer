@@ -53,7 +53,7 @@ export const useCombinePdfOperation = <
         clearError();
         progress.value = {
             processed: 0,
-            total: 0,
+            total: snapshot.length,
             percent: 0,
             elapsedMs: 0,
             estimatedRemainingMs: null,

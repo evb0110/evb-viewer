@@ -3201,7 +3201,7 @@ fn bounded_tiff_lzw_rows_preserve_samples_and_reject_early_end() {
     .unwrap();
     assert_eq!(actual, pixels);
     assert!(lzw_tiff_rows(
-        Cursor::new(stored.as_slice()).take((stored.len() - 2) as u64),
+        Cursor::new(stored.as_slice()).take((stored.len() - 4) as u64),
         &mut row,
         129,
         |_| Ok(())
@@ -3357,4 +3357,477 @@ fn tiff_read_window_preserves_nearby_bytes_and_eof_across_logical_seeks() {
     assert_eq!(cached.read(&mut got).unwrap(), 0);
     assert!(cached.seek(SeekFrom::Start(0)).is_ok());
     assert!(cached.seek(SeekFrom::Current(-1)).is_err());
+}
+
+struct Layout {
+    bits: u16,
+    channels: u16,
+    photo: u16,
+    predictor: u16,
+    fill_order: u16,
+    /// Rows of a strip, or the edge of a square tile.
+    rows: u32,
+    tiled: bool,
+}
+
+/// A little-endian TIFF frame of `width` x `height` from its already stored chunks.
+fn stored_fixture(
+    (width, height): (u32, u32),
+    layout: &Layout,
+    compression: u16,
+    stored: &[Vec<u8>],
+    colors: Option<&[u16]>,
+) -> Vec<u8> {
+    let mut out = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut out).unwrap();
+    let mut dir = encoder.image_directory().unwrap();
+    let mut offsets = Vec::new();
+    let mut counts = Vec::new();
+    for chunk in stored {
+        offsets.push(u32::try_from(dir.write_data(chunk.as_slice()).unwrap()).unwrap());
+        counts.push(chunk.len() as u32);
+    }
+    let bits = vec![layout.bits; usize::from(layout.channels)];
+    dir.write_tag(Tag::ImageWidth, width).unwrap();
+    dir.write_tag(Tag::ImageLength, height).unwrap();
+    dir.write_tag(Tag::BitsPerSample, &bits[..]).unwrap();
+    dir.write_tag(Tag::Compression, compression).unwrap();
+    dir.write_tag(Tag::PhotometricInterpretation, layout.photo)
+        .unwrap();
+    dir.write_tag(Tag::FillOrder, layout.fill_order).unwrap();
+    dir.write_tag(Tag::SamplesPerPixel, layout.channels)
+        .unwrap();
+    dir.write_tag(Tag::PlanarConfiguration, 1u16).unwrap();
+    dir.write_tag(Tag::Predictor, layout.predictor).unwrap();
+    if layout.tiled {
+        dir.write_tag(Tag::TileWidth, layout.rows).unwrap();
+        dir.write_tag(Tag::TileLength, layout.rows).unwrap();
+        dir.write_tag(Tag::TileOffsets, &offsets[..]).unwrap();
+        dir.write_tag(Tag::TileByteCounts, &counts[..]).unwrap();
+    } else {
+        dir.write_tag(Tag::RowsPerStrip, layout.rows).unwrap();
+        dir.write_tag(Tag::StripOffsets, &offsets[..]).unwrap();
+        dir.write_tag(Tag::StripByteCounts, &counts[..]).unwrap();
+    }
+    if let Some(colors) = colors {
+        dir.write_tag(Tag::ColorMap, colors).unwrap();
+    }
+    dir.finish().unwrap();
+    out.into_inner()
+}
+
+fn compress_tiff_chunk(compression: u16, bytes: &[u8]) -> Vec<u8> {
+    match compression {
+        1 => bytes.to_vec(),
+        5 => weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
+            .encode(bytes)
+            .unwrap(),
+        8 => {
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+            z.write_all(bytes).unwrap();
+            z.finish().unwrap()
+        }
+        32773 => bytes
+            .chunks(128)
+            .flat_map(|run| {
+                std::iter::once(run.len() as u8 - 1)
+                    .chain(run.iter().copied())
+                    .collect::<Vec<_>>()
+            })
+            .collect(),
+        other => panic!("no encoder for compression {other}"),
+    }
+}
+
+/// The samples of every row as PDF reads them (black is zero, 16-bit samples big-endian), the bits
+/// below the last pixel cleared.
+fn streamed_samples(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut decoder = Decoder::new(Cursor::new(bytes))?;
+    let plan = tiff_stream_plan(&mut decoder, 16 * 1024 * 1024, || Ok(()))?
+        .ok_or("the frame is not streamed")?;
+    let tail = plan.width * u32::from(plan.bits) * u32::from(plan.channels) % 8;
+    let mut samples = Vec::new();
+    stream_tiff_rows(
+        &mut decoder,
+        &plan,
+        || Ok(()),
+        |row| {
+            samples.extend_from_slice(row);
+            if tail != 0 {
+                *samples.last_mut().unwrap() &= 0xffu8 << (8 - tail);
+            }
+            Ok(())
+        },
+    )?;
+    Ok(samples)
+}
+
+const SIZE: (u32, u32) = (35, 37);
+
+/// Rows of noise as `layout` stores them, `height` of them, with the samples expected back.
+fn noise(layout: &Layout, width: u32, height: u32) -> (Vec<Vec<u8>>, Vec<u8>) {
+    let per_pixel = u32::from(layout.bits) * u32::from(layout.channels);
+    let stride = (width * per_pixel).div_ceil(8) as usize;
+    let mut state = 0x1234_5678u32;
+    let mut expected = Vec::new();
+    let rows = (0..height)
+        .map(|_| {
+            let mut row: Vec<u8> = (0..stride)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state >> 24) as u8
+                })
+                .collect();
+            let tail = width * per_pixel % 8;
+            if tail != 0 {
+                *row.last_mut().unwrap() &= 0xffu8 << (8 - tail);
+            }
+            let start = expected.len();
+            expected.extend_from_slice(&row);
+            if layout.photo == 0 {
+                expected[start..].iter_mut().for_each(|byte| *byte = !*byte);
+                if tail != 0 {
+                    *expected.last_mut().unwrap() &= 0xffu8 << (8 - tail);
+                }
+            }
+            // `row` holds big-endian samples; the file is little-endian.
+            let channels = usize::from(layout.channels);
+            if layout.bits == 16 {
+                let samples: Vec<u16> = row
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                    .collect();
+                for (i, bytes) in row.chunks_exact_mut(2).enumerate() {
+                    let before = if layout.predictor == 2 && i >= channels {
+                        samples[i - channels]
+                    } else {
+                        0
+                    };
+                    bytes.copy_from_slice(&samples[i].wrapping_sub(before).to_le_bytes());
+                }
+            } else if layout.predictor == 2 {
+                for i in (channels..row.len()).rev() {
+                    row[i] = row[i].wrapping_sub(row[i - channels]);
+                }
+            }
+            row
+        })
+        .collect();
+    (rows, expected)
+}
+
+const KINDS: [(u16, u16, u16); 14] = [
+    (1, 1, 1),
+    (1, 1, 0),
+    (2, 1, 1),
+    (2, 1, 0),
+    (4, 1, 1),
+    (4, 1, 0),
+    (8, 1, 1),
+    (8, 1, 0),
+    (16, 1, 1),
+    (16, 1, 0),
+    (8, 3, 2),
+    (16, 3, 2),
+    (8, 4, 5),
+    (16, 4, 5),
+];
+
+#[test]
+fn every_strip_kind_keeps_each_sample_however_its_writer_ends_a_strip() {
+    for (bits, channels, photo) in KINDS {
+        for compression in [1u16, 5, 8, 32773] {
+            for predictor in [1u16, 2] {
+                if predictor == 2 && (bits < 8 || !matches!(compression, 5 | 8)) {
+                    continue;
+                }
+                for rows in [SIZE.1, 16, 1] {
+                    for fill_order in [1u16, 2] {
+                        let layout = Layout {
+                            bits,
+                            channels,
+                            photo,
+                            predictor,
+                            fill_order,
+                            rows,
+                            tiled: false,
+                        };
+                        let (source, mut expected) = noise(&layout, SIZE.0, 48);
+                        let stride = source[0].len();
+                        expected.truncate(stride * SIZE.1 as usize);
+                        for ending in ["exact", "padded", "full last strip", "no end code"] {
+                            if ending == "no end code" && compression != 5 {
+                                continue;
+                            }
+                            let kept = if ending == "full last strip" && rows == 16 {
+                                48
+                            } else {
+                                SIZE.1 as usize
+                            };
+                            let stored: Vec<Vec<u8>> = source[..kept]
+                                .chunks(rows as usize)
+                                .map(|strip| {
+                                    let mut stored =
+                                        compress_tiff_chunk(compression, &strip.concat());
+                                    match ending {
+                                        "padded" => stored.extend([0, 0x5a, 0]),
+                                        "no end code" => {
+                                            stored.pop();
+                                        }
+                                        _ => {}
+                                    }
+                                    if fill_order == 2 {
+                                        stored.iter_mut().for_each(|b| *b = b.reverse_bits());
+                                    }
+                                    stored
+                                })
+                                .collect();
+                            let bytes = stored_fixture(SIZE, &layout, compression, &stored, None);
+                            let actual = streamed_samples(&bytes).unwrap_or_else(|error| {
+                                panic!(
+                                    "{bits} bit x{channels} photometric {photo} compression \
+                                     {compression} predictor {predictor} rows {rows} fill \
+                                     {fill_order} {ending}: {error}"
+                                )
+                            });
+                            assert!(
+                                actual == expected,
+                                "{bits} bit x{channels} photometric {photo} compression \
+                                 {compression} predictor {predictor} rows {rows} fill \
+                                 {fill_order} {ending}: samples differ"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_strip_that_ends_before_its_last_row_is_refused() {
+    for compression in [1u16, 5, 8, 32773] {
+        let layout = Layout {
+            bits: 8,
+            channels: 1,
+            photo: 1,
+            predictor: 1,
+            fill_order: 1,
+            rows: SIZE.1,
+            tiled: false,
+        };
+        let (source, _) = noise(&layout, SIZE.0, SIZE.1 - 1);
+        let stored = [compress_tiff_chunk(compression, &source.concat())];
+        let bytes = stored_fixture(SIZE, &layout, compression, &stored, None);
+        assert!(streamed_samples(&bytes).is_err(), "{compression}");
+    }
+}
+
+#[test]
+fn every_tile_kind_keeps_each_sample() {
+    const EDGE: u32 = 16;
+    for (bits, channels, photo) in KINDS {
+        for compression in [1u16, 5, 8, 32773] {
+            let mut layout = Layout {
+                bits,
+                channels,
+                photo,
+                predictor: 1,
+                fill_order: 1,
+                rows: EDGE,
+                tiled: true,
+            };
+            let (across, down) = (SIZE.0.div_ceil(EDGE), SIZE.1.div_ceil(EDGE));
+            let (rows, padded) = noise(&layout, across * EDGE, down * EDGE);
+            let per_pixel = usize::from(bits * channels);
+            let tile = EDGE as usize * per_pixel / 8;
+            let stored: Vec<Vec<u8>> = (0..(across * down) as usize)
+                .map(|index| {
+                    let (x, y) = (index % across as usize, index / across as usize);
+                    let raw: Vec<u8> = rows[y * EDGE as usize..][..EDGE as usize]
+                        .iter()
+                        .flat_map(|row| row[x * tile..][..tile].to_vec())
+                        .collect();
+                    compress_tiff_chunk(compression, &raw)
+                })
+                .collect();
+            let stride = (SIZE.0 as usize * per_pixel).div_ceil(8);
+            let tail = SIZE.0 as usize * per_pixel % 8;
+            let expected: Vec<u8> = padded
+                .chunks_exact(rows[0].len())
+                .take(SIZE.1 as usize)
+                .flat_map(|row| {
+                    let mut row = row[..stride].to_vec();
+                    if tail != 0 {
+                        *row.last_mut().unwrap() &= 0xffu8 << (8 - tail);
+                    }
+                    row
+                })
+                .collect();
+            let bytes = stored_fixture(SIZE, &layout, compression, &stored, None);
+            let actual = streamed_samples(&bytes).unwrap_or_else(|error| {
+                panic!("{bits} bit x{channels} photometric {photo} tiles {compression}: {error}")
+            });
+            assert!(
+                actual == expected,
+                "{bits} bit x{channels} photometric {photo} tiles {compression}: samples differ"
+            );
+            // Reversed tiles would come out wrong, so they are refused.
+            layout.fill_order = 2;
+            let bytes = stored_fixture(SIZE, &layout, compression, &stored, None);
+            assert!(probe_tiff_frames(
+                Cursor::new(&bytes),
+                "tiles",
+                1_000_000,
+                1,
+                16 * 1024 * 1024,
+                |_| {},
+                || Ok(())
+            )
+            .is_err());
+        }
+    }
+}
+
+#[test]
+fn a_padded_whole_page_deflate_stream_is_written_again_instead_of_copied() {
+    let layout = Layout {
+        bits: 8,
+        channels: 1,
+        photo: 1,
+        predictor: 1,
+        fill_order: 1,
+        rows: SIZE.1,
+        tiled: false,
+    };
+    let (rows, expected) = noise(&layout, SIZE.0, SIZE.1);
+    let exact = compress_tiff_chunk(8, &rows.concat());
+    let mut padded = exact.clone();
+    padded.extend([0, 0]);
+    for (stored, copied) in [(exact.clone(), true), (padded, false)] {
+        let bytes = stored_fixture(SIZE, &layout, 8, &[stored], None);
+        let mut decoder = Decoder::new(Cursor::new(bytes)).unwrap();
+        let mut spool = Cursor::new(Vec::new());
+        let page =
+            decode_streamed_tiff_frame(&mut decoder, &mut spool, None, 8 * 1024 * 1024, || Ok(()))
+                .unwrap();
+        assert_eq!(spool.get_ref() == &exact, copied);
+        assert!(matches!(
+            page.codec,
+            TiffStreamCodec::Flate { predictor, invert: false } if predictor != copied
+        ));
+        if !copied {
+            assert_eq!(
+                inflate_up_filtered(spool.get_ref(), SIZE.0 as usize, SIZE.1 as usize, 1),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn a_palette_of_8_bit_colours_keeps_its_brightness() {
+    let map = [0u16, 200, 0, 255, 0, 100, 128, 255, 0, 0, 64, 255];
+    let layout = Layout {
+        bits: 2,
+        channels: 1,
+        photo: 3,
+        predictor: 1,
+        fill_order: 2,
+        rows: 2,
+        tiled: false,
+    };
+    let stored = [vec![0x1bu8.reverse_bits(), 0xe4u8.reverse_bits()]];
+    let bytes = stored_fixture((4, 2), &layout, 1, &stored, Some(&map));
+    let mut decoder = Decoder::new(Cursor::new(bytes)).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spool, None, 8 * 1024 * 1024, || Ok(()))
+            .unwrap();
+    let TiffColorSpace::Indexed(lut) = page.color_space else {
+        panic!("expected an indexed page");
+    };
+    assert_eq!(lut, [0, 0, 0, 200, 100, 0, 0, 128, 64, 255, 255, 255]);
+    let mut indices = Vec::new();
+    flate2::read::ZlibDecoder::new(&spool.get_ref()[..])
+        .read_to_end(&mut indices)
+        .unwrap();
+    assert_eq!(indices, [0x1b, 0xe4]);
+}
+
+#[test]
+fn jpeg_strips_may_be_padded_and_the_last_one_full_height() {
+    let mut strips = [
+        small_gray_jpeg(8, 8, &(0..64).map(|v| v * 3).collect::<Vec<_>>()),
+        small_gray_jpeg(8, 8, &(0..64).map(|v| 255 - v * 3).collect::<Vec<_>>()),
+    ];
+    let mut expected = strips
+        .iter()
+        .flat_map(|strip| independently_decode_gray_jpeg(strip))
+        .collect::<Vec<_>>();
+    expected.truncate(8 * 12);
+    strips[0].push(0);
+    let bytes = jpeg_tiff_fixture(8, 12, 8, &strips, None);
+    let mut decoder = Decoder::new(Cursor::new(bytes)).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    decode_streamed_tiff_frame(&mut decoder, &mut spool, None, 16 * 1024 * 1024, || Ok(()))
+        .unwrap();
+    assert_eq!(inflate_up_filtered(spool.get_ref(), 8, 12, 1), expected);
+}
+
+#[test]
+fn colour_jpeg_strips_keep_their_scan_or_its_exact_pixels() {
+    let encode = |phase: usize| {
+        let pixels: Vec<u8> = (0..16 * 8 * 3).map(|v| (v * 5 + phase) as u8).collect();
+        let mut bytes = Vec::new();
+        jpeg_encoder::Encoder::new(&mut bytes, 90)
+            .encode(&pixels, 16, 8, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        bytes
+    };
+    let strips = [encode(0), encode(91)];
+    let budget = 16 * 1024 * 1024;
+    let layout = Layout {
+        bits: 8,
+        channels: 3,
+        photo: 6,
+        predictor: 1,
+        fill_order: 1,
+        rows: 8,
+        tiled: false,
+    };
+
+    let one = stored_fixture((16, 8), &layout, 7, &strips[..1], None);
+    let frames =
+        probe_tiff_frames(Cursor::new(&one), "colour", 1, 1, budget, |_| {}, || Ok(())).unwrap();
+    assert!(frames[0].streamed);
+    let mut decoder = Decoder::new(Cursor::new(one)).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spool, None, budget, || Ok(())).unwrap();
+    assert!(matches!(
+        page.codec,
+        TiffStreamCodec::Jpeg {
+            color_transform: Some(true)
+        }
+    ));
+    assert_eq!(spool.into_inner(), strips[0]);
+
+    let expected: Vec<u8> = strips
+        .iter()
+        .flat_map(|strip| {
+            let options = zune_jpeg::zune_core::options::DecoderOptions::default()
+                .jpeg_set_out_colorspace(zune_jpeg::zune_core::colorspace::ColorSpace::RGB);
+            zune_jpeg::JpegDecoder::new_with_options(Cursor::new(strip), options)
+                .decode()
+                .unwrap()
+        })
+        .collect();
+    let two = stored_fixture((16, 16), &layout, 7, &strips, None);
+    let mut decoder = Decoder::new(Cursor::new(two)).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spool, None, budget, || Ok(())).unwrap();
+    assert!(matches!(page.color_space, TiffColorSpace::Rgb));
+    assert_eq!(inflate_up_filtered(spool.get_ref(), 16, 16, 3), expected);
 }

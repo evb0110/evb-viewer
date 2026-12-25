@@ -106,9 +106,6 @@ fn combine_inner(host: &impl Host, options: &ImageOptions) -> Result<ImageReport
     let names = &options.names;
     let width = options.image_page_width_points;
     let plan = plan_images(host, names, 0, names.len())?;
-    if plan.has_tiff() {
-        host.progress(0, plan.total())?;
-    }
     if !names.iter().any(|name| is_document(name)) {
         let output = LazyOutput { host, file: None };
         let result = write_images_planned(host, output, names, 0, &plan, width);
@@ -129,15 +126,14 @@ fn combine_inner(host: &impl Host, options: &ImageOptions) -> Result<ImageReport
                 .input_len(at)
                 .map_err(|error| input_error(at, &names[at], None, error.into()))?;
             parts.push((CombinePart::Host { host, index: at }, len));
-            host.progress(plan.done_after(at), plan.total())?;
             at += 1;
+            host.progress(at as u32, names.len() as u32)?;
             continue;
         }
         if is_djvu(&names[at]) {
-            let before = if at == 0 { 0 } else { plan.done_after(at - 1) };
             let pages =
                 evb_djvu::convert_part(host, at, &name, crate::djvu_text::draw, |_, _| {
-                    host.progress(before, plan.total()).is_ok()
+                    host.progress(at as u32, names.len() as u32).is_ok()
                 })
                 .map_err(|error| input_error(at, &names[at], None, error.into()))?;
             if !pages.is_empty() {
@@ -146,8 +142,8 @@ fn combine_inner(host: &impl Host, options: &ImageOptions) -> Result<ImageReport
                     pages,
                 });
             }
-            host.progress(plan.done_after(at), plan.total())?;
             at += 1;
+            host.progress(at as u32, names.len() as u32)?;
         } else {
             let first = at;
             while at < names.len() && !is_document(&names[at]) {

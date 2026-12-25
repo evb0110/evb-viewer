@@ -499,7 +499,6 @@ fn combine_plan_rejects_replaced_native_tiff_at_same_length() {
     };
     let names = ["a.tiff".into(), "b.tiff".into()];
     let plan = evb_pdf_image_combine::job::plan_images(&host, &names, 0, 2).unwrap();
-    assert_eq!(plan.total(), 3);
     // B was the last preflight source, so A's native handle is no longer pinned.
     fs::rename(&a, root.join("old.tiff")).unwrap();
     fs::write(&a, &two).unwrap();

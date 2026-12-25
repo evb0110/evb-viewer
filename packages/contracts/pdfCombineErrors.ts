@@ -1,4 +1,4 @@
-import { isRecord } from '@contracts/runtimeGuards';
+import * as v from 'valibot';
 
 const _PDF_COMBINE_CAPABILITY_ERROR_CODES = ['native-unavailable', 'native-failure'] as const;
 
@@ -30,39 +30,25 @@ export function isPdfCombineCapabilityError(error: unknown): error is PdfCombine
     return error instanceof PdfCombineCapabilityError;
 }
 
-/** Input attribution carried by the existing native error message, not by the progress counter. */
-export interface ICombineInputFailure {
-    input: number;
-    name: string;
-    page: number | null;
-    detail: string;
-}
+const COMBINE_INPUT_FAILURE_SCHEMA = v.object({
+    input: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+    name: v.pipe(v.string(), v.minLength(1)),
+    page: v.nullable(v.pipe(v.number(), v.safeInteger(), v.minValue(1))),
+    detail: v.string(),
+});
+
+const COMBINE_INPUT_FAILURE_PREFIX = 'EVB_COMBINE_INPUT\n';
+
+/** The input and page a combine stopped at, carried by the native error message. */
+export type ICombineInputFailure = v.InferOutput<typeof COMBINE_INPUT_FAILURE_SCHEMA>;
 
 export function parseCombineInputFailure(message: string): ICombineInputFailure | null {
-    const prefix = 'EVB_COMBINE_INPUT\n';
-    if (!message.startsWith(prefix)) {
+    if (!message.startsWith(COMBINE_INPUT_FAILURE_PREFIX)) {
         return null;
     }
-    let value: unknown;
-    try {
-        value = JSON.parse(message.slice(prefix.length));
-    } catch {
-        return null;
-    }
-    if (
-        !isRecord(value) ||
-        typeof value.input !== 'number' ||
-        !Number.isSafeInteger(value.input) ||
-        value.input < 0 ||
-        typeof value.name !== 'string' ||
-        !value.name ||
-        typeof value.detail !== 'string'
-    ) {
-        return null;
-    }
-    const page = value.page;
-    if (page !== null && page !== undefined && (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1)) {
-        return null;
-    }
-    return { input: value.input, name: value.name, page: typeof page === 'number' ? page : null, detail: value.detail };
+    const parsed = v.safeParse(
+        v.pipe(v.string(), v.parseJson(), COMBINE_INPUT_FAILURE_SCHEMA),
+        message.slice(COMBINE_INPUT_FAILURE_PREFIX.length),
+    );
+    return parsed.success ? parsed.output : null;
 }

@@ -501,7 +501,7 @@ fn combine_tiff_cancel_between_frames_does_not_publish_output() {
         &token,
         &|done, total| {
             progress.borrow_mut().push((done, total));
-            if done == 1 {
+            if done == 0 {
                 token.cancel();
             }
         },
@@ -513,7 +513,7 @@ fn combine_tiff_cancel_between_frames_does_not_publish_output() {
     fs::remove_dir_all(&root).unwrap();
     assert_eq!(event["type"], "error", "{event}");
     assert_eq!(event["code"], "cancelled", "{event}");
-    assert_eq!(progress.into_inner(), [(0, 2), (1, 2)]);
+    assert_eq!(progress.into_inner(), [(0, 1)]);
     assert!(!published);
 }
 
@@ -591,12 +591,12 @@ fn combine_tiff_mixed_progress_is_stable_and_output_is_complete() {
         .count();
     fs::remove_dir_all(&root).unwrap();
     assert_eq!(event["result"]["report"]["pageCount"], 2);
-    assert_eq!(progress.into_inner(), [(0, 2), (1, 2), (2, 2)]);
+    assert_eq!(progress.into_inner(), [(0, 1), (1, 1)]);
     assert_eq!(mixed["type"], "result", "{mixed}");
     assert_eq!(mixed["result"]["report"]["pageCount"], 5);
     assert_eq!(
         mixed_progress.into_inner(),
-        [(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)]
+        [(1, 3), (1, 3), (2, 3), (3, 3)]
     );
     assert_eq!(spills, 0);
 }

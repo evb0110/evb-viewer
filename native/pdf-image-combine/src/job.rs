@@ -93,10 +93,9 @@ struct SourcePlan {
     len: Option<u64>,
     stamp: Option<evb_native_support::job::InputStamp>,
     frames: Option<Vec<tiff_io::TiffFrameDescriptor>>,
-    start: u32,
 }
 
-/// Progress units are TIFF frames and one unit per other input, including PDFs/DjVu.
+/// The inputs of one run. Progress counts whole inputs; every TIFF page is reported inside its own.
 pub struct ImageWorkPlan {
     sources: Vec<SourcePlan>,
     first: usize,
@@ -109,25 +108,17 @@ pub struct ImageWorkPlan {
 }
 
 impl ImageWorkPlan {
-    pub fn total(&self) -> u32 {
-        self.total
-    }
-
-    pub fn has_tiff(&self) -> bool {
-        self.sources.iter().any(|source| source.frames.is_some())
-    }
-
-    pub fn done_after(&self, index: usize) -> u32 {
-        let source = &self.sources[index - self.first];
-        source.start
-            + source
-                .frames
-                .as_ref()
-                .map_or(1, |frames| frames.len() as u32)
+    #[cfg(test)]
+    pub(crate) fn tiff_pages(&self) -> usize {
+        self.sources
+            .iter()
+            .filter_map(|source| source.frames.as_ref())
+            .map(Vec::len)
+            .sum()
     }
 }
 
-/// Preflight TIFF metadata only, preserving a stable denominator across mixed input runs.
+/// Read only the TIFF directories, so a damaged or oversized page is named before any is written.
 pub fn plan_images(
     host: &impl Host,
     names: &[String],
@@ -162,7 +153,6 @@ pub fn plan_images(
     sources
         .try_reserve_exact(names.len())
         .map_err(io::Error::other)?;
-    let mut done = u32::try_from(first)?;
     for (offset, name) in names.iter().enumerate() {
         check_cancel(&token)?;
         let index = first + offset;
@@ -204,7 +194,6 @@ pub fn plan_images(
         } else {
             (None, None, None)
         };
-        let units = frames.as_ref().map_or(1, |frames| frames.len());
         if let Some(frames) = &frames {
             plan_bytes = plan_bytes
                 .saturating_add((frames.capacity() as u64).saturating_mul(descriptor_bytes));
@@ -219,27 +208,12 @@ pub fn plan_images(
                 .into());
             }
         }
-        sources.push(SourcePlan {
-            len,
-            stamp,
-            frames,
-            start: done,
-        });
-        done = done
-            .checked_add(u32::try_from(units)?)
-            .ok_or_else(|| too_large_error("Too many combined pages".to_owned()))?;
+        sources.push(SourcePlan { len, stamp, frames });
     }
-    let tail = total
-        .checked_sub(first + names.len())
-        .ok_or("Invalid combine input range")?;
-    let total = done
-        .checked_add(u32::try_from(tail)?)
-        .ok_or_else(|| too_large_error("Too many combined pages".to_owned()))?;
-    if total > i32::MAX as u32 {
-        return Err(too_large_error(
-            "Too many combined pages for host progress".to_owned(),
-        ));
+    if total < first + names.len() {
+        return Err("Invalid combine input range".into());
     }
+    let total = u32::try_from(total)?;
     let budget = budget
         .saturating_sub(plan_bytes)
         .saturating_sub(decoder_bytes);
@@ -275,7 +249,6 @@ struct Slot<'a> {
     name: &'a str,
     frame: Option<&'a tiff_io::TiffFrameDescriptor>,
     last_frame: bool,
-    done: u32,
 }
 
 impl Slot<'_> {
@@ -579,7 +552,6 @@ pub fn write_images_planned(
                 name,
                 frame: source.frames.as_ref().map(|frames| &frames[frame]),
                 last_frame: frame + 1 == units,
-                done: source.start + frame as u32 + 1,
             })
         });
         run_ordered_batch(
@@ -783,7 +755,7 @@ pub fn write_images_planned(
                     }
                 })?;
                 host.progress_detail(
-                    slot.done,
+                    slot.index as u32 + u32::from(slot.last_frame),
                     plan.total,
                     None,
                     slot.page().map(|page| page as u32),

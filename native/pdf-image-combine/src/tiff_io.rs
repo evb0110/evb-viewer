@@ -2224,6 +2224,16 @@ struct TiffStreamPlan {
 
 const MAX_COMPACT_GRAY8_BYTES: u64 = 64 * 1024;
 
+/// The bit order of the stored bytes; JPEG has only one, whatever the tag says.
+fn tiff_fill_order<R: Read + Seek>(decoder: &mut Decoder<R>, compression: u16) -> Result<u16> {
+    if compression == 7 {
+        return Ok(1);
+    }
+    Ok(decoder
+        .find_tag_unsigned::<u16>(Tag::FillOrder)?
+        .unwrap_or(1))
+}
+
 fn tiff_stream_plan<R: BufRead + Seek>(
     decoder: &mut Decoder<R>,
     limit: u64,
@@ -2289,9 +2299,7 @@ fn tiff_stream_plan<R: BufRead + Seek>(
     let photometric = decoder
         .find_tag_unsigned::<u16>(Tag::PhotometricInterpretation)?
         .unwrap_or(1);
-    let fill_order = decoder
-        .find_tag_unsigned::<u16>(Tag::FillOrder)?
-        .unwrap_or(1);
+    let fill_order = tiff_fill_order(decoder, compression)?;
     let predictor = decoder
         .find_tag_unsigned::<u16>(Tag::Predictor)?
         .unwrap_or(1);
@@ -2306,7 +2314,10 @@ fn tiff_stream_plan<R: BufRead + Seek>(
         || !matches!(compression, 1 | 2 | 3 | 4 | 5 | 7 | 8 | 32773 | 32946)
         || (matches!(compression, 2..=4)
             && (bits != 1 || predictor != 1 || (!strips && compression != 4)))
-        || (!matches!(compression, 2..=4) && fill_order != 1)
+        // Tiles and planes go through the TIFF crate, which ignores FillOrder.
+        || (!matches!(compression, 2..=4)
+            && fill_order != 1
+            && (!strips || (planar && channels > 1)))
         || (predictor == 2 && (!matches!(compression, 5 | 8 | 32946) || !matches!(bits, 8 | 16)))
     {
         return Ok(None);
@@ -2447,7 +2458,10 @@ fn tiff_stream_plan<R: BufRead + Seek>(
         && !planar
         && strips
         && offsets.len() == 1
-        && ((matches!(compression, 8 | 32946) && predictor == 1 && (bits < 16 || big_endian))
+        && ((matches!(compression, 8 | 32946)
+            && fill_order == 1
+            && predictor == 1
+            && (bits < 16 || big_endian))
             || (compression == 4 && fill_order == 1 && photometric == 0));
     // Trial depth reduction for a large Gray8 page costs a second full decode
     // even if every sample is exactly representable. Keep source depth; only
@@ -2549,8 +2563,10 @@ fn tiny_ram_spill(plan: &TiffStreamPlan, orientation: u16) -> bool {
     {
         return false;
     }
-    let direct =
-        plan.offsets.len() == 1 && matches!(plan.compression, 8 | 32946) && plan.predictor == 1;
+    let direct = plan.offsets.len() == 1
+        && matches!(plan.compression, 8 | 32946)
+        && plan.fill_order == 1
+        && plan.predictor == 1;
     // Other bilevel streaming G4 can have a larger encoded bound.
     if !direct && !plan.compare_bilevel {
         return false;
@@ -2570,6 +2586,15 @@ pub(crate) fn legacy_tiff_frame_peak_bytes<R: BufRead + Seek>(
 ) -> Result<u64> {
     let (width, height) = decoder.dimensions()?;
     let color = resolve_tiff_pdf_color_type(decoder)?;
+    let compression = decoder
+        .find_tag_unsigned::<u16>(Tag::Compression)?
+        .unwrap_or(1);
+    if !matches!(compression, 2..=4) && tiff_fill_order(decoder, compression)? != 1 {
+        return Err(format!(
+            "{source_label}: reversed bit order is not supported in this TIFF layout"
+        )
+        .into());
+    }
     if matches!(color, TiffColorType::GrayA(8) | TiffColorType::RGBA(8)) {
         return Err(crate::too_large_error(format!(
             "{source_label}: TIFF alpha cannot be preserved within the bounded conversion layout"
@@ -2622,7 +2647,9 @@ pub(crate) fn probe_tiff_frames<R: Read + Seek>(
         let photo = decoder
             .find_tag_unsigned::<u16>(Tag::PhotometricInterpretation)?
             .unwrap_or(1);
-        let jpeg = if photo == 1 && decoder.find_tag_unsigned::<u16>(Tag::Compression)? == Some(7) {
+        let jpeg = if matches!(photo, 1 | 6)
+            && decoder.find_tag_unsigned::<u16>(Tag::Compression)? == Some(7)
+        {
             jpeg_tiff_stream_plan(&mut decoder, limit)?
         } else {
             None
@@ -2691,14 +2718,89 @@ pub(crate) fn probe_tiff_frames<R: Read + Seek>(
     Ok(frames)
 }
 
-/// Exact zlib stream decode with a single output row; require StreamEnd,
-/// exact geometry and no unexpected bytes (including after the checksum).
-fn deflate_tiff_rows<R: BufRead>(
-    mut input: std::io::Take<R>,
+/// The stored bytes of one strip or tile. FillOrder 2 keeps the bits of every byte in reverse, and
+/// they turn back before any decompression, as in libtiff.
+///
+/// The row readers below ask a strip for exactly its rows. Writers pad strips, store a last strip at
+/// full RowsPerStrip height and leave out end codes; what follows the last row is not picture. A strip
+/// that ends before its last row is damaged.
+struct StoredChunk<R> {
+    input: std::io::Take<R>,
+    reversed: Option<Vec<u8>>,
+    at: usize,
+}
+impl<R: BufRead + Seek> StoredChunk<R> {
+    fn open(mut reader: R, offset: u64, count: u64, fill_order: u16) -> std::io::Result<Self> {
+        reader.seek(SeekFrom::Start(offset))?;
+        Ok(Self {
+            input: reader.take(count),
+            reversed: (fill_order == 2).then(Vec::new),
+            at: 0,
+        })
+    }
+}
+impl<R: BufRead> StoredChunk<R> {
+    fn left(&self) -> u64 {
+        let held = self
+            .reversed
+            .as_ref()
+            .map_or(0, |held| held.len() - self.at);
+        self.input.limit() + held as u64
+    }
+}
+impl<R: BufRead> BufRead for StoredChunk<R> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        let Some(held) = &mut self.reversed else {
+            return self.input.fill_buf();
+        };
+        if self.at == held.len() {
+            let stored = self.input.fill_buf()?;
+            held.clear();
+            held.extend(stored.iter().map(|byte| byte.reverse_bits()));
+            let len = held.len();
+            self.input.consume(len);
+            self.at = 0;
+        }
+        Ok(&held[self.at..])
+    }
+    fn consume(&mut self, amount: usize) {
+        if self.reversed.is_some() {
+            self.at += amount;
+        } else {
+            self.input.consume(amount);
+        }
+    }
+}
+impl<R: BufRead> Read for StoredChunk<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let available = self.fill_buf()?;
+        let len = available.len().min(out.len());
+        out[..len].copy_from_slice(&available[..len]);
+        self.consume(len);
+        Ok(len)
+    }
+}
+
+fn raw_tiff_rows<R: Read>(
+    mut input: R,
     row: &mut [u8],
     rows: u32,
     mut emit: impl FnMut(&mut [u8]) -> Result<()>,
 ) -> Result<()> {
+    for _ in 0..rows {
+        input.read_exact(row)?;
+        emit(row)?;
+    }
+    Ok(())
+}
+
+/// Whether the stored bytes are one zlib stream of exactly these rows, which a PDF can take unchanged.
+fn deflate_tiff_rows<R: BufRead>(
+    mut input: StoredChunk<R>,
+    row: &mut [u8],
+    rows: u32,
+    mut emit: impl FnMut(&mut [u8]) -> Result<()>,
+) -> Result<bool> {
     use flate2::{Decompress, FlushDecompress, Status};
     let mut z = Decompress::new(true);
     let (mut y, mut used) = (0, 0usize);
@@ -2707,6 +2809,7 @@ fn deflate_tiff_rows<R: BufRead>(
         let before_in = z.total_in();
         let before_out = z.total_out();
         let available = input.fill_buf()?;
+        // Past the last row the stream is only asked for its end, which checks its sum.
         let dst = if y < rows {
             &mut row[used..]
         } else {
@@ -2716,8 +2819,8 @@ fn deflate_tiff_rows<R: BufRead>(
         let consumed = (z.total_in() - before_in) as usize;
         let written = (z.total_out() - before_out) as usize;
         input.consume(consumed);
-        if y >= rows && written != 0 {
-            return Err("TIFF Deflate expands beyond strip geometry".into());
+        if y == rows && written != 0 {
+            return Ok(false);
         }
         used += written;
         if y < rows && used == row.len() {
@@ -2726,21 +2829,24 @@ fn deflate_tiff_rows<R: BufRead>(
             used = 0;
         }
         if status == Status::StreamEnd {
-            return if y == rows && used == 0 && input.limit() == 0 {
-                Ok(())
+            return if y == rows {
+                Ok(input.left() == 0)
             } else {
-                Err("TIFF Deflate strip does not match its geometry".into())
+                Err("TIFF Deflate strip ends before its last row".into())
             };
         }
         if consumed == 0 && written == 0 {
-            return Err("TIFF Deflate strip is incomplete".into());
+            return if y == rows {
+                Ok(false)
+            } else {
+                Err("TIFF Deflate strip is incomplete".into())
+            };
         }
     }
 }
 
-/// PackBits token state across rows, bounded by the stored strip's byte count.
 fn lzw_tiff_rows<R: BufRead>(
-    mut input: std::io::Take<R>,
+    mut input: R,
     row: &mut [u8],
     rows: u32,
     mut emit: impl FnMut(&mut [u8]) -> Result<()>,
@@ -2749,22 +2855,13 @@ fn lzw_tiff_rows<R: BufRead>(
         .with_yield_on_full_buffer(true)
         .build();
     let (mut y, mut used) = (0, 0usize);
-    let mut extra = [0u8; 1];
     let mut stagnant = 0;
-    loop {
+    while y < rows {
         let available = input.fill_buf()?;
-        let dst = if y < rows {
-            &mut row[used..]
-        } else {
-            &mut extra[..]
-        };
-        let result = decoder.decode_bytes(available, dst);
+        let result = decoder.decode_bytes(available, &mut row[used..]);
         input.consume(result.consumed_in);
-        if y >= rows && result.consumed_out != 0 {
-            return Err("TIFF LZW expands beyond strip geometry".into());
-        }
         used += result.consumed_out;
-        if y < rows && used == row.len() {
+        if used == row.len() {
             emit(row)?;
             y += 1;
             used = 0;
@@ -2774,20 +2871,9 @@ fn lzw_tiff_rows<R: BufRead>(
             .map_err(|e| format!("Invalid TIFF LZW stream: {e}"))?
         {
             weezl::LzwStatus::Done => {
-                if y != rows || used != 0 {
-                    return Err("TIFF LZW stream does not match strip geometry".into());
+                if y != rows {
+                    return Err("TIFF LZW strip ends before its last row".into());
                 }
-                // Strip alignment may include zero padding beyond EOI. Reject
-                // any unexpected nonzero stored tail, never decode it as pixels.
-                while input.limit() > 0 {
-                    let tail = input.fill_buf()?;
-                    if tail.is_empty() || tail.iter().any(|&b| b != 0) {
-                        return Err("Unexpected trailing TIFF LZW data".into());
-                    }
-                    let n = tail.len();
-                    input.consume(n);
-                }
-                return Ok(());
             }
             weezl::LzwStatus::NoProgress | weezl::LzwStatus::Ok => {
                 // weezl can emit buffered symbols without consuming more input.
@@ -2796,7 +2882,7 @@ fn lzw_tiff_rows<R: BufRead>(
                     // At most seven 9-bit codes fit in weezl's 64-bit buffer.
                     stagnant += 1;
                     if stagnant == 8 {
-                        return Err("TIFF LZW stream ended before EOI".into());
+                        return Err("TIFF LZW strip is incomplete".into());
                     }
                 } else {
                     stagnant = 0;
@@ -2804,10 +2890,12 @@ fn lzw_tiff_rows<R: BufRead>(
             }
         }
     }
+    Ok(())
 }
 
+/// PackBits runs may cross rows, so the open run outlives the row it started in.
 fn packbits_tiff_rows<R: Read>(
-    mut input: std::io::Take<R>,
+    mut input: R,
     row: &mut [u8],
     rows: u32,
     mut emit: impl FnMut(&mut [u8]) -> Result<()>,
@@ -2843,15 +2931,6 @@ fn packbits_tiff_rows<R: Read>(
             remaining -= n;
         }
         emit(row)?;
-    }
-    if remaining != 0 {
-        return Err("TIFF PackBits run exceeds strip geometry".into());
-    }
-    while input.limit() > 0 {
-        input.read_exact(&mut token)?;
-        if token[0] != 128 {
-            return Err("TIFF PackBits strip has trailing samples".into());
-        }
     }
     Ok(())
 }
@@ -2900,7 +2979,7 @@ fn streamed_partial_planar_tile<R: BufRead + Seek>(
             .ok_or("TIFF tile plane size overflow")?,
     );
     let mut y = 0u32;
-    let mut consume = |row: &mut [u8]| -> Result<()> {
+    let consume = |row: &mut [u8]| -> Result<()> {
         // Numeric predictor operates on a single plane, not interleaved RGB/A.
         if plan.bits == 16 {
             for i in (0..row.len()).step_by(2) {
@@ -2926,24 +3005,19 @@ fn streamed_partial_planar_tile<R: BufRead + Seek>(
         y += 1;
         Ok(())
     };
-    let offset = plan.offsets[chunk as usize];
-    let count = plan.counts[chunk as usize];
-    let reader = decoder.inner();
-    reader.seek(SeekFrom::Start(offset))?;
-    let mut input = reader.take(count);
+    let input = StoredChunk::open(
+        decoder.inner(),
+        plan.offsets[chunk as usize],
+        plan.counts[chunk as usize],
+        plan.fill_order,
+    )?;
     match plan.compression {
-        1 => {
-            for _ in 0..plan.rows_per_strip {
-                input.read_exact(&mut row)?;
-                consume(&mut row)?;
-            }
-            if input.limit() != 0 {
-                return Err("TIFF raw plane tile length mismatch".into());
-            }
-        }
+        1 => raw_tiff_rows(input, &mut row, plan.rows_per_strip, consume)?,
         5 => lzw_tiff_rows(input, &mut row, plan.rows_per_strip, consume)?,
         32773 => packbits_tiff_rows(input, &mut row, plan.rows_per_strip, consume)?,
-        8 | 32946 => deflate_tiff_rows(input, &mut row, plan.rows_per_strip, consume)?,
+        8 | 32946 => {
+            deflate_tiff_rows(input, &mut row, plan.rows_per_strip, consume)?;
+        }
         _ => return Err("Unsupported compressed partial planar TIFF tile".into()),
     }
     Ok(result)
@@ -3182,19 +3256,22 @@ fn sampled_tiff_g4_prefers_flate<R: BufRead + Seek>(
 
 /// The callback receives native-format grayscale bytes normalized to
 /// BlackIsZero. For one bit, zero is black; PDF G4 encoder is fed the inverted
-/// canonical black-is-one rows separately.
+/// canonical black-is-one rows separately. Answers whether every strip was one Deflate stream of
+/// exactly its rows.
 fn stream_tiff_rows<R: BufRead + Seek>(
     decoder: &mut Decoder<R>,
     plan: &TiffStreamPlan,
     mut cancel: impl FnMut() -> Result<()>,
     mut emit: impl FnMut(&mut [u8]) -> Result<()>,
-) -> Result<()> {
+) -> Result<bool> {
     let stride = usize::try_from(
         (u64::from(plan.width) * u64::from(plan.bits) * u64::from(plan.channels)).div_ceil(8),
     )?;
     if !plan.strips {
-        return stream_tiff_tile_rows(decoder, plan, stride, cancel, emit);
+        stream_tiff_tile_rows(decoder, plan, stride, cancel, emit)?;
+        return Ok(false);
     }
+    let mut exact = !plan.planar && matches!(plan.compression, 8 | 32946);
     let mut row = vec![0u8; stride];
     let mut emitted_rows = 0u32;
     for (index, (&offset, &count)) in plan
@@ -3231,26 +3308,16 @@ fn stream_tiff_rows<R: BufRead + Seek>(
         }
         match plan.compression {
             1 | 5 | 8 | 32773 | 32946 => {
-                let r = decoder.inner();
-                r.seek(SeekFrom::Start(offset))?;
-                let mut normalized = |row: &mut [u8]| -> Result<()> {
+                let input = StoredChunk::open(decoder.inner(), offset, count, plan.fill_order)?;
+                let normalized = |row: &mut [u8]| -> Result<()> {
                     normalize_tiff_raw_row(plan, row);
                     emit_checked(row)
                 };
-                let mut input = r.take(count);
                 match plan.compression {
-                    1 => {
-                        for _ in 0..rows {
-                            input.read_exact(&mut row)?;
-                            normalized(&mut row)?;
-                        }
-                        if input.limit() != 0 {
-                            return Err("TIFF raw strip does not match its geometry".into());
-                        }
-                    }
+                    1 => raw_tiff_rows(input, &mut row, rows, normalized)?,
                     5 => lzw_tiff_rows(input, &mut row, rows, normalized)?,
                     32773 => packbits_tiff_rows(input, &mut row, rows, normalized)?,
-                    _ => deflate_tiff_rows(input, &mut row, rows, normalized)?,
+                    _ => exact &= deflate_tiff_rows(input, &mut row, rows, normalized)?,
                 }
             }
             4 => stream_tiff_g4_strip(decoder, plan, offset, count, rows, emit_checked)?,
@@ -3306,7 +3373,7 @@ fn stream_tiff_rows<R: BufRead + Seek>(
             }
         }
     }
-    Ok(())
+    Ok(exact)
 }
 
 fn copy_whole_tiff_stream<R: BufRead + Seek, W: Write>(
@@ -3425,7 +3492,8 @@ fn stream_tiff_output_rows<R: BufRead + Seek>(
         }
         Ok(())
     } else {
-        stream_tiff_rows(decoder, plan, cancel, emit)
+        stream_tiff_rows(decoder, plan, cancel, emit)?;
+        Ok(())
     }
 }
 
@@ -3805,8 +3873,10 @@ pub(crate) fn decode_streamed_tiff_frame<R: BufRead + Seek, W: Read + Write + Se
     if decoder.find_tag_unsigned::<u16>(Tag::PhotometricInterpretation)? == Some(3) {
         return decode_palette_streamed_frame(decoder, sink, default_dpi, limit, cancel);
     }
-    if decoder.find_tag_unsigned::<u16>(Tag::PhotometricInterpretation)? == Some(1)
-        && decoder.find_tag_unsigned::<u16>(Tag::Compression)? == Some(7)
+    if matches!(
+        decoder.find_tag_unsigned::<u16>(Tag::PhotometricInterpretation)?,
+        Some(1 | 6)
+    ) && decoder.find_tag_unsigned::<u16>(Tag::Compression)? == Some(7)
         && jpeg_tiff_stream_plan(decoder, limit)?.is_some()
     {
         return decode_jpeg_tiff_frame(decoder, sink, default_dpi, limit, cancel);
@@ -3953,8 +4023,11 @@ pub(crate) fn decode_streamed_tiff_frame<R: BufRead + Seek, W: Read + Write + Se
         && plan.strips
         && plan.offsets.len() == 1
         && matches!(plan.compression, 8 | 32946)
+        && plan.fill_order == 1
         && plan.predictor == 1
-        && (plan.bits < 16 || plan.big_endian);
+        && (plan.bits < 16 || plan.big_endian)
+        // Every row is read before the one whole-page stream goes into the PDF unchanged.
+        && stream_tiff_rows(decoder, &plan, &mut cancel, |_| Ok(()))?;
     let direct_g4 = if plan.strips
         && plan.offsets.len() == 1
         && plan.compression == 4
@@ -4000,11 +4073,6 @@ pub(crate) fn decode_streamed_tiff_frame<R: BufRead + Seek, W: Read + Write + Se
     }
 
     let codec = if direct_deflate || direct_g4 {
-        // Validate every row, not just the TIFF strip table. Then copy the one
-        // independently decodable whole-page stream unchanged into the PDF.
-        if direct_deflate {
-            stream_tiff_rows(decoder, &plan, &mut cancel, |_| Ok(()))?;
-        }
         copy_whole_tiff_stream(decoder, &plan, sink, &mut cancel)?;
         if direct_g4 {
             TiffStreamCodec::CcittG4
@@ -4130,6 +4198,7 @@ struct PaletteStreamPlan {
     bits: u8,
     rows: u32,
     compression: u16,
+    fill_order: u16,
     predictor: u16,
     big_endian: bool,
     strips: bool,
@@ -4152,6 +4221,7 @@ fn palette_stream_plan<R: BufRead + Seek>(
     let compression = decoder
         .find_tag_unsigned::<u16>(Tag::Compression)?
         .unwrap_or(1);
+    let fill_order = tiff_fill_order(decoder, compression)?;
     let predictor = decoder
         .find_tag_unsigned::<u16>(Tag::Predictor)?
         .unwrap_or(1);
@@ -4163,10 +4233,7 @@ fn palette_stream_plan<R: BufRead + Seek>(
             .find_tag_unsigned::<u16>(Tag::SamplesPerPixel)?
             .unwrap_or(1)
             != 1
-        || decoder
-            .find_tag_unsigned::<u16>(Tag::FillOrder)?
-            .unwrap_or(1)
-            != 1
+        || !matches!(fill_order, 1 | 2)
         || !matches!(compression, 1 | 5 | 8 | 32773 | 32946)
         || !matches!(predictor, 1 | 2)
         || (predictor == 2 && (!matches!(bits, 8 | 16) || !matches!(compression, 5 | 8 | 32946)))
@@ -4220,9 +4287,13 @@ fn palette_stream_plan<R: BufRead + Seek>(
             "TIFF palette row exceeds memory budget".to_owned(),
         ));
     }
-    let colors = decoder.get_tag_u16_vec(Tag::ColorMap)?;
+    let mut colors = decoder.get_tag_u16_vec(Tag::ColorMap)?;
     if colors.len() != entries * 3 {
         return Err("TIFF palette length does not match index depth".into());
+    }
+    // Some writers store 8-bit colours in the 16-bit map; libtiff scales such a map the same way.
+    if colors.iter().all(|&color| color < 256) {
+        colors.iter_mut().for_each(|color| *color *= 257);
     }
     let orientation = read_tiff_orientation(decoder);
     let indexed = bits <= 8 && colors.iter().all(|&v| v.is_multiple_of(257));
@@ -4281,6 +4352,7 @@ fn palette_stream_plan<R: BufRead + Seek>(
         bits: bits as u8,
         rows,
         compression,
+        fill_order,
         predictor,
         big_endian,
         strips,
@@ -4301,10 +4373,10 @@ fn palette_chunk_rows<R: BufRead + Seek>(
     width: u32,
     rows: u32,
     mut emit: impl FnMut(&[u8]) -> Result<()>,
-) -> Result<()> {
+) -> Result<bool> {
     let stride = usize::try_from((u64::from(width) * u64::from(plan.bits)).div_ceil(8))?;
     let mut row = vec![0u8; stride];
-    let mut consume = |row: &mut [u8]| -> Result<()> {
+    let consume = |row: &mut [u8]| -> Result<()> {
         if plan.bits == 16 {
             for index in 0..row.len() / 2 {
                 let i = index * 2;
@@ -4326,40 +4398,36 @@ fn palette_chunk_rows<R: BufRead + Seek>(
         }
         emit(row)
     };
-    let reader = decoder.inner();
-    reader.seek(SeekFrom::Start(plan.offsets[index]))?;
-    let mut input = reader.take(plan.counts[index]);
+    let input = StoredChunk::open(
+        decoder.inner(),
+        plan.offsets[index],
+        plan.counts[index],
+        plan.fill_order,
+    )?;
     match plan.compression {
-        1 => {
-            for _ in 0..rows {
-                input.read_exact(&mut row)?;
-                consume(&mut row)?;
-            }
-            if input.limit() != 0 {
-                return Err("TIFF raw palette chunk has unexpected length".into());
-            }
-        }
+        1 => raw_tiff_rows(input, &mut row, rows, consume)?,
         5 => lzw_tiff_rows(input, &mut row, rows, consume)?,
         32773 => packbits_tiff_rows(input, &mut row, rows, consume)?,
-        _ => deflate_tiff_rows(input, &mut row, rows, consume)?,
+        _ => return deflate_tiff_rows(input, &mut row, rows, consume),
     }
-    Ok(())
+    Ok(false)
 }
+/// Answers, like `stream_tiff_rows`, whether every strip was one Deflate stream of exactly its rows.
 fn stream_palette_rows<R: BufRead + Seek>(
     decoder: &mut Decoder<R>,
     plan: &PaletteStreamPlan,
     mut cancel: impl FnMut() -> Result<()>,
     mut emit: impl FnMut(&[u8]) -> Result<()>,
-) -> Result<()> {
+) -> Result<bool> {
     if plan.strips {
-        let mut emitted = 0u32;
+        let (mut emitted, mut exact) = (0u32, true);
         for index in 0..plan.offsets.len() {
             cancel()?;
             let y = u32::try_from(index)?
                 .checked_mul(plan.rows)
                 .ok_or("TIFF palette row overflow")?;
             let rows = plan.rows.min(plan.height - y);
-            palette_chunk_rows(decoder, plan, index, plan.width, rows, |row| {
+            exact &= palette_chunk_rows(decoder, plan, index, plan.width, rows, |row| {
                 emitted += 1;
                 if emitted.is_multiple_of(256) {
                     cancel()?;
@@ -4367,7 +4435,7 @@ fn stream_palette_rows<R: BufRead + Seek>(
                 emit(row)
             })?;
         }
-        return Ok(());
+        return Ok(exact);
     }
     let stride = usize::try_from((u64::from(plan.width) * u64::from(plan.bits)).div_ceil(8))?;
     for band in 0..plan.height.div_ceil(plan.rows) {
@@ -4408,7 +4476,7 @@ fn stream_palette_rows<R: BufRead + Seek>(
             emit(row)?;
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 fn palette_index(row: &[u8], bits: u8, x: usize) -> usize {
@@ -4517,9 +4585,10 @@ fn decode_palette_streamed_frame<R: BufRead + Seek, W: Read + Write + Seek>(
         if plan.strips
             && plan.offsets.len() == 1
             && matches!(plan.compression, 8 | 32946)
+            && plan.fill_order == 1
             && plan.predictor == 1
+            && stream_palette_rows(decoder, &plan, &mut cancel, |_| Ok(()))?
         {
-            stream_palette_rows(decoder, &plan, &mut cancel, |_| Ok(()))?;
             let reader = decoder.inner();
             reader.seek(SeekFrom::Start(plan.offsets[0]))?;
             let mut remaining = plan.counts[0];
@@ -4635,6 +4704,7 @@ fn jpeg_tiff_stream_plan<R: BufRead + Seek>(
         .unwrap_or(1);
     let channels = match photo {
         1 => 1u8,
+        6 => 3u8,
         _ => return Ok(None),
     };
     if width == 0
@@ -4710,14 +4780,14 @@ fn jpeg_tiff_stream_plan<R: BufRead + Seek>(
         return Err("JPEG TIFF strip outside input".into());
     }
     let largest = counts.iter().copied().max().unwrap_or(0);
-    // Strict JPEG decoder owns MCU scratch and optional progressive state;
-    // charge a conservative decoded-chunk multiple plus stored copies.
+    // The decoded strip, the 16-bit coefficients a progressive scan keeps for it, the same again in
+    // reserve, and the stored copies.
     let raw = u64::from(width)
         .saturating_mul(u64::from(rows))
         .saturating_mul(u64::from(channels));
     let mut estimated_peak_bytes = metadata
         .saturating_add(largest.saturating_mul(4))
-        .saturating_add(raw.saturating_mul(12));
+        .saturating_add(raw.saturating_mul(5));
     let orientation = read_tiff_orientation(decoder);
     let raw_spill_bytes = if orientation == 1 {
         0
@@ -4801,9 +4871,13 @@ fn decode_jpeg_tiff_strip<R: BufRead + Seek>(
     let reader = decoder.inner();
     reader.seek(SeekFrom::Start(plan.offsets[index]))?;
     reader.read_exact(&mut stored)?;
-    if !stored.starts_with(&[0xff, 0xd8]) || !stored.ends_with(&[0xff, 0xd9]) {
-        return Err("Invalid JPEG TIFF strip framing".into());
-    }
+    // Padding after the end marker is not picture; a strip without the marker is cut off.
+    let end = stored
+        .windows(2)
+        .rposition(|pair| pair == [0xff, 0xd9])
+        .filter(|_| stored.starts_with(&[0xff, 0xd8]))
+        .ok_or("Invalid JPEG TIFF strip framing")?;
+    stored.truncate(end + 2);
     let jpeg = if plan.tables.is_empty() {
         stored
     } else {
@@ -4818,7 +4892,12 @@ fn decode_jpeg_tiff_strip<R: BufRead + Seek>(
         data
     };
     let meta = evb_image_codecs::jpeg::parse_jpeg_metadata(&jpeg)?;
-    if meta.width != plan.width || meta.height != rows || meta.components != plan.channels {
+    // The last of several strips may hold a full RowsPerStrip; the rows below the picture are dropped.
+    let full = plan.offsets.len() > 1 && meta.height == plan.rows;
+    if meta.width != plan.width
+        || (meta.height != rows && !full)
+        || meta.components != plan.channels
+    {
         return Err("JPEG TIFF strip frame differs from TIFF geometry".into());
     }
     let output = if plan.channels == 1 {
@@ -4829,7 +4908,7 @@ fn decode_jpeg_tiff_strip<R: BufRead + Seek>(
     let opts = DecoderOptions::default()
         .set_strict_mode(true)
         .set_max_width(plan.width as usize)
-        .set_max_height(rows as usize)
+        .set_max_height(meta.height as usize)
         .jpeg_set_out_colorspace(output);
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(&jpeg), opts);
     decoder
@@ -4845,12 +4924,14 @@ fn decode_jpeg_tiff_strip<R: BufRead + Seek>(
             )
         }
     };
-    let pixels = decoder
+    let mut pixels = decoder
         .decode()
         .map_err(|e| format!("JPEG TIFF strip is not decodable: {e}"))?;
-    if pixels.len() != plan.width as usize * rows as usize * plan.channels as usize {
+    let stride = plan.width as usize * plan.channels as usize;
+    if pixels.len() != stride * meta.height as usize {
         return Err("Decoded JPEG TIFF strip size differs".into());
     }
+    pixels.truncate(stride * rows as usize);
     Ok((jpeg, pixels, meta.icc_profile, transform))
 }
 fn decode_jpeg_tiff_frame<R: BufRead + Seek, W: Read + Write + Seek>(
