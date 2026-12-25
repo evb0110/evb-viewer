@@ -358,6 +358,19 @@ fn codex(args: &[String]) {
                     "effort": params["effort"], "serviceTier": params["serviceTier"],
                     "text": digest(&text), "images": images}),
                 );
+                if text.contains("[network-failure]") {
+                    out(
+                        json!({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
+                        "params": {"threadId": thread_id, "turnId": turn, "delta": "Partial answer"}}),
+                    );
+                    out(json!({"jsonrpc": "2.0", "method": "error",
+                        "params": {"threadId": thread_id, "turnId": turn, "willRetry": false,
+                            "error": {"message": "Network unavailable."}}}));
+                    out(json!({"jsonrpc": "2.0", "method": "turn/completed",
+                        "params": {"threadId": thread_id, "turn": {"id": turn, "status": "failed",
+                            "error": {"message": "Network unavailable."}}}}));
+                    continue;
+                }
                 let (url, token, stop) = (url.clone(), token.clone(), stop.clone());
                 stop.store(false, Ordering::SeqCst);
                 thread::spawn(move || {
