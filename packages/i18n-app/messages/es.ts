@@ -1413,6 +1413,7 @@ export default {
     menu: {
         noRecentFiles: 'No hay archivos recientes',
         clearRecentFiles: 'Borrar archivos recientes',
+        removeUnavailableRecentFiles: 'Quitar archivos no disponibles',
         file: 'Archivo',
         openFile: 'Abrir archivo...',
         openRecent: 'Abrir reciente',
@@ -1807,7 +1808,7 @@ export default {
         pageEyebrow: 'Herramientas PDF',
         dropTitle: 'Suelte los archivos para combinar',
         dropDescription:
-            'Use PDF, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF o APNG. Cada archivo pasa a formar parte del PDF resultante en el orden mostrado.',
+            'Use PDF, DjVu, PNG, JPG, TIFF, WebP, GIF o BMP. Cada archivo pasa a formar parte del PDF resultante en el orden mostrado.',
         chooseFiles: 'Elegir archivos',
         addMore: 'Añadir más',
         listTitle: 'Orden de salida',
@@ -1935,12 +1936,16 @@ export default {
         recentFiles: 'Archivos recientes',
         clearRecentFiles: 'Borrar archivos recientes',
         removeFromRecent: 'Quitar de recientes',
+        removeUnavailable: 'Quitar no disponibles',
+        removeUnavailableHint:
+            'Quita de esta lista los archivos que ya no existen. Los que no se pueden comprobar ahora, como los de una unidad desconectada, se conservan.',
+        unavailableRemoved: 'Los archivos no disponibles se quitaron de los archivos recientes',
         searchRecentFiles: 'Buscar archivos recientes',
         noRecentFiles: 'Aún no hay archivos recientes',
         noSearchResults: 'No hay archivos recientes coincidentes',
         preparingBatch: 'Preparando documento...',
         preparingBatchEta: 'Tiempo restante estimado: {eta}',
-        start: 'Iniciar',
+        start: 'Inicio',
         workspace: 'Espacio de trabajo',
         openSubtitle: 'Elige un PDF, un DjVu o una imagen para abrir.',
         openFileEllipsis: 'Abrir archivo',
@@ -2280,7 +2285,7 @@ export default {
         performanceDescription: 'Controla cómo equilibra EVB Viewer la capacidad de respuesta y el trabajo en segundo plano.',
         performanceMode: 'Modo de rendimiento',
         performanceModeDescription:
-            'El modo automático se adapta a este dispositivo. Los cambios manuales se aplican tras reiniciar la aplicación de escritorio o recargar la aplicación web.',
+            'El modo automático se adapta a este dispositivo. Los cambios manuales se aplican la próxima vez que se inicie EVB Viewer.',
         performanceModeAuto: 'Automático (recomendado)',
         performanceModeLow: 'Bajo — minimizar el trabajo en segundo plano',
         performanceModeMedium: 'Medio — equilibrado',
@@ -2395,6 +2400,7 @@ export default {
             clear: 'No se pudieron borrar los archivos recientes',
             notFoundTitle: 'El archivo reciente ya no está disponible',
             notFoundDescription: '«{name}» no se encontró y se eliminó de los archivos recientes',
+            restore: 'No se pudieron restaurar los archivos recientes',
         },
         file: {
             renderFailedDescription: 'No se pudo mostrar la página. Vuelve a intentarlo.',
@@ -2601,6 +2607,9 @@ export default {
             finishPageOperation: 'Termina la operación de páginas antes de colocar una imagen.',
             pictureKept: 'El documento ha cambiado. Se ha conservado tu imagen.',
             documentNotEditable: 'El documento no se puede editar en este momento.',
+            historyBusy: 'El documento está ocupado. Inténtelo de nuevo en un momento.',
+            historyAfterSave: 'Este cambio no se puede deshacer ni rehacer después de guardar.',
+            historyFileChanged: 'El archivo se modificó o se movió fuera de la aplicación. Use «Guardar como» e inténtelo de nuevo.',
             bookmarkDepth: 'Esta modificación haría que el esquema tuviera más de {limit} niveles.',
             update: 'No se pudo modificar esta anotación.',
             history: 'No se pudo deshacer o rehacer este cambio.',
@@ -2639,6 +2648,8 @@ export default {
                 'No se pudieron volver a abrir las pestañas de tu última sesión. Se conservaron sus datos de recuperación.',
             documentLeftOut: 'No se pudo recuperar un documento de una sesión anterior. Sus archivos se conservan en {path}.',
             windowLeftOut: 'No se pudieron volver a abrir las pestañas de una ventana anterior. Sus datos se conservan en {path}.',
+            graphicsDriverFailed:
+                'El controlador de gráficos ha fallado y la aplicación ahora dibuja sin él. Tus documentos no se ven afectados, pero el desplazamiento puede ser más lento. Actualizar el controlador de gráficos suele ayudar.',
             documentNotReopenedTitle: 'Documento no reabierto',
             documentNotReopenedDescription:
                 '{fileName} detuvo el visor mientras se abría, así que no se volvió a abrir. Puedes abrirlo de nuevo desde Archivos recientes.',
@@ -2811,7 +2822,10 @@ export default {
         restartTooltip: 'Reiniciar este lector de páginas en la misma página y zoom',
         restartBusyTooltip: 'No se puede reiniciar mientras se guarda o modifica el documento',
         total: 'Total',
-        processCount: '{count} procesos',
+        processCount: plural({
+            one: '{count} proceso',
+            other: '{count} procesos',
+        }),
         sectionTasks: 'Tareas activas',
         sectionCaches: 'Cachés de memoria y gráficos',
         sectionComputer: 'Equipo y modo',

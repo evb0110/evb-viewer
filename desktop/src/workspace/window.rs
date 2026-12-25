@@ -25,6 +25,7 @@ use super::{
     session,
     tab_menu::{self, TabCommand},
 };
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::Error,
     field,
@@ -358,6 +359,8 @@ fn split_direction_label(direction: Direction) -> &'static str {
         Direction::Down => "menu.splitEditorDown",
     }
 }
+
+pub(super) const RECENT_RESTORE_TOAST_ID: &str = "recent-restore";
 
 fn toast_labels(cx: &App) -> ui::ToastLabels {
     let strings = &cx.global::<Settings>().active.strings;
@@ -758,7 +761,12 @@ impl WorkspaceWindow {
             // A button can disappear when its action succeeds (clear history,
             // dismiss an error), or when a resize folds it into the menu.
             _restore_focus: cx.on_focus_lost(window, |workspace, window, cx| {
-                workspace.focus_active(window, cx);
+                let kept = workspace
+                    .toasts
+                    .update(cx, |toasts, cx| toasts.keep_focus(window, cx));
+                if !kept {
+                    workspace.focus_active(window, cx);
+                }
             }),
         };
         Settings::remember_placement(&workspace.placement, cx);
@@ -1871,6 +1879,28 @@ impl WorkspaceWindow {
     pub(crate) fn remove_default_app_offer(&mut self, cx: &mut Context<Self>) {
         self.toasts.update(cx, |host, cx| {
             host.remove(crate::default_app::OFFER_TOAST_ID, cx);
+        });
+    }
+
+    pub(super) fn show_recent_restore_offer(&mut self, cx: &mut Context<Self>) {
+        let strings = &cx.global::<Settings>().active.strings;
+        let title = strings.text("emptyState.unavailableRemoved").to_owned();
+        let undo = strings.text("menu.undo").to_owned();
+        let toasts = self.toasts.downgrade();
+        let item = ui::ToastItem::new(RECENT_RESTORE_TOAST_ID, ui::ToastTone::Info, title)
+            .lifetime(ui::ToastLifetime::SavedFile)
+            .action(ui::ToastAction::new("undo", undo, move |_, cx| {
+                let _ = toasts.update(cx, |host, cx| {
+                    host.remove(RECENT_RESTORE_TOAST_ID, cx);
+                });
+                session::restore_removed_recent(cx);
+            }));
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
+    }
+
+    pub(super) fn remove_recent_restore_offer(&mut self, cx: &mut Context<Self>) {
+        self.toasts.update(cx, |host, cx| {
+            host.remove(RECENT_RESTORE_TOAST_ID, cx);
         });
     }
 
@@ -4687,8 +4717,7 @@ impl WorkspaceWindow {
             Some(
                 div()
                     .id("moving-tab")
-                    .role(Role::Status)
-                    .aria_label(message.clone())
+                    .message(Voice::Status, message.clone())
                     .size_full()
                     .flex()
                     .items_center()
@@ -5230,7 +5259,7 @@ impl Render for WorkspaceWindow {
             .id("workspace")
             .relative()
             .key_context("Workspace")
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
                 let m = stroke.modifiers;
                 if stroke.key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
@@ -5239,6 +5268,13 @@ impl Render for WorkspaceWindow {
                     } else {
                         window.focus_next(cx);
                     }
+                    cx.stop_propagation();
+                } else if stroke.key == "f8"
+                    && !m.modified()
+                    && workspace
+                        .toasts
+                        .update(cx, |toasts, cx| toasts.focus(window, cx))
+                {
                     cx.stop_propagation();
                 }
             }))

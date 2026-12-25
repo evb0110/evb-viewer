@@ -1419,6 +1419,7 @@ export default {
     menu: {
         noRecentFiles: 'Sem Arquivos Recentes',
         clearRecentFiles: 'Limpar Arquivos Recentes',
+        removeUnavailableRecentFiles: 'Remover Arquivos Indisponíveis',
         file: 'Arquivo',
         openFile: 'Abrir Arquivo...',
         openRecent: 'Abrir Recente',
@@ -1812,8 +1813,7 @@ export default {
         title: 'Combinar Arquivos em PDF',
         pageEyebrow: 'Ferramentas PDF',
         dropTitle: 'Solte os arquivos para combinar',
-        dropDescription:
-            'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF ou APNG. Cada arquivo se torna parte do PDF de saída na ordem mostrada.',
+        dropDescription: 'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF ou BMP. Cada arquivo se torna parte do PDF de saída na ordem mostrada.',
         chooseFiles: 'Escolher Arquivos',
         addMore: 'Adicionar Mais',
         listTitle: 'Ordem de Saída',
@@ -1944,6 +1944,10 @@ export default {
         recentFiles: 'Arquivos Recentes',
         clearRecentFiles: 'Limpar Arquivos Recentes',
         removeFromRecent: 'Remover dos Recentes',
+        removeUnavailable: 'Remover indisponíveis',
+        removeUnavailableHint:
+            'Remove desta lista os arquivos que não existem mais. Os que não podem ser verificados agora, como os de uma unidade desconectada, permanecem.',
+        unavailableRemoved: 'Os arquivos indisponíveis foram removidos dos arquivos recentes',
         searchRecentFiles: 'Pesquisar arquivos recentes',
         noRecentFiles: 'Ainda não há arquivos recentes',
         noSearchResults: 'Nenhum arquivo recente correspondente',
@@ -2294,7 +2298,7 @@ export default {
         performanceDescription: 'Controle como o EVB Viewer equilibra a capacidade de resposta e o trabalho em segundo plano.',
         performanceMode: 'Modo de desempenho',
         performanceModeDescription:
-            'O modo automático se adapta a este dispositivo. As alterações manuais são aplicadas depois de reiniciar o aplicativo para desktop ou recarregar o aplicativo Web.',
+            'O modo automático se adapta a este dispositivo. As alterações manuais são aplicadas na próxima vez que o EVB Viewer for iniciado.',
         performanceModeAuto: 'Automático (recomendado)',
         performanceModeLow: 'Baixo — minimizar o trabalho em segundo plano',
         performanceModeMedium: 'Médio — equilibrado',
@@ -2409,6 +2413,7 @@ export default {
             clear: 'Falha ao limpar arquivos recentes',
             notFoundTitle: 'O arquivo recente não está mais disponível',
             notFoundDescription: '"{name}" não foi encontrado e foi removido dos arquivos recentes',
+            restore: 'Falha ao restaurar os arquivos recentes',
         },
         file: {
             renderFailedDescription: 'Não foi possível exibir a página. Tente novamente.',
@@ -2616,6 +2621,9 @@ export default {
             finishPageOperation: 'Conclua a operação com as páginas antes de inserir uma imagem.',
             pictureKept: 'O documento mudou. Sua imagem foi mantida.',
             documentNotEditable: 'Não é possível editar o documento no momento.',
+            historyBusy: 'O documento está ocupado. Tente novamente em instantes.',
+            historyAfterSave: 'Esta alteração não pode ser desfeita nem refeita depois de salvar.',
+            historyFileChanged: 'O arquivo foi alterado ou movido fora do aplicativo. Use “Salvar como” e tente novamente.',
             bookmarkDepth: 'Esta edição ultrapassaria o limite de profundidade da estrutura de marcadores ({limit}).',
             update: 'Não foi possível atualizar esta anotação.',
             history: 'Não foi possível desfazer ou refazer esta alteração.',
@@ -2653,6 +2661,8 @@ export default {
             sessionRestoreDescription: 'Não foi possível reabrir as abas da última sessão. Os dados de recuperação foram mantidos.',
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os arquivos dele foram mantidos em {path}.',
             windowLeftOut: 'Não foi possível reabrir as abas de uma janela anterior. Os dados delas foram mantidos em {path}.',
+            graphicsDriverFailed:
+                'O driver de vídeo falhou e o aplicativo agora desenha sem ele. Seus documentos não são afetados, mas a rolagem pode ficar mais lenta. Atualizar o driver de vídeo costuma ajudar.',
             documentNotReopenedTitle: 'Documento não reaberto',
             documentNotReopenedDescription:
                 '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Você pode abri-lo novamente em Arquivos Recentes.',
@@ -2825,7 +2835,10 @@ export default {
         restartTooltip: 'Reiniciar este leitor de páginas na mesma página e zoom',
         restartBusyTooltip: 'Não é possível reiniciar enquanto salva ou altera o documento',
         total: 'Total',
-        processCount: '{count} processos',
+        processCount: plural({
+            one: '{count} processo',
+            other: '{count} processos',
+        }),
         sectionTasks: 'Tarefas ativas',
         sectionCaches: 'Caches de memória e gráficos',
         sectionComputer: 'Computador e modo',

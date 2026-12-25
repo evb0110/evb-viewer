@@ -1,0 +1,98 @@
+//! Drawing without the graphics driver, after it failed (EVB Viewer).
+use std::{
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use anyhow::{Result, anyhow};
+
+/// Two lost devices within this time are a failing driver, not one reset.
+const LOSS_WINDOW: Duration = Duration::from_secs(5 * 60);
+
+static SOFTWARE: AtomicBool = AtomicBool::new(false);
+static ON_FAILURE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+static DRILL: AtomicU8 = AtomicU8::new(0);
+
+/// Uses Windows' own software adapter for every device made from now on.
+pub fn draw_in_software() {
+    SOFTWARE.store(true, Ordering::Release);
+}
+
+/// Whether the driver has been given up for the rest of this process.
+pub fn draws_in_software() -> bool {
+    SOFTWARE.load(Ordering::Acquire)
+}
+
+/// Sets what runs, on any thread, when a failing driver is given up.
+pub fn on_driver_failure(notify: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_FAILURE.set(Box::new(notify));
+}
+
+/// Gives the driver up. False when software drawing has failed itself.
+pub(crate) fn driver_failed(error: &anyhow::Error) -> bool {
+    if SOFTWARE.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    log::error!("The graphics driver failed, drawing in software: {error:#}");
+    if let Some(notify) = ON_FAILURE.get() {
+        notify();
+    }
+    true
+}
+
+#[derive(Default)]
+pub(crate) struct Losses(Option<Instant>);
+
+impl Losses {
+    /// Records a loss. True when the one before it is recent.
+    pub(crate) fn repeated(&mut self, now: Instant) -> bool {
+        self.0
+            .replace(now)
+            .is_some_and(|last| now.duration_since(last) < LOSS_WINDOW)
+    }
+}
+
+/// A driver failure to imitate, for a test of the real app.
+#[derive(Clone, Copy)]
+pub enum Drill {
+    /// The driver makes a device that no window can use.
+    Window = 1,
+    /// The driver loses its device again and again.
+    Loss = 2,
+}
+
+pub fn simulate(drill: Drill) {
+    DRILL.store(drill as u8, Ordering::Release);
+}
+
+fn failing(drill: Drill) -> Result<()> {
+    if DRILL.load(Ordering::Acquire) == drill as u8 && !draws_in_software() {
+        return Err(anyhow!("a driver failure a drill forced"));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_drill() -> Result<()> {
+    failing(Drill::Window)
+}
+
+pub(crate) fn check_loss_drill() -> Result<()> {
+    failing(Drill::Loss)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_second_loss_within_five_minutes_is_repeated() {
+        let start = Instant::now();
+        let mut losses = Losses::default();
+        assert!(!losses.repeated(start));
+        assert!(!losses.repeated(start + LOSS_WINDOW));
+        assert!(losses.repeated(start + LOSS_WINDOW + Duration::from_secs(1)));
+    }
+}

@@ -39,7 +39,8 @@ the arrow. Windows has no stock grab cursor.
 ticks per second and divided by zero when the refresh period was implausibly short.
 `refresh_interval_survives_odd_compositor_answers` covers it. In `src/platform.rs` a graphics
 device that five quick retries cannot recreate, as during a driver update, is tried again every
-second instead of ending the app.
+second instead of ending the app. `src/events.rs` does the same for a window that cannot be rebuilt
+on the new device.
 
 **Single session-end owner.** `src/platform.rs` exposes `defer_end_session()` so the viewer's own
 `WM_ENDSESSION` window owns confirmed session end instead of GPUI's helper window exiting the

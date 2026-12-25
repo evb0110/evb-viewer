@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { AGENT_CAPABILITY_TEMPLATES } from '@electron/features/agent/mcp/agentCapabilityTemplates';
-import { validateJsonObjectAgainstSchema, validateMcpToolArguments } from '@electron/features/agent/mcp/mcpToolDefinitions';
+import { AGENT_CAPABILITY_TEMPLATES } from '@contracts/mcp/agentCapabilityTemplates';
+import { validateJsonObjectAgainstSchema, validateMcpToolArguments } from '@contracts/mcp/mcpToolDefinitions';
 import { AGENT_OCR_RUN_INPUT_SCHEMA } from '@contracts/agentOcr';
 
 describe('assistant tool contract invariants', () => {
