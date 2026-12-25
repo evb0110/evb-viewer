@@ -83,6 +83,7 @@ test('calibration cannot pass when the measured ink vanishes', async () => {
     });
     const root = await mkdtemp(resolve(tmpdir(), 'evb-stroke-calibration-'));
     const current = resolve(root, 'no-ink.json');
+    /** @param {string} path */
     const guard = (path) =>
         execFileAsync(process.execPath, [resolve(scriptDirectory, 'assert-calibration.mjs'), '--report', path, '--reference', reference]);
     try {

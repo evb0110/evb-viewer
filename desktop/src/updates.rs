@@ -151,7 +151,7 @@ impl Engine {
 pub struct PreservationTicket(Weak<()>);
 
 impl PreservationTicket {
-    pub(crate) fn live(&self) -> bool {
+    pub fn live(&self) -> bool {
         self.0.strong_count() != 0
     }
 }

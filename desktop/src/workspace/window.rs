@@ -3657,8 +3657,9 @@ impl WorkspaceWindow {
         self.checkpoint_due = true;
         self.write_checkpoint(Some("transfer-destination-written"), Some(written), cx);
         // A tab whose view is already open (a blank one) answers at once.
-        if self.tabs[&id].read(cx).settled() {
-            let ok = self.tabs[&id].read(cx).opened_ok();
+        let viewer = self.tabs[&id].read(cx);
+        if viewer.settled() {
+            let ok = viewer.opened_ok() || viewer.vacant();
             self.arrived(&id, ok, window, cx);
         }
     }

@@ -3651,6 +3651,8 @@ mod tests {
     #[gpui::test]
     fn unavailable_credentials_are_announced_as_an_alert(cx: &mut TestAppContext) {
         let (_rig, mut cx) = setup_host(cx);
+        // Choosing the provider reads its stored secrets again.
+        click("settings-provider-row-codex", &mut cx);
         let expected = cx.update(|_, cx| {
             let failure =
                 crate::assistant::secrets::Failure::Unavailable("locked (synthetic)".into());
@@ -3667,8 +3669,8 @@ mod tests {
             );
             expected
         });
-        click("settings-provider-row-codex", &mut cx);
-        assert!(has("Alert", &expected, &mut cx));
+        let alerts = names("Alert", &mut cx);
+        assert!(alerts.contains(&expected), "{alerts:?}");
     }
 
     #[gpui::test]

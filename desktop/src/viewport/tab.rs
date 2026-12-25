@@ -637,7 +637,6 @@ impl Viewer {
             viewer.start_open(path, cx);
         } else {
             viewer.tab.settled = true;
-            viewer.tab.opened_ok = true;
         }
         viewer
     }

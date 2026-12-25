@@ -97,7 +97,7 @@ fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppC
         .unwrap();
     visual.simulate_accessibility_activation();
     visual.run_until_parked();
-    visual.update(|window, cx| {
+    let (owner, field) = visual.update(|window, cx| {
         window.draw(cx).clear(cx);
         assert!(runtime::chats(cx).is_some());
         let owner = cx
@@ -117,8 +117,12 @@ fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppC
             gpui::ImageFormat::Png,
             png,
         )));
-        window.focus(&field.read(cx).focus_handle(cx), cx);
-        window.dispatch_action(Box::new(crate::field::Paste), cx);
+        window.focus(&gpui::Focusable::focus_handle(field.read(cx), cx), cx);
+        window.draw(cx).clear(cx);
+        (owner, field)
+    });
+    visual.dispatch_action(crate::field::Paste);
+    visual.update(|window, cx| {
         assert_eq!(cx.global::<Assistant>().panels[&owner].images.len(), 1);
         field.update(cx, |f, cx| {
             f.replace_and_mark_text_in_range(None, "あ", None, window, cx)
@@ -127,7 +131,9 @@ fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppC
         window.draw(cx).clear(cx);
         // The action must also refuse an accessibility/keyboard send that arrived
         // from a frame before the control was disabled.
-        window.dispatch_action(Box::new(panel::SendMessage), cx);
+    });
+    visual.dispatch_action(panel::SendMessage);
+    visual.update(|window, cx| {
         assert!(
             field.read(cx).entry().is_none(),
             "unfinished composition was cleared"
@@ -140,9 +146,12 @@ fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppC
             .strings
             .text("assistant.emptyDraft");
         let nodes = crate::ui::a11y_nodes(window);
-        assert!(nodes.values().any(|node| node["aria"]["role"] == "Button"
-            && node["aria"]["label"] == label
-            && node["disabled"] == true));
+        // The debug tree leaves out the disabled mark, but a disabled button has no Click action.
+        assert!(nodes.values().any(|node| {
+            node["aria"]["role"] == "Button"
+                && node["aria"]["label"] == label
+                && !node["aria"]["on_action"].to_string().contains("Click")
+        }));
     });
 }
 
@@ -8564,8 +8573,11 @@ fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestA
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(unix)]
 #[gpui::test]
 fn reopen_closed_tab_keeps_a_temporarily_unavailable_path(cx: &mut gpui::TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let (root, handle, mut view) =
         window_of("reopen-temporary-directory", &["alpha.pdf", "beta.pdf"], cx);
     let beta_id = handle
@@ -8576,9 +8588,8 @@ fn reopen_closed_tab_keeps_a_temporarily_unavailable_path(cx: &mut gpui::TestApp
         .unwrap();
     view.run_until_parked();
     let path = root.join("beta.pdf");
-    let saved = root.join("temporarily-moved.pdf");
-    std::fs::rename(&path, &saved).unwrap();
-    std::fs::create_dir(&path).unwrap();
+    let access = std::fs::metadata(&root).unwrap().permissions();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
     view.dispatch_action(crate::shell::commands::ReopenClosedTab);
     view.run_until_parked();
     assert!(view.read(has_closed_tabs));
@@ -8588,8 +8599,7 @@ fn reopen_closed_tab_keeps_a_temporarily_unavailable_path(cx: &mut gpui::TestApp
             .unwrap(),
         1
     );
-    std::fs::remove_dir(&path).unwrap();
-    std::fs::rename(&saved, &path).unwrap();
+    std::fs::set_permissions(&root, access).unwrap();
     let _beta = view.update(|_, cx| {
         cx.global::<Session>().readers.inert_pdf_pages(
             path.clone(),
