@@ -794,3 +794,68 @@ fn discarded_work_does_not_come_back_while_or_after_the_drive_is_away() {
         }
     }
 }
+
+/// The notice of a quit held on a full disk: its title and its text.
+fn held_on_a_full_disk(answers: Confirmations, cx: &mut TestAppContext) -> (String, String) {
+    cx.update(|cx| {
+        cx.global_mut::<Session>().quitting = Some(Quitting {
+            attempt: 7,
+            answers,
+            allow_unpreserved: false,
+            preserving: true,
+            windowless: false,
+            ended: false,
+        });
+        quit_held(7, cx);
+        let toasts = workspaces(cx)[0].read(cx).unwrap().toasts().read(cx);
+        let held = toasts.item_for_test("quit-preservation-held").unwrap();
+        let text = held.description.clone().unwrap();
+        (held.title.to_string(), text.to_string())
+    })
+}
+
+#[gpui::test]
+fn a_held_quit_warns_about_edits_only_while_they_are_not_on_the_disk(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("quit-held-edits");
+    let disk = Disk::open(&root, cx);
+    drill::on("manifest-temp-written", || {
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let note = written("not on the disk");
+    let (tab, document) = cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", Some(note.clone()), cx);
+        let held = (seed.tab.tab_id.clone().unwrap(), seed.tab.shared.clone());
+        window::open(disk.options.clone(), vec![seed], None, cx);
+        held
+    });
+    disk.settle(cx);
+
+    let (title, text) = held_on_a_full_disk(Confirmations::default(), cx);
+    assert_eq!(title, "Latest edits are not protected");
+    assert!(
+        text.contains("your edits cannot be saved or protected"),
+        "{text}"
+    );
+
+    // The reader chose not to keep the note: only the tabs are left to lose.
+    let mut answers = Confirmations::default();
+    answers.record(&close::Changes {
+        note: Some((tab, note)),
+        ..Default::default()
+    });
+    let (title, _) = held_on_a_full_disk(answers, cx);
+    assert_eq!(title, "The open tabs could not be recorded");
+
+    // The note reaches the disk, the record of the window does not.
+    drill::clear();
+    let flushed = cx.update(|cx| {
+        document
+            .unwrap()
+            .update(cx, |document, cx| document.flush_drafts(cx))
+    });
+    cx.run_until_parked();
+    assert_eq!(flushed.now_or_never(), Some(Ok(true)));
+    let (title, _) = held_on_a_full_disk(Confirmations::default(), cx);
+    assert_eq!(title, "The open tabs could not be recorded");
+    std::fs::remove_dir_all(root).unwrap();
+}

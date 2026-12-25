@@ -912,6 +912,22 @@ impl SharedDocument {
         self.dirty() || self.has_open_note() || self.placed_pictures().next().is_some()
     }
 
+    /// Unsaved work that is not on the disk, apart from what the reader chose in `answers` not to keep.
+    pub(super) fn at_risk(&self, answers: &super::close::Confirmations) -> bool {
+        let kept = self.edits.as_ref().is_some_and(|edits| {
+            edits.dirty() && !answers.covers_document(self.key, edits.generation())
+        }) || self
+            .notes
+            .iter()
+            .any(|(tab, note)| note.has_local_changes() && !answers.covers_note(tab, note))
+            || self.placed_pictures().next().is_some();
+        let is_stored = self
+            .edits
+            .as_ref()
+            .is_some_and(|edits| self.drafts.stored.as_ref() == Some(&self.drafting(edits)));
+        kept && !is_stored
+    }
+
     /// Writes the drafts now, if they changed, and resolves once the directory holds the latest
     /// edits and notes: true when they were written, false when the write failed (W42).
     pub fn flush_drafts(

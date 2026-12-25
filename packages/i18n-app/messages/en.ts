@@ -2596,6 +2596,8 @@ export default {
             diskFull: 'The disk is full. Free up space or use Save As on another disk.',
             appDiskFull:
                 'The disk with the app’s own data is full, so the app cannot save or protect your edits. Keep the document open, free up space on the disk with this folder, then try again: {path}',
+            temporaryDiskFull:
+                'The disk with the app’s temporary files is full, so this Save could not be finished. Your file is unchanged and your edits are still open. Free up space on the disk with this folder, then save again: {path}',
             writeFailed: 'The file could not be written. Check write permissions and free disk space, or use Save As elsewhere.',
             tooLarge: 'This PDF is too large for EVB Viewer to write.',
             fileChanged: 'The file changed on disk since you opened it. Use Save As to keep both versions.',
@@ -2744,6 +2746,11 @@ export default {
             convert: 'Conversion failed',
         },
         workspace: {
+            openTabsTitle: 'The open tabs could not be recorded',
+            openTabsDiskFull:
+                'Your documents and their edits are safe. The app could not write down which tabs are open or your latest settings, because the disk with its own data is full. Free up space on the disk with this folder and quit again. If you quit now, your tabs may not reopen next time: {path}',
+            openTabsNotWritten:
+                'Your documents and their edits are safe. The app could not write down which tabs are open or your latest settings. Try to quit again. If you quit now, your tabs may not reopen next time.',
             recoveryNoteTooLong: 'The open note is too long to recover.',
             recoveryProtectionHint: 'Save {fileName} to protect its latest edits. A recovery copy could not be made.',
             revealInFolderFailed: 'Could not show the file in its folder.',

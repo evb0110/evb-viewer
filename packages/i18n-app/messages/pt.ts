@@ -2647,6 +2647,8 @@ export default {
             diskFull: 'O disco está cheio. Liberte espaço ou use «Guardar como» noutro disco.',
             appDiskFull:
                 'O disco com os dados da aplicação está cheio, por isso não é possível guardar nem proteger as suas alterações. Mantenha o documento aberto, liberte espaço no disco onde está esta pasta e tente novamente: {path}',
+            temporaryDiskFull:
+                'O disco com os ficheiros temporários da aplicação está cheio, por isso não foi possível concluir a gravação. O seu ficheiro não foi alterado e as suas alterações continuam abertas. Liberte espaço no disco onde está esta pasta e guarde novamente: {path}',
             writeFailed:
                 'Não foi possível escrever o ficheiro. Verifique as permissões de escrita e o espaço livre, ou guarde-o noutro local.',
             tooLarge: 'Este PDF é demasiado grande para o EVB Viewer o escrever.',
@@ -2800,6 +2802,11 @@ export default {
             convert: 'Falha na conversão',
         },
         workspace: {
+            openTabsTitle: 'Não foi possível registar os separadores abertos',
+            openTabsDiskFull:
+                'Os seus documentos e as respetivas alterações estão seguros. A aplicação não conseguiu registar os separadores abertos ou as suas definições mais recentes, porque o disco com os dados da aplicação está cheio. Liberte espaço no disco onde está esta pasta e volte a sair. Se sair agora, os separadores podem não reabrir da próxima vez: {path}',
+            openTabsNotWritten:
+                'Os seus documentos e as respetivas alterações estão seguros. A aplicação não conseguiu registar os separadores abertos ou as suas definições mais recentes. Tente sair novamente. Se sair agora, os separadores podem não reabrir da próxima vez.',
             recoveryNoteTooLong: 'A nota aberta é demasiado longa para ser recuperada.',
             recoveryProtectionHint:
                 'Guarde {fileName} para proteger as últimas alterações. Não foi possível criar uma cópia de recuperação.',

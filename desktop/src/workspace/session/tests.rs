@@ -10314,7 +10314,9 @@ fn ordinary_quit_holds_on_failed_checkpoint_and_allows_explicit_quit_preserving_
 
 /// The notice at quit gives the same advice as the one beside the document.
 #[gpui::test]
-fn a_quit_held_by_a_full_disk_names_the_folder_of_the_app(cx: &mut gpui::TestAppContext) {
+fn a_quit_held_by_the_record_of_the_tabs_says_the_documents_are_safe(
+    cx: &mut gpui::TestAppContext,
+) {
     use crate::store::drill::testing as hooks;
     let root = crate::store::testing::scratch("quit-held-full-disk");
     let checkpoints = Checkpoints::new(Store::open(&root).unwrap());
@@ -10349,13 +10351,15 @@ fn a_quit_held_by_a_full_disk_names_the_folder_of_the_app(cx: &mut gpui::TestApp
     }
     hooks::clear();
     let handle = cx.read(|cx| workspaces(cx)[0]);
-    let text = cx.read(|cx| {
+    let (title, text) = cx.read(|cx| {
         let toasts = handle.read(cx).unwrap().toasts().read(cx);
         let held = toasts.item_for_test("quit-preservation-held").unwrap();
-        held.description.clone().unwrap()
+        (held.title.clone(), held.description.clone().unwrap())
     });
+    assert_eq!(title, "The open tabs could not be recorded");
     let folder = root.display().to_string();
     assert!(text.contains(&folder), "{text}");
+    assert!(text.starts_with("Your documents and their edits are safe."));
     std::fs::remove_dir_all(root).unwrap();
 }
 

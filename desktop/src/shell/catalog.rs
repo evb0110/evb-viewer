@@ -192,6 +192,9 @@ impl NoticeText {
             UserReason::AppDiskFull(folder) => {
                 Self::Path("errors.save.appDiskFull", folder.clone())
             }
+            UserReason::TemporaryDiskFull(folder) => {
+                Self::Path("errors.save.temporaryDiskFull", folder.clone())
+            }
             UserReason::ChangeUncertain => Self::Key("errors.pageOps.uncertain"),
             UserReason::CapturePixels(limit) => Self::Limit("errors.capture.smallerPixels", *limit),
             UserReason::CaptureMiB(limit) => Self::Limit("errors.capture.smallerFile", *limit),
@@ -693,6 +696,7 @@ mod tests {
             UserReason::RecoveryNoteTooLong,
             UserReason::PublicationUncertain,
             UserReason::AppDiskFull("/app/data".into()),
+            UserReason::TemporaryDiskFull("/tmp".into()),
             UserReason::ChangeUncertain,
             UserReason::CapturePixels(4096),
             UserReason::CaptureMiB(16),

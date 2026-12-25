@@ -125,7 +125,7 @@ fn only_a_real_refusal_of_the_disk_names_a_full_temporary_folder() {
         let refused = Error::new("io", std::io::Error::from_raw_os_error(number));
         assert_eq!(
             name_full_disk(refused, &folder, 0).user_reason,
-            Some(crate::engine::UserReason::AppDiskFull(folder.clone()))
+            Some(crate::engine::UserReason::TemporaryDiskFull(folder.clone()))
         );
     }
     // A broken annotation on a nearly full disk keeps its own error.

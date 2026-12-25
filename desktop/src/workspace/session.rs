@@ -1948,6 +1948,26 @@ fn settle_quit_preservation(
     QuitPreserve::Ready { clean: written }
 }
 
+/// The title and text of a held quit. Without edits `at_risk`, only the record of the open tabs or the
+/// settings are missing, and the notice must not worry the reader about the documents.
+fn held_notice(at_risk: bool, reason: Option<&Error>) -> (&'static str, NoticeText) {
+    use crate::engine::UserReason::AppDiskFull;
+    if at_risk {
+        let text = match reason {
+            Some(error) => NoticeText::from_error(error, "errors.save.writeFailed"),
+            None => NoticeText::Key("errors.save.writeFailed"),
+        };
+        return ("errors.workspace.recoveryProtectionTitle", text);
+    }
+    let text = match reason.and_then(|error| error.user_reason.as_ref()) {
+        Some(AppDiskFull(folder)) => {
+            NoticeText::Path("errors.workspace.openTabsDiskFull", folder.clone())
+        }
+        _ => NoticeText::Key("errors.workspace.openTabsNotWritten"),
+    };
+    ("errors.workspace.openTabsTitle", text)
+}
+
 /// Holds an ordinary quit after workspace preservation fails or times out, keeping windows open
 /// and offering one explicit choice to quit anyway.
 pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
@@ -1961,24 +1981,20 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
         Some(quitting) if quitting.attempt == attempt && quitting.preserving => {}
         _ => return,
     }
-    cx.global_mut::<Session>().quitting = None;
+    let quitting = cx.global_mut::<Session>().quitting.take();
+    let answers = quitting.map(|held| held.answers).unwrap_or_default();
     crate::application::shutdown::quit_cancelled();
     log(json!({"event": "quit-held"}), cx);
-    let reason = unprotected_reason(cx);
+    let at_risk = documents(cx).any(|document| document.read(cx).at_risk(&answers));
+    let (title, notice) = held_notice(at_risk, unprotected_reason(cx).as_ref());
     let (title, description, quit_label) = {
         let strings = &cx
             .global::<crate::shell::settings::Settings>()
             .active
             .strings;
         (
-            strings
-                .text("errors.workspace.recoveryProtectionTitle")
-                .to_owned(),
-            match &reason {
-                Some(error) => NoticeText::from_error(error, "errors.save.writeFailed"),
-                None => NoticeText::Key("errors.save.writeFailed"),
-            }
-            .render(strings),
+            strings.text(title).to_owned(),
+            notice.render(strings),
             strings.text("menu.quit").to_owned(),
         )
     };

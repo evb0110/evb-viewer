@@ -3709,7 +3709,16 @@ fn write(
 /// the real error.
 fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
     if is_full_disk(&error.message) {
-        return app_disk_full(folder, &error.message);
+        return Error::new(
+            "temporary-disk-full",
+            format!(
+                "Nothing was written. Your edits are still open. {}",
+                error.message
+            ),
+        )
+        .with_reason(crate::engine::UserReason::TemporaryDiskFull(
+            folder.to_owned(),
+        ));
     }
     if store::installed::available_space(folder).is_ok_and(|free| free < needed) {
         error.message = format!(
