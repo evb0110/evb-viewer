@@ -29,14 +29,13 @@ pub struct AgentTab {
     pub saving: bool,
     /// Counts the Saves that left out recovered metadata: the document stays `dirty` after those.
     pub partial_saves: u64,
+    /// Counts the Saves that wrote the document.
     pub saves: u64,
     pub current_page: Option<u64>,
     pub page_count: Option<u64>,
     pub page_labels: Option<crate::page_labels::PageLabels>,
     /// The shared document's key: a replaced document has another.
     pub instance: Option<u64>,
-    /// Changes with every edit, undo, Save or reopen of the document.
-    pub revision: Option<String>,
     /// What the document says (`PilotEdit::content`): a Save leaves it alone, the user's edits do not.
     pub content: Option<String>,
     /// The view is reading new bytes of the same document, as after a Save.
@@ -198,9 +197,6 @@ impl Viewer {
     pub fn agent_tab(&self, cx: &App) -> AgentTab {
         let shared = self.shared().map(|s| s.read(cx));
         let document = self.document.as_ref();
-        let generation = document
-            .and_then(|d| d.edits.as_ref())
-            .map_or(0, |e| e.generation());
         let path = shared.map(|s| s.destination());
         AgentTab {
             file_name: Some(self.shown_title(cx)).filter(|t| !t.is_empty()),
@@ -220,7 +216,6 @@ impl Viewer {
                 d.labels.clone().with_dirty(dirty)
             }),
             instance: shared.map(|s| s.key),
-            revision: document.map(|d| format!("{}#{generation}", d.revision)),
             content: shared.map(|s| s.edits.as_ref().map_or(0, PilotEdit::content).to_string()),
             reopening: self.reopening(),
             read: document
