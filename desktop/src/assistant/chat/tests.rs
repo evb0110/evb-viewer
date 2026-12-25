@@ -541,6 +541,44 @@ fn a_lost_claude_session_starts_anew_and_says_so_once() {
     }
 }
 
+/// Once text or a tool call has arrived, the message was read, and a lost session never sends it again.
+#[test]
+fn a_session_lost_after_any_output_sends_nothing_twice() {
+    let _ = fake_provider();
+    let text = || Event::Delta {
+        item_id: None,
+        text: "Partial".into(),
+    };
+    let tool = || Event::Tool {
+        call: None,
+        name: "evb_workspace_snapshot".into(),
+    };
+    for (first, sends) in [(None, 1), (Some(text()), 0), (Some(tool()), 0)] {
+        let mut rig = rig("");
+        let key = rig.key("claude", "tab-a");
+        rig.chats.open(&key, Driver::Claude).resumable = Some("session-0".into());
+        let claude = instance("claude", Driver::Claude);
+        rig.chats
+            .send(&key, &claude, 1, rig.guard("tab-a"), say("question", None))
+            .unwrap();
+        // Only the events below are applied, whatever the process itself reports.
+        let turn = rig.chats.get(&key).unwrap().active_turn();
+        let generation = rig.chats.get(&key).unwrap().generation;
+        for event in first.clone().into_iter().chain([Event::SessionLost]) {
+            rig.chats.apply(Tagged {
+                key: key.clone(),
+                generation,
+                event: Ok(event),
+            });
+        }
+        let chat = rig.chats.get(&key).unwrap();
+        assert_eq!(chat.resumable, None);
+        assert!(chat.active_turn() != turn, "the old turn ended");
+        assert_eq!(usize::from(chat.busy()), sends, "after {first:?}");
+        rig.chats.shutdown();
+    }
+}
+
 /// Changing an instance cancels its turn and ends its process, and the next
 /// message starts a new one; deleting it takes the conversation along.
 #[test]

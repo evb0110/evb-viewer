@@ -1003,6 +1003,11 @@ impl Chats {
         };
         let provider = conversation.driver.label();
         conversation.retry = None;
+        // Any sign of a session means that the message was read, and it must not go twice.
+        let started = matches!(&tagged.event, Ok(Event::Resumable(id)) if id.is_empty());
+        if !started && !matches!(&tagged.event, Ok(Event::SessionLost)) {
+            conversation.resuming = None;
+        }
         let fresh = |c: &mut Conversation| {
             if c.messages.iter().any(|m| m.role == Role::Assistant) {
                 c.messages.push(Message::notice(Notice::new(
@@ -1042,7 +1047,6 @@ impl Chats {
             }
             Ok(Event::Resumable(id)) => {
                 if !id.is_empty() {
-                    conversation.resuming = None;
                     conversation.resumable = Some(id);
                 }
                 if conversation.status == Status::Starting {

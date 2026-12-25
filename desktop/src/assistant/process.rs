@@ -302,6 +302,84 @@ fn provider_job_launcher_retains_its_path_and_arguments() {
     assert_eq!(argv[5], args[1].as_os_str());
 }
 
+/// Needs the job launcher beside the test program on Windows, so
+/// `scripts/ci/run-desktop-engine-tests.mjs` runs it there.
+#[cfg(test)]
+mod tree_process_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn alive(pid: &str) -> bool {
+        // SAFETY: signal 0 only asks whether the process is there.
+        unsafe { libc::kill(pid.parse().unwrap(), 0) == 0 }
+    }
+
+    #[cfg(windows)]
+    fn alive(pid: &str) -> bool {
+        let listed = std::process::Command::new("tasklist")
+            .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+            .output()
+            .unwrap();
+        assert!(listed.status.success());
+        String::from_utf8_lossy(&listed.stdout).contains(&format!("\"{pid}\""))
+    }
+
+    /// What a provider starts for its own tools ends with it, and the pipes close.
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "requires evb-windows-job-launcher beside the test executable"
+    )]
+    fn ending_a_run_ends_what_its_child_started_too() {
+        #[cfg(unix)]
+        let (program, args) = ("/bin/sh", ["-c", "sleep 300 & echo $!; wait"].as_slice());
+        #[cfg(windows)]
+        let (program, args) = (
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$p = Start-Process ping.exe -ArgumentList '-n','300','127.0.0.1' -PassThru -WindowStyle Hidden; [Console]::Out.WriteLine($p.Id); $p.WaitForExit()",
+            ]
+            .as_slice(),
+        );
+        let (send, lines) = mpsc::channel();
+        let dir = tempfile::tempdir().unwrap();
+        let children = Children::default();
+        let mut provider = Provider::spawn(
+            Spec {
+                program: Path::new(program),
+                args: args.iter().map(Into::into).collect(),
+                env: std::env::vars_os().collect(),
+                cwd: dir.path(),
+                within: Some(&children),
+            },
+            send,
+        )
+        .unwrap();
+        let Line::Text(grandchild) = lines.recv_timeout(Duration::from_secs(60)).unwrap() else {
+            panic!("no process id: {}", provider.diagnostic());
+        };
+        let grandchild = grandchild.trim();
+        assert!(alive(grandchild));
+        children.end();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while (provider.exited().is_none() || alive(grandchild)) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(provider.exited().is_some(), "the child outlived its run");
+        assert!(
+            !alive(grandchild),
+            "what the child started outlived the run"
+        );
+        assert!(matches!(
+            lines.recv_timeout(Duration::from_secs(20)),
+            Ok(Line::Closed)
+        ));
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
