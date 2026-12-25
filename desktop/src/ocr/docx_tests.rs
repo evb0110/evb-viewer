@@ -106,7 +106,8 @@ fn writes_the_document_the_typescript_writer_writes() {
 #[test]
 fn table_properties_keep_the_order_of_the_schema() {
     fn in_order(xml: &str, parent: &str, order: &[&str]) -> usize {
-        let blocks = xml.split(&format!("<w:{parent}>")).skip(1);
+        let start = format!("<w:{parent}>");
+        let blocks = xml.split(&start).skip(1);
         blocks
             .map(|rest| {
                 let (block, _) = rest.split_once(&format!("</w:{parent}>")).unwrap();
