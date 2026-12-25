@@ -492,6 +492,12 @@ impl CopyScope {
     pub const ALL: &[Self] = &[Self::All, Self::Selected, Self::FromHere, Self::EveryOther];
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread wrote the choices of every edited page out.
+    pub static WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Options {
     /// `getScanCleanupPageOverride` with document-wide `page_override_defaults`.
     pub fn page(&self, page: u32) -> PageOverride {
@@ -642,11 +648,15 @@ impl Options {
 
     /// The engine's `settings`: what Electron's `toPlainScanCleanupOptions` serializes.
     pub fn engine_settings(&self) -> Value {
+        #[cfg(test)]
+        WRITTEN.set(WRITTEN.get() + 1);
         serde_json::to_value(self).expect("scan cleanup options serialize")
     }
 
     /// `createScanCleanupDetectionSignature`: equal for two option sets detection measures alike.
     pub fn detection_signature(&self) -> String {
+        #[cfg(test)]
+        WRITTEN.set(WRITTEN.get() + 1);
         let defaults = self.page_override_defaults.detection_signature();
         let pages: Vec<(u32, Value)> = self
             .page_overrides

@@ -23,7 +23,9 @@ use crate::{
 };
 use futures::channel::oneshot;
 use std::{
+    cell::{OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -510,9 +512,20 @@ impl OcrOffer {
     }
 }
 
+/// What the choices serialize to. Each frame of the workspace asks several times, and writing it takes
+/// as long as the document has edited pages, so it is kept until the choices differ.
+#[derive(Default)]
+struct Written {
+    options: Options,
+    detection: OnceCell<String>,
+    settings: OnceCell<String>,
+}
+
 #[derive(Default)]
 pub struct Review {
     pub options: Options,
+    /// Read it through `written`.
+    written: RefCell<Rc<Written>>,
     undo: Vec<EditDelta>,
     redo: Vec<EditDelta>,
     /// The last finished detection. Read it through `current`.
@@ -832,6 +845,35 @@ impl Review {
         }
     }
 
+    fn written(&self) -> Rc<Written> {
+        let mut written = self.written.borrow_mut();
+        if written.options != self.options {
+            *written = Rc::new(Written {
+                options: self.options.clone(),
+                ..Default::default()
+            });
+        }
+        written.clone()
+    }
+
+    /// Whether `signature` is the detection signature of the current choices.
+    fn detects(&self, signature: &str) -> bool {
+        let written = self.written();
+        *written
+            .detection
+            .get_or_init(|| written.options.detection_signature())
+            == signature
+    }
+
+    /// The engine's `settings` for the current choices, as text.
+    pub fn settings_text(&self) -> String {
+        let written = self.written();
+        written
+            .settings
+            .get_or_init(|| written.options.engine_settings().to_string())
+            .clone()
+    }
+
     /// The records measured on the document's bytes of `generation` for `options`, if any.
     pub fn records_for(&self, generation: u64, options: &Options) -> Option<&Arc<Records>> {
         let signature = options.detection_signature();
@@ -842,7 +884,9 @@ impl Review {
 
     /// The records measured on the document's bytes of `generation` for the current choices, if any.
     pub fn current(&self, generation: u64) -> Option<&Arc<Records>> {
-        self.records_for(generation, &self.options)
+        self.records.as_ref().filter(|records| {
+            records.basis.generation == generation && self.detects(&records.detection)
+        })
     }
 
     /// The options detection should measure for `generation`: a queued run's frozen settings while
@@ -859,7 +903,7 @@ impl Review {
         self.ended
             .as_ref()
             .filter(|(basis, signature, _)| {
-                basis.generation == generation && *signature == self.options.detection_signature()
+                basis.generation == generation && self.detects(signature)
             })
             .map(|(_, _, ended)| ended)
     }

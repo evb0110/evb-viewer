@@ -935,7 +935,7 @@ impl Viewer {
             (
                 Key {
                     page: self.scan.page,
-                    settings: document.scan.options.engine_settings().to_string(),
+                    settings: document.scan.settings_text(),
                     records: records.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize),
                     generation: document.generation,
                 },
@@ -2214,10 +2214,10 @@ impl Viewer {
                         )
                     })
                     .unwrap_or((false, None));
-                let fresh = live.is_none() && {
-                    let current = options.engine_settings().to_string();
-                    shown.key.settings == current
-                };
+                let fresh = live.is_none()
+                    && self.shared().is_some_and(|shared| {
+                        shown.key.settings == shared.read(cx).scan.settings_text()
+                    });
                 let resolved = live.unwrap_or(own.margins_mm.unwrap_or(options.margins_mm));
                 for output in ordered_outputs {
                     let half = output.half;

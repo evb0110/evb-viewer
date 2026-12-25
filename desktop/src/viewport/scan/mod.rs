@@ -4978,6 +4978,57 @@ mod tests {
     }
 
     #[gpui::test]
+    fn drawing_the_workspace_again_does_not_write_the_unchanged_choices_out_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::scan::{job, settings::WRITTEN};
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-redraw", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan_edit(
+                    |o| o.edit_page(1, |p| p.manual_skew_degrees = Some(1.5)),
+                    cx,
+                );
+                viewer.shared().cloned().unwrap().update(cx, |doc, _| {
+                    let basis = job::Basis {
+                        input: dir.join("sample.pdf"),
+                        generation: doc.generation,
+                        file_revision: None,
+                    };
+                    let detection = doc.scan.options.detection_signature();
+                    let serial = doc.scan.begin(basis.clone(), 1).serial;
+                    let records = job::Records::for_test(&dir, basis, detection, Vec::new());
+                    assert!(doc.scan.settle(serial, Ok(records)));
+                });
+            });
+        });
+        cx.run_until_parked();
+        let mut written = |edit: Option<f64>| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| match edit {
+                    Some(skew) => viewer.scan_edit(
+                        |o| o.edit_page(1, |p| p.manual_skew_degrees = Some(skew)),
+                        cx,
+                    ),
+                    None => cx.notify(),
+                });
+                let before = WRITTEN.get();
+                window.draw(cx).clear(cx);
+                let doc = view.read(cx).shared().unwrap().read(cx);
+                let fits = doc.scan.current(doc.generation).is_some();
+                (fits, WRITTEN.get() - before)
+            })
+        };
+        written(None);
+        assert_eq!(written(None), (true, 0), "nothing changed");
+        assert!(!written(Some(2.0)).0, "the records are of other choices");
+        assert_eq!(written(None), (false, 0));
+        assert!(written(Some(1.5)).0, "the choices measured are back");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_large_interface_keeps_the_page_status_and_the_header_on_their_lines(
         cx: &mut gpui::TestAppContext,
     ) {
