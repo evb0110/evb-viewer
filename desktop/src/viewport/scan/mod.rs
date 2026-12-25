@@ -3877,6 +3877,7 @@ mod tests {
             margin_geometry: None,
         };
         cx.update(|window, cx| {
+            window.activate_window();
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
