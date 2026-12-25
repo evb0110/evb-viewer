@@ -367,6 +367,8 @@ impl SharedDocument {
                 input: read.input.clone(),
                 file_revision: read.file_revision.clone(),
                 generation: self.generation,
+                copy_of: (read.expected == Some(1) && !self.revision.is_empty())
+                    .then(|| self.revision.clone()),
             },
             read,
         ))
@@ -2347,6 +2349,60 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_first_note_keeps_the_detected_pages(cx: &mut gpui::TestAppContext) {
+        use crate::{pilot_edit::NoteDraft, scan::job::Records};
+
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let store = crate::store::Store::open(&dir.path().join("store")).unwrap();
+        let document = cx.update(|cx| {
+            install_test_session(dir.path().into(), cx);
+            let edits = PilotEdit::new(pdf.clone(), Some(store));
+            cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx))
+        });
+        document.update(cx, |doc, _| {
+            let options = doc.scan.options.clone();
+            let detection = options.detection_signature();
+            let records = |basis| Records::for_test(dir.path(), basis, detection.clone(), vec![]);
+            let (opened, _) = doc.scan_basis().unwrap();
+            let detected = records(opened.clone());
+
+            let page = crate::layout::PageBox {
+                view_box: [0., 0., 595., 842.],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            let mut note = NoteDraft::sticky(0, page, [100., 100.], "#ffc400").unwrap();
+            note.text = "Note".into();
+            let edits = doc.edits.as_mut().unwrap();
+            edits.accept_sticky(note).unwrap();
+            let permit = std::sync::Arc::new(());
+            let writer = std::sync::Arc::downgrade(&permit);
+            let stored = edits.clone();
+            stored
+                .store_drafts(&revision, &Default::default(), &writer)
+                .unwrap();
+            edits.clone().keep_copy();
+
+            let (copy, _) = doc.scan_basis().unwrap();
+            assert_ne!(copy.input, opened.input, "the note made a private copy");
+            assert!(detected.fits(&copy, &options));
+            // The run that was asked for before the note fits what is detected after it.
+            assert!(records(copy.clone()).fits(&opened, &options));
+
+            // Pages of a file that was replaced after it was opened are not those of the copy.
+            let mut replaced = opened;
+            replaced.file_revision = Some("another".into());
+            assert!(!records(replaced).fits(&copy, &options));
+            let mut later = copy;
+            later.generation += 1;
+            assert!(!detected.fits(&later, &options));
+        });
+    }
+
+    #[gpui::test]
     fn a_recovered_note_does_not_block_scan_cleanup(cx: &mut gpui::TestAppContext) {
         use crate::{layout::PageBox, pilot_edit::NoteDraft};
 
@@ -3105,6 +3161,7 @@ mod tests {
             let basis = Basis {
                 input: output_path.to_path_buf(),
                 file_revision: None,
+                copy_of: None,
                 generation: 0,
             };
             let supervisor = jobs::app().unwrap();
