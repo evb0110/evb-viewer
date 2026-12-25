@@ -25,7 +25,7 @@ use gpui::{
     FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window, WindowId,
-    anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, rems, rgba, svg,
+    anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, rgba, svg,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -58,7 +58,7 @@ const SIDE_OFFSET: f32 = tokens::SPACE_3XL;
 pub(crate) const MENU_MARGIN: f32 = 8.;
 
 /// A command menu's widest: a longer row ends in an ellipsis.
-const MAX_WIDTH_REMS: f32 = 31.25;
+const MAX_WIDTH: f32 = 500.;
 
 /// One icon button inside [`MenuEntry::IconBar`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1988,9 +1988,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .flex()
             .flex_col()
             .min_w(px(self.min_width * scale))
-            .when(!toolbar && !pdf_context, |panel| {
-                panel.max_w(rems(MAX_WIDTH_REMS))
-            })
+            .when(!toolbar && !pdf_context, |panel| panel.max_w(s(MAX_WIDTH)))
             .rounded(s(CONTROL_RADIUS + 2.))
             .bg(colors.overlay)
             .border_1()
@@ -2717,10 +2715,55 @@ mod tests {
             cx.update(|_, cx| Settings::set_preference(PreferenceEdit::UiScale(preference), cx));
             open(&host, cx);
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            let row = cx.debug_bounds("menu-row-Open").expect("Open menu row");
-            assert_eq!(row.size.height, px((ROW_HEIGHT * scale).round()));
+            for row in ["menu-row-Open", "menu-row-View"] {
+                let bounds = cx.debug_bounds(row).expect(row);
+                assert_eq!(bounds.size.height, px((ROW_HEIGHT * scale).round()));
+            }
             press(cx, "escape");
         }
+    }
+
+    /// Right enters a submenu and Left leaves it, also when the submenu opens
+    /// to the left because the window has no room on the right.
+    #[gpui::test]
+    fn the_keys_enter_and_leave_a_submenu_that_opens_to_the_left(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        cx.simulate_resize(gpui::size(px(460.), px(500.)));
+        let submenu = |label: &'static str, entries| MenuEntry::Submenu {
+            label: label.into(),
+            icon: None,
+            disabled: false,
+            entries,
+        };
+        cx.update(|window, cx| {
+            let menu = host.read(cx).menu.clone();
+            menu.update(cx, |menu, cx| {
+                let anchor = MenuAnchor::Below(Bounds::new(
+                    point(px(10.), px(10.)),
+                    gpui::size(px(30.), px(30.)),
+                ));
+                let maintenance = vec![
+                    MenuItem::new("repair", "Repair").into(),
+                    MenuItem::new("optimize", "Optimize").into(),
+                ];
+                let file = vec![
+                    MenuItem::new("word", "Export the document to Word").into(),
+                    submenu("Maintenance", maintenance),
+                    MenuItem::new("tab", "New Tab").into(),
+                ];
+                let entries = vec![submenu("File", file)];
+                menu.open("App", entries, anchor, 180., window, cx);
+            });
+        });
+        press(cx, "down right down right");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let parent = cx
+            .debug_bounds("menu-row-Export the document to Word")
+            .unwrap();
+        let child = cx.debug_bounds("menu-row-Repair").unwrap();
+        assert!(child.left() < parent.left(), "{child:?} {parent:?}");
+        press(cx, "left down up right down enter");
+        assert_eq!(*seen.borrow(), ["chosen optimize", "closed"]);
     }
 
     /// The keyboard alone reaches every enabled row, a submenu's included,
