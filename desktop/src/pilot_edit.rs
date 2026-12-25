@@ -42,7 +42,6 @@ use std::{
 
 pub mod combine;
 pub mod combine_progress;
-mod during_save;
 mod generated;
 pub(crate) mod geometry;
 pub(crate) mod kinds;
@@ -50,7 +49,6 @@ mod late_edits;
 mod ocr;
 pub mod optimize;
 mod original_labels;
-pub use during_save::DuringSave;
 pub use kinds::{AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS};
 pub use ocr::{Adopted, OcrBasis};
 mod metadata;
@@ -849,7 +847,8 @@ pub struct SaveTicket {
     written: Vec<Entity>,
     /// The metadata parts the working bytes lack (M18).
     metadata: serde_json::Map<String, Value>,
-    during: DuringSave,
+    /// Recovered metadata this Save cannot write, and the edits' generation: the commit keeps it.
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: Arc<[PageBox]>,
     /// Repair PDF and Save (M18): the bytes are rebuilt and validated before they publish.
     repair: bool,
@@ -2703,7 +2702,7 @@ impl PilotEdit {
         if history_revision(document) != self.history.revision() {
             return Err(Error::new("drafts-superseded", "the document changed"));
         }
-        if document.snapshot().drafts.is_none() && !document.has_meanwhile() && !pending {
+        if document.snapshot().drafts.is_none() && !pending {
             return Ok(named(slot));
         }
         let expected = document
@@ -2834,7 +2833,11 @@ impl PilotEdit {
             pictures,
             written,
             metadata,
-            during: DuringSave::new(self.clone()),
+            waiting: self
+                .history
+                .metadata()
+                .waiting()
+                .map(|parts| (parts.clone(), self.generation)),
             pages,
             repair,
             optimize_lossless,
@@ -3014,11 +3017,6 @@ fn preview(
 }
 
 impl SaveTicket {
-    /// Where edits and notes go while the Save runs.
-    pub fn during(&self) -> DuringSave {
-        self.during.clone()
-    }
-
     /// The engine writes the frozen edits onto the document's current bytes; the store commits them as
     /// the working revision (S2a) and publishes. Runs on a worker, holding the document's directory.
     pub fn run(self) -> SaveDone {
@@ -3033,7 +3031,7 @@ impl SaveTicket {
             pictures,
             written,
             metadata,
-            during,
+            waiting,
             pages,
             repair,
             optimize_lossless,
@@ -3078,39 +3076,20 @@ impl SaveTicket {
         let mut kept_pictures = Vec::new();
         let (outcome, result, kept_originals) =
             match ensure_directory(&mut slot, &document, &source, &revision) {
-                Ok(directory) => {
-                    let (files, earlier) = directory.begin_meanwhile();
-                    let revision = history_revision(directory);
-                    during.begin(files.clone(), directory.id(), revision);
-                    let removed = match earlier {
-                        // A full disk may leave the earlier file as the only copy of the latest words.
-                        Some(earlier) if during.write_anew() => earlier.remove(None),
-                        Some(earlier) => earlier.remove(Some(revision)),
-                        None => {
-                            during.write();
-                            Ok(())
-                        }
-                    };
-                    if let Err(error) = removed {
-                        log::warn!("Cannot remove what an earlier Save left: {error}");
-                    }
-                    let done = publish(
-                        directory,
-                        &document,
-                        save_as.as_deref(),
-                        save_as_expected,
-                        &deletes,
-                        (&pictures, &mut kept_pictures),
-                        &written,
-                        &metadata,
-                        (&pending, &during),
-                        &pages,
-                        repair,
-                        optimize_lossless,
-                    );
-                    directory.leave_meanwhile(files);
-                    done
-                }
+                Ok(directory) => publish(
+                    directory,
+                    &document,
+                    save_as.as_deref(),
+                    save_as_expected,
+                    &deletes,
+                    (&pictures, &mut kept_pictures),
+                    &written,
+                    &metadata,
+                    waiting,
+                    &pages,
+                    repair,
+                    optimize_lossless,
+                ),
                 Err(error) => (Outcome::Unwritten, Err(error), Vec::new()),
             };
         // A leased working copy can disappear before either the writer or
@@ -3344,7 +3323,7 @@ fn publish(
     (pictures, kept_pictures): (&[SavedPicture], &mut Vec<(String, Arc<str>)>),
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
-    (pending, during): (&PendingSave, &DuringSave),
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: &[PageBox],
     repair: bool,
     optimize_lossless: bool,
@@ -3467,16 +3446,15 @@ fn publish(
     let target_destination = save_as
         .map(Path::to_path_buf)
         .or_else(|| state.destination.as_ref().map(PathBuf::from));
-    let drafts = match &output {
-        Some(_) => {
-            let next = document.snapshot().next;
-            match during.settle(pending.clone(), bindings.clone(), next) {
-                Ok(drafts) => DraftsAfter::Replace(drafts),
-                Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
-            }
-        }
-        None => DraftsAfter::Keep,
-    };
+    let next = document.snapshot().next;
+    let drafts = waiting.map_or(DraftsAfter::Clear, |(parts, generation)| {
+        DraftsAfter::Replace(recovery::encode_waiting(
+            parts,
+            generation,
+            document.id(),
+            next,
+        ))
+    });
     let saved = document.save(SaveOptions {
         expected,
         byte_revision: Some(state.byte_revision),
