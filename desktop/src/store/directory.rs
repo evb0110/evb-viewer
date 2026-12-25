@@ -16,6 +16,7 @@
 //! A crash at any point leaves state `open` recovers: it cuts unfinished appends, removes files the manifest
 //! does not name, and settles a publish whose outcome is unknown.
 
+use super::installed::next;
 use super::kept_notices::{KeptCause, KeptOriginal};
 use super::lease::{self, Leases, ReadLease};
 use super::manifest::{
@@ -1054,6 +1055,7 @@ impl DocumentDirectory {
                 "an interrupted save is not settled yet",
             )));
         }
+        next::let_go(&self.root, DOCUMENTS_DIR, &self.id);
         fsio::remove(&self.dir)?;
         signed::clear(&self.root, &self.id);
         Ok(())
@@ -1065,6 +1067,7 @@ impl DocumentDirectory {
         if store.refused.contains(id) {
             return Ok(());
         }
+        next::let_go(store.root(), DOCUMENTS_DIR, id);
         fsio::remove(&store.root().join(DOCUMENTS_DIR).join(id))?;
         signed::clear(store.root(), id);
         Ok(())

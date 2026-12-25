@@ -2695,6 +2695,8 @@ export default {
             description: 'L’app ha riscontrato un errore imprevisto e potrebbe non funzionare correttamente finché non viene ricaricata.',
             startupTitle: 'Avvio dell’app non riuscito',
             startupDescription: 'L’app non è riuscita a completare l’avvio. Ricaricala e riprova.',
+            cannotDraw:
+                'L’app non è riuscita a disegnare la finestra, né con il driver grafico né senza. Riavvia il computer. Se non basta, installa il driver grafico più recente e gli aggiornamenti di Windows, poi avvia di nuovo l’app.',
             reload: 'Ricarica app',
             copy: 'Copia dettagli',
             copied: 'Copiato',

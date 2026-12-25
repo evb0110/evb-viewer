@@ -1102,6 +1102,59 @@ fn reopened_unsaved_notes_restore_the_commit_and_the_field_in_their_own_views() 
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Save gets the file's own bytes, before and after a restart: the engine writes the still picture of
+/// an animated PNG (`an_animated_png_is_saved_as_its_still_picture` in `pdf-page-ops`).
+#[test]
+fn an_unsaved_animated_png_reopens_with_the_bytes_save_writes() {
+    use base64::Engine as _;
+    let control = [b"acTL".as_slice(), &[0, 0, 0, 1, 0, 0, 0, 0]].concat();
+    let mut sum = flate2::Crc::new();
+    sum.update(&control);
+    let chunk = [
+        &8_u32.to_be_bytes(),
+        control.as_slice(),
+        &sum.sum().to_be_bytes(),
+    ]
+    .concat();
+    let mut animated = tiny_png();
+    // After the signature and the header.
+    animated.splice(33..33, chunk);
+
+    let root = scratch("open-animated-png");
+    let source = crate::whiteboard::create_whiteboard_file(&root).unwrap();
+    let store = Store::open(&root.join("document-store")).unwrap();
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    let prepared = crate::pilot_edit::prepare_image(&animated).unwrap();
+    let draft = PilotEdit::image_draft_from_prepared(0, square_page(), prepared, None);
+    let id = edits.accept_image(draft).unwrap();
+    let sent = |edits: &PilotEdit| {
+        let picture = edits.get(&id).unwrap().clone();
+        let payload = kinds::payload(&[picture], &[], &[square_page()]).unwrap();
+        base64::engine::general_purpose::STANDARD
+            .decode(payload["placedImages"][0]["bytesBase64"].as_str().unwrap())
+            .unwrap()
+    };
+    assert_eq!(sent(&edits), animated);
+    let permit = Arc::new(());
+    edits
+        .clone()
+        .store_drafts(&revision, &NoteDrafts::new(), &Arc::downgrade(&permit))
+        .unwrap();
+    let directory = edits.directory_id().unwrap();
+    drop(edits);
+    let directory = DocumentDirectory::open(&store, &directory).unwrap();
+    let (mut restored, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    restored.import(vec![], &revision).unwrap();
+    assert_eq!(sent(&restored), animated);
+    drop(restored);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn reopened_unsaved_bad_editor_keeps_the_committed_text_and_other_edits() {
     let mut edits = PilotEdit::new("unused.pdf".into(), None);

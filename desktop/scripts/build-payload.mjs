@@ -51,6 +51,10 @@ delete baseEnv.EVB_APP_VERSION;
 delete baseEnv.EVB_APP_DISTRIBUTION;
 delete baseEnv.EVB_MACOS_DEVELOPER_TEAM_ID;
 delete baseEnv.EVB_WINDOWS_UPDATER_PUBLISHER;
+// A rehearsal is no release: its crashes must not reach the project.
+if (rehearsal) {
+    delete baseEnv.SENTRY_DESKTOP_DSN;
+}
 
 // Overlap native/ (evb-engine) and desktop/ (evb-viewer-next) compilation so
 // their long single-threaded CGU=1 thin-LTO and link phases run concurrently
