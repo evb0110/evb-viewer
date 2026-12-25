@@ -506,7 +506,7 @@ struct Follow<'a> {
 
 impl Index {
     fn run(self, inbox: mpsc::Receiver<Work>) {
-        let mut index = None;
+        let mut index: Option<PathBuf> = None;
         for work in inbox {
             let worker = Worker {
                 index: &self,
@@ -527,6 +527,10 @@ impl Index {
                 continue;
             }
             let started = Instant::now();
+            // Something that cleans the temp folder took the index of a file left open: read again.
+            if index.as_ref().is_some_and(|path| !path.exists()) {
+                index = None;
+            }
             if index.is_none() {
                 let mut follow = work
                     .request
@@ -727,7 +731,18 @@ impl Worker<'_> {
     }
 
     fn build(&self, follow: &mut Option<Follow>) -> Result<PathBuf, Error> {
-        let records = self.index.scratch.path().join("pages");
+        let folder = self.index.scratch.path();
+        if !folder.is_dir() {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(folder)?;
+        }
+        let records = folder.join("pages");
         let raw_file = File::options()
             // A cancelled build may have left a prefix in this index's private scratch.
             .create(true)

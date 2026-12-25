@@ -452,6 +452,12 @@ impl Viewer {
             Some(key @ ("noteWindow.writeNote" | "noteWindow.saving")) => Some(key),
             _ => None,
         };
+        let locked = self
+            .editor
+            .draft
+            .as_ref()
+            .is_some_and(|draft| crate::pilot_edit::locked(draft.note.annotation()));
+        let note_notice_key = note_notice_key.or(locked.then_some("errors.annotation.lockedNote"));
         // The editor toast speaks the same notice, except while a new note is written.
         let voice = if self.editor.composing_sticky_note() {
             Voice::Status
@@ -497,7 +503,7 @@ impl Viewer {
             .as_ref()
             .is_some_and(|edits| edits.get(draft.note.id()).is_some());
         let is_new_sticky = draft.note.annotation().kind == Kind::Note && !existing_note;
-        let can_delete_header = existing_note || draft.note.markup_comment();
+        let can_delete_header = !locked && (existing_note || draft.note.markup_comment());
 
         let active = &cx.global::<Settings>().active;
         let accent_rgb = kinds::rgb(draft.note.annotation().fields.get("color"));

@@ -2704,6 +2704,7 @@ export default {
             alreadyRunning: 'Ein Export läuft bereits',
             permissionDenied:
                 'EVB Viewer durfte in diesem Ordner nicht schreiben. Wählen Sie einen anderen Ordner oder prüfen Sie dessen Berechtigungen.',
+            whiteboardName: 'Solche Namen sind Whiteboards vorbehalten. Wählen Sie einen anderen Namen.',
             fileBusy:
                 'Eine Datei in diesem Ordner wird von einem anderen Programm verwendet. Schließen Sie das Programm und exportieren Sie erneut.',
             diskFull: 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder exportieren Sie auf einen anderen Datenträger.',
@@ -2795,6 +2796,7 @@ export default {
         },
         annotation: {
             gone: 'Diese Anmerkung ist nicht mehr vorhanden.',
+            lockedNote: 'Dieser Kommentar ist in der Datei gesperrt. Er kann hier gelesen, aber nicht geändert werden.',
             readOnlyLabel:
                 'Der Rahmenstil dieses Textfelds kann hier nicht bearbeitet werden. Sein ursprüngliches Aussehen bleibt erhalten.',
             enterText: 'Geben Sie Text für dieses Textfeld ein.',

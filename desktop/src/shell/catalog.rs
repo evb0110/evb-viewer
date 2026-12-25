@@ -145,6 +145,7 @@ impl NoticeText {
         match reason {
             UserReason::AnnotationGone => Self::Key("errors.annotation.gone"),
             UserReason::ReadOnlyLabel => Self::Key("errors.annotation.readOnlyLabel"),
+            UserReason::LockedNote => Self::Key("errors.annotation.lockedNote"),
             UserReason::FreeTextEmpty => Self::Key("errors.annotation.enterText"),
             UserReason::TextBoxMoved => Self::Key("errors.annotation.textBoxMoved"),
             UserReason::FreeTextDraftKept => Self::Key("errors.annotation.draftKept"),
@@ -624,6 +625,7 @@ mod tests {
         let reasons = [
             UserReason::AnnotationGone,
             UserReason::ReadOnlyLabel,
+            UserReason::LockedNote,
             UserReason::FreeTextEmpty,
             UserReason::TextBoxMoved,
             UserReason::FreeTextDraftKept,

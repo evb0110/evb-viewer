@@ -25,6 +25,97 @@ fn long_pasted_note_round_trips_in_a_single_pdf_text_string() {
 }
 
 #[test]
+fn formatted_text_stays_with_the_same_text_and_goes_with_another() {
+    let same = "first line\nsecond line";
+    let other = "first line\nanother line";
+    for (contents, text, kept) in [
+        (Some(Object::string_literal("first line\rsecond line")), same, true),
+        (Some(Object::string_literal("first line\r\nsecond line")), same, true),
+        (Some(Object::string_literal("first line\nsecond line")), other, false),
+        (Some(Object::string_literal("first line")), "", false),
+        (None, "", true),
+        (None, other, false),
+        (Some(Object::Null), "", true),
+        // A text that cannot be read is not an empty one.
+        (Some(Object::Integer(7)), "", false),
+        (Some(Object::Reference((999, 0))), "", false),
+    ] {
+        let mut dict = dictionary! { "RC" => Object::string_literal("<p>formatted</p>") };
+        if let Some(contents) = contents.clone() {
+            dict.set("Contents", contents);
+        }
+        set_annotation_dict_contents(&mut dict, text, "D:20260609123456Z");
+        assert_eq!(dict.has(b"RC"), kept, "{contents:?} -> {text:?}");
+        assert_eq!(pdf_string_to_text(dict.get(b"Contents").unwrap()).as_deref(), Some(text));
+    }
+}
+
+#[test]
+fn formatted_text_is_compared_with_a_text_stored_as_an_object_of_its_own() {
+    for (text, kept) in [("old text", true), ("new text", false)] {
+        let mut document = Document::with_version("1.7");
+        let contents_id = document.add_object(Object::string_literal("old text"));
+        let popup_id = document.add_object(dictionary! {
+            "Subtype" => "Popup",
+            "Contents" => contents_id,
+            "RC" => Object::string_literal("<p>old text</p>"),
+        });
+        let target_id = document.add_object(dictionary! {
+            "Subtype" => "Text",
+            "Contents" => contents_id,
+            "RC" => Object::string_literal("<p>old text</p>"),
+            "Popup" => popup_id,
+        });
+        update_annotation_text_by_ref(&mut document, target_id, text, "D:20260609123456Z").unwrap();
+        for id in [target_id, popup_id] {
+            let annotation = document.get_dictionary(id).unwrap();
+            assert_eq!(annotation.has(b"RC"), kept, "{text}");
+            assert_eq!(string_bytes(&document, id, b"Contents"), encode_pdf_text_string(text));
+        }
+        let shared = document.get_object(contents_id).unwrap();
+        assert_eq!(pdf_string_to_text(shared).as_deref(), Some("old text"));
+    }
+}
+
+#[test]
+fn formatted_text_of_an_inline_popup_is_compared_with_a_text_stored_as_an_object_of_its_own() {
+    for (old, text, kept) in [
+        (Some(Object::string_literal("old text")), "old text", true),
+        (Some(Object::string_literal("old text")), "new text", false),
+        (Some(Object::string_literal("old text")), "", false),
+        (Some(Object::string_literal("")), "", true),
+        (Some(Object::Null), "", true),
+        (None, "", true),
+        (Some(Object::Integer(7)), "", false),
+    ] {
+        let mut document = Document::with_version("1.7");
+        let contents_id = document.new_object_id();
+        if let Some(old) = old.clone() {
+            document.set_object(contents_id, old);
+        }
+        let target_id = document.add_object(dictionary! {
+            "Subtype" => "Text",
+            "Contents" => contents_id,
+            "RC" => Object::string_literal("<p>formatted</p>"),
+            "Popup" => dictionary! {
+                "Subtype" => "Popup",
+                "Contents" => contents_id,
+                "RC" => Object::string_literal("<p>formatted</p>"),
+            },
+        });
+        update_annotation_text_by_ref(&mut document, target_id, text, "D:20260609123456Z").unwrap();
+        let note = document.get_dictionary(target_id).unwrap();
+        let popup = note.get(b"Popup").unwrap().as_dict().unwrap();
+        for annotation in [note, popup] {
+            assert_eq!(annotation.has(b"RC"), kept, "{old:?} -> {text:?}");
+            let written = pdf_string_to_text(annotation.get(b"Contents").unwrap());
+            assert_eq!(written.as_deref(), Some(text));
+        }
+        assert_eq!(document.get_object(contents_id).ok(), old.as_ref(), "the shared text stays");
+    }
+}
+
+#[test]
 fn updates_note_text_on_target_and_popup() {
     let mut document = Document::with_version("1.7");
     let popup_id = document.add_object(dictionary! {
@@ -2423,12 +2514,13 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
         "Rect" => vec![20.into(), 60.into(), 100.into(), 80.into()],
         "P" => page_id,
     });
+    let foreign_text = document.add_object(Object::string_literal("foreign text"));
     let foreign_id = document.add_object(dictionary! {
         "Type" => "Annot",
         "Subtype" => "FreeText",
         "Rect" => vec![20.into(), 30.into(), 160.into(), 80.into()],
         "NM" => Object::string_literal("foreign-text-box"),
-        "Contents" => Object::string_literal("foreign text"),
+        "Contents" => foreign_text,
         "T" => Object::string_literal("Foreign author"),
         "CreationDate" => Object::string_literal("D:20260101000000Z"),
         "M" => Object::string_literal("D:20260102000000Z"),
@@ -2502,9 +2594,10 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
     assert_unowned_keys_unchanged(
         &before,
         after,
-        &[b"Rect", b"Contents", b"M", b"Rotate", b"DA", b"AP", b"EVBTextGeometry"],
+        &[b"Rect", b"Contents", b"RC", b"M", b"Rotate", b"DA", b"AP", b"EVBTextGeometry"],
     )
     .unwrap();
+    assert!(!after.has(b"RC"), "it still held the old text");
     assert_eq!(pdf_string_to_text(after.get(b"T").unwrap()).as_deref(), Some("Foreign author"));
     assert_eq!(
         pdf_string_to_text(after.get(b"CreationDate").unwrap()).as_deref(),
@@ -4469,6 +4562,82 @@ fn pdf_1_7_note_append_is_byte_identical_and_omits_ap() {
 }
 
 #[test]
+fn a_recoloured_note_gets_a_picture_in_its_new_colour() {
+    for version in ["1.7", "2.0"] {
+        let (mut doc, page_id) = create_versioned_note_test_doc(version, None);
+        let picture = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 16.into(), 16.into()],
+            },
+            b"q 1 0.82 0 rg 0 0 16 16 re f Q\n".to_vec(),
+        ));
+        let note_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Name" => "Comment",
+            "F" => 4,
+            "Rect" => vec![20.into(), 120.into(), 40.into(), 140.into()],
+            "C" => vec![1.into(), Object::Real(0.8196), 0.into()],
+            "Contents" => text_object("From another program"),
+            "NM" => text_object("foreign-note"),
+            "AP" => dictionary! { "N" => picture },
+            "P" => page_id,
+        });
+        doc.get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(note_id)]);
+        let bytes = saved_bytes(&mut doc);
+        // The picture's object and its drawing after the note is moved in `color`.
+        let moved = |color: &str| {
+            let update = NativeMutationsFile {
+                geometry_updates: vec![NoteGeometryUpdate {
+                    object_number: note_id.0,
+                    generation_number: note_id.1,
+                    page_index: 0,
+                    marker_rect: MarkerRect {
+                        left: 0.4,
+                        top: 0.3,
+                        width: 0.08,
+                        height: 0.1,
+                    },
+                    color: Some(Some(color.to_string())),
+                    open: Some(false),
+                }],
+                ..NativeMutationsFile::default()
+            };
+            let saved =
+                append_native_mutations_to_bytes(&bytes, &update, "D:20261225000000Z").unwrap();
+            let saved = Document::load_mem(&saved.data).unwrap();
+            let shown = saved
+                .get_dictionary(note_id)
+                .unwrap()
+                .get(b"AP")
+                .and_then(Object::as_dict)
+                .and_then(|states| states.get(b"N"))
+                .and_then(Object::as_reference)
+                .unwrap();
+            let drawing = &saved
+                .get_object(shown)
+                .unwrap()
+                .as_stream()
+                .unwrap()
+                .content;
+            (shown, String::from_utf8_lossy(drawing).into_owned())
+        };
+        assert_eq!(
+            moved("#ffd100").0,
+            picture,
+            "PDF {version}: the same colour"
+        );
+        let (shown, drawing) = moved("#00ff00");
+        assert_ne!(shown, picture, "PDF {version}: another colour");
+        assert!(drawing.contains("0 1 0 rg"), "{drawing}");
+    }
+}
+
+#[test]
 fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
     let modified = "D:20261202000000Z";
     let (mut doc, page_id) = create_versioned_note_test_doc("2.0", None);
@@ -4566,7 +4735,7 @@ fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
                 width: 0.08,
                 height: 0.1,
             },
-            color: Some(Some("#00ff00".to_string())),
+            color: Some(None),
             open: Some(true),
         }],
         ..NativeMutationsFile::default()

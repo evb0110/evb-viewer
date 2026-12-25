@@ -2675,6 +2675,7 @@ export default {
             multiPageTiff: 'Kan TIFF niet exporteren',
             alreadyRunning: 'Er wordt al geëxporteerd',
             permissionDenied: 'EVB Viewer mocht niet in die map schrijven. Kies een andere map of controleer de rechten van de map.',
+            whiteboardName: 'Zulke namen zijn gereserveerd voor whiteboards. Kies een andere naam.',
             fileBusy: 'Een bestand in die map wordt gebruikt door een ander programma. Sluit dat programma en exporteer opnieuw.',
             diskFull: 'De schijf is vol. Maak ruimte vrij of exporteer naar een andere schijf.',
             writeFailed: 'De bestanden konden niet worden geschreven. Controleer de map en de vrije schijfruimte en exporteer opnieuw.',
@@ -2760,6 +2761,7 @@ export default {
         },
         annotation: {
             gone: 'Deze annotatie is niet meer aanwezig.',
+            lockedNote: 'Deze opmerking is in het bestand vergrendeld. Ze kan hier worden gelezen, maar niet gewijzigd.',
             readOnlyLabel: 'De randstijl van dit tekstvak kan hier niet worden bewerkt. Het oorspronkelijke uiterlijk blijft behouden.',
             enterText: 'Voer tekst in voor dit tekstvak.',
             textBoxMoved: 'Het tekstvak is verplaatst. Uw concept is bewaard.',

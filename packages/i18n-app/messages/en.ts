@@ -2627,6 +2627,7 @@ export default {
             multiPageTiff: 'Could not export the TIFF',
             alreadyRunning: 'An export is already running',
             permissionDenied: 'EVB Viewer was not allowed to write in that folder. Choose another folder or check its permissions.',
+            whiteboardName: 'Names like this are kept for whiteboards. Choose a different name.',
             fileBusy: 'A file in that folder is in use by another program. Close that program and export again.',
             diskFull: 'The disk is full. Free up space or export to another disk.',
             writeFailed: 'The files could not be written. Check the folder and the free disk space, then export again.',
@@ -2709,6 +2710,7 @@ export default {
         },
         annotation: {
             gone: 'That annotation is no longer here.',
+            lockedNote: 'This comment is locked in the file. It can be read here, but not changed.',
             readOnlyLabel: 'This text box’s border style cannot be edited here. Its original appearance is kept.',
             enterText: 'Enter text for this text box.',
             textBoxMoved: 'The text box moved. Your draft was kept.',

@@ -72,6 +72,9 @@ pub(crate) struct PdfAnnotationParseNote {
     pub(crate) contents: String,
     pub(crate) color: Option<String>,
     pub(crate) open: bool,
+    /// Locked, read-only or grouped in the file: shown, never changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) read_only: bool,
     pub(crate) replies: Vec<PdfAnnotationParseReply>,
 }
 
@@ -682,18 +685,20 @@ where
         let name = resolve_or_mint_name(dict, existing_names, page_index, object_id, &subtype);
         existing_names.insert(name.clone());
         let kind = parsed_annotation_subtype(&subtype);
-        let entry = if relationship_index.group_primaries.contains(&canonical_id) {
+        let grouped = relationship_index.group_primaries.contains(&canonical_id);
+        let is_note = kind == "Text"
+            || kind == "FreeText"
+                && is_free_text_note_marker(document, dict, page_view, page_rotation);
+        let entry = if grouped && !is_note {
             Err("Annotation is the primary of an annotation group".to_string())
         } else {
             match kind {
-                kind if kind == "Text"
-                    || kind == "FreeText"
-                        && is_free_text_note_marker(document, dict, page_view, page_rotation) =>
-                {
+                _ if is_note => {
                     (|| {
-                        if annotation_is_restricted(document, dict)? {
-                            return Err("Note has visibility or edit restrictions".to_string());
+                        if annotation_is_hidden(document, dict)? {
+                            return Err("Note is hidden".to_string());
                         }
+                        let read_only = grouped || annotation_is_restricted(document, dict)?;
                         let rect = read_annotation_rect(document, dict)?;
                         let position = pdf_rect_to_note_marker_rect(rect, page_view, page_rotation)
                             .map_err(|error| error.to_string())?;
@@ -715,6 +720,7 @@ where
                             contents,
                             color,
                             open,
+                            read_only,
                             replies: Vec::new(),
                         }))
                     })()
@@ -792,6 +798,7 @@ where
                 PdfAnnotationParseEntry::Highlight(parent) => &mut parent.replies,
                 PdfAnnotationParseEntry::Stamp(parent) => &mut parent.replies,
                 PdfAnnotationParseEntry::Shape(parent) => &mut parent.replies,
+                PdfAnnotationParseEntry::Note(parent) if parent.read_only => &mut parent.replies,
                 PdfAnnotationParseEntry::Note(parent) => {
                     parent.recovery_data = Some(
                         capture_note_recovery(document, (object_id, page_index), &reply_refs)
@@ -1744,6 +1751,13 @@ fn stamp_image_reference(
     })
 }
 
+fn annotation_is_hidden(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> std::result::Result<bool, String> {
+    Ok(read_optional(document, dict, b"F", Object::as_i64)?.unwrap_or(0) & (2 | 32) != 0)
+}
+
 pub(crate) fn annotation_is_restricted(
     document: &impl PdfObjectSource,
     dict: &Dictionary,
@@ -2071,7 +2085,7 @@ fn is_dangling_reference(
     false
 }
 
-fn resolve_optional<'a>(
+pub(crate) fn resolve_optional<'a>(
     document: &'a impl PdfObjectSource,
     dict: &'a Dictionary,
     key: &[u8],
@@ -2148,7 +2162,10 @@ pub(crate) fn read_annotation_date(
         .and_then(|value| parse_pdf_date_timestamp(&value))
 }
 
-fn read_annotation_color(document: &impl PdfObjectSource, dict: &Dictionary) -> Option<String> {
+pub(crate) fn read_annotation_color(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> Option<String> {
     let object = dict.get(b"C").ok()?;
     let values = document.resolved(object).ok()?.as_array().ok()?;
     if !matches!(values.len(), 1 | 3 | 4) {
@@ -3520,7 +3537,7 @@ mod tests {
     }
 
     #[test]
-    fn restricted_notes_free_text_and_stamps_stay_foreign() {
+    fn restricted_notes_are_read_only_and_restricted_free_text_and_stamps_stay_foreign() {
         let jpeg_bytes = minimal_stamp_jpeg_bytes();
         for flags in [0, 1, 2, 4, 8, 16, 32, 36, 64, 128, 132, 256, 512, 644] {
             let expected_foreign = (flags & (2 | 32 | 64 | 128 | 512)) != 0;
@@ -3620,14 +3637,64 @@ mod tests {
 
             let entries = collect_parsed_annotations(&document, "").unwrap();
             assert_eq!(entries.len(), 4, "/F {flags}");
+            let hidden = (flags & (2 | 32)) != 0;
             for entry in &entries {
+                if let PdfAnnotationParseEntry::Note(note) = entry {
+                    assert!(!hidden, "/F {flags}, entry={entry:?}");
+                    assert_eq!(note.read_only, expected_foreign, "/F {flags}");
+                    assert!(["note", "legacy"].contains(&note.contents.as_str()));
+                    continue;
+                }
                 assert_eq!(
                     matches!(entry, PdfAnnotationParseEntry::Foreign(_)),
                     expected_foreign,
                     "/F {flags}, entry={entry:?}"
                 );
             }
+            let notes = entries
+                .iter()
+                .filter(|entry| matches!(entry, PdfAnnotationParseEntry::Note(_)));
+            assert_eq!(notes.count(), if hidden { 0 } else { 2 }, "/F {flags}");
         }
+    }
+
+    #[test]
+    fn the_first_note_of_a_group_is_shown_with_its_answers_and_read_only() {
+        let (mut document, page_id) = single_page_writer_document();
+        let note = |contents: &str| {
+            dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Text",
+                "Rect" => rect(10.0, 20.0, 30.0, 40.0),
+                "Contents" => text(contents),
+            }
+        };
+        let first = document.add_object(Object::Dictionary(note("first")));
+        let mut member = note("member");
+        member.set("IRT", first);
+        member.set("RT", "Group");
+        let mut answer = note("answer");
+        answer.set("IRT", first);
+        let member = document.add_object(Object::Dictionary(member));
+        let answer = document.add_object(Object::Dictionary(answer));
+        document
+            .get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Annots", vec![first.into(), member.into(), Object::Reference(answer)]);
+
+        let entries = collect_parsed_annotations(&document, "").unwrap();
+        let notes: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                PdfAnnotationParseEntry::Note(note) => Some(note),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes.len(), 1, "{entries:?}");
+        assert_eq!(notes[0].contents, "first");
+        assert!(notes[0].read_only);
+        assert_eq!(notes[0].replies.len(), 1);
+        assert_eq!(notes[0].replies[0].contents, "answer");
     }
 
     #[test]
