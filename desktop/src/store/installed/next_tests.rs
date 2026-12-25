@@ -442,6 +442,31 @@ fn a_real_kill_at_any_step_loses_and_doubles_nothing() {
     }
 }
 
+/// A start removes the half-made copy of the one before, so a large profile that is stopped again and again
+/// never needs room for more than one copy.
+#[test]
+fn an_import_stopped_three_times_leaves_one_copy_at_most() {
+    let pair = Pair::filled();
+    let before = files(&pair.next);
+    let staging = pair.root.with_file_name("next-import");
+    let mut copies = BTreeSet::new();
+    for _ in 0..3 {
+        kill_child_at(
+            "store::installed::next_tests::next_child",
+            CHILD_ENV,
+            &pair.base,
+            "next-document#2",
+        );
+        let left = fsio::list(&staging).unwrap();
+        assert_eq!(left.len(), 1, "{left:?}");
+        copies.extend(left);
+    }
+    assert_eq!(copies.len(), 3);
+    pair.run().unwrap();
+    assert!(!staging.exists());
+    pair.assert_moved(&before);
+}
+
 #[test]
 fn a_full_disk_leaves_next_as_it_was() {
     let pair = Pair::filled();
