@@ -636,6 +636,8 @@ fn q75_app_scratch_root_is_scoped_to_the_current_user() {
 fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
     cx: &mut gpui::TestAppContext,
 ) {
+    // A worker's end wakes the app's task from its own thread.
+    cx.executor().allow_parking();
     let fixture = Fixture::new("idle-sleep");
     let supervisor = fixture.supervisor(3);
     cx.update(|cx| {
