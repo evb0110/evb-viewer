@@ -4147,7 +4147,7 @@ impl WorkspaceWindow {
     }
 
     /// The window graph as a checkpoint: tabs in layout order, each naming its document's directory.
-    fn capture(&self, cx: &mut Context<Self>) -> Stored {
+    pub(super) fn capture(&self, cx: &mut Context<Self>) -> Stored {
         let mut directories = BTreeMap::new();
         let mut first_view: HashMap<u64, String> = HashMap::new();
         let mut tabs = Vec::new();
