@@ -1,0 +1,21 @@
+native/evb-ocr/src/arabic_numbers/mod.rs
+  s_11d535c4810d16::t_006b5213587a1d 177,180,519-554
+native/evb-ocr/src/arabic_numbers/edit.rs
+  s_11d535c4810d16::t_006b5213587a1d 4-5,20-21,86-91,138,145-187,193,196-202,206-219
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "df5286961138d6bfd57cf7ea4cbac2d9526b50f6",
+  "prompts": {},
+  "sessions": {
+    "s_11d535c4810d16": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "da9e28ce-89ee-423b-9aa8-2668d1704d0c",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
