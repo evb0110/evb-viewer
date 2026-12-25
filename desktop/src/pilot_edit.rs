@@ -799,6 +799,8 @@ pub struct PilotEdit {
     moved: Option<(u64, PageChange)>,
     /// Recovered work that waits for the read of the bytes.
     late: Vec<late_edits::LateEdit>,
+    /// Something of the recovered drafts was not understood, so the bytes can hold an earlier state of it.
+    is_partly_recovered: bool,
     /// The title a bookmark without one is written with, in the reader's language (M18).
     untitled: Arc<str>,
     /// Author name stamped on newly created annotations (`authorName`, W25).
@@ -1360,6 +1362,7 @@ impl PilotEdit {
             paging: false,
             moved: None,
             late: Vec::new(),
+            is_partly_recovered: false,
             untitled: Arc::from("Untitled Bookmark"),
             author: None,
             #[cfg(test)]
@@ -1483,6 +1486,18 @@ impl PilotEdit {
                     && entity.identity.pdf_ref.is_none()
                     && entity.saved_object().is_none()
             })
+    }
+
+    /// The file's annotations cannot be read. Recovered work that only adds some goes on without them, as new
+    /// work does: it could not be saved at all otherwise.
+    pub fn go_on_without_read(&mut self) {
+        if self.recovering_drafts()
+            && self.only_adds()
+            && self.late.is_empty()
+            && !self.is_partly_recovered
+        {
+            self.baseline = Baseline::Fresh;
+        }
     }
 
     pub fn recovering_drafts(&self) -> bool {
@@ -1655,6 +1670,7 @@ impl PilotEdit {
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
             notes = recovered.notes;
             edits.late = recovered.late;
+            edits.is_partly_recovered = recovered.unread;
             // The next edit replaces the stored draft.
             if recovered.unread {
                 keep_draft_copy(store, &directory)?;

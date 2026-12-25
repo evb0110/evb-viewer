@@ -4946,7 +4946,8 @@ fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
 
     let revision = engine::file_revision(&source).unwrap();
     let store = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("unreadable");
-    let mut edits = PilotEdit::new(source.clone(), Some(Store::open(&store).unwrap()));
+    let store = Store::open(&store).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
     let page = PageBox {
         view_box: [0., 0., 300., 200.],
         rotation: 0,
@@ -4966,6 +4967,18 @@ fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
     };
 
     edits.highlight(0, page, &[INK_QUAD]).unwrap();
+    assert!(!edits.needs_import_for_save());
+    // A crash before the Save: the recovered mark waits for the read until that has failed.
+    let permit = Arc::new(());
+    let directory = edits
+        .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+        .unwrap()
+        .unwrap();
+    let directory = crate::store::directory::DocumentDirectory::open(&store, &directory).unwrap();
+    let (mut edits, _) =
+        PilotEdit::recover(source.clone(), &store, directory, "tab", |_| Some(page)).unwrap();
+    assert!(edits.needs_import_for_save());
+    edits.go_on_without_read();
     assert!(!edits.needs_import_for_save());
     edits.save(None, &revision, &[page; 3]).unwrap();
     assert!(!edits.dirty());

@@ -453,7 +453,10 @@ impl SharedDocument {
                             serde_json::json!({"event": "annotations-unreadable", "code": error.code}),
                             cx,
                         );
-                        document.settle_flushes();
+                        if let Some(edits) = document.edits.as_mut() {
+                            edits.go_on_without_read();
+                        }
+                        document.persist_drafts(cx);
                         cx.notify();
                         return;
                     }
