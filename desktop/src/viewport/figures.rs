@@ -827,7 +827,7 @@ impl Viewer {
 mod windows_clipboard_data;
 
 /// The picture formats Paste Image accepts, best first.
-const PASTED: [gpui::ImageFormat; 7] = [
+const PASTED: [gpui::ImageFormat; 8] = [
     gpui::ImageFormat::Png,
     gpui::ImageFormat::Jpeg,
     gpui::ImageFormat::Webp,
@@ -835,6 +835,7 @@ const PASTED: [gpui::ImageFormat; 7] = [
     gpui::ImageFormat::Gif,
     gpui::ImageFormat::Bmp,
     gpui::ImageFormat::Svg,
+    gpui::ImageFormat::Ico,
 ];
 
 /// GPUI reads only the text when a picture was copied with its address or caption, as

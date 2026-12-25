@@ -157,7 +157,7 @@ pub fn capture(path: &Path) -> io::Result<Snapshot> {
     Ok(after)
 }
 
-fn snapshot_json(snapshot: &Snapshot) -> Value {
+pub(super) fn snapshot_json(snapshot: &Snapshot) -> Value {
     let stat = &snapshot.stat;
     json!({
         "ctimeNs": stat.ctime_ns.to_string(),
@@ -251,6 +251,46 @@ fn read_journal(destination: &Path) -> io::Result<Option<Journal>> {
         destination: destination_snapshot,
         source,
     }))
+}
+
+/// Whether both journals belong to one replacement. The backup's name is random.
+pub(super) fn is_same_journal(one: &[u8], two: &[u8]) -> bool {
+    let paths = |bytes| {
+        let journal: Value = serde_json::from_slice(bytes).ok()?;
+        Some(["destinationPath", "backupPath"].map(|key| journal[key].clone()))
+    };
+    match (paths(one), paths(two)) {
+        (Some(one), Some(two)) => one == two,
+        _ => one == two,
+    }
+}
+
+/// `journal` with the identity of the copies instead of the files it was written for, or recovery
+/// would refuse them. `copies` pairs each file with its copy.
+pub(super) fn journal_of_copies(
+    journal: &[u8],
+    copies: &[(PathBuf, PathBuf)],
+) -> io::Result<Vec<u8>> {
+    let Ok(mut value) = serde_json::from_slice::<Value>(journal) else {
+        return Ok(journal.to_vec());
+    };
+    for key in ["destinationSnapshot", "sourceSnapshot"] {
+        let Some(mut snapshot) = snapshot_from(&value[key]) else {
+            continue;
+        };
+        for (from, to) in copies {
+            if let (Some(old), Some(new)) = (witness::path_stat(from)?, witness::path_stat(to)?)
+                && (old.dev, old.ino) == (snapshot.stat.dev, snapshot.stat.ino)
+                // Another file can have the number of one that is gone, and a changed one stays refused.
+                && (old.size, old.mtime_ns) == (snapshot.stat.size, snapshot.stat.mtime_ns)
+            {
+                snapshot.stat = new;
+                value[key] = snapshot_json(&snapshot);
+                break;
+            }
+        }
+    }
+    Ok(serde_json::to_vec(&value)?)
 }
 
 /// `writeJsonAtomic`: the journal through a sibling temp file, as one line of JSON.
@@ -392,8 +432,18 @@ fn prepare(
     Ok(kept)
 }
 
-/// Swaps two names in one step. False, with nothing moved, where the system has no such call or it failed.
-pub(crate) fn exchange(temp: &Path, destination: &Path) -> bool {
+/// What an `exchange` did, as the two names show it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Exchange {
+    /// Nothing moved: the system has no such call here, or it failed.
+    Refused,
+    Swapped,
+    /// The volume renamed the staged file over the destination, and the file there is gone.
+    Overwrote,
+}
+
+/// Swaps two names in one step.
+pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
     let staged = witness::path_fact(temp).ok().flatten();
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     {
@@ -403,8 +453,9 @@ pub(crate) fn exchange(temp: &Path, destination: &Path) -> bool {
             CString::new(temp.as_os_str().as_bytes()),
             CString::new(destination.as_os_str().as_bytes()),
         ) else {
-            return false;
+            return Exchange::Refused;
         };
+        let _ = drill::point("s4-swap");
         #[cfg(target_os = "linux")]
         // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
         let _ = unsafe {
@@ -417,13 +468,29 @@ pub(crate) fn exchange(temp: &Path, destination: &Path) -> bool {
             )
         };
         #[cfg(target_vendor = "apple")]
+        if !evb_updater::macos::can_swap(destination) {
+            return Exchange::Refused;
+        }
+        #[cfg(target_vendor = "apple")]
         // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
         let _ = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) };
     }
     #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
     let _ = destination;
-    // Whether it happened is read from the staging name, whatever the call reported.
-    staged.is_some() && witness::path_fact(temp).ok().flatten() != staged
+    // What happened is read from the names, whatever the call reported.
+    let fact = |path| witness::path_fact(path).ok().flatten();
+    let left = fact(temp);
+    if staged.is_none() || left == staged {
+        return Exchange::Refused;
+    }
+    let installed = fact(destination);
+    if left.is_none()
+        && inspect(temp) == PathState::Missing
+        && (installed == staged || witness::renumbered(installed.as_deref(), staged.as_deref()))
+    {
+        return Exchange::Overwrote;
+    }
+    Exchange::Swapped
 }
 
 fn is_windows_fallback(error: &io::Error) -> bool {
@@ -455,15 +522,52 @@ pub enum Target<'a> {
     BackUp(&'a Path),
 }
 
-/// `atomicReplace`: installs `temp` at `destination`. `BackUp` retains the replaced file.
-/// `assert_current` runs after the staged bytes are durable and before anything is displaced. Answers whether
-/// the file lost access rights of its own, which its volume refused to keep.
+/// What `atomic_replace` leaves at the destination.
+pub struct Replaced {
+    /// The file lost access rights of its own, which its volume refused to keep.
+    pub lost_rights: bool,
+    pub stamp: Stamp,
+}
+
+/// The `witness::approval` of the new file, taken before anything else follows the swap. `None` where it cannot
+/// be read.
+pub struct Stamp(Option<String>);
+
+impl Stamp {
+    fn take(destination: &Path) -> Self {
+        Self(witness::approval(destination).ok().flatten())
+    }
+
+    pub fn proves(&self, now: &str) -> bool {
+        self.0
+            .as_deref()
+            .is_some_and(|stamp| witness::proves_unchanged(stamp, now))
+    }
+
+    /// Runs `change`, which answers whether it changed the new file, and takes the stamp again. A change of
+    /// another program before it stays one the stamp does not prove.
+    pub fn renew<E>(
+        &mut self,
+        destination: &Path,
+        change: impl FnOnce() -> Result<bool, E>,
+    ) -> Result<(), E> {
+        let is_unchanged = Self::take(destination).0 == self.0;
+        if change()? && is_unchanged {
+            *self = Self::take(destination);
+        }
+        Ok(())
+    }
+}
+
+/// `atomicReplace`: installs `temp` at `destination`. `BackUp` retains the replaced file, unless the volume
+/// answered a swap but lost that file: then nothing is at the backup path.
+/// `assert_current` runs after the staged bytes are durable and before anything is displaced.
 pub fn atomic_replace(
     temp: &Path,
     destination: &Path,
     target: Target<'_>,
     assert_current: &mut dyn FnMut() -> io::Result<()>,
-) -> io::Result<bool> {
+) -> io::Result<Replaced> {
     fsio::assert_no_symlink(temp)?;
     fsio::assert_no_symlink(destination)?;
     if cfg!(windows) {
@@ -473,30 +577,49 @@ pub fn atomic_replace(
     // Another program may restrict the file until it is replaced: while the check reads the staged bytes,
     // and again until the swap.
     let mut follow = |replaced: &Path, staged: &Path| match &mut kept {
-        Some(kept) => kept.follow(replaced, staged).map(|()| kept.lost),
-        None => Ok(false),
+        Some(kept) => kept
+            .follow(replaced, staged)
+            .map(|changed| (changed, kept.lost)),
+        None => Ok((false, false)),
     };
     assert_current()?;
     drill::point("s4-checked")?;
-    let mut lost_rights = follow(destination, temp)?;
+    let (_, mut lost_rights) = follow(destination, temp)?;
+    let installed = |lost_rights| {
+        let stamp = Stamp::take(destination);
+        fsio::sync_parent(destination);
+        Ok(Replaced { lost_rights, stamp })
+    };
     if matches!(target, Target::Missing) {
         match fsio::move_to_missing(temp, destination, false) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(changed()),
             result => result?,
         }
-        fsio::sync_parent(destination);
-        return Ok(lost_rights);
+        return installed(lost_rights);
     }
     if let Target::BackUp(backup) = target {
         fsio::assert_no_symlink(backup)?;
         let staged = witness::path_fact(temp)?;
-        if !cfg!(windows) && drill::point("s4-exchange").is_ok() && exchange(temp, destination) {
+        let exchanged = if !cfg!(windows) && drill::point("s4-exchange").is_ok() {
+            exchange(temp, destination)
+        } else {
+            Exchange::Refused
+        };
+        if exchanged == Exchange::Overwrote {
+            log::warn!("The volume renamed over the replaced file instead of swapping it");
+            return installed(lost_rights);
+        }
+        if exchanged == Exchange::Swapped {
+            let mut stamp = Stamp::take(destination);
             let set_aside = drill::point("s4-exchanged")
-                .and_then(|()| follow(temp, destination))
-                .and_then(|lost| {
-                    lost_rights = lost;
-                    fsio::move_to_missing(temp, backup, false)
-                });
+                .and_then(|()| {
+                    stamp.renew(destination, || {
+                        let (changed, lost) = follow(temp, destination)?;
+                        lost_rights = lost;
+                        io::Result::Ok(changed)
+                    })
+                })
+                .and_then(|()| fsio::move_to_missing(temp, backup, false));
             if let Err(error) = set_aside {
                 // Swap back, unless another program has replaced the new file: then both stay as they are.
                 if inspect(temp) == PathState::File
@@ -509,29 +632,25 @@ pub fn atomic_replace(
             }
             fsync_path(backup);
             fsio::sync_parent(destination);
-            return Ok(lost_rights);
+            return Ok(Replaced { lost_rights, stamp });
         }
         retry_before_displacement(|| fs::rename(destination, backup), assert_current)?;
         fsync_path(backup);
         drill::point("s4-displaced")?;
-        lost_rights = follow(backup, temp)?;
+        (_, lost_rights) = follow(backup, temp)?;
         fsio::move_to_missing(temp, destination, false)?;
-        fsio::sync_parent(destination);
-        return Ok(lost_rights);
+        return installed(lost_rights);
     }
     let in_place = drill::point("s4-in-place")
         .and_then(|()| retry_before_displacement(|| fs::rename(temp, destination), assert_current));
     match in_place {
-        Ok(()) => {
-            fsio::sync_parent(destination);
-            Ok(lost_rights)
-        }
+        Ok(()) => installed(lost_rights),
         Err(error)
             if (is_windows_fallback(&error) || drill::is_forced(&error))
                 && inspect(destination) == PathState::File =>
         {
             journaled_replace(temp, destination, assert_current, error)?;
-            Ok(lost_rights)
+            installed(lost_rights)
         }
         Err(error) => Err(error),
     }

@@ -959,7 +959,10 @@ pub fn convert(
         return Err(None);
     }
     let (_scratch, input) = match output_edits {
-        Some(edits) => edits.apply(&basis.input).map_err(Some)?,
+        Some(edits) => edits.apply(&basis.input, stop).map_err(|error| {
+            // Stopped by the reader, which is no failure.
+            (!stop.stopped()).then_some(error)
+        })?,
         None => (None, basis.input.clone()),
     };
     let (output, report) = supervisor.run_with_progress(

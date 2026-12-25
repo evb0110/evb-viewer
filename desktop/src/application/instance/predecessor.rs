@@ -3,6 +3,14 @@
 //! Native-to-native launches use the ordinary instance protocol.
 use std::{io, path::Path};
 
+/// The startup error for this kind says that the app is already open.
+pub(super) fn busy() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "EVB Viewer profile is already in use",
+    )
+}
+
 #[cfg(windows)]
 pub(super) type Claim = std::fs::File;
 
@@ -13,8 +21,11 @@ pub(super) fn claim(
     _: &dyn Fn(Option<&str>) -> bool,
 ) -> io::Result<Option<Claim>> {
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    use windows_sys::Win32::{
+        Foundation::ERROR_SHARING_VIOLATION,
+        Storage::FileSystem::{
+            FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        },
     };
 
     let path = profile.join("lockfile");
@@ -29,14 +40,19 @@ pub(super) fn claim(
     // The open handle is the claim, for Chromium too: it writes without write
     // sharing, so one opener wins. After a power cut the file stays without
     // a handle, and the next start takes it over.
-    std::fs::OpenOptions::new()
+    let opened = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
+        .open(path);
+    opened
         .map(Some)
+        .map_err(|error| match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_SHARING_VIOLATION) => busy(),
+            _ => error,
+        })
 }
 
 #[cfg(unix)]
@@ -59,7 +75,8 @@ fn chromium_lockfile_excludes_both_writers_and_disappears_on_close() {
             .open(&path)
     };
     let old = chromium().unwrap();
-    assert!(claim(&profile, &profile, &|_| false).is_err());
+    let refused = claim(&profile, &profile, &|_| false).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
     drop(old);
     let native = claim(&profile, &profile, &|_| false).unwrap();
     assert!(chromium().is_err());
@@ -165,13 +182,6 @@ mod posix {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
-    }
-
-    fn busy() -> io::Error {
-        io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "EVB Viewer profile is already in use",
-        )
     }
 
     /// Electron 0.1.637 runs as `evb-viewer` on Linux and `EVB Viewer` on macOS.
