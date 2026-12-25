@@ -363,7 +363,7 @@ fn asking_for_a_selection_slices_only_its_end_pages() {
         text.place((1..=n).map(placed));
         assert_eq!(text.request(n as u64, n), Some(text_query(n as u32)));
         let data = Some(layer::PageData::Text(inventory("emoji")));
-        text.receive(n as u64, n as u64, data);
+        text.receive(n as u64, data);
     }
     assert!(text.select_all());
     SELECTS.set(0);
