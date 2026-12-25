@@ -995,7 +995,7 @@ fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
             let pair = Pair::filled();
             let store = pair.next.join(place);
             let cut = Cut::new(pair.base.join("out"), &store, at);
-            let record = cut.unplug(&store);
+            cut.unplug();
             let mut exports = Recovered::default();
             let notice = pair.run_exports(space::available, &mut exports).unwrap();
             let aside = pair.asides()[0].clone();
@@ -1021,7 +1021,7 @@ fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
                 assert!(exports.notices(&strings).is_empty());
                 assert!(Cut::record(&store).unwrap().is_file());
             }
-            cut.plug(&store, &record);
+            cut.plug();
             for told in [1, 0] {
                 let mut exports = Recovered::default();
                 pair.run_exports(space::available, &mut exports).unwrap();

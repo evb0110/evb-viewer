@@ -578,27 +578,29 @@ impl Cut {
         cut
     }
 
-    /// Disconnects the drive of `folder`: the files are gone and the record under `store` names another
-    /// volume than the one their place is on now. Answers the record as it was, for `plug`.
-    pub fn unplug(&self, store: &Path) -> Vec<u8> {
+    /// Disconnects the drive of `folder`.
+    pub fn unplug(&self) {
         fs::rename(&self.folder, self.folder.with_extension("away")).unwrap();
-        let path = Self::record(store).unwrap();
-        let record = fs::read(&path).unwrap();
-        let mut files: Vec<Entry> = serde_json::from_slice(&record).unwrap();
-        for file in &mut files {
-            let own = format!(":{}:{}", file.device, file.inode);
-            file.device += 1;
-            let other = format!(":{}:{}", file.device, file.inode);
-            file.staged = file.staged.as_ref().map(|fact| fact.replace(&own, &other));
-        }
-        fs::write(path, serde_json::to_vec(&files).unwrap()).unwrap();
-        record
     }
 
     /// The drive is back.
-    pub fn plug(&self, store: &Path, record: &[u8]) {
+    pub fn plug(&self) {
         fs::rename(self.folder.with_extension("away"), &self.folder).unwrap();
-        fs::write(Self::record(store).unwrap(), record).unwrap();
+    }
+
+    /// The drive of `folder` has another number now than the record under `store` knows.
+    pub fn renumber(&self, store: &Path) {
+        let path = Self::record(store).unwrap();
+        let mut files: Vec<Entry> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for file in &mut files {
+            let own = format!(":{}:", file.device);
+            file.device += 1;
+            let other = format!(":{}:", file.device);
+            for fact in [&mut file.staged, &mut file.before] {
+                *fact = fact.as_ref().map(|fact| fact.replace(&own, &other));
+            }
+        }
+        fs::write(path, serde_json::to_vec(&files).unwrap()).unwrap();
     }
 
     /// Makes the record one of 0.1.638, which knew no contents.
@@ -725,7 +727,7 @@ fn a_record_waits_for_the_drive_of_its_files() {
     for at in Cut::POINTS {
         let b = Batch::new();
         let cut = Cut::new(b.path("out"), &b.store, at);
-        let record = cut.unplug(&b.store);
+        cut.unplug();
         // Some systems leave the empty folder in which the drive is connected.
         for is_mount_point_there in [false, true] {
             if is_mount_point_there {
@@ -737,7 +739,7 @@ fn a_record_waits_for_the_drive_of_its_files() {
             assert!(Cut::record(&b.store).unwrap().is_file(), "{at}");
         }
         fs::remove_dir(b.path("out")).unwrap();
-        cut.plug(&b.store, &record);
+        cut.plug();
         assert!(settled(&b.store).is_empty());
         assert_eq!(cut.files(), cut.settled(), "{at}");
         assert_eq!(Cut::record(&b.store), None);
@@ -751,7 +753,7 @@ fn a_waiting_export_is_told_once_for_each_reason() {
     let b = Batch::new();
     let start = || recover([b.store.as_path()]);
     let cut = Cut::new(b.path("out"), &b.store, "s4-displaced");
-    let record = cut.unplug(&b.store);
+    cut.unplug();
     let waits = [strings.text("errors.export.restoredOnNextStart")];
     // A start that ended before its window opened told nothing.
     for _ in 0..2 {
@@ -765,7 +767,7 @@ fn a_waiting_export_is_told_once_for_each_reason() {
         assert!(recovered.problems[0].record.as_ref().unwrap().is_dir());
         recovered.told();
     }
-    cut.plug(&b.store, &record);
+    cut.plug();
     testing::on("export-restore", || Err(io::Error::other(drill::Forced)));
     let recovered = start();
     assert_eq!(recovered.notices(&strings), waits);
@@ -815,15 +817,135 @@ fn a_changed_export_of_a_record_without_contents_stays() {
     }
 }
 
-/// The reader deleted the folder. Nothing is left to settle, so the record goes.
+/// The drive is away, and another one is connected under its name, with files of the same names. It can have
+/// the number of the first one. Its files are not touched, and the record waits for the first one.
 #[test]
-fn a_record_whose_folder_was_deleted_is_done() {
+fn a_record_waits_while_another_drive_has_the_name_of_its_own() {
+    for at in Cut::POINTS {
+        for (is_renumbered, is_older) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let b = Batch::new();
+            let cut = Cut::new(b.path("out"), &b.store, at);
+            if is_older {
+                cut.forget_contents(&b.store);
+            }
+            if is_renumbered {
+                cut.renumber(&b.store);
+            }
+            let record = fs::read(Cut::record(&b.store).unwrap()).unwrap();
+            cut.unplug();
+            // Other files, then copies of the replaced file and of the exports.
+            for (old, new) in [("other", None), ("old", None), ("first", Some("second"))] {
+                fs::create_dir(b.path("out")).unwrap();
+                fs::write(b.path("out").join("old.tif"), old).unwrap();
+                if let Some(new) = new {
+                    fs::write(b.path("out").join("new.tif"), new).unwrap();
+                }
+                let there = cut.files();
+                for _ in 0..2 {
+                    let recovered = recover([b.store.as_path()]);
+                    assert_eq!(recovered.problems.len(), 1, "{at}: {old}");
+                    assert!(recovered.kept.is_empty());
+                    assert_eq!(cut.files(), there, "{at}");
+                    let path = Cut::record(&b.store).unwrap();
+                    assert_eq!(fs::read(path).unwrap(), record, "{at}");
+                }
+                fs::remove_dir_all(b.path("out")).unwrap();
+            }
+            cut.plug();
+            if is_renumbered && is_older {
+                continue; // The next test.
+            }
+            settled(&b.store);
+            let expected = if is_older {
+                cut.settled_without_contents()
+            } else {
+                cut.settled()
+            };
+            assert_eq!(cut.files(), expected, "{at}");
+            assert_eq!(Cut::record(&b.store), None);
+        }
+    }
+}
+
+/// The same drive gets another number when it is connected again. The contents tell the files then. Without
+/// them a record that they cannot settle waits, and the replaced file is always still there.
+#[test]
+fn a_drive_with_another_number_is_known_by_its_files() {
+    for at in Cut::POINTS {
+        for is_older in [false, true] {
+            let b = Batch::new();
+            let cut = Cut::new(b.path("out"), &b.store, at);
+            cut.renumber(&b.store);
+            if is_older {
+                cut.forget_contents(&b.store);
+            }
+            for _ in 0..2 {
+                let recovered = recover([b.store.as_path()]);
+                assert!(cut.files().values().any(|text| text == "old") || at == "export-committed");
+                let is_waiting = Cut::record(&b.store).is_some();
+                assert_eq!(recovered.problems.len(), usize::from(is_waiting), "{at}");
+                if is_waiting {
+                    assert!(is_older, "{at}");
+                } else if is_older {
+                    // Nothing is left under a hidden name of ours.
+                    let hidden = |name: &&String| name.ends_with(".tmp");
+                    assert_eq!(cut.files().keys().filter(hidden).count(), 1, "{at}");
+                    assert!(cut.files().values().any(|text| text == "old"));
+                } else {
+                    assert_eq!(cut.files(), cut.settled(), "{at}");
+                }
+            }
+        }
+    }
+}
+
+/// Nothing tells a deleted folder from a drive that is away, so the record stays and is told once.
+#[test]
+fn a_record_whose_folder_was_deleted_waits_in_silence() {
+    let strings = crate::shell::catalog::Strings::default();
     let b = Batch::new();
     let folder = b.path("out");
     Cut::new(folder.clone(), &b.store, "export-installed");
     fs::remove_dir_all(folder).unwrap();
-    assert!(settled(&b.store).is_empty());
-    assert_eq!(Cut::record(&b.store), None);
+    for told in [1, 0, 0] {
+        let recovered = recover([b.store.as_path()]);
+        assert_eq!(recovered.notices(&strings).len(), told);
+        recovered.told();
+        assert!(Cut::record(&b.store).is_some());
+    }
+}
+
+/// The drive goes away while the export is made, and another one can have its name at once.
+#[test]
+fn an_export_whose_drive_goes_away_keeps_its_record() {
+    for has_other in [false, true] {
+        let b = Batch::new();
+        fs::create_dir(b.path("out")).unwrap();
+        let path = b.path("out").join("book.docx");
+        fs::write(&path, b"approved").unwrap();
+        let target = Destination::select(&path, &[&b.output], &b.store).unwrap();
+        let (folder, away) = (b.path("out"), b.path("away"));
+        testing::on("export-installed", move || {
+            fs::rename(&folder, &away)?;
+            if has_other {
+                fs::create_dir(&folder)?;
+                fs::write(folder.join("book.docx"), b"other's!")?;
+            }
+            Err(io::ErrorKind::NotFound.into())
+        });
+        let result = target.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+        testing::clear();
+        let Err(Failure::Recovery(_, pending)) = result else {
+            panic!("the record is lost")
+        };
+        assert_eq!(pending, std::slice::from_ref(&path));
+        assert!(Cut::record(&b.store).unwrap().is_file());
+        if has_other {
+            assert_eq!(fs::read(&path).unwrap(), b"other's!");
+        }
+    }
 }
 
 /// Another program changes the approved file while the export is made, and puts its size and time back.

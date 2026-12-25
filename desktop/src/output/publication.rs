@@ -513,16 +513,56 @@ fn promote(
     drill::point("export-committed")
 }
 
+/// The volume that holds the folder of these files now.
+fn volume(files: &[Entry]) -> io::Result<Option<u64>> {
+    let folder = files.first().and_then(|file| file.target.parent());
+    let stat = folder.map(witness::path_stat).transpose()?.flatten();
+    Ok(stat.map(|stat| stat.dev))
+}
+
+/// The same, when one of the files shows that it is the volume they were written to. The path does not: another
+/// drive can be connected under it. Nor does the number of the volume, which one drive can lose and another
+/// get. A hidden name is random, so what bears it is ours, and any copy of a target has another number or time.
+fn proven_volume(files: &[Entry]) -> io::Result<Option<u64>> {
+    let volume = volume(files)?;
+    for file in files {
+        for hidden in [&file.temp, &file.backup] {
+            if witness::path_stat(hidden)?.is_some() {
+                return Ok(volume);
+            }
+        }
+        let found = witness::path_fact(&file.target)?;
+        // Windows numbers volumes for good, but its FAT gives a moved file another number.
+        let is_one = |fact: &Option<String>| {
+            found == *fact
+                || (cfg!(windows) && witness::renumbered(found.as_deref(), fact.as_deref()))
+        };
+        if found.is_some() && (is_one(&file.staged) || is_one(&file.before)) {
+            return Ok(volume);
+        }
+    }
+    Ok(None)
+}
+
 fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<PathBuf>, Failure> {
     let committed = folder.join(COMMIT).is_file();
     let mut kept = Vec::new();
     let mut pending = Vec::new();
     // Another program has put its own file where an export was.
     let mut is_replaced = false;
+    let proven = proven_volume(files).ok().flatten();
     for file in files.iter().rev() {
         match file.settle(committed, &mut kept) {
             Ok(installed) => is_replaced |= committed && !installed,
             Err(_) => pending.push(file.target.clone()),
+        }
+    }
+    // With the drive gone nothing is left to settle under these names, and a replaced file can wait on it.
+    if pending.is_empty() && (!committed || is_replaced) && !files.is_empty() {
+        let replaces = |file: &Entry| file.staged.is_some() && file.before.is_some();
+        let own = proven.or_else(|| (!files.iter().any(replaces)).then_some(files[0].device));
+        if own.is_none() || volume(files).ok().flatten() != own {
+            pending.extend(files.iter().map(|file| file.target.clone()));
         }
     }
     if !pending.is_empty() {
@@ -671,24 +711,6 @@ fn recover_root(store: &Path, recovered: &mut Recovered) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether none of these files is there because their volume is not. A folder that was deleted on the same
-/// volume holds nothing to settle, but behind an absent one the reader's file can wait under a hidden name.
-fn is_volume_absent(files: &[Entry]) -> io::Result<bool> {
-    for file in files {
-        for path in [&file.temp, &file.target, &file.backup] {
-            if witness::path_stat(path)?.is_some() {
-                return Ok(false);
-            }
-        }
-    }
-    for folder in files[0].target.ancestors().skip(1) {
-        if let Some(stat) = witness::path_stat(folder)? {
-            return Ok(stat.dev != files[0].device);
-        }
-    }
-    Ok(true)
-}
-
 fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> io::Result<()> {
     let owner = folder.join(scratch::OWNER_FILE);
     let plan = folder.join(PLAN);
@@ -751,12 +773,20 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> io::Result<
         Err(error) if fsio::is_missing(&error) => false,
         Err(error) => return Err(error),
     };
-    if is_volume_absent(&files)? {
-        let error = format!("the volume of {} is absent", files[0].target.display());
-        return Err(io::Error::new(io::ErrorKind::NotFound, error));
-    }
+    let absent = || {
+        let error = format!(
+            "no file of the export to {} is there",
+            files[0].target.display()
+        );
+        io::Error::new(io::ErrorKind::NotFound, error)
+    };
+    let proven = proven_volume(&files)?.ok_or_else(absent)?;
     for file in files.iter().rev() {
         file.settle(committed, kept)?;
+    }
+    // A drive that went away meanwhile looks settled too.
+    if volume(&files)? != Some(proven) {
+        return Err(absent());
     }
     fsio::remove(&folder.join(TOLD))?;
     fs::remove_file(folder.join(PLAN))?;
