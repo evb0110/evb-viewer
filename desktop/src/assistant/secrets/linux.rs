@@ -42,8 +42,7 @@ fn failed(error: zbus::Error) -> Failure {
     }
 }
 
-/// The answer to a whole call, from the connection to the close. A service that hangs would hold the
-/// thread of all calls for good.
+/// The answer to a whole call. A service that hangs would hold the thread of all calls for good.
 fn within<T>(
     limit: Duration,
     call: impl Future<Output = Result<T, Failure>>,
@@ -54,6 +53,7 @@ fn within<T>(
     }))
 }
 
+/// The service closes it when the connection ends, so no call waits for a close.
 struct Session {
     connection: Connection,
     path: OwnedObjectPath,
@@ -100,27 +100,6 @@ impl Session {
             return Err(Failure::Unavailable("the keyring is locked".into()));
         }
         Ok(unlocked.into_iter().next())
-    }
-
-    /// The answer is known by now, and the end of the connection closes the session too: a service
-    /// that hangs here gets a moment only.
-    async fn close(self) {
-        let closed = async {
-            let _ = self
-                .connection
-                .call_method(
-                    Some(NAME),
-                    &self.path,
-                    Some("org.freedesktop.Secret.Session"),
-                    "Close",
-                    &(),
-                )
-                .await;
-        };
-        futures_lite::future::or(closed, async {
-            async_io::Timer::after(Duration::from_secs(2)).await;
-        })
-        .await;
     }
 }
 
@@ -176,104 +155,89 @@ impl Credentials for SecretService {
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, Failure> {
         within(LIMIT, async {
             let session = Session::open(Builder::session().map_err(failed)?).await?;
-            let result = async {
-                let Some(item) = session.find(service, account).await? else {
-                    return Ok(None);
-                };
-                let reply = session
-                    .connection
-                    .call_method(
-                        Some(NAME),
-                        "/org/freedesktop/secrets",
-                        Some(SERVICE),
-                        "GetSecrets",
-                        &(vec![item.clone()], &session.path),
-                    )
-                    .await
-                    .map_err(failed)?;
-                let secrets: HashMap<OwnedObjectPath, Secret> =
-                    reply.body().deserialize().map_err(failed)?;
-                match secrets.get(&item) {
-                    Some((_, _, value, _)) => String::from_utf8(value.clone())
-                        .map(Some)
-                        .map_err(|_| Failure::Failed("secret is not text".into())),
-                    None => Ok(None),
-                }
+            let Some(item) = session.find(service, account).await? else {
+                return Ok(None);
+            };
+            let reply = session
+                .connection
+                .call_method(
+                    Some(NAME),
+                    "/org/freedesktop/secrets",
+                    Some(SERVICE),
+                    "GetSecrets",
+                    &(vec![item.clone()], &session.path),
+                )
+                .await
+                .map_err(failed)?;
+            let secrets: HashMap<OwnedObjectPath, Secret> =
+                reply.body().deserialize().map_err(failed)?;
+            match secrets.get(&item) {
+                Some((_, _, value, _)) => String::from_utf8(value.clone())
+                    .map(Some)
+                    .map_err(|_| Failure::Failed("secret is not text".into())),
+                None => Ok(None),
             }
-            .await;
-            session.close().await;
-            result
         })
     }
 
     fn set(&self, service: &str, account: &str, label: &str, secret: &str) -> Result<(), Failure> {
         within(LIMIT, async {
             let session = Session::open(Builder::session().map_err(failed)?).await?;
-            let result = async {
-                let attributes = HashMap::from([
-                    ("service", service),
-                    ("account", account),
-                    ("application", "evb-viewer"),
-                ]);
-                let properties = HashMap::from([
-                    ("org.freedesktop.Secret.Item.Label", Value::from(label)),
-                    (
-                        "org.freedesktop.Secret.Item.Attributes",
-                        Value::from(attributes),
-                    ),
-                ]);
-                let value = (
-                    ObjectPath::from(&session.path),
-                    Vec::<u8>::new(),
-                    secret.as_bytes().to_vec(),
-                    "text/plain; charset=utf8",
-                );
-                let collection = session.collection().await?;
-                let reply = session
-                    .connection
-                    .call_method(
-                        Some(NAME),
-                        &collection,
-                        Some("org.freedesktop.Secret.Collection"),
-                        "CreateItem",
-                        &(properties, value, true),
-                    )
-                    .await
-                    .map_err(failed)?;
-                let (_, prompt): (OwnedObjectPath, OwnedObjectPath) =
-                    reply.body().deserialize().map_err(failed)?;
-                prompted(&prompt)
-            }
-            .await;
-            session.close().await;
-            result
+            let attributes = HashMap::from([
+                ("service", service),
+                ("account", account),
+                ("application", "evb-viewer"),
+            ]);
+            let properties = HashMap::from([
+                ("org.freedesktop.Secret.Item.Label", Value::from(label)),
+                (
+                    "org.freedesktop.Secret.Item.Attributes",
+                    Value::from(attributes),
+                ),
+            ]);
+            let value = (
+                ObjectPath::from(&session.path),
+                Vec::<u8>::new(),
+                secret.as_bytes().to_vec(),
+                "text/plain; charset=utf8",
+            );
+            let collection = session.collection().await?;
+            let reply = session
+                .connection
+                .call_method(
+                    Some(NAME),
+                    &collection,
+                    Some("org.freedesktop.Secret.Collection"),
+                    "CreateItem",
+                    &(properties, value, true),
+                )
+                .await
+                .map_err(failed)?;
+            let (_, prompt): (OwnedObjectPath, OwnedObjectPath) =
+                reply.body().deserialize().map_err(failed)?;
+            prompted(&prompt)
         })
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<(), Failure> {
         within(LIMIT, async {
             let session = Session::open(Builder::session().map_err(failed)?).await?;
-            let result = async {
-                let Some(item) = session.find(service, account).await? else {
-                    return Ok(());
-                };
-                let reply = session
-                    .connection
-                    .call_method(
-                        Some(NAME),
-                        &item,
-                        Some("org.freedesktop.Secret.Item"),
-                        "Delete",
-                        &(),
-                    )
-                    .await
-                    .map_err(failed)?;
-                let prompt: OwnedObjectPath = reply.body().deserialize().map_err(failed)?;
-                prompted(&prompt)
-            }
-            .await;
-            session.close().await;
-            result
+            let Some(item) = session.find(service, account).await? else {
+                return Ok(());
+            };
+            let reply = session
+                .connection
+                .call_method(
+                    Some(NAME),
+                    &item,
+                    Some("org.freedesktop.Secret.Item"),
+                    "Delete",
+                    &(),
+                )
+                .await
+                .map_err(failed)?;
+            let prompt: OwnedObjectPath = reply.body().deserialize().map_err(failed)?;
+            prompted(&prompt)
         })
     }
 }

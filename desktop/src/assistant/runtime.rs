@@ -97,6 +97,9 @@ pub struct Assistant {
     keyring: mpsc::UnboundedSender<KeyringJob>,
     /// The instances with a read that has not started.
     reading: HashSet<String>,
+    /// How often the stored values were taken away: of an instance (removed or reset), and of one of its
+    /// fields. A save that waits meanwhile is refused.
+    taken: HashMap<(String, Option<String>), u64>,
     /// How often the credential service kept a value that should go.
     pub unremoved: u64,
     #[cfg(test)]
@@ -344,6 +347,7 @@ pub fn install_with(
         launch_args: HashMap::new(),
         keyring,
         reading: HashSet::new(),
+        taken: HashMap::new(),
         unremoved: 0,
         #[cfg(test)]
         test_keyring: None,
@@ -807,8 +811,12 @@ pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
 enum KeyringJob {
     /// The secret fields of an instance, as it is when the read starts.
     Read(String),
-    Run(KeyringWork),
+    Run(KeyringTurn),
 }
+
+/// Runs on the UI thread when the turn of a change comes. What it was asked for can be out of date by
+/// then, so this decides whether anything reaches the credential service.
+type KeyringTurn = Box<dyn FnOnce(&mut App) -> Option<KeyringWork>>;
 
 type KeyringWork = Box<dyn FnOnce(&secrets::Store) -> Landing + Send>;
 
@@ -842,7 +850,7 @@ fn keyring_work(job: KeyringJob, cx: &mut App) -> Option<(secrets::Store, Keyrin
         None => store(&profile),
     };
     let work: KeyringWork = match job {
-        KeyringJob::Run(work) => work,
+        KeyringJob::Run(turn) => turn(cx)?,
         KeyringJob::Read(id) => {
             assistant.reading.remove(&id);
             let instance = assistant.instance(&id)?.clone();
@@ -906,11 +914,26 @@ fn answered(result: Result<(), Refused>) -> Saved {
     told
 }
 
-fn queue(work: KeyringWork, cx: &App) {
+fn queue(turn: impl FnOnce(&mut App) -> Option<KeyringWork> + 'static, cx: &App) {
     let _ = cx
         .global::<Assistant>()
         .keyring
-        .unbounded_send(KeyringJob::Run(work));
+        .unbounded_send(KeyringJob::Run(Box::new(turn)));
+}
+
+/// The state of `Assistant::taken` that a save of these values depends on.
+fn taken(id: &str, values: &Values, cx: &App) -> Vec<Option<u64>> {
+    let taken = &cx.global::<Assistant>().taken;
+    let fields = values.iter().map(|(field, _)| Some(field.clone()));
+    std::iter::once(None)
+        .chain(fields)
+        .map(|field| taken.get(&(id.to_owned(), field)).copied())
+        .collect()
+}
+
+fn take(id: &str, field: Option<&String>, cx: &mut App) {
+    let key = (id.to_owned(), field.cloned());
+    *cx.global_mut::<Assistant>().taken.entry(key).or_default() += 1;
 }
 
 /// Removes values the file does not name any more. A value the service keeps cannot be used, but the
@@ -919,18 +942,16 @@ fn clean_up(
     remove: impl FnOnce(&secrets::Store) -> Result<(), Refused> + Send + 'static,
     cx: &App,
 ) {
-    queue(
-        Box::new(move |store| {
-            let result = remove(store);
-            Box::new(move |cx| {
-                if result.is_err() {
-                    cx.global_mut::<Assistant>().unremoved += 1;
-                    cx.refresh_windows();
-                }
-            })
-        }),
-        cx,
-    );
+    let work: KeyringWork = Box::new(move |store| {
+        let result = remove(store);
+        Box::new(move |cx| {
+            if result.is_err() {
+                cx.global_mut::<Assistant>().unremoved += 1;
+                cx.refresh_windows();
+            }
+        })
+    });
+    queue(move |_| Some(work), cx);
 }
 
 /// Stores a value for a secret variable: explicit reauthorization. As with
@@ -945,15 +966,13 @@ pub fn store_secret(instance: &str, name: &str, value: &str, cx: &mut App) -> Sa
 pub fn revoke_secret(instance: &str, name: &str, cx: &mut App) -> Saved {
     let (id, field) = (instance.to_owned(), providers::store::env_field(name));
     let (tell, told) = oneshot::channel();
-    queue(
-        Box::new(move |store| {
-            let result = store.revoke(&id, &field).map_err(Refused::from);
-            Box::new(move |cx| {
-                let _ = tell.send(saved(&id, true, result, cx));
-            })
-        }),
-        cx,
-    );
+    let work: KeyringWork = Box::new(move |store| {
+        let result = store.revoke(&id, &field).map_err(Refused::from);
+        Box::new(move |cx| {
+            let _ = tell.send(saved(&id, true, result, cx));
+        })
+    });
+    queue(move |_| Some(work), cx);
     told
 }
 
@@ -976,12 +995,15 @@ fn put_edit(
     profile: &std::path::Path,
     id: &str,
     change: impl FnOnce(&mut Instance),
-    cx: &App,
+    cx: &mut App,
 ) -> (bool, Result<(), Refused>) {
     match providers::store::put_edit(profile, id, change) {
         Ok((before, after)) => {
             let dropped = providers::store::dropped_fields(&before, &after);
             if !dropped.is_empty() {
+                for field in &dropped {
+                    take(id, Some(field), cx);
+                }
                 let id = id.to_owned();
                 clean_up(
                     move |store| providers::store::revoke_fields(store, &id, &dropped),
@@ -995,7 +1017,8 @@ fn put_edit(
 }
 
 /// Stores new `values` of an instance's secret fields, then makes `change` in the file. `change` runs
-/// on the instance as the file has it by then, and once before to be checked.
+/// on the instance as the file has it by then, and before to be checked. Refused if the values of the
+/// instance or of these fields were taken away meanwhile, so that Reset is not undone.
 pub fn store_values(
     id: &str,
     values: Values,
@@ -1009,15 +1032,34 @@ pub fn store_values(
         return answered(saved(id, false, Err(refused), cx));
     }
     let id = id.to_owned();
+    let asked = taken(&id, &values, cx);
     let (tell, told) = oneshot::channel();
     queue(
-        Box::new(move |store| {
-            let stored = providers::store::set_values(store, &id, &values);
-            Box::new(move |cx| {
-                let result = stored.and_then(|()| put_edit(&profile, &id, change, cx).1);
-                let _ = tell.send(saved(&id, result.is_ok(), result, cx));
-            })
-        }),
+        move |cx| {
+            let current = if taken(&id, &values, cx) == asked {
+                providers::store::check_edit(&profile, &id, &change)
+            } else {
+                Err(providers::store::unknown(&id))
+            };
+            if let Err(refused) = current {
+                let _ = tell.send(saved(&id, false, Err(refused), cx));
+                return None;
+            }
+            Some(Box::new(move |store| {
+                let stored = providers::store::set_values(store, &id, &values);
+                Box::new(move |cx| {
+                    // What took the values away has also queued their removal.
+                    let result = stored.and_then(|()| {
+                        if taken(&id, &values, cx) == asked {
+                            put_edit(&profile, &id, change, cx).1
+                        } else {
+                            Err(providers::store::unknown(&id))
+                        }
+                    });
+                    let _ = tell.send(saved(&id, result.is_ok(), result, cx));
+                })
+            }))
+        },
         cx,
     );
     told
@@ -1033,18 +1075,26 @@ pub fn add_instance(instance: Instance, values: Values, cx: &mut App) -> Saved {
     }
     let (tell, told) = oneshot::channel();
     queue(
-        Box::new(move |store| {
-            // An id used before starts without the values of its last owner.
-            let stored = store
-                .forget(&instance.id)
-                .map_err(Refused::from)
-                .and_then(|()| providers::store::set_values(store, &instance.id, &values));
-            Box::new(move |cx| {
-                let id = instance.id.clone();
-                let result = stored.and_then(|()| providers::store::put_add(&profile, instance));
-                let _ = tell.send(saved(&id, true, result, cx));
-            })
-        }),
+        move |cx| {
+            // Another window can have added the id by now, and its values stay.
+            if let Err(refused) = providers::store::check_add(&profile, instance.clone()) {
+                let _ = tell.send(saved(&instance.id, false, Err(refused), cx));
+                return None;
+            }
+            Some(Box::new(move |store| {
+                // An id used before starts without the values of its last owner.
+                let stored = store
+                    .forget(&instance.id)
+                    .map_err(Refused::from)
+                    .and_then(|()| providers::store::set_values(store, &instance.id, &values));
+                Box::new(move |cx| {
+                    let id = instance.id.clone();
+                    let result =
+                        stored.and_then(|()| providers::store::put_add(&profile, instance));
+                    let _ = tell.send(saved(&id, result.is_ok(), result, cx));
+                })
+            }))
+        },
         cx,
     );
     told
@@ -1057,6 +1107,7 @@ pub fn remove_instance(id: &str, cx: &mut App) -> Result<(), Refused> {
     };
     let result = providers::store::put_remove(&profile, id);
     if result.is_ok() {
+        take(id, None, cx);
         let id = id.to_owned();
         clean_up(move |store| store.forget(&id).map_err(Refused::from), cx);
     }

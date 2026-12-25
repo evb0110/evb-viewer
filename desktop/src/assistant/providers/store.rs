@@ -384,7 +384,7 @@ fn open(profile: &Path) -> Result<Value, Refused> {
     read(profile).map_err(|_| Refused::notice("dialogs.agentAssistant.storeUnsupported", &[]))
 }
 
-fn unknown(id: &str) -> Refused {
+pub fn unknown(id: &str) -> Refused {
     Refused::notice(
         "dialogs.agentAssistant.instanceNotConfigured",
         &[("id", id)],
