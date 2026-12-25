@@ -267,16 +267,18 @@ impl Default for AnnotationStyles {
 impl AnnotationStyles {
     /// Lets every tool that can inherit the default colour do so. Says whether one had its own.
     fn forget_inherited_colors(&mut self) -> bool {
-        [
+        let mut had = false;
+        for color in [
             &mut self.highlight_color,
             &mut self.underline_color,
             &mut self.strikethrough_color,
             &mut self.squiggly_color,
             &mut self.ink_color,
             &mut self.shape_color,
-        ]
-        .into_iter()
-        .fold(false, |had, color| color.take().is_some() || had)
+        ] {
+            had |= color.take().is_some();
+        }
+        had
     }
 
     pub fn normalized(self) -> Self {
