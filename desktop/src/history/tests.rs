@@ -9,6 +9,7 @@ use super::plan::{self, Scope};
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
 
 fn goldens() -> (Value, Value) {
     let scenarios = serde_json::from_str(include_str!("goldens/scenarios.json")).unwrap();
@@ -670,6 +671,53 @@ fn undo_while_another_view_saves_a_creation_queues_its_deletion() {
         history.annotations().get("n").unwrap().identity.pdf_ref,
         None
     );
+}
+
+/// The copies Undo keeps of saved picture deletions share one limit for the document, however many
+/// Saves they came from: the oldest go first.
+#[test]
+fn the_copies_of_deleted_pictures_share_one_limit() {
+    let mut history = DocumentHistory::default();
+    let names = ["first", "second", "third"];
+    let pictures = names
+        .iter()
+        .map(|name| Entity {
+            kind: Kind::PlacedImage,
+            identity: Identity {
+                id: (*name).into(),
+                pdf_ref: Some("9 0 R".into()),
+            },
+            page_index: 0,
+            revision: 0,
+            persisted_revision: 0,
+            deleted: false,
+            author: None,
+            materialized: false,
+            image_data: None,
+            fields: Map::from_iter([(
+                "image".to_owned(),
+                json!({"objectNumber": 5, "generationNumber": 0}),
+            )]),
+        })
+        .collect();
+    history.read(pictures, false, None, &[], false).unwrap();
+    let copy: Arc<str> = "a".repeat(100 * 1024 * 1024).into();
+    for name in names {
+        history.delete(name, 1).unwrap();
+        let save = history.begin_save(None);
+        history.settle(save, Settled::Published(&[])).unwrap();
+        history.keep_pictures(vec![(name.to_owned(), copy.clone())]);
+    }
+    while history.undo() {}
+    let kept = names.map(|name| {
+        history
+            .annotations()
+            .get(name)
+            .unwrap()
+            .image_data
+            .is_some()
+    });
+    assert_eq!(kept, [false, true, true]);
 }
 
 #[test]

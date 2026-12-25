@@ -355,7 +355,8 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             .find(|entity| entity.identity.id == id)
             .unwrap();
         assert_eq!(picture.fields["rect"], before[0].fields["rect"], "{case}");
-        if !rebuilt {
+        // A draft holds the picture itself, so that every reader can save it.
+        if !rebuilt && case != "crash" {
             assert_eq!(picture.fields["image"], before[0].fields["image"], "{case}");
         }
         let object = |key: &str| picture.fields["image"][key].as_u64().unwrap();
@@ -377,6 +378,96 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
         );
         if !bytes {
             failed.push(format!("{case}: nothing to paint before the Save"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// A deleted picture that a rebuilt file lacks comes back as it was: at its full size, with its
+/// transparency, and a JPEG as the same bytes.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn undo_keeps_every_pixel_of_a_deleted_picture() {
+    use crate::store::publication::Expected::Missing;
+    let png = image::RgbaImage::from_fn(4000, 3000, |x, y| {
+        image::Rgba([x as u8, y as u8, (x / 16) as u8, (y / 8) as u8])
+    });
+    let jpeg = image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([4 * x as u8, 5 * y as u8, 9]));
+    let mut files = [Vec::new(), Vec::new()];
+    png.write_to(
+        &mut std::io::Cursor::new(&mut files[0]),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    jpeg.write_to(
+        &mut std::io::Cursor::new(&mut files[1]),
+        image::ImageFormat::Jpeg,
+    )
+    .unwrap();
+    let mut failed = Vec::new();
+    for (kind, file) in ["png", "jpg"].into_iter().zip(&files) {
+        let name = format!("undo-whole-{kind}");
+        let mut doc = check(&name, 1);
+        let pages = boxes(&doc);
+        let prepared = super::prepare_image(file).unwrap();
+        let draft = PilotEdit::image_draft_from_prepared(0, pages[0], prepared, None);
+        doc.edits.accept_image(draft).unwrap();
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+
+        let stores = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap());
+        let store = Store::open(&stores.join(format!("{name}-again"))).unwrap();
+        let revision = engine::file_revision(&doc.source).unwrap();
+        let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+        let id = saved[0].identity.id.clone();
+        doc.edits = PilotEdit::new(doc.source.clone(), Some(store));
+        doc.edits.import(saved, &revision).unwrap();
+        doc.edits.remove(&id).unwrap();
+        let copy = doc.source.with_file_name(format!("{name}-copy.pdf"));
+        let ticket = doc
+            .edits
+            .begin_save_with_options(Some(&copy), Missing, &revision, pages.clone(), false, true)
+            .unwrap();
+        doc.edits.finish_save(ticket.run()).unwrap();
+        let written = fs::read(&copy).unwrap();
+        assert!(!written.windows(6).any(|bytes| bytes == b"/Image"));
+        assert!(doc.edits.undo());
+        doc.edits.save(None, &revision, &pages).unwrap();
+
+        let out = copy.with_file_name(format!("{name}-image"));
+        let status = Command::new("pdfimages")
+            .arg("-all")
+            .arg(&copy)
+            .arg(&out)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let part = |number: u32, kind: &str| {
+            let path = PathBuf::from(format!("{}-{number:03}.{kind}", out.display()));
+            fs::read(&path).ok()
+        };
+        if kind == "jpg" {
+            if part(0, "jpg").as_ref() != Some(file) {
+                failed.push("the JPEG has other bytes".to_owned());
+            }
+            continue;
+        }
+        let decode =
+            |number| part(number, "png").map(|bytes| image::load_from_memory(&bytes).unwrap());
+        let (Some(color), Some(alpha)) = (decode(0), decode(1)) else {
+            failed.push("the PNG has no colour or no transparency".to_owned());
+            continue;
+        };
+        let (color, alpha) = (color.into_rgb8(), alpha.into_luma8());
+        if color.dimensions() != (4000, 3000) {
+            failed.push(format!("the PNG came back as {:?}", color.dimensions()));
+            continue;
+        }
+        let same = png
+            .pixels()
+            .zip(color.pixels().zip(alpha.pixels()))
+            .all(|(old, (color, alpha))| old.0[..3] == color.0 && old.0[3] == alpha.0[0]);
+        if !same {
+            failed.push("the PNG has other pixels".to_owned());
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");

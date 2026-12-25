@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    history::annotations::Identity,
     pilot_edit::{Binding, Settled, kinds},
     store::{Store, directory::DocumentDirectory, manifest::Revision, testing::scratch},
 };
@@ -652,6 +653,32 @@ fn a_new_image_without_its_bytes_or_on_a_missing_page_is_refused() {
         image(raster, 3).is_err(),
         "a page the document does not have"
     );
+}
+
+/// The predecessor skips a copy beside a reference, and refuses the whole Save when the file has lost
+/// the image. A restored picture with its own copy goes into the draft as a new picture instead.
+#[test]
+fn a_restored_picture_goes_into_the_draft_as_a_picture_of_its_own() {
+    let raster = crate::pilot_edit::raster(&tiny_png()).unwrap();
+    let restored = Entity {
+        kind: Kind::PlacedImage,
+        identity: Identity {
+            id: "restored".into(),
+            pdf_ref: None,
+        },
+        page_index: 0,
+        revision: 3,
+        persisted_revision: -1,
+        deleted: false,
+        author: None,
+        materialized: false,
+        image_data: raster["dataBase64"].as_str().map(Arc::from),
+        fields: Map::from_iter([(
+            "image".to_owned(),
+            json!({"objectNumber": 12, "generationNumber": 0, "byteLength": 8, "sha256": "a".repeat(64)}),
+        )]),
+    };
+    assert_eq!(portable(restored).fields["image"], raster);
 }
 
 /// The real capture with open editors on a saved note and a saved label (no changed fields), and a new
