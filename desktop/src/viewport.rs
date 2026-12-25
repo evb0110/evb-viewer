@@ -1027,7 +1027,6 @@ impl Viewer {
         cx.observe_window_activation(window, |viewer, window, cx| {
             if !window.is_window_active() {
                 viewer.cancel_pointer(cx);
-                viewer.scan_release_compare_original(cx);
             }
         })
         .detach();

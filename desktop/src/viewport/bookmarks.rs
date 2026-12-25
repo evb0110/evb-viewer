@@ -1915,7 +1915,7 @@ impl Viewer {
         cx.notify();
     }
 
-    fn cancel_bookmark_drag(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn cancel_bookmark_drag(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(outline) = self.outline() else {
             return false;
         };

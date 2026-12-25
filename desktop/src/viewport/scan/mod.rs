@@ -773,6 +773,13 @@ impl Viewer {
         self.scan.measured = None;
     }
 
+    /// Ends every held gesture of the workspace: drags keep the last committed choice.
+    pub(super) fn scan_cancel_pointer(&mut self) {
+        self.scan_clear_compare_original();
+        self.scan_cancel_drag();
+        self.scan.rail.thumb_drag = None;
+    }
+
     /// Escape during a drag on the preview ends only that drag: nothing is committed on
     /// release, and a dragged view returns to where it was.
     fn scan_cancel_drag(&mut self) -> bool {

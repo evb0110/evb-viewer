@@ -502,6 +502,13 @@ impl Viewer {
         Some(item)
     }
 
+    /// Ends a held row drag; the files keep their order.
+    pub(in crate::viewport) fn cancel_combine_drag(&mut self) {
+        if let Some(page) = self.controls.combine_page.as_mut() {
+            page.drag_from = None;
+        }
+    }
+
     pub(super) fn combine_key(
         &mut self,
         event: &KeyDownEvent,

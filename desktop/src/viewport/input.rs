@@ -16,6 +16,9 @@ pub(super) struct PointHit {
 }
 
 impl Viewer {
+    /// Ends every pointer gesture of this tab without committing it. Its release can go
+    /// to another window or to the lock screen, and a later click must not finish it.
+    /// Panel edges end their own drag (`ui::Sash`).
     pub(super) fn cancel_pointer(&mut self, cx: &mut Context<Self>) {
         self.release_held_picture(cx);
         self.cancel_capture(cx);
@@ -25,6 +28,11 @@ impl Viewer {
         if let Some(doc) = &mut self.document {
             doc.text.end();
         }
+        self.scan_cancel_pointer();
+        self.rail.cancel_drag();
+        self.cancel_bookmark_drag(cx);
+        self.cancel_combine_drag();
+        self.release_note_window();
         cx.notify();
     }
 

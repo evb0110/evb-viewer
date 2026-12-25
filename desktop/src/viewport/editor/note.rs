@@ -844,6 +844,14 @@ impl Viewer {
         )
     }
 
+    /// Lets go of a held note window. It stays where it is shown.
+    pub(in crate::viewport) fn release_note_window(&mut self) {
+        if let Some(draft) = &mut self.editor.draft {
+            draft.window.grab = None;
+            draft.window.resize = None;
+        }
+    }
+
     fn drag_note_window(
         &mut self,
         frame: Frame,
