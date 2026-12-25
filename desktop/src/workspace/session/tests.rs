@@ -12849,7 +12849,7 @@ fn unreadable_settings_hold_neither_an_update_restart_nor_a_quit(cx: &mut gpui::
 
 /// Both services are allowed on disk and the settings cannot be written. The app has one window.
 fn allowed_and_unwritable(
-    edit: crate::shell::settings::PreferenceEdit,
+    change: impl FnOnce(&mut App),
     cx: &mut gpui::TestAppContext,
 ) -> (tempfile::TempDir, WorkspaceHandle) {
     let profile = tempfile::tempdir().unwrap();
@@ -12864,7 +12864,7 @@ fn allowed_and_unwritable(
     cx.run_until_parked();
     // The writer never replaces what another program has put there.
     std::fs::write(&file, b"foreign write").unwrap();
-    cx.update(|cx| Settings::set_preference(edit, cx));
+    cx.update(change);
     cx.run_until_parked();
     assert!(cx.read(|cx| cx.global::<Settings>().error.is_some()));
     let handle = cx.read(|cx| workspaces(cx)[0]);
@@ -12883,6 +12883,19 @@ fn restart_goes_on(cx: &mut gpui::TestAppContext) -> bool {
     ready.get().expect("the restart gets an answer")
 }
 
+/// A yes to External MCP that cannot be saved holds for this session, and the window says so.
+#[gpui::test]
+fn a_yes_to_external_mcp_that_is_not_on_disk_is_reported(cx: &mut gpui::TestAppContext) {
+    let (profile, handle) = allowed_and_unwritable(|cx| Settings::set_agent_mcp(true, cx), cx);
+    cx.read(|cx| {
+        let settings = cx.global::<Settings>();
+        assert!(settings.active.agent_mcp);
+        let expected = settings.active.strings.text("errors.settings.save");
+        assert_eq!(handle.read(cx).unwrap().notice_texts(), [expected]);
+    });
+    assert!(!Settings::load(Some(profile.path())).active.agent_mcp);
+}
+
 fn refusal_notice(handle: WorkspaceHandle, cx: &gpui::TestAppContext) -> bool {
     cx.read(|cx| {
         let toasts = handle.read(cx).unwrap().toasts().read(cx);
@@ -12896,7 +12909,7 @@ fn holds_a_restart_and_asks_once_at_a_quit(
     edit: crate::shell::settings::PreferenceEdit,
     cx: &mut gpui::TestAppContext,
 ) {
-    let (_profile, handle) = allowed_and_unwritable(edit, cx);
+    let (_profile, handle) = allowed_and_unwritable(|cx| Settings::set_preference(edit, cx), cx);
     assert!(!restart_goes_on(cx));
     assert!(!refusal_notice(handle, cx));
 
@@ -12932,7 +12945,10 @@ fn refused_error_reports_that_are_not_on_disk_hold_a_restart(cx: &mut gpui::Test
 #[gpui::test]
 fn a_refusal_saved_by_the_next_try_holds_nothing(cx: &mut gpui::TestAppContext) {
     use crate::shell::settings::PreferenceEdit;
-    let (profile, _) = allowed_and_unwritable(PreferenceEdit::UsageCount(false), cx);
+    let (profile, _) = allowed_and_unwritable(
+        |cx| Settings::set_preference(PreferenceEdit::UsageCount(false), cx),
+        cx,
+    );
     std::fs::write(profile.path().join("settings.json"), ALLOWED).unwrap();
     assert!(restart_goes_on(cx));
     let next = Settings::load(Some(profile.path()));
@@ -12943,7 +12959,7 @@ fn a_refusal_saved_by_the_next_try_holds_nothing(cx: &mut gpui::TestAppContext) 
 }
 
 fn holds_nothing(edit: crate::shell::settings::PreferenceEdit, cx: &mut gpui::TestAppContext) {
-    let (_profile, _) = allowed_and_unwritable(edit, cx);
+    let (_profile, _) = allowed_and_unwritable(|cx| Settings::set_preference(edit, cx), cx);
     assert!(restart_goes_on(cx));
     cx.update(quit);
     cx.run_until_parked();
@@ -12966,7 +12982,10 @@ fn a_permission_that_cannot_be_saved_holds_nothing(cx: &mut gpui::TestAppContext
 #[gpui::test]
 fn a_quit_that_loses_work_and_a_refusal_names_both(cx: &mut gpui::TestAppContext) {
     use crate::{application::shutdown::QuitPreserve, shell::settings::PreferenceEdit};
-    let (_profile, handle) = allowed_and_unwritable(PreferenceEdit::UsageCount(false), cx);
+    let (_profile, handle) = allowed_and_unwritable(
+        |cx| Settings::set_preference(PreferenceEdit::UsageCount(false), cx),
+        cx,
+    );
     cx.update(|cx| {
         cx.global_mut::<Session>().quitting = Some(Quitting {
             attempt: 7,

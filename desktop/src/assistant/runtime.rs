@@ -237,9 +237,7 @@ impl Assistant {
     fn close_external(&mut self) {
         if let Some(access) = self.access.take() {
             access.cancel();
-            if let Some(running) = self.external.take() {
-                running.server.revoke();
-            }
+            self.external = None;
             let _ = self.servers.unbounded_send(ServerJob::Close);
         }
     }

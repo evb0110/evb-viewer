@@ -27,15 +27,27 @@ const STOP_LIMIT: Duration = Duration::from_secs(2);
 
 /// Set once: the client went away, or the server is stopping.
 #[derive(Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel {
+    set: Arc<AtomicBool>,
+    /// The server's, for a request: it ends every request at the same moment.
+    server: Option<Arc<AtomicBool>>,
+}
 
 impl Cancel {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.set.store(true, Ordering::SeqCst);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        let set = |flag: &Arc<AtomicBool>| flag.load(Ordering::SeqCst);
+        set(&self.set) || self.server.as_ref().is_some_and(set)
+    }
+
+    fn of_request(server: &Self) -> Self {
+        Self {
+            set: Arc::default(),
+            server: Some(server.set.clone()),
+        }
     }
 }
 
@@ -84,7 +96,6 @@ pub trait Handler: Send + Sync + 'static {
 struct Shared {
     stopping: Cancel,
     connections: AtomicUsize,
-    active: Mutex<Vec<Cancel>>,
 }
 
 pub struct Server {
@@ -103,7 +114,8 @@ impl Server {
         Self::bind_until(Cancel::default(), port, handler)
     }
 
-    /// Serves nothing once `stopping` is cancelled. Its holder needs no `Server` for that.
+    /// Cancelling `stopping` ends the access at once: nothing more is served, and every request in
+    /// flight is cancelled. Its holder needs no `Server` for that.
     pub fn bind_until(
         stopping: Cancel,
         port: u16,
@@ -115,7 +127,6 @@ impl Server {
         let shared = Arc::new(Shared {
             stopping,
             connections: AtomicUsize::new(0),
-            active: Mutex::new(Vec::new()),
         });
         let (state, serves) = (shared.clone(), handler.clone());
         let (serving, accept) = mpsc::channel::<()>();
@@ -166,25 +177,10 @@ impl Server {
         self.shared.connections.load(Ordering::Relaxed)
     }
 
-    /// Serves nothing from here on and cancels every request in flight. Waits for nothing; `stop`
-    /// releases the port.
-    pub fn revoke(&self) {
-        self.shared.stopping.cancel();
-        for cancel in self
-            .shared
-            .active
-            .lock()
-            .map(|a| a.clone())
-            .unwrap_or_default()
-        {
-            cancel.cancel();
-        }
-    }
-
-    /// Revokes the access and releases the port. After `STOP_LIMIT` it leaves the port to the accept
+    /// Ends the access and releases the port. After `STOP_LIMIT` it leaves the port to the accept
     /// thread, which serves nothing any more.
     pub fn stop(&self) {
-        self.revoke();
+        self.shared.stopping.cancel();
         let accept = self.accept.lock().ok().and_then(|mut a| a.take());
         let Some(accept) = accept else { return };
         let deadline = Instant::now() + STOP_LIMIT;
@@ -341,10 +337,7 @@ fn serve(stream: TcpStream, handler: &dyn Handler, shared: &Shared) {
         }
         Err(_) => return,
     };
-    let cancel = Cancel::default();
-    if let Ok(mut active) = shared.active.lock() {
-        active.push(cancel.clone());
-    }
+    let cancel = Cancel::of_request(&shared.stopping);
     if shared.stopping.is_cancelled() {
         return;
     }
@@ -364,9 +357,6 @@ fn serve(stream: TcpStream, handler: &dyn Handler, shared: &Shared) {
         let _ = respond(&stream, &response);
     }
     let _ = stream.shutdown(Shutdown::Both);
-    if let Ok(mut active) = shared.active.lock() {
-        active.retain(|c| !Arc::ptr_eq(&c.0, &cancel.0));
-    }
     if let Some(watcher) = watcher {
         let _ = watcher.join();
     }
@@ -594,9 +584,9 @@ mod tests {
         let _ = held.flush();
     }
 
-    /// The access ends with `revoke`, while the port is still to be released.
+    /// Whoever started the server may not have it yet. The port is still to be released.
     #[test]
-    fn a_revoked_server_serves_nothing_and_ends_what_runs() {
+    fn the_end_of_the_access_ends_running_requests_without_the_server() {
         let (send, receive) = mpsc::channel();
         let access = Cancel::default();
         let server = Server::bind_until(access.clone(), 0, |_| Arc::new(Echo(Mutex::new(send))));
@@ -611,8 +601,7 @@ mod tests {
         while server.active_requests() < 2 {
             thread::yield_now();
         }
-        server.revoke();
-        assert!(access.is_cancelled());
+        access.cancel();
         assert_eq!(next(), Wait::Cancelled(true));
         let _ = late.write_all(b"POST /wait HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
         assert_eq!(late.read(&mut [0; 8]).unwrap_or(0), 0);

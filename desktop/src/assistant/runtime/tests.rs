@@ -272,13 +272,15 @@ fn external_mcp_is_off_even_if_its_codex_entry_stays(cx: &mut gpui::TestAppConte
 #[gpui::test]
 fn external_mcp_can_be_switched_off_while_it_is_still_starting(cx: &mut gpui::TestAppContext) {
     let rig = Rig::new("", cx);
-    for serving in [false, true] {
+    let handed_over =
+        |cx: &gpui::TestAppContext| cx.read(|cx| cx.global::<Assistant>().external.is_some());
+    // Before it listens, before the app has it, and after.
+    for (listens, handed) in [(false, false), (true, false), (true, true)] {
         rig.ask(cx);
         cx.update(|cx| answer(true, cx));
-        while serving && cx.read(|cx| cx.global::<Assistant>().external.is_none()) {
+        while listens != serves_http(rig.port) || handed != handed_over(cx) {
             assert!(cx.executor().tick(), "the server never started");
         }
-        assert_eq!(serves_http(rig.port), serving);
         cx.update(|cx| {
             assert!(cx.global::<Assistant>().registering);
             end_external(cx);

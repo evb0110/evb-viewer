@@ -1304,6 +1304,12 @@ impl Settings {
             Preferences::migrate(&mut store.data);
             consent::record(&mut store.data, enabled);
             store.pending = true;
+        } else if !store.writable {
+            // It holds for this session.
+            store.refused.agent_mcp = !enabled;
+            let key = store.error.unwrap_or("errors.settings.save");
+            let notice = store.active.strings.text(key).to_owned();
+            crate::workspace::session::add_notice(notice, cx);
         }
         Self::flush(cx);
         cx.refresh_windows();
