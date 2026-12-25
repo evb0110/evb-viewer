@@ -85,6 +85,7 @@ pub mod testing {
         static HOOKS: RefCell<HashMap<String, Hook>> = RefCell::new(HashMap::new());
         static SEEN: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
         static CLOCK_STANDS: Cell<bool> = const { Cell::new(false) };
+        static CLOCK_IS_SLOW: Cell<bool> = const { Cell::new(false) };
     }
 
     /// A volume that answers a swap with success, but renames the staged file over `target`.
@@ -125,10 +126,21 @@ pub mod testing {
         CLOCK_STANDS.set(true);
     }
 
+    /// The volume's clock moves in steps of 10 ms, until `clear`.
+    pub fn slow_clock() {
+        CLOCK_IS_SLOW.set(true);
+    }
+
     /// The change time a file shows by this clock.
-    pub fn clock<T: Default>(told: T) -> T {
+    pub fn clock(told: i128) -> i128 {
+        // The system tells the time in units of 100 ns on Windows, of 1 ns elsewhere.
+        const STEP: i128 = if cfg!(windows) { 100_000 } else { 10_000_000 };
         if CLOCK_STANDS.get() {
-            T::default()
+            // No whole second: those stand for a slower clock.
+            1
+        } else if CLOCK_IS_SLOW.get() {
+            // No whole second here either.
+            told - told % STEP + 1
         } else {
             told
         }
@@ -136,6 +148,7 @@ pub mod testing {
 
     pub fn clear() {
         CLOCK_STANDS.set(false);
+        CLOCK_IS_SLOW.set(false);
         HOOKS.with(|hooks| hooks.borrow_mut().clear());
         SEEN.with(|seen| seen.borrow_mut().clear());
     }
