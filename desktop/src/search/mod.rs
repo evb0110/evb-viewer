@@ -28,7 +28,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -47,13 +47,28 @@ const MAX_REGEX_QUERY: usize = 512;
 /// Electron reads the first eight pages alone so that early matches show,
 /// then ramps batch size to avoid per-subprocess PDF re-open overhead.
 const FIRST_BATCH: usize = 8;
+/// Fewer pages are not worth another engine start.
+const MIN_BATCH: usize = 16;
 const SECOND_BATCH: usize = 256;
 const MAX_BATCH: usize = 1024;
 const PROGRESS_STRIDE: u32 = 64;
 const RECORD_WRITER_CAPACITY: usize = 64 * 1024;
 const DJVU_TIMEOUT: Duration = Duration::from_secs(120);
 
-fn pdf_batch_size(batch_index: usize, following: bool) -> u32 {
+/// Pages each of `lanes` engines reads in a wave with `remaining` pages to go. A wave waits for its
+/// slowest engine, so the shares are even. While matches are shown the first waves stay short.
+fn pdf_batch_size(wave: usize, following: bool, remaining: u32, lanes: u32) -> u32 {
+    let most = match wave {
+        0 => return FIRST_BATCH as u32,
+        1 if following => PROGRESS_STRIDE,
+        2 if following => SECOND_BATCH as u32,
+        _ => MAX_BATCH as u32,
+    };
+    remaining.div_ceil(lanes).clamp(MIN_BATCH as u32, most)
+}
+
+/// Pages a DjVu session reads between two looks for matches.
+fn djvu_follow_step(batch_index: usize, following: bool) -> u32 {
     match batch_index {
         0 => FIRST_BATCH as u32,
         _ if !following => MAX_BATCH as u32,
@@ -817,9 +832,11 @@ impl Worker<'_> {
         path: &Path,
         batch: &[u32],
         sidecar: &std::sync::Mutex<Option<HashMap<u32, bool>>>,
+        page_read: &(dyn Fn() + Sync),
     ) -> Result<ExtractedBatch, Error> {
         let decoded =
             self.ocr_substitutions_with_payload(path, batch, "evb-ocr-text-only", sidecar);
+        decoded.keys().for_each(|_| page_read());
         let wanted: Vec<u32> = batch
             .iter()
             .copied()
@@ -833,7 +850,7 @@ impl Worker<'_> {
                     &[path],
                     json!({"kind": "search", "options": {"op": "text", "purpose": "visible-search",
                         "pages": chunk_pages}}),
-                    &mut |_, _| {},
+                    &mut |_, _| page_read(),
                 )?;
                 let page_count = result.report["value"]
                     .as_u64()
@@ -869,32 +886,44 @@ impl Worker<'_> {
         let mut effective_pages = kept.page_limit.unwrap_or(pages);
         let mut next = kept.page + 1;
         // The small first batch is for early matches, which the kept pages have given.
-        let mut batch_index = usize::from(kept.page > 0);
+        let mut wave = usize::from(kept.page > 0);
         if kept.page > 0 {
             self.progress(kept.page, pages);
         }
-        let max_wave = thread::available_parallelism()
+        let lanes = thread::available_parallelism()
             .map_or(1, usize::from)
             .clamp(1, 4);
+        // Pages all engines have read, so that the progress moves during a wave.
+        let read = AtomicU32::new(0);
+        let page_read = || {
+            let read = read.fetch_add(1, Ordering::Relaxed) + 1;
+            if read.is_multiple_of(PROGRESS_STRIDE) {
+                self.progress(read.min(pages), pages);
+            }
+        };
         while next <= effective_pages {
             let following = follow.as_ref().is_some_and(|f| !f.finished);
-            let wave_len = if batch_index == 0 { 1 } else { max_wave };
+            let wave_len = if wave == 0 { 1 } else { lanes };
+            let remaining = effective_pages - next + 1;
+            let size = pdf_batch_size(wave, following, remaining, lanes as u32);
+            wave += 1;
             let mut wave_batches: Vec<Vec<u32>> = Vec::with_capacity(wave_len);
             while wave_batches.len() < wave_len && next <= effective_pages {
-                let size = pdf_batch_size(batch_index, following);
-                batch_index += 1;
                 let batch: Vec<u32> =
                     (next..=effective_pages.min(next.saturating_add(size - 1))).collect();
                 next = batch.last().unwrap() + 1;
                 wave_batches.push(batch);
             }
             let wave_results: Vec<Result<ExtractedBatch, Error>> = if wave_batches.len() == 1 {
-                vec![self.extract_pdf_batch(path, &wave_batches[0], &sidecar)]
+                vec![self.extract_pdf_batch(path, &wave_batches[0], &sidecar, &page_read)]
             } else {
                 thread::scope(|scope| {
                     let handles: Vec<_> = wave_batches
                         .iter()
-                        .map(|batch| scope.spawn(|| self.extract_pdf_batch(path, batch, &sidecar)))
+                        .map(|batch| {
+                            scope
+                                .spawn(|| self.extract_pdf_batch(path, batch, &sidecar, &page_read))
+                        })
                         .collect();
                     handles
                         .into_iter()
@@ -911,31 +940,24 @@ impl Worker<'_> {
                     effective_pages = effective_pages.min(count);
                     kept.page_limit = Some(effective_pages);
                 }
-                let mut last_reported = 0u32;
                 let batch_last = *batch.last().unwrap();
                 for page in batch {
                     let Some(text) = decoded.remove(&page).or_else(|| texts.remove(&page)) else {
-                        if last_reported > 0 {
-                            self.progress(last_reported, pages);
-                        }
+                        self.progress(page - 1, pages);
                         // The engine stops at the document's real page count.
                         return Ok(());
                     };
                     let text = budgeted(text, &mut total_bytes);
                     write_record(file, page, &text)?;
-                    let at_stride = page % PROGRESS_STRIDE == 0 || page == batch_last;
-                    if at_stride || text == PageText::OverBudget {
-                        self.progress(page, pages);
-                        last_reported = 0;
-                    } else {
-                        last_reported = page;
-                    }
                     if text == PageText::OverBudget {
+                        self.progress(page, pages);
                         return Ok(());
                     }
                 }
                 kept.commit(batch_last, total_bytes, file)?;
             }
+            read.store(next - 1, Ordering::Relaxed);
+            self.progress(next - 1, pages);
             self.follow(follow, records, file)?;
         }
         Ok(())
@@ -1064,7 +1086,7 @@ impl Worker<'_> {
                 self.follow(follow, records, file)?;
                 follow_batch += 1;
                 let step =
-                    pdf_batch_size(follow_batch, follow.as_ref().is_some_and(|f| !f.finished));
+                    djvu_follow_step(follow_batch, follow.as_ref().is_some_and(|f| !f.finished));
                 next_follow = page.saturating_add(step);
             }
             if over {
