@@ -271,11 +271,12 @@ struct Looks(HashMap<PathBuf, witness::Look<String>>);
 impl Looks {
     fn at(files: &[&Entry]) -> Self {
         let paths = files.iter().flat_map(|file| [&file.target, &file.backup]);
-        Self(
-            paths
-                .filter_map(|path| Some((path.clone(), witness::first_look(path)?)))
-                .collect(),
-        )
+        let mut looks: HashMap<_, _> = paths
+            .filter_map(|path| Some((path.clone(), witness::first_look(path)?)))
+            .collect();
+        // One wait from the last look on serves them all.
+        looks.values_mut().for_each(witness::Look::restart_wait);
+        Self(looks)
     }
 
     /// As `holds`, after the first look where there was one.

@@ -137,6 +137,11 @@ pub struct Look<T> {
 }
 
 impl<T> Look<T> {
+    /// Counts the wait from now on.
+    pub fn restart_wait(&mut self) {
+        self.at = Instant::now();
+    }
+
     /// Waits until the volume's clock has left the step in which this look saw the file.
     fn wait(&self) {
         let left = clock_step(&self.approval).saturating_sub(self.at.elapsed());
