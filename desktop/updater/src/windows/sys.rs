@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION,
-    ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Cryptography::{
     CERT_NAME_ATTR_TYPE, CertGetNameStringW, szOID_COMMON_NAME,
@@ -31,7 +31,6 @@ use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
     JobObjectBasicAccountingInformation, QueryInformationJobObject,
 };
-use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, GetCurrentProcessId, GetExitCodeProcess,
     OpenProcess, PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -40,9 +39,10 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::{
-    APP_EXECUTABLE, AppExit, InstallerExit, Platform, Timeouts, image_missing, installation_image,
-    open_image,
+    APP_EXECUTABLE, AppExit, InstallerExit, Platform, Scope, Timeouts, image_missing,
+    installation_image, open_image,
 };
+use crate::Blocked;
 
 pub struct WindowsPlatform;
 
@@ -256,11 +256,11 @@ fn run_untracked(
     args: &[String; 4],
     timeout: Duration,
 ) -> io::Result<InstallerExit> {
-    let [updated, silent, scope, directory] = args;
+    let [updated, scope, silent, directory] = args;
     let mut child = Command::new(installer)
         .arg(updated)
-        .arg(silent)
         .arg(scope)
+        .arg(silent)
         .raw_arg(directory)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
@@ -374,37 +374,16 @@ impl Platform for WindowsPlatform {
         }
     }
 
-    fn installed_for_all_users(&self, dir: &Path) -> bool {
-        let key = wide(Path::new(crate::Identity::THIS_BUILD.windows_install_key()));
-        let name = wide(Path::new("InstallLocation"));
-        let mut folder = vec![0u16; 32_768];
-        let mut bytes = (folder.len() * size_of::<u16>()) as u32;
-        // SAFETY: both names are NUL-terminated; `bytes` is the size of `folder`.
-        let status = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                key.as_ptr(),
-                name.as_ptr(),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                folder.as_mut_ptr().cast(),
-                &mut bytes,
-            )
-        };
-        if status != ERROR_SUCCESS {
-            return false;
-        }
-        let length = folder.iter().position(|unit| *unit == 0).unwrap_or(0);
-        let folder = std::ffi::OsString::from_wide(&folder[..length]);
-        same_file(Path::new(&folder), dir)
-    }
-
     fn verify_publisher(&self, path: &Path, publisher: &str) -> Result<(), String> {
         // Readers, including the loader and the NSIS stub, may share; writers,
         // renames and deletion are refused while this handle is open.
         let file =
             open_image(path).map_err(|error| format!("opening {}: {error}", path.display()))?;
         verify_authenticode(&file, path, publisher)
+    }
+
+    fn scope(&self, install_dir: &Path) -> Result<Scope, Blocked> {
+        super::rights::scope(install_dir)
     }
 
     fn run_installer(
@@ -422,11 +401,11 @@ impl Platform for WindowsPlatform {
             return run_untracked(installer, args, timeouts.installer);
         };
         let application: Vec<u16> = installer.as_os_str().encode_wide().chain([0]).collect();
-        let [updated, silent, scope, directory] = args;
+        let [updated, scope, silent, directory] = args;
         // Same command line as before: /D= last and unquoted.
         let mut command: Vec<u16> = std::iter::once(b'"' as u16)
             .chain(installer.as_os_str().encode_wide())
-            .chain(format!("\" {updated} {silent} {scope} {directory}").encode_utf16())
+            .chain(format!("\" {updated} {scope} {silent} {directory}").encode_utf16())
             .chain([0])
             .collect();
         let startup = STARTUPINFOW {

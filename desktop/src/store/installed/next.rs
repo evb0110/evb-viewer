@@ -1462,7 +1462,11 @@ const WINDOW: Fields = &[
     "layout.checkpoint.notReopened.*.sourceRef",
 ];
 const SIGNED: Fields = &["rawPath", "lookupPath", "realPath"];
-const RECENTS: Fields = &["files.*.originalPath", "after.*"];
+const RECENTS: Fields = &[
+    "files.*.originalPath",
+    "files.*.readingView.sourceWitness",
+    "after.*",
+];
 const REPLACEMENT: Fields = &["sourcePath", "destinationPath", "backupPath"];
 
 /// An open object or list of a record.
