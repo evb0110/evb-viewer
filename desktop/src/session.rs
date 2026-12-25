@@ -134,7 +134,7 @@ impl Session {
             use std::sync::atomic::Ordering::{AcqRel, Acquire};
             let refused = self
                 .refused_starts
-                .fetch_update(AcqRel, Acquire, |left| left.checked_sub(1));
+                .try_update(AcqRel, Acquire, |left| left.checked_sub(1));
             if refused.is_ok() {
                 return Err(Error::new("refused-in-test", "no memory for a process"));
             }
@@ -497,6 +497,7 @@ mod tests {
             appearances: vec![("note".into(), Intern::Pending)],
             sender,
             replies,
+            refused_starts: Default::default(),
         }
     }
 
