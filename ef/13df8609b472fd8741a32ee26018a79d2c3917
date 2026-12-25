@@ -1,0 +1,21 @@
+desktop/src/store/kept_notices.rs
+  s_96299d99ffc43a::t_3a873bac6c57e5 62-63,66-67,69-73,75-98,100-102,104,141-142,152-160,163-165,177,192-193,200-201,203,319-356
+desktop/src/store/fsio.rs
+  s_96299d99ffc43a::t_3a873bac6c57e5 455
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "ef13df8609b472fd8741a32ee26018a79d2c3917",
+  "prompts": {},
+  "sessions": {
+    "s_96299d99ffc43a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "98d77531-6534-4fc9-baf6-88b903f9a0a2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
