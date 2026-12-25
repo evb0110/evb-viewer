@@ -2,7 +2,7 @@ use super::*;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use evb_updater::macos::{
-    self, HandoffChannel, HandoffManifest, HelperHandle, MacVerifier, Recovery,
+    self, HandoffChannel, HandoffManifest, HelperHandle, Journal, MacVerifier, Recovery,
 };
 
 pub(super) struct Mac {
@@ -66,11 +66,15 @@ impl Installer for Mac {
         &self.verifier
     }
 
+    fn obstacle(&self, _: &ReleaseTag) -> Option<Blocked> {
+        macos::obstacle(self.verifier.installed(), &self.dir)
+    }
+
     fn running(&self) -> bool {
         super::lock_held(&self.dir.join(macos::LOCK_FILE))
     }
 
-    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+    fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
         let mut settled = self.settled();
         // A bundle or a file that cannot be read now may be readable later.
         let previous = macos::recover(&self.dir).map_or_else(
@@ -78,7 +82,12 @@ impl Installer for Mac {
             previous,
         );
         *settled = !previous.as_ref().is_some_and(PreviousHandoff::is_open);
-        Ok(previous)
+        // It stays until the directory is discarded.
+        let attempted = Journal::load(&self.dir)
+            .ok()
+            .flatten()
+            .and_then(|journal| ReleaseTag::parse_version(&journal.new_version));
+        Ok(previous.map(|previous| (previous, attempted)))
     }
 
     fn confirm(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
@@ -102,8 +111,8 @@ impl Installer for Mac {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-        _: &dyn Fn() -> bool,
-    ) -> Result<Release, Unprepared> {
+        _: &Attempt,
+    ) -> Result<Release, Blocked> {
         let manifest = HandoffManifest {
             schema: macos::HANDOFF_SCHEMA,
             target: self.verifier.installed().to_owned(),
@@ -114,19 +123,18 @@ impl Installer for Mac {
             },
             cohort: request.cohort.map(str::to_owned),
         };
-        macos::prepare_helper(&self.dir, &manifest, &self.verifier, policy)
-            .map_err(|e| e.to_string())?;
+        macos::prepare_helper(&self.dir, &manifest, &self.verifier, policy)?;
         // The helper takes the selector lock and independently rechecks.
         drop(stage);
-        let mut helper = macos::spawn_helper(&self.dir).map_err(|e| e.to_string())?;
-        let ready = helper.wait_ready().map_err(|e| e.to_string())?;
+        let mut helper = macos::spawn_helper(&self.dir)?;
+        let ready = helper.wait_ready()?;
         let mut waiting = Waiting(Some(helper));
         if ready != manifest.version {
             return Err("helper prepared a different release".into());
         }
         Ok(Box::new(move || {
             let mut helper = waiting.0.take().expect("one handoff decision");
-            helper.commit().map_err(|e| e.to_string())
+            Ok(helper.commit()?)
         }))
     }
 }

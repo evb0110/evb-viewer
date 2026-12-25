@@ -252,19 +252,11 @@ fn saved_undo_and_redo() {
         );
         previous = output;
     }
-    let unchanged = root.join("unchanged.pdf");
+    // Without an edit only Save As has something to do.
     assert_eq!(
-        session
-            .save(
-                Some(&unchanged),
-                &engine::file_revision(&previous).unwrap(),
-                &[page]
-            )
-            .unwrap_err()
-            .code,
+        session.save(None, "unused", &[page]).unwrap_err().code,
         "unchanged"
     );
-    assert!(!unchanged.exists());
 
     // In place: Save writes the destination itself, after its bytes.
     let in_place = root.join("in-place.pdf");

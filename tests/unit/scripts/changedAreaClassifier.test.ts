@@ -1301,16 +1301,16 @@ describe('changed-area classifier', () => {
                 ...options,
             });
             const splitBrowser = expandSplitBrowserIntegrationShards(selection.browser_specs);
-            const nativeBuildSelected = ['strict_build', 'native_pdf_integration', 'unit_wasm'].some((job) =>
-                selection.selected.includes(job),
-            );
+            const nativeBuildSelected =
+                (selection.complete_set && selection.selected.includes('desktop_native')) ||
+                ['strict_build', 'native_pdf_integration', 'unit_wasm'].some((job) => selection.selected.includes(job));
             return {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
                 build_native_linux: { result: nativeBuildSelected && !nativeCacheHit ? 'success' : 'skipped' },
                 desktop_native_windows_exe: {
                     result: selection.complete_set && selection.selected.includes('desktop_native') ? 'success' : 'skipped',
                 },
-                desktop_native_engine: {
+                desktop_engine_tests: {
                     result: selection.complete_set && selection.selected.includes('desktop_native') ? 'success' : 'skipped',
                 },
                 browser_integration: { result: splitBrowser.nuxt.length > 0 ? 'success' : 'skipped' },
@@ -1391,7 +1391,7 @@ describe('changed-area classifier', () => {
                     'changed_areas',
                     'build_native_linux',
                     'desktop_native_windows_exe',
-                    'desktop_native_engine',
+                    'desktop_engine_tests',
                     'browser_integration_esbuild',
                     ...ALL_JOBS,
                 ]),
@@ -1471,7 +1471,6 @@ describe('changed-area classifier', () => {
                 SHARD_EXCLUDE: '${{ toJSON(matrix.exclude) }}',
                 SHARD_TARGETS: '${{ matrix.targets }}',
                 SHARD_CACHE_KEY: '${{ matrix.cache_key }}',
-                EVB_REQUIRE_OCR_MODELS: "${{ matrix.shard == 'engine' && '1' || '' }}",
             });
             expect(clippyStep.run).toContain('pkg_args+=(-p "$crate")');
             expect(testStep.run).toContain('pkg_args+=(-p "$crate")');
@@ -1784,9 +1783,11 @@ describe('changed-area classifier', () => {
             missingWinExe.desktop_native_windows_exe = { result: 'skipped' };
             expect(() => requireWorkflowGates(missingWinExe, 'pull_request')).toThrow('desktop_native_windows_exe: skipped');
 
-            const missingEngine = makeNeeds(['desktop/src/main.rs']);
-            missingEngine.desktop_native_engine = { result: 'skipped' };
-            expect(() => requireWorkflowGates(missingEngine, 'pull_request')).toThrow('desktop_native_engine: skipped');
+            for (const result of ['failure', 'cancelled', 'skipped']) {
+                const missingEngineTests = makeNeeds(['desktop/src/main.rs'], 'push');
+                missingEngineTests.desktop_engine_tests = { result };
+                expect(() => requireWorkflowGates(missingEngineTests, 'push')).toThrow(`desktop_engine_tests: ${result}`);
+            }
 
             const updaterChange = makeNeeds(['desktop/updater/src/lib.rs']);
             expect(JSON.parse(updaterChange.changed_areas.outputs.desktop_crates!)).toEqual([]);
@@ -1891,7 +1892,15 @@ describe('changed-area classifier', () => {
                 );
                 expect(expandDesktopNativeMatrix(false, true)).toEqual([]);
                 expect(jobs.desktop_native_windows_exe?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
-                expect(jobs.desktop_native_engine?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
+                expect(jobs.desktop_engine_tests?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
+            });
+
+            it('runs the desktop lanes for an engine change on main, where the engine tests need them', () => {
+                const files = ['native/pdf-page-ops/src/lib.rs'];
+                expect(classifyChangedFiles(files, { event: 'push' }).selected).toContain('desktop_native');
+                expect(classifyChangedFiles(files, { ...RUST_PR, ...COMPLETE_PR }).selected).toContain('desktop_native');
+                expect(classifyChangedFiles(files, { ...RUST_PR, ...mergeGate }).selected).not.toContain('desktop_native');
+                expect(classifyChangedFiles(files, RUST_PR).selected).not.toContain('desktop_native');
             });
 
             it('gives no job the right to cancel a run, so a slow failure on main ends as a failure', () => {
@@ -2087,7 +2096,7 @@ describe('changed-area classifier', () => {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
                 build_native_linux: { result: selection.selected.includes('strict_build') ? 'success' : 'skipped' },
                 desktop_native_windows_exe: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
-                desktop_native_engine: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
+                desktop_engine_tests: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 browser_integration: { result: splitBrowser.nuxt.length > 0 ? 'success' : 'skipped' },
                 browser_integration_esbuild: { result: splitBrowser.esbuild.length > 0 ? 'success' : 'skipped' },
                 changed_areas: {
@@ -2744,7 +2753,7 @@ describe('changed-area classifier', () => {
                     'unit_wasm',
                     'desktop_native',
                     'desktop_native_windows_exe',
-                    'desktop_native_engine',
+                    'desktop_engine_tests',
                     'scan_cleanup_catastrophe',
                     'strict_build',
                     'native_pdf_integration',

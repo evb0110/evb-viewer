@@ -127,12 +127,24 @@ pub(super) fn holds_work(dir: &Path) -> io::Result<bool> {
     }))
 }
 
-/// Whether a document directory holds nothing that its file lacks. One that cannot be read is an error.
+/// Whether this version writes files of that name into a document directory.
+fn is_known_file(name: &str) -> bool {
+    let base = interrupted_write(name).unwrap_or(name);
+    base == MANIFEST_NAME || manifest::is_revision_file(base) || manifest::is_drafts_file(base)
+}
+
+/// Whether a document directory holds nothing that its file lacks. One that cannot be read is an error, and a
+/// file this version does not know can be work of a later one.
 pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
     if !dir.symlink_metadata()?.is_dir() {
         return Ok(false);
     }
-    if !files(dir)?.iter().any(|name| name == MANIFEST_NAME) {
+    let mut names = files(dir)?;
+    names.retain(|name| name != ".DS_Store");
+    if !names.iter().all(|name| is_known_file(name)) {
+        return Ok(false);
+    }
+    if !names.iter().any(|name| name == MANIFEST_NAME) {
         return Ok(!holds_work(dir)?);
     }
     let manifest =
@@ -141,6 +153,40 @@ pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
         || (!manifest.is_dirty()
             && manifest.destination.is_some()
             && manifest.taken_file().is_none()))
+}
+
+/// Whether a document directory without unsaved work can hold the only version the reader saved: its file is
+/// not there, for example on a drive that was unplugged, or is not proved to have the same bytes. Another
+/// program can put back another file with the size and time of the saved one.
+pub(super) fn is_only_copy(dir: &Path) -> io::Result<bool> {
+    if !dir.join(MANIFEST_NAME).try_exists()? {
+        return Ok(false);
+    }
+    let manifest =
+        manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
+    // The copy an open made of its own is the reader's version once it was saved.
+    let is_saved_open =
+        !manifest.is_dirty() && manifest.current.as_ref().is_some_and(|r| r.open_only);
+    if manifest.has_no_user_edits() && !is_saved_open {
+        return Ok(false);
+    }
+    let Some(destination) = manifest.destination.as_deref().map(Path::new) else {
+        return Ok(true);
+    };
+    // A file that cannot be read is as far away as a missing one.
+    let Some(saved) = &manifest.current else {
+        // The file itself was the last version, and only its witness is known here.
+        let baseline = manifest.baseline.as_deref();
+        let content = baseline.and_then(witness::content_fact).is_some();
+        let fact = witness::file_witness(destination, content).unwrap_or(None);
+        return Ok(!witness::same(fact.as_deref(), baseline)
+            && !witness::same_version(fact.as_deref(), baseline));
+    };
+    let private = dir.join(&saved.file);
+    let is_same = witness::read_unchanged(destination, |file, length| {
+        Ok(length == saved.length && witness::same_as_file(&private, file, length)?)
+    });
+    Ok(!matches!(is_same, Ok(Some(true))))
 }
 
 pub(super) fn window(path: &Path) -> io::Result<(Stored, u64)> {
@@ -235,14 +281,19 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
     Ok(())
 }
 
+/// The whole copy of the opened bytes that a takeover left without its commit. The next one uses it, so the
+/// file it was made of can be gone or have other bytes.
+fn taken_copy(dir: &Path, manifest: &manifest::Manifest) -> Option<PathBuf> {
+    let (content, _) = manifest.being_taken().filter(|(_, opened)| *opened)?;
+    let path = dir.join(manifest.taken_file()?);
+    let length = path.metadata().ok()?.len();
+    (witness::content_of_path(&path, length).ok()? == content).then_some(path)
+}
+
 pub(super) fn document(dir: &Path) -> io::Result<()> {
     let names = files(dir)?;
     for name in &names {
-        let base = interrupted_write(name).unwrap_or(name);
-        if base != MANIFEST_NAME
-            && !manifest::is_revision_file(base)
-            && !manifest::is_drafts_file(base)
-        {
+        if !is_known_file(name) {
             return Err(fsio::invalid("unrecognized working copy file"));
         }
     }
@@ -287,7 +338,8 @@ pub(super) fn document(dir: &Path) -> io::Result<()> {
         let bytes = read(&dir.join(name))?;
         let drafts = crate::bounded_json::from_slice(&bytes)?;
         let current = manifest.current.as_ref();
-        if current.is_none() {
+        let copy = taken_copy(dir, &manifest);
+        if current.is_none() && copy.is_none() {
             let path = destination.ok_or_else(|| fsio::invalid("draft has no source"))?;
             let baseline = manifest.baseline.as_deref();
             let fact =
@@ -298,7 +350,7 @@ pub(super) fn document(dir: &Path) -> io::Result<()> {
                 return Err(fsio::invalid("draft source has changed"));
             }
         }
-        let view = current.map(|revision| dir.join(&revision.file));
+        let view = current.map(|revision| dir.join(&revision.file)).or(copy);
         let view = view
             .as_deref()
             .or(destination)

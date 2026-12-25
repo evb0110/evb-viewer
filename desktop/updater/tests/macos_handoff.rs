@@ -3,9 +3,9 @@
 
 use evb_updater::macos::{
     HANDOFF_SCHEMA, HELPER_EXECUTABLE, HELPER_IDENTIFIER, HandoffChannel, HandoffManifest, Journal,
-    MacVerifier, Outcome, Phase, Recovery, fixture, prepare_helper, recover,
+    MOVE_FLAG, MacVerifier, Outcome, Phase, Recovery, fixture, obstacle, prepare_helper, recover,
 };
-use evb_updater::{PublisherPolicy, PublisherVerifier, Refusal, Updater};
+use evb_updater::{Problem, PublisherPolicy, PublisherVerifier, Refusal, Updater};
 use fixture::acknowledge_launch;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -152,6 +152,8 @@ struct Case {
     new: &'static str,
     /// How long the launched app runs; without it, it never starts.
     runs_ms: Option<&'static str>,
+    /// How the helper is started.
+    flag: &'static str,
 }
 
 impl Case {
@@ -197,7 +199,39 @@ impl Case {
             zip,
             new,
             runs_ms: None,
+            flag: "--handoff",
         }
+    }
+
+    /// EVB Viewer Next replaces an Electron EVB Viewer with the native one.
+    fn moving() -> Self {
+        let mut case = Self::updating_to(NEW, NATIVE);
+        fs::remove_dir_all(&case.target).unwrap();
+        make_bundle(&case.target, OLD, Edition::Electron);
+        let next = case.target.with_file_name("Next.app");
+        let helper = env!("CARGO_BIN_EXE_evb-update-helper");
+        let edition = Edition::Native { helper };
+        make_app(&next, "0.1.3", edition, fixture::NEXT_BUNDLE_ID);
+        let manifest = HandoffManifest {
+            schema: HANDOFF_SCHEMA,
+            target: case.target.clone(),
+            version: NEW.to_owned(),
+            channel: HandoffChannel::Stable,
+            cohort: None,
+        };
+        fixture::prepare_move(&case.stage, &manifest, &next).unwrap();
+        case.flag = MOVE_FLAG;
+        case
+    }
+
+    /// The app at `target` was started and still runs.
+    fn runs(&self) -> bool {
+        let main = self.target.join("Contents/MacOS/fixture");
+        let found = Command::new("/usr/bin/pgrep")
+            .args(["-f", main.to_str().unwrap()])
+            .output()
+            .unwrap();
+        found.status.success()
     }
 
     fn helper(&self) -> Command {
@@ -212,7 +246,7 @@ impl Case {
     fn start(&self, stop: &str) -> Child {
         let mut child = self
             .helper()
-            .arg("--handoff")
+            .arg(self.flag)
             .env(fixture::STOP_ENV, stop)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -872,4 +906,114 @@ fn the_way_back_moves_forward_and_refuses_changed_code() {
     assert_eq!(result.status.code(), Some(10));
     assert!(String::from_utf8_lossy(&result.stdout).contains("untrusted"));
     case.version(&case.target, OLD);
+}
+
+/// Electron is only gone for good once the native EVB Viewer has shown a page.
+#[test]
+fn a_move_whose_new_app_dies_puts_electron_back_and_starts_it() {
+    let mut case = Case::moving();
+    case.runs_ms = Some("4000");
+    let mut child = case.start("");
+    case.version(&case.target, OLD);
+    decide(&mut child, "commit");
+    case.wait_phase(Phase::Launched);
+    case.version(&case.target, NEW);
+    case.version(&case.stage.join("swap.app"), OLD);
+    assert_eq!(child.wait().unwrap().code(), Some(11));
+    assert_eq!(case.phase(), Phase::RolledBack);
+    case.version(&case.target, OLD);
+    assert!(case.runs());
+    assert!(!case.stage.join("swap.app").exists());
+}
+
+#[test]
+fn a_move_is_finished_by_the_first_page_of_the_new_app() {
+    let case = Case::moving();
+    let mut child = case.start("");
+    decide(&mut child, "commit");
+    case.wait_phase(Phase::Launched);
+    case.version(&case.stage.join("swap.app"), OLD);
+    assert!(matches!(
+        acknowledge_launch(&case.stage, &case.target, NEW).unwrap(),
+        Recovery::Resolved(_)
+    ));
+    assert!(child.wait().unwrap().success());
+    case.version(&case.target, NEW);
+    assert!(!case.stage.join("swap.app").exists());
+}
+
+#[test]
+fn a_cancelled_move_leaves_electron_in_place() {
+    let case = Case::moving();
+    let mut child = case.start("");
+    decide(&mut child, "cancel");
+    assert_eq!(child.wait().unwrap().code(), Some(10));
+    case.version(&case.target, OLD);
+    assert!(!case.stage.join("swap.app").exists());
+}
+
+/// The power goes at each step, and Next is what the user starts afterwards.
+#[test]
+fn next_puts_electron_back_after_a_cut_move() {
+    for (stop, swapped) in [
+        ("committed", false),
+        ("swapping", false),
+        ("exchanged", true),
+        ("swapped", true),
+        ("launched", true),
+    ] {
+        let case = Case::moving();
+        let mut child = case.start(stop);
+        decide(&mut child, "commit");
+        assert_eq!(
+            child.wait().unwrap().code(),
+            Some(fixture::STOP_EXIT_CODE),
+            "{stop}"
+        );
+        case.version(&case.target, if swapped { NEW } else { OLD });
+        let settled = fixture::recover_move(&case.stage).unwrap();
+        assert!(
+            matches!(settled, Recovery::Resolved(_)),
+            "{stop}: {settled:?}"
+        );
+        case.version(&case.target, OLD);
+        assert!(!case.stage.join("swap.app").exists(), "{stop}");
+    }
+}
+
+#[test]
+fn looking_for_an_obstacle_leaves_no_trace_and_sees_a_closed_staging_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let app = root.join("EVB Viewer.app");
+    make_bundle(&app, OLD, NATIVE);
+    let caches = root.join("Caches");
+    let staging = caches.join("viewer.update");
+    let problem = || obstacle(&app, &staging).map(|blocked| blocked.problem);
+    let close = |dir: &Path, mode| {
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    assert_eq!(problem(), None);
+    assert!(!caches.exists());
+
+    // The folder that would hold it is closed.
+    fs::create_dir(&caches).unwrap();
+    close(&caches, 0o500);
+    assert_eq!(problem(), Some(Problem::UpdateFolder));
+    close(&caches, 0o700);
+    assert_eq!(problem(), None);
+    assert!(!staging.exists());
+
+    // The folder itself is closed, for writing or for everything.
+    fs::create_dir(&staging).unwrap();
+    for mode in [0o500, 0o000] {
+        close(&staging, mode);
+        assert_eq!(problem(), Some(Problem::UpdateFolder), "{mode:o}");
+    }
+    close(&staging, 0o700);
+    assert_eq!(problem(), None);
+    fs::remove_dir(&staging).unwrap();
+    fs::write(&staging, "a file").unwrap();
+    assert_eq!(problem(), Some(Problem::UpdateFolder));
 }

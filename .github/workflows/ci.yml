@@ -340,7 +340,7 @@ jobs:
   build_native_linux:
     name: Build Linux Native Tools
     needs: changed_areas
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') || contains(fromJSON(needs.changed_areas.outputs.selected), 'native_pdf_integration') || contains(fromJSON(needs.changed_areas.outputs.selected), 'unit_wasm')) && needs.changed_areas.outputs.native_cache_hit != 'true' }}
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') || contains(fromJSON(needs.changed_areas.outputs.selected), 'native_pdf_integration') || contains(fromJSON(needs.changed_areas.outputs.selected), 'unit_wasm') || (needs.changed_areas.outputs.complete_set == 'true' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native'))) && needs.changed_areas.outputs.native_cache_hit != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
 
@@ -872,7 +872,7 @@ jobs:
             !/landing/public/films/
           sparse-checkout-cone-mode: false
 
-      # The engine shard also stages the OCR models, which its recognition tests require.
+      # The engine shard also stages the OCR models, which its recognition tests read.
       - name: Setup PDF oracle tools
         if: ${{ matrix.needs_pdf_tools }}
         uses: ./.github/actions/setup-ci-env
@@ -996,7 +996,6 @@ jobs:
           SHARD_EXCLUDE: ${{ toJSON(matrix.exclude) }}
           SHARD_TARGETS: ${{ matrix.targets }}
           SHARD_CACHE_KEY: ${{ matrix.cache_key }}
-          EVB_REQUIRE_OCR_MODELS: ${{ matrix.shard == 'engine' && '1' || '' }}
         run: |
           mapfile -t crates < <(jq -er '.[]' <<< "${SHARD_CRATES:-[]}")
           mapfile -t excludes < <(jq -er '.[]' <<< "${SHARD_EXCLUDE:-[]}")
@@ -1087,7 +1086,7 @@ jobs:
   # Cargo read desktop/rust-toolchain.toml and desktop/.cargo. The merge gate
   # runs full Linux fmt/clippy/tests plus a Windows cargo check (no link/exe);
   # every main push runs all 3 desktop OSes plus desktop_native_windows_exe and
-  # desktop_native_engine. Full
+  # desktop_engine_tests. Full
   # thin-LTO release builds for all 5 targets run nightly in ci-nightly.yml and
   # release.yml.
   desktop_native:
@@ -1344,11 +1343,30 @@ jobs:
         if: ${{ !cancelled() && (matrix.mode == 'tests' || matrix.mode == 'full') }}
         run: |
           case "$TARGET" in
-            *-linux-*) platform=gpui_platform_linux ;;
-            *-darwin) platform=gpui_platform_macos ;;
-            *) platform=gpui_platform_windows ;;
+            *-linux-*) crates=(-p gpui_platform_linux) ;;
+            *-darwin) crates=(-p gpui_platform_macos) ;;
+            *) crates=(-p gpui_platform_windows -p gpui_renderer_d3d11) ;;
           esac
-          cargo test --locked --offline --target "$TARGET" -p evb-desktop -p "$platform" --lib
+          cargo test --locked --offline --target "$TARGET" -p evb-desktop "${crates[@]}" --lib --no-fail-fast
+
+      - name: Find the test program for the engine tests
+        if: ${{ !cancelled() && needs.changed_areas.outputs.complete_set == 'true' && (matrix.mode == 'tests' || matrix.mode == 'full') && runner.os != 'macOS' }}
+        id: test_program
+        run: |
+          program="$(cargo test --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "evb-viewer-next" and .profile.test) | .executable // empty' | tr -d '\r')"
+          mkdir -p "$RUNNER_TEMP/test-program"
+          cp "$program" "$RUNNER_TEMP/test-program/desktop-tests"
+
+      - name: Share the test program with the engine tests
+        if: ${{ !cancelled() && steps.test_program.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: desktop-test-program-${{ runner.os }}
+          path: ${{ runner.temp }}/test-program/desktop-tests
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
 
       - name: D09 dependency tree report
         if: ${{ matrix.mode == 'clippy' || (matrix.mode == 'full' && matrix.target != 'x86_64-pc-windows-msvc') }}
@@ -1403,105 +1421,6 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 3
-
-  # `cargo test` ignores the desktop tests that need the real evb-engine beside
-  # the test program. They run here after every merge, so a protocol change
-  # cannot break Save, OCR, export or scan cleanup without a red main.
-  desktop_native_engine:
-    name: Desktop Native Engine Tests
-    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.complete_set == 'true' }}
-    needs: changed_areas
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    env:
-      TARGET: x86_64-unknown-linux-gnu
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_RELEASE_LTO: 'off'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout: |
-            /*
-            !/landing/public/films/
-          sparse-checkout-cone-mode: false
-
-      - name: Setup CI environment
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          ubuntu-package-group: pdf
-          skip-install-scripts: 'true'
-          stage-tessdata: 'true'
-
-      - name: Install Linux build libraries, lld and DjVu tools
-        run: |
-          sudo apt-get update -q
-          sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld djvulibre-bin
-
-      - name: Restore staged native binaries
-        id: native_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .tmp/windows-job-launcher
-            .tmp/evb-engine
-          key: ${{ needs.changed_areas.outputs.native_cache_key }}
-
-      - name: Restore Linux native Rust dependency cache
-        if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        env:
-          EVB_WRAPPER_FILES_HASH: ${{ hashFiles('scripts/lib/cargo-rustc-*') }}
-        with:
-          workspaces: native -> target
-          shared-key: native-ci-linux-x64
-          env-vars: EVB_WRAPPER_FILES_HASH EVB_CARGO_RUSTFLAGS EVB_CARGO_APPLE_RUSTFLAGS EVB_CARGO_WASM_RUSTFLAGS
-          cache-all-crates: 'true'
-          cache-directories: .tmp/cargo-wrapper-flags
-          save-if: ${{ github.ref == 'refs/heads/main' && needs.changed_areas.outputs.desktop_focus != 'true' }}
-
-      # Checks the receipt of a restored engine, and builds a missing one.
-      - name: Verify or build the native tools
-        env:
-          EVB_WRAPPER_FLAGS_MIRROR_DIR: .tmp/cargo-wrapper-flags
-        run: node scripts/build-native-tool.mjs --all
-
-      - name: Install the desktop toolchain
-        working-directory: desktop
-        run: |
-          rustup toolchain install --profile minimal
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-
-      - name: Restore desktop Cargo dependency cache
-        id: desktop_cache
-        uses: ./.github/actions/setup-desktop-cargo-cache
-        with:
-          cache-name: desktop-test
-          target: x86_64-unknown-linux-gnu
-          profile: debug
-
-      - name: Resolve locked dependencies offline
-        if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
-        working-directory: desktop
-        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
-
-      - name: Set up the fixture codec for the scan pages
-        uses: ./.github/actions/setup-fixture-codec
-
-      - name: Run the tests against the engine
-        shell: bash
-        run: |
-          program="$(cd desktop && cargo test --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next --no-run --message-format=json |
-            jq -r 'select(.reason == "compiler-artifact" and .target.name == "evb-viewer-next" and .profile.test) | .executable // empty')"
-          engine="$(find .tmp/evb-engine -type f -name evb-engine -path '*/bin/*' -print -quit)"
-          node scripts/ci/desktop-engine-tests.mjs --tests "$program" --engine "$engine" --tessdata resources/tesseract/tessdata
 
   # Runs in parallel with desktop_native in the complete set, so Windows D25
   # behaviour checks on bgk-win11 keep the CI-built exe artifact without putting
@@ -1947,6 +1866,17 @@ jobs:
             .tmp/evb-engine
           key: ${{ steps.windows_launcher_cache.outputs.cache-primary-key }}
 
+      - name: Share Windows native tools
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: windows-native-tools
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Test Windows job launcher and native support crates
         run: >-
           cargo test --manifest-path native/Cargo.toml --package evb-windows-job-launcher
@@ -1966,6 +1896,174 @@ jobs:
 
       - name: Run real Windows filesystem acceptance
         run: pnpm exec vitest run --project native-integration tests/integration/native/electron/windowsAtomicPdfReplacement.test.ts
+
+  # The app's page, combine and protected-file tests against the real evb-engine.
+  # They need the engine beside the test program, so `cargo test` ignores them.
+  # The program comes from desktop_native; the engine from the job of this run
+  # that built it, or else from the cache of the last one that did.
+  desktop_engine_tests:
+    name: Desktop Engine Tests (${{ matrix.platform }})
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.complete_set == 'true' }}
+    needs: [changed_areas, desktop_native, build_native_linux, windows_atomic_pdf_replacement]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux
+            os: ubuntu-26.04
+          - platform: Windows
+            os: windows-latest
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Disable Windows Defender real-time scanning on ephemeral runner
+        if: ${{ runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
+          } catch {
+            Write-Host "::warning::Windows Defender tuning skipped: $_"
+          }
+
+      - name: Setup CI environment
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          runtime-data-cache: 'false'
+          stage-tessdata: 'true'
+          ubuntu-package-group: ${{ runner.os == 'Linux' && 'desktop-engine' || '' }}
+
+      - name: Install the PDF and DjVu tools on Windows
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          choco install qpdf poppler djvu-libre -y --no-progress
+          # Git Bash has another pdftotext, without -bbox, and looks there first.
+          echo "PDF_TOOLS=$(dirname "$(find "$(cygpath "$ChocolateyInstall")/lib/poppler" -name pdftotext.exe -print -quit)")" >> "$GITHUB_ENV"
+          djvu="$(find '/c/Program Files (x86)/DjVuLibre' '/c/Program Files/DjVuLibre' -iname 'c44.exe' -print -quit 2>/dev/null || true)"
+          [ -z "$djvu" ] || cygpath -w "$(dirname "$djvu")" >> "$GITHUB_PATH"
+
+      - name: Download the test program
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: desktop-test-program-${{ runner.os }}
+          path: ${{ runner.temp }}/test-program
+
+      - name: Download Linux native tools
+        if: ${{ runner.os == 'Linux' && needs.build_native_linux.result == 'success' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: linux-native-tools
+
+      - name: Unpack Linux native tools
+        if: ${{ runner.os == 'Linux' && needs.build_native_linux.result == 'success' }}
+        run: tar -xf linux-native-tools.tar
+
+      - name: Restore Linux native tools
+        if: ${{ runner.os == 'Linux' && needs.build_native_linux.result != 'success' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          key: ${{ needs.changed_areas.outputs.native_cache_key }}
+
+      - name: Download Windows native tools
+        if: ${{ runner.os == 'Windows' && needs.windows_atomic_pdf_replacement.result == 'success' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: windows-native-tools
+          path: .tmp
+
+      - name: Restore Windows native tools
+        if: ${{ runner.os == 'Windows' && needs.windows_atomic_pdf_replacement.result != 'success' }}
+        id: windows_tools_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          key: windows-job-launcher-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
+
+      - name: Restore Windows Rust dependency cache
+        if: ${{ runner.os == 'Windows' && needs.windows_atomic_pdf_replacement.result != 'success' && steps.windows_tools_cache.outputs.cache-hit != 'true' }}
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        env:
+          EVB_WRAPPER_FILES_HASH: ${{ hashFiles('scripts/lib/cargo-rustc-*') }}
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+        with:
+          workspaces: native -> target
+          shared-key: windows-native-ci-v2
+          env-vars: EVB_WRAPPER_FILES_HASH EVB_CARGO_RUSTFLAGS EVB_CARGO_APPLE_RUSTFLAGS EVB_CARGO_WASM_RUSTFLAGS
+          cache-all-crates: 'true'
+          cache-directories: .tmp/cargo-wrapper-flags
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Enable lld-link on Windows
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+          fi
+          if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
+
+      # Checks the tools against the sources, and builds only what neither gave.
+      - name: Verify native tools
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ runner.os == 'Windows' && '1' || '2' }}
+        run: node scripts/build-native-tool.mjs --all
+
+      - name: Save Windows native tools on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.windows_tools_cache.outcome == 'success' && steps.windows_tools_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          key: ${{ steps.windows_tools_cache.outputs.cache-primary-key }}
+
+      - name: Set up the fixture codec for the scan pages
+        uses: ./.github/actions/setup-fixture-codec
+
+      - name: Engine tests
+        run: |
+          [ -z "${PDF_TOOLS:-}" ] || export PATH="$PDF_TOOLS:$PATH"
+          node scripts/ci/write-engine-test-fixtures.mjs --out "$RUNNER_TEMP/engine-fixtures" --tessdata resources/tesseract/tessdata
+          node scripts/ci/run-desktop-engine-tests.mjs \
+            --program "$RUNNER_TEMP/test-program/desktop-tests" \
+            --tools .tmp/evb-engine --tools .tmp/windows-job-launcher \
+            --fixtures "$RUNNER_TEMP/engine-fixtures" --work "$RUNNER_TEMP/engine-tests"
+
+      - name: Upload the logs of a red run
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: desktop-engine-tests-${{ runner.os }}
+          path: ${{ runner.temp }}/engine-tests/*.log
+          if-no-files-found: ignore
+          retention-days: 3
 
   # Lean esbuild-only browser acceptance specs (no Nuxt server, no tessdata,
   # no djvulibre-bin). Runs immediately in Wave 1 without waiting on strict_build.
@@ -2672,7 +2770,7 @@ jobs:
       - rust
       - desktop_native
       - desktop_native_windows_exe
-      - desktop_native_engine
+      - desktop_engine_tests
       - scan_cleanup_catastrophe
       - strict_build
       - native_pdf_integration
@@ -2769,7 +2867,7 @@ jobs:
             const needs = JSON.parse(process.env.NEEDS_JSON || "{}");
             const passed = new Set(
               Object.entries(needs)
-                .filter(([k, v]) => k !== "changed_areas" && k !== "browser_integration_esbuild" && k !== "desktop_native_windows_exe" && k !== "desktop_native_engine" && v?.result === "success")
+                .filter(([k, v]) => k !== "changed_areas" && k !== "browser_integration_esbuild" && k !== "desktop_native_windows_exe" && k !== "desktop_engine_tests" && v?.result === "success")
                 .map(([k]) => k),
             );
             if (needs.browser_integration_esbuild?.result === "success" || needs.browser_integration?.result === "success") {
