@@ -1,0 +1,9 @@
+desktop/src/store/installed/left_out.rs
+  ai_agent 569,571
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "db560f3349596abd909987f393e976e17d60080e",
+  "prompts": {}
+}
