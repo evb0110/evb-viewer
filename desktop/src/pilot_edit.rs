@@ -19,7 +19,8 @@ use crate::{
             Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, Name, SaveOptions,
             SaveResult, Source,
         },
-        publication::Expected,
+        kept_notices::{KeptCause, KeptOriginal},
+        publication::{Destination, Expected},
     },
 };
 use base64::Engine as _;
@@ -176,7 +177,8 @@ struct Slot {
     /// directory is made from these bytes and the edits stay savable (with Save As).
     opened: Option<Mutex<File>>,
     originals: std::sync::OnceLock<original_labels::Originals>,
-    /// The metadata of `opened` at that moment, and its content witness once a worker has read it.
+    /// The metadata of `opened` at that moment, and its content witness once a worker has read it. None
+    /// after a crash when the file is not proven to be the version the edits are on.
     fact: Option<String>,
     content: std::sync::OnceLock<String>,
     /// What each store revision takes on the disk, as the last change of the kept ones left them. Apart
@@ -185,6 +187,9 @@ struct Slot {
     /// Recovered edits whose file changed while the app was away: the views show the file as it is now,
     /// which is not the version a plain Save may replace.
     changed_since_crash: bool,
+    /// Recovered edits whose file changed while the app was away and whose own version the store has: the
+    /// views show that version, not the file.
+    on_earlier_version: bool,
     /// The destination does not hold the version the edits were made on: the views show the store's copy.
     replaced: AtomicBool,
     /// Whether a private copy was tried since the directory was made; one try is enough.
@@ -309,6 +314,14 @@ impl Slot {
                     && store::witness::same(revision.witness(), Some(&baseline))
             });
         let held = holds(&path, &baseline);
+        // The same bytes copied to a new file, or a volume that renumbers: the store refuses to replace a
+        // file with another id, so the contents settle it now and the baseline follows.
+        let renumbered = held
+            && !store::witness::same(
+                store::witness::path_fact(&path)?.as_deref(),
+                Some(&baseline),
+            );
+        let by_content = by_content || renumbered;
         let found = if held && (!by_content || self.changed_since_crash) {
             Some(baseline)
         } else if self.changed_since_crash {
@@ -318,7 +331,7 @@ impl Slot {
                 Some(copy) => holds_copy(&path, &copy),
                 None => match self.opened_content(directory).filter(|_| as_opened) {
                     Some(opened) if by_content => holds_content(&path, &opened),
-                    _ if held => Some(baseline.clone()),
+                    _ if held && !(renumbered && as_opened) => Some(baseline.clone()),
                     _ => as_opened.then(|| self.unchanged(&path)).flatten(),
                 },
             };
@@ -556,14 +569,15 @@ fn pages_of_their_own_size(page: impl Fn(u32) -> Option<PageBox>) -> BTreeSet<u3
 
 /// Whether every page the recovered edits belong to is known in a file another program changed, where
 /// `manifest` describes the opened version. `recover` has found the same page boxes in the same order.
-/// Without any description only the file's date or size is known to differ, and the edits show.
+/// Without any description the edits show only on a file of the same size and time (`same_version`).
 fn edits_fit(
     manifest: &store::manifest::Manifest,
+    same_version: bool,
     source: &Path,
     page: impl Fn(u32) -> Option<PageBox>,
     recovered: &recovery::Recovered,
 ) -> bool {
-    if manifest.opened_content().is_none() && manifest.opened_pages().is_none() {
+    if same_version && manifest.opened_content().is_none() && manifest.opened_pages().is_none() {
         return true;
     }
     let mut pages: BTreeSet<u32> = recovered
@@ -598,7 +612,7 @@ fn edits_fit(
 #[derive(Debug, PartialEq)]
 pub enum Unrecovered {
     /// Another program replaced the file, no copy of the opened version exists, and the pages of the
-    /// edits differ or cannot be told from others.
+    /// edits differ, cannot be told from others, or were never described.
     OtherPages,
     Failed(String),
 }
@@ -817,9 +831,9 @@ pub struct SaveDone {
     history_revision: Option<u64>,
     outcome: Outcome,
     result: Result<Saved, Error>,
-    /// Pairs of `(destination, kept_path)` produced by this save or by settling a prior interrupted
-    /// publish, so the UI can persist and display kept-original notices (ED-24).
-    pub kept_originals: Vec<(PathBuf, PathBuf)>,
+    /// What this save, or settling a prior interrupted publish, kept beside a destination, so the UI
+    /// can persist and display kept-original notices (ED-24).
+    pub kept_originals: Vec<KeptOriginal>,
 }
 
 /// A note being written that has not been added yet, kept with the drafts for a crash (P11).
@@ -1233,6 +1247,7 @@ impl PilotEdit {
                 content: Default::default(),
                 revision_bytes: Default::default(),
                 changed_since_crash: false,
+                on_earlier_version: false,
                 replaced: Default::default(),
                 copied: Default::default(),
                 opened: opened.map(Mutex::new),
@@ -1293,6 +1308,10 @@ impl PilotEdit {
 
     fn keep_copy_with(&self, room: fn(&Path, u64) -> bool, page: impl Fn(u32) -> Option<PageBox>) {
         let slot = &self.document;
+        // The next start would take a file that nobody compared for the opened one.
+        if slot.changed_since_crash {
+            return;
+        }
         let copied = || {
             let directory = slot.directory.lock().unwrap();
             directory
@@ -1438,41 +1457,46 @@ impl PilotEdit {
         };
         edits.unpublished = directory.snapshot().needs_publication();
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
-        slot.changed_since_crash = directory.snapshot().current.is_none()
-            && slot.fact.as_deref().is_some_and(|fact| {
-                !is_version(
-                    fact,
-                    directory.snapshot().baseline.as_deref().unwrap_or_default(),
-                )
-            });
-        // The file may have changed while the app was away. The edits stay on the version they were made
-        // on when the store has it; a failure here must not lose them.
+        // Only what was known before the crash can tell that the file is still the one the edits were made
+        // on. The bytes read now would always agree with themselves.
+        let now = directory.judge_destination();
+        let opened = match &now {
+            Ok(Destination::Same(fact)) if slot.fact.as_ref() == Some(fact) => {
+                store::witness::same(directory.snapshot().baseline.as_deref(), Some(fact))
+                    || directory
+                        .rebaseline(fact.clone())
+                        .inspect_err(|error| log::warn!("Could not name a touched file: {error}"))
+                        .is_ok()
+            }
+            Ok(_) => false,
+            Err(error) => {
+                log::warn!("Could not compare a recovered document's file: {error}");
+                false
+            }
+        };
+        slot.changed_since_crash =
+            !opened && slot.fact.is_some() && directory.snapshot().current.is_none();
+        if !opened && !slot.changed_since_crash {
+            // The store has the version the edits are on. What was opened now is not that one.
+            slot.fact = None;
+        }
+        slot.on_earlier_version = directory.snapshot().current.is_some()
+            && directory.snapshot().pending_publish.is_none()
+            && matches!(now, Ok(Destination::Unproven | Destination::Other));
+        // The edits stay on the version they were made on when the store has it; a failure here must not
+        // lose them.
         let _ = slot.destination(&mut directory);
-        if slot.changed_since_crash {
-            let manifest = directory.snapshot();
-            let same = slot.fact.clone().filter(|fact| {
-                manifest.opened_content().is_some_and(|opened| {
-                    File::open(&edits.source)
-                        .and_then(|mut file| content(&mut file))
-                        .is_ok_and(|content| content == opened)
-                        && holds(&edits.source, fact)
-                })
-            });
-            if let Some(fact) = same {
-                directory
-                    .rebaseline(fact)
-                    .map_err(|error| error.to_string())?;
-                slot.changed_since_crash = false;
-            } else if let Some(opened) = manifest.opened_pages() {
-                let count = opened
-                    .split(':')
-                    .next()
-                    .and_then(|count| count.parse::<u32>().ok())
-                    .unwrap_or_default();
-                // One page more than it had tells a longer file.
-                if page_fingerprint(&page, count + 1).as_deref() != Some(opened) {
-                    return Err(Unrecovered::OtherPages);
-                }
+        if slot.changed_since_crash
+            && let Some(opened) = directory.snapshot().opened_pages()
+        {
+            let count = opened
+                .split(':')
+                .next()
+                .and_then(|count| count.parse::<u32>().ok())
+                .unwrap_or_default();
+            // One page more than it had tells a longer file.
+            if page_fingerprint(&page, count + 1).as_deref() != Some(opened) {
+                return Err(Unrecovered::OtherPages);
             }
         }
         let mut notes = NoteDrafts::new();
@@ -1492,7 +1516,13 @@ impl PilotEdit {
                 )?
             };
             if edits.document.changed_since_crash
-                && !edits_fit(directory.snapshot(), &edits.source, &page, &recovered)
+                && !edits_fit(
+                    directory.snapshot(),
+                    matches!(now, Ok(Destination::Unproven)),
+                    &edits.source,
+                    &page,
+                    &recovered,
+                )
             {
                 return Err(Unrecovered::OtherPages);
             }
@@ -1509,6 +1539,12 @@ impl PilotEdit {
     /// Whether recovered edits show on a version of the file other than the one they were made on.
     pub fn changed_since_crash(&self) -> bool {
         self.document.changed_since_crash
+    }
+
+    /// Whether recovered edits show on the store's copy of their version because the file changed while the
+    /// app was away.
+    pub fn on_earlier_version(&self) -> bool {
+        self.document.on_earlier_version
     }
 
     /// Generates the display previews recovered notes need; the engine runs, so call it on a worker.
@@ -3019,7 +3055,7 @@ fn publish(
     pages: &[PageBox],
     repair: bool,
     optimize_lossless: bool,
-) -> (Outcome, Result<Saved, Error>, Vec<(PathBuf, PathBuf)>) {
+) -> (Outcome, Result<Saved, Error>, Vec<KeptOriginal>) {
     let base = match slot.base(document) {
         Ok(base) => base,
         Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
@@ -3150,7 +3186,11 @@ fn publish(
         }) => {
             slot.replaced.store(false, Ordering::Relaxed);
             if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push((dest.clone(), kept.clone()));
+                kept_originals.push(KeptOriginal::new(
+                    dest,
+                    kept.clone(),
+                    KeptCause::OtherProgram,
+                ));
             }
             (
                 Outcome::Published(bindings),
@@ -3166,7 +3206,11 @@ fn publish(
         }
         Ok(SaveResult::Conflict { kept_original, .. }) => {
             if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push((dest.clone(), kept.clone()));
+                kept_originals.push(KeptOriginal::new(
+                    dest,
+                    kept.clone(),
+                    KeptCause::OtherProgram,
+                ));
             }
             (
                 unsaved(bindings),

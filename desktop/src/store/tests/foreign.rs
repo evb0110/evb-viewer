@@ -475,6 +475,42 @@ fn a_staged_copy_that_cannot_be_removed_stays_recorded() {
     }
 }
 
+/// A full disk refuses a change. Its file goes, which gives the room back, and the next try works.
+#[test]
+fn a_change_a_full_disk_refused_can_be_tried_again() {
+    let fixture = Fixture::new("refused-change");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let before = store_files(&fixture);
+    let expected = doc.state().current.map(|current| current.id);
+    let mut try_rewrite = || {
+        doc.mutate(
+            expected,
+            Mutation {
+                drafts: DraftsAfter::Replace(json!({"note": "not saved"})),
+                ..Mutation::new(Change::Rewrite {
+                    source: Source::Bytes(EXTERNAL),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                })
+            },
+        )
+    };
+    hooks::on("commit", || Err(io::Error::from_raw_os_error(28)));
+    let refused = try_rewrite();
+    hooks::clear();
+    assert!(refused.is_err());
+    assert_eq!(store_files(&fixture), before);
+    let committed = try_rewrite();
+    assert!(
+        matches!(committed, Ok(MutationResult::Committed(_))),
+        "{committed:?}"
+    );
+    assert_eq!(current_bytes(&doc), EXTERNAL);
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod attributes {
     use super::super::super::attributes::sys;

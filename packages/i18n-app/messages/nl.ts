@@ -2461,6 +2461,8 @@ export default {
             recoveryKeptOriginalTitle: 'Er is een versie naast deze pdf bewaard',
             recoveryKeptOriginal:
                 'Een ander programma heeft deze pdf gewijzigd nadat EVB Viewer hem begon op te slaan, tijdens het opslaan of later, daarom is de versie van vlak voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze pdf juist, verwijder dan {path}. Deze melding komt bij elke opening van deze pdf terug totdat u deze melding sluit.',
+            failedSaveKeptOriginal:
+                'Het opslaan van deze pdf is mislukt nadat het bestand al was vervangen, daarom is de versie van voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze pdf juist, verwijder dan {path}. Deze melding komt bij elke opening van deze pdf terug totdat u deze melding sluit.',
             browserStorageTitle: 'Browseropslag is niet beschikbaar',
             browserStorageDescription: '‘{name}’ is in het geheugen geopend, maar verschijnt niet opnieuw na herladen.',
             xfaFormUnsupportedTitle: 'XFA-formulier niet ondersteund',
@@ -2672,8 +2674,10 @@ export default {
                 'De niet-opgeslagen wijzigingen in {fileName} staan in een werkkopie die op deze computer ontbreekt of niet kon worden gelezen, dus het document is geopend zoals het het laatst is opgeslagen. Ze blijven bewaard voor een latere start die de werkkopie vindt.',
             changedWhileClosedDescription:
                 '{fileName} is gewijzigd terwijl de app gesloten was. Uw niet-opgeslagen wijzigingen staan op de nieuwe versie. Controleer of ze op de juiste plaats staan en gebruik daarna Opslaan als.',
+            earlierVersionShownDescription:
+                '{fileName} is gewijzigd terwijl de app gesloten was. U ziet de eerdere versie met uw niet-opgeslagen wijzigingen, niet het nieuwe bestand. Gebruik Opslaan als om uw wijzigingen te behouden.',
             changesDoNotFitDescription:
-                '{fileName} is gewijzigd terwijl de app gesloten was en uw niet-opgeslagen wijzigingen passen niet op de pagina’s, dus ze worden niet getoond. Ze blijven bewaard. Zet de eerdere versie van het bestand terug en start de app opnieuw om ze terug te krijgen.',
+                '{fileName} is gewijzigd terwijl de app gesloten was en uw niet-opgeslagen wijzigingen konden niet aan de pagina’s worden gekoppeld, dus ze worden niet getoond. Ze worden bewaard in {path}. Zet de eerdere versie van het bestand terug en start de app opnieuw om ze terug te krijgen.',
         },
         settings: {
             load: 'Instellingen konden niet worden geladen',

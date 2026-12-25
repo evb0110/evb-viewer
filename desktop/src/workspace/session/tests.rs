@@ -1,5 +1,9 @@
 use super::*;
-use crate::{field, shell::settings::Settings};
+use crate::{
+    field,
+    shell::settings::Settings,
+    store::kept_notices::{KeptCause, KeptOriginal},
+};
 use gpui::AppContext;
 
 mod ahead;
@@ -1370,7 +1374,12 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
     let kept = root.join("book (original).pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
     std::fs::write(&kept, b"%PDF-1.4 earlier\n").unwrap();
-    crate::store::kept_notices::remember(&root, &pdf, &kept).unwrap();
+    let kept = KeptOriginal::new(&pdf, kept, KeptCause::OtherProgram);
+    crate::store::kept_notices::remember(&root, &kept).unwrap();
+    let copy = root.join("book (original 2).pdf");
+    std::fs::write(&copy, b"%PDF-1.4 between\n").unwrap();
+    let failed = KeptOriginal::new(&pdf, copy, KeptCause::FailedSave);
+    crate::store::kept_notices::remember(&root, &failed).unwrap();
 
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
@@ -1406,15 +1415,16 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
     });
     cx.run_until_parked();
 
-    let expected = cx.read(|cx| {
-        crate::store::kept_notices::format_notice(&kept, &cx.global::<Settings>().active.strings)
+    let [expected, of_failed] = cx.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        [&kept, &failed].map(|notice| crate::store::kept_notices::format_notice(notice, strings))
     });
     let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
     assert!(
-        notices.contains(&expected),
-        "expected kept-original notice in {notices:?}"
+        notices.contains(&expected) && notices.contains(&of_failed),
+        "expected both kept-original notices in {notices:?}"
     );
-    // Dismissing the notice forgets it from kept-original-notices.json.
+    // Dismissing a notice forgets it from kept-original-notices.json, and only it.
     let index = notices.iter().position(|n| n == &expected).unwrap();
     cx.update(|cx| {
         let handle = workspaces(cx)[0];
@@ -1422,7 +1432,7 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
             .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
             .unwrap();
     });
-    assert_eq!(crate::store::kept_notices::find(&root, &pdf), None);
+    assert_eq!(crate::store::kept_notices::find(&root, &pdf), [failed]);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -3044,7 +3054,8 @@ fn toast_dismiss_all_forgets_kept_original_notice_and_clears_errors(cx: &mut gpu
     let kept = root.join("sample (original).pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
     std::fs::write(&kept, b"%PDF-1.4\n").unwrap();
-    crate::store::kept_notices::remember(&root, &pdf, &kept).unwrap();
+    let kept = KeptOriginal::new(&pdf, kept, KeptCause::OtherProgram);
+    crate::store::kept_notices::remember(&root, &kept).unwrap();
 
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
@@ -3110,7 +3121,7 @@ fn toast_dismiss_all_forgets_kept_original_notice_and_clears_errors(cx: &mut gpu
     });
     cx.run_until_parked();
 
-    assert_eq!(crate::store::kept_notices::find(&root, &pdf), None);
+    assert!(crate::store::kept_notices::find(&root, &pdf).is_empty());
     assert!(cx.read(|cx| handle.read(cx).unwrap().notice_texts().is_empty()));
     assert!(cx.read(|cx| toasts.read(cx).is_empty()));
     std::fs::remove_dir_all(root).unwrap();

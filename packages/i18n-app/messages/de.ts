@@ -2482,6 +2482,8 @@ export default {
             recoveryKeptOriginalTitle: 'Eine Fassung wurde neben dieser PDF aufbewahrt',
             recoveryKeptOriginal:
                 'Ein anderes Programm hat diese PDF geändert, nachdem EVB Viewer mit dem Speichern begonnen hatte, währenddessen oder später; daher wurde die Fassung von direkt vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist diese PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieser PDF erneut, bis Sie diesen Hinweis schließen.',
+            failedSaveKeptOriginal:
+                'Das Speichern dieser PDF ist fehlgeschlagen, nachdem die Datei bereits ersetzt worden war; daher wurde die Fassung von vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist diese PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieser PDF erneut, bis Sie diesen Hinweis schließen.',
             browserStorageTitle: 'Browserspeicher ist nicht verfügbar',
             browserStorageDescription: '„{name}“ ist im Arbeitsspeicher geöffnet, erscheint nach dem Neuladen aber nicht wieder.',
             xfaFormUnsupportedTitle: 'XFA-Formular nicht unterstützt',
@@ -2708,8 +2710,10 @@ export default {
                 'Die ungespeicherten Änderungen an {fileName} liegen in einer Arbeitskopie, die auf diesem Computer fehlt oder nicht gelesen werden konnte, daher wurde das Dokument im zuletzt gespeicherten Stand geöffnet. Diese Änderungen bleiben für einen späteren Start erhalten, der die Arbeitskopie findet.',
             changedWhileClosedDescription:
                 '{fileName} wurde geändert, während die App geschlossen war. Ihre ungespeicherten Änderungen werden in der neuen Version angezeigt. Prüfen Sie, ob sie an der richtigen Stelle sind, und verwenden Sie dann „Speichern unter“.',
+            earlierVersionShownDescription:
+                '{fileName} wurde geändert, während die App geschlossen war. Sie sehen die frühere Version mit Ihren ungespeicherten Änderungen, nicht die neue Datei. Um Ihre Änderungen zu behalten, verwenden Sie „Speichern unter“.',
             changesDoNotFitDescription:
-                '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen passen nicht zu den Seiten. Sie werden deshalb nicht angezeigt, bleiben aber erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
+                '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen konnten den Seiten nicht zugeordnet werden. Sie werden deshalb nicht angezeigt, bleiben aber in {path} erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
         },
         settings: {
             load: 'Einstellungen konnten nicht geladen werden',

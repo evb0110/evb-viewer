@@ -2462,6 +2462,8 @@ export default {
             recoveryKeptOriginalTitle: 'Uma versão foi mantida ao lado deste PDF',
             recoveryKeptOriginal:
                 'Outro programa alterou este PDF depois que o EVB Viewer começou a salvá-lo, durante o salvamento ou mais tarde, por isso a versão de logo antes desse salvamento foi mantida ao lado como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você feche este aviso.',
+            failedSaveKeptOriginal:
+                'O salvamento deste PDF falhou depois que o arquivo já havia sido substituído, por isso a versão anterior a esse salvamento foi mantida ao lado como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você feche este aviso.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
             browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
             xfaFormUnsupportedTitle: 'Formulário XFA não suportado',
@@ -2669,8 +2671,10 @@ export default {
                 'As alterações não salvas em {fileName} estão em uma cópia de trabalho que não existe ou não pôde ser lida neste computador, por isso o documento foi aberto como foi salvo pela última vez. Elas são mantidas para uma próxima inicialização que encontre a cópia de trabalho.',
             changedWhileClosedDescription:
                 '{fileName} foi alterado enquanto o aplicativo estava fechado. Suas alterações não salvas são mostradas na nova versão. Verifique se estão no lugar certo e use Salvar como.',
+            earlierVersionShownDescription:
+                '{fileName} foi alterado enquanto o aplicativo estava fechado. Você está vendo a versão anterior com suas alterações não salvas, não o arquivo novo. Para manter suas alterações, use Salvar como.',
             changesDoNotFitDescription:
-                '{fileName} foi alterado enquanto o aplicativo estava fechado e suas alterações não salvas não correspondem às páginas, por isso não são mostradas. Elas são mantidas. Para recuperá-las, coloque a versão anterior do arquivo de volta no lugar e reinicie o aplicativo.',
+                '{fileName} foi alterado enquanto o aplicativo estava fechado e não foi possível associar suas alterações não salvas às páginas, por isso elas não são mostradas. Elas são mantidas em {path}. Para recuperá-las, coloque a versão anterior do arquivo de volta no lugar e reinicie o aplicativo.',
         },
         settings: {
             load: 'Não foi possível carregar as configurações',

@@ -2456,6 +2456,8 @@ export default {
             recoveryKeptOriginalTitle: 'È stata conservata una versione accanto a questo PDF',
             recoveryKeptOriginal:
                 'Un altro programma ha modificato questo PDF dopo che EVB Viewer aveva iniziato a salvarlo, durante il salvataggio o in seguito, quindi la versione di subito prima del salvataggio è stata conservata accanto come {path}. Confronta i due file e tieni quello che ti serve: se questo PDF è corretto, elimina {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non chiudi questo avviso.',
+            failedSaveKeptOriginal:
+                'Il salvataggio di questo PDF non è riuscito dopo che il file era già stato sostituito, quindi la versione precedente al salvataggio è stata conservata accanto come {path}. Confronta i due file e tieni quello che ti serve: se questo PDF è corretto, elimina {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non chiudi questo avviso.',
             browserStorageTitle: 'Lo spazio di archiviazione del browser non è disponibile',
             browserStorageDescription: '“{name}” è aperto in memoria, ma non riapparirà dopo il ricaricamento.',
             xfaFormUnsupportedTitle: 'Modulo XFA non supportato',
@@ -2670,8 +2672,10 @@ export default {
                 'Le modifiche non salvate a {fileName} sono in una copia di lavoro che manca o non è stato possibile leggere su questo computer, quindi il documento è stato aperto com’era all’ultimo salvataggio. Vengono conservate per un avvio successivo che trovi la copia di lavoro.',
             changedWhileClosedDescription:
                 '{fileName} è cambiato mentre l’app era chiusa. Le modifiche non salvate sono mostrate sulla nuova versione. Controlla che siano nel punto giusto, poi usa Salva con nome.',
+            earlierVersionShownDescription:
+                '{fileName} è cambiato mentre l’app era chiusa. Vedi la versione precedente con le modifiche non salvate, non il nuovo file. Per conservare le modifiche, usa Salva con nome.',
             changesDoNotFitDescription:
-                '{fileName} è cambiato mentre l’app era chiusa e le modifiche non salvate non corrispondono alle sue pagine, quindi non sono mostrate. Vengono conservate. Per recuperarle, rimetti al suo posto la versione precedente del file e riavvia l’app.',
+                '{fileName} è cambiato mentre l’app era chiusa e non è stato possibile associare le modifiche non salvate alle sue pagine, quindi non sono mostrate. Sono conservate in {path}. Per recuperarle, rimetti al suo posto la versione precedente del file e riavvia l’app.',
         },
         settings: {
             load: 'Impossibile caricare le impostazioni',

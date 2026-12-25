@@ -2423,6 +2423,8 @@ export default {
             recoveryKeptOriginalTitle: 'A version was kept beside this PDF',
             recoveryKeptOriginal:
                 'Another program changed this PDF after EVB Viewer began saving it, during the save or later, so the version from just before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
+            failedSaveKeptOriginal:
+                'A save of this PDF failed after the file had already been replaced, so the version from before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
             browserStorageTitle: 'Browser storage is unavailable',
             browserStorageDescription: '“{name}” is open in memory, but it will not reappear after reload.',
             xfaFormUnsupportedTitle: 'XFA form not supported',
@@ -2619,8 +2621,10 @@ export default {
                 'The unsaved changes to {fileName} are in a working copy that is missing or could not be read on this computer, so the document opened as last saved. They are kept for a later start that finds the working copy.',
             changedWhileClosedDescription:
                 '{fileName} changed while the app was closed. Your unsaved changes are shown on the new version. Check that they are in the right place, then use Save As.',
+            earlierVersionShownDescription:
+                '{fileName} changed while the app was closed. You see the earlier version with your unsaved changes, not the new file. To keep your changes, use Save As.',
             changesDoNotFitDescription:
-                '{fileName} changed while the app was closed, and your unsaved changes do not fit its pages, so they are not shown. They are kept. To get them back, put the earlier version of the file in its place and restart the app.',
+                '{fileName} changed while the app was closed, and your unsaved changes could not be matched to its pages, so they are not shown. They are kept in {path}. To get them back, put the earlier version of the file in its place and restart the app.',
         },
         settings: {
             load: 'Failed to load settings',

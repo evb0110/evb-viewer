@@ -37,6 +37,7 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
+    store::kept_notices::{self, KeptOriginal},
     ui::{
         self, TooltipExt as _,
         chrome::{self, Frame},
@@ -84,7 +85,8 @@ pub struct Seed {
     pub tab: TabSeed,
     pub pane: Option<String>,
     /// Restored with this message about the unsaved changes of the named file.
-    notice: Option<(&'static str, String)>,
+    /// The text's key, the file's name and the directory that keeps the work.
+    notice: Option<(&'static str, String, PathBuf)>,
     from: Option<String>,
     /// Toast countdowns and retirement state carried across a tab transfer.
     toasts: Option<ui::ToastCarryover>,
@@ -117,7 +119,7 @@ impl Seed {
 pub fn seeds(
     stored: &Stored,
     shared: &BTreeMap<String, Entity<SharedDocument>>,
-    notices: &BTreeMap<String, &'static str>,
+    notices: &BTreeMap<String, (&'static str, PathBuf)>,
     cx: &App,
 ) -> Vec<Seed> {
     stored
@@ -152,9 +154,13 @@ pub fn seeds(
                     ..TabSeed::default()
                 },
                 pane: tab.pane_id.clone(),
-                notice: directory
-                    .and_then(|d| notices.get(d))
-                    .map(|key| (*key, tab.file_name.clone().unwrap_or_default())),
+                notice: directory.and_then(|d| notices.get(d)).map(|(key, place)| {
+                    (
+                        *key,
+                        tab.file_name.clone().unwrap_or_default(),
+                        place.clone(),
+                    )
+                }),
                 from: None,
                 toasts: None,
             }
@@ -332,8 +338,8 @@ pub(super) struct WindowNotice {
     pub text: String,
     pub detail: Option<String>,
     pub persistent: bool,
-    /// If set, dismissing this notice forgets the persisted kept-original notice for this PDF (ED-24).
-    pub kept_original_for: Option<PathBuf>,
+    /// If set, dismissing this notice forgets this persisted kept-original notice (ED-24).
+    pub kept_original: Option<KeptOriginal>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -780,8 +786,8 @@ impl WorkspaceWindow {
         Settings::remember_placement(&workspace.placement, cx);
         for seed in seeds {
             let has_document = seed.tab.shared.is_some() || seed.tab.path.is_some();
-            if let Some((key, name)) = &seed.notice {
-                workspace.persistent_notice(key, name, cx);
+            if let Some((key, name, place)) = &seed.notice {
+                workspace.persistent_notice(key, name, place, cx);
                 // Lost work with no file to show as last saved (#1609): only the notice comes back.
                 if !has_document {
                     continue;
@@ -1656,7 +1662,7 @@ impl WorkspaceWindow {
                 text,
                 detail,
                 persistent: false,
-                kept_original_for: None,
+                kept_original: None,
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
@@ -1678,7 +1684,7 @@ impl WorkspaceWindow {
                     text,
                     detail: None,
                     persistent,
-                    kept_original_for: None,
+                    kept_original: None,
                 };
                 self.push_window_notice_toast(&notice, cx);
                 self.notices.push(notice);
@@ -1703,20 +1709,18 @@ impl WorkspaceWindow {
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 
-    pub(super) fn add_kept_notice(
-        &mut self,
-        original: PathBuf,
-        kept: &std::path::Path,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn add_kept_notice(&mut self, kept: KeptOriginal, cx: &mut Context<Self>) {
         let strings = &cx.global::<Settings>().active.strings;
-        let text = crate::store::kept_notices::format_notice(kept, strings);
+        let text = kept_notices::format_notice(&kept, strings);
         if let Some(existing) = self.notices.iter_mut().find(|notice| {
-            notice.text == text || notice.kept_original_for.as_ref() == Some(&original)
+            notice
+                .kept_original
+                .as_ref()
+                .is_some_and(|shown| shown.original == kept.original && shown.kept == kept.kept)
         }) {
             existing.text = text;
             existing.persistent = true;
-            existing.kept_original_for = Some(original);
+            existing.kept_original = Some(kept);
             let updated = existing.clone();
             self.push_window_notice_toast(&updated, cx);
         } else {
@@ -1727,7 +1731,7 @@ impl WorkspaceWindow {
                 text,
                 detail: None,
                 persistent: true,
-                kept_original_for: Some(original),
+                kept_original: Some(kept),
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
@@ -1741,7 +1745,7 @@ impl WorkspaceWindow {
         let notice_id = notice.id;
         let weak = cx.weak_entity();
         let expire_weak = weak.clone();
-        let is_warning = notice.kept_original_for.is_some() || notice.persistent;
+        let is_warning = notice.kept_original.is_some() || notice.persistent;
         let item = if is_warning {
             ui::ToastItem::new(toast_id, ui::ToastTone::Warning, notice.text.clone())
                 .lifetime(ui::ToastLifetime::Persistent)
@@ -2006,10 +2010,10 @@ impl WorkspaceWindow {
             Some(destination) => {
                 self.checked_kept_notices
                     .insert(tab.to_owned(), destination.clone());
-                if let Some(profile) = session::profile(cx)
-                    && let Some(kept) = crate::store::kept_notices::find(&profile, &destination)
-                {
-                    self.add_kept_notice(destination, &kept, cx);
+                if let Some(profile) = session::profile(cx) {
+                    for kept in kept_notices::find(&profile, &destination) {
+                        self.add_kept_notice(kept, cx);
+                    }
                 }
             }
             None => {
@@ -2031,13 +2035,13 @@ impl WorkspaceWindow {
     fn dismiss_notice_by_id(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(index) = self.notices.iter().position(|notice| notice.id == id) {
             let removed = self.notices.remove(index);
-            if let Some(original) = removed.kept_original_for
+            if let Some(kept) = removed.kept_original
                 && let Some(profile) = session::profile(cx)
-                && let Err(error) = crate::store::kept_notices::forget(&profile, &original)
+                && let Err(error) = kept_notices::forget(&profile, &kept)
             {
                 stderr_line!(
                     "evb-viewer-next: could not forget kept-original notice for {}: {error}",
-                    original.display()
+                    kept.original.display()
                 );
             }
         }
@@ -2054,12 +2058,19 @@ impl WorkspaceWindow {
         self.add_notices(vec![text], cx);
     }
 
-    fn persistent_notice(&mut self, key: &'static str, file: &str, cx: &mut Context<Self>) {
+    fn persistent_notice(
+        &mut self,
+        key: &'static str,
+        file: &str,
+        place: &Path,
+        cx: &mut Context<Self>,
+    ) {
         let text = cx
             .global::<Settings>()
             .active
             .strings
             .text(key)
+            .replace("{path}", &place.to_string_lossy())
             .replace("{fileName}", file);
         self.add_persistent_notices(vec![text], cx);
     }
@@ -2070,7 +2081,12 @@ impl WorkspaceWindow {
                 .file_name
                 .or(document.source_ref)
                 .unwrap_or_default();
-            self.persistent_notice("errors.workspace.documentNotReopenedDescription", &name, cx);
+            self.persistent_notice(
+                "errors.workspace.documentNotReopenedDescription",
+                &name,
+                Path::new(""),
+                cx,
+            );
         }
     }
 

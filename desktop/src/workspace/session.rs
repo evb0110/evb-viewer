@@ -1224,14 +1224,12 @@ pub fn add_error_notice(notice: String, detail: Option<String>, cx: &mut App) {
 }
 
 /// Surfaces a dismissible kept-original notice in the front workspace window (ED-24).
-pub fn add_kept_notice(original: PathBuf, kept: PathBuf, cx: &mut App) {
+pub fn add_kept_notice(notice: crate::store::kept_notices::KeptOriginal, cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
     if let Some(handle) = front(cx) {
-        let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.add_kept_notice(original, &kept, cx)
-        });
+        let _ = handle.update(cx, |workspace, _, cx| workspace.add_kept_notice(notice, cx));
     }
 }
 
@@ -1726,7 +1724,7 @@ struct Restore {
     claim: Claim,
     recovered: BTreeMap<String, Result<Recovered, Unrecovered>>,
     /// Kept-original copies produced while settling interrupted publishes at startup (ED-24).
-    kept_originals: Vec<(PathBuf, PathBuf)>,
+    kept_originals: Vec<crate::store::kept_notices::KeptOriginal>,
 }
 
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
@@ -2045,14 +2043,13 @@ pub async fn start(
     if !startup_notices.is_empty() || !kept_originals.is_empty() {
         let shown = cx.update(|cx| {
             let profile = profile(cx);
-            for (original, kept) in &kept_originals {
+            for notice in &kept_originals {
                 if let Some(profile) = &profile
-                    && let Err(error) =
-                        crate::store::kept_notices::remember(profile, original, kept)
+                    && let Err(error) = crate::store::kept_notices::remember(profile, notice)
                 {
                     stderr_line!(
                         "evb-viewer-next: could not persist kept-original notice for {}: {error}",
-                        original.display()
+                        notice.original.display()
                     );
                 }
             }
@@ -2062,8 +2059,8 @@ pub async fn start(
                         if !startup_notices.is_empty() {
                             workspace.add_persistent_notices(startup_notices, cx);
                         }
-                        for (original, kept) in kept_originals {
-                            workspace.add_kept_notice(original, &kept, cx);
+                        for notice in kept_originals {
+                            workspace.add_kept_notice(notice, cx);
                         }
                     })
                     .is_ok()
@@ -2165,12 +2162,18 @@ fn restore_windows(
     let mut lost = false;
     let mut notices = BTreeMap::new();
     for (directory, result) in recovered {
+        let place = checkpoint::kept_work(checkpoints.store.root(), &directory);
         match result {
             Ok(recovered) => {
                 if recovered.edits.changed_since_crash() {
                     notices.insert(
                         directory.clone(),
-                        "errors.workspace.changedWhileClosedDescription",
+                        ("errors.workspace.changedWhileClosedDescription", place),
+                    );
+                } else if recovered.edits.on_earlier_version() {
+                    notices.insert(
+                        directory.clone(),
+                        ("errors.workspace.earlierVersionShownDescription", place),
                     );
                 }
                 let document =
@@ -2186,10 +2189,15 @@ fn restore_windows(
                 lost = true;
                 notices.insert(
                     directory,
-                    match error {
-                        Unrecovered::OtherPages => "errors.workspace.changesDoNotFitDescription",
-                        Unrecovered::Failed(_) => "errors.workspace.workingCopyLostDescription",
-                    },
+                    (
+                        match error {
+                            Unrecovered::OtherPages => {
+                                "errors.workspace.changesDoNotFitDescription"
+                            }
+                            Unrecovered::Failed(_) => "errors.workspace.workingCopyLostDescription",
+                        },
+                        place,
+                    ),
                 );
             }
         }

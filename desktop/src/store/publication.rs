@@ -91,6 +91,43 @@ impl Original {
     }
 }
 
+/// What the file at a destination is to the version `baseline` names, after a time in which nobody watched it.
+#[derive(Debug, PartialEq)]
+pub enum Destination {
+    /// That version, under this fact.
+    Same(String),
+    /// Its size and time under other file numbers, and nothing is known of its bytes: too little to
+    /// replace the file on.
+    Unproven,
+    /// Another version. So is one whose size or time differs while nothing is known of the bytes.
+    Other,
+    Missing,
+}
+
+/// Judges the file at `path` by what was known of the baseline's bytes before: the content its witness
+/// carries, or `original`. Only `Same` allows naming the baseline anew. Reads the whole file where the
+/// metadata does not settle it.
+pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Result<Destination> {
+    let Some(fact) = witness::path_fact(path)? else {
+        return Ok(Destination::Missing);
+    };
+    if witness::same(Some(&fact), Some(baseline)) {
+        return Ok(Destination::Same(fact));
+    }
+    let Some(known) = Original::of_version(Some(baseline)).or(original) else {
+        return Ok(if witness::same_version(Some(&fact), Some(baseline)) {
+            Destination::Unproven
+        } else {
+            Destination::Other
+        });
+    };
+    // The bytes just read are those of `fact` only if nothing changed the file meanwhile.
+    if known.is_at(path) && witness::path_fact(path)?.as_deref() == Some(&*fact) {
+        return Ok(Destination::Same(fact));
+    }
+    Ok(Destination::Other)
+}
+
 /// Adds the content of the file at `destination` to the version the caller approved, while it is that
 /// version. The publish record then carries what a crash recovery needs to know the file by. An `approval`
 /// the file has left since, even with its size and time as they were, stays one that matches no file.
@@ -277,12 +314,12 @@ pub struct Settled {
 /// `original` is what the document knows of the bytes there before, unless the record names them itself.
 /// `expected` verifies the pending revision's bytes where a rename renumbers files. Errors while the
 /// destination cannot be read, so the record stays for later.
-/// `discard`: the reader gave up a Save reported as failed, so the version it replaced is never removed.
+/// The version a Save reported as failed replaced is never removed, nor any with `keep_replaced`.
 pub fn settle(
     record: &PendingPublish,
     baseline: Option<&str>,
     original: Option<&Original>,
-    discard: bool,
+    keep_replaced: bool,
     expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)>,
 ) -> io::Result<Settled> {
     let recorded = Original::of_version(record.baseline.as_deref());
@@ -338,9 +375,8 @@ pub fn settle(
         }
     }
     let installed = witness::same(after.as_deref(), published) || renumbered_content.is_some();
-    if let Some(kept) =
-        settle_displaced(destination, baseline, installed && !discard, original, None)?
-    {
+    let may_remove = installed && !keep_replaced && !record.is_reported_failed();
+    if let Some(kept) = settle_displaced(destination, baseline, may_remove, original, None)? {
         kept_originals.push(kept);
     }
     let last = witness::path_fact(destination)?;
@@ -399,18 +435,21 @@ fn check_staged(source: &Source<'_>, temp: &Path, fact: &str) -> io::Result<()> 
 }
 
 /// Publishes `source` after checking the destination state approved by the caller. `original` is what the
-/// document knows of the bytes there; without it the content in `expected` counts.
+/// document knows of the bytes there; without it the content in `expected` counts. `kept_originals` gets the
+/// versions an interrupted or failed Save replaced, which stay beside the file whatever comes next.
 pub fn publish(
     destination: &Path,
     source: Source<'_>,
     expected: &Expected,
     original: Option<&Original>,
     journal: Journal<'_>,
+    kept_originals: &mut Vec<PathBuf>,
 ) -> Result<Outcome, StoreError> {
     let _lock = lease::lock_destination(destination);
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
-    settle_displaced(destination, expected.version(), true, original, None)?;
+    // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
+    kept_originals.extend(settle_displaced(destination, None, false, None, None)?);
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
     if !expected.matches(existing.as_deref()) {
@@ -493,13 +532,17 @@ pub fn publish(
             _ => Outcome::Conflict { kept_original },
         })
     })();
-    // A failure between the two moves left no file under this name: put the old one back now. What cannot be
-    // moved stays recorded for `settle`.
-    if result.is_err()
-        && replace::inspect(destination) == PathState::Missing
-        && let Err(error) = settle_displaced(destination, None, false, None, None)
-    {
-        stderr_line!("evb-viewer-next: cannot put back a file a failed Save moved aside: {error}");
+    // The caller hears that this Save failed, so the version it moved aside gets a name of its own now: a
+    // later start takes the new bytes for saved. What cannot be moved stays for `settle`.
+    if result.is_err() {
+        match settle_displaced(destination, None, false, None, None) {
+            Ok(kept) => kept_originals.extend(kept),
+            Err(error) => {
+                stderr_line!(
+                    "evb-viewer-next: cannot put back a file a failed Save moved aside: {error}"
+                );
+            }
+        }
     }
     // What is left at the staging name, a displaced version or a copy that cannot be removed now, stays for
     // `settle`: the caller keeps its record while there is something.
