@@ -1,0 +1,19 @@
+desktop/src/ui/toast.rs
+  s_2eb03e3b5e2528::t_2080a066326ff6 1641
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "667ff062f771af77398073667407ec857e1d165e",
+  "prompts": {},
+  "sessions": {
+    "s_2eb03e3b5e2528": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ce531cf9-a123-421b-a1b0-39f85fb334e4",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
