@@ -1,5 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { isRecord } from '@contracts/runtimeGuards';
+import { isPluralMessage } from '@i18n-core';
 
 interface IToken {
     value: string;
@@ -496,6 +498,33 @@ export function checkDesktopLocaleSource(file: string, source: string, keys: Rea
     }
     return [...errors];
 }
+export function collectLeafPaths(node: unknown, prefix = ''): string[] {
+    if (!isRecord(node)) {
+        throw new Error(`Expected object at "${prefix || '<root>'}"`);
+    }
+
+    const paths: string[] = [];
+
+    for (const key of Object.keys(node).sort()) {
+        const value = node[key];
+        const dottedPath = prefix ? `${prefix}.${key}` : key;
+
+        if (typeof value === 'string' || isPluralMessage(value)) {
+            paths.push(dottedPath);
+            continue;
+        }
+
+        if (isRecord(value)) {
+            paths.push(...collectLeafPaths(value, dottedPath));
+            continue;
+        }
+
+        throw new Error(`Unexpected value at "${dottedPath}"; expected string or object`);
+    }
+
+    return paths;
+}
+
 export function checkDesktopLocaleTree(root: string, keys: ReadonlySet<string>): string[] {
     const errors: string[] = [];
     const walk = (dir: string) => {

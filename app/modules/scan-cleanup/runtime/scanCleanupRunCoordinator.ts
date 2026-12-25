@@ -247,10 +247,18 @@ export function reportScanCleanupRunError(
 export function resolveScanCleanupProcessedPages(
     state: TScanCleanupJobState | null,
     ownerDocumentRef: string | null,
+    ownerDocumentRevision: string | null,
     sourceDocumentRef: string | null,
+    sourceDocumentRevision: string | null,
     totalPages: number,
 ): ReadonlySet<number> {
-    if (!state || !sourceDocumentRef || ownerDocumentRef !== sourceDocumentRef || !isLiveScanCleanupJobState(state)) {
+    if (
+        !state ||
+        !sourceDocumentRef ||
+        ownerDocumentRef !== sourceDocumentRef ||
+        ownerDocumentRevision !== sourceDocumentRevision ||
+        !isLiveScanCleanupJobState(state)
+    ) {
         return new Set();
     }
     // A truncated progress list is still the only source of page identity.
@@ -1010,11 +1018,22 @@ export function beginScanCleanupAttempt() {
 
 export function startScanCleanup(request: IScanCleanupStartRequest): Promise<TScanCleanupRendererStartResult> {
     if (scanCleanupRun.inFlight) {
-        if (startRequestPromise) {
-            return startRequestPromise;
-        }
-        if (activeStartResult) {
-            return Promise.resolve(activeStartResult);
+        const current = pendingStart ?? {
+            ownerId: scanCleanupRun.ownerId,
+            documentRevision: scanCleanupRun.ownerDocumentRevision,
+            sourcePdfPath: scanCleanupRun.ownerDocumentRef,
+        };
+        if (
+            current.ownerId === request.ownerId &&
+            current.documentRevision === request.documentRevision &&
+            current.sourcePdfPath === request.sourcePdfPath
+        ) {
+            if (startRequestPromise) {
+                return startRequestPromise;
+            }
+            if (activeStartResult) {
+                return Promise.resolve(activeStartResult);
+            }
         }
         return Promise.resolve({
             started: false,

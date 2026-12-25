@@ -1485,7 +1485,8 @@ impl Viewer {
                     viewer.next_document += 1;
                     viewer.tab.pending_view = Some(view);
                     viewer.opened(viewer.next_document, Ok(opened), cx);
-                    if let (Some(pictures), Some(doc)) = (pictures, viewer.document.as_mut()) {
+                    if let (Some(mut pictures), Some(doc)) = (pictures, viewer.document.as_mut()) {
+                        pictures.reset_reads();
                         doc.pictures = pictures.into();
                     }
                     if let (Ok(None), Some(settling), Some(doc)) =

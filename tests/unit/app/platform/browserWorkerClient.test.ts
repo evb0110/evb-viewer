@@ -118,7 +118,13 @@ describe('BrowserWorkerClient', () => {
 
 describe('BrowserWorkerRequestOwner', () => {
     beforeEach(() => {
+        vi.useFakeTimers();
         FakeWorker.terminateCount = 0;
+    });
+
+    afterEach(() => {
+        vi.clearAllTimers();
+        vi.useRealTimers();
     });
 
     it('reuses a running idle worker before starting a new one', async () => {

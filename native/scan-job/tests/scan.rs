@@ -2098,6 +2098,27 @@ fn page_resolution_stays_independent_and_preserves_vector_text_without_enlarging
 
     let font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec();
 
+    // Fractional image placement and UserUnit must not round the unscaled DPI first.
+    let user_unit_stream = "q 143.9 0 0 143.9 0 0 cm /Im0 Do Q";
+    let user_unit_pdf = write_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Version /1.6 /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 143.9 143.9] /UserUnit 2 /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>".to_vec()),
+            (4, gray_img_obj(401, 401)),
+            (5, format!("<< /Length {} >>\nstream\n{user_unit_stream}\nendstream", user_unit_stream.len()).into_bytes()),
+        ], 1,
+    );
+    assert_eq!(
+        run_color(
+            "fractional-user-unit",
+            &user_unit_pdf,
+            serde_json::json!({})
+        )?,
+        vec![(400, 400)],
+        "200.64 unscaled DPI is 100.32 physical DPI, not 101",
+    );
+
     // 1. Partial 24-dpi illustration (2x2 in) + visible vector text on 4x5 in page -> 300 dpi (1200x1500).
     let partial_stream = "q 144 0 0 144 72 200 cm /Im0 Do Q\nBT /F1 8 Tf 0 0 0 rg 36 120 Td (Sharp vector text 247) Tj ET";
     let partial_pdf = write_pdf_objects(

@@ -511,6 +511,50 @@ async function exerciseDarkThemeCleanedPaper(page: Page) {
 
 describe('browser Scan Cleanup workspace', () => {
     it(
+        'changes the document margins without restarting detection',
+        async () => {
+            const context = await lifecycle.browser.newContext({ viewport: { width: 1280, height: 900 } });
+            try {
+                const page = await context.newPage();
+                await installProbe(page);
+                await openWorkspace(page, await createFixture(0.25));
+                await assertBrowserScope(page);
+                await waitForPixels(page, 1);
+                // Margins are paper around the picture, so the picture takes a
+                // smaller share of its page while its own pixels stay the same.
+                const pictureShare = () =>
+                    page.evaluate(() => {
+                        const frame = document.querySelector<HTMLElement>('.cleaned-outputs .uniform-canvas')!;
+                        return frame.querySelector('.placed-image')!.getBoundingClientRect().width / frame.getBoundingClientRect().width;
+                    });
+                const previous = await pictureShare();
+                const starts = () => page.evaluate(() => (Reflect.get(window, '__sc3bProbe') as IProbe).detectionStarts);
+                const initialStarts = await starts();
+                expect(initialStarts).toBeGreaterThan(0);
+                await page.locator('[data-settings-tab="document"]').click();
+                const linked = page.getByRole('switch', { name: 'Link margins', exact: true });
+                if ((await linked.getAttribute('aria-checked')) !== 'true') {
+                    await linked.click();
+                }
+                const margin = page.getByRole('spinbutton', { name: 'All sides (mm)', exact: true });
+                await margin.click();
+                await margin.press('ControlOrMeta+a');
+                await margin.press('1');
+                await margin.press('0');
+                await margin.press('Tab');
+                await expect.poll(() => margin.inputValue()).toBe('10');
+                await expect.poll(pictureShare).toBeLessThan(previous * 0.8);
+                await waitForPixels(page, 1);
+                await assertBrowserScope(page);
+                expect(await starts()).toBe(initialStarts);
+            } finally {
+                await context.close();
+            }
+        },
+        scanCleanupUiTimeoutMs,
+    );
+
+    it(
         'keeps compact cleanup progress and completion actions readable and reachable',
         async () => {
             const context = await lifecycle.browser.newContext({

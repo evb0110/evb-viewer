@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, ref } from 'vue';
 
 const mocks = vi.hoisted(() => ({ useEventListener: vi.fn() }));
@@ -32,7 +32,12 @@ describe('useTabDragReorder', () => {
         document.body.innerHTML = '';
     });
 
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
     it('keeps same-pane reorder and click suppression working with the fixed preview', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
         const handlers = new Map<string, (event: PointerEvent) => void>();
         mocks.useEventListener.mockImplementation((_target, event, handler) => {
             handlers.set(String(event), handler as (event: PointerEvent) => void);
@@ -92,6 +97,11 @@ describe('useTabDragReorder', () => {
         expect(secondTab.style.transform).toBe('');
         expect(document.body.querySelector('[data-tab-drag-preview="true"]')).toBeNull();
         expect(drag.shouldSuppressClick()).toBe(true);
+        const dragEndedAt = Date.now();
+        vi.setSystemTime(dragEndedAt + 299);
+        expect(drag.shouldSuppressClick()).toBe(true);
+        vi.setSystemTime(dragEndedAt + 300);
+        expect(drag.shouldSuppressClick()).toBe(false);
         app.unmount();
     });
 
