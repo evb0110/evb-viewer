@@ -23,7 +23,10 @@ use super::{
     usage,
 };
 use crate::{field::Field, shell::settings::Settings};
-use futures::{StreamExt, channel::mpsc};
+use futures::{
+    StreamExt,
+    channel::{mpsc, oneshot},
+};
 use gpui::{App, Entity, FocusHandle, Global, ScrollHandle};
 use std::{
     collections::{HashMap, HashSet},
@@ -86,10 +89,18 @@ pub struct Assistant {
     /// The instance the user chose last, which a new tab starts with.
     pub selected: Option<String>,
     /// Whether each secret field of an instance has a usable value, read
-    /// when the panel opens or a selection changes, never per frame.
+    /// when the panel opens or a selection changes, never per frame. A field
+    /// that is missing here is not read yet.
     pub secrets: HashMap<String, Vec<(String, secrets::Secret)>>,
     /// The same for the launch arguments of an instance that keeps them secret.
     pub launch_args: HashMap<String, secrets::Secret>,
+    keyring: mpsc::UnboundedSender<KeyringJob>,
+    /// The instances with a read that has not started.
+    reading: HashSet<String>,
+    /// How often the credential service kept a value that should go.
+    pub unremoved: u64,
+    #[cfg(test)]
+    pub test_keyring: Option<Arc<secrets::double::Memory>>,
     /// Ephemeral, like the provider sessions. Never written to a checkpoint.
     pub panels: HashMap<DocumentTab, Panel>,
     pub catalogs: HashMap<String, Catalog>,
@@ -120,6 +131,26 @@ pub struct Assistant {
 }
 
 impl Assistant {
+    fn instance(&self, id: &str) -> Option<&Instance> {
+        self.instances.iter().flatten().find(|i| i.id == id)
+    }
+
+    /// Drops what was read of the fields that are secret no more. True if the instance has others.
+    fn forget_dropped(&mut self, id: &str) -> bool {
+        let instance = self.instances.iter().flatten().find(|i| i.id == id);
+        let secret = |name: &str| {
+            instance.is_some_and(|i| i.environment.iter().any(|e| e.secret && e.name == name))
+        };
+        if let Some(read) = self.secrets.get_mut(id) {
+            read.retain(|(name, _)| secret(name));
+        }
+        let arguments = instance.is_some_and(|i| i.launch_args_secret);
+        if !arguments {
+            self.launch_args.remove(id);
+        }
+        arguments || instance.is_some_and(|i| i.environment.iter().any(|e| e.secret))
+    }
+
     fn var(&self, name: &str) -> Option<String> {
         self.shell.inherited(name)?.to_str().map(str::to_owned)
     }
@@ -280,6 +311,8 @@ pub fn install_with(
         }
     })
     .detach();
+    let (keyring, keyring_jobs) = mpsc::unbounded();
+    start_keyring(keyring_jobs, cx);
     super::panel::bind(cx);
     let stored_prefs = profile
         .as_deref()
@@ -309,6 +342,11 @@ pub fn install_with(
         selected: None,
         secrets: HashMap::new(),
         launch_args: HashMap::new(),
+        keyring,
+        reading: HashSet::new(),
+        unremoved: 0,
+        #[cfg(test)]
+        test_keyring: None,
         panels: HashMap::new(),
         applied: (false, false),
         started: false,
@@ -764,32 +802,66 @@ pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
     refresh_secrets(&id, cx);
 }
 
-/// Reads one instance's secret fields from the credential service.
-pub fn refresh_secrets(instance: &str, cx: &mut App) {
+/// Work for the credential service. It can wait for a password or hang, so it never runs on the UI
+/// thread; one at a time and in order, so a read sees every earlier write.
+enum KeyringJob {
+    /// The secret fields of an instance, as it is when the read starts.
+    Read(String),
+    Run(KeyringWork),
+}
+
+type KeyringWork = Box<dyn FnOnce(&secrets::Store) -> Landing + Send>;
+
+/// What the UI thread does with the answer.
+type Landing = Box<dyn FnOnce(&mut App) + Send>;
+
+fn start_keyring(mut jobs: mpsc::UnboundedReceiver<KeyringJob>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while let Some(job) = jobs.next().await {
+            let Some((store, work)) = cx.update(|cx| keyring_work(job, cx)) else {
+                continue;
+            };
+            let land = cx
+                .background_executor()
+                .spawn(async move { work(&store) })
+                .await;
+            cx.update(|cx| land(cx));
+        }
+    })
+    .detach();
+}
+
+fn keyring_work(job: KeyringJob, cx: &mut App) -> Option<(secrets::Store, KeyringWork)> {
     let assistant = cx.global_mut::<Assistant>();
-    let Some(profile) = assistant.profile.clone() else {
-        return;
-    };
-    let Some(instance) = assistant
-        .instances
-        .as_ref()
-        .and_then(|all| all.iter().find(|i| i.id == instance))
-    else {
-        return;
-    };
+    let profile = assistant.profile.clone()?;
+    #[cfg(not(test))]
     let store = store(&profile);
-    let secrets = instance
+    #[cfg(test)]
+    let store = match &assistant.test_keyring {
+        Some(memory) => secrets::Store::open(&profile, Box::new(memory.clone())),
+        None => store(&profile),
+    };
+    let work: KeyringWork = match job {
+        KeyringJob::Run(work) => work,
+        KeyringJob::Read(id) => {
+            assistant.reading.remove(&id);
+            let instance = assistant.instance(&id)?.clone();
+            Box::new(move |store: &secrets::Store| read_secrets(store, instance))
+        }
+    };
+    Some((store, work))
+}
+
+fn read_secrets(store: &secrets::Store, instance: Instance) -> Landing {
+    let variables: Vec<_> = instance
         .environment
         .iter()
         .filter(|e| e.secret)
         .map(|e| {
+            let field = providers::store::env_field(&e.name);
             (
                 e.name.clone(),
-                store.get(
-                    &instance.id,
-                    &providers::store::env_field(&e.name),
-                    e.legacy_blob,
-                ),
+                store.get(&instance.id, &field, e.legacy_blob),
             )
         })
         .collect();
@@ -800,57 +872,182 @@ pub fn refresh_secrets(instance: &str, cx: &mut App) {
             instance.launch_args_blob,
         )
     });
-    match arguments {
-        Some(secret) => assistant.launch_args.insert(instance.id.clone(), secret),
-        None => assistant.launch_args.remove(&instance.id),
-    };
-    assistant.secrets.insert(instance.id.clone(), secrets);
+    Box::new(move |cx| {
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.secrets.insert(instance.id.clone(), variables);
+        if let Some(arguments) = arguments {
+            assistant.launch_args.insert(instance.id.clone(), arguments);
+        }
+        assistant.forget_dropped(&instance.id);
+        cx.refresh_windows();
+    })
+}
+
+/// Reads one instance's secret fields from the credential service again. What was read before stays
+/// until the answer, and a field without an entry is not read yet.
+pub fn refresh_secrets(instance: &str, cx: &mut App) {
+    let assistant = cx.global_mut::<Assistant>();
+    if assistant.profile.is_none() {
+        return;
+    }
+    if assistant.forget_dropped(instance) && assistant.reading.insert(instance.to_owned()) {
+        let _ = assistant
+            .keyring
+            .unbounded_send(KeyringJob::Read(instance.to_owned()));
+    }
+}
+
+/// The answer to a change that waits for the credential service.
+pub type Saved = oneshot::Receiver<Result<(), Refused>>;
+
+fn answered(result: Result<(), Refused>) -> Saved {
+    let (tell, told) = oneshot::channel();
+    let _ = tell.send(result);
+    told
+}
+
+fn queue(work: KeyringWork, cx: &App) {
+    let _ = cx
+        .global::<Assistant>()
+        .keyring
+        .unbounded_send(KeyringJob::Run(work));
+}
+
+/// Removes values the file does not name any more. A value the service keeps cannot be used, but the
+/// user has to know about it.
+fn clean_up(
+    remove: impl FnOnce(&secrets::Store) -> Result<(), Refused> + Send + 'static,
+    cx: &App,
+) {
+    queue(
+        Box::new(move |store| {
+            let result = remove(store);
+            Box::new(move |cx| {
+                if result.is_err() {
+                    cx.global_mut::<Assistant>().unremoved += 1;
+                    cx.refresh_windows();
+                }
+            })
+        }),
+        cx,
+    );
 }
 
 /// Stores a value for a secret variable: explicit reauthorization. As with
 /// any change of what it was started with, the instance's processes stop.
-pub fn store_secret(instance: &str, name: &str, value: &str, cx: &mut App) -> Result<(), Refused> {
+pub fn store_secret(instance: &str, name: &str, value: &str, cx: &mut App) -> Saved {
     let values = vec![(providers::store::env_field(name), value.to_owned())];
-    edit_instance(instance, values, |_| {}, cx)
+    store_values(instance, values, |_| {}, cx)
 }
 
 /// Deletes the value of a secret variable: it stays revoked until a new one
 /// is stored.
-pub fn revoke_secret(instance: &str, name: &str, cx: &mut App) -> Result<(), Refused> {
-    let Some(profile) = cx.global::<Assistant>().profile.clone() else {
-        return Ok(());
-    };
-    let result = store(&profile).revoke(instance, &providers::store::env_field(name));
-    saved(instance, true, result.map_err(Into::into), cx)
+pub fn revoke_secret(instance: &str, name: &str, cx: &mut App) -> Saved {
+    let (id, field) = (instance.to_owned(), providers::store::env_field(name));
+    let (tell, told) = oneshot::channel();
+    queue(
+        Box::new(move |store| {
+            let result = store.revoke(&id, &field).map_err(Refused::from);
+            Box::new(move |cx| {
+                let _ = tell.send(saved(&id, true, result, cx));
+            })
+        }),
+        cx,
+    );
+    told
 }
 
-/// Changes one instance in Next's own `providers.json`; `values` are new
-/// values of its secret fields.
+/// Changes one instance in Next's own `providers.json`, at once. New values of its secret fields go
+/// through `store_values`.
 pub fn edit_instance(
     id: &str,
-    values: Values,
     change: impl FnOnce(&mut Instance),
     cx: &mut App,
 ) -> Result<(), Refused> {
     let Some(profile) = cx.global::<Assistant>().profile.clone() else {
         return Ok(());
     };
-    let result = providers::store::edit(&profile, &store(&profile), id, &values, change);
-    let restart = match &result {
-        Ok((before, after)) => !values.is_empty() || !before.starts_like(after),
-        Err(refused) => *refused == Refused::SecretNotRemoved,
+    let (restart, result) = put_edit(&profile, id, change, cx);
+    saved(id, restart, result, cx)
+}
+
+/// Whether the instance now starts differently, and the outcome.
+fn put_edit(
+    profile: &std::path::Path,
+    id: &str,
+    change: impl FnOnce(&mut Instance),
+    cx: &App,
+) -> (bool, Result<(), Refused>) {
+    match providers::store::put_edit(profile, id, change) {
+        Ok((before, after)) => {
+            let dropped = providers::store::dropped_fields(&before, &after);
+            if !dropped.is_empty() {
+                let id = id.to_owned();
+                clean_up(
+                    move |store| providers::store::revoke_fields(store, &id, &dropped),
+                    cx,
+                );
+            }
+            (!before.starts_like(&after), Ok(()))
+        }
+        Err(refused) => (false, Err(refused)),
+    }
+}
+
+/// Stores new `values` of an instance's secret fields, then makes `change` in the file. `change` runs
+/// on the instance as the file has it by then, and once before to be checked.
+pub fn store_values(
+    id: &str,
+    values: Values,
+    change: impl Fn(&mut Instance) + Send + 'static,
+    cx: &mut App,
+) -> Saved {
+    let Some(profile) = cx.global::<Assistant>().profile.clone() else {
+        return answered(Ok(()));
     };
-    saved(id, restart, result.map(|_| ()), cx)
+    if let Err(refused) = providers::store::check_edit(&profile, id, &change) {
+        return answered(saved(id, false, Err(refused), cx));
+    }
+    let id = id.to_owned();
+    let (tell, told) = oneshot::channel();
+    queue(
+        Box::new(move |store| {
+            let stored = providers::store::set_values(store, &id, &values);
+            Box::new(move |cx| {
+                let result = stored.and_then(|()| put_edit(&profile, &id, change, cx).1);
+                let _ = tell.send(saved(&id, result.is_ok(), result, cx));
+            })
+        }),
+        cx,
+    );
+    told
 }
 
 /// Adds an instance.
-pub fn add_instance(instance: Instance, values: Values, cx: &mut App) -> Result<(), Refused> {
+pub fn add_instance(instance: Instance, values: Values, cx: &mut App) -> Saved {
     let Some(profile) = cx.global::<Assistant>().profile.clone() else {
-        return Ok(());
+        return answered(Ok(()));
     };
-    let id = instance.id.clone();
-    let result = providers::store::add(&profile, &store(&profile), instance, &values);
-    saved(&id, true, result, cx)
+    if let Err(refused) = providers::store::check_add(&profile, instance.clone()) {
+        return answered(saved(&instance.id, false, Err(refused), cx));
+    }
+    let (tell, told) = oneshot::channel();
+    queue(
+        Box::new(move |store| {
+            // An id used before starts without the values of its last owner.
+            let stored = store
+                .forget(&instance.id)
+                .map_err(Refused::from)
+                .and_then(|()| providers::store::set_values(store, &instance.id, &values));
+            Box::new(move |cx| {
+                let id = instance.id.clone();
+                let result = stored.and_then(|()| providers::store::put_add(&profile, instance));
+                let _ = tell.send(saved(&id, true, result, cx));
+            })
+        }),
+        cx,
+    );
+    told
 }
 
 /// Deletes an instance with its secrets, or resets a default slot.
@@ -858,7 +1055,11 @@ pub fn remove_instance(id: &str, cx: &mut App) -> Result<(), Refused> {
     let Some(profile) = cx.global::<Assistant>().profile.clone() else {
         return Ok(());
     };
-    let result = providers::store::remove(&profile, &store(&profile), id);
+    let result = providers::store::put_remove(&profile, id);
+    if result.is_ok() {
+        let id = id.to_owned();
+        clean_up(move |store| store.forget(&id).map_err(Refused::from), cx);
+    }
     saved(id, true, result, cx)
 }
 
@@ -874,12 +1075,7 @@ fn saved(
     load_instances(cx);
     refresh_secrets(id, cx);
     let assistant = cx.global_mut::<Assistant>();
-    let instance = assistant
-        .instances
-        .iter()
-        .flatten()
-        .find(|i| i.id == id)
-        .cloned();
+    let instance = assistant.instance(id).cloned();
     if restart {
         assistant.catalogs.remove(id);
         assistant.probes.remove(id);

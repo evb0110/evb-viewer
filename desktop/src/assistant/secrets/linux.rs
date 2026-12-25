@@ -34,6 +34,9 @@ fn failed(error: zbus::Error) -> Failure {
         zbus::Error::MethodError(name, ..) if name.as_str().ends_with("ServiceUnknown") => {
             Failure::Unavailable("no Secret Service is running".into())
         }
+        zbus::Error::InputOutput(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            Failure::Unavailable("the keyring does not answer".into())
+        }
         zbus::Error::InputOutput(_) | zbus::Error::Address(_) => {
             Failure::Unavailable("no session D-Bus".into())
         }
@@ -48,7 +51,13 @@ struct Session {
 
 impl Session {
     async fn open() -> Result<Self, Failure> {
-        let connection = Connection::session().await.map_err(failed)?;
+        // Without a limit a service that hangs would hold the thread of all calls for good.
+        let connection = zbus::connection::Builder::session()
+            .map_err(failed)?
+            .method_timeout(super::limited::LIMIT)
+            .build()
+            .await
+            .map_err(failed)?;
         let reply = connection
             .call_method(
                 Some(NAME),
