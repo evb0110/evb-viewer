@@ -1,0 +1,19 @@
+tests/unit/scripts/runDesktopEngineTests.test.ts
+  s_c29b48bae10cc0::t_07b3c4a990f283 63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "fdca2362e0c81b61adf29a025f819e13953c1a7e",
+  "prompts": {},
+  "sessions": {
+    "s_c29b48bae10cc0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "53deb938-0bee-4237-b557-2606d2268b7a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
