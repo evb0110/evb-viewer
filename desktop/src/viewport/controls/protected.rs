@@ -596,9 +596,14 @@ impl Viewer {
             let shared = shared.read(cx);
             !matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed()
         });
-        // The question before a close can have said already that this run stops. Save As asks when the
-        // file is chosen (`publish_with_receipt`), so a cancelled picker leaves the run alone.
-        if writes && !matches!(saving, Saving::SaveAs) && self.save_stops_unnamed_ocr(cx) {
+        // The question before a close can have said already that this run stops. Where a file is picked,
+        // `publish_with_receipt` asks once it is chosen, so a cancelled picker leaves the run alone.
+        let picks = match saving {
+            Saving::Save => self.save_picks_a_file(cx),
+            Saving::SaveAs => true,
+            Saving::Repair => false,
+        };
+        if writes && !picks && self.save_stops_unnamed_ocr(cx) {
             self.controls.after_ocr = Some(AfterOcr::Save(saving, receipt));
             return self.show_stop_ocr(window, cx);
         }
