@@ -429,7 +429,7 @@ impl Document {
     ) -> Result<BTreeMap<String, String>> {
         let mut values = BTreeMap::new();
         for (id, raw) in &self.shared_metadata {
-            merge_annotation(&mut values, id, raw)?;
+            merge_annotation(&mut values, id, raw);
         }
         if self.source.is_none() {
             if let Some(file) = self.files.iter().find(|f| f.kind == "shared-anno") {
@@ -439,7 +439,7 @@ impl Document {
                     return Err(Error::Invalid("Invalid shared annotation"));
                 }
                 for chunk in form.chunks {
-                    merge_annotation(&mut values, &chunk.id, chunk.data)?;
+                    merge_annotation(&mut values, &chunk.id, chunk.data);
                 }
             }
         }
@@ -447,7 +447,7 @@ impl Document {
             let page = self.page(1, read)?;
             for id in [b"METa", b"METz", b"ANTa", b"ANTz"] {
                 for raw in page.all_chunks(id) {
-                    merge_annotation(&mut values, id, raw)?;
+                    merge_annotation(&mut values, id, raw);
                 }
             }
         }
@@ -455,18 +455,21 @@ impl Document {
     }
 }
 
-fn merge_annotation(values: &mut BTreeMap<String, String>, id: &[u8; 4], raw: &[u8]) -> Result<()> {
+/// Title, author and the like never stop a conversion: a chunk that cannot be unpacked says nothing.
+fn merge_annotation(values: &mut BTreeMap<String, String>, id: &[u8; 4], raw: &[u8]) {
     let decoded;
     let payload = match id {
         b"ANTa" | b"METa" => raw,
         b"ANTz" | b"METz" => {
-            decoded = bzz_decode(raw)?;
+            let Ok(unpacked) = bzz_decode(raw) else {
+                return;
+            };
+            decoded = unpacked;
             &decoded
         }
-        _ => return Ok(()),
+        _ => return,
     };
     merge_metadata(values, payload);
-    Ok(())
 }
 
 fn decode_lenient_text(bytes: &[u8]) -> String {
