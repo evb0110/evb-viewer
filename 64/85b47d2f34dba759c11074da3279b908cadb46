@@ -1,0 +1,28 @@
+desktop/scripts/windows/stable.nsh
+  s_e99045235de072::t_b9ad3f4376e399 18
+pnpm-lock.yaml
+  ai_agent 94,9080,9681,9750,9759
+patches/app-builder-lib@26.15.3.patch
+  s_e99045235de072::t_e3e32e72bf6b5d 52,55,60-64,68-78,80,83-84,87-88,91-101,105-106,110,113
+desktop/scripts/package.test.mjs
+  s_e99045235de072::t_b10328c1abe7c4 105-106,111,115-208
+build/installer.nsh
+  s_e99045235de072::t_e3e32e72bf6b5d 202-209,223-226,244-247
+  s_e99045235de072::t_b9ad3f4376e399 35-43,49-58,75-95,98-105,109-112,116-172,174-201,211,213-222,227-241,251-257,261-298,300-342,345-346,348-350,352-356,358-361,363-366,368-375,377-383,386-421,428
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "6485b47d2f34dba759c11074da3279b908cadb46",
+  "prompts": {},
+  "sessions": {
+    "s_e99045235de072": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "08889cb6-3913-45bf-b46a-861fb2698c5a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
