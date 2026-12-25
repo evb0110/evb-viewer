@@ -2776,8 +2776,13 @@ impl Viewer {
             // Match Stable (`usePageShortcuts.ts`): when a toolbar button has
             // keyboard focus from Tab (or Escape returning to the trigger),
             // PageDown/PageUp/Home/End still turn pages while Space and Enter
-            // press the focused button.
+            // press the focused button. So do the keys a bookmark or search
+            // list leaves alone after a click in it.
             let modifiers = event.keystroke.modifiers;
+            let in_list = self.tab.sidebar.as_ref().is_some_and(|sidebar| {
+                sidebar.focuses.outline.is_focused(window)
+                    || sidebar.focuses.list.is_focused(window)
+            });
             if self.document.is_some()
                 && !self.editor.composing()
                 && !self.controls.entering_page()
@@ -2789,7 +2794,7 @@ impl Viewer {
                 && !self.is_task_manager_page()
                 && !modifiers.modified()
                 && !event.prefer_character_input
-                && self.controls.toolbar_focus.contains_focused(window, cx)
+                && (in_list || self.controls.toolbar_focus.contains_focused(window, cx))
             {
                 let key = event.keystroke.key.as_str();
                 match key {

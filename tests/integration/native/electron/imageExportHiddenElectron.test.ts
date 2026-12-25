@@ -14,7 +14,7 @@ import {
     sanitizeElectronLaunchEnv,
 } from '@scripts/electron-run/electronRunLaunchConfig';
 
-const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
+const REPO_ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const RASTER_FIXTURES_DIR = join(REPO_ROOT, 'tests', 'fixtures', 'pdf-raster');
 
 type THarnessMode = 'ipc-dialog' | 'resilience-tiff-split';
