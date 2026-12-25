@@ -97,6 +97,7 @@ gpui_platform_linux = { version = "=0.3.0", default-features = false }
 # The versions GPUI's Linux platform already links, for the print portal.
 raw-window-handle = "0.6"
 futures-lite = "2"
+async-io = "2"
 zbus = { version = "5", default-features = false, features = ["async-io"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
