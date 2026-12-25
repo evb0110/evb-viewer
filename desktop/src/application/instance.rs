@@ -141,10 +141,28 @@ impl Instance {
         self.predecessor.as_ref().and(self.ready.parent())
     }
 
+    /// None if the running app took the files, or the user chose to quit.
     pub(super) fn claim(
         profile: &Path,
         paths: &[PathBuf],
+        sender: Sender<Activation>,
+    ) -> io::Result<Option<Self>> {
+        let installed = crate::version::product_name() != crate::version::NEXT_NAME;
+        Self::claim_as(
+            profile,
+            paths,
+            sender,
+            installed,
+            &super::startup::open_anyway,
+        )
+    }
+
+    fn claim_as(
+        profile: &Path,
+        paths: &[PathBuf],
         mut sender: Sender<Activation>,
+        installed: bool,
+        open_anyway: &dyn Fn(Option<&str>) -> bool,
     ) -> io::Result<Option<Self>> {
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -181,8 +199,12 @@ impl Instance {
         let listener = UnixListener::bind(&owner.endpoint)?;
         // The native instance lock serializes native launches. Installed builds
         // must also exclude the outgoing client before loading any settings.
-        if crate::version::product_name() != crate::version::NEXT_NAME {
-            owner.predecessor = Some(predecessor::claim(profile, &owner.endpoint)?);
+        if installed {
+            let claim = predecessor::claim(profile, &owner.endpoint, open_anyway)?;
+            if claim.is_none() {
+                return Ok(None);
+            }
+            owner.predecessor = claim;
         }
         fsio::write_atomic(&owner.ready, id.as_bytes())?;
         thread::Builder::new()
@@ -288,6 +310,32 @@ mod tests {
             assert!(rx.try_recv().is_err(), "{payload}");
         }
         drop(first);
+        fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn two_starts_at_once_after_a_power_cut_give_one_owner_and_one_activation() {
+        let profile = crate::store::testing::scratch("instance-power-cut");
+        for _ in 0..10 {
+            #[cfg(windows)]
+            fs::write(profile.join("lockfile"), b"").unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("former-name-1", profile.join("SingletonLock")).unwrap();
+            let (tx, mut rx) = mpsc::channel(2);
+            let together = std::sync::Barrier::new(2);
+            let start = |tx| {
+                together.wait();
+                Instance::claim_as(&profile, &[profile.join("a.pdf")], tx, true, &|_| false)
+            };
+            let other = tx.clone();
+            let starts = thread::scope(|scope| {
+                let second = scope.spawn(|| start(other));
+                [start(tx), second.join().unwrap()]
+            })
+            .map(Result::unwrap);
+            assert_eq!(starts.iter().flatten().count(), 1);
+            assert!(matches!(rx.try_recv(), Ok(Activation::Urls(urls)) if urls.len() == 1));
+        }
         fs::remove_dir_all(profile).unwrap();
     }
 

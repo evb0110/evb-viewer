@@ -5019,9 +5019,15 @@ impl Render for Viewer {
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
+                let note_label = cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .text("annotations.text")
+                    .to_owned();
                 move |builder| {
                     if let Some((id, scale, text, note)) = accessible.take() {
-                        links.set(text.accessible(id, scale, note, builder));
+                        links.set(text.accessible(id, scale, note, &note_label, builder));
                     }
                 }
             })
