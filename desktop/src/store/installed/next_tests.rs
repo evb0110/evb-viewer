@@ -1,5 +1,6 @@
 use super::{Chosen, inspection, next::*, prepare_in, resolve, space, tests::kill_child_at};
 use crate::{
+    output::Cut,
     stable_import,
     store::{
         Store,
@@ -940,6 +941,24 @@ fn a_running_next_is_left_alone() {
     drop(lock);
     assert!(pair.run().unwrap());
     pair.assert_moved(&before);
+}
+
+/// The two places where Next records an export: its store, and its profile for the log.
+const RECORDS: [&str; 2] = ["document-store", ""];
+
+#[test]
+fn an_export_that_was_cut_in_next_is_settled_when_its_work_moves() {
+    for at in Cut::POINTS {
+        for place in RECORDS {
+            let pair = Pair::filled();
+            let before = files(&pair.next);
+            let cut = Cut::new(pair.base.join("out"), &pair.next.join(place), at);
+            assert!(pair.run().unwrap(), "{at} in {place:?}");
+            assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
+            pair.assert_moved(&before);
+            assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
+        }
+    }
 }
 
 #[test]

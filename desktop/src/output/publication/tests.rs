@@ -1,5 +1,6 @@
 use super::*;
 use crate::store::drill::testing;
+use std::collections::BTreeMap;
 use tempfile::TempDir;
 
 struct Batch {
@@ -523,18 +524,95 @@ fn recovery_undoes_only_uncommitted_batches_and_refuses_a_foreign_temp() {
     }
 }
 
+const CHILD: &str = "EVB_TEST_EXPORT_BATCH";
+const CHILD_STORE: &str = "EVB_TEST_EXPORT_STORE";
+
+/// An export of two files whose process was killed. `old.tif` was there before, `new.tif` was not.
+pub(crate) struct Cut {
+    folder: PathBuf,
+    at: &'static str,
+}
+
+impl Cut {
+    pub const POINTS: [&str; 4] = [
+        "s4-displaced",
+        "export-installed",
+        "export-installed#2",
+        "export-committed",
+    ];
+
+    /// Exports to `folder` and kills the export at `at`. Its record stays under `store`.
+    pub fn new(folder: PathBuf, store: &Path, at: &'static str) -> Self {
+        use std::{
+            process::Command,
+            time::{Duration, Instant},
+        };
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("old.tif"), b"old").unwrap();
+        fs::write(folder.join("spool"), b"firstsecond").unwrap();
+        fs::write(folder.join(".0123456789abcdef.tmp"), b"unrelated").unwrap();
+        let marker = folder.join("paused");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "output::publication::tests::interrupted_batch"])
+            .env(CHILD, folder.canonicalize().unwrap())
+            .env(CHILD_STORE, store)
+            .env(testing::PAUSE_ENV, at)
+            .env(testing::MARKER_ENV, &marker)
+            .spawn()
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while !marker.exists() && Instant::now() < end {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "child exited before {at}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(marker.exists(), "did not reach {at}");
+        fs::remove_file(marker).unwrap();
+        let cut = Self { folder, at };
+        assert_ne!(cut.files(), cut.settled(), "{at}");
+        cut
+    }
+
+    pub fn files(&self) -> BTreeMap<String, String> {
+        fs::read_dir(&self.folder)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_type().unwrap().is_file())
+            .map(|entry| {
+                let text = fs::read_to_string(entry.path()).unwrap();
+                (entry.file_name().into_string().unwrap(), text)
+            })
+            .collect()
+    }
+
+    /// The files once the record is settled: both exports after the commit, none before it.
+    pub fn settled(&self) -> BTreeMap<String, String> {
+        let is_committed = self.at == "export-committed";
+        let old = if is_committed { "first" } else { "old" };
+        let mut files = vec![
+            ("old.tif", old),
+            ("spool", "firstsecond"),
+            (".0123456789abcdef.tmp", "unrelated"),
+        ];
+        files.extend(is_committed.then_some(("new.tif", "second")));
+        files
+            .into_iter()
+            .map(|(name, text)| (name.to_owned(), text.to_owned()))
+            .collect()
+    }
+}
+
 // The same admission and journal as a real batch. The test parent terminates the
 // process while it owns the journal lock, with no Rust destructors running.
 #[test]
 fn interrupted_batch() {
-    use std::{
-        env,
-        process::Command,
-        time::{Duration, Instant},
-    };
-    const CHILD: &str = "EVB_TEST_EXPORT_BATCH";
+    use std::env;
     if let Some(folder) = env::var_os(CHILD).map(PathBuf::from) {
-        let store = folder.join("store");
+        let store = PathBuf::from(env::var_os(CHILD_STORE).unwrap());
         let target = folder.join("old.tif");
         let input = folder.join("spool");
         let old = Destination::select(&target, &[&input], &store).unwrap();
@@ -564,66 +642,75 @@ fn interrupted_batch() {
         .unwrap();
         panic!("missed export interruption");
     }
-    for at in [
-        "s4-displaced",
-        "export-installed",
-        "export-installed#2",
-        "export-committed",
-    ] {
+    for at in Cut::POINTS {
         let b = Batch::new();
-        let marker = b.path("paused");
-        fs::write(b.path("old.tif"), b"old").unwrap();
-        fs::write(b.path(".0123456789abcdef.tmp"), b"unrelated").unwrap();
-        let mut child = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "output::publication::tests::interrupted_batch"])
-            .env(CHILD, b.dir.path().canonicalize().unwrap())
-            .env(testing::PAUSE_ENV, at)
-            .env(testing::MARKER_ENV, &marker)
-            .spawn()
-            .unwrap();
-        let end = Instant::now() + Duration::from_secs(30);
-        while !marker.exists() && Instant::now() < end {
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "child exited before {at}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert!(marker.exists(), "did not reach {at}");
-        let installed = at == "export-committed";
+        let cut = Cut::new(b.dir.path().to_owned(), &b.store, at);
         for _ in 0..2 {
             assert!(settled(&b.store).is_empty());
-            assert_eq!(
-                fs::read(b.path("old.tif")).unwrap(),
-                if installed {
-                    b"first".as_slice()
-                } else {
-                    b"old"
-                }
-            );
-            if installed {
-                assert_eq!(fs::read(b.path("new.tif")).unwrap(), b"second");
-            } else {
-                assert!(!b.path("new.tif").exists());
-            }
-            assert_eq!(
-                fs::read(b.path(".0123456789abcdef.tmp")).unwrap(),
-                b"unrelated"
-            );
+            assert_eq!(cut.files(), cut.settled(), "{at}");
             assert_eq!(
                 fs::read_dir(b.path("store/export-recovery"))
                     .unwrap()
                     .count(),
                 0
             );
-            assert_eq!(
-                fs::read_dir(b.dir.path()).unwrap().count(),
-                5 + usize::from(installed)
-            );
         }
     }
+}
+
+/// The folder of an export is on a drive that is not connected at this start.
+#[test]
+fn a_record_waits_for_the_drive_of_its_files() {
+    for at in Cut::POINTS {
+        let b = Batch::new();
+        let drive = b.path("drive");
+        let cut = Cut::new(drive.join("out"), &b.store, at);
+        let journal = fs::read_dir(b.store.join("export-recovery"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let plan = fs::read(journal.join(PLAN)).unwrap();
+        // The numbers of another volume than the one its place is on now.
+        let mut files: Vec<Entry> = serde_json::from_slice(&plan).unwrap();
+        for file in &mut files {
+            let own = format!(":{}:{}", file.device, file.inode);
+            file.device += 1;
+            let other = format!(":{}:{}", file.device, file.inode);
+            file.staged = file.staged.as_ref().map(|fact| fact.replace(&own, &other));
+        }
+        fs::write(journal.join(PLAN), serde_json::to_vec(&files).unwrap()).unwrap();
+        let away = b.path("away");
+        fs::rename(&drive, &away).unwrap();
+        for is_mount_point_there in [false, true] {
+            if is_mount_point_there {
+                fs::create_dir_all(drive.join("out")).unwrap();
+            }
+            let recovered = recover([b.store.as_path()]);
+            assert_eq!(recovered.problems.len(), 1, "{at}");
+            assert!(journal.join(PLAN).is_file(), "{at}");
+        }
+        // The drive is back.
+        fs::remove_dir_all(&drive).unwrap();
+        fs::rename(&away, &drive).unwrap();
+        fs::write(journal.join(PLAN), plan).unwrap();
+        assert!(settled(&b.store).is_empty());
+        assert_eq!(cut.files(), cut.settled(), "{at}");
+        assert!(!journal.exists());
+    }
+}
+
+/// The reader deleted the folder. Nothing is left to settle, so the record goes.
+#[test]
+fn a_record_whose_folder_was_deleted_is_done() {
+    let b = Batch::new();
+    let folder = b.path("out");
+    Cut::new(folder.clone(), &b.store, "export-installed");
+    fs::remove_dir_all(folder).unwrap();
+    assert!(settled(&b.store).is_empty());
+    let records = fs::read_dir(b.store.join("export-recovery")).unwrap();
+    assert_eq!(records.count(), 0);
 }
 
 #[cfg(unix)]
