@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import de from '@i18n-app/messages/de';
+import en from '@i18n-app/messages/en';
+import es from '@i18n-app/messages/es';
+import fr from '@i18n-app/messages/fr';
+import itMessages from '@i18n-app/messages/it';
+import nl from '@i18n-app/messages/nl';
+import pt from '@i18n-app/messages/pt';
+import ptBr from '@i18n-app/messages/ptBr';
+import ru from '@i18n-app/messages/ru';
 import { checkDesktopLocaleSource } from '@scripts/checkDesktopLocales';
 import { checkLocaleParity, checkNoEnglishSchemaFallbackImport } from '@scripts/checkLocales';
 
@@ -22,6 +30,16 @@ describe('locale parity checker', () => {
             expect(message).toContain('„Speichern unter“');
         }
         expect(JSON.stringify(de)).not.toMatch(/[«»]/u);
+    });
+
+    it('writes every percentage as its language does', () => {
+        const wrong = Object.entries({ de, en, es, fr, it: itMessages, nl, pt, ptBr, ru }).flatMap(([locale, messages]) => {
+            const space = ['de', 'es', 'fr', 'ru'].includes(locale) ? '\u00a0' : '';
+            return [...JSON.stringify(messages).matchAll(/[\d}](\s?)%/gu)]
+                .filter((match) => match[1] !== space)
+                .map((match) => `${locale}: ${match.input.slice(Math.max(0, match.index - 30), match.index + 4)}`);
+        });
+        expect(wrong).toEqual([]);
     });
 
     it('reports every missing key with its locale', () => {
