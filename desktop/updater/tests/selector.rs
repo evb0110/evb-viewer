@@ -10,8 +10,9 @@ mod linux;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use evb_updater::{
-    Arch, Candidate, Channel, CheckRequest, Disposition, Os, PublisherEvidence, PublisherPolicy,
-    PublisherVerifier, Refusal, ReleaseTag, Selection, Target, Updater, fixture::FixtureConfig,
+    Arch, Candidate, Channel, CheckRequest, Disposition, Os, Problem, PublisherEvidence,
+    PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag, Selection, Target, Updater,
+    fixture::FixtureConfig,
 };
 use serde_json::{Value, json};
 use server::{Response, Server};

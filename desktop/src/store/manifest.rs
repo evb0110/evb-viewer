@@ -19,7 +19,7 @@ const TAKEN_CONTENT: &str = "evbTakenContent";
 const TAKING: &str = "evbTaking";
 const OPENED_PAGES: &str = "evbOpenedPages";
 const OPENED_MARKS: &str = "evbOpenedMarks";
-/// The `approval` of the destination when it became the baseline.
+/// The `witness::Look::lasting` of the destination, from the look that made it the baseline.
 const BASELINE_APPROVAL: &str = "evbBaselineApproval";
 
 #[derive(Clone, Copy)]
@@ -273,7 +273,7 @@ impl Manifest {
         self.extra.get(OPENED_MARKS)?.as_str()
     }
 
-    /// Notes when the system last saw the destination change, as it became the baseline.
+    /// Notes the `witness::Look::lasting` of the look that made the destination the baseline.
     pub(super) fn note_approval(&mut self, approval: Option<String>) {
         match approval {
             Some(approval) => self.extra.insert(BASELINE_APPROVAL.into(), approval.into()),
@@ -281,8 +281,8 @@ impl Manifest {
         };
     }
 
-    /// The `approval` of the destination as it became the baseline. The predecessor keeps the note when it
-    /// names another baseline, which this one then does not belong to.
+    /// That note, while it is one of the present baseline. A Save names another one without a note: its new
+    /// file changed a moment ago.
     pub(super) fn baseline_approval(&self) -> Option<&str> {
         let approval = self.extra.get(BASELINE_APPROVAL)?.as_str()?;
         witness::same(witness::approved_fact(approval), self.baseline.as_deref())
