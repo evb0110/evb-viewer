@@ -470,35 +470,71 @@ fn a_tab_on_a_silent_drive_waits_until_the_reader_asks_again(cx: &mut TestAppCon
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// A tab that waits for its drive has nothing to lose, so Quit asks nothing and waits for nothing.
+/// Quit asks nothing and waits for nothing when its tabs wait for their drives. It retires the window as
+/// always, and the unsaved work of such a tab stays for the next start, whether the drive answers then or not.
 #[gpui::test]
 fn quit_ends_the_app_while_a_tab_waits_for_its_drive(cx: &mut TestAppContext) {
     use crate::store::reach::{self, drills};
     let root = crate::store::testing::scratch("silent-quit");
     let disk = Disk::open(&root, cx);
     cx.update(|cx| {
-        let seeds = vec![disk.seed("Plain.pdf", None, cx)];
+        let seeds = vec![
+            disk.seed("Far.pdf", Some(written("On the drive")), cx),
+            disk.seed("Plain.pdf", None, cx),
+        ];
         window::open(disk.options.clone(), seeds, None, cx);
     });
     disk.settle(cx);
     end(cx);
-    let file = root.join("Plain.pdf");
-    let drive = drills::Dead::new(&file);
-    assert!(reach::is_silent(&file));
+    let mut files = std::collections::BTreeSet::from([root.join("Plain.pdf")]);
+    let mut far = None;
+    for id in disk.store.document_ids().unwrap() {
+        files.extend(disk.store.files_of(&id));
+        let directory = DocumentDirectory::open(&disk.store, &id).unwrap();
+        let destination = directory.snapshot().destination.clone().unwrap();
+        if destination.ends_with("Far.pdf") {
+            // Without a copy in the store the work cannot show before the drive answers.
+            let manifest = directory.path("manifest.json");
+            let mut record: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+            record.as_object_mut().unwrap().remove("current");
+            std::fs::write(&manifest, serde_json::to_vec(&record).unwrap()).unwrap();
+            far = Some(id);
+        }
+    }
+    let far = far.unwrap();
+    let drives: Vec<_> = files.iter().map(|file| drills::Dead::new(file)).collect();
+    assert_eq!(reach::silent(files.clone()), files);
+    let names = |cx: &TestAppContext| -> Vec<String> {
+        let tabs = disk.shown(cx).into_iter().flatten();
+        tabs.map(|(name, _)| name).collect()
+    };
+    let is_silent = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            let tabs = workspaces(cx)[0].read(cx).unwrap().agent_tabs().1;
+            tabs[0].3.read(cx).silent().is_some()
+        })
+    };
     disk.restore(cx);
-    assert_eq!(disk.shown(cx), [[("Plain.pdf".to_owned(), None)]]);
+    assert_eq!(names(cx), ["Far.pdf", "Plain.pdf"]);
     cx.update(quit);
     disk.settle(cx);
     assert!(cx.read(|cx| workspaces(cx).is_empty()));
-    // The next start has the tab again.
-    let files = disk.ledger.checkpoints.read_all().unwrap();
-    let stored = files[0].1.clone().unwrap().unwrap();
-    assert_eq!(
-        stored.workspace.tabs[0].file_name.as_deref(),
-        Some("Plain.pdf")
-    );
-    drive.answer();
-    drills::next_start(&file);
+    assert!(checkpoint::holds_unsaved_work(disk.store.root(), &far));
+    cx.update(cancel_quit);
+
+    // The clean tab went with its window.
+    disk.restore(cx);
+    assert_eq!(names(cx), ["Far.pdf"]);
+    assert!(is_silent(cx));
+    end(cx);
+    drop(drives);
+    files.iter().for_each(|file| drills::next_start(file));
+    disk.restore(cx);
+    assert_eq!(names(cx), ["Far.pdf"]);
+    assert!(!is_silent(cx));
+    assert!(checkpoint::holds_unsaved_work(disk.store.root(), &far));
+    end(cx);
     std::fs::remove_dir_all(root).unwrap();
 }
 
