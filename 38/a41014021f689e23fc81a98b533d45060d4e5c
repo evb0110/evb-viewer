@@ -1,0 +1,11 @@
+desktop/src/store/lease.rs
+  ai_agent 182
+desktop/src/pilot_edit.rs
+  ai_agent 234
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "38a41014021f689e23fc81a98b533d45060d4e5c",
+  "prompts": {}
+}
