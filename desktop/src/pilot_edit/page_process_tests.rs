@@ -3594,7 +3594,7 @@ fn whiteboard_append_is_one_undo_and_keeps_prior_ink_dirty() {
 
 const INK_QUAD: [f64; 8] = [30., 125., 250., 125., 30., 95., 250., 95.];
 
-/// Three pages, a link on page 1 to page 3, and a bookmark, page labels and an opening page.
+/// Three pages, a link on page 1 to page 3, and a bookmark in another one, page labels and an opening page.
 fn linked_book(path: &Path) {
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R /Outlines 11 0 R /OpenAction [8 0 R /Fit] \
@@ -3620,8 +3620,12 @@ fn linked_book(path: &Path) {
         "<< /Type /Annot /Subtype /Link /Rect [30 20 90 40] /Border [0 0 0] /Dest [8 0 R /Fit] >>"
             .into(),
     );
-    objects.push("<< /Type /Outlines /First 12 0 R /Last 12 0 R /Count 1 >>".into());
-    objects.push("<< /Title (Third) /Parent 11 0 R /Dest [8 0 R /Fit] >>".into());
+    objects.push("<< /Type /Outlines /First 12 0 R /Last 12 0 R /Count 2 >>".into());
+    objects.push(
+        "<< /Title (Third) /Parent 11 0 R /Dest [8 0 R /Fit] /First 13 0 R /Last 13 0 R /Count 1 >>"
+            .into(),
+    );
+    objects.push("<< /Title (Nested) /Parent 12 0 R /Dest [6 0 R /Fit] >>".into());
     write_pdf(path, objects);
 }
 
@@ -4146,6 +4150,80 @@ fn a_crash_after_undo_across_a_save_keeps_what_the_undone_bytes_lack() {
                 "{case}"
             );
         }
+    }
+}
+
+/// Bookmarks, page labels and the opening page nobody changed stay out of the draft of other work, and
+/// the file saved after the crash has all of them.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn untouched_bookmarks_labels_and_opening_page_survive_a_crash_and_the_save() {
+    use crate::{history::metadata::Opening, store::directory::DocumentDirectory};
+    let read = |path: &Path| super::metadata::read(path, 3).unwrap();
+    for case in ["nothing", "highlight", "highlight-after-a-page-change"] {
+        let mut check = check_pdf(&format!("untouched-metadata-{case}"), linked_book);
+        reread(&mut check);
+        let book = check.edits.metadata().clone();
+        let bookmarks = book.bookmarks.as_ref().unwrap();
+        assert_eq!(bookmarks[0]["title"], "Third");
+        assert_eq!(bookmarks[0]["items"][0]["title"], "Nested");
+        assert_eq!(book.labels.as_ref().unwrap().len(), 2);
+        assert_eq!(book.opening, Some(Opening(Some(2))));
+
+        if case == "nothing" {
+            store_drafts(&check);
+            assert!(check.edits.directory_id().is_none());
+            let copy = check.source.with_file_name("untouched-metadata-copy.pdf");
+            let pages = boxes(&check);
+            check
+                .edits
+                .save(Some(&copy), &check.revision, &pages)
+                .unwrap();
+            assert_eq!(fs::read(&check.source).unwrap(), check.original);
+            assert_eq!(read(&copy), book);
+            continue;
+        }
+        if case == "highlight-after-a-page-change" {
+            run(
+                &mut check,
+                PageOp::Rotate {
+                    pages: vec![1],
+                    angle: 90,
+                },
+            )
+            .unwrap();
+            reread(&mut check);
+        }
+        highlight(&mut check, 0);
+        store_drafts(&check);
+
+        let store = check.edits.document.store.clone().unwrap();
+        let id = check.edits.directory_id().unwrap();
+        let (source, pages) = (check.source.clone(), boxes(&check));
+        drop(check);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let drafts = directory.drafts().unwrap().unwrap();
+        assert_eq!(
+            drafts["annotationRecovery"]["payload"]["metadata"],
+            serde_json::json!({}),
+            "{case}"
+        );
+        let (mut edits, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |page| {
+            pages.get(page as usize).copied()
+        })
+        .unwrap();
+        let revision = engine::file_revision(&source).unwrap();
+        let bytes = edits
+            .working()
+            .map_or_else(|| source.clone(), |lease| lease.path.clone());
+        edits
+            .import(PilotEdit::read_annotations(&bytes).unwrap(), &revision)
+            .unwrap();
+        edits.import_metadata(read(&bytes));
+        assert_eq!(*edits.metadata(), book, "{case}");
+        edits.save(None, &revision, &pages).unwrap();
+        assert_eq!(read(&source), book, "{case}");
+        assert_eq!(highlighted(&source), [0], "{case}");
     }
 }
 

@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
     PDFDocument,
+    PDFName,
+    PDFString,
     StandardFonts,
     rgb,
 } from 'pdf-lib';
@@ -27,6 +29,37 @@ async function createTinyPdf(path: string) {
         y: 720,
     });
     await writeFile(path, await document.save());
+}
+
+/** Three pages with a bookmark inside another one, page labels of two kinds and page 2 as the opening page. */
+async function createBook(path: string) {
+    const document = await PDFDocument.create();
+    const [first, second, third] = [document.addPage(), document.addPage(), document.addPage()].map((page) => page.ref);
+    const { context } = document;
+    const [outlines, preface, thanks, text] = [context.nextRef(), context.nextRef(), context.nextRef(), context.nextRef()];
+    context.assign(outlines, context.obj({ Type: 'Outlines', First: preface, Last: text, Count: 3 }));
+    context.assign(
+        preface,
+        context.obj({
+            Title: PDFString.of('Preface'),
+            Parent: outlines,
+            Next: text,
+            First: thanks,
+            Last: thanks,
+            Count: 1,
+            Dest: [first!, 'Fit'],
+        }),
+    );
+    context.assign(thanks, context.obj({ Title: PDFString.of('Thanks'), Parent: preface, Dest: [second!, 'Fit'] }));
+    context.assign(text, context.obj({ Title: PDFString.of('Text'), Parent: outlines, Prev: preface, Dest: [third!, 'Fit'] }));
+    document.catalog.set(PDFName.of('Outlines'), outlines);
+    document.catalog.set(PDFName.of('PageLabels'), context.obj({ Nums: [0, { S: 'r' }, 2, { S: 'D' }] }));
+    document.catalog.set(PDFName.of('OpenAction'), context.obj([second!, 'Fit']));
+    await writeFile(path, await document.save());
+}
+
+async function readCatalog(path: string) {
+    return (await runEngine({ kind: 'pdf-operation', options: { operation: 'readCatalog' } }, [path])).report.data;
 }
 
 async function verifyPdfStructure(path: string, expectedPageCount: number) {
@@ -117,5 +150,44 @@ describe('native PDF save integration', () => {
             ),
         ).rejects.toMatchObject({ code: expect.any(String) });
         await expect(access(failedOutputPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    }, NATIVE_INTEGRATION_TIMEOUT_MS);
+
+    it('keeps the bookmarks, page labels and opening page that a save does not name', async () => {
+        tempRoot = await mkdtemp(join(tmpdir(), 'evb-native-pdf-save-'));
+        const inputPath = join(tempRoot, 'book.pdf');
+        await createBook(inputPath);
+        const book = await readCatalog(inputPath);
+        expect(book).toMatchObject({
+            bookmarks: [{ title: 'Preface', items: [{ title: 'Thanks' }] }, { title: 'Text' }],
+            openingPageIndex: 1,
+        });
+        expect(book).toHaveProperty('pageLabels.length', 2);
+
+        async function save(name: string, mutations: object) {
+            const outputPath = join(tempRoot, name);
+            await runEngine(
+                {
+                    kind: 'pdf-operation',
+                    options: { operation: 'saveMutations', payload: { modifiedAt: 'D:20260829000000Z', mutations } },
+                },
+                [inputPath],
+                { outputPath },
+            );
+            await verifyPdfStructure(outputPath, 3);
+            return readCatalog(outputPath);
+        }
+
+        const annotation = {
+            author: 'native-integration',
+            color: null,
+            createdAt: 1,
+            markerRect: { height: 0.08, left: 0.2, top: 0.2, width: 0.2 },
+            pageIndex: 0,
+            stableKey: 'native-integration:note',
+            text: 'native integration annotation',
+        };
+        await expect(save('annotation.pdf', { freeTextNotes: [annotation] })).resolves.toEqual(book);
+        const removed = { bookmarks: { totalPages: 3, untitledLabel: 'Untitled', items: [] } };
+        await expect(save('removed.pdf', removed)).resolves.toEqual({ ...Object(book), bookmarks: [] });
     }, NATIVE_INTEGRATION_TIMEOUT_MS);
 });
