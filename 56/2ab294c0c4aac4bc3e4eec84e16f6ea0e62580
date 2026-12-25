@@ -1,0 +1,40 @@
+desktop/src/history/metadata.rs
+  s_b23b612bb230f1::t_665c52d7af644d 424-428
+desktop/src/pilot_edit/tests.rs
+  s_b23b612bb230f1::t_be8d6447b84213 2858
+  s_b23b612bb230f1::t_9fbe78a72d4c46 2810-2857,2859-2878
+desktop/src/history/document.rs
+  s_b23b612bb230f1::t_665c52d7af644d 202-206
+desktop/src/workspace/document.rs
+  s_b23b612bb230f1::t_665c52d7af644d 71-73,164,460,478-487,491-493,959
+desktop/src/pilot_edit.rs
+  s_b23b612bb230f1::t_9fbe78a72d4c46 19-20
+desktop/src/viewport/editor/save_tests.rs
+  s_b23b612bb230f1::t_9fbe78a72d4c46 521,523-526,537-543,545-555,578-580,585-588,591,606-612,614-616
+  s_b23b612bb230f1::t_be8d6447b84213 522,527-536,544,556-577,581-584,589-590,592-605,613
+desktop/src/pilot_edit/recovery/tests.rs
+  s_b23b612bb230f1::t_9fbe78a72d4c46 877-881
+desktop/src/viewport/controls.rs
+  s_b23b612bb230f1::t_665c52d7af644d 937-938
+desktop/src/pilot_edit/metadata.rs
+  s_b23b612bb230f1::t_665c52d7af644d 47-51
+  s_b23b612bb230f1::t_9fbe78a72d4c46 52-57
+desktop/src/shell/catalog.rs
+  s_b23b612bb230f1::t_665c52d7af644d 588
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "562ab294c0c4aac4bc3e4eec84e16f6ea0e62580",
+  "prompts": {},
+  "sessions": {
+    "s_b23b612bb230f1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "91608946-1568-48ca-9b1a-fcd50d53900e",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
