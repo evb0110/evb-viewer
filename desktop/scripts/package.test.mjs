@@ -531,7 +531,8 @@ test('a damaged new version goes only for a proven old one, and never a version 
             'ReadRegStr $R2 SHELL_CONTEXT "${EVB_REPAIR_KEY}" DisplayVersion',
             'ReadRegStr $R5 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayVersion',
             '${if} $R2 == $R5\n            ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp',
-            '${if} $R3 != ""\n      ${andIf} $R3 == $R4\n',
+            'Call evbJudge\n          Pop $R3',
+            '${if} $R3 == "same"\n        Push "$R0"',
             'Call evbPutBack',
             'evbReturn:',
         ]);
@@ -547,7 +548,8 @@ test('a damaged new version goes only for a proven old one, and never a version 
         inOrder(macros.evbAwaitPackage, ['Call evbCheckPackage', '${orIf} $R4 >= 5', 'Sleep 1000']);
         // After a cut too, only the check of every file proves a new version.
         inOrder(macros.evbProve, [
-            '" NewApp\n    ${if} $R3 == $R4\n      Push "${FOLDER}"\n      Call evbCheckPackage\n      Pop $evbProven\n    ${else}',
+            '" NewApp\n  Push "${FOLDER}"\n  Push "$R4"\n  Call evbJudge',
+            '${if} $R3 == "same"\n    Push "${FOLDER}"\n    Call evbCheckPackage\n    Pop $evbProven\n  ${else}',
             '" OldApp\n',
         ]);
         inOrder(macros.customSectionStart, ['!insertmacro identify_package', '!insertmacro evbProve "$R0"']);
@@ -565,7 +567,7 @@ test('a second try that fails keeps the way back to the complete old version', (
             '${if} $R3 == "same"',
             'Rename "$R0" "$R2"',
         ]);
-        inOrder(macros.customSectionStart, ['Call evbPutBack', '${if} $R2 != "true"', 'evbRecord "${EVB_REPAIR_KEY}" Damaged "$R3"']);
+        inOrder(macros.customSectionStart, ['Call evbPutBack', '${if} $R2 != "true"', 'evbRecord "${EVB_REPAIR_KEY}" Damaged "$R4"']);
         inOrder(macros.customReplace, [
             'StrCpy $evbAside "$evbGone"',
             '${if} $evbUnproven == "false"',
@@ -585,13 +587,39 @@ test('a second try that fails keeps the way back to the complete old version', (
         inOrder(judge, [
             'Call evbFingerprint',
             'StrCpy $R2 "same"',
-            '${if} $evbUnread == "false"',
+            '${if} $evbUnread == ""',
             'StrCpy $R2 "other"',
             'StrCpy $R2 "unreadable"',
             '${if} $R3 >= 5\n          ${ExitDo}',
             'Sleep 1000',
         ]);
-        assert.equal(macros.customHeader.split('StrCpy $evbUnread "true"').length, 3);
+        const header = (name) => macros.customHeader.match(new RegExp(`Function ${name}\\n[\\s\\S]*?FunctionEnd`, 'u'))[0];
+        // What cannot be read is unknown in the record, never a value.
+        inOrder(header('evbMeasure'), [
+            'Call evbIsUnknown',
+            'StrCpy $R5 "unknown"',
+            'FileOpen $R4 "$R0\\$R3" r',
+            'StrCpy $evbUnread "$evbUnread|$R3|"',
+        ]);
+        inOrder(header('evbFingerprint'), ['Push "*"\n        Call evbIsUnknown', 'StrCpy $evbUnread "$evbUnread|*|"']);
+        inOrder(header('evbReceipt'), ['StrCpy $evbMask ""', '${orIf} $R2 >= 5', 'StrCpy $R0 "$R1$evbUnread"']);
+        inOrder(macros.customReplace, [
+            '${if} $evbUnproven == "false"\n    Push "$INSTDIR"\n    Call evbReceipt',
+            'Push "$evbStage"\n  Call evbReceipt',
+        ]);
+        // An unknown file does not clear a folder that is still set aside.
+        inOrder(macros.evbProve, ['" OldApp\n', '${if} $R4 == "|"', '${andIf} ${FileExists} "$R3\\*.*"', 'StrCpy $evbProven "false"']);
+        // Every other use compares through evbJudge.
+        assert.equal(macros.customHeader.split('Call evbFingerprint').length, 3);
+        // Nothing moves while the app is open there.
+        inOrder(macros.customSectionStart, [
+            'evbReturn:',
+            'Push "$R1"\n      Push "$R1"\n      Call evbRunsIn',
+            'Rename "$R1" "$R0"',
+            '!insertmacro evbAskToClose evbReturn',
+        ]);
+        inOrder(header('evbGoBack'), ['Call evbRunsIn', 'Rename "$R0" "$R1"']);
+        inOrder(macros.evbTakeAway, ['Call evbRunsIn', 'Rename "$INSTDIR" "$evbStage"']);
     }
 });
 
@@ -653,7 +681,7 @@ test('a version in another folder goes only after the last check of the new one'
             '!insertmacro evbRegister $evbOldFolder',
             '!insertmacro evbReturnEntries',
             '!insertmacro evbFlushRegistry',
-            '${andIfNot} ${FileExists} "$evbAside"\n          Rename "$INSTDIR" "$evbStage"',
+            '${andIfNot} ${FileExists} "$evbAside"\n          !insertmacro evbTakeAway',
             '!insertmacro evbEndSetup',
         ]);
         // A current folder cannot be renamed.
@@ -761,7 +789,11 @@ test('setup ends only an MCP proxy of its own app, and only when nothing else ru
             '${if} $7 == "false"',
             'TerminateProcess(p r5, i 0)',
             // It never looks for ever.
-            '${if} $0 >= 3\n        StrCpy $7 "proxy"',
+            '${if} $0 >= 6\n        ${ExitDo}',
+            // Windows starts no program that is open without sharing. It is let go last.
+            'CreateFile(t "$evbProxy", i 0x80000000, i 0,',
+            '${andIf} $0 >= 3\n      StrCpy $7 "proxy"',
+            'CloseHandle(p $evbHold)',
         ]);
         assert.equal(running.split('TerminateProcess').length, 2);
         // Only an uninstaller stops for a proxy that starts again and again.

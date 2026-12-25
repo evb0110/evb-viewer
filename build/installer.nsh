@@ -108,7 +108,11 @@
 ; the fingerprints of the two versions: the names and sizes of all shipped files,
 ; and the hash of the program. Setup also checks every file of its own version by
 ; hash, from a list made when it was built. Only that check proves a new version,
-; also after a cut: the fingerprint does not show a changed file of the same size. Each value under Folders is a folder to
+; also after a cut: the fingerprint does not show a changed file of the same size.
+; What could not be read when a fingerprint was recorded is listed behind it, between
+; "|", with "*" for the hash of the program. It is unknown: the file must be there, and
+; everything else must match. That is enough for the old version to return, but not to
+; clear a folder that is still set aside for it. Each value under Folders is a folder to
 ; clear, with the place its other files return to. Damaged is the fingerprint of a
 ; new version that was not complete in its place. The complete old one then
 ; returns at once, or with the next setup if a file is held, and with it what the
@@ -252,19 +256,30 @@
 ; cannot do that, so for it the new one stays unproven.
 !macro evbProve FOLDER
   StrCpy $evbProven "false"
+  ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
   Push "${FOLDER}"
-  Call evbFingerprint
+  Push "$R4"
+  Call evbJudge
   Pop $R3
-  ${if} $R3 != ""
-    ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
-    ${if} $R3 == $R4
-      Push "${FOLDER}"
-      Call evbCheckPackage
-      Pop $evbProven
-    ${else}
-      ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
-      ${if} $R3 == $R4
-        StrCpy $evbProven "true"
+  ${if} $R3 == "same"
+    Push "${FOLDER}"
+    Call evbCheckPackage
+    Pop $evbProven
+  ${else}
+    ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
+    Push "${FOLDER}"
+    Push "$R4"
+    Call evbJudge
+    Pop $R3
+    ${if} $R3 == "same"
+      StrCpy $evbProven "true"
+      ; Something in it is unknown: a folder still set aside must not go for that.
+      StrCpy $R4 $R4 1 -1
+      ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
+      ${if} $R4 == "|"
+      ${andIf} $R3 != ""
+      ${andIf} ${FileExists} "$R3\*.*"
+        StrCpy $evbProven "false"
       ${endIf}
     ${endIf}
   ${endIf}
@@ -376,8 +391,9 @@
 
 !macro evbClearFunctions UN
   ; Returns "true" if the app runs, and "proxy" if a program starts an MCP proxy again
-  ; as soon as it is ended. The last one has then just been ended: setup moves the
-  ; folder at once, before the next one is there. Another program, for example an assistant, can keep
+  ; as soon as it is ended. Its program is then held open, so that Windows starts no
+  ; other one, until the last one is gone: setup moves the folder at once, before the
+  ; next one is there. Another program, for example an assistant, can keep
   ; an MCP proxy running: the program of the app with one argument, and without a window
   ; or a document. The user cannot close it, so it is ended here, but only if nothing
   ; else of this name runs. desktop/src/assistant/proxy.rs knows the same two arguments.
@@ -395,6 +411,7 @@
     Push $8
     Push $9
 
+    StrCpy $evbHold ""
     StrCpy $0 0
     ${Do}
       StrCpy $7 "false"
@@ -441,6 +458,7 @@
             StrCpy $evbFound $8
           !endif
           ${if} $8 == "true"
+            StrCpy $evbProxy $6
             StrCpy $8 "false"
             StrCpy $6 ""
             System::Alloc 65536
@@ -507,13 +525,27 @@
         ${ExitDo}
       ${endIf}
       ; The program that wants the proxy can start it again.
-      ${if} $0 >= 3
-        StrCpy $7 "proxy"
+      ${if} $0 >= 6
         ${ExitDo}
+      ${endIf}
+      ${if} $0 >= 3
+      ${andIf} $evbHold == ""
+        ; To read, shared with nobody. A virus scanner can have it open for a moment.
+        System::Call 'kernel32::CreateFile(t "$evbProxy", i 0x80000000, i 0, p 0, i 3, i 0, p 0) p .r5'
+        ${if} $5 != -1
+          StrCpy $evbHold $5
+        ${endIf}
       ${endIf}
       Sleep 200
     ${Loop}
 
+    ${if} $7 == "false"
+    ${andIf} $0 >= 3
+      StrCpy $7 "proxy"
+    ${endIf}
+    ${if} $evbHold != ""
+      System::Call 'kernel32::CloseHandle(p $evbHold)'
+    ${endIf}
     StrCpy $0 $7
     Pop $9
     Pop $8
@@ -866,6 +898,8 @@
   !insertmacro evbElsewhereTexts
   !insertmacro evbNotUpdatedTexts
   Var evbFlushed
+  Var evbHold
+  Var evbProxy
   Var evbClearFrom
   Var evbClearHome
   Var evbClearFirst
@@ -879,6 +913,7 @@
     Var evbUnproven
     Var evbGone
     Var evbUnread
+    Var evbMask
     Var evbFound
     Var evbHere
     Var evbKnown
@@ -940,6 +975,34 @@
     !insertmacro evbClearFunctions ""
     !insertmacro evbUnfinishedTexts
 
+    ; Takes a name. Returns "true" if $evbMask lists it as unknown.
+    Function evbIsUnknown
+      Exch $R0
+      Push $R1
+      Push $R2
+      Push $R3
+      StrCpy $R0 "|$R0|"
+      StrLen $R1 $R0
+      StrCpy $R2 0
+      ${Do}
+        StrCpy $R3 $evbMask $R1 $R2
+        ${if} $R3 == $R0
+        ${orIf} $R3 == ""
+          ${ExitDo}
+        ${endIf}
+        IntOp $R2 $R2 + 1
+      ${Loop}
+      ${if} $R3 == $R0
+        StrCpy $R0 "true"
+      ${else}
+        StrCpy $R0 "false"
+      ${endIf}
+      Pop $R3
+      Pop $R2
+      Pop $R1
+      Exch $R0
+    FunctionEnd
+
     ; Adds a shipped file in folder $R0 to the count $R1, and its name and size to
     ; the hash $R2.
     Function evbMeasure
@@ -950,14 +1013,21 @@
       ${if} $R4 != "\"
       ${andIf} ${FileExists} "$R0\$R3"
         IntOp $R1 $R1 + 1
-        StrCpy $R5 "unreadable"
-        ClearErrors
-        FileOpen $R4 "$R0\$R3" r
-        ${ifNot} ${errors}
-          FileSeek $R4 0 END $R5
-          FileClose $R4
+        Push "$R3"
+        Call evbIsUnknown
+        Pop $R5
+        ${if} $R5 == "true"
+          StrCpy $R5 "unknown"
         ${else}
-          StrCpy $evbUnread "true"
+          StrCpy $R5 "unknown"
+          ClearErrors
+          FileOpen $R4 "$R0\$R3" r
+          ${ifNot} ${errors}
+            FileSeek $R4 0 END $R5
+            FileClose $R4
+          ${else}
+            StrCpy $evbUnread "$evbUnread|$R3|"
+          ${endIf}
         ${endIf}
         ${StdUtils.HashText} $R2 "SHA2-256" "$R2 $R3 $R5"
       ${endIf}
@@ -1037,7 +1107,8 @@
     FunctionEnd
 
     ; Turns an app folder into the count of its shipped files, a hash of their names
-    ; and sizes and the hash of the program, or into "" without a readable program.
+    ; and sizes and the hash of the program, or into "" without a program. What $evbMask
+    ; lists is not looked at. $evbUnread then lists what else could not be read.
     Function evbFingerprint
       Exch $R0
       Push $R1
@@ -1045,7 +1116,7 @@
       Push $R3
       Push $R4
       StrCpy $R3 ""
-      StrCpy $evbUnread "false"
+      StrCpy $evbUnread ""
       ${if} $R0 != ""
       ${andIf} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
         StrCpy $R1 0
@@ -1053,14 +1124,20 @@
         !define EVB_MEASURE
         !insertmacro evbShippedNames
         !undef EVB_MEASURE
-        ${StdUtils.HashFile} $R3 "SHA2-256" "$R0\${APP_EXECUTABLE_FILENAME}"
-        StrLen $R4 $R3
-        ${if} $R4 = 64
-          StrCpy $R3 "$R1 $R2 $R3"
+        Push "*"
+        Call evbIsUnknown
+        Pop $R4
+        ${if} $R4 == "true"
+          StrCpy $R3 "unknown"
         ${else}
-          StrCpy $R3 ""
-          StrCpy $evbUnread "true"
+          ${StdUtils.HashFile} $R3 "SHA2-256" "$R0\${APP_EXECUTABLE_FILENAME}"
+          StrLen $R4 $R3
+          ${if} $R4 <> 64
+            StrCpy $R3 "unknown"
+            StrCpy $evbUnread "$evbUnread|*|"
+          ${endIf}
         ${endIf}
+        StrCpy $R3 "$R1 $R2 $R3"
       ${endIf}
       StrCpy $R0 $R3
       Pop $R4
@@ -1070,7 +1147,33 @@
       Exch $R0
     FunctionEnd
 
-    ; Takes a folder and the fingerprint of a version. Returns "same", "other", also if
+    ; Takes a folder, returns its fingerprint for the record. What cannot be read for
+    ; some seconds is listed behind it as unknown.
+    Function evbReceipt
+      Exch $R0
+      Push $R1
+      Push $R2
+      StrCpy $evbMask ""
+      StrCpy $R2 0
+      ${Do}
+        Push "$R0"
+        Call evbFingerprint
+        Pop $R1
+        IntOp $R2 $R2 + 1
+        ${if} $evbUnread == ""
+        ${orIf} $R2 >= 5
+          ${ExitDo}
+        ${endIf}
+        Sleep 1000
+      ${Loop}
+      StrCpy $R0 "$R1$evbUnread"
+      Pop $R2
+      Pop $R1
+      Exch $R0
+    FunctionEnd
+
+    ; Takes a folder and the recorded fingerprint of a version, and compares what is
+    ; known. Returns "same", "other", also if
     ; there is no version, or "unreadable". A virus scanner can keep a file from being
     ; read for a moment, so that is tried for some seconds.
     Function evbJudge
@@ -1079,17 +1182,35 @@
       Exch $R0
       Push $R2
       Push $R3
+      Push $R4
+      StrCpy $evbMask ""
+      StrCpy $R2 $R1 1 -1
+      ${if} $R2 == "|"
+        StrCpy $evbMask $R1
+      ${endIf}
       StrCpy $R3 0
       ${Do}
+        ${if} $R1 == ""
+          StrCpy $R2 "other"
+          ${ExitDo}
+        ${endIf}
         Push "$R0"
         Call evbFingerprint
         Pop $R2
+        ; Without the list behind it.
+        StrLen $R4 $R2
+        ${if} $evbMask == ""
+          StrCpy $R4 $R1
+        ${else}
+          StrCpy $R4 $R1 $R4
+        ${endIf}
         ${if} $R2 != ""
-        ${andIf} $R2 == $R1
+        ${andIf} $evbUnread == ""
+        ${andIf} $R2 == $R4
           StrCpy $R2 "same"
           ${ExitDo}
         ${endIf}
-        ${if} $evbUnread == "false"
+        ${if} $evbUnread == ""
           StrCpy $R2 "$R0\${APP_EXECUTABLE_FILENAME}"
           !insertmacro evbFileType $R2
           ; A folder without permission looks as if it had no program.
@@ -1107,6 +1228,7 @@
         Sleep 1000
       ${Loop}
       StrCpy $R0 $R2
+      Pop $R4
       Pop $R3
       Pop $R2
       Exch $R0
@@ -1274,9 +1396,16 @@
         ${Do}
           ; Removes only an empty folder.
           RMDir "$R1"
-          ${ifNot} ${FileExists} "$R1"
+          ; Nothing moves while the app is open there.
+          Push "$R0"
+          Push "$R0"
+          Call evbRunsIn
+          Pop $R5
+          ${if} $R5 != "true"
+          ${andIfNot} ${FileExists} "$R1"
             Rename "$R0" "$R1"
           ${endIf}
+          StrCpy $R5 "stays"
           IntOp $R4 $R4 + 1
           ${ifNot} ${FileExists} "$R0"
           ${orIf} $R4 >= 5
@@ -1294,9 +1423,10 @@
         Goto evbBackEnd
       ${endIf}
       Push "$R1"
-      Call evbFingerprint
+      Push "$R2"
+      Call evbJudge
       Pop $R4
-      ${if} $R4 == $R2
+      ${if} $R4 == "same"
       ${orIf} $R3 == $R1
         StrCpy $R5 "none"
       ${endIf}
@@ -1648,14 +1778,15 @@
     ; file, or no app at all. Any other one stays until the new one is proven.
     RMDir "$R0"
     ${if} ${FileExists} "$R0"
-      StrCpy $R3 "none"
+      StrCpy $R3 "same"
       StrCpy $R4 "none"
       ${if} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
-        Push "$R0"
-        Call evbFingerprint
-        Pop $R3
         ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged
-        ${if} $R3 != $R4
+        Push "$R0"
+        Push "$R4"
+        Call evbJudge
+        Pop $R3
+        ${if} $R3 != "same"
           ; Cut before it was judged. Once it is registered, it has passed the first
           ; check and can be in use: then it stays until the next one is proven.
           StrCpy $R4 ""
@@ -1664,21 +1795,25 @@
           ${if} $R2 == $R5
             ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
           ${endIf}
+          Push "$R0"
+          Push "$R4"
+          Call evbJudge
+          Pop $R3
         ${endIf}
       ${endIf}
-      ${if} $R3 != ""
-      ${andIf} $R3 == $R4
+      ${if} $R3 == "same"
         Push "$R0"
         Push "$R1"
         Call evbPutBack
         Pop $R2
         ${if} $R2 != "true"
           ; For the next setup: this one can go on, and its own version is then NewApp.
-          !insertmacro evbRecord "${EVB_REPAIR_KEY}" Damaged "$R3"
+          !insertmacro evbRecord "${EVB_REPAIR_KEY}" Damaged "$R4"
         ${endIf}
       ${endIf}
     ${endIf}
-    ; It was stopped between the two moves: the old version returns.
+    ; It was stopped between the two moves: the old version returns, but not while
+    ; somebody has opened it where it is.
     evbReturn:
     StrCpy $R2 0
     ${Do}
@@ -1686,7 +1821,13 @@
       ${if} ${FileExists} "$R0\*.*"
         ${ExitDo}
       ${endIf}
-      Rename "$R1" "$R0"
+      Push "$R1"
+      Push "$R1"
+      Call evbRunsIn
+      Pop $R3
+      ${if} $R3 != "true"
+        Rename "$R1" "$R0"
+      ${endIf}
       IntOp $R2 $R2 + 1
       ${ifNot} ${FileExists} "$R1\*.*"
       ${orIf} $R2 >= 15
@@ -1865,7 +2006,7 @@
 ; somebody else.
 !macro evbTakeBack
   Push "$INSTDIR"
-  Call evbFingerprint
+  Call evbReceipt
   Pop $R1
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" Damaged "$R1"
   ${if} ${FileExists} "$evbAside"
@@ -1874,6 +2015,27 @@
     Call evbPutBack
     Pop $R0
   ${endIf}
+!macroend
+
+; Takes a damaged version away where no other was. While it is open it stays, with the
+; record, for the next setup.
+!macro evbTakeAway
+  StrCpy $R1 0
+  ${Do}
+    Push "$INSTDIR"
+    Push "$INSTDIR"
+    Call evbRunsIn
+    Pop $R0
+    ${if} $R0 != "true"
+      Rename "$INSTDIR" "$evbStage"
+      ${ExitDo}
+    ${endIf}
+    IntOp $R1 $R1 + 1
+    ${if} $R1 >= 15
+      ${ExitDo}
+    ${endIf}
+    Sleep 1000
+  ${Loop}
 !macroend
 
 ; Every file has passed the last check. From now on this is the complete version: the
@@ -1952,13 +2114,8 @@
   StrCpy $R1 ""
   StrCpy $evbKnown "false"
   ${if} $evbUnproven == "false"
-    ; Waits a moment for a file that cannot be read.
     Push "$INSTDIR"
-    Push ""
-    Call evbJudge
-    Pop $R1
-    Push "$INSTDIR"
-    Call evbFingerprint
+    Call evbReceipt
     Pop $R1
   ${else}
     ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
@@ -2065,7 +2222,7 @@
   ${endIf}
 
   Push "$evbStage"
-  Call evbFingerprint
+  Call evbReceipt
   Pop $R1
   ${if} $R1 == ""
     Goto evbUnpackFailed
@@ -2162,7 +2319,7 @@
   ${if} $evbProven == "false"
     ${ifNot} ${FileExists} "$evbAside"
       ; Nothing was replaced here, and nothing is registered yet.
-      Rename "$INSTDIR" "$evbStage"
+      !insertmacro evbTakeAway
     ${endIf}
     !insertmacro evbTakeBack
     Goto evbDamaged
@@ -2191,7 +2348,7 @@
   ${ifNot} ${FileExists} "$R0"
     !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$R0" "${FOLDER}"
     Push "${FOLDER}"
-    Call evbFingerprint
+    Call evbReceipt
     Pop $R1
     ${if} $R1 == ""
       StrCpy $R1 "unknown"
@@ -2367,7 +2524,7 @@
         ${endIf}
         ${if} $evbProven == "false"
         ${andIfNot} ${FileExists} "$evbAside"
-          Rename "$INSTDIR" "$evbStage"
+          !insertmacro evbTakeAway
         ${endIf}
       ${else}
         !insertmacro evbTakeBack
