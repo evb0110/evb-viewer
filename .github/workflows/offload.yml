@@ -611,6 +611,7 @@ jobs:
           - second-administrator
           - one-to-all
           - repair-again
+          - damaged
           - all-cut
           - all-open-folder
           - both-scopes

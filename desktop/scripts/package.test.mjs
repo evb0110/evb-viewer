@@ -196,7 +196,10 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
             'evbMoved:',
             '!insertmacro evbVerifyPackage',
             '!insertmacro evbProve "$INSTDIR"',
-            'Goto evbStop',
+            // A damaged new version makes way for the complete old one, with a message.
+            'evbRecord "${EVB_REPAIR_KEY}" Damaged "$R1"',
+            'Call evbPutBack',
+            'Goto evbDamaged',
             'evbRemoveOther SHELL_CONTEXT SHELL_CONTEXT $evbOldFolder',
         ]);
         inOrder(evbArm, ['WriteRegStr', 'ReadRegStr', '${if} $R1 != $R2', 'StrCpy $evbFlushed "false"']);
@@ -429,7 +432,12 @@ test('setup deletes nothing beside a program that runs, and asks to close it', (
             'nsProcess::FindProcess',
             '!insertmacro evbAskToClose evbClearAgain',
         ]);
-        inOrder(macros.evbAskToClose, ['"$(appCannotBeClosed)" /SD IDCANCEL IDRETRY ${AGAIN}', 'evbGiveUp', 'SetErrorLevel 2', 'Quit']);
+        inOrder(macros.evbAskToClose, [
+            '"$(appCannotBeClosed)" /SD IDCANCEL IDRETRY ${AGAIN}',
+            'evbGiveUp',
+            'SetErrorLevel ${EVB_IN_USE}',
+            'Quit',
+        ]);
     }
 });
 
@@ -453,6 +461,56 @@ test('a repair that gives up runs again at the next sign-in, five times in all',
             'Rename "$R1" "$R0"',
         ]);
         assert.match(macros.evbForgetRepair, /EVB_REPAIR_KEY\}" Tries/u);
+    }
+});
+
+test('a damaged new version goes only for a proven old one, and never a version of somebody else', () => {
+    for (const macros of setupMacros()) {
+        const back = macros.customHeader.match(/Function evbPutBack[\s\S]*?FunctionEnd/u)[0];
+        inOrder(back, [
+            'Push "$R1"\n      Call evbFingerprint',
+            'OldApp',
+            '${andIf} $R3 == $R4',
+            'evbRecord "${EVB_FOLDERS_KEY}" "$R2" "$R0"',
+            '!insertmacro evbFlushRegistry\n        ${if} $evbFlushed == "true"',
+            'Rename "$R0" "$R2"',
+            'Rename "$R1" "$R0"',
+            // Not put back in time: the half app returns, as there is no other.
+            'Rename "$R2" "$R0"',
+        ]);
+        inOrder(macros.customSectionStart, [
+            'ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged',
+            '${if} $R3 != ""\n      ${andIf} $R3 == $R4\n',
+            'Call evbPutBack',
+            'evbReturn:',
+        ]);
+        inOrder(macros.customReplace, [
+            'DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged',
+            'evbDamaged:\n  MessageBox',
+            'evbStop:',
+        ]);
+        assert.match(macros.evbForgetRepair, /EVB_REPAIR_KEY\}" Damaged/u);
+        // A file held for a moment is not a damaged version.
+        inOrder(macros.evbVerifyPackage, ['Call evbCheckPackage', '${orIf} $R4 >= 5', 'Sleep 1000', 'NewApp']);
+    }
+});
+
+test('setup tells the app which failures pass by themselves', () => {
+    const script = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
+    assert.match(script, /^!define EVB_IN_USE 32$/mu);
+    assert.match(script, /^!define EVB_DISK_FULL 112$/mu);
+    for (const macros of setupMacros()) {
+        assert.equal(macros.customCheckAppRunning.match(/SetErrorLevel \$\{EVB_IN_USE\}\n\s+Abort/gu).length, 2);
+        inOrder(macros.customReplace, [
+            'StrCpy $evbExit 2\n',
+            'IDRETRY evbMove\n  StrCpy $evbExit ${EVB_IN_USE}\n  Goto evbStop',
+            'evbUnpackFailed:',
+            'GetDiskFreeSpaceEx',
+            'StrCpy $evbExit ${EVB_DISK_FULL}',
+            'evbDamaged:',
+            'evbStop:',
+            'SetErrorLevel $evbExit\n  Quit',
+        ]);
     }
 });
 

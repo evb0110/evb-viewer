@@ -9,7 +9,7 @@ param(
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)]
     [ValidateSet('update', 'blocked', 'redirect', 'another-folder', 'failing-uninstaller',
-        'second-administrator', 'one-to-all', 'repair-again', 'all-cut', 'all-open-folder', 'both-scopes')]
+        'second-administrator', 'one-to-all', 'repair-again', 'damaged', 'all-cut', 'all-open-folder', 'both-scopes')]
     [string]$Part)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Expected a disposable Windows runner' }
@@ -136,6 +136,38 @@ public static class ShellRights {
 }
 '@
 
+Add-Type -TypeDefinition @'
+using System.IO;
+using System.Threading;
+// A virus scanner that takes a file as soon as it is there. It can hold another
+// file beside it, so that the folder cannot be renamed.
+public static class Scanner {
+    public static volatile bool Stop, Taken, Held;
+    static Thread thread;
+    public static void Start(string file, string hold) {
+        Stop = Taken = Held = false;
+        thread = new Thread(() => {
+            FileStream held = null;
+            while (!Stop) {
+                if (!File.Exists(file)) continue;
+                try {
+                    if (hold != null && held == null) {
+                        held = File.Open(hold, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                        Held = true;
+                    }
+                    File.Delete(file);
+                    Taken = true;
+                } catch (IOException) { } catch (System.UnauthorizedAccessException) { }
+            }
+            if (held != null) held.Dispose();
+        });
+        thread.IsBackground = true;
+        thread.Start();
+    }
+    public static void End() { Stop = true; thread.Join(); }
+}
+'@
+
 $person = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 
 function Reset-Old {
@@ -180,7 +212,7 @@ function Invoke-LastRepair($file, $arguments) {
     }
     if (-not $process.HasExited) { $process.Kill($true); throw 'the last repair did not end' }
     Assert $seen 'the last repair said nothing'
-    Assert ($process.ExitCode -eq 2) "the last repair ended with $($process.ExitCode)"
+    Assert ($process.ExitCode -eq 32) "the last repair ended with $($process.ExitCode)"
 }
 
 # On the hosted computer Set-Acl reports that such a key does not exist.
@@ -311,7 +343,7 @@ switch ($Part) {
         [NameTaker]::Stop = $true
         $held.Dispose()
         Assert ([NameTaker]::Taken) 'the name of the app was never free'
-        Assert ($process.ExitCode -eq 2) "setup with a blocked folder ended with $($process.ExitCode)"
+        Assert ($process.ExitCode -eq 32) "setup with a blocked folder ended with $($process.ExitCode)"
         $aside = Value "HKCU:\$record" Aside
         Assert ((Value "HKCU:\$record" Folder) -eq $app) 'setup forgot a replacement that has no complete app'
         Assert ($aside -and (Value "HKCU:\$record\Folders" $aside) -eq $app) 'setup forgot the old folder'
@@ -543,7 +575,7 @@ switch ($Part) {
             $entry = Value $runOnce $name
             Assert ($entry -match '^"(.+?)" (.+)$') "no repair entry $name"
             Assert ($entry.Length -eq 259 -and $Matches[1] -eq $long) "the repair entry $name is $entry"
-            Invoke-Setup $Matches[1] $Matches[2] 2
+            Invoke-Setup $Matches[1] $Matches[2] 32
             # Windows deletes the entry that has run.
             Remove-ItemProperty -LiteralPath $runOnce -Name $name
             Assert (-not (Compare-Object $before (Get-Names $aside))) "the repair $name took files from an app that runs"
@@ -579,6 +611,80 @@ switch ($Part) {
         Write-Host 'ok: a repair that gives up runs again, five times in all'
     }
 
+    'damaged' {
+        # A virus scanner takes a file of the new version in the moment after the move.
+        # evb-engine.exe is not in this place in the old version.
+        Invoke-Setup $old "/S /currentuser /D=$app"
+        Add-UserFiles $app
+        function Assert-Old($when) {
+            foreach ($name in 'EVB Viewer.exe', 'ffmpeg.dll', 'resources\app.asar', 'Uninstall EVB Viewer.exe') {
+                Assert (Test-Path -LiteralPath (Join-Path $app $name)) "$when has no $name of the old version"
+            }
+            Assert (-not (Test-Path -LiteralPath (Join-Path $app 'evb-engine.exe'))) "$when kept the new version"
+            Assert-UserFiles $app $when
+            Assert ((Value "HKCU:\$uninstall" DisplayVersion) -eq $oldVersion) "$when is not registered as $oldVersion"
+            Assert ((Get-Leftovers $app).Count -eq 0) "$when left a folder behind"
+            Assert (-not (Test-Path -LiteralPath "HKCU:\$record")) "$when left its record"
+            Assert-NoEntry $when
+        }
+        $engine = Join-Path $app 'evb-engine.exe'
+        [Scanner]::Start($engine, $null)
+        Invoke-Setup $Setup '--updated /S /currentuser' 2
+        [Scanner]::End()
+        Assert ([Scanner]::Taken) 'no file of the new version was taken'
+        Assert-Old 'A setup whose new version was damaged'
+        Write-Host 'ok: the old version returned at once'
+
+        # The scanner holds the folder too, so the old version cannot return at once. It
+        # returns with the next setup, although that one meets the same scanner.
+        [Scanner]::Start($engine, (Join-Path $app 'vcruntime140.dll'))
+        Invoke-Setup $Setup '--updated /S /currentuser' 2
+        [Scanner]::End()
+        Assert ([Scanner]::Taken -and [Scanner]::Held) 'the damaged version was not held'
+        $aside = Value "HKCU:\$record" Aside
+        Assert (Test-Path -LiteralPath (Join-Path $app 'EVB Viewer.exe')) 'the held version is gone'
+        Assert (Test-Path -LiteralPath (Join-Path $aside 'EVB Viewer.exe')) 'the complete old version is gone'
+        Assert-UserFiles $aside 'A setup whose damaged version was held'
+        # The user keeps something new in the damaged version.
+        Set-Content -LiteralPath (Join-Path $app 'Later notes.txt') -Value 'later'
+        [Scanner]::Start($engine, $null)
+        Invoke-Setup $Setup '--updated /S /currentuser' 2
+        [Scanner]::End()
+        Assert ([Scanner]::Taken) 'the next setup met no scanner'
+        Assert-Old 'The setup after a damaged version'
+        Assert ((Get-Content -LiteralPath (Join-Path $app 'Later notes.txt')) -eq 'later') 'the later notes are gone'
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert-Installed $app 'The setup without a scanner'
+        Assert-UserFiles $app 'The setup without a scanner'
+        Write-Host 'ok: the old version returned with the next setup'
+
+        # A program of this name runs elsewhere, as for another signed-in user.
+        $other = Join-Path $root 'other'
+        New-Item -ItemType Directory -Force $other | Out-Null
+        Copy-Item -LiteralPath (Get-Command node.exe).Source (Join-Path $other 'EVB Viewer.exe')
+        $running = Start-Process -FilePath (Join-Path $other 'EVB Viewer.exe') -ArgumentList '-e "setTimeout(()=>{},170000)"' -PassThru
+        Invoke-Setup $Setup '--updated /S /currentuser' 32
+        Assert (-not $running.HasExited) 'the other program ended too early'
+        $running.Kill()
+        $running.WaitForExit()
+        Assert-Installed $app 'A setup beside a program of the same name'
+        Write-Host 'ok: in use is 32'
+
+        # A disk without room for the app.
+        $disk = Join-Path $root 'small.vhd'
+        $script = Join-Path $root 'disk.txt'
+        Set-Content -LiteralPath $script -Encoding ascii -Value "create vdisk file=`"$disk`" maximum=40 type=fixed",
+            "select vdisk file=`"$disk`"", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V'
+        diskpart.exe /s $script | Write-Host
+        Assert (Test-Path -LiteralPath 'V:\') 'there is no small disk'
+        Invoke-Setup (Join-Path $app 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$app"
+        Invoke-Setup $Setup '/S /currentuser /D=V:\app' 112
+        Assert (-not (Test-Path -LiteralPath 'V:\app')) 'a setup without room left an app'
+        Assert ((Get-Leftovers 'V:\app').Count -eq 0) 'a setup without room left a folder'
+        Assert (-not (Test-Path -LiteralPath "HKCU:\$record")) 'a setup without room left its record'
+        Write-Host 'ok: a full disk is 112'
+    }
+
     'all-cut' {
         # All users, cut between the two renames: there is no app. Windows starts nothing,
         # and a setup started by hand is enough, without a scope and without a removal. An
@@ -603,7 +709,7 @@ switch ($Part) {
         $running = Start-Process -FilePath (Join-Path $aside 'EVB Viewer.exe') -PassThru
         Start-Sleep -Seconds 5
         Assert (-not $running.HasExited) 'the old app does not run'
-        Invoke-Setup $Setup '/S' 2
+        Invoke-Setup $Setup '/S' 32
         Assert (-not $running.HasExited) 'setup ended the old app'
         Assert (Value "$machine\Folders" $aside) 'the folder of an app that runs lost its record'
         Get-Process -Name 'EVB Viewer' -ErrorAction SilentlyContinue | Stop-Process -Force
