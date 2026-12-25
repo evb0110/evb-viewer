@@ -5,6 +5,7 @@ use super::{Target, composer, picker, text, work};
 use crate::{
     assistant::{
         chat::{Conversation, DocumentTab, Key, Message, Notice, Role, Status, WorkItem},
+        providers::Retry,
         runtime::{self, Assistant, CopiedTarget},
     },
     shell::{
@@ -243,6 +244,17 @@ pub(super) fn working_status_text(status: &Status, elapsed_secs: u64, strings: &
         .replace("{seconds}", &elapsed_secs.to_string())
 }
 
+fn retry_text(retry: &Retry, strings: &Strings) -> String {
+    let text = match retry.status {
+        Some(status) => strings
+            .text("assistant.retryingStatus")
+            .replace("{status}", &status.to_string()),
+        None => strings.text("assistant.retryingConnection").to_owned(),
+    };
+    text.replace("{attempt}", &retry.attempt.to_string())
+        .replace("{max}", &retry.max.to_string())
+}
+
 pub(super) fn copy_transcript_text(
     owner: &DocumentTab,
     target: CopiedTarget,
@@ -394,11 +406,16 @@ fn render_assistant_message(
 fn render_working_status(
     status: &Status,
     elapsed_secs: u64,
+    retry: Option<&Retry>,
     strings: &Strings,
     theme: Theme,
     mono: &'static str,
 ) -> AnyElement {
-    let spoken = working_status_text(status, elapsed_secs, strings);
+    let retry = retry.filter(|_| !matches!(status, Status::Stopping));
+    let spoken = retry.map_or_else(
+        || working_status_text(status, elapsed_secs, strings),
+        |retry| retry_text(retry, strings),
+    );
     let mut row = div()
         .id("assistant-status")
         .debug_selector(|| "assistant-status".to_owned())
@@ -409,7 +426,7 @@ fn render_working_status(
         .py(px(tokens::SPACE_LG))
         .text_size(px(tokens::TEXT_SIZE_KICKER))
         .text_color(theme.muted);
-    if matches!(status, Status::Stopping) {
+    if retry.is_some() || matches!(status, Status::Stopping) {
         row = row.child(spoken);
     } else {
         let template = strings.text("assistant.workingFor");
@@ -663,6 +680,7 @@ fn render_timeline_contents(
                 content = content.child(render_working_status(
                     &conversation.status,
                     conversation.elapsed_turn_seconds(),
+                    conversation.retry.as_ref(),
                     strings,
                     theme,
                     mono,
@@ -1043,6 +1061,7 @@ fn render_timeline_contents(
             content = content.child(render_working_status(
                 &conversation.status,
                 conversation.elapsed_turn_seconds(),
+                conversation.retry.as_ref(),
                 strings,
                 theme,
                 mono,
@@ -1256,6 +1275,16 @@ mod tests {
             let stopping = working_status_text(&Status::Stopping, 12, &strings);
             assert_ne!(stopping, "assistant.stopping", "{code}");
             assert_ne!(stopping, working, "{code}");
+            for status in [None, Some(529)] {
+                let retry = Retry {
+                    attempt: 3,
+                    max: 10,
+                    status,
+                };
+                let shown = retry_text(&retry, &strings);
+                assert!(shown.contains("3/10"), "{code}: {shown}");
+                assert_eq!(shown.contains("529"), status.is_some(), "{code}: {shown}");
+            }
             let scroll_end = strings.text("assistant.scrollToEnd");
             assert_ne!(scroll_end, "assistant.scrollToEnd", "{code}");
             let fresh = Notice::new(
