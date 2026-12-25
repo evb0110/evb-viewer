@@ -379,7 +379,8 @@ fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::Tes
         }
         hooks::clear();
         assert_eq!(fs::read(&copy).unwrap(), original);
-        drop(gate);
+        // Opening the copy would start a real reader, whose thread this test's scheduler does not allow.
+        let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
         cx.run_until_parked();
     }
     let _ = fs::remove_dir_all(dir);
