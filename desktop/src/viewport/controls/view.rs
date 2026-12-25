@@ -58,6 +58,26 @@ pub(super) fn update_details(id: &'static str, detail: String, cx: &App) -> crat
     )
 }
 
+/// "/ 100" behind the page number. The width is reserved, so the field does not move; a font a
+/// little wider than it runs into the padding instead of onto a second line.
+fn page_total(count: usize, theme: Theme, scale: f32) -> gpui::Div {
+    let ch = 8.5 * scale;
+    let count = count.to_string();
+    div()
+        .flex_none()
+        .flex()
+        .whitespace_nowrap()
+        .text_color(theme.dimmed)
+        .child(div().flex_none().w(px(2. * ch)).text_center().child("/"))
+        .child(
+            div()
+                .flex_none()
+                .w(px((count.len() as f32).max(3.) * ch))
+                .debug_selector(|| "page-total".into())
+                .child(count),
+        )
+}
+
 fn recent_name(entry: &Entry, cx: &App) -> String {
     if entry.unavailable() {
         format!(
@@ -850,9 +870,6 @@ impl Viewer {
         let scale = active.scale();
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let count = self.pages().len();
-        let ch = 8.5 * scale;
-        let total_w = (count.to_string().len() as f32).max(3.0) * ch;
-        let separator_w = 2.0 * ch;
         let padding = 6.0 * scale;
         let focus_field = field.clone();
         let editor = div()
@@ -900,21 +917,7 @@ impl Viewer {
                     .child(field),
             )
             .when(show_total && count > 0, |row| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .w(px(separator_w))
-                        .text_center()
-                        .text_color(theme.dimmed)
-                        .child("/"),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(total_w))
-                        .text_color(theme.dimmed)
-                        .child(count.to_string()),
-                )
+                row.child(page_total(count, theme, scale))
             })
     }
 
@@ -1096,21 +1099,7 @@ impl Viewer {
                                 )
                             }),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(separator_w))
-                            .text_center()
-                            .text_color(theme.dimmed)
-                            .child("/"),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(total_w))
-                            .text_color(theme.dimmed)
-                            .child(count.to_string()),
-                    )
+                    .child(page_total(count, theme, scale))
                 })
                 .when(!show_edges, |btn| {
                     btn.child(
@@ -2677,13 +2666,13 @@ impl Viewer {
         let strings = &cx.global::<Settings>().active.strings;
         let mut item = match toast.kind {
             update::UpdateToastKind::OfferAvailable { version } => {
-                let (command, description) = update::offer(cx);
+                let command = update::offer(cx);
                 ToastItem::new(
                     id,
                     ToastTone::Info,
                     update::offer_text("updates.availableTitle", &version, strings),
                 )
-                .description(update::offer_text(description, &version, strings))
+                .description(update::offer_description(&version, cx))
                 .lifetime(ToastLifetime::Persistent)
                 .action(
                     ToastAction::new(
