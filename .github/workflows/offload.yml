@@ -21,6 +21,7 @@ on:
         options:
           - rust-native
           - desktop-build
+          - desktop-package
           - windows-check
           - android-build
           - e2e-targeted
@@ -51,7 +52,7 @@ on:
           - macos-print-dialog
           - macos-hidden-bundle
       filter:
-        description: Optional validated workspace crate (rust-native), registered spec/lane (e2e-targeted), or registered Windows test file (windows-check)
+        description: Optional validated workspace crate (rust-native), registered spec/lane (e2e-targeted), registered Windows test file (windows-check), or the MAJOR.MINOR.PATCH version (desktop-package)
         required: false
         default: ''
         type: string
@@ -429,6 +430,113 @@ jobs:
           path: ${{ steps.binary.outputs.path }}
           if-no-files-found: error
           retention-days: 1
+
+  desktop_package:
+    # Unsigned EVB Viewer packages from a topic branch, for drills and packaging
+    # work. Signed ones come from the protected release workflow only.
+    name: Offload Desktop Package (${{ matrix.target }})
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && inputs.lane == 'desktop-package' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.target == 'default' && '["linux-x64","linux-arm64","macos-arm64","win-x64","win-arm64"]' || format('["{0}"]', inputs.target)) }}
+    runs-on: >-
+      ${{
+        matrix.target == 'linux-arm64' && 'ubuntu-22.04-arm' ||
+        matrix.target == 'macos-arm64' && 'macos-15' ||
+        matrix.target == 'win-x64' && 'windows-2022' ||
+        matrix.target == 'win-arm64' && 'windows-11-arm' ||
+        'ubuntu-22.04'
+      }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.filter }}
+      EVB_WRAPPER_FLAGS_MIRROR_DIR: .tmp/cargo-wrapper-flags
+    steps:
+      - name: Validate desktop-package inputs
+        env:
+          INPUT_SUITE: ${{ inputs.suite }}
+        run: |
+          set -euo pipefail
+          if [ "$INPUT_SUITE" != "default" ]; then
+            echo "desktop-package does not accept suite=$INPUT_SUITE" >&2
+            exit 2
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "desktop-package needs filter=MAJOR.MINOR.PATCH" >&2
+            exit 2
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+            !/tests/fixtures/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup packaging environment
+        uses: ./.github/actions/setup-release-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          electron-cache: 'false'
+          needs-system-fpm: ${{ startsWith(matrix.target, 'linux-') }}
+          apt-packages: libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+      - name: Install the pinned Rust toolchains
+        run: |
+          set -euo pipefail
+          (cd native && rustup toolchain install --profile minimal)
+          (cd desktop && rustup toolchain install --profile minimal && rustup component add llvm-tools)
+
+      - name: Use the system fpm
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
+          find node_modules/.pnpm -path '*/app-builder-bin/linux/*/app-builder' -exec chmod +x {} +
+
+      - name: Build the programs
+        run: node desktop/scripts/build-payload.mjs --fast --identity stable --unsigned --version "$VERSION" --bin "$RUNNER_TEMP/evb-bin"
+
+      - name: Package
+        run: node desktop/scripts/package.mjs --identity stable --unsigned --version "$VERSION" --bin "$RUNNER_TEMP/evb-bin" --out "$RUNNER_TEMP/evb-out"
+
+      # The release path's own checks: exact names, sizes and update file.
+      - name: Collect and check the packages
+        env:
+          LEG: ${{ matrix.target }}
+        run: |
+          cat > "$RUNNER_TEMP/collect.mts" <<'EOF'
+          import { join } from 'node:path';
+          import { pathToFileURL } from 'node:url';
+          const { GITHUB_SHA: commit, LEG: leg, RUNNER_TEMP: temp, VERSION: version } = process.env;
+          const load = (name) => import(pathToFileURL(join(process.cwd(), 'scripts/release', name)).href);
+          const { nativeMatrix, stageNativeLeg } = await load('nativeArtifacts.ts');
+          const { verifyNativeFeed } = await load('nativeFeed.ts');
+          const target = nativeMatrix[leg.replace('macos-', 'mac-')];
+          const output = join(temp, 'offload-packages');
+          await stageNativeLeg(target, { identity: 'stable', version, commit }, join(temp, 'evb-out/installers'), output);
+          await verifyNativeFeed(target, version, output);
+          EOF
+          node --import tsx "$RUNNER_TEMP/collect.mts"
+          ls -l "$RUNNER_TEMP/offload-packages"
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: offload-package-${{ matrix.target }}
+          path: ${{ runner.temp }}/offload-packages/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
 
   windows_wasm:
     name: Offload Windows WASM Transfer

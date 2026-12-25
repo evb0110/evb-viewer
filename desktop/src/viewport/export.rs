@@ -1202,11 +1202,14 @@ impl Viewer {
         self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
             let (tx, rx) = futures::channel::mpsc::unbounded();
             let cancel = stop.clone();
-            let work = cx.background_executor().spawn(async move {
+            let executor = cx.background_executor().clone();
+            let work = executor.clone().spawn(async move {
                 let prepared = print.prepare(&source, pages, &cancel, &mut |done, total| {
                     let _ = tx.unbounded_send((done, total));
                 })?;
-                crate::print::queues().map(|queues| (prepared, queues))
+                crate::print::queues(&cancel, &executor)
+                    .await
+                    .map(|queues| (prepared, queues))
             });
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
             let (result, ()) = futures::join!(work, progress);

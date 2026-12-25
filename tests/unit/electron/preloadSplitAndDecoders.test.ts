@@ -46,6 +46,16 @@ describe('preload split decoders and arg mappers', () => {
             { phase: 'idle', origin: 'auto', version: '1.0.0', percent: null, message: null, requestedHere: 'yes' },
         ];
 
+        const startupMismatch = {
+            phase: 'error',
+            origin: 'manual',
+            reason: 'install-not-confirmed',
+            version: '1.1.0',
+            percent: null,
+            message: 'A different version started',
+        };
+        expect(decodePreloadAppUpdateStatus(startupMismatch)).toEqual(startupMismatch);
+        samples.push(startupMismatch);
         for (const sample of samples) {
             expect(decodePreloadAppUpdateStatus(sample)).toEqual(decodeAppUpdateStatus(sample));
         }
