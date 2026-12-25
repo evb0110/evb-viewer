@@ -2203,6 +2203,8 @@ export default {
         authorDescription: 'Apresentado como autor em notas adesivas e comentários.',
         suppressUnencryptedSaveNotice: 'Não avisar antes de remover a proteção por palavra-passe do PDF',
         suppressUnencryptedSaveNoticeDescription: 'O PDF guardado não exigirá a palavra-passe original.',
+        warnBeforeUnprotectedSave: 'Avisar antes de guardar um PDF sem a sua palavra-passe',
+        warnBeforeUnprotectedSaveDescription: 'A aplicação não consegue manter a proteção por palavra-passe ao guardar.',
         penTablet: 'Mesa digitalizadora',
         penPressure: 'Pressão da caneta',
         penPressureOff: 'Desligada',
@@ -2246,11 +2248,12 @@ export default {
         updates: 'Atualizações',
         checkForUpdates: 'Verificar atualizações',
         assistantPanel: 'EVB Assistant',
-        assistantPanelDescription: 'Ative o painel lateral do assistente integrado para perguntas sobre documentos.',
-        assistantPanelToggle: 'Ativar assistente',
+        assistantPanelDescription:
+            'Faça perguntas sobre o documento aberto. Precisa do Codex, Claude ou Pi neste computador e da sua própria conta, que paga a utilização. As páginas necessárias para uma resposta são enviadas a esse fornecedor. Tudo o resto no EVB Viewer funciona sem ele.',
+        assistantPanelToggle: 'Mostrar o assistente',
         assistantPanelStatusEnabled: 'O painel do assistente está disponível',
         assistantPanelStatusDisabled: 'O painel do assistente está oculto',
-        agentMcp: 'Servidor MCP externo',
+        agentMcp: 'Permitir que outras aplicações de IA usem o EVB Viewer (MCP)',
         agentMcpDescription:
             'Exponha as ferramentas do EVB Viewer a agentes externos como o Codex, o Claude Code ou o Cursor neste computador.',
         agentMcpEnable: 'Ativar',
@@ -2513,11 +2516,12 @@ export default {
             nativeFailure: 'O motor PDF não conseguiu aplicar as alterações. As suas edições continuam abertas aqui.',
             tooLargeForEdit:
                 'Este PDF é demasiado grande para o EVB Viewer lhe adicionar esta edição. As suas alterações continuam abertas aqui, mas «Guardar como» e «Reparar PDF e guardar» têm o mesmo limite, pelo que nenhuma forma de guardar as consegue escrever neste ficheiro.',
-            unencryptedTitle: 'Guardar sem proteção por palavra-passe?',
+            unencryptedTitle: 'Guardar sem a palavra-passe?',
             unencryptedDescription:
-                'Este PDF foi aberto com uma palavra-passe ou restrições do documento. Ao guardá-lo, será criada uma cópia não encriptada sem proteção por palavra-passe, e as restrições de impressão, cópia e modificação do documento não serão mantidas.',
-            unencryptedDontShowAgain: 'Não mostrar novamente este aviso',
-            unencryptedContinue: 'Continuar',
+                'Este PDF está protegido. A aplicação não consegue manter essa proteção. Qualquer pessoa poderá abrir, imprimir e copiar o ficheiro guardado.',
+            unencryptedDontShowAgain: 'Não voltar a perguntar',
+            unencryptedContinue: 'Guardar sem palavra-passe',
+            unencryptedSaveCopy: 'Guardar uma cópia…',
         },
         export: {
             documentChanged: 'O documento foi alterado antes da exportação. Não foi escrito nada. Reabra-o e tente novamente.',

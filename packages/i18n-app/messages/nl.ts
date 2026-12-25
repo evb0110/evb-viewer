@@ -2195,6 +2195,8 @@ export default {
         authorDescription: 'Wordt weergegeven als auteur bij plaknotities en opmerkingen.',
         suppressUnencryptedSaveNotice: 'Niet waarschuwen voordat de pdf-wachtwoordbeveiliging wordt verwijderd',
         suppressUnencryptedSaveNoticeDescription: 'Voor de opgeslagen pdf is het oorspronkelijke wachtwoord niet nodig.',
+        warnBeforeUnprotectedSave: 'Waarschuwen voordat een pdf zonder wachtwoord wordt opgeslagen',
+        warnBeforeUnprotectedSaveDescription: 'De app kan de wachtwoordbeveiliging bij het opslaan niet behouden.',
         penTablet: 'Tekentablet',
         penPressure: 'Pendruk',
         penPressureOff: 'Uit',
@@ -2239,11 +2241,12 @@ export default {
         updates: 'Updates',
         checkForUpdates: 'Controleren op updates',
         assistantPanel: 'EVB Assistant',
-        assistantPanelDescription: 'Schakel de assistent-zijbalk in de app in voor vragen over documenten.',
-        assistantPanelToggle: 'Assistent inschakelen',
+        assistantPanelDescription:
+            'Stel vragen over het geopende document. Vereist Codex, Claude of Pi op deze computer en uw eigen account, dat voor het gebruik betaalt. Pagina’s die nodig zijn voor een antwoord worden naar die aanbieder gestuurd. Al het andere in EVB Viewer werkt zonder.',
+        assistantPanelToggle: 'Assistent tonen',
         assistantPanelStatusEnabled: 'Assistentpaneel is beschikbaar',
         assistantPanelStatusDisabled: 'Assistentpaneel is verborgen',
-        agentMcp: 'Externe MCP-server',
+        agentMcp: 'Andere AI-apps EVB Viewer laten gebruiken (MCP)',
         agentMcpDescription: 'Stel EVB Viewer-tools beschikbaar aan externe agents zoals Codex, Claude Code of Cursor op deze computer.',
         agentMcpEnable: 'Inschakelen',
         agentMcpDisable: 'Uitschakelen',
@@ -2507,11 +2510,12 @@ export default {
             nativeFailure: 'De PDF-schrijver kon uw wijzigingen niet toepassen. Uw bewerkingen blijven hier open.',
             tooLargeForEdit:
                 "Deze pdf is te groot om er deze bewerking aan toe te voegen. Uw wijzigingen blijven hier geopend, maar 'Opslaan als' en 'PDF repareren en opslaan' lopen tegen dezelfde limiet aan, dus geen enkele manier van opslaan kan ze naar dit bestand schrijven.",
-            unencryptedTitle: 'Opslaan zonder wachtwoordbeveiliging?',
+            unencryptedTitle: 'Opslaan zonder het wachtwoord?',
             unencryptedDescription:
-                'Deze pdf is geopend met een wachtwoord of documentbeperkingen. Bij het opslaan wordt een onversleutelde kopie zonder wachtwoordbeveiliging gemaakt, en de afdruk-, kopieer- en wijzigingsbeperkingen van het document blijven niet behouden.',
-            unencryptedDontShowAgain: 'Deze waarschuwing niet meer tonen',
-            unencryptedContinue: 'Doorgaan',
+                'Deze pdf is beveiligd. De app kan die beveiliging niet behouden. Iedereen kan het opgeslagen bestand openen, afdrukken en kopiëren.',
+            unencryptedDontShowAgain: 'Niet meer vragen',
+            unencryptedContinue: 'Opslaan zonder wachtwoord',
+            unencryptedSaveCopy: 'Kopie opslaan…',
         },
         export: {
             documentChanged:

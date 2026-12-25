@@ -2210,6 +2210,9 @@ export default {
         authorDescription: 'Affiché comme auteur des notes et commentaires.',
         suppressUnencryptedSaveNotice: 'Ne pas avertir avant de supprimer la protection par mot de passe du PDF',
         suppressUnencryptedSaveNoticeDescription: 'Le PDF enregistré ne nécessitera pas le mot de passe d’origine.',
+        warnBeforeUnprotectedSave: 'Avertir avant d’enregistrer un PDF sans son mot de passe',
+        warnBeforeUnprotectedSaveDescription:
+            'L’application ne peut pas conserver la protection par mot de passe lors de l’enregistrement.',
         penTablet: 'Tablette graphique',
         penPressure: 'Pression du stylet',
         penPressureOff: 'Désactivée',
@@ -2255,11 +2258,12 @@ export default {
         updates: 'Mises à jour',
         checkForUpdates: 'Rechercher des mises à jour',
         assistantPanel: 'EVB Assistant',
-        assistantPanelDescription: 'Activez le panneau latéral d’assistant intégré pour poser des questions sur les documents.',
-        assistantPanelToggle: 'Activer l’assistant',
+        assistantPanelDescription:
+            'Posez des questions sur le document ouvert. Nécessite Codex, Claude ou Pi sur cet ordinateur et votre propre compte, qui paie l’utilisation. Les pages nécessaires à une réponse sont envoyées à ce fournisseur. Tout le reste d’EVB Viewer fonctionne sans lui.',
+        assistantPanelToggle: 'Afficher l’assistant',
         assistantPanelStatusEnabled: 'Le panneau de l’assistant est disponible',
         assistantPanelStatusDisabled: 'Le panneau de l’assistant est masqué',
-        agentMcp: 'Serveur MCP externe',
+        agentMcp: 'Autoriser d’autres applications d’IA à utiliser EVB Viewer (MCP)',
         agentMcpDescription:
             'Exposez les outils d’EVB Viewer à des agents externes tels que Codex, Claude Code ou Cursor sur cet ordinateur.',
         agentMcpEnable: 'Activer',
@@ -2524,11 +2528,12 @@ export default {
             nativeFailure: 'Le moteur PDF n’a pas pu appliquer vos modifications. Elles restent ouvertes ici.',
             tooLargeForEdit:
                 'Ce PDF est trop volumineux pour qu’EVB Viewer y ajoute cette modification. Vos modifications restent ouvertes ici, mais « Enregistrer sous » et « Réparer le PDF et enregistrer » atteignent la même limite : aucun enregistrement ne peut les écrire dans ce fichier.',
-            unencryptedTitle: 'Enregistrer sans protection par mot de passe ?',
+            unencryptedTitle: 'Enregistrer sans le mot de passe ?',
             unencryptedDescription:
-                'Ce PDF a été ouvert avec un mot de passe ou des restrictions de document. Son enregistrement créera une copie non chiffrée sans protection par mot de passe, et les restrictions d’impression, de copie et de modification du document ne seront pas conservées.',
-            unencryptedDontShowAgain: 'Ne plus afficher cet avertissement',
-            unencryptedContinue: 'Continuer',
+                'Ce PDF est protégé. L’application ne peut pas conserver cette protection. Tout le monde pourra ouvrir, imprimer et copier le fichier enregistré.',
+            unencryptedDontShowAgain: 'Ne plus demander',
+            unencryptedContinue: 'Enregistrer sans mot de passe',
+            unencryptedSaveCopy: 'Enregistrer une copie…',
         },
         export: {
             documentChanged: 'Le document a changé avant l’exportation. Rien n’a été écrit. Rouvrez-le et réessayez.',

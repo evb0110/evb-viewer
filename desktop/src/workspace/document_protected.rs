@@ -26,15 +26,22 @@ pub fn find_prepared(path: &Path, cx: &App) -> Option<Entity<SharedDocument>> {
 }
 
 impl SharedDocument {
-    /// Whether a Save must ask before it writes the file without its protection.
-    pub fn asks_before_save(&self, cx: &App) -> bool {
+    /// Whether a Save must ask before it writes the file without its protection. `copy`: it writes
+    /// another file and leaves the protected one alone.
+    pub fn asks_before_save(&self, copy: bool, cx: &App) -> bool {
         self.protected
             && !self.unprotected_ok
+            && !(copy && self.unprotected_copy_ok)
             && !cx.global::<Settings>().suppresses_unencrypted_notice()
     }
 
     /// The reader accepted that this session's saves remove the protection.
     pub fn allow_unprotected_save(&mut self) {
         self.unprotected_ok = true;
+    }
+
+    /// The reader accepted an unprotected copy. Writing over the protected file still asks.
+    pub fn allow_unprotected_copy(&mut self) {
+        self.unprotected_copy_ok = true;
     }
 }

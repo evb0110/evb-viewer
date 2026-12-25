@@ -2209,6 +2209,8 @@ export default {
         authorDescription: 'Wird als Autor bei Haftnotizen und Kommentaren angezeigt.',
         suppressUnencryptedSaveNotice: 'Vor dem Entfernen des PDF-Passwortschutzes nicht warnen',
         suppressUnencryptedSaveNoticeDescription: 'Das gespeicherte PDF benötigt das ursprüngliche Passwort nicht.',
+        warnBeforeUnprotectedSave: 'Vor dem Speichern eines PDFs ohne sein Passwort warnen',
+        warnBeforeUnprotectedSaveDescription: 'Die App kann den Passwortschutz beim Speichern nicht beibehalten.',
         penTablet: 'Grafiktablett',
         penPressure: 'Stiftdruck',
         penPressureOff: 'Aus',
@@ -2254,11 +2256,12 @@ export default {
         updates: 'Updates',
         checkForUpdates: 'Nach Updates suchen',
         assistantPanel: 'EVB Assistant',
-        assistantPanelDescription: 'Aktivieren Sie die in der App integrierte Assistenten-Seitenleiste für Fragen zum Dokument.',
-        assistantPanelToggle: 'Assistent aktivieren',
+        assistantPanelDescription:
+            'Stellen Sie Fragen zum geöffneten Dokument. Benötigt Codex, Claude oder Pi auf diesem Computer und Ihr eigenes Konto, über das die Nutzung bezahlt wird. Für eine Antwort benötigte Seiten werden an diesen Anbieter gesendet. Alles andere in EVB Viewer funktioniert auch ohne ihn.',
+        assistantPanelToggle: 'Assistenten anzeigen',
         assistantPanelStatusEnabled: 'Assistenten-Bereich ist verfügbar',
         assistantPanelStatusDisabled: 'Assistenten-Bereich ist ausgeblendet',
-        agentMcp: 'Externer MCP-Server',
+        agentMcp: 'Anderen KI-Apps die Nutzung von EVB Viewer erlauben (MCP)',
         agentMcpDescription:
             'Stellen Sie EVB Viewer-Werkzeuge externen Agenten wie Codex, Claude Code oder Cursor auf diesem Computer zur Verfügung.',
         agentMcpEnable: 'Aktivieren',
@@ -2532,11 +2535,12 @@ export default {
             nativeFailure: 'Der PDF-Writer konnte Ihre Änderungen nicht anwenden. Ihre Bearbeitungen bleiben hier geöffnet.',
             tooLargeForEdit:
                 'Diese PDF ist zu groß, als dass EVB Viewer diese Änderung hinzufügen könnte. Ihre Änderungen sind hier weiterhin geöffnet, aber „Speichern unter“ und „PDF reparieren und speichern“ stoßen an dieselbe Grenze, daher kann kein Speicherweg sie in diese Datei schreiben.',
-            unencryptedTitle: 'Ohne Passwortschutz speichern?',
+            unencryptedTitle: 'Ohne das Passwort speichern?',
             unencryptedDescription:
-                'Dieses PDF wurde mit einem Passwort oder Dokumentbeschränkungen geöffnet. Beim Speichern wird eine unverschlüsselte Kopie ohne Passwortschutz erstellt, und die Druck-, Kopier- und Bearbeitungsbeschränkungen des Dokuments werden nicht beibehalten.',
-            unencryptedDontShowAgain: 'Diese Warnung nicht mehr anzeigen',
-            unencryptedContinue: 'Fortfahren',
+                'Dieses PDF ist geschützt. Die App kann diesen Schutz nicht beibehalten. Jeder kann die gespeicherte Datei öffnen, drucken und kopieren.',
+            unencryptedDontShowAgain: 'Nicht mehr fragen',
+            unencryptedContinue: 'Ohne Passwort speichern',
+            unencryptedSaveCopy: 'Kopie speichern…',
         },
         export: {
             documentChanged:
