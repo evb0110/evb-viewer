@@ -1201,6 +1201,16 @@ pub fn add_notice(notice: String, cx: &mut App) {
     add_error_notice(notice, None, cx);
 }
 
+/// Adds a notice that stays in the front workspace window until it is dismissed.
+#[cfg(windows)]
+pub fn add_lasting_notice(notice: String, cx: &mut App) {
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.add_persistent_notices(vec![notice], cx)
+        });
+    }
+}
+
 /// Adds a user-visible error notice with optional technical details to the front workspace window.
 pub fn add_error_notice(notice: String, detail: Option<String>, cx: &mut App) {
     if !cx.has_global::<Session>() {
@@ -1214,14 +1224,12 @@ pub fn add_error_notice(notice: String, detail: Option<String>, cx: &mut App) {
 }
 
 /// Surfaces a dismissible kept-original notice in the front workspace window (ED-24).
-pub fn add_kept_notice(original: PathBuf, kept: PathBuf, cx: &mut App) {
+pub fn add_kept_notice(notice: crate::store::kept_notices::KeptOriginal, cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
     if let Some(handle) = front(cx) {
-        let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.add_kept_notice(original, &kept, cx)
-        });
+        let _ = handle.update(cx, |workspace, _, cx| workspace.add_kept_notice(notice, cx));
     }
 }
 
@@ -1716,7 +1724,7 @@ struct Restore {
     claim: Claim,
     recovered: BTreeMap<String, Result<Recovered, Unrecovered>>,
     /// Kept-original copies produced while settling interrupted publishes at startup (ED-24).
-    kept_originals: Vec<(PathBuf, PathBuf)>,
+    kept_originals: Vec<crate::store::kept_notices::KeptOriginal>,
 }
 
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
@@ -2035,14 +2043,13 @@ pub async fn start(
     if !startup_notices.is_empty() || !kept_originals.is_empty() {
         let shown = cx.update(|cx| {
             let profile = profile(cx);
-            for (original, kept) in &kept_originals {
+            for notice in &kept_originals {
                 if let Some(profile) = &profile
-                    && let Err(error) =
-                        crate::store::kept_notices::remember(profile, original, kept)
+                    && let Err(error) = crate::store::kept_notices::remember(profile, notice)
                 {
                     stderr_line!(
                         "evb-viewer-next: could not persist kept-original notice for {}: {error}",
-                        original.display()
+                        notice.original.display()
                     );
                 }
             }
@@ -2052,8 +2059,8 @@ pub async fn start(
                         if !startup_notices.is_empty() {
                             workspace.add_persistent_notices(startup_notices, cx);
                         }
-                        for (original, kept) in kept_originals {
-                            workspace.add_kept_notice(original, &kept, cx);
+                        for notice in kept_originals {
+                            workspace.add_kept_notice(notice, cx);
                         }
                     })
                     .is_ok()
@@ -2122,6 +2129,24 @@ fn finish_stable_import(cx: &mut AsyncApp) {
     });
 }
 
+/// A working copy the predecessor decrypted says so in its tab only, not in its manifest.
+fn restore_protection(
+    windows: &[Stored],
+    shared: &BTreeMap<String, Entity<SharedDocument>>,
+    cx: &mut App,
+) {
+    for stored in windows {
+        for tab in &stored.workspace.tabs {
+            if tab.was_encrypted == Some(true)
+                && let Some(directory) = stored.directories.get(&tab.tab_id)
+                && let Some(document) = shared.get(directory)
+            {
+                document.update(cx, |document, _| document.protected = true);
+            }
+        }
+    }
+}
+
 fn restore_windows(
     restore: Restore,
     checkpoints: &Checkpoints,
@@ -2166,6 +2191,7 @@ fn restore_windows(
             }
         }
     }
+    restore_protection(&claim.windows, &shared, cx);
     let mut windows = Vec::with_capacity(claim.windows.len());
     let mut durable = true;
     if !lost && claim.unreadable.is_empty() {

@@ -1,5 +1,9 @@
 use super::*;
-use crate::{field, shell::settings::Settings};
+use crate::{
+    field,
+    shell::settings::Settings,
+    store::kept_notices::{KeptCause, KeptOriginal},
+};
 use gpui::AppContext;
 
 mod ahead;
@@ -1370,7 +1374,12 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
     let kept = root.join("book (original).pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
     std::fs::write(&kept, b"%PDF-1.4 earlier\n").unwrap();
-    crate::store::kept_notices::remember(&root, &pdf, &kept).unwrap();
+    let kept = KeptOriginal::new(&pdf, kept, KeptCause::OtherProgram);
+    crate::store::kept_notices::remember(&root, &kept).unwrap();
+    let copy = root.join("book (original 2).pdf");
+    std::fs::write(&copy, b"%PDF-1.4 between\n").unwrap();
+    let failed = KeptOriginal::new(&pdf, copy, KeptCause::FailedSave);
+    crate::store::kept_notices::remember(&root, &failed).unwrap();
 
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
@@ -1406,15 +1415,16 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
     });
     cx.run_until_parked();
 
-    let expected = cx.read(|cx| {
-        crate::store::kept_notices::format_notice(&kept, &cx.global::<Settings>().active.strings)
+    let [expected, of_failed] = cx.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        [&kept, &failed].map(|notice| crate::store::kept_notices::format_notice(notice, strings))
     });
     let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
     assert!(
-        notices.contains(&expected),
-        "expected kept-original notice in {notices:?}"
+        notices.contains(&expected) && notices.contains(&of_failed),
+        "expected both kept-original notices in {notices:?}"
     );
-    // Dismissing the notice forgets it from kept-original-notices.json.
+    // Dismissing a notice forgets it from kept-original-notices.json, and only it.
     let index = notices.iter().position(|n| n == &expected).unwrap();
     cx.update(|cx| {
         let handle = workspaces(cx)[0];
@@ -1422,7 +1432,7 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
             .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
             .unwrap();
     });
-    assert_eq!(crate::store::kept_notices::find(&root, &pdf), None);
+    assert_eq!(crate::store::kept_notices::find(&root, &pdf), [failed]);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -2009,6 +2019,53 @@ fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpu
     assert_eq!(restored.current_page, Some(3));
     assert_eq!(restored.zoom, Some(1.5));
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Electron keeps `wasEncrypted` in the tab: the recovered copy still asks before a Save removes the
+/// protection, and the checkpoint written here says so again.
+#[gpui::test]
+fn a_recovered_copy_electron_decrypted_stays_protected(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let _options = test_session(cx);
+        let decode = |tab: serde_json::Value| -> Stored {
+            Stored {
+                directories: [("tab".to_owned(), "book".to_owned())].into(),
+                workspace: checkpoint::Workspace {
+                    native_placement: None,
+                    version: 1,
+                    captured_at: 0,
+                    active_pane_id: None,
+                    active_tab_id: None,
+                    layout: None,
+                    panes: vec![],
+                    tabs: vec![serde_json::from_value(tab).unwrap()],
+                    not_reopened: None,
+                    restoring: false,
+                },
+            }
+        };
+        let tab = json!({"tabId": "tab", "paneId": null, "fileName": "book.pdf",
+            "sourceRef": "/book.pdf", "workingCopyRef": null, "isDjvu": false,
+            "currentPage": null, "zoom": null, "zoomMode": null});
+        for was in [None, Some(false), Some(true)] {
+            let mut tab = tab.clone();
+            if let Some(was) = was {
+                tab["wasEncrypted"] = json!(was);
+            }
+            let stored = decode(tab);
+            assert_eq!(
+                serde_json::to_value(&stored.workspace.tabs[0])
+                    .unwrap()
+                    .get("wasEncrypted"),
+                was.map(|was| json!(was)).as_ref()
+            );
+            let document =
+                cx.new(|cx| SharedDocument::new("/book.pdf".into(), String::new(), None, cx));
+            let shared = BTreeMap::from([("book".to_owned(), document.clone())]);
+            restore_protection(&[stored], &shared, cx);
+            assert_eq!(document.read(cx).protected, was == Some(true));
+        }
+    });
 }
 
 #[gpui::test]
@@ -2997,7 +3054,8 @@ fn toast_dismiss_all_forgets_kept_original_notice_and_clears_errors(cx: &mut gpu
     let kept = root.join("sample (original).pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
     std::fs::write(&kept, b"%PDF-1.4\n").unwrap();
-    crate::store::kept_notices::remember(&root, &pdf, &kept).unwrap();
+    let kept = KeptOriginal::new(&pdf, kept, KeptCause::OtherProgram);
+    crate::store::kept_notices::remember(&root, &kept).unwrap();
 
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
@@ -3063,7 +3121,7 @@ fn toast_dismiss_all_forgets_kept_original_notice_and_clears_errors(cx: &mut gpu
     });
     cx.run_until_parked();
 
-    assert_eq!(crate::store::kept_notices::find(&root, &pdf), None);
+    assert!(crate::store::kept_notices::find(&root, &pdf).is_empty());
     assert!(cx.read(|cx| handle.read(cx).unwrap().notice_texts().is_empty()));
     assert!(cx.read(|cx| toasts.read(cx).is_empty()));
     std::fs::remove_dir_all(root).unwrap();
@@ -8508,6 +8566,54 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
         "keyboard Tab must traverse multiple controls across shared chrome without getting trapped (visited {})",
         visited.len()
     );
+
+    // F8 goes to the toasts, as in Stable. Closing one keeps the keyboard there
+    // until the last is gone, and then the focus returns to the document.
+    view.update(|window, _| window.activate_window());
+    let toasts = view.read(|cx| handle.read(cx).unwrap().toasts());
+    view.update(|_, cx| {
+        toasts.update(cx, |host, cx| {
+            for id in ["one", "two"] {
+                host.push(
+                    crate::ui::ToastItem::new(id, crate::ui::ToastTone::Info, id),
+                    cx,
+                );
+            }
+        });
+    });
+    let draw = |view: &mut gpui::VisualTestContext| {
+        for _ in 0..3 {
+            view.run_until_parked();
+            view.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    };
+    draw(&mut view);
+    // A focused button is pressed when the key goes up.
+    let enter = |view: &mut gpui::VisualTestContext| {
+        view.simulate_keystrokes("enter");
+        view.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+    };
+    let before = view.update(|window, cx| window.focused(cx));
+    view.simulate_keystrokes("f8");
+    draw(&mut view);
+    let stack = view.update(|window, cx| window.focused(cx));
+    assert!(stack.is_some() && stack != before);
+    view.simulate_keystrokes("tab");
+    draw(&mut view);
+    assert_ne!(view.update(|window, cx| window.focused(cx)), stack);
+    enter(&mut view);
+    draw(&mut view);
+    assert_eq!(view.read(|cx| toasts.read(cx).visible_ids().len()), 1);
+    assert_eq!(view.update(|window, cx| window.focused(cx)), stack);
+    view.simulate_keystrokes("tab");
+    draw(&mut view);
+    enter(&mut view);
+    draw(&mut view);
+    assert!(view.read(|cx| toasts.read(cx).is_empty()));
+    let after = view.update(|window, cx| window.focused(cx));
+    assert!(after.is_some() && after != stack);
 
     std::fs::remove_dir_all(root).unwrap();
 }

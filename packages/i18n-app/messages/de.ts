@@ -1828,7 +1828,7 @@ export default {
         pageEyebrow: 'PDF-Werkzeuge',
         dropTitle: 'Dateien zum Zusammenführen ablegen',
         dropDescription:
-            'Verwenden Sie PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF oder APNG. Jede Datei wird in der angezeigten Reihenfolge Teil des Ausgabe-PDFs.',
+            'Verwenden Sie PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF oder BMP. Jede Datei wird in der angezeigten Reihenfolge Teil des Ausgabe-PDFs.',
         chooseFiles: 'Dateien auswählen',
         addMore: 'Weitere hinzufügen',
         listTitle: 'Ausgabereihenfolge',
@@ -2310,7 +2310,7 @@ export default {
         performanceDescription: 'Steuern Sie, wie EVB Viewer Reaktionsfähigkeit und Hintergrundarbeit ausbalanciert.',
         performanceMode: 'Leistungsmodus',
         performanceModeDescription:
-            'Automatisch passt sich an dieses Gerät an. Manuelle Änderungen gelten nach einem Neustart der Desktop-App oder einem Neuladen der Web-App.',
+            'Automatisch passt sich an dieses Gerät an. Manuelle Änderungen gelten ab dem nächsten Start von EVB Viewer.',
         performanceModeAuto: 'Automatisch (empfohlen)',
         performanceModeLow: 'Niedrig — Hintergrundarbeit minimieren',
         performanceModeMedium: 'Mittel — ausgewogen',
@@ -2482,6 +2482,8 @@ export default {
             recoveryKeptOriginalTitle: 'Eine Fassung wurde neben dieser PDF aufbewahrt',
             recoveryKeptOriginal:
                 'Ein anderes Programm hat diese PDF geändert, nachdem EVB Viewer mit dem Speichern begonnen hatte, währenddessen oder später; daher wurde die Fassung von direkt vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist diese PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieser PDF erneut, bis Sie diesen Hinweis schließen.',
+            failedSaveKeptOriginal:
+                'Das Speichern dieser PDF ist fehlgeschlagen, nachdem die Datei bereits ersetzt worden war; daher wurde die Fassung von vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist diese PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieser PDF erneut, bis Sie diesen Hinweis schließen.',
             browserStorageTitle: 'Browserspeicher ist nicht verfügbar',
             browserStorageDescription: '„{name}“ ist im Arbeitsspeicher geöffnet, erscheint nach dem Neuladen aber nicht wieder.',
             xfaFormUnsupportedTitle: 'XFA-Formular nicht unterstützt',
@@ -2654,6 +2656,10 @@ export default {
             finishPageOperation: 'Schließen Sie den Seitenvorgang ab, bevor Sie ein Bild platzieren.',
             pictureKept: 'Das Dokument wurde geändert. Ihr Bild wurde beibehalten.',
             documentNotEditable: 'Das Dokument kann derzeit nicht bearbeitet werden.',
+            historyBusy: 'Das Dokument ist gerade beschäftigt. Versuchen Sie es gleich noch einmal.',
+            historyAfterSave: 'Diese Änderung kann nach dem Speichern nicht rückgängig gemacht oder wiederholt werden.',
+            historyFileChanged:
+                'Die Datei wurde außerhalb der App geändert oder verschoben. Verwenden Sie „Speichern unter“ und versuchen Sie es erneut.',
             bookmarkDepth: 'Durch diese Änderung hätte die Lesezeichenstruktur mehr als {limit} Ebenen.',
             update: 'Diese Anmerkung konnte nicht aktualisiert werden.',
             history: 'Diese Änderung konnte nicht rückgängig gemacht oder wiederholt werden.',
@@ -2694,6 +2700,8 @@ export default {
             documentLeftOut:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
+            graphicsDriverFailed:
+                'Der Grafiktreiber ist ausgefallen, deshalb zeichnet die App jetzt ohne ihn. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein. Oft hilft es, den Grafiktreiber zu aktualisieren.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
             documentNotReopenedDescription:
                 '{fileName} hat die Anzeige beim Öffnen beendet und wurde deshalb nicht wieder geöffnet. Sie können es über „Zuletzt verwendete Dateien“ erneut öffnen.',
@@ -2866,7 +2874,10 @@ export default {
         restartTooltip: 'Diesen Seitenleser auf derselben Seite und Zoomstufe neu starten',
         restartBusyTooltip: 'Neustart während des Speicherns oder Änderns nicht möglich',
         total: 'Gesamt',
-        processCount: '{count} Prozesse',
+        processCount: plural({
+            one: '{count} Prozess',
+            other: '{count} Prozesse',
+        }),
         sectionTasks: 'Aktive Aufgaben',
         sectionCaches: 'Speichercaches & Grafik',
         sectionComputer: 'Computer & Modus',
