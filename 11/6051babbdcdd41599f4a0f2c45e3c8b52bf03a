@@ -1,0 +1,25 @@
+desktop/src/workspace/document.rs
+  s_8a3809da10e7ee::t_6196fc01c6b01a 269-271
+desktop/src/workspace/document_scan.rs
+  s_8a3809da10e7ee::t_6196fc01c6b01a 83,87,110,128,154-157,435,1117,1119,1419,1422
+desktop/src/scan/review.rs
+  s_8a3809da10e7ee::t_6196fc01c6b01a 102-103,706-707,709-724,730
+desktop/src/viewport/controls/stop_ocr.rs
+  s_8a3809da10e7ee::t_6196fc01c6b01a 338-385
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "116051babbdcdd41599f4a0f2c45e3c8b52bf03a",
+  "prompts": {},
+  "sessions": {
+    "s_8a3809da10e7ee": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "718e8c04-2de8-41dc-a3bc-8ce2f3c52780",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
