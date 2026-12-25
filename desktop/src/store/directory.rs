@@ -327,9 +327,7 @@ impl DocumentDirectory {
             return Ok(());
         };
         self.check_drafts(&next)?;
-        // This file was there before, as the only copy of that work: a commit that fails leaves it.
-        let adopted = next.drafts.clone();
-        self.commit_with(next, false, adopted.as_deref())
+        self.commit(next)
     }
 
     /// The name and hash of the drafts `manifest` names, which must be readable.
@@ -393,7 +391,7 @@ impl DocumentDirectory {
                     initial.mark_prepared_open(kind);
                 }
                 initial.note_approval(look.lasting());
-                doc.commit_with(initial, true, None)
+                doc.commit_with(initial, true)
             }
             Init::Source {
                 source,
@@ -417,7 +415,6 @@ impl DocumentDirectory {
                         ..base
                     },
                     true,
-                    None,
                 )
             }
         })();
@@ -1071,7 +1068,7 @@ impl DocumentDirectory {
             ..self.manifest.clone()
         };
         self.replace_meanwhile(&mut next);
-        self.commit_with(next, false, None)?;
+        self.commit_with(next, false)?;
         Ok(DraftResult::Stored(self.manifest.current.clone()))
     }
 
@@ -2435,7 +2432,7 @@ impl DocumentDirectory {
     }
 
     fn commit(&mut self, next: Manifest) -> Result<(), StoreError> {
-        self.commit_with(next, false, None)
+        self.commit_with(next, false)
     }
 
     /// Commits a change of the current bytes. One that landed although the folder did not sync is a change
@@ -2455,13 +2452,7 @@ impl DocumentDirectory {
     /// A replacement that fails may still have landed, so this continues from what the disk holds: the new
     /// manifest, kept without deleting what the old one named; or the old one, without the new one's files.
     /// A disk that shows neither leaves the directory refusing everything until it is opened again.
-    /// `adopted`: the file that `next` newly names but this change did not write.
-    fn commit_with(
-        &mut self,
-        next: Manifest,
-        initial: bool,
-        adopted: Option<&str>,
-    ) -> Result<(), StoreError> {
+    fn commit_with(&mut self, next: Manifest, initial: bool) -> Result<(), StoreError> {
         let before = self.manifest.clone();
         let text = manifest::encode_bytes(&next);
         let path = self.dir.join(MANIFEST_NAME);
@@ -2476,9 +2467,7 @@ impl DocumentDirectory {
                     // What only the refused change names takes room on a disk that may be full, and its
                     // revision's name, which the next try needs.
                     for file in next.named_files().difference(&before.named_files()) {
-                        if Some(file.as_str()) != adopted {
-                            self.discard_copy(file);
-                        }
+                        self.discard_copy(file);
                     }
                 } else {
                     let reason = format!(
