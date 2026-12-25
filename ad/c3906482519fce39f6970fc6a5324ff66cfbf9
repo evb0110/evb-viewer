@@ -1,0 +1,37 @@
+desktop/src/application/update.rs
+  s_fb7e263c258a8e::t_e90e26d14bc2f9 2133,2137-2140
+desktop/src/updates.rs
+  s_fb7e263c258a8e::t_e90e26d14bc2f9 315-327,420-421,506-523,542,656,748,786-787,789,795,798,1103-1105,1128-1135
+desktop/src/shell/settings.rs
+  s_fb7e263c258a8e::t_e90e26d14bc2f9 1192-1195,1198
+desktop/updater/tests/health.rs
+  s_fb7e263c258a8e::t_fa9a0094296f93 413
+  s_fb7e263c258a8e::t_e90e26d14bc2f9 383-412,414-421,461
+docs/release-channels.md
+  ai_agent 131-133
+desktop/src/updates/tests.rs
+  s_fb7e263c258a8e::t_e90e26d14bc2f9 1825-1889
+desktop/ARCHITECTURE.md
+  ai_agent 65
+desktop/updater/src/macos/successor.rs
+  s_fb7e263c258a8e::t_e90e26d14bc2f9 200-210,217,238-239,243-244,267-268,275,277-279,281-289,291-292,298,308-316,318-326,328-329,333-345,360-386,388,391-392,394,397-400,403-421
+  s_fb7e263c258a8e::t_fa9a0094296f93 240-242,608-615,618-625,655,679,697,701,704-806,907
+desktop/updater/src/health.rs
+  s_fb7e263c258a8e::t_e90e26d14bc2f9 483,488-492,661,669-671,737-744
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "adc3906482519fce39f6970fc6a5324ff66cfbf9",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
