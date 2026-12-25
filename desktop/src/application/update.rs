@@ -666,7 +666,10 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
     // GPUI has committed to exiting. A dismissed prompt or a cancelled
     // restart never reaches this observer.
     cx.on_app_quit(|cx| {
-        quitting(cx);
+        let updates = cx.global::<Owner>().source.live();
+        if let Some(Err(error)) = updates.and_then(Updates::record_clean_shutdown) {
+            stderr_line!("Cannot record clean update shutdown: {error}");
+        }
         std::future::ready(())
     })
     .detach();
@@ -797,31 +800,34 @@ pub(crate) fn window_painted(cx: &mut App) {
     }
 }
 
-/// The app leaves by a normal quit, which can no longer be cancelled. Without a
-/// usable page so far, as in a minimised window or while a file still opens, the
-/// quit itself shows that the app works, unless its engine never answered.
-fn quitting(cx: &mut App) {
-    let owner = cx.global_mut::<Owner>();
-    if !owner.launched && owner.painted && !owner.engine_never_answered() {
-        owner.launched = true;
-        if let Some(updates) = owner.source.live() {
-            if let Err(error) = updates.report_start() {
-                stderr_line!("Cannot confirm the update: {error}");
-            }
-            if let Some(Err(error)) = updates.record_launch() {
-                stderr_line!("Cannot record update launch: {error}");
-            }
-        }
+/// The reader quits or has closed the last window, which can no longer be
+/// cancelled. Without a usable page so far, as in a minimised window or while a
+/// file still opens, that shows that the app works, once its engine has
+/// answered. `shutdown::leave` calls this for no other end.
+pub(super) fn confirm_by_quit(cx: &mut App) {
+    if !cx.has_global::<Owner>() {
+        return;
     }
-    if let Some(Err(error)) = owner.source.live().and_then(Updates::record_clean_shutdown) {
-        stderr_line!("Cannot record clean update shutdown: {error}");
+    let owner = cx.global_mut::<Owner>();
+    if owner.launched || !owner.painted || !crate::engine::answered() {
+        return;
+    }
+    owner.launched = true;
+    let Some(updates) = owner.source.live() else {
+        return;
+    };
+    if let Err(error) = updates.report_start() {
+        stderr_line!("Cannot confirm the update: {error}");
+    }
+    if let Some(Err(error)) = updates.record_launch() {
+        stderr_line!("Cannot record update launch: {error}");
     }
 }
 
 /// The one milestone of a usable start: a document's tile plan, an eligible
 /// Start page, the Combine page, or a card about a file or its password has
-/// painted. Whatever has to wait for a usable start waits here. A normal quit
-/// before that counts too ([`quitting`]).
+/// painted. Whatever has to wait for a usable start waits here. The reader's
+/// quit before that can count too ([`confirm_by_quit`]).
 pub(crate) fn page_ready(cx: &mut App) {
     if cx.try_global::<Owner>().is_none_or(|owner| owner.launched) {
         return;
@@ -2592,11 +2598,6 @@ pub(crate) mod test_support {
             engine_failed: false,
             painted: false,
         });
-    }
-
-    /// What the app does when it leaves by a normal quit.
-    pub(crate) fn quit(cx: &mut App) {
-        quitting(cx);
     }
 
     pub(crate) fn launched(cx: &App) -> bool {
