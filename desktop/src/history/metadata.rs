@@ -299,7 +299,8 @@ pub struct MetadataSide {
     working: Arc<Metadata>,
 }
 
-/// Parts a crash left unsaved, applied over the next read of the bytes (Electron's `restoreRecovery`).
+/// Parts a crash left unsaved, applied over the first read of the bytes that holds them (Electron's
+/// `restoreRecovery`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recovered {
     pub labels: Option<Vec<LabelRange>>,
@@ -318,7 +319,8 @@ pub struct MetadataStore {
     current: Arc<Metadata>,
     working: Arc<Metadata>,
     saved: Arc<Metadata>,
-    /// Recovered parts waiting for the first read.
+    /// Recovered parts no read of the bytes held yet: before the first one, or because the part could
+    /// not be read. They stay unsaved until then.
     recovered: Option<Recovered>,
 }
 
@@ -336,48 +338,58 @@ impl MetadataStore {
             self.saved = read.clone();
         }
         self.current = match self.recovered.take() {
-            Some(parts) => {
+            Some(mut parts) => {
+                // A part the bytes could not read stays unreadable and is never written; what was
+                // recovered of it waits for a read that holds it.
+                fn over<T>(read: &mut Option<T>, part: &mut Option<T>) {
+                    if read.is_some() && part.is_some() {
+                        *read = part.take();
+                    }
+                }
                 let mut current = (*read).clone();
-                // A part the bytes could not read stays unreadable: it is never written.
-                if current.labels.is_some() && parts.labels.is_some() {
-                    current.labels = parts.labels;
-                }
-                if current.bookmarks.is_some() && parts.bookmarks.is_some() {
-                    current.bookmarks = parts.bookmarks;
-                }
-                if current.opening.is_some() && parts.opening.is_some() {
-                    current.opening = parts.opening;
-                }
+                over(&mut current.labels, &mut parts.labels);
+                over(&mut current.bookmarks, &mut parts.bookmarks);
+                over(&mut current.opening, &mut parts.opening);
+                self.recover(parts);
                 Arc::new(current)
             }
             None => read,
         };
     }
 
-    /// Keeps parts recovered after a crash for the first read of the bytes.
+    /// Keeps parts recovered after a crash for the first read of the bytes that holds them.
     pub fn recover(&mut self, parts: Recovered) {
         self.recovered = (!parts.is_empty()).then_some(parts);
     }
 
+    /// The recovered parts no read held yet.
+    pub fn waiting(&self) -> Option<&Recovered> {
+        self.recovered.as_ref()
+    }
+
     /// The parts the crash drafts must keep: those that differ from the working bytes or the saved
-    /// file (`captureRecovery`); none before the first read.
+    /// file (`captureRecovery`), and the recovered ones no read held yet.
     pub fn unsaved(&self) -> Recovered {
-        if let Some(parts) = &self.recovered {
-            return parts.clone();
-        }
         let differs =
             |current: &dyn Fn(&Metadata) -> bool| current(&self.working) || current(&self.saved);
         let current = &self.current;
+        let waiting = self.recovered.clone().unwrap_or_default();
         Recovered {
-            labels: differs(&|other| other.labels != current.labels)
-                .then(|| current.labels.clone())
-                .flatten(),
-            bookmarks: differs(&|other| other.bookmarks != current.bookmarks)
-                .then(|| current.bookmarks.clone())
-                .flatten(),
-            opening: differs(&|other| other.opening != current.opening)
-                .then_some(current.opening)
-                .flatten(),
+            labels: waiting.labels.or_else(|| {
+                differs(&|other| other.labels != current.labels)
+                    .then(|| current.labels.clone())
+                    .flatten()
+            }),
+            bookmarks: waiting.bookmarks.or_else(|| {
+                differs(&|other| other.bookmarks != current.bookmarks)
+                    .then(|| current.bookmarks.clone())
+                    .flatten()
+            }),
+            opening: waiting.opening.or_else(|| {
+                differs(&|other| other.opening != current.opening)
+                    .then_some(current.opening)
+                    .flatten()
+            }),
         }
     }
 
@@ -407,9 +419,15 @@ impl MetadataStore {
         };
     }
 
-    /// Whether the views show what the destination lacks.
+    /// Whether the document has what the destination lacks. Recovered parts count until a read holds
+    /// them, or a document closed before that would lose them without a question.
     pub fn dirty(&self) -> bool {
-        self.current != self.saved
+        self.recovered.is_some() || self.current != self.saved
+    }
+
+    /// Whether recovered parts no read held yet are all the destination lacks.
+    pub fn only_waits(&self) -> bool {
+        self.recovered.is_some() && self.current == self.saved
     }
 
     pub fn labels_dirty(&self) -> bool {
@@ -565,6 +583,72 @@ mod tests {
         let store = MetadataStore::default();
         compares_by_pointer(&store.current);
         assert!(!store.dirty());
+    }
+
+    #[test]
+    fn recovered_parts_are_unsaved_from_the_start_until_a_read_holds_them() {
+        let opening = Some(Opening(Some(2)));
+        for (read, unsaved) in [(Some(Opening(None)), true), (opening, false)] {
+            let mut store = MetadataStore::default();
+            store.recover(Recovered::default());
+            assert!(!store.dirty(), "nothing was recovered");
+            store.recover(Recovered {
+                opening,
+                ..Recovered::default()
+            });
+            assert!(store.dirty());
+            store.read(
+                Metadata {
+                    opening: read,
+                    ..Metadata::default()
+                },
+                false,
+            );
+            assert_eq!(store.dirty(), unsaved);
+        }
+    }
+
+    #[test]
+    fn a_recovered_part_waits_for_a_read_that_holds_it() {
+        let recovered = Recovered {
+            labels: Some(vec![range(1, Some("r"), "", 1)]),
+            bookmarks: Some(vec![json!({"title": "Recovered", "items": []})]),
+            opening: Some(Opening(Some(2))),
+        };
+        let mut store = MetadataStore::default();
+        store.recover(recovered.clone());
+        // Nothing could be read: nothing is shown, written or forgotten.
+        store.read(Metadata::default(), false);
+        assert_eq!(*store.current(), Metadata::default());
+        assert!(store.dirty() && store.pending(4, "U").is_empty());
+        assert_eq!(store.unsaved(), recovered);
+        // One part can be read now. The two others wait, also after a Save.
+        let read = Metadata {
+            opening: Some(Opening(None)),
+            ..Metadata::default()
+        };
+        store.read(read, false);
+        assert_eq!(store.current().opening, recovered.opening);
+        assert_eq!(store.unsaved(), recovered);
+        store.settle(store.frozen(), false);
+        assert!(store.dirty() && store.current().bookmarks.is_none());
+        let waiting = Recovered {
+            opening: None,
+            ..recovered.clone()
+        };
+        assert_eq!(store.unsaved(), waiting);
+        assert_eq!(store.waiting(), Some(&waiting));
+        store.read(
+            Metadata {
+                labels: Some(normalize(&[], 4)),
+                bookmarks: Some(Vec::new()),
+                opening: recovered.opening,
+            },
+            false,
+        );
+        assert_eq!(store.waiting(), None);
+        assert_eq!(store.current().bookmarks, recovered.bookmarks);
+        assert_eq!(store.unsaved(), waiting);
     }
 
     #[test]

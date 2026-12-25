@@ -3366,7 +3366,15 @@ fn ws09c_l32_damaged_outlines_null_short_cycle_succeed_and_preserve_siblings() {
             let first_id = root.get(b"First").unwrap().as_reference().unwrap();
             let first = out.get_dictionary(first_id).unwrap();
             assert_eq!(first.get(b"Title").unwrap().as_str().unwrap(), b"Damaged", "{name} {op}");
-            assert!(first.get(b"Dest").is_err(), "{name} {op} broken dest must be dropped");
+            // Split needs coordinates to pick an output half; a copy only needs the page.
+            if name == "outline-short-dest" && op == "extract" {
+                assert_eq!(
+                    first.get(b"Dest").unwrap().as_array().unwrap(),
+                    &vec![Object::Reference(out_p1), "XYZ".into()]
+                );
+            } else {
+                assert!(first.get(b"Dest").is_err(), "{name} {op} broken dest must be dropped");
+            }
             let second_id = first.get(b"Next").unwrap().as_reference().unwrap();
             let second = out.get_dictionary(second_id).unwrap();
             assert_eq!(second.get(b"Title").unwrap().as_str().unwrap(), b"Valid", "{name} {op}");
@@ -4310,4 +4318,136 @@ fn page_structure_edit_on_empty_password_encrypted_r3_and_r4_mints_plaintext_id(
     let _ = remove_file(&in_path);
     let _ = remove_file(&unlocked_path);
     let _ = remove_file(decrypt_outcome_sidecar_path(&unlocked_path));
+}
+
+#[test]
+fn page_edits_keep_incomplete_and_overlong_destinations_on_kept_pages() {
+    let shapes: Vec<Vec<Object>> = vec![
+        vec![],
+        vec!["XYZ".into()],
+        vec!["XYZ".into(), 10.into()],
+        vec!["FitH".into()],
+        vec!["Fit".into(), 0.into()],
+        vec!["XYZ".into(), 0.into(), 70.into(), 0.into(), 0.into()],
+    ];
+    let (mut doc, _, p1, p2) = ws09_two_page_doc();
+    let links = shapes
+        .iter()
+        .map(|shape| {
+            doc.add_object(dictionary! {
+                "Type" => "Annot", "Subtype" => "Link",
+                "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()],
+                "Dest" => [vec![Object::Reference(p2)], shape.clone()].concat(),
+            })
+            .into()
+        })
+        .collect::<Vec<Object>>();
+    doc.get_dictionary_mut(p1).unwrap().set("Annots", links);
+    let bytes = ws09_save(&mut doc);
+
+    let moved = page_structure_bytes(PageStructureEdit::Reorder(&[2, 1]), &[&bytes]).unwrap();
+    let out = Document::load_mem(&moved.data).unwrap();
+    let pages = out.get_pages();
+    let destinations = out
+        .get_dictionary(pages[&2])
+        .unwrap()
+        .get(b"Annots")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|link| out.dereference(link).unwrap().1.as_dict().unwrap())
+        .map(|link| link.get(b"Dest").ok().and_then(|dest| dest.as_array().ok()).cloned())
+        .collect::<Vec<_>>();
+    let expected = shapes
+        .into_iter()
+        .map(|shape| Some([vec![Object::Reference(pages[&1])], shape].concat()))
+        .collect::<Vec<_>>();
+    assert_eq!(destinations, expected);
+}
+
+#[test]
+fn inline_links_follow_their_own_document_and_drop_removed_pages() {
+    let source = || {
+        let (mut doc, catalog, p1, p2) = ws09_two_page_doc();
+        let link = |dest: Object| {
+            Object::Dictionary(dictionary! {
+                "Type" => "Annot", "Subtype" => "Link",
+                "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()], "Dest" => dest,
+            })
+        };
+        let explicit = Object::Array(vec![Object::Reference(p2), "Fit".into()]);
+        doc.get_dictionary_mut(p1).unwrap().set(
+            "Annots",
+            vec![link(Object::string_literal("chapter")), link(explicit.clone())],
+        );
+        doc.get_dictionary_mut(catalog).unwrap().set(
+            "Names",
+            dictionary! {"Dests" => dictionary! {
+                "Names" => vec![Object::string_literal("chapter"), explicit],
+            }},
+        );
+        ws09_save(&mut doc)
+    };
+    let link_destinations = |out: &Document, page: u32| {
+        out.get_dictionary(out.get_pages()[&page])
+            .unwrap()
+            .get(b"Annots")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|link| link.as_dict().unwrap().get(b"Dest").ok().cloned())
+            .collect::<Vec<_>>()
+    };
+
+    // The same name in both files: the second file's link opens its own page.
+    let (first, second) = (source(), source());
+    let merged = page_structure_bytes(PageStructureEdit::Merge, &[&first, &second]).unwrap();
+    let out = Document::load_mem(&merged.data).unwrap();
+    let own = Some(Object::Array(vec![
+        Object::Reference(out.get_pages()[&4]),
+        "Fit".into(),
+    ]));
+    assert_eq!(link_destinations(&out, 3), [own.clone(), own]);
+    assert_eq!(
+        link_destinations(&out, 1)[0],
+        Some(Object::string_literal("chapter"))
+    );
+
+    let deleted = delete_browser_pdf_pages(&first, &[2]).unwrap();
+    let out = Document::load_mem(&deleted.data).unwrap();
+    assert_eq!(link_destinations(&out, 1), [None, None]);
+}
+
+#[test]
+fn page_edits_keep_the_structure_namespaces_their_elements_use() {
+    let (mut doc, catalog, p1, _) = ws09_two_page_doc();
+    let namespace = doc.add_object(dictionary! {
+        "Type" => "Namespace", "NS" => Object::string_literal("http://iso.org/pdf2/ssn"),
+    });
+    let missing = doc.new_object_id();
+    let root = doc.new_object_id();
+    let element = doc.add_object(dictionary! {
+        "Type" => "StructElem", "S" => "P", "P" => root, "Pg" => p1, "K" => 0, "NS" => namespace,
+    });
+    let nums = vec![0.into(), Object::Array(vec![element.into()])];
+    doc.set_object(root, dictionary! {
+        "Type" => "StructTreeRoot", "K" => element,
+        "ParentTree" => dictionary! {"Nums" => nums},
+        "Namespaces" => vec![Object::Reference(namespace), Object::Reference(missing)],
+    });
+    doc.get_dictionary_mut(p1).unwrap().set("StructParents", 0);
+    doc.get_dictionary_mut(catalog).unwrap().set("StructTreeRoot", root);
+    let bytes = ws09_save(&mut doc);
+
+    let deleted = delete_browser_pdf_pages(&bytes, &[2]).unwrap();
+    let out = Document::load_mem(&deleted.data).unwrap();
+    let tree = out.catalog().unwrap().get_deref(b"StructTreeRoot", &out).unwrap();
+    let tree = tree.as_dict().unwrap();
+    let element = tree.get_deref(b"K", &out).unwrap().as_dict().unwrap();
+    assert_eq!(
+        tree.get(b"Namespaces").ok(),
+        Some(&Object::Array(vec![element.get(b"NS").unwrap().clone()]))
+    );
 }

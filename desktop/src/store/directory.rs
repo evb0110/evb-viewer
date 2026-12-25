@@ -909,6 +909,31 @@ impl DocumentDirectory {
         self.commit(next)
     }
 
+    /// Names the baseline by the destination's present fact when the file was only numbered anew while the
+    /// app was away, so a Save knows it. What is known of the baseline's bytes must be there.
+    pub fn follow_renumbered(&mut self) -> Result<(), StoreError> {
+        let (Some(path), Some(baseline)) = (&self.manifest.destination, &self.manifest.baseline)
+        else {
+            return Ok(());
+        };
+        let path = PathBuf::from(path);
+        let Some(fact) = witness::path_fact(&path)? else {
+            return Ok(());
+        };
+        if witness::same(Some(&fact), Some(baseline))
+            || !witness::same_version(Some(&fact), Some(baseline))
+        {
+            return Ok(());
+        }
+        let known = publication::Original::of_version(Some(baseline)).or_else(|| self.original());
+        if known.is_some_and(|known| !known.is_at(&path))
+            || witness::path_fact(&path)?.as_deref() != Some(&*fact)
+        {
+            return Ok(());
+        }
+        self.rebaseline(fact)
+    }
+
     /// Records what a start after a crash needs to judge the destination without a copy of it.
     pub fn describe_opened(
         &mut self,
@@ -1092,7 +1117,12 @@ impl DocumentDirectory {
         if store.refused.contains(id) {
             return Ok(());
         }
-        fsio::remove(&store.root().join(DOCUMENTS_DIR).join(id))?;
+        let dir = store.root().join(DOCUMENTS_DIR).join(id);
+        // A file with the name of a document is not the app's.
+        if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+            return Ok(());
+        }
+        fsio::remove(&dir)?;
         signed::clear(store.root(), id);
         Ok(())
     }

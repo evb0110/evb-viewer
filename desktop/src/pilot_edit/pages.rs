@@ -245,6 +245,13 @@ impl PilotEdit {
                 "The document's annotations are still being read",
             ));
         }
+        // They name the pages as they are now, and the operation would write without them.
+        if self.metadata_waits() {
+            return Err(failed(
+                &op,
+                "Recovered bookmarks, page labels or the opening page wait until this PDF's own can be read",
+            ));
+        }
         let plan = self.history.pending_plan();
         let (deleted, written): (Vec<Entity>, Vec<Entity>) =
             plan.expected.into_iter().partition(|entity| entity.deleted);
@@ -703,6 +710,7 @@ impl PageTicket {
         let output = current;
         // The result must reopen with the pages the operation predicts.
         let predicted = map.next_count();
+        // One read after the other: each is its own engine process with the whole worker budget.
         let next_pages = page_boxes(&output)?;
         if last_report["pageCount"].as_u64() != Some(u64::from(predicted))
             || next_pages.len() as u32 != predicted
