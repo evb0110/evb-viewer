@@ -1,0 +1,356 @@
+//! Unsaved work through the app's own history and drafts. The table in
+//! `scripts/release/roundtrip/work.ts` says what to do and what both apps must show.
+use super::{Sandbox, writer};
+use crate::{
+    engine,
+    history::{
+        annotations::{Entity, Kind},
+        metadata::{LabelRange, Metadata, Opening},
+    },
+    layout::PageBox,
+    pilot_edit::{NoteDraft, NoteDrafts, PilotEdit, geometry::Rect},
+    store::directory::{DocumentDirectory, Init, Name},
+};
+use base64::Engine as _;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::{fs, path::Path, sync::Arc};
+
+const TAB: &str = "tab-1";
+const PAGE: PageBox = PageBox {
+    view_box: [0., 0., 600., 800.],
+    rotation: 0,
+    user_unit: 1.,
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Work {
+    added: Vec<Added>,
+    #[serde(default)]
+    editing: bool,
+    #[serde(default)]
+    saved: Vec<Option<String>>,
+    label: Option<Label>,
+    metadata: Option<Parts>,
+    rewrite: Option<Rewrite>,
+}
+
+/// The accepted text of the saved label, if any, and what its editor holds after it was opened again.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Label {
+    accepted: Option<String>,
+    text: String,
+    font_size: Value,
+    color: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Added {
+    kind: Kind,
+    page_index: u32,
+    author: Option<String>,
+    #[serde(flatten)]
+    fields: Map<String, Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Parts {
+    bookmarks: Vec<Value>,
+    page_labels: Vec<LabelRange>,
+    opening_page: u32,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum Rewrite {
+    Before,
+    Recognized,
+}
+
+/// What a read of the opaque document reports beside the saved notes.
+fn read_metadata() -> Metadata {
+    Metadata {
+        labels: Some(vec![LabelRange {
+            start_page: 1,
+            style: Some("D".into()),
+            prefix: String::new(),
+            start_number: 1,
+        }]),
+        bookmarks: Some(Vec::new()),
+        opening: Some(Opening(None)),
+    }
+}
+
+fn read_document(edits: &mut PilotEdit, saved: &Value, revision: u64) {
+    let saved: Vec<Entity> = serde_json::from_value(saved.clone()).unwrap();
+    edits
+        .import_with_pages(saved, &revision.to_string(), &[PAGE; 5])
+        .unwrap();
+    edits.import_metadata(read_metadata());
+}
+
+fn number(fields: &Map<String, Value>, key: &str) -> f64 {
+    fields[key].as_f64().unwrap()
+}
+
+fn text(fields: &Map<String, Value>, key: &str) -> String {
+    fields[key].as_str().unwrap().to_owned()
+}
+
+fn rect(value: &Value) -> Rect {
+    serde_json::from_value(value.clone()).unwrap()
+}
+
+/// Makes the annotation as its tool does. The open editor is returned with its text typed, not accepted.
+fn add(edits: &mut PilotEdit, added: &Added, typing: bool) -> Option<NoteDraft> {
+    let Added {
+        kind,
+        page_index,
+        fields,
+        ..
+    } = added;
+    let draft = match kind {
+        Kind::Shape if fields["tool"] == "draw" => {
+            let paths = fields["strokes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|stroke| {
+                    let points = stroke.as_array().unwrap().iter();
+                    points
+                        .map(|at| [at["x"].as_f64().unwrap(), at["y"].as_f64().unwrap()])
+                        .collect()
+                })
+                .collect::<Vec<Vec<_>>>();
+            edits
+                .ink(
+                    *page_index,
+                    &paths,
+                    &text(fields, "strokeColor"),
+                    number(fields, "strokeWidth"),
+                    number(fields, "opacity"),
+                )
+                .unwrap();
+            return None;
+        }
+        Kind::Shape => {
+            edits
+                .create(Kind::Shape, *page_index, json!(fields))
+                .unwrap();
+            return None;
+        }
+        Kind::PlacedImage => {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(fields["image"]["dataBase64"].as_str().unwrap())
+                .unwrap();
+            let image = PilotEdit::image_draft(*page_index, PAGE, &bytes).unwrap();
+            edits.accept_image(image).unwrap();
+            return None;
+        }
+        Kind::TextMarkup => {
+            let quads = fields["quadPoints"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|line| {
+                    let [left, bottom, right, top] = rect(line).pdf(PAGE).unwrap();
+                    [left, top, right, top, left, bottom, right, bottom]
+                })
+                .collect::<Vec<_>>();
+            let id = edits
+                .markup(
+                    &text(fields, "subtype"),
+                    *page_index,
+                    PAGE,
+                    &quads,
+                    &text(fields, "color"),
+                    number(fields, "opacity"),
+                )
+                .unwrap();
+            let comment = text(fields, "contents");
+            if comment.is_empty() {
+                return None;
+            }
+            let mut draft = NoteDraft::editing(edits.get(&id).unwrap()).unwrap();
+            draft.text = comment;
+            draft
+        }
+        Kind::Note => {
+            let [left, _, _, top] = rect(&fields["position"]).pdf(PAGE).unwrap();
+            let mut draft =
+                NoteDraft::sticky(*page_index, PAGE, [left, top], &text(fields, "color"))
+                    .unwrap()
+                    .authored(added.author.clone());
+            draft.text = text(fields, "contents");
+            draft
+        }
+        Kind::TextBox if typing => {
+            let at = rect(&fields["rect"]).pdf(PAGE).unwrap();
+            let mut draft = NoteDraft::new(*page_index, PAGE, at, number(fields, "fontSize"))
+                .unwrap()
+                .authored(added.author.clone());
+            draft.text = text(fields, "text");
+            draft
+        }
+        // Accepting a label lays it out with the engine, which opaque bytes do not have.
+        Kind::TextBox => {
+            edits
+                .create(Kind::TextBox, *page_index, json!(fields))
+                .unwrap();
+            return None;
+        }
+    };
+    if typing {
+        return Some(draft);
+    }
+    edits.accept_sticky(draft).unwrap();
+    None
+}
+
+/// Does the work on `original` and leaves it as a crash would: in the drafts only.
+pub(super) fn record(
+    sandbox: &Sandbox,
+    original: &Path,
+    work: &Work,
+    saved: &Value,
+    edited: &str,
+) -> String {
+    let pages = |index: u32| (index < 5).then_some(PAGE);
+    let mut revision = 1;
+    let mut edits = if work.rewrite == Some(Rewrite::Before) {
+        let mut doc = DocumentDirectory::create(
+            &sandbox.store,
+            Name::File("report.pdf"),
+            None,
+            Init::Destination(original),
+        )
+        .unwrap();
+        revision = writer::rewrite(&mut doc, edited);
+        PilotEdit::recover(original.to_owned(), &sandbox.store, doc, TAB, pages)
+            .unwrap()
+            .0
+    } else {
+        PilotEdit::new(original.to_owned(), Some(sandbox.store.clone()))
+    };
+    edits.set_author(work.added.iter().find_map(|added| added.author.clone()));
+    read_document(&mut edits, saved, revision);
+    for (note, contents) in saved.as_array().unwrap().iter().zip(&work.saved) {
+        let id = note["identity"]["id"].as_str().unwrap();
+        match contents {
+            Some(contents) => {
+                let mut patch = Map::new();
+                patch.insert("contents".into(), json!(contents));
+                edits.update(id, patch).unwrap();
+            }
+            None => edits.remove(id).unwrap(),
+        }
+    }
+    let mut notes = NoteDrafts::new();
+    if let Some(label) = &work.label {
+        let saved = edits.live().find(|e| e.kind == Kind::TextBox).unwrap();
+        let id = saved.identity.id.clone();
+        if let Some(accepted) = &label.accepted {
+            let mut patch = Map::new();
+            patch.insert("text".into(), json!(accepted));
+            edits.update(&id, patch).unwrap();
+        }
+        let mut draft = NoteDraft::editing(edits.get(&id).unwrap()).unwrap();
+        draft.text = label.text.clone();
+        draft.restyle_label("fontSize", label.font_size.clone());
+        draft.restyle_label("color", label.color.clone());
+        notes.insert(TAB.into(), draft);
+    }
+    for (index, added) in work.added.iter().enumerate() {
+        let typing = work.editing && index + 1 == work.added.len();
+        if let Some(draft) = add(&mut edits, added, typing) {
+            notes.insert(TAB.into(), draft);
+        }
+    }
+    if let Some(parts) = &work.metadata {
+        let next = Metadata {
+            labels: Some(parts.page_labels.clone()),
+            bookmarks: Some(parts.bookmarks.clone()),
+            opening: Some(Opening(Some(parts.opening_page - 1))),
+        };
+        assert!(edits.set_metadata(next).unwrap());
+    }
+    let file = engine::file_revision(original).unwrap();
+    if work.rewrite == Some(Rewrite::Recognized) {
+        let basis = edits.ocr_basis().unwrap();
+        let candidate = sandbox.root.join("tmp/recognized.pdf");
+        fs::write(&candidate, edited).unwrap();
+        edits
+            .adopt_ocr(&basis, &file, &candidate, &notes, &|| false)
+            .unwrap();
+        return edits.directory_id().unwrap();
+    }
+    let permit = Arc::new(());
+    edits
+        .store_drafts(&file, &notes, &Arc::downgrade(&permit))
+        .unwrap()
+        .unwrap()
+}
+
+/// Whether the drafts hold replayable work; the store scenarios write an opaque draft.
+pub(super) fn recorded(doc: &DocumentDirectory) -> bool {
+    doc.drafts()
+        .unwrap()
+        .is_some_and(|drafts| drafts["annotationRecovery"]["artifactId"] == "document-drafts")
+}
+
+/// What the app shows after it reopens the document and replays the drafts over the same read.
+pub(super) fn replay(sandbox: &Sandbox, doc: DocumentDirectory) -> Value {
+    let inputs: Value = serde_json::from_str(&std::env::var("RT_INPUTS").unwrap()).unwrap();
+    let source = doc.snapshot().destination.as_deref().unwrap().into();
+    let revision = doc.snapshot().current.as_ref().map_or(1, |r| r.id);
+    let pages = |index: u32| (index < 5).then_some(PAGE);
+    let (mut edits, mut notes) =
+        PilotEdit::recover(source, &sandbox.store, doc, TAB, pages).unwrap();
+    assert!(!edits.changed_since_crash());
+    read_document(&mut edits, &inputs["saved"], revision);
+    edits.reconcile_recovered_notes(&mut notes, &[PAGE; 5]);
+    let mut shown = edits
+        .live()
+        .cloned()
+        .map(|entity| (entity.identity.id.clone(), entity))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for note in notes.values() {
+        let entity = shown
+            .entry(note.id().to_owned())
+            .or_insert_with(|| note.annotation().clone());
+        let label = entity.kind == Kind::TextBox;
+        let key = if label { "text" } else { "contents" };
+        entity.fields.insert(key.into(), json!(note.text));
+        if label {
+            entity
+                .fields
+                .insert("rect".into(), json!(note.marker().unwrap()));
+            for key in ["color", "fontSize"] {
+                let value = note.label_field(key).unwrap().clone();
+                entity.fields.insert(key.into(), value);
+            }
+        }
+    }
+    let annotations = shown
+        .into_values()
+        .map(|mut entity| {
+            entity.materialize_image_data();
+            json!(entity)
+        })
+        .collect::<Vec<_>>();
+    let read = read_metadata();
+    let now = edits.metadata();
+    json!({
+        "annotations": annotations,
+        "metadata": {
+            "bookmarks": (now.bookmarks != read.bookmarks).then(|| json!(now.bookmarks)),
+            "pageLabels": (now.labels != read.labels).then(|| json!(now.labels)),
+            "openingPage": now.opening.and_then(|opening| opening.0).map(|index| index + 1),
+        },
+        "lostEditors": 0,
+    })
+}

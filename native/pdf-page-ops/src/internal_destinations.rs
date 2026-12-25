@@ -447,38 +447,23 @@ impl<'a> NamedDestinations<'a> {
             resolve_destination_with(self.source, destination, |name| self.lookup_named(name))?;
         let source_page_id = self.resolve_local_page_target(array.first()?)?;
         let out_page_id = output_page(source_page_id)?;
-        let mode = deref_local(self.source, array.get(1)?)?.as_name().ok()?;
-        let valid_shape = match mode {
-            b"Fit" | b"FitB" => array.len() == 2,
-            b"FitH" | b"FitBH" | b"FitV" | b"FitBV" => {
-                array.len() == 3 && parse_nullable_coordinate(self.source, &array[2]).is_some()
-            }
-            b"FitR" => {
-                array.len() == 6
-                    && (2..6).all(|i| parse_required_coordinate(self.source, &array[i]).is_some())
-            }
-            b"XYZ" => {
-                // Accept both full 5-element [page /XYZ x y z] and 4-element
-                // [page /XYZ x y] (omitted trailing zoom) in identity-geometry
-                // copies, while rejecting short [page /XYZ] arrays.
-                (array.len() == 5 || array.len() == 4)
-                    && (2..array.len())
-                        .all(|i| parse_nullable_coordinate(self.source, &array[i]).is_some())
-            }
-            _ => false,
-        };
-        if !valid_shape {
-            return None;
-        }
         if is_named && !expand_names {
             return Some(deref_dest.clone());
         }
+        // The page is what the link opens, and geometry does not change here, so
+        // an incomplete or overlong view stays as written, as the reader accepts it.
         let mut out = Vec::with_capacity(array.len());
         out.push(Object::Reference(out_page_id));
-        out.push(Object::Name(mode.to_vec()));
-        for operand in &array[2..] {
-            out.push(deref_local(self.source, operand)?.clone());
-        }
+        out.extend(
+            array[1..]
+                .iter()
+                .map(|operand| match deref_local(self.source, operand) {
+                    Some(value @ (Object::Name(_) | Object::Integer(_) | Object::Real(_))) => {
+                        value.clone()
+                    }
+                    _ => Object::Null,
+                }),
+        );
         Some(Object::Array(out))
     }
 }

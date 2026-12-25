@@ -13,7 +13,7 @@ use evb_desktop::updates::{
     self, Disabled, Event, InstallStep, Job, Launch, PreviousHandoff, State, Updates,
 };
 use evb_updater::{
-    APP_VERSION, Channel, Refusal, ReleaseTag,
+    APP_VERSION, Identity, Refusal, ReleaseTag,
     health::{CandidateHealth, CandidateStatus},
 };
 use futures::{StreamExt, channel::mpsc};
@@ -399,17 +399,13 @@ pub(super) fn start(profile: Option<PathBuf>, preferences: &Settings) -> Option<
     let profile_dir = profile?;
     // No controls, timers, network or health I/O in development, diagnostic,
     // Store and package-manager builds.
-    if !cfg!(any(windows, target_os = "macos"))
-        || option_env!("EVB_APP_DISTRIBUTION") != Some("direct")
-    {
-        return None;
-    }
-    if ReleaseTag::this_build()?.channel() != Channel::Nightly {
+    let channel = Identity::THIS_BUILD.update_channel()?;
+    if !cfg!(any(windows, target_os = "macos")) || ReleaseTag::this_build()?.channel() != channel {
         return None;
     }
     Some(Updates::start(updates::Settings {
         profile_dir,
-        channel: Channel::Nightly,
+        channel,
         cohort: preferences.cohort().map(str::to_owned),
     }))
 }
@@ -2591,7 +2587,7 @@ mod tests {
     #[test]
     fn diagnostic_sessions_cannot_activate_any_profile() {
         assert!(start(None, &Settings::load(None)).is_none());
-        if option_env!("EVB_APP_DISTRIBUTION") != Some("direct") || cfg!(target_os = "linux") {
+        if !Identity::THIS_BUILD.updates_itself() || cfg!(target_os = "linux") {
             let profile = tempfile::tempdir().unwrap();
             assert!(
                 start(

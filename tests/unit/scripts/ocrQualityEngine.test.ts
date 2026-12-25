@@ -17,10 +17,10 @@ import {
     parseEvbEngineEvent,
     POOR_SCAN_OCR_RECOGNITION_OPTIONS,
     readOcrCheckpoints,
-    resolveEvbEngineBinary,
     resolveOcrJobModelInputs,
     runEvbEngineJob,
 } from '@scripts/ocrQualityEngine.mjs';
+import { resolveEvbEngineBinary } from '@scripts/lib/evbEngineBinary.mjs';
 
 const tempDirs: string[] = [];
 

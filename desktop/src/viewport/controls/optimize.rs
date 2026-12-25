@@ -9,7 +9,8 @@
 //! chips, Compare Presets strip, and an Inspect sample page preview compare toolbar
 //! and fixed-height stage; Save Copy… writes it to a new file that this tab then
 //! opens, leaving the source unchanged.
-use super::{Dialog, Panel, Viewer};
+use super::{AfterOcr, Dialog, Panel, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::Error,
     jobs::{self, Stop},
@@ -1124,7 +1125,7 @@ impl Viewer {
     }
 
     /// Optimize: unsaved edits are saved first, then the run starts on the saved bytes.
-    fn optimize_start(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn optimize_start(&mut self, cx: &mut Context<Self>) {
         if let Some((_, dialog)) = self.optimize_dialog() {
             if !dialog.can_optimize() {
                 return;
@@ -1136,6 +1137,9 @@ impl Viewer {
         }
         let dirty = self.shared().is_some_and(|shared| shared.read(cx).dirty());
         if dirty {
+            if self.ocr_reading(cx) {
+                return self.ask_after_ocr(AfterOcr::Optimize, cx);
+            }
             if let Some((_, dialog)) = self.optimize_dialog() {
                 dialog.state = State::Saving;
                 dialog.save_error = None;
@@ -3633,11 +3637,10 @@ fn render_alert(
         AlertTone::Warning => rgba(palette.warning).into(),
         AlertTone::Success => theme.success,
     };
-    let role = match tone {
-        AlertTone::Warning => Role::Alert,
-        AlertTone::Info | AlertTone::Success => Role::Status,
+    let voice = match tone {
+        AlertTone::Warning => Voice::Alert,
+        AlertTone::Info | AlertTone::Success => Voice::Status,
     };
-    let aria_label = format!("{title}: {description}");
 
     let mut content = div()
         .flex()
@@ -3647,6 +3650,8 @@ fn render_alert(
         .gap(s(tokens::SPACE_SM))
         .child(
             div()
+                .id("alert-message")
+                .message(voice, format!("{title}: {description}"))
                 .text_size(s(tokens::FONT_SIZE_SM))
                 .font_weight(FontWeight::MEDIUM)
                 .line_height(relative(tokens::LINE_HEIGHT_SM))
@@ -3707,8 +3712,6 @@ fn render_alert(
     div()
         .id(id)
         .debug_selector(move || id.into())
-        .role(role)
-        .aria_label(aria_label)
         .flex()
         .items_start()
         .w_full()

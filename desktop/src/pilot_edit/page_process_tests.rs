@@ -3057,7 +3057,7 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
         )
         .unwrap(),
         Paged::Done {
-            source_text_not_preserved: false,
+            text_lost: Vec::new(),
         }
     );
     let pages = boxes(&doc);
@@ -3590,4 +3590,657 @@ fn whiteboard_append_is_one_undo_and_keeps_prior_ink_dirty() {
     );
     assert_eq!(PilotEdit::read_annotations(&check.source).unwrap().len(), 1);
     assert!(!check.edits.dirty());
+}
+
+const INK_QUAD: [f64; 8] = [30., 125., 250., 125., 30., 95., 250., 95.];
+
+/// Three pages, a link on page 1 to page 3, and a bookmark, page labels and an opening page.
+fn linked_book(path: &Path) {
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 11 0 R /OpenAction [8 0 R /Fit] \
+         /PageLabels << /Nums [0 << /S /r >> 2 << /S /D >>] >> >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R] /Count 3 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ];
+    for page in 1..=3 {
+        let links = if page == 1 { " /Annots [10 0 R]" } else { "" };
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] \
+             /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R{links} >>",
+            3 + 2 * page
+        ));
+        let content = format!("BT /F1 24 Tf 30 100 Td (Page number {page}) Tj ET");
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ));
+    }
+    objects.push(
+        "<< /Type /Annot /Subtype /Link /Rect [30 20 90 40] /Border [0 0 0] /Dest [8 0 R /Fit] >>"
+            .into(),
+    );
+    objects.push("<< /Type /Outlines /First 12 0 R /Last 12 0 R /Count 1 >>".into());
+    objects.push("<< /Title (Third) /Parent 11 0 R /Dest [8 0 R /Fit] >>".into());
+    write_pdf(path, objects);
+}
+
+/// What the views do after a change of the bytes: read the current ones again.
+fn reread(check: &mut Check) {
+    let path = current(check);
+    let count = engine::read_page_sizes(&path).unwrap().page_count;
+    let revision = engine::file_revision(&path).unwrap();
+    check
+        .edits
+        .import_with_pages(
+            PilotEdit::read_annotations(&path).unwrap(),
+            &revision,
+            &boxes(check),
+        )
+        .unwrap();
+    check
+        .edits
+        .import_metadata(super::metadata::read(&path, count).unwrap());
+}
+
+fn undo(check: &mut Check) {
+    assert!(check.edits.undo());
+    reread(check);
+}
+
+fn redo(check: &mut Check) {
+    assert!(check.edits.redo());
+    reread(check);
+}
+
+fn save(check: &mut Check) {
+    let pages = boxes(check);
+    check.edits.save(None, &check.revision, &pages).unwrap();
+    assert!(!check.edits.dirty());
+    reread(check);
+    assert!(!check.edits.dirty());
+}
+
+fn highlight(check: &mut Check, page: u32) {
+    let pages = boxes(check);
+    check
+        .edits
+        .highlight(page, pages[page as usize], &[INK_QUAD])
+        .unwrap();
+}
+
+/// The pages with a highlight, as the file itself says.
+fn highlighted(pdf: &Path) -> Vec<u32> {
+    PilotEdit::read_annotations(pdf)
+        .unwrap()
+        .iter()
+        .filter(|entity| entity.kind == crate::history::annotations::Kind::TextMarkup)
+        .map(|entity| entity.page_index)
+        .collect()
+}
+
+/// Every page change, with and without a highlight and labels added after it, undone and redone across
+/// a Save, with another Save on each side.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn page_changes_undo_and_redo_across_a_save() {
+    use crate::history::metadata::{LabelRange, replace};
+    let insert = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap()).join("across-in.pdf");
+    numbered(&insert, 1);
+    let operations = [
+        (
+            "rotate",
+            PageOp::Rotate {
+                pages: vec![0],
+                angle: 90,
+            },
+        ),
+        ("delete", PageOp::Delete { pages: vec![1] }),
+        (
+            "move",
+            PageOp::Move {
+                pages: vec![2],
+                insert_at: 0,
+            },
+        ),
+        (
+            "insert",
+            PageOp::Insert {
+                after: 1,
+                sources: vec![insert],
+            },
+        ),
+    ];
+    for (name, op) in operations {
+        for later in [false, true] {
+            let mut check = check_pdf(&format!("across-{name}-{later}"), linked_book);
+            reread(&mut check);
+            run(&mut check, op.clone()).unwrap();
+            reread(&mut check);
+            let mut steps = 1;
+            if later {
+                highlight(&mut check, 1);
+                let mut next = check.edits.metadata().clone();
+                let count = boxes(&check).len() as u32;
+                let plate = LabelRange {
+                    start_page: 1,
+                    style: Some("D".into()),
+                    prefix: "A-".into(),
+                    start_number: 1,
+                };
+                next.labels = Some(replace(count, &next.labels.unwrap(), 1, 1, &plate));
+                assert!(check.edits.set_metadata(next).unwrap());
+                steps = 3;
+            }
+            save(&mut check);
+            let published = fs::read(&check.source).unwrap();
+            let shown = check.edits.metadata().clone();
+            assert_eq!(highlighted(&check.source).len(), usize::from(later));
+
+            for _ in 0..steps {
+                undo(&mut check);
+            }
+            assert!(!check.edits.can_undo());
+            assert!(check.edits.dirty(), "{name}: the file holds the change");
+            assert_eq!(
+                fs::read(current(&check)).unwrap(),
+                check.original,
+                "{name}: links, bookmarks, labels and pages are the original bytes"
+            );
+            assert_eq!(fs::read(&check.source).unwrap(), published, "{name}");
+
+            for _ in 0..steps {
+                redo(&mut check);
+            }
+            assert!(!check.edits.can_redo());
+            assert!(!check.edits.dirty(), "{name}: back to what the file holds");
+            assert_eq!(fs::read(current(&check)).unwrap(), published, "{name}");
+            assert_eq!(*check.edits.metadata(), shown, "{name}");
+
+            // A Save on the undone side, then Redo and a Save there.
+            for _ in 0..steps {
+                undo(&mut check);
+            }
+            save(&mut check);
+            assert_eq!(fs::read(&check.source).unwrap(), check.original, "{name}");
+            for _ in 0..steps {
+                redo(&mut check);
+            }
+            assert!(check.edits.dirty(), "{name}");
+            assert_eq!(*check.edits.metadata(), shown, "{name}");
+            save(&mut check);
+            assert_eq!(numbers(&check.source).len(), boxes(&check).len(), "{name}");
+            assert_eq!(rotations(&check.source), rotations(&current(&check)));
+            assert_eq!(
+                highlighted(&check.source).len(),
+                usize::from(later),
+                "{name}"
+            );
+            assert_eq!(
+                catalog(&check.source)["pageLabels"],
+                {
+                    let bytes = check.source.with_file_name("across-published.pdf");
+                    fs::write(&bytes, &published).unwrap();
+                    catalog(&bytes)["pageLabels"].clone()
+                },
+                "{name}"
+            );
+        }
+    }
+}
+
+/// Two page changes with highlights before, between and after them, saved between and at the end: every
+/// step lands on its own pages, and an edit made before the first change is written again by a Save there.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn edits_between_page_changes_return_on_their_own_pages_across_saves() {
+    let mut check = check("across-chain", 4);
+    highlight(&mut check, 3);
+    run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
+    reread(&mut check);
+    highlight(&mut check, 0);
+    save(&mut check);
+    run(
+        &mut check,
+        PageOp::Move {
+            pages: vec![2],
+            insert_at: 0,
+        },
+    )
+    .unwrap();
+    reread(&mut check);
+    highlight(&mut check, 2);
+    save(&mut check);
+    assert_eq!(numbers(&check.source), ["4", "2", "3"]);
+    let shown = |check: &Check| {
+        let mut pages: Vec<u32> = check.edits.live().map(|entity| entity.page_index).collect();
+        pages.sort_unstable();
+        pages
+    };
+    assert_eq!(shown(&check), [0, 1, 2]);
+    undo(&mut check);
+    assert_eq!(shown(&check), [0, 1]);
+    undo(&mut check);
+    assert_eq!(numbers(&current(&check)), ["2", "3", "4"]);
+    assert_eq!(shown(&check), [0, 2]);
+    undo(&mut check);
+    assert_eq!(shown(&check), [2]);
+    undo(&mut check);
+    assert_eq!(numbers(&current(&check)), ["1", "2", "3", "4"]);
+    assert_eq!(shown(&check), [3]);
+    undo(&mut check);
+    assert_eq!(shown(&check), [0; 0]);
+    // The published file has this highlight, the bytes here do not: the Save must write it.
+    redo(&mut check);
+    save(&mut check);
+    assert_eq!(numbers(&check.source), ["1", "2", "3", "4"]);
+    assert_eq!(highlighted(&check.source), [3]);
+    for _ in 0..4 {
+        redo(&mut check);
+    }
+    assert!(!check.edits.can_redo());
+    assert_eq!(numbers(&current(&check)), ["4", "2", "3"]);
+    assert_eq!(shown(&check), [0, 1, 2]);
+    save(&mut check);
+    let mut pages = highlighted(&check.source);
+    pages.sort_unstable();
+    assert_eq!(pages, [0, 1, 2]);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn undo_across_save_as_leaves_both_files_until_the_next_save() {
+    let mut check = check("across-save-as", 3);
+    run(&mut check, PageOp::Delete { pages: vec![1] }).unwrap();
+    reread(&mut check);
+    highlight(&mut check, 0);
+    let copy = check.source.with_file_name("across-save-as copy.pdf");
+    let pages = boxes(&check);
+    check
+        .edits
+        .save(Some(&copy), &check.revision, &pages)
+        .unwrap();
+    reread(&mut check);
+    let published = fs::read(&copy).unwrap();
+    undo(&mut check);
+    undo(&mut check);
+    assert_eq!(numbers(&current(&check)), ["1", "2", "3"]);
+    assert_eq!(fs::read(&copy).unwrap(), published);
+    save(&mut check);
+    assert_eq!(numbers(&copy), ["1", "2", "3"]);
+    assert_eq!(fs::read(&check.source).unwrap(), check.original);
+}
+
+/// A file another program replaced refuses the step and keeps both its bytes and the timeline; the same
+/// bytes under a new date do not. Save As then settles it.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn undo_across_a_save_refuses_a_replaced_file() {
+    use crate::history::ledger::Direction;
+    let mut check = check("across-replaced", 3);
+    run(&mut check, PageOp::Delete { pages: vec![1] }).unwrap();
+    reread(&mut check);
+    highlight(&mut check, 0);
+    save(&mut check);
+    fs::File::options()
+        .write(true)
+        .open(&check.source)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(400_000))
+        .unwrap();
+    undo(&mut check);
+    undo(&mut check);
+    redo(&mut check);
+    redo(&mut check);
+    assert!(!check.edits.dirty());
+
+    let other = check.source.with_file_name("across-replaced-other.pdf");
+    numbered(&other, 5);
+    fs::copy(&other, &check.source).unwrap();
+    undo(&mut check);
+    for _ in 0..2 {
+        assert_eq!(
+            check.edits.step(Direction::Undo, false).unwrap_err().code,
+            "file-changed"
+        );
+    }
+    assert!(check.edits.can_undo());
+    assert_eq!(numbers(&current(&check)), ["1", "3"]);
+    assert_eq!(fs::read(&check.source).unwrap(), fs::read(&other).unwrap());
+    let copy = check.source.with_file_name("across-replaced copy.pdf");
+    let pages = boxes(&check);
+    check
+        .edits
+        .save(Some(&copy), &check.revision, &pages)
+        .unwrap();
+    reread(&mut check);
+    undo(&mut check);
+    assert_eq!(numbers(&current(&check)), ["1", "2", "3"]);
+    assert_eq!(fs::read(&check.source).unwrap(), fs::read(&other).unwrap());
+}
+
+/// The app dies at each commit point of the step, or right after it: the disk holds one whole side, with
+/// what is unsaved over it, and the published file as the Save left it.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_crash_during_undo_across_a_save_leaves_one_whole_side() {
+    use crate::history::ledger::Direction;
+    use crate::store::directory::DocumentDirectory;
+    use crate::store::drill::{Forced, testing};
+    // The step writes the drafts file, then the manifest: each is one atomic write, and one that landed
+    // counts although its folder did not sync.
+    for (point, nth, landed) in [
+        ("manifest-temp-written", 1, false),
+        ("commit", 1, false),
+        ("atomic-directory-sync", 1, true),
+        ("atomic-directory-sync", 2, true),
+        ("s6-before-release", 1, true),
+    ] {
+        let mut check = check(&format!("across-crash-{point}-{nth}"), 3);
+        highlight(&mut check, 2);
+        run(&mut check, PageOp::Delete { pages: vec![1] }).unwrap();
+        reread(&mut check);
+        highlight(&mut check, 0);
+        save(&mut check);
+        undo(&mut check);
+        let published = fs::read(&check.source).unwrap();
+        let store = check.edits.document.store.clone().unwrap();
+        let id = check.edits.directory_id().unwrap();
+        // What the shared document writes after every change.
+        let permit = Arc::new(());
+        check
+            .edits
+            .clone()
+            .store_drafts(
+                &check.revision,
+                &Default::default(),
+                &Arc::downgrade(&permit),
+            )
+            .unwrap();
+
+        let mut seen = 0;
+        testing::on(point, move || {
+            seen += 1;
+            if seen < nth {
+                return Ok(());
+            }
+            Err(std::io::Error::other(Forced))
+        });
+        let stepped = check.edits.step(Direction::Undo, false);
+        testing::clear();
+        assert_eq!(stepped.is_ok(), landed, "{point}: {stepped:?}");
+        assert!(check.edits.can_undo(), "{point}");
+        assert!(check.edits.can_redo(), "{point}");
+        let expected: &[&str] = if landed {
+            &["1", "2", "3"]
+        } else {
+            &["1", "3"]
+        };
+        assert_eq!(numbers(&current(&check)), expected, "{point}");
+
+        // Only the disk speaks from here on.
+        let (source, pages) = (check.source.clone(), boxes(&check));
+        drop(check);
+        assert_eq!(fs::read(&source).unwrap(), published, "{point}");
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (mut edits, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |page| {
+            pages.get(page as usize).copied()
+        })
+        .unwrap();
+        let revision = engine::file_revision(&source).unwrap();
+        let bytes = edits
+            .working()
+            .map_or_else(|| source.clone(), |lease| lease.path.clone());
+        assert_eq!(numbers(&bytes), expected, "{point}");
+        edits
+            .import(PilotEdit::read_annotations(&bytes).unwrap(), &revision)
+            .unwrap();
+        assert!(edits.dirty(), "{point}");
+        edits.save(None, &revision, &pages).unwrap();
+        assert_eq!(numbers(&source), expected, "{point}");
+        assert_eq!(
+            highlighted(&source),
+            if landed { [2] } else { [1] },
+            "{point}: the first highlight, once, and not the undone one"
+        );
+    }
+}
+
+/// A Save with later edits took the file's name and then failed, or was done but not recorded. Undo and Redo
+/// go on over it. A Discard leaves the version it wrote and, unless the Save was reported as done, the one
+/// it replaced.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_unfinished_save_then_undo_then_discard_keeps_every_version() {
+    use crate::history::ledger::Direction;
+    use crate::store::drill::{Forced, testing};
+    for (point, done) in [("s4-replaced", false), ("s5-before-acknowledge", true)] {
+        for shared in [true, false] {
+            crate::store::fsio::NO_CLONE.set(!shared);
+            let mut check = check(&format!("unfinished-{done}-{shared}"), 3);
+            run(&mut check, PageOp::Delete { pages: vec![1] }).unwrap();
+            reread(&mut check);
+            highlight(&mut check, 1);
+            let pages = boxes(&check);
+            testing::on(point, || Err(std::io::Error::other(Forced)));
+            let saved = check.edits.save(None, &check.revision, &pages);
+            testing::clear();
+            crate::store::fsio::NO_CLONE.set(false);
+            if done {
+                assert_eq!(saved.unwrap(), super::Saved::Unacknowledged);
+            } else {
+                assert_eq!(saved.unwrap_err().code, "publication");
+            }
+            assert_eq!(numbers(&check.source), ["1", "3"]);
+            assert_eq!(highlighted(&check.source), [1]);
+            reread(&mut check);
+
+            // The highlight, then the deletion.
+            while check.edits.can_undo() {
+                assert!(check.edits.step(Direction::Undo, false).unwrap());
+            }
+            assert_eq!(fs::read(current(&check)).unwrap(), check.original);
+            assert!(check.edits.dirty());
+            assert!(check.edits.step(Direction::Redo, false).unwrap());
+            assert_eq!(numbers(&current(&check)), ["1", "3"]);
+            assert!(check.edits.step(Direction::Undo, false).unwrap());
+
+            let written = fs::read(&check.source).unwrap();
+            check.edits.retire(true).unwrap();
+            assert_eq!(fs::read(&check.source).unwrap(), written);
+            let name = check.source.file_stem().unwrap().to_str().unwrap();
+            let kept = check
+                .source
+                .with_file_name(format!("{name} (original).pdf"));
+            let expected = (!done).then(|| check.original.clone());
+            assert_eq!(fs::read(kept).ok(), expected);
+        }
+    }
+}
+
+fn store_drafts(check: &Check) {
+    let permit = Arc::new(());
+    check
+        .edits
+        .clone()
+        .store_drafts(
+            &check.revision,
+            &Default::default(),
+            &Arc::downgrade(&permit),
+        )
+        .unwrap();
+}
+
+/// The Save published an edit that the bytes an Undo brings back lack. The live state equals the
+/// published file there, so only the drafts can carry the edit over a crash.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_crash_after_undo_across_a_save_keeps_what_the_undone_bytes_lack() {
+    use crate::store::directory::DocumentDirectory;
+    for deletion in [true, false] {
+        // What wrote the drafts last: the step itself, the writer after it, or an OCR result.
+        for writer in ["step", "drafts", "ocr"] {
+            let case = format!("across-lack-{deletion}-{writer}");
+            let mut check = check_pdf(&case, |path| numbered_with_notes(path, 3, None, &[0]));
+            reread(&mut check);
+            if deletion {
+                check.edits.remove("marker-0").unwrap();
+            } else {
+                highlight(&mut check, 1);
+            }
+            run(
+                &mut check,
+                PageOp::Rotate {
+                    pages: vec![2],
+                    angle: 90,
+                },
+            )
+            .unwrap();
+            reread(&mut check);
+            save(&mut check);
+            assert!(check.edits.undo());
+            match writer {
+                "drafts" => store_drafts(&check),
+                "ocr" => {
+                    let basis = check.edits.ocr_basis().unwrap();
+                    let candidate = check.source.with_file_name(format!("{case}-ocr.pdf"));
+                    fs::copy(&basis.input, &candidate).unwrap();
+                    check
+                        .edits
+                        .adopt_ocr(
+                            &basis,
+                            &check.revision,
+                            &candidate,
+                            &Default::default(),
+                            &|| false,
+                        )
+                        .unwrap();
+                }
+                _ => {}
+            }
+
+            let store = check.edits.document.store.clone().unwrap();
+            let id = check.edits.directory_id().unwrap();
+            let (source, pages) = (check.source.clone(), boxes(&check));
+            drop(check);
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            let drafts = directory.drafts().unwrap();
+            assert!(drafts.is_some(), "{case}: the disk names the pending edit");
+            let (mut edits, _) =
+                PilotEdit::recover(source.clone(), &store, directory, "tab", |page| {
+                    pages.get(page as usize).copied()
+                })
+                .unwrap();
+            let revision = engine::file_revision(&source).unwrap();
+            let bytes = edits.working().unwrap().path.clone();
+            assert_eq!(rotations(&bytes), [0, 0, 0], "{case}");
+            edits
+                .import(PilotEdit::read_annotations(&bytes).unwrap(), &revision)
+                .unwrap();
+            assert_eq!(edits.live().count(), if deletion { 0 } else { 2 }, "{case}");
+            edits.save(None, &revision, &pages).unwrap();
+            assert_eq!(rotations(&source), [0, 0, 0], "{case}");
+            assert_eq!(
+                PilotEdit::read_annotations(&source).unwrap().len(),
+                if deletion { 0 } else { 2 },
+                "{case}"
+            );
+        }
+    }
+}
+
+/// Another program's change of `path` that keeps the size, the time and the file id.
+fn change_unseen(path: &Path) -> Vec<u8> {
+    use std::io::Write;
+    let fact = crate::store::witness::path_fact(path).unwrap();
+    let mut bytes = fs::read(path).unwrap();
+    let at = bytes
+        .windows(11)
+        .position(|part| part == b"Page number")
+        .unwrap();
+    bytes[at] = b'p';
+    let mut file = fs::File::options().write(true).open(path).unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    file.write_all(&bytes).unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    assert_eq!(crate::store::witness::path_fact(path).unwrap(), fact);
+    bytes
+}
+
+/// A step compares the file's bytes, not its date, before it takes the file for the document's own.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_step_refuses_a_file_changed_under_the_same_metadata() {
+    use crate::history::ledger::Direction;
+    for (saved, cloned) in [(true, true), (true, false), (false, true), (false, false)] {
+        crate::store::fsio::NO_CLONE.set(!cloned);
+        let case = format!("across-unseen-{saved}-{cloned}");
+        let mut check = check(&case, 3);
+        run(&mut check, PageOp::Delete { pages: vec![1] }).unwrap();
+        reread(&mut check);
+        if saved {
+            save(&mut check);
+        }
+        // The same bytes let the step through.
+        undo(&mut check);
+        redo(&mut check);
+        let found = change_unseen(&check.source);
+        for _ in 0..2 {
+            let error = check.edits.step(Direction::Undo, false).unwrap_err();
+            assert_eq!(error.code, "file-changed", "{case}");
+        }
+        crate::store::fsio::NO_CLONE.set(false);
+        assert!(check.edits.can_undo(), "{case}");
+        assert_eq!(numbers(&current(&check)), ["1", "3"], "{case}");
+        assert_eq!(fs::read(&check.source).unwrap(), found, "{case}");
+    }
+}
+
+/// Where the disk shares no blocks, the Save makes the copy of the opened version Undo needs. When the
+/// file changed unseen before that, the version is gone: Undo says so and never shows the other bytes.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_save_never_keeps_another_programs_version_as_the_opened_one() {
+    use crate::history::ledger::Direction;
+    for ocr in [false, true] {
+        for changed in [false, true] {
+            crate::store::fsio::NO_CLONE.set(true);
+            let case = format!("across-original-{ocr}-{changed}");
+            let mut check = check(&case, 3);
+            if ocr {
+                let basis = check.edits.ocr_basis().unwrap();
+                let candidate = check.source.with_file_name(format!("{case}-ocr.pdf"));
+                numbered(&candidate, 2);
+                let adopted = check
+                    .edits
+                    .adopt_ocr(
+                        &basis,
+                        &check.revision,
+                        &candidate,
+                        &Default::default(),
+                        &|| false,
+                    )
+                    .unwrap();
+                check.edits.ocr_adopted(adopted);
+            } else {
+                run(&mut check, PageOp::Delete { pages: vec![2] }).unwrap();
+            }
+            reread(&mut check);
+            if changed {
+                change_unseen(&check.source);
+            }
+            save(&mut check);
+            crate::store::fsio::NO_CLONE.set(false);
+            if changed {
+                let error = check.edits.step(Direction::Undo, false).unwrap_err();
+                assert_eq!(error.code, "history-revision", "{case}");
+                assert!(check.edits.can_undo(), "{case}");
+                assert_eq!(numbers(&current(&check)), ["1", "2"], "{case}");
+            } else {
+                undo(&mut check);
+                assert_eq!(fs::read(current(&check)).unwrap(), check.original, "{case}");
+            }
+        }
+    }
 }

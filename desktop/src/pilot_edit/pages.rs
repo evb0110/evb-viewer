@@ -155,14 +155,13 @@ pub struct PageTicket {
 
 /// A committed operation, waiting for the UI thread to record it.
 pub struct Committed {
-    before: u64,
     after: u64,
     map: PageMap,
     parsed: Vec<Entity>,
     pages: Vec<PageBox>,
     metadata: crate::history::metadata::Metadata,
     equalized: Option<EqualizeOutcome>,
-    source_text_not_preserved: bool,
+    text_lost: Vec<super::combine::LostText>,
 }
 
 pub struct PagesDone {
@@ -175,7 +174,7 @@ pub struct PagesDone {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Paged {
     Done {
-        source_text_not_preserved: bool,
+        text_lost: Vec<super::combine::LostText>,
     },
     /// The engine found nothing to change (a crop removal on uncropped pages).
     Unchanged,
@@ -246,6 +245,13 @@ impl PilotEdit {
                 "The document's annotations are still being read",
             ));
         }
+        // They name the pages as they are now, and the operation would write without them.
+        if self.metadata_waits() {
+            return Err(failed(
+                &op,
+                "Recovered bookmarks, page labels or the opening page wait until this PDF's own can be read",
+            ));
+        }
         let plan = self.history.pending_plan();
         let (deleted, written): (Vec<Entity>, Vec<Entity>) =
             plan.expected.into_iter().partition(|entity| entity.deleted);
@@ -284,19 +290,18 @@ impl PilotEdit {
             "an edit ran during a page operation"
         );
         let Committed {
-            before,
             after,
             map,
             parsed,
             pages,
             metadata,
             equalized,
-            source_text_not_preserved,
+            text_lost,
         } = committed;
         let map = Arc::new(map);
-        let key = Arc::make_mut(&mut self.history)
+        let history = Arc::make_mut(&mut self.history);
+        let key = history
             .record_pages(
-                before,
                 after,
                 (*map).clone(),
                 parsed,
@@ -305,8 +310,8 @@ impl PilotEdit {
                 &pages,
             )
             .map_err(|error| Error::new("history", error))?;
+        history.limit_file_bytes(&self.document.revision_bytes.lock().unwrap());
         self.unpublished = true;
-        self.history_revision = after;
         self.generation += 1;
         self.bytes += 1;
         self.moved = Some((self.bytes, super::PageChange::Moved(map, Some(key))));
@@ -315,9 +320,7 @@ impl PilotEdit {
                 changed: true,
                 outcome,
             },
-            None => Paged::Done {
-                source_text_not_preserved,
-            },
+            None => Paged::Done { text_lost },
         })
     }
 
@@ -327,7 +330,6 @@ impl PilotEdit {
         let after = self.bytes + 2;
         let key = Arc::make_mut(&mut self.history)
             .record_pages(
-                self.bytes + 1,
                 after,
                 (*map).clone(),
                 parsed,
@@ -644,7 +646,10 @@ impl PageTicket {
             }
             _ => None,
         };
-        let source_text_not_preserved = insertion.as_ref().is_some_and(|(_, _, omitted)| *omitted);
+        let text_lost = insertion
+            .as_ref()
+            .map(|(_, _, lost)| lost.clone())
+            .unwrap_or_default();
         let (batched_jobs, extra, map) = jobs(
             &op,
             count,
@@ -706,6 +711,7 @@ impl PageTicket {
         let output = current;
         // The result must reopen with the pages the operation predicts.
         let predicted = map.next_count();
+        // One read after the other: each is its own engine process with the whole worker budget.
         let next_pages = page_boxes(&output)?;
         if last_report["pageCount"].as_u64() != Some(u64::from(predicted))
             || next_pages.len() as u32 != predicted
@@ -728,27 +734,23 @@ impl PageTicket {
             // Page numbers and geometry change: search and selection read the text afresh.
             inherit_text_identity: false,
         };
-        let before = expected.unwrap_or(1);
         // A cancel that arrived after the engine finished still leaves the document as it was.
         if cancelled.load(Ordering::Relaxed) {
             return Err(Error::new("cancelled", "Cancelled"));
         }
         match directory.mutate(expected, mutation).map_err(store_error)? {
             MutationResult::Committed(committed) => {
-                kept.extend([before, committed.id]);
-                if let Err(error) = directory.retain(&kept.into_iter().collect::<Vec<_>>()) {
-                    log::warn!("Could not prune page operation history: {error}");
-                }
+                kept.extend([expected.unwrap_or(1), committed.id]);
+                document.keep_revisions(directory, kept);
                 Ok((
                     Some(Committed {
-                        before,
                         after: committed.id,
                         map,
                         parsed,
                         pages: next_pages,
                         metadata: read_metadata,
                         equalized,
-                        source_text_not_preserved,
+                        text_lost,
                     }),
                     equalized,
                 ))

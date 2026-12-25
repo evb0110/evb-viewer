@@ -28,6 +28,7 @@ pub(crate) use figures::read_saved as read_saved_picture;
 mod find;
 mod health;
 mod input;
+mod marked_words;
 mod page_raster;
 mod pages;
 mod quiet;
@@ -40,6 +41,7 @@ mod stretched;
 mod styles;
 pub(crate) use chrome::SharedChrome;
 pub(crate) use controls::{ChoiceRow, RestartState};
+pub(crate) use export::text_lost_in_files;
 pub(crate) use reader::Readers;
 mod tab;
 pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;
@@ -51,6 +53,7 @@ pub(crate) mod pilot;
 mod thumbnails;
 mod unit;
 mod wheel;
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::{self, grant::Grant},
     djvu,
@@ -63,7 +66,7 @@ use crate::{
     ledger::{Ledger, Pool, Tier},
     page_labels::PageLabels,
     pilot_edit::PilotEdit,
-    selection::layer::{CURRENT_MARK, Layer, MARK, PageData, Placement, paint_at},
+    selection::layer::{Layer, PageData, Placement, paint_mark},
     session::{Session, TileRequest},
     shell::{settings::Settings, theme::Theme},
     tiles::{self, Delivery, PageReveal, TileKey, Tiles},
@@ -1087,6 +1090,7 @@ impl Viewer {
         if !visible {
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
+            self.scan.clear_caches();
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
@@ -1664,22 +1668,14 @@ impl Viewer {
                 }
                 Ok(())
             }
-            Ok(Reply::Data { generation, .. }) if matches!(document.source, Source::Djvu(_)) => {
-                if let Source::Djvu(view) = &mut document.source {
-                    let value = match &text {
-                        Some(PageData::DjvuText(value)) => Some(value),
-                        _ => None,
-                    };
-                    view.receive_zones(generation, value);
-                }
-                // Matches painted from the new zones: the next rest reports them.
-                self.rested = false;
-                Ok(())
-            }
             Ok(Reply::Data { generation, .. }) => {
                 if let Some(page) = document.text.receive(generation, self.generation, text) {
                     let status = document.text.status(page).as_str();
                     let bytes = document.text.bytes();
+                    if matches!(document.source, Source::Djvu(_)) {
+                        // Matches painted from the new text: the next rest reports them.
+                        self.rested = false;
+                    }
                     self.record(json!({"event":"page-text","document":id,"page":page,"status":status,"bytes":bytes}));
                 }
                 Ok(())
@@ -1717,12 +1713,6 @@ impl Viewer {
                     && text_owns_failure(&document.tiles, &document.text, generation, &error.code)
                 {
                     document.text.receive(generation, self.generation, None);
-                } else if let Some(generation) = generation
-                    && let Source::Djvu(view) = &mut document.source
-                    && view.reading()
-                    && document.tiles.pending(generation).is_none()
-                {
-                    view.receive_zones(generation, None);
                 } else if let Some(generation) = generation {
                     if let Some(key) = document.tiles.pending(generation) {
                         match &mut document.source {
@@ -2187,15 +2177,6 @@ impl Viewer {
         places: &[Placement],
     ) -> Vec<(Placement, Vec<[f64; 8]>, bool)> {
         let on = |page: usize| places.iter().find(|place| place.number == page).copied();
-        if let Source::Djvu(view) = &document.source {
-            return self
-                .djvu_marks(view)
-                .into_iter()
-                .filter_map(|(page, quads, current)| {
-                    Some((on(page as usize)?, quads.to_vec(), current))
-                })
-                .collect();
-        }
         self.search_marks()
             .iter()
             .filter_map(|mark| {
@@ -2808,8 +2789,13 @@ impl Viewer {
             // Match Stable (`usePageShortcuts.ts`): when a toolbar button has
             // keyboard focus from Tab (or Escape returning to the trigger),
             // PageDown/PageUp/Home/End still turn pages while Space and Enter
-            // press the focused button.
+            // press the focused button. So do the keys a bookmark or search
+            // list leaves alone after a click in it.
             let modifiers = event.keystroke.modifiers;
+            let in_list = self.tab.sidebar.as_ref().is_some_and(|sidebar| {
+                sidebar.focuses.outline.is_focused(window)
+                    || sidebar.focuses.list.is_focused(window)
+            });
             if self.document.is_some()
                 && !self.editor.composing()
                 && !self.controls.entering_page()
@@ -2821,7 +2807,7 @@ impl Viewer {
                 && !self.is_task_manager_page()
                 && !modifiers.modified()
                 && !event.prefer_character_input
-                && self.controls.toolbar_focus.contains_focused(window, cx)
+                && (in_list || self.controls.toolbar_focus.contains_focused(window, cx))
             {
                 let key = event.keystroke.key.as_str();
                 match key {
@@ -3227,18 +3213,13 @@ impl Viewer {
         let Some(document) = &mut self.document else {
             return;
         };
-        let places = places.iter().copied();
-        match &mut document.source {
-            Source::Pdf(_) => {
-                document.text.read_notes = read_notes;
-                document.text.place(places);
-                document.text.retain_visible_link(bounds);
-            }
-            // DjVu search matches paint on the same placements (M16).
-            Source::Djvu(view) => {
-                view.places = places.map(|place| (place.number as u32, place)).collect();
-            }
-        }
+        document.text.read_notes = read_notes;
+        document.text.djvu_turns = match &document.source {
+            Source::Pdf(_) => None,
+            Source::Djvu(view) => Some(view.turns.clone()),
+        };
+        document.text.place(places.iter().copied());
+        document.text.retain_visible_link(bounds);
     }
 
     /// The pages that meet the viewport, in device pixels.
@@ -3707,10 +3688,7 @@ impl Viewer {
         };
         // Do not advance the session generation past a read still owed.
         // Its page is held by the document, and its reply retires the slot.
-        if document.tiles.needs_plan()
-            || document.text.reading()
-            || matches!(&document.source, Source::Djvu(view) if view.reading())
-        {
+        if document.tiles.needs_plan() || document.text.reading() {
             return;
         }
         if self
@@ -3792,44 +3770,31 @@ impl Viewer {
                 break;
             }
         }
-        // Priority 2 (speed review R02.1): dispatch visible page text layer and
-        // DjVu search zones BEFORE offscreen read-ahead tiles or rail thumbnails,
+        // Priority 2 (speed review R02.1): dispatch visible page text layer
+        // BEFORE offscreen read-ahead tiles or rail thumbnails,
         // so selection/links/search hits never wait behind background decodes in
         // the single FIFO evb-engine pipe.
-        let mut started_text_or_zones = false;
+        let mut started_text = false;
         if failed.is_none()
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.visible_work_done()
             && self.zoom_settles.is_none()
             && let Some(query) = document.text.request(generation, self.page)
         {
-            if let Err(error) = document.session.read_viewer_data(generation, query) {
+            let sent = match &document.source {
+                Source::Pdf(_) => document.session.read_viewer_data(generation, query),
+                Source::Djvu(_) => document.session.read_djvu(generation, query),
+            };
+            if let Err(error) = sent {
                 failed = Some(error.to_string());
             } else {
-                started_text_or_zones = true;
-            }
-        }
-        // DjVu zones of pages in view with a match in the result window.
-        let wanted = self.djvu_mark_pages();
-        if failed.is_none()
-            && !started_text_or_zones
-            && let Some(document) = self.document.as_mut()
-            && document.tiles.wanted_in_flight() == 0
-            && document.tiles.visible_work_done()
-            && self.zoom_settles.is_none()
-            && let Source::Djvu(view) = &mut document.source
-            && let Some(task) = view.zone_request(generation, &wanted)
-        {
-            if let Err(error) = document.session.read_djvu(generation, task) {
-                failed = Some(error.to_string());
-            } else {
-                started_text_or_zones = true;
+                started_text = true;
             }
         }
         // Priority 3: one whole-page underlay, ahead of read-ahead and rail.
         // Do not queue speculative work behind the optional call.
         if failed.is_none()
-            && !started_text_or_zones
+            && !started_text
             && self.zoom_settles.is_none()
             && let Some(document) = self.document.as_mut()
             && document.tiles.wanted_in_flight() == 0
@@ -3851,7 +3816,7 @@ impl Viewer {
         // Priority 4: offscreen read-ahead tiles (only once visible tiles and the
         // current page's text/zone read are not waiting on the engine pipe).
         if failed.is_none()
-            && !started_text_or_zones
+            && !started_text
             && let Some(document) = self.document.as_mut()
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.visible_work_done()
@@ -3873,7 +3838,7 @@ impl Viewer {
         // visible before overscan. Yield to an immediately-started text/zone read so
         // the visible page's text layer never queues behind thumbnails.
         if failed.is_none()
-            && !started_text_or_zones
+            && !started_text
             && let Some(document) = self.document.as_mut()
             && !document.tiles.base_in_flight()
         {
@@ -5041,8 +5006,7 @@ impl Render for Viewer {
         let hint = hint_text.map(|hint_text| {
             div()
                 .id("zoom-area-hint")
-                .role(Role::Status)
-                .aria_label(hint_text.clone())
+                .message(Voice::Status, hint_text.clone())
                 .absolute()
                 .top(px(8.0))
                 .left_0()
@@ -5084,9 +5048,15 @@ impl Render for Viewer {
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
+                let note_label = cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .text("annotations.text")
+                    .to_owned();
                 move |builder| {
                     if let Some((id, scale, text, note)) = accessible.take() {
-                        links.set(text.accessible(id, scale, note, builder));
+                        links.set(text.accessible(id, scale, note, &note_label, builder));
                     }
                 }
             })
@@ -5259,9 +5229,7 @@ impl Render for Viewer {
                                         // A search closed meanwhile takes its marks along.
                                         if viewer.found().is_some() {
                                             for (place, quads, current) in &hold.marks {
-                                                let color =
-                                                    if *current { CURRENT_MARK } else { MARK };
-                                                paint_at(window, *place, quads, color);
+                                                paint_mark(window, *place, quads, *current);
                                             }
                                         }
                                         painted
@@ -5273,12 +5241,6 @@ impl Render for Viewer {
                                     viewer.paint_review_highlight(window, theme, cx);
                                     document.text.paint(window, &viewer.search_marks());
                                     viewer.text_pointer(window, &entity);
-                                    if let Source::Djvu(view) = &document.source {
-                                        for (page, quads, current) in viewer.djvu_marks(view) {
-                                            let color = if current { CURRENT_MARK } else { MARK };
-                                            paint_at(window, view.places[&page], &quads, color);
-                                        }
-                                    }
                                     painted
                                 }
                             } else {

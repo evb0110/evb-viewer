@@ -11,7 +11,7 @@ use crate::{
     field::{self, Field},
     layout::{Anchor, ViewMode},
     ledger::Tier,
-    pilot_edit::NoteDraft,
+    pilot_edit::{NoteDraft, combine::LostText},
     shell::{
         commands::{Action, Origin},
         settings::{PreferenceEdit, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings},
@@ -89,6 +89,8 @@ pub struct TabSeed {
     pub preview_seed: Option<PreviewSeed>,
     /// Export toast outcome carried across a tab transfer to another window.
     pub export_outcome: Option<super::export::ExportOutcome>,
+    /// The Settings, Combine or Task Manager page of a moved tab.
+    pub tool: Option<super::controls::ToolPage>,
 }
 
 pub struct PreviewSeed {
@@ -277,7 +279,7 @@ pub enum TabEvent {
     /// One affirmative answer. Keep every draft intact until the last answer.
     Discarded {
         scope: Scope,
-        changes: Changes,
+        changes: Box<Changes>,
     },
     Cancelled(Scope),
     /// The view's document opened, or failed to.
@@ -294,13 +296,15 @@ pub enum TabEvent {
     Chosen(usize),
     /// The protected PDF at this path needs the window for its password question (M18).
     Unlock(PathBuf),
+    /// A page change needs the window for the question whether to stop OCR.
+    StopOcr,
     /// An explicit command such as Combine opens its result in front.
     OpenDocument {
         document: Entity<SharedDocument>,
-        source_text_not_preserved: bool,
+        text_lost: Vec<LostText>,
     },
-    /// A committed Insert converted a DjVu whose embedded text was not carried over.
-    DjvuSourceTextOmitted,
+    /// A committed Insert converted a DjVu whose text was not kept in full.
+    DjvuTextLost(Vec<LostText>),
     /// Another view of this tab's document opens beside it, at `view`'s place.
     OpenView {
         document: Option<Entity<SharedDocument>>,
@@ -337,6 +341,8 @@ pub(super) struct Sidebar {
     /// The Annotations tab's filter and prepared list.
     pub notes_query: Option<Entity<crate::ui::SearchField>>,
     pub notes: Option<super::comments::NoteList>,
+    /// The words under the text marks that list shows.
+    pub marked_words: super::marked_words::MarkedWords,
     /// Scroll state for the outer Annotations panel container when short windows overflow.
     pub annotations_scroll: gpui::ScrollHandle,
     pub query: Option<Entity<Field>>,
@@ -362,6 +368,7 @@ impl Sidebar {
             panel: Panel::Pages,
             notes_query: None,
             notes: None,
+            marked_words: Default::default(),
             annotations_scroll: gpui::ScrollHandle::new(),
             query: None,
             text,
@@ -513,6 +520,7 @@ impl Viewer {
             stand_ins,
             preview_seed,
             export_outcome,
+            tool,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         viewer.export.outcome = export_outcome;
@@ -572,6 +580,7 @@ impl Viewer {
                     .as_ref()
                     .filter(|s| s.read(cx).requires_save_as)
                     .map(|_| true),
+                was_encrypted: owner.map(|shared| shared.protected),
                 current_page: view.as_ref().map(|v| v.page as u64),
                 zoom: view.as_ref().map(|v| match v.zoom {
                     Zoom::Manual(z) => z,
@@ -636,6 +645,9 @@ impl Viewer {
             }
             viewer.start_open(path, cx);
         } else {
+            if let Some(tool) = tool {
+                viewer.open_tool_page(tool, window, cx);
+            }
             viewer.tab.settled = true;
         }
         viewer
@@ -925,9 +937,10 @@ impl Viewer {
     }
 
     fn movable(&self) -> bool {
-        // The view owns a running export, which ends when this window lets the view go.
+        // The view owns a running export or combine, which ends when this window lets the view go.
         self.accepts_input()
             && !self.exporting()
+            && !self.combine_busy()
             && !matches!(self.status, Status::Opening)
             && !self.tab.reopening
     }
@@ -959,6 +972,7 @@ impl Viewer {
             generation: Some(self.tab.generation),
             view,
             export_outcome: self.export.outcome.clone(),
+            tool: self.tool_page(),
             ..TabSeed::default()
         })
     }
@@ -1076,6 +1090,7 @@ impl Viewer {
                         .filter(|s| s.requires_save_as)
                         .map(|_| true),
                     is_djvu: cold.is_djvu,
+                    was_encrypted: shared.map(|shared| shared.protected),
                     current_page: Some(cold.view.page as u64),
                     zoom: Some(cold.zoom_scale),
                     zoom_mode: Some(zoom_mode(cold.view.zoom).to_owned()),
@@ -1106,6 +1121,7 @@ impl Viewer {
                 .map(|path| path.to_string_lossy().into_owned()),
             requires_save_as_on_first_save: shared.filter(|s| s.requires_save_as).map(|_| true),
             is_djvu: matches!(document.source, super::Source::Djvu(_)),
+            was_encrypted: shared.map(|shared| shared.protected),
             current_page: Some(self.page as u64),
             zoom: Some(self.scale(self.viewport)),
             zoom_mode: Some(zoom_mode(self.zoom).to_owned()),
@@ -2072,6 +2088,11 @@ impl Viewer {
                                             div()
                                                 .id("sidebar-opening-page-reset")
                                                 .role(Role::Button)
+                                                .aria_label(
+                                                    strings
+                                                        .text("pageNumbering.resetOpeningPage")
+                                                        .to_owned(),
+                                                )
                                                 .keyboard_control(theme)
                                                 .text_xs()
                                                 .text_color(theme.primary)
@@ -4105,6 +4126,7 @@ pub(super) mod tests {
                     [
                         "delete-pages",
                         "extract-pages",
+                        "export-images",
                         "rotate-pages-cw",
                         "rotate-pages-ccw",
                         "insert-pages-before",

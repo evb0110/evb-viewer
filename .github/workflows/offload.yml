@@ -56,6 +56,11 @@ on:
         required: false
         default: ''
         type: string
+      drill_ca:
+        description: With desktop-package, build private feed drill packages that trust this certificate (docs/release-channels.md)
+        required: false
+        default: ''
+        type: string
       run_emulator:
         description: With android-build, also run the AOSP API 35 KVM emulator smoke
         required: false
@@ -405,6 +410,42 @@ jobs:
           cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
           cargo test --locked --offline --target "$TARGET" --lib --bins --tests
 
+      # The released Electron app and this one read each other's interrupted work.
+      # The harness needs the repository's own scripts and packages; the build stays.
+      - name: Check out the release round trip
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          clean: false
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Install the round trip's dependencies
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+
+      - name: Exchange unsaved work with the released Electron app
+        run: |
+          binary="$(cargo test --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "evb-viewer-next" and .profile.test) | .executable // empty' | tr -d '\r')"
+          cd ..
+          node --import tsx scripts/release/roundtrip/roundtrip.ts --work .devkit/roundtrip --native-store-tests "$binary"
+
+      - name: Upload the round trip report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: roundtrip-${{ env.TARGET }}
+          path: .devkit/roundtrip/report.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 2
+
       - name: Release build
         run: cargo build --locked --offline --release --target "$TARGET"
 
@@ -502,11 +543,26 @@ jobs:
           echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
           find node_modules/.pnpm -path '*/app-builder-bin/linux/*/app-builder' -exec chmod +x {} +
 
+      # Only the public certificate. Its versions are refused by every release path.
+      - name: Point drill packages at the private feed
+        if: inputs.drill_ca != ''
+        env:
+          DRILL_CA: ${{ inputs.drill_ca }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$DRILL_CA" | openssl base64 -d -A -out "$RUNNER_TEMP/drill-ca.der"
+          openssl x509 -inform DER -in "$RUNNER_TEMP/drill-ca.der" -noout -enddate
+          {
+            echo "EVB_REHEARSAL_CA_DER=$RUNNER_TEMP/drill-ca.der"
+            echo "EVB_REHEARSAL_ORIGIN=https://127.0.0.1:47312"
+            echo "DRILL=--drill"
+          } >> "$GITHUB_ENV"
+
       - name: Build the programs
-        run: node desktop/scripts/build-payload.mjs --fast --identity stable --unsigned --version "$VERSION" --bin "$RUNNER_TEMP/evb-bin"
+        run: node desktop/scripts/build-payload.mjs --fast --identity stable --unsigned ${DRILL:+"$DRILL"} --version "$VERSION" --bin "$RUNNER_TEMP/evb-bin"
 
       - name: Package
-        run: node desktop/scripts/package.mjs --identity stable --unsigned --version "$VERSION" --bin "$RUNNER_TEMP/evb-bin" --out "$RUNNER_TEMP/evb-out"
+        run: node desktop/scripts/package.mjs --identity stable --unsigned ${DRILL:+"$DRILL"} --version "$VERSION" --bin "$RUNNER_TEMP/evb-bin" --out "$RUNNER_TEMP/evb-out"
 
       # The release path's own checks: exact names, sizes and update file.
       - name: Collect and check the packages
@@ -721,7 +777,7 @@ jobs:
               tests/unit/electron/utils/nativeChildProcess.test.ts \
               tests/unit/packages/appTempNamespace.test.ts \
               tests/unit/packages/documentStore.test.ts
-            pnpm exec vitest run --project native-integration tests/integration/native/windowsAtomicPdfReplacement.test.ts
+            pnpm exec vitest run --project native-integration tests/integration/native/electron/windowsAtomicPdfReplacement.test.ts
           fi
 
   android_build:
