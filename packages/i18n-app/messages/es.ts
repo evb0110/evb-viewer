@@ -2534,6 +2534,8 @@ export default {
             reopenFailed: 'Se guardó el archivo, pero no se pudo volver a abrir. Tus cambios siguen disponibles en el editor.',
             savedWithoutRecovered:
                 'Guardado, salvo los cambios recuperados en los marcadores, las etiquetas de página o la página inicial. No se pudo leer por completo este PDF. Esos cambios se conservan y se volverán a intentar en el próximo inicio.',
+            savedWithoutLeftOut:
+                'Guardado, salvo los cambios recuperados que no se pudieron leer. Se conserva una copia completa en {path}.',
             savedLostRights:
                 'Guardado. No se pudieron conservar los derechos de acceso de este archivo. Ahora tiene los derechos de acceso de su carpeta.',
             savedOtherKept: 'Guardado. Otro programa modificó el archivo mientras tanto; su versión se conservó como {fileName}.',
@@ -2711,6 +2713,8 @@ export default {
             sessionRestoreDescription:
                 'No se pudieron volver a abrir las pestañas de tu última sesión. Se conservaron sus datos de recuperación.',
             documentLeftOut: 'No se pudo recuperar un documento de una sesión anterior. Sus archivos se conservan en {path}.',
+            changesLeftOut:
+                'No se pudieron leer algunos cambios sin guardar. Los demás están abiertos y se conserva una copia completa en {path}.',
             windowLeftOut: 'No se pudieron volver a abrir las pestañas de una ventana anterior. Sus datos se conservan en {path}.',
             folderLeftOut: 'No se pudieron leer algunos datos de recuperación de sesiones anteriores. Se conservan en {path}.',
             protectionLeftOut:

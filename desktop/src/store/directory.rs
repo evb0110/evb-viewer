@@ -397,7 +397,38 @@ impl DocumentDirectory {
         }
         let mut doc = Self::blank(store, id.into(), manifest);
         doc.recover(&names)?;
+        doc.resolve_linked_destination();
         Ok(doc)
+    }
+
+    /// The predecessor keeps a destination as the user opened it; this app refuses to save through a link.
+    /// When a folder on the way is one and the file behind it is the opened version, the document takes the
+    /// real path. Otherwise the path stays, and Save asks for another place.
+    fn resolve_linked_destination(&mut self) {
+        let Some(destination) = self.manifest.destination.as_deref().map(Path::new) else {
+            return;
+        };
+        if self.manifest.pending_publish.is_some() || fsio::assert_no_symlink(destination).is_ok() {
+            return;
+        }
+        let baseline = self.manifest.baseline.as_deref();
+        let known = publication::Original::of_version(baseline).or_else(|| self.original());
+        let resolved = fsio::resolve_destination(destination).ok().filter(|path| {
+            let fact = || witness::file_witness(path, false).ok().flatten();
+            path != destination
+                && match (&known, fact()) {
+                    // An equal time and size do not speak for bytes that are known.
+                    (Some(known), Some(read)) => {
+                        known.is_at(path) && fact().as_deref() == Some(&*read)
+                    }
+                    (None, read) => witness::same(read.as_deref(), baseline),
+                    (Some(_), None) => false,
+                }
+        });
+        // The next commit writes it.
+        if let Some(path) = resolved.as_deref().and_then(Path::to_str) {
+            self.manifest.destination = Some(path.to_owned());
+        }
     }
 
     fn recover(&mut self, names: &[String]) -> Result<(), StoreError> {

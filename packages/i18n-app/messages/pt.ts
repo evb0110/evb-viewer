@@ -2551,6 +2551,8 @@ export default {
             reopenFailed: 'O ficheiro foi guardado, mas não foi possível reabri-lo. As suas alterações continuam disponíveis no editor.',
             savedWithoutRecovered:
                 'Guardado, exceto as alterações recuperadas nos marcadores, nas etiquetas de página ou na página inicial. Não foi possível ler este PDF por completo. Essas alterações são conservadas e haverá nova tentativa no próximo arranque.',
+            savedWithoutLeftOut:
+                'Guardado, exceto as alterações recuperadas que não foi possível ler. Foi mantida uma cópia completa em {path}.',
             savedLostRights:
                 'Guardado. Não foi possível manter os direitos de acesso deste ficheiro. Tem agora os direitos de acesso da respetiva pasta.',
             savedOtherKept: 'Guardado. Entretanto, outro programa alterou o ficheiro; a respetiva versão foi conservada como {fileName}.',
@@ -2729,6 +2731,8 @@ export default {
             }),
             sessionRestoreDescription: 'Não foi possível reabrir os separadores da última sessão. Os dados de recuperação foram mantidos.',
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros foram mantidos em {path}.',
+            changesLeftOut:
+                'Não foi possível ler algumas alterações não guardadas. As restantes estão abertas e foi mantida uma cópia completa em {path}.',
             windowLeftOut: 'Não foi possível reabrir os separadores de uma janela anterior. Os respetivos dados foram mantidos em {path}.',
             folderLeftOut: 'Não foi possível ler alguns dados de recuperação de sessões anteriores. Foram mantidos em {path}.',
             protectionLeftOut:

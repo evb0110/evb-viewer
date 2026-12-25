@@ -38,7 +38,10 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    store::kept_notices::{self, KeptOriginal},
+    store::{
+        installed::left_out,
+        kept_notices::{self, KeptOriginal},
+    },
     ui::{
         self, TooltipExt as _,
         chrome::{self, Frame},
@@ -329,6 +332,8 @@ pub(super) struct WindowNotice {
     pub persistent: bool,
     /// If set, dismissing this notice forgets this persisted kept-original notice (ED-24).
     pub kept_original: Option<KeptOriginal>,
+    /// A copy of unsaved changes. Its notice counts as told once dismissed.
+    pub copy: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1710,6 +1715,7 @@ impl WorkspaceWindow {
                 detail,
                 persistent: false,
                 kept_original: None,
+                copy: None,
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
@@ -1732,6 +1738,7 @@ impl WorkspaceWindow {
                     detail: None,
                     persistent,
                     kept_original: None,
+                    copy: None,
                 };
                 self.push_window_notice_toast(&notice, cx);
                 self.notices.push(notice);
@@ -1772,11 +1779,44 @@ impl WorkspaceWindow {
                 detail: None,
                 persistent: true,
                 kept_original: Some(kept),
+                copy: None,
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
         }
         session::log(json!({"event": "kept-original-notice-shown"}), cx);
+        cx.notify();
+    }
+
+    /// Names a kept copy of unsaved changes. A later notice of the same copy replaces the shown one.
+    pub(super) fn add_copy_notice(
+        &mut self,
+        key: &'static str,
+        copy: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let text = left_out::notice(&cx.global::<Settings>().active.strings, key, &copy);
+        let shown = self
+            .notices
+            .iter()
+            .position(|notice| notice.copy.as_ref() == Some(&copy));
+        let notice = WindowNotice {
+            id: shown.map_or(self.next_notice_id, |index| self.notices[index].id),
+            text,
+            detail: None,
+            persistent: true,
+            kept_original: None,
+            copy: Some(copy),
+        };
+        self.push_window_notice_toast(&notice, cx);
+        match shown {
+            Some(index) => self.notices[index] = notice,
+            None => {
+                self.next_notice_id += 1;
+                self.notices.push(notice);
+            }
+        }
+        session::log(json!({"event": "unsaved-copy-notice-shown"}), cx);
         cx.notify();
     }
 
@@ -2075,6 +2115,11 @@ impl WorkspaceWindow {
     fn dismiss_notice_by_id(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(index) = self.notices.iter().position(|notice| notice.id == id) {
             let removed = self.notices.remove(index);
+            if let Some(copy) = &removed.copy
+                && let Err(error) = left_out::seen(copy)
+            {
+                stderr_line!("evb-viewer-next: a copy of unsaved changes is named again: {error}");
+            }
             if let Some(kept) = removed.kept_original
                 && let Some(profile) = session::profile(cx)
                 && let Err(error) = kept_notices::forget(&profile, &kept)

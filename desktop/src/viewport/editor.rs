@@ -1971,6 +1971,17 @@ impl Viewer {
                             }
                         }
                         viewer.editor.recovered_left = partial;
+                        if partial && viewer.controls.closing.is_some() {
+                            // The tab goes with its own notice.
+                            let file = shared.read(cx).destination();
+                            let file = file.file_name().unwrap_or_default().to_string_lossy();
+                            let strings = &cx.global::<Settings>().active.strings;
+                            let left = strings.text("errors.save.savedWithoutRecovered");
+                            let notice = format!("\u{2068}{file}\u{2069} · {left}");
+                            cx.defer(|cx| {
+                                crate::workspace::session::add_lasting_notice(notice, cx)
+                            });
+                        }
                         viewer.settle_close(true, cx);
                     }
                     Err(error)
