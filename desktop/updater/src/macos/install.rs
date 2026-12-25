@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::bundle::{self, EXTRACTED_DIR};
 use super::handoff::HandoffManifest;
 use super::journal::{Journal, Phase, SWAP_APP};
-use super::process::{processes_inside, run_tool, shipit_install_running};
+use super::process::{app_processes, run_tool, shipit_install_running};
 use super::signature::{MacVerifier, Trust, code_hash};
 use super::swap::{classify, exchange, sync_dir, sync_exchange, write_durable};
 use super::{ACK_FILE, Error, JOURNAL_FILE, LOCK_FILE, Reason, SCRATCH_DIR};
@@ -210,7 +210,7 @@ fn wait_until(timeout: Duration, poll: Duration, mut done: impl FnMut() -> bool)
 
 /// Listing failures count as "still running": never move a bundle blind.
 pub(super) fn bundle_idle(target: &Path) -> bool {
-    processes_inside(target).is_ok_and(|found| found.is_empty())
+    app_processes(target).is_ok_and(|found| found.is_empty())
 }
 
 /// Watches for one process that keeps running the bundle's main executable.
@@ -233,7 +233,7 @@ impl SteadyProcess {
     }
 
     fn has_run_for(&mut self, wanted: Duration) -> bool {
-        let running: Vec<u32> = processes_inside(&self.bundle)
+        let running: Vec<u32> = app_processes(&self.bundle)
             .unwrap_or_default()
             .into_iter()
             .filter(|(_, image)| *image == self.main)
@@ -434,6 +434,8 @@ pub(super) struct Session {
     trust: Trust,
     installed_requirement: String,
     bundle_id: String,
+    /// Another app installs this one and stays open.
+    moves: bool,
     journal: Journal,
 }
 
@@ -535,6 +537,7 @@ impl Session {
             trust,
             installed_requirement,
             bundle_id: installed.identifier,
+            moves: policy != own,
             journal,
         })
     }
@@ -631,11 +634,17 @@ impl Session {
         #[cfg(feature = "fixture")]
         fixture::checkpoint("committed");
         if !wait_until(timeouts.app_exit, timeouts.poll, || bundle_idle(&target)) {
-            return self.not_applied(
-                Reason::AppStillRunning,
-                "a process from the app did not exit".into(),
-                None,
-            );
+            let left = app_processes(&target).unwrap_or_default();
+            let name = left.first().and_then(|(_, image)| image.file_name());
+            let name = name.map_or("a process".into(), |name| name.to_string_lossy());
+            let detail = format!("{name} from the app did not exit");
+            let outcome = self.not_applied(Reason::AppStillRunning, detail, None);
+            // The user asked for a restart. What still runs is a worker, or the
+            // app itself, which then only comes to the front.
+            if !self.moves {
+                self.relaunch(launcher);
+            }
+            return outcome;
         }
         if !wait_until(timeouts.shipit, timeouts.poll, || {
             shipit_install_running(&self.bundle_id).is_ok_and(|active| !active)
