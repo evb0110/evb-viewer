@@ -1387,3 +1387,51 @@ fn a_save_names_the_bytes_it_published() {
         "{again:?}"
     );
 }
+
+/// A start after a crash goes without a read only where the look that approved the file proves that nothing
+/// changed it since. A volume without file ids, a file changed just before that look, and one changed between
+/// it and the commit prove nothing.
+#[test]
+fn a_look_that_proves_nothing_costs_a_start_one_read() {
+    for case in [
+        "proven",
+        "no id",
+        "just changed",
+        "changed before the commit",
+    ] {
+        let fixture = Fixture::new("foreign-look");
+        let path = fixture.file("a.pdf", ORIGINAL);
+        let length = ORIGINAL.len() as u64;
+        let content = witness::content_of_path(&path, length).unwrap();
+        if case != "just changed" {
+            hooks::let_time_pass();
+        }
+        if case == "no id" {
+            hooks::no_file_ids();
+        }
+        if case == "changed before the commit" {
+            let path = path.clone();
+            let mut is_done = false;
+            hooks::on("commit", move || {
+                if !std::mem::replace(&mut is_done, true) {
+                    // Into another step of the clock.
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    change_in_place(&path)?;
+                }
+                Ok(())
+            });
+        }
+        let mut doc = fixture.open_from(&path);
+        doc.describe_opened(&content, None, None).unwrap();
+        drop(doc);
+        let doc = fixture.reopen();
+        hooks::take_read();
+        let found = doc.judge_destination_to_show().unwrap();
+        let read = hooks::take_read();
+        hooks::clear();
+        println!("LOOK {case}: {read} bytes read, {found:?}");
+        assert_eq!(read, if case == "proven" { 0 } else { length }, "{case}");
+        let is_same = matches!(found, Destination::Same(_));
+        assert_eq!(is_same, case != "changed before the commit", "{case}");
+    }
+}

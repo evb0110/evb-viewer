@@ -235,10 +235,11 @@ pub struct Stat {
 impl Stat {
     /// `metadataFact`: size, modification time in nanoseconds, device and file id.
     pub fn fact(&self) -> String {
-        format!(
-            "file-v2:{}:{}:{}:{}",
-            self.size, self.mtime_ns, self.dev, self.ino
-        )
+        #[cfg(not(test))]
+        let ino = self.ino;
+        #[cfg(test)]
+        let ino = super::drill::testing::file_id(self.ino);
+        format!("file-v2:{}:{}:{}:{ino}", self.size, self.mtime_ns, self.dev)
     }
 }
 
