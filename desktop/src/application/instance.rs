@@ -16,6 +16,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -72,6 +73,20 @@ fn listen(endpoint: &Path) -> io::Result<UnixListener> {
 fn deadline(stream: &UnixStream, timeout: Duration) -> io::Result<()> {
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))
+}
+
+/// `UnixStream::connect` waits without a limit while the queue of the other process is full. A thread
+/// that connects after `timeout` has sent nothing, and closes the connection again.
+fn connect(endpoint: &Path, timeout: Duration) -> io::Result<UnixStream> {
+    let (tx, rx) = mpsc::channel();
+    let endpoint = endpoint.to_owned();
+    thread::Builder::new()
+        .name("evb-connect".into())
+        .spawn(move || {
+            let _ = tx.send(UnixStream::connect(endpoint));
+        })?;
+    rx.recv_timeout(timeout)
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
 fn receive(mut stream: UnixStream, sender: &UnboundedSender<Activation>) -> io::Result<()> {
@@ -136,7 +151,10 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
             if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(io::Error::other("invalid instance identity"));
             }
-            UnixStream::connect(activation_path(&id))
+            connect(
+                &activation_path(&id),
+                timeout.saturating_sub(start.elapsed()),
+            )
         });
         match opened {
             Ok(stream) => break stream,
@@ -276,7 +294,8 @@ impl Drop for Instance {
         drop(self.predecessor.take());
         self.stopping.store(true, Ordering::Release);
         let _ = fs::remove_file(&self.ready);
-        let _ = UnixStream::connect(&self.endpoint);
+        // Wakes the thread that listens, unless its queue is full: then it is awake or it hangs.
+        let _ = connect(&self.endpoint, Duration::from_millis(250));
         let _ = fs::remove_file(&self.endpoint);
         let _ = fs::remove_dir(self.endpoint.parent().unwrap());
         // A fork in another thread can keep the file open until exec. Release

@@ -124,7 +124,10 @@ fn a_lockfile_left_by_a_power_cut_is_taken_over_by_exactly_one_start() {
 #[cfg(unix)]
 mod posix {
     use super::*;
-    use crate::application::{Activation, MAX_FILES, argument};
+    use crate::application::{
+        Activation, MAX_FILES, argument,
+        instance::{TIMEOUT, connect},
+    };
     use futures::channel::mpsc::UnboundedSender;
     use std::{
         ffi::OsStr,
@@ -299,7 +302,11 @@ mod posix {
     /// Chromium's rule: a lock counts while its socket answers or its process
     /// is the app. Unlike Chromium, never stop or wait out a silent owner.
     fn owner(host: &str, local: bool, lock: Option<&Path>, socket: Option<&Path>) -> Owner {
-        if socket.is_some_and(|socket| UnixStream::connect(socket).is_ok()) {
+        // One whose queue stays full is there too, although it hangs.
+        if let Some(socket) = socket
+            && connect(socket, TIMEOUT)
+                .map_or_else(|error| error.kind() == io::ErrorKind::TimedOut, |_| true)
+        {
             return Owner::Running;
         }
         let Some((name, pid)) = lock.and_then(Path::to_str).and_then(|s| s.rsplit_once('-')) else {
