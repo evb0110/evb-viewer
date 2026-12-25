@@ -1711,10 +1711,6 @@ impl Viewer {
             || self.shared().is_some_and(|shared| {
                 let shared = shared.read(cx);
                 shared.edits.as_ref().is_some_and(PilotEdit::unplaced)
-                    || matches!(
-                        shared.failed_save,
-                        Some(FailedSave::SaveAs { .. } | FailedSave::PickSaveAs)
-                    )
             })
     }
 

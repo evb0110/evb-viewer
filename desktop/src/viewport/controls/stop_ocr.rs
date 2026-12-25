@@ -603,7 +603,7 @@ mod tests {
         cx.update(|_, cx| {
             let shared = view.read(cx).shared().unwrap().clone();
             shared.update(cx, |shared, _| {
-                shared.failed_save = Some(FailedSave::PickSaveAs);
+                shared.edits.as_ref().unwrap().set_unplaced();
             });
         });
         for (saving, choice) in [
