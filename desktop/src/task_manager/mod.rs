@@ -3,13 +3,13 @@
 
 pub mod sys;
 
-use crate::{ledger::Tier, shell::settings::PerformanceMode};
+use crate::{bounded_command, ledger::Tier, shell::settings::PerformanceMode};
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
     fmt::Write as _,
-    path::PathBuf,
-    sync::OnceLock,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use sys::SystemSnapshot;
@@ -92,25 +92,42 @@ pub struct ReportContext {
     pub open_document_pages: usize,
 }
 
-/// What `evb-engine --version` prints, asked once. Off the UI thread.
-fn engine_version() -> Option<&'static str> {
-    static VERSION: OnceLock<Option<String>> = OnceLock::new();
-    VERSION.get_or_init(probe_engine_version).as_deref()
+/// An engine that has not told its version by then is stuck.
+const VERSION_LIMIT: Duration = Duration::from_secs(5);
+
+/// What `evb-engine --version` prints. It is asked once, on a thread of its own, so that an
+/// engine that does not answer cannot hold up the numbers.
+#[derive(Default)]
+struct EngineVersion {
+    answer: Option<Arc<OnceLock<Option<String>>>>,
 }
 
-fn probe_engine_version() -> Option<String> {
-    let engine = crate::engine::engine_path().ok()?;
+impl EngineVersion {
+    /// The version, or `None` while the engine has not answered. The first call asks `engine`.
+    fn known(&mut self, engine: impl FnOnce() -> Option<PathBuf>) -> Option<String> {
+        let answer = self.answer.get_or_insert_with(|| {
+            let answer = Arc::new(OnceLock::new());
+            if let Some(engine) = engine() {
+                let told = answer.clone();
+                std::thread::spawn(move || {
+                    let _ = told.set(probe_engine_version(&engine));
+                });
+            }
+            answer
+        });
+        answer.get().cloned().flatten()
+    }
+}
+
+fn probe_engine_version(engine: &Path) -> Option<String> {
     let mut command = std::process::Command::new(engine);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(
         &mut command,
         windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
     );
-    let output = command
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
+    let output = bounded_command::output(command.arg("--version"), VERSION_LIMIT)
+        .inspect_err(|error| crate::app_log::warn(&format!("engine version: {error}")))
         .ok()?;
     if !output.status.success() {
         return None;
@@ -193,7 +210,8 @@ pub struct Snapshot {
     pub total_cpu_percent: Option<f64>,
     pub total_process_count: usize,
     pub caches: CacheSummary,
-    pub engine_version: Option<&'static str>,
+    /// `None` while the engine has not told it.
+    pub engine_version: Option<String>,
     /// Size on disk of the open documents.
     pub open_document_bytes: u64,
 }
@@ -203,6 +221,7 @@ pub struct Snapshot {
 pub struct Sampler {
     previous_cpu_ns: HashMap<u32, u128>,
     previous_at: Option<Instant>,
+    engine_version: EngineVersion,
 }
 
 impl Sampler {
@@ -230,7 +249,9 @@ impl Sampler {
             total_cpu_percent: None,
             total_process_count: 0,
             caches,
-            engine_version: engine_version(),
+            engine_version: self
+                .engine_version
+                .known(|| crate::engine::engine_path().ok()),
             open_document_bytes: files
                 .iter()
                 .filter_map(|path| std::fs::metadata(path).ok())
@@ -401,7 +422,7 @@ pub fn format_report(
         ctx.app_name, ctx.app_version, ctx.app_commit
     );
     let _ = writeln!(out, "Document names omitted for privacy.");
-    let engine = snapshot.engine_version.unwrap_or("unknown");
+    let engine = snapshot.engine_version.as_deref().unwrap_or("unknown");
     let _ = writeln!(out, "Engine: {engine}");
     let _ = writeln!(
         out,
@@ -593,6 +614,39 @@ mod tests {
         assert_eq!(second.total_cpu_percent, second.rows[0].cpu_percent);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_stuck_engine_leaves_the_version_unknown_and_the_numbers_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("evb-stuck-engine-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = dir.join("engine");
+        // Its child keeps the output open after the engine itself is stopped.
+        std::fs::write(&engine, "#!/bin/sh\nsleep 12 &\nsleep 13\n").unwrap();
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let started = Instant::now();
+        let mut sampler = Sampler::default();
+        assert_eq!(sampler.engine_version.known(|| Some(engine.clone())), None);
+        let app = RowDescriptor {
+            root_pid: Some(std::process::id()),
+            ..row("app", ProcessKind::App, "App", None, None, None).descriptor
+        };
+        let snapshot = sampler.sample(vec![app], CacheSummary::default(), &[]);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(snapshot.total_memory_bytes > 0);
+        assert_eq!(snapshot.engine_version, None);
+        let report = format_report(&snapshot, &ReportContext::default(), |bytes| {
+            bytes.to_string()
+        });
+        assert!(report.contains("Engine: unknown"));
+
+        let started = Instant::now();
+        assert_eq!(probe_engine_version(&engine), None);
+        assert!(started.elapsed() < VERSION_LIMIT + Duration::from_secs(3));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn memory_sort_respects_cooldown_and_never_reorders_under_pointer() {
         let t0 = Instant::now();
@@ -708,7 +762,7 @@ mod tests {
                 logical_cpus: 8,
                 ..CacheSummary::default()
             },
-            engine_version: Some("evb-engine 0.1.0"),
+            engine_version: Some("evb-engine 0.1.0".into()),
             open_document_bytes: 987_654,
         };
         assert_eq!(snap.rows[2].descriptor.title(), "OCR: SecretTaxReturn.pdf");
