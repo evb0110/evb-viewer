@@ -1,0 +1,21 @@
+.github/workflows/ci.yml
+  s_3187e7bc5ac925::t_c4958fa819028e 2480-2483
+tests/unit/scripts/changedAreaClassifier.test.ts
+  ai_agent 2154-2157
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e2cc6176ce830ea6b7e15a93721683b686b9b140",
+  "prompts": {},
+  "sessions": {
+    "s_3187e7bc5ac925": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6a7e6d5a-978c-450c-8ef2-f05c8a2cf0a5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
