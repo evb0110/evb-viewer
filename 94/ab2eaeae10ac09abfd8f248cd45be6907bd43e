@@ -1,0 +1,52 @@
+packages/i18n-app/messages/ptBr.ts
+  s_e2ade70f4e6a20::t_db68d10ac18750 2858-2861
+packages/i18n-app/messages/ru.ts
+  s_e2ade70f4e6a20::t_db68d10ac18750 2912-2917
+packages/i18n-app/messages/en.ts
+  s_e2ade70f4e6a20::t_db68d10ac18750 2802-2805
+native/evb-engine/src/image_export.rs
+  s_e2ade70f4e6a20::t_db68d10ac18750 105
+packages/i18n-app/messages/it.ts
+  s_e2ade70f4e6a20::t_db68d10ac18750 2857-2860
+packages/i18n-app/messages/de.ts
+  s_e2ade70f4e6a20::t_db68d10ac18750 2897-2900
+packages/i18n-app/messages/nl.ts
+  s_e2ade70f4e6a20::t_db68d10ac18750 2859-2862
+packages/i18n-app/messages/pt.ts
+  s_e2ade70f4e6a20::t_db68d10ac18750 2863-2866
+desktop/src/viewport/export.rs
+  ai_agent 676
+  s_e2ade70f4e6a20::t_db68d10ac18750 653,655-659,1201,1231-1238,1247-1250,2195-2218
+native/evb-engine/src/image_export/pdf.rs
+  s_e2ade70f4e6a20::t_db68d10ac18750 486-491
+packages/contracts/engine.generated.ts
+  ai_agent 65
+native/evb-engine/tests/native_scan_export.rs
+  s_e2ade70f4e6a20::t_db68d10ac18750 809-999
+desktop/src/output.rs
+  s_e2ade70f4e6a20::t_db68d10ac18750 214-215,461-465,468,470,482
+native/pdf-page-ops/src/scan_cleanup_pdf.rs
+  s_e2ade70f4e6a20::t_db68d10ac18750 3785-3786
+packages/i18n-app/messages/es.ts
+  s_e2ade70f4e6a20::t_db68d10ac18750 2842-2845
+native/pdf-page-ops/src/lib.rs
+  s_e2ade70f4e6a20::t_db68d10ac18750 145-146
+packages/i18n-app/messages/fr.ts
+  s_e2ade70f4e6a20::t_db68d10ac18750 2873-2876
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "94ab2eaeae10ac09abfd8f248cd45be6907bd43e",
+  "prompts": {},
+  "sessions": {
+    "s_e2ade70f4e6a20": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "21581c3b-0dc7-467c-bcf4-b1e9edfde66a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
