@@ -21,4 +21,4 @@ while free() - leave >= 1 << 20 and time.time() < end and refused < 12:
         except OSError: pass
         time.sleep(1)
 left = free() >> 20
-print('free MB', left, 'refused', refused); sys.exit(left >= 30 and refused < 12)
+print('free MB', left, 'refused', refused); sys.exit(left >= 30)
