@@ -1,0 +1,21 @@
+native/Cargo.lock
+  ai_agent 591,626,647,892
+native/evb-engine/Cargo.toml
+  ai_agent 21-22
+native/evb-native-support/Cargo.toml
+  ai_agent 12
+native/pdf-search/Cargo.toml
+  ai_agent 34
+native/pdf-page-ops/Cargo.toml
+  ai_agent 22,47,52
+native/pdf-page-ops/fuzz/Cargo.lock
+  ai_agent 412,433,454,663
+native/scan-job/Cargo.toml
+  ai_agent 19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "94b07a2f43d28e867b5a6f19af89b7f2cd5e10ef",
+  "prompts": {}
+}
