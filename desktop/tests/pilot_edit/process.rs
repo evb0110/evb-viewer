@@ -1,6 +1,7 @@
 //! Run with the pilot modules and the real evb-engine next to this test
 //! executable. Point PILOT_EDIT_DIR at a fresh directory for readback.py, and
-//! EVB_NEXT_STORE_DIR at a fresh absolute document-store folder.
+//! EVB_NEXT_STORE_DIR at a fresh absolute document-store folder. The tests write
+//! their source files themselves.
 use crate::{
     engine,
     layout::PageBox,
@@ -8,20 +9,123 @@ use crate::{
     store::Store,
 };
 use serde_json::{Value, json};
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 const NOTE: &str = "ܫܠܳܡܳܐ · שלום · café";
 
+fn folder(variable: &str) -> PathBuf {
+    let path = PathBuf::from(
+        env::var_os(variable)
+            .unwrap_or_else(|| panic!("set {variable} to a fresh absolute folder")),
+    );
+    assert!(path.is_absolute(), "{variable} is not absolute");
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
 fn fixture_store() -> Store {
-    let path = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap());
-    assert!(path.is_absolute());
-    Store::open(&path).unwrap()
+    Store::open(&folder("EVB_NEXT_STORE_DIR")).unwrap()
+}
+
+/// Writes `objects`, numbered from 1, as a PDF whose catalog is object 1.
+fn write_pdf(path: &Path, objects: &[String]) {
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for (index, object) in objects.iter().enumerate() {
+        table += &format!("{:010} 00000 n \n", bytes.len());
+        bytes.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+    }
+    let start = bytes.len();
+    table += &format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n",
+        objects.len() + 1
+    );
+    bytes.extend(table.bytes());
+    fs::write(path, bytes).unwrap();
+}
+
+fn stream(entries: &str, content: &str) -> String {
+    format!(
+        "<< {entries} /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    )
+}
+
+/// Two pages of 200 by 200 points, a filled text field on each.
+fn write_original(path: &Path) {
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 8 0 R] \
+         /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 12 0 R >> >> >> >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>".to_owned(),
+    ];
+    for (page, name, value) in [(3, "first", "One"), (7, "second", "Two")] {
+        let (field, widget, appearance) = (page + 1, page + 2, page + 3);
+        objects.extend([
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> \
+                 /Contents 11 0 R /Annots [{widget} 0 R] >>"
+            ),
+            format!("<< /FT /Tx /T ({name}) /V ({value}) /Kids [{widget} 0 R] >>"),
+            format!(
+                "<< /Type /Annot /Subtype /Widget /Parent {field} 0 R /P {page} 0 R /F 4 \
+                 /Rect [20 20 120 40] /DA (/Helv 12 Tf 0 g) /AP << /N {appearance} 0 R >> >>"
+            ),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 100 20] \
+                 /Resources << /Font << /Helv 12 0 R >> >>",
+                &format!("BT /Helv 12 Tf 2 5 Td ({value}) Tj ET"),
+            ),
+        ]);
+    }
+    objects.push(stream("", "0.9 g 0 0 200 10 re f"));
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned());
+    write_pdf(path, &objects);
+}
+
+/// One page of 300 by 300 points with a square and a note, a reply to each. The note is object 8.
+fn write_replies(path: &Path) {
+    let annotation = |entries: &str| format!("<< /Type /Annot /P 3 0 R /F 4 {entries} >>");
+    write_pdf(
+        path,
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << >> \
+             /Contents 4 0 R /Annots [5 0 R 7 0 R 8 0 R 9 0 R] >>"
+                .to_owned(),
+            stream("", "0.9 g 0 0 300 10 re f"),
+            annotation(
+                "/Subtype /Square /NM (lane-square) /Rect [40 40 100 90] /C [1 0 0] \
+                 /BS << /W 2 >> /Contents (square) /T (Bob) /AP << /N 6 0 R >>",
+            ),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [40 40 100 90]",
+                "1 0 0 RG 2 w 41 41 58 48 re S",
+            ),
+            annotation(
+                "/Subtype /Text /NM (lane-square-reply) /Rect [40 40 60 60] /IRT 5 0 R /RT /R \
+                 /Contents (Reply to the square) /T (Carol)",
+            ),
+            annotation(
+                "/Subtype /Text /NM (lane-parent-note) /Rect [150 200 170 220] /C [1 0.8 0] \
+                 /Name /Comment /Contents (Parent note) /T (Bob)",
+            ),
+            annotation(
+                "/Subtype /Text /NM (lane-reply) /Rect [150 200 170 220] /IRT 8 0 R /RT /R \
+                 /Contents (First reply) /T (Carol)",
+            ),
+        ],
+    );
 }
 
 #[test]
 #[ignore = "requires evb-engine beside the test executable and a fresh PILOT_EDIT_DIR"]
 fn wrapped_label_keeps_its_type_size_in_the_appearance() {
-    let root = PathBuf::from(env::var_os("PILOT_EDIT_DIR").unwrap());
+    let root = folder("PILOT_EDIT_DIR");
     let mut session = PilotEdit::new(root.join("label.pdf"), None);
     let page = PageBox {
         view_box: [0., 0., 612., 792.],
@@ -46,10 +150,11 @@ fn wrapped_label_keeps_its_type_size_in_the_appearance() {
 }
 
 #[test]
-#[ignore = "requires evb-engine beside the test executable and a fresh PILOT_EDIT_DIR with original.pdf"]
+#[ignore = "requires evb-engine beside the test executable and a fresh PILOT_EDIT_DIR"]
 fn saved_undo_and_redo() {
-    let root = PathBuf::from(env::var_os("PILOT_EDIT_DIR").unwrap());
+    let root = folder("PILOT_EDIT_DIR");
     let source = root.join("original.pdf");
+    write_original(&source);
     let original = fs::read(&source).unwrap();
     let page = PageBox {
         view_box: [0., 0., 200., 200.],
@@ -250,14 +355,14 @@ fn refused_drafts_leave_history_and_redo_intact() {
 /// edit stays unsaved. Once the holder lets go, the next Save publishes the edit once.
 #[cfg(windows)]
 #[test]
-#[ignore = "requires evb-engine beside the test executable, a fresh PILOT_EDIT_DIR with original.pdf and EVB_NEXT_STORE_DIR"]
+#[ignore = "requires evb-engine beside the test executable, a fresh PILOT_EDIT_DIR and EVB_NEXT_STORE_DIR"]
 fn a_held_destination_refuses_save_and_saves_after_release() {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
-    let root = PathBuf::from(env::var_os("PILOT_EDIT_DIR").unwrap());
+    let root = folder("PILOT_EDIT_DIR");
     let book = root.join("held").join("Book.pdf");
     fs::create_dir_all(book.parent().unwrap()).unwrap();
-    fs::copy(root.join("original.pdf"), &book).unwrap();
+    write_original(&book);
     let original = fs::read(&book).unwrap();
     let revision = engine::file_revision(&book).unwrap();
     let beside = || {
@@ -351,11 +456,12 @@ fn named<'a>(entries: &'a [Value], name: &str) -> Vec<&'a Value> {
 /// (INK2). Each object is in the file once, edits keep their objects, the deleted ink is gone and the
 /// form field beside them is untouched.
 #[test]
-#[ignore = "requires evb-engine beside the test executable, a fresh PILOT_EDIT_DIR with original.pdf and EVB_NEXT_STORE_DIR"]
+#[ignore = "requires evb-engine beside the test executable, a fresh PILOT_EDIT_DIR and EVB_NEXT_STORE_DIR"]
 fn every_kind_saves_once_and_edits_in_place_after_reopen() {
     use crate::history::annotations::Kind;
-    let root = PathBuf::from(env::var_os("PILOT_EDIT_DIR").unwrap());
-    let source = root.join("original.pdf");
+    let root = folder("PILOT_EDIT_DIR");
+    let source = root.join("kinds-original.pdf");
+    write_original(&source);
     let original = fs::read(&source).unwrap();
     let page = crate::pilot_edit::recovery::pages(&source)(0).unwrap();
     let pages = [
@@ -510,11 +616,12 @@ fn every_kind_saves_once_and_edits_in_place_after_reopen() {
 /// M17 piece C: shapes of every tool and a placed PNG save once; after reopen the image moves in place
 /// with its stored image, and a shape's line ending survives.
 #[test]
-#[ignore = "requires evb-engine beside the test executable, a fresh PILOT_EDIT_DIR with original.pdf and EVB_NEXT_STORE_DIR"]
+#[ignore = "requires evb-engine beside the test executable, a fresh PILOT_EDIT_DIR and EVB_NEXT_STORE_DIR"]
 fn shapes_and_a_placed_image_save_once_and_move_after_reopen() {
     use crate::history::annotations::Kind;
-    let root = PathBuf::from(env::var_os("PILOT_EDIT_DIR").unwrap());
-    let source = root.join("original.pdf");
+    let root = folder("PILOT_EDIT_DIR");
+    let source = root.join("figures-original.pdf");
+    write_original(&source);
     let page = crate::pilot_edit::recovery::pages(&source)(0).unwrap();
     let pages = [
         page,
@@ -607,10 +714,11 @@ fn shapes_and_a_placed_image_save_once_and_move_after_reopen() {
 }
 
 #[test]
-#[ignore = "requires evb-engine beside the test executable, a fresh PILOT_EDIT_DIR with replies.pdf and EVB_NEXT_STORE_DIR"]
+#[ignore = "requires evb-engine beside the test executable, a fresh PILOT_EDIT_DIR and EVB_NEXT_STORE_DIR"]
 fn a_note_with_a_reply_changes_in_place_and_a_square_goes_with_its_reply() {
-    let root = PathBuf::from(env::var_os("PILOT_EDIT_DIR").unwrap());
+    let root = folder("PILOT_EDIT_DIR");
     let source = root.join("replies.pdf");
+    write_replies(&source);
     let pages = [crate::pilot_edit::recovery::pages(&source)(0).unwrap()];
     let mut session = PilotEdit::new(source.clone(), Some(fixture_store()));
     session.set_author(Some("Alice Reader".into()));
