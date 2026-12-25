@@ -92,7 +92,7 @@ fn luminance(color: u32) -> f32 {
 }
 
 /// WCAG's contrast ratio of two opaque colours.
-fn ratio(a: u32, b: u32) -> f32 {
+pub(super) fn ratio(a: u32, b: u32) -> f32 {
     let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
     a.max(b) / a.min(b)
 }
@@ -128,6 +128,15 @@ impl SystemColors {
         let Self {
             window, text, gray, ..
         } = self;
+        // What is on also gets a frame (`ui::state`).
+        let (pointed, pressed, on, on_pointed) = (
+            self.tint(0.08),
+            self.tint(0.24),
+            self.tint(0.12),
+            self.tint(0.16),
+        );
+        // Inside a row that shows one of those itself.
+        let (row_pointed, row_pressed) = (self.tint(0.2), self.tint(0.28));
         let (hover, selected, strong) = (self.tint(0.08), self.tint(0.12), self.tint(0.3));
         // A person may choose a highlight that only works as a fill. It is also an ink here.
         let (accent, on_accent) = if ratio(self.highlight, selected) >= 4.5 {
@@ -179,6 +188,22 @@ impl SystemColors {
             toolbar_control_active_hover_bg: selected,
             control_active_bg: selected,
             control_active_hover_bg: selected,
+            state_bar_hover: pointed,
+            state_bar_pressed: pressed,
+            state_bar_on: on,
+            state_bar_on_hover: on_pointed,
+            state_strip_hover: pointed,
+            state_strip_pressed: pressed,
+            state_strip_on: on,
+            state_strip_on_hover: on_pointed,
+            state_raised_hover: pointed,
+            state_raised_pressed: pressed,
+            state_raised_on: on,
+            state_raised_on_hover: on_pointed,
+            state_row_hover: row_pointed,
+            state_row_pressed: row_pressed,
+            state_row_on: on,
+            state_row_on_hover: on_pointed,
             sidebar_bg: window,
             sidebar_border: text,
             sidebar_control_hover_bg: hover,
@@ -286,7 +311,7 @@ pub(crate) mod tests {
     pub(crate) const AQUATIC: SystemColors =
         theme(0x202020ff, 0xffffffff, 0xa6a6a6ff, 0x8ee3f0ff, 0x263b50ff);
     /// The themes Windows 11 comes with, one whose highlight is no ink, and two with a grey one.
-    const THEMES: [SystemColors; 7] = [
+    pub(crate) const THEMES: [SystemColors; 7] = [
         AQUATIC,
         theme(0xfffaefff, 0x3d3d3dff, 0x676767ff, 0x903909ff, 0xfff5e3ff),
         theme(0x2d3236ff, 0xffffffff, 0xa6a6a6ff, 0xa1bfdeff, 0x212d3bff),
