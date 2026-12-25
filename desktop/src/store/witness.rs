@@ -93,6 +93,7 @@ pub fn sha256_of_path(path: &Path, length: u64) -> io::Result<String> {
 }
 
 fn read_first(file: &mut File, length: u64, mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    super::drill::point("whole-read")?;
     file.seek(SeekFrom::Start(0))?;
     let mut buffer = vec![0; READ_BYTES];
     let mut left = length;
@@ -764,6 +765,16 @@ pub fn renumbered(left: Option<&str>, right: Option<&str>) -> bool {
         && left.starts_with("file-v2:")
         && without_id(left).is_some()
         && without_id(left) == without_id(right)
+}
+
+/// Some volumes renumber files, so the size and time decide where only the file id differs.
+pub fn is_version(fact: &str, baseline: &str) -> bool {
+    same(Some(fact), Some(baseline)) || renumbered(Some(fact), Some(baseline))
+}
+
+/// Whether the file at `path` is there and still the version `baseline` names.
+pub fn holds_version(path: &Path, baseline: &str) -> bool {
+    matches!(path_fact(path), Ok(Some(fact)) if is_version(&fact, baseline))
 }
 
 /// Whether two witnesses name one version of a file by its size and time, whatever its device and file id:

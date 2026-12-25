@@ -43,6 +43,15 @@ fn save_codes_preserve_the_publication_failure() {
         None,
     );
     assert_eq!(store_error(uncertain).code, "publication");
+    let lost = store_error(StoreError::Uncertain("lost track".into()));
+    assert_eq!(
+        lost.user_reason,
+        Some(crate::engine::UserReason::ChangeUncertain)
+    );
+    assert_eq!(
+        store_error(StoreError::Refused("kept".into())).user_reason,
+        None
+    );
 }
 
 #[test]
@@ -1746,7 +1755,7 @@ fn the_private_copy_tells_a_touched_file_from_a_changed_one() {
             if same && copy != Copy::Absent {
                 // The store's own check of the next Save agrees.
                 let baseline = directory.snapshot().baseline.clone().unwrap();
-                assert!(holds(&source, &baseline), "{case}");
+                assert!(store::witness::holds_version(&source, &baseline), "{case}");
             }
             drop(slot);
             assert_eq!(

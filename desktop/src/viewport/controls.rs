@@ -362,6 +362,7 @@ impl Controls {
             Panel::Crop(_) => "crop",
             Panel::Equalize(_) => "equalize",
             Panel::Output(_) => "output",
+            Panel::Unprotected(_) => "unprotected",
             Panel::Optimize(_) => "optimize",
             Panel::MoreTools(_) => "more-tools",
             Panel::ConfirmClose { .. } => "confirm-close",
@@ -908,6 +909,7 @@ impl Viewer {
             editable: !kept && self.editable(),
             can_annotate: !kept && self.can_annotate(),
             has_selection: document.is_some_and(|doc| doc.text.has_selection()),
+            can_step_match: self.can_step_match(cx),
             has_path: !kept && self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.editor.tool.map(super::editor::Tool::action),
@@ -1058,7 +1060,9 @@ impl Viewer {
             document: self.shared().and_then(|shared| {
                 let shared = shared.read(cx);
                 let edits = shared.edits.as_ref()?;
-                (!survives && edits.dirty() && !shared.leaves_waiting())
+                // The next start brings back what was read back from the disk, still unsaved.
+                let kept = scope == Scope::UpdateRestart && shared.unsaved_work_proven();
+                (!survives && !kept && edits.dirty() && !shared.leaves_waiting())
                     .then_some((shared.key, edits.generation()))
             }),
             note: self
@@ -2820,7 +2824,7 @@ impl Viewer {
         cx.notify();
     }
 
-    fn activate_row(
+    pub(super) fn activate_row(
         &mut self,
         index: usize,
         delta: isize,
@@ -2948,7 +2952,7 @@ impl Viewer {
                 }
                 Panel::Output(_) => return self.output_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),
-                Panel::Unprotected(_) => 4,
+                Panel::Unprotected(notice) => notice.len(),
                 Panel::Optimize(_) => return self.optimize_key(event, window, cx),
                 Panel::MoreTools(_) => return self.more_tools_key(event, window, cx),
                 Panel::Ocr(_) => unreachable!("handled above"),
@@ -3227,6 +3231,18 @@ fn menu_rows(
                                     "⌘M"
                                 } else {
                                     "Ctrl+M"
+                                }
+                            } else if action.as_any().is::<shell::commands::Guide>()
+                                && !cfg!(target_os = "macos")
+                            {
+                                "F1"
+                            } else if action.as_any().is::<crate::field::NextMatch>() {
+                                "F3"
+                            } else if action.as_any().is::<crate::field::PreviousMatch>() {
+                                if cfg!(target_os = "macos") {
+                                    "⇧F3"
+                                } else {
+                                    "Shift+F3"
                                 }
                             } else {
                                 ""

@@ -18,6 +18,8 @@ pub mod drill;
 pub mod fsio;
 pub mod guard;
 pub(crate) mod installed;
+#[cfg(test)]
+pub use installed::space::ROOM;
 pub use installed::space::leaves_room;
 pub mod kept_notices;
 pub mod lease;
@@ -42,8 +44,11 @@ pub enum StoreError {
     Invalid(String),
     /// The unsaved work is in a revision file that is missing or cut short (`DamagedDocumentError`).
     Damaged(String),
-    /// The directory lost track of its manifest and refuses every call until it is opened again.
+    /// The start's inspection refused the working copy, and it stays as it is.
     Refused(String),
+    /// A commit failed and the disk shows neither manifest, so the change may have landed. The directory
+    /// refuses every call until it is opened again.
+    Uncertain(String),
     /// Save As would replace a protected signed original.
     SignedOriginal,
     /// Save As would replace a damaged original that may hold pages the working copy lacks.
@@ -86,9 +91,10 @@ impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(f, "{error}"),
-            Self::Invalid(reason) | Self::Damaged(reason) | Self::Refused(reason) => {
-                f.write_str(reason)
-            }
+            Self::Invalid(reason)
+            | Self::Damaged(reason)
+            | Self::Refused(reason)
+            | Self::Uncertain(reason) => f.write_str(reason),
             Self::SignedOriginal => f.write_str(
                 "Cannot overwrite the signed original PDF; choose a different file location.",
             ),
