@@ -91,9 +91,11 @@ fn writes_the_document_the_typescript_writer_writes() {
             .find(|(n, _)| n == "word/document.xml")
             .unwrap()
             .1;
+        // The one difference: Word shows two tables that touch as one.
+        let recorded = case["documentXml"].as_str().unwrap();
         assert_eq!(
             document,
-            case["documentXml"].as_str().unwrap(),
+            &recorded.replace("</w:tbl><w:tbl>", "</w:tbl><w:p/><w:tbl>"),
             "{}",
             case["name"]
         );
@@ -129,6 +131,29 @@ fn structured_table_keeps_physical_columns_and_cell_directions() {
             "physical columns must not mirror"
         );
     }
+}
+
+#[test]
+fn two_tables_that_follow_each_other_stay_apart() {
+    let table = |text: &str| {
+        serde_json::json!({"direction":"ltr","kind":"table","columns":[],
+            "table":{"rows":1,"cols":1,"cells":[{"row":0,"col":0,"paragraphs":[text]}]}})
+    };
+    let columns = serde_json::json!({"direction":"ltr","columns":[["Left"],["Right"]]});
+    let sheet = |number: u32, regions: Vec<Value>| {
+        page(&serde_json::json!({"text":"", "pageNumber":number, "layout":{"regions":regions}}))
+    };
+    let mut output = DocumentXml::new(false);
+    let first = output.page(&sheet(1, vec![columns, table("One"), table("Two")]));
+    assert_eq!(first.matches("</w:tbl><w:p/><w:tbl>").count(), 2, "{first}");
+    assert!(!first.contains("</w:tbl><w:tbl>"));
+
+    let second = output.page(&sheet(2, vec![table("Three")]));
+    let start = format!("{PAGE_BREAK}<w:tbl>");
+    assert!(
+        second.starts_with(&start),
+        "the page break keeps them apart: {second}"
+    );
 }
 
 #[test]
