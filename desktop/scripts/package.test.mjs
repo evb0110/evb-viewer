@@ -101,6 +101,33 @@ test('Next can open every Stable file type and never claims to be its default', 
     assert.doesNotMatch(installer, /WriteRegStr HKCU "Software\\Classes\\\.\$\{EXT\}"/u);
 });
 
+test('setup unpacks the new version before it removes the old one and forgets its repair entry last', () => {
+    const require = createRequire(import.meta.url);
+    const templates = path.join(
+        path.dirname(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib/package.json')),
+        'templates/nsis',
+    );
+    const section = readFileSync(path.join(templates, 'installSection.nsh'), 'utf8');
+    const steps = [
+        'stageAppPackage',
+        'customBeforeReplace',
+        'uninstallOldVersion SHELL_CONTEXT',
+        'placeAppPackage',
+        'customInstall',
+        'customAfterReplace',
+    ];
+    const positions = steps.map((step) => section.indexOf(`!insertmacro ${step}\n`));
+    assert.ok(positions.every((position) => position >= 0));
+    assert.deepEqual(
+        positions,
+        positions.toSorted((a, b) => a - b),
+    );
+    const installer = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
+    for (const macro of ['customBeforeReplace', 'customReplaceFailed', 'customAfterReplace', 'customInit']) {
+        assert.ok(installer.includes(`!macro ${macro}\n`), macro);
+    }
+});
+
 test('Next uses the Stable Finder layout with its own artwork at both display scales', async () => {
     const artwork = fileURLToPath(new URL('../assets/next/', import.meta.url));
     const dmg = macDmgOptions(shipping, artwork);
