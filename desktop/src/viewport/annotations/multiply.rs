@@ -101,20 +101,31 @@ fn multiply(source: &RenderImage, marks: &[Mark]) -> Option<Arc<RenderImage>> {
     let (width, height) = (size.width.0 as u32, size.height.0 as u32);
     let mut pixels = source.as_bytes(0)?.to_vec();
     for mark in marks {
-        let mut covered = vec![0f32; (width * height) as usize];
-        for line in &mark.lines {
-            let (Some(columns), Some(rows)) = (span(line, 0, width), span(line, 1, height)) else {
-                continue;
-            };
-            for y in rows {
-                for x in columns.clone() {
-                    let at = &mut covered[y * width as usize + x];
+        let spans: Vec<_> = mark
+            .lines
+            .iter()
+            .filter_map(|line| Some((line, span(line, 0, width)?, span(line, 1, height)?)))
+            .collect();
+        // Only the rows and columns the mark reaches: a page can hold hundreds of short marks.
+        let joined = |a: std::ops::Range<usize>, b: std::ops::Range<usize>| {
+            a.start.min(b.start)..a.end.max(b.end)
+        };
+        let columns = spans.iter().map(|it| it.1.clone()).reduce(joined);
+        let rows = spans.iter().map(|it| it.2.clone()).reduce(joined);
+        let (Some(columns), Some(rows)) = (columns, rows) else {
+            continue;
+        };
+        let mut covered = vec![0f32; columns.len()];
+        for y in rows {
+            covered.fill(0.);
+            for (line, across, _) in spans.iter().filter(|(_, _, down)| down.contains(&y)) {
+                for x in across.clone() {
+                    let at = &mut covered[x - columns.start];
                     *at = at.max(cover(line, [x as f32 + 0.5, y as f32 + 0.5]));
                 }
             }
-        }
-        for (pixel, covered) in std::iter::zip(pixels.as_chunks_mut::<4>().0, covered) {
-            if covered > 0. {
+            let row = &mut pixels.as_chunks_mut::<4>().0[y * width as usize..][columns.clone()];
+            for (pixel, covered) in std::iter::zip(row, &covered) {
                 for (channel, ink) in std::iter::zip(pixel, mark.ink) {
                     let kept = 1. - covered * mark.opacity * (1. - ink);
                     *channel = (f32::from(*channel) * kept).round() as u8;
@@ -344,6 +355,24 @@ mod tests {
         assert_eq!(at(&picture, 9, 2), paper);
         assert_eq!(at(&picture, 1, 2), [255; 4]);
         assert_eq!(at(&picture, 6, 9), [0, 0, 0, 255]);
+    }
+
+    /// Lines apart from each other leave the paper between them white.
+    #[test]
+    fn a_highlight_of_two_lines_leaves_the_space_between_them() {
+        let line = |top: f32| {
+            let bottom = top + 2.;
+            [[102., top], [107., top], [107., bottom], [102., bottom]]
+        };
+        let (picture, _) = shown(
+            &mut Multiplied::default(),
+            &[yellow(vec![line(50.), line(53.)])],
+        );
+        let paper = [128, 255, 255, 255];
+        assert_eq!(at(&picture, 3, 1), paper);
+        assert_eq!(at(&picture, 3, 3), [255; 4]);
+        assert_eq!(at(&picture, 3, 4), paper);
+        assert_eq!(at(&picture, 9, 1), [255; 4]);
     }
 
     #[test]

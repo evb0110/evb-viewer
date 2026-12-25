@@ -23,6 +23,7 @@ mod controls;
 mod editor;
 mod export;
 mod figures;
+#[cfg(test)]
 pub(crate) use figures::read_saved as read_saved_picture;
 mod find;
 mod health;
@@ -1153,6 +1154,8 @@ impl Viewer {
                 // Hidden views have no renderer references to retire on the next paint.
                 // Drop the handles now, as the ordinary hidden-view eviction does.
                 drop(document.tiles.release_hidden(&mut self.ledger));
+                self.multiplied.clear();
+                self.label_pictures.clear();
                 document.rotated_stand_ins.clear();
                 document.dropped_stand_ins.clear();
             }
