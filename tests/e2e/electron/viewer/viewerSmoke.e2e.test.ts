@@ -16,13 +16,13 @@ import {
     createLargeScannedFixturePdf,
     createMultiPageTextFixturePdf,
     createNonEmbeddedCjkSearchFixturePdf,
-    NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY,
     readPdfAnnotationSummary,
     readPdfTextAnnotationRecords,
     resolveDjvuFixturePath,
     selectFixtureDescribe,
     copyProjectFixture,
 } from '@tests/e2e/electron/helpers/fixtures';
+import { NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY } from '@tests/helpers/nonEmbeddedCjkSearchFixture';
 import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';

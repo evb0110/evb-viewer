@@ -215,7 +215,7 @@ The UI also bundles Noto Sans variable WOFF2 webfonts under
 - Claude message identity and tool completion adapt `assistantTextFromSdkMessage`,
   `emitAssistantTextArtifacts`, `claudeToolResultEntriesFromMessage` and `settleToolCall`
   in `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts` at that revision.
-- `electron/features/agent/t3ModelManifest.json` is copied unchanged from
+- `packages/contracts/t3ModelManifest.json` is copied unchanged from
   upstream `apps/server/src/provider/model-manifest.json` and is also embedded
   into the native desktop assistant (`desktop/src/assistant/models.rs`). The
   native assistant (`desktop/src/assistant/`) also follows the same provider

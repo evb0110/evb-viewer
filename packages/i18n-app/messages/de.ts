@@ -1423,6 +1423,7 @@ export default {
     menu: {
         noRecentFiles: 'Keine zuletzt verwendeten Dateien',
         clearRecentFiles: 'Zuletzt verwendete Dateien löschen',
+        removeUnavailableRecentFiles: 'Nicht verfügbare Dateien entfernen',
         file: 'Datei',
         openFile: 'Datei öffnen...',
         openRecent: 'Zuletzt verwendet',
@@ -1957,6 +1958,10 @@ export default {
         recentFiles: 'Zuletzt verwendete Dateien',
         clearRecentFiles: 'Zuletzt verwendete Dateien löschen',
         removeFromRecent: 'Aus zuletzt verwendet entfernen',
+        removeUnavailable: 'Nicht verfügbare entfernen',
+        removeUnavailableHint:
+            'Entfernt nicht mehr vorhandene Dateien aus dieser Liste. Dateien, die gerade nicht geprüft werden können, etwa auf einem getrennten Laufwerk, bleiben erhalten.',
+        unavailableRemoved: 'Nicht verfügbare Dateien wurden aus den zuletzt verwendeten Dateien entfernt',
         searchRecentFiles: 'Zuletzt verwendete Dateien suchen',
         noRecentFiles: 'Noch keine zuletzt verwendeten Dateien',
         noSearchResults: 'Keine passenden zuletzt verwendeten Dateien',
@@ -2341,12 +2346,19 @@ export default {
         noNewerVersionWithLatestDescription: 'Es ist keine neuere Version verfügbar. Neueste veröffentlichte Version: {version}.',
         errorTitle: 'Update-Prüfung fehlgeschlagen',
         errorDescription: 'Updates konnten nicht geprüft werden: {message}',
-        checkFailed: 'Die Suche nach Updates ist fehlgeschlagen. Versuchen Sie es später erneut.',
+        checkFailed:
+            'Die Suche nach Updates ist fehlgeschlagen, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut.',
         checkTimedOut: 'Die Suche nach Updates hat das Zeitlimit überschritten. Versuchen Sie es später erneut.',
-        networkUnavailable: 'Der Update-Dienst ist nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es erneut.',
+        networkUnavailable:
+            'Der Update-Dienst ist nicht erreichbar, Ihre aktuelle Version funktioniert aber weiter: Prüfen Sie Ihre Internetverbindung und versuchen Sie es erneut.',
         feedUnavailable: 'Für Version {version} gibt es keinen Update-Feed. Laden Sie diese Version manuell herunter.',
-        downloadFailed: 'Der Download des Updates ist fehlgeschlagen. Versuchen Sie den Download erneut.',
+        downloadFailed:
+            'Das Update konnte nicht heruntergeladen werden, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut.',
+        downloadStorageFailed:
+            'Das Update konnte nicht gespeichert werden, Ihre aktuelle Version funktioniert aber weiter: Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
         installFailed: 'Das Update konnte nicht installiert werden. Laden Sie die Version manuell herunter.',
+        installNotConfirmed:
+            'Nach Anforderung des Updates wurde eine andere Version gestartet. Die Installation ist nicht bestätigt. Versuchen Sie die Aktualisierung erneut oder laden Sie die Version manuell herunter.',
         installPermissionDenied:
             'Sie haben keine Berechtigung, diese App zu aktualisieren. Bitten Sie Ihren Administrator, das Update zu installieren, oder verwenden Sie eine Kopie in Ihrem eigenen Programme-Ordner.',
         installPreparationFailed: 'Das Update konnte nicht für die Installation vorbereitet werden. Versuchen Sie es später erneut.',
@@ -2414,6 +2426,7 @@ export default {
             clear: 'Zuletzt verwendete Dateien konnten nicht gelöscht werden',
             notFoundTitle: 'Zuletzt verwendete Datei ist nicht mehr verfügbar',
             notFoundDescription: '„{name}“ wurde nicht gefunden und aus den zuletzt verwendeten Dateien entfernt',
+            restore: 'Zuletzt verwendete Dateien konnten nicht wiederhergestellt werden',
         },
         file: {
             renderFailedDescription: 'Die Seite konnte nicht dargestellt werden. Versuchen Sie es erneut.',
@@ -2511,13 +2524,13 @@ export default {
                 'Die temporäre Kopie des Dokuments wurde entfernt, daher können diese Änderungen nicht gespeichert werden. Öffnen Sie die Datei erneut.',
             notCompleted: 'Das Dokument konnte nicht geschrieben werden.',
             permissionDenied:
-                'EVB Viewer kann nicht in den Ordner dieser PDF schreiben, daher wurde sie nicht gespeichert. Wählen Sie «Speichern unter», um Ihre Änderungen in einem anderen Ordner zu speichern.',
+                'EVB Viewer kann nicht in den Ordner dieser PDF schreiben, daher wurde sie nicht gespeichert. Wählen Sie „Speichern unter“, um Ihre Änderungen in einem anderen Ordner zu speichern.',
             fileReadOnly:
-                'Diese PDF ist schreibgeschützt oder gesperrt, daher konnte EVB Viewer sie nicht speichern. Heben Sie den Schreibschutz oder die Sperre der Datei auf und speichern Sie erneut, oder wählen Sie «Speichern unter», um Ihre Änderungen als neue Datei zu speichern.',
+                'Diese PDF ist schreibgeschützt oder gesperrt, daher konnte EVB Viewer sie nicht speichern. Heben Sie den Schreibschutz oder die Sperre der Datei auf und speichern Sie erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen als neue Datei zu speichern.',
             fileBusy:
-                'Die Datei wird gerade von einem anderen Programm verwendet, daher konnte sie nicht geschrieben werden. Schließen Sie das Programm und versuchen Sie es erneut, oder wählen Sie «Speichern unter», um Ihre Änderungen an einem anderen Ort zu speichern.',
+                'Die Datei wird gerade von einem anderen Programm verwendet, daher konnte sie nicht geschrieben werden. Schließen Sie das Programm und versuchen Sie es erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen an einem anderen Ort zu speichern.',
             diskFull:
-                'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie «Speichern unter» auf einem anderen Datenträger.',
+                'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             writeFailed:
                 'Die Datei konnte nicht geschrieben werden. Prüfen Sie Schreibberechtigungen und freien Speicherplatz oder speichern Sie die Datei an einem anderen Ort.',
             annotationIdentityTooLong:
@@ -2678,6 +2691,9 @@ export default {
             }),
             sessionRestoreDescription:
                 'Die Tabs Ihrer letzten Sitzung konnten nicht erneut geöffnet werden. Die Wiederherstellungsdaten wurden aufbewahrt.',
+            documentLeftOut:
+                'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
+            windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
             documentNotReopenedDescription:
                 '{fileName} hat die Anzeige beim Öffnen beendet und wurde deshalb nicht wieder geöffnet. Sie können es über „Zuletzt verwendete Dateien“ erneut öffnen.',

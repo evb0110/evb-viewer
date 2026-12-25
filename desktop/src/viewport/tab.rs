@@ -925,7 +925,11 @@ impl Viewer {
     }
 
     fn movable(&self) -> bool {
-        self.accepts_input() && !matches!(self.status, Status::Opening) && !self.tab.reopening
+        // The view owns a running export, which ends when this window lets the view go.
+        self.accepts_input()
+            && !self.exporting()
+            && !matches!(self.status, Status::Opening)
+            && !self.tab.reopening
     }
 
     /// What a move to another window carries, or `None` while the view is busy.
@@ -4101,6 +4105,7 @@ pub(super) mod tests {
                     [
                         "delete-pages",
                         "extract-pages",
+                        "export-images",
                         "rotate-pages-cw",
                         "rotate-pages-ccw",
                         "insert-pages-before",

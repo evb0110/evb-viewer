@@ -294,7 +294,6 @@ jobs:
             /packages/i18n-app/
             /packages/i18n-core/
             /packages/contracts/
-            /electron/features/agent/t3ModelManifest.json
             /scripts/ci/desktop-cargo-cache.mjs
           sparse-checkout-cone-mode: false
 

@@ -359,6 +359,8 @@ fn split_direction_label(direction: Direction) -> &'static str {
     }
 }
 
+pub(super) const RECENT_RESTORE_TOAST_ID: &str = "recent-restore";
+
 fn toast_labels(cx: &App) -> ui::ToastLabels {
     let strings = &cx.global::<Settings>().active.strings;
     ui::ToastLabels {
@@ -526,6 +528,8 @@ fn window_options(
             show: !(cfg!(windows) && matches!(bounds, gpui::WindowBounds::Maximized(_))),
             window_bounds: Some(bounds),
             window_min_size: Some(size(px(MIN_WINDOW_SIZE.0), px(MIN_WINDOW_SIZE.1))),
+            // The desktop entry's name: Linux docks find the icon by it.
+            app_id: Some(crate::version::Identity::THIS_BUILD.package_name().into()),
             ..Default::default()
         },
     )
@@ -1869,6 +1873,28 @@ impl WorkspaceWindow {
     pub(crate) fn remove_default_app_offer(&mut self, cx: &mut Context<Self>) {
         self.toasts.update(cx, |host, cx| {
             host.remove(crate::default_app::OFFER_TOAST_ID, cx);
+        });
+    }
+
+    pub(super) fn show_recent_restore_offer(&mut self, cx: &mut Context<Self>) {
+        let strings = &cx.global::<Settings>().active.strings;
+        let title = strings.text("emptyState.unavailableRemoved").to_owned();
+        let undo = strings.text("menu.undo").to_owned();
+        let toasts = self.toasts.downgrade();
+        let item = ui::ToastItem::new(RECENT_RESTORE_TOAST_ID, ui::ToastTone::Info, title)
+            .lifetime(ui::ToastLifetime::SavedFile)
+            .action(ui::ToastAction::new("undo", undo, move |_, cx| {
+                let _ = toasts.update(cx, |host, cx| {
+                    host.remove(RECENT_RESTORE_TOAST_ID, cx);
+                });
+                session::restore_removed_recent(cx);
+            }));
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
+    }
+
+    pub(super) fn remove_recent_restore_offer(&mut self, cx: &mut Context<Self>) {
+        self.toasts.update(cx, |host, cx| {
+            host.remove(RECENT_RESTORE_TOAST_ID, cx);
         });
     }
 
@@ -5240,6 +5266,19 @@ impl Render for WorkspaceWindow {
                     cx.stop_propagation();
                 }
             }))
+            // GPUI 0.3 hovers nothing after a key press until the mouse moves, and does not count a
+            // file drag as a move, so the drop would find no target. Remove with a GPUI release
+            // that contains https://github.com/zed-industries/gpui/pull/323.
+            .on_drag_move::<gpui::ExternalPaths>(
+                |drag: &gpui::DragMoveEvent<gpui::ExternalPaths>, window, cx| {
+                    if window.last_input_was_keyboard() {
+                        let event = gpui::PlatformInput::MouseMove(drag.event.clone());
+                        window.defer(cx, |window, cx| {
+                            window.dispatch_event(event, cx);
+                        });
+                    }
+                },
+            )
             .size_full()
             .flex()
             .flex_col()

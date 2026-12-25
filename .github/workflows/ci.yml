@@ -1122,7 +1122,6 @@ jobs:
             /packages/i18n-app/
             /packages/i18n-core/
             /packages/contracts/
-            /electron/features/agent/t3ModelManifest.json
             /scripts/checkDesktopLocales.ts
             /scripts/ci/desktop-cargo-cache.mjs
             /scripts/win-system-dll-pattern.sh
@@ -1379,7 +1378,6 @@ jobs:
             /packages/i18n-app/
             /packages/i18n-core/
             /packages/contracts/
-            /electron/features/agent/t3ModelManifest.json
             /scripts/ci/desktop-cargo-cache.mjs
             /scripts/win-system-dll-pattern.sh
             /scripts/release/windows-pe-dependencies.mjs
@@ -1805,7 +1803,7 @@ jobs:
           tests/unit/packages/documentStore.test.ts
 
       - name: Run real Windows filesystem acceptance
-        run: pnpm exec vitest run --project native-integration tests/integration/native/windowsAtomicPdfReplacement.test.ts
+        run: pnpm exec vitest run --project native-integration tests/integration/native/electron/windowsAtomicPdfReplacement.test.ts
 
   # Lean esbuild-only browser acceptance specs (no Nuxt server, no tessdata,
   # no djvulibre-bin). Runs immediately in Wave 1 without waiting on strict_build.

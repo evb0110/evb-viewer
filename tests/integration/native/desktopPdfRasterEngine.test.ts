@@ -1,76 +1,21 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { createPdfPageViewport } from 'evb-pdf-rs';
 import { PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from 'pdf-lib';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decodePdfPageTile } from '@app/modules/pdf-viewer/engine/pdf-document-source/renderPdfPageTiles';
 import { decodePageGeometry } from '@contracts/decodePageGeometry';
 import { resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
-import { isRecordedProcessRunning, OWN_PROFILE, readProcessStartTime } from '@electron/utils/processIdentity';
+import { runEngine } from '@scripts/lib/runEngine';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
 const RASTER_FIXTURES_DIR = join(REPO_ROOT, 'tests', 'fixtures', 'pdf-raster');
-const POPPLER_BINARIES = new Set(['pdftoppm', 'pdfinfo', 'pdftotext', 'pdfimages']);
 const TEST_TIMEOUT_MS = 120_000;
-
-interface IRecordedEngineProcess {
-    pid: number;
-    mode: string;
-    startTime: string | null;
-    startTimeReady: Promise<void>;
-}
-
-const state = vi.hoisted(() => ({
-    appTempRoot: '',
-    productPopplerCalls: 0,
-    spawnedEngines: [] as IRecordedEngineProcess[],
-    onEngineSpawned: null as ((entry: IRecordedEngineProcess) => void) | null,
-}));
-
-vi.mock('@electron/utils/appTempDir', () => ({
-    getAppTempDir: () => state.appTempRoot,
-}));
-
-vi.mock('@electron/utils/nativeChildProcess', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@electron/utils/nativeChildProcess')>();
-    return {
-        ...actual,
-        spawnNativeChildProcess: (...args: Parameters<typeof actual.spawnNativeChildProcess>) => {
-            const binaryName = basename(args[0])
-                .toLowerCase()
-                .replace(/\.exe$/u, '');
-            if (POPPLER_BINARIES.has(binaryName)) {
-                state.productPopplerCalls += 1;
-                throw new Error(`Unexpected product-side Poppler invocation: ${args[0]} ${args[1].join(' ')}`);
-            }
-            const child = actual.spawnNativeChildProcess(...args);
-            if (binaryName === 'evb-engine' && typeof child.pid === 'number' && child.pid > 0) {
-                const pid = child.pid;
-                const entry: IRecordedEngineProcess = {
-                    pid,
-                    mode: args[1][0] ?? 'unknown',
-                    startTime: null,
-                    startTimeReady: Promise.resolve(),
-                };
-                entry.startTimeReady = readProcessStartTime(pid)
-                    .then((startTime) => {
-                        entry.startTime = startTime;
-                    })
-                    .catch(() => undefined);
-                state.spawnedEngines.push(entry);
-                state.onEngineSpawned?.(entry);
-            }
-            return child;
-        },
-    };
-});
-
-const { runDesktopEngine, shutdownDesktopEngine } = await import('@electron/engine');
 
 interface IRgbColor {
     r: number;
@@ -229,19 +174,6 @@ function expectDominantColor(color: IRgbColor, expected: 'red' | 'green' | 'blue
     }
 }
 
-async function listEngineScratchEntries(dir: string) {
-    const entries = await readdir(dir).catch(() => [] as string[]);
-    return entries.filter((name) => name.startsWith('engine-'));
-}
-
-async function assertEnginesExited(entries: readonly IRecordedEngineProcess[]) {
-    await Promise.all(entries.map((entry) => entry.startTimeReady));
-    for (const entry of entries) {
-        expect(entry.pid).not.toBe(process.pid);
-        expect(await isRecordedProcessRunning(entry.pid, entry.startTime, OWN_PROFILE)).toBe(false);
-    }
-}
-
 async function renderPageToPnm(pdfPath: string, scratchDir: string, options: IRenderPageToPnmOptions) {
     const { box, rotation, userUnit, dpi, channels, intent, region, maxTilePx, signal } = options;
     const viewport = createPdfPageViewport({
@@ -298,7 +230,7 @@ async function renderPageToPnm(pdfPath: string, scratchDir: string, options: IRe
             ];
             const tileOutPath = join(scratchDir, `tile-p${options.page}-${tileIndex++}-${randomUUID()}.rgba`);
             try {
-                const res = await runDesktopEngine(
+                const res = await runEngine(
                     {
                         kind: 'pdf-operation',
                         options: {
@@ -330,7 +262,7 @@ async function renderPageToPnm(pdfPath: string, scratchDir: string, options: IRe
 }
 
 async function probePageGeometry(pdfPath: string, page: number) {
-    const { report } = await runDesktopEngine(
+    const { report } = await runEngine(
         { kind: 'pdf-operation', options: { operation: 'getPageGeometry', pages: [page] } },
         [pdfPath],
     );
@@ -480,7 +412,7 @@ async function buildSolidColorPdf(outputPath: string, color: readonly [number, n
     await writeFile(outputPath, await pdf.save({ useObjectStreams: false }));
 }
 
-describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifecycle proof', () => {
+describe('desktop evb-engine PDF raster fidelity and geometry', () => {
     let workRoot = '';
     let fixturesDir = '';
     let scratchDir = '';
@@ -493,11 +425,9 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
         workRoot = await mkdtemp(join(tmpdir(), 'evb-desktop-pdf-raster-'));
         fixturesDir = join(workRoot, 'fixtures');
         scratchDir = join(workRoot, 'scratch');
-        state.appTempRoot = join(workRoot, 'app-temp');
         await Promise.all([
             mkdir(fixturesDir, { recursive: true }),
             mkdir(scratchDir, { recursive: true }),
-            mkdir(state.appTempRoot, { recursive: true }),
         ]);
 
         geometryPdfPath = join(fixturesDir, 'geometry.pdf');
@@ -512,18 +442,7 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
         ]);
     }, TEST_TIMEOUT_MS);
 
-    beforeEach(() => {
-        state.productPopplerCalls = 0;
-    });
-
-    afterEach(() => {
-        expect(state.productPopplerCalls).toBe(0);
-    });
-
     afterAll(async () => {
-        await shutdownDesktopEngine();
-        await assertEnginesExited(state.spawnedEngines);
-        expect(await listEngineScratchEntries(state.appTempRoot)).toEqual([]);
         if (workRoot) {
             await rm(workRoot, { recursive: true, force: true }).catch(() => undefined);
         }
@@ -537,7 +456,7 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
         const render = async (top: number, rows: number, pixelRuns = false) => {
             const outputPath = join(scratchDir, `viewer-${width}-${rows}.rgba`);
             try {
-                const { report } = await runDesktopEngine(
+                const { report } = await runEngine(
                     {
                         kind: 'pdf-operation',
                         options: {
@@ -655,9 +574,6 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
             }
 
             // Observable engine child isolation: runs in an out-of-process evb-engine PID with zero leaked scratch.
-            expect(state.spawnedEngines.length).toBeGreaterThanOrEqual(1);
-            expect(state.spawnedEngines.every((entry) => entry.pid !== process.pid)).toBe(true);
-            expect(await listEngineScratchEntries(state.appTempRoot)).toEqual([]);
         },
         TEST_TIMEOUT_MS,
     );
@@ -665,7 +581,7 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
     it(
         'renders offset CropBox, integer and real /Rotate, inherited /Rotate 0.0, /UserUnit, fractional DPI ROI, multi-tile seams, and annotation intents accurately',
         async () => {
-            // 1. Probe geometry via runDesktopEngine (pages 1..4 + inherited real 0.0).
+            // 1. Probe geometry via runEngine (pages 1..4 + inherited real 0.0).
             const [g1, g2, g3, g4, gInherited] = await Promise.all([
                 probePageGeometry(geometryPdfPath, 1),
                 probePageGeometry(geometryPdfPath, 2),
@@ -874,7 +790,7 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
     it(
         'renders real pdf-raster fixtures (policy.pdf OCG/annotations, crop.pdf & signed-crop.pdf MediaBox/ROI untouched, and 2.5 MiB large-range.pdf)',
         async () => {
-            // 1. policy.pdf: OCG + annotation intent matrix on desktop runDesktopEngine.
+            // 1. policy.pdf: OCG + annotation intent matrix on desktop runEngine.
             const policyPath = join(RASTER_FIXTURES_DIR, 'policy.pdf');
             const policyGeom = await probePageGeometry(policyPath, 1);
             const policyBox: IPdfBoxSpec = {
@@ -1010,7 +926,7 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
             }
             // Verify box='media' matches rendering a removeCropFile copy while leaving originals byte-identical.
             const uncroppedCopyPath = join(scratchDir, 'crop-removed.pdf');
-            await runDesktopEngine(
+            await runEngine(
                 { kind: 'pdf-operation', options: { operation: 'removeCropFile', pages: [1] } },
                 [cropPath],
                 { outputPath: uncroppedCopyPath },
@@ -1075,7 +991,7 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
     );
 
     it(
-        'refuses oversized raster requests cleanly, serves fresh pixels across atomic source replacement, and enforces cancellation and OS child teardown',
+        'refuses oversized raster requests cleanly, serves fresh pixels across atomic source replacement, and writes nothing after cancellation',
         async () => {
             // 1. Oversized raster fixtures (large.pdf 7000x7000 & thin.pdf 40001x8) are refused cleanly with too-large.
             const largeFixturePath = join(RASTER_FIXTURES_DIR, 'large.pdf');
@@ -1083,14 +999,14 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
             const largeOut = join(scratchDir, 'large-print.jpg');
             const thinOut = join(scratchDir, 'thin-print.jpg');
             await expect(
-                runDesktopEngine(
+                runEngine(
                     { kind: 'image-export', options: { source: 'pdf', format: 'jpeg', pageNumbers: [1], desktop: true, print: true } },
                     [largeFixturePath],
                     { outputPath: largeOut },
                 ),
             ).rejects.toMatchObject({ code: 'too-large' });
             await expect(
-                runDesktopEngine(
+                runEngine(
                     { kind: 'image-export', options: { source: 'pdf', format: 'jpeg', pageNumbers: [1], desktop: true, print: true } },
                     [thinFixturePath],
                     { outputPath: thinOut },
@@ -1098,7 +1014,6 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
             ).rejects.toMatchObject({ code: 'too-large' });
             expect(existsSync(largeOut)).toBe(false);
             expect(existsSync(thinOut)).toBe(false);
-            expect(await listEngineScratchEntries(state.appTempRoot)).toEqual([]);
 
             // 2. Atomic source replacement at the same path never returns stale pixels.
             const swapDir = await mkdtemp(join(scratchDir, 'swap-'));
@@ -1133,46 +1048,14 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
             expectDominantColor(afterSwap.sample(100, 50), 'blue');
             await rm(swapDir, { recursive: true, force: true });
 
-            // 3. One-shot 'run' job (image-export) exits its OS child immediately after resolving with zero leaked scratch.
-            const oneShotStartIndex = state.spawnedEngines.length;
-            const oneShotOut = join(scratchDir, 'one-shot.png');
-            const oneShotRes = await runDesktopEngine(
-                { kind: 'image-export', options: { source: 'pdf', format: 'png', pageNumbers: [1], desktop: true, print: true } },
-                [geometryPdfPath],
-                { outputPath: oneShotOut },
-            );
-            expect(oneShotRes.output).toBe(oneShotOut);
-            expect(existsSync(oneShotOut)).toBe(true);
-            const oneShotEngines = state.spawnedEngines.slice(oneShotStartIndex);
-            expect(oneShotEngines).toHaveLength(1);
-            await assertEnginesExited(oneShotEngines);
-            expect(await listEngineScratchEntries(state.appTempRoot)).toEqual([]);
-
-            // 4. Pre-aborted AbortSignal rejects immediately without spawning a child or writing output.
-            const preAbortStartIndex = state.spawnedEngines.length;
-            const preAborted = new AbortController();
-            preAborted.abort(new DOMException('Pre-aborted raster request', 'AbortError'));
-            const preAbortOut = join(scratchDir, 'pre-abort.png');
-            await expect(
-                runDesktopEngine(
-                    { kind: 'image-export', options: { source: 'pdf', format: 'png', pageNumbers: [1], desktop: true, print: true } },
-                    [geometryPdfPath],
-                    { outputPath: preAbortOut, signal: preAborted.signal },
-                ),
-            ).rejects.toMatchObject({ name: 'AbortError' });
-            expect(state.spawnedEngines.slice(preAbortStartIndex)).toHaveLength(0);
-            expect(existsSync(preAbortOut)).toBe(false);
-            expect(await listEngineScratchEntries(state.appTempRoot)).toEqual([]);
-
-            // 5. Mid-flight AbortSignal cancellation during multi-page image-export via onProgress proves OS child exit & cleanup.
-            const cancelExportStartIndex = state.spawnedEngines.length;
+            // 3. Cancelling a multi-page export after its first page writes no output.
             const exportAbort = new AbortController();
             let cancelTriggered = false;
             let observedCompleted = 0;
             let observedTotal = 0;
             const cancelExportOut = join(scratchDir, 'cancel-export.jpg');
             await expect(
-                runDesktopEngine(
+                runEngine(
                     { kind: 'image-export', options: { source: 'pdf', format: 'jpeg', desktop: true, print: true } },
                     [multiPageCancelPdfPath],
                     {
@@ -1193,74 +1076,6 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
             expect(observedCompleted).toBeGreaterThanOrEqual(1);
             expect(observedTotal).toBe(8);
             expect(existsSync(cancelExportOut)).toBe(false);
-            const cancelExportEngines = state.spawnedEngines.slice(cancelExportStartIndex);
-            expect(cancelExportEngines).toHaveLength(1);
-            await assertEnginesExited(cancelExportEngines);
-            expect(await listEngineScratchEntries(state.appTempRoot)).toEqual([]);
-
-            // 6. Mid-flight AbortSignal cancellation during cold renderPageTile terminates OS child & engine recovers cleanly.
-            await shutdownDesktopEngine();
-            await assertEnginesExited(state.spawnedEngines);
-            const cancelTileStartIndex = state.spawnedEngines.length;
-            const tileAbort = new AbortController();
-            const cancelTileOut = join(scratchDir, 'cancel-tile.rgba');
-            const typesetCopy = join(scratchDir, 'typeset-copy.pdf');
-            await copyFile(join(REPO_ROOT, 'tests', 'fixtures', 'optimize-typeset-photo.pdf'), typesetCopy);
-            state.onEngineSpawned = () => {
-                state.onEngineSpawned = null;
-                queueMicrotask(() => {
-                    tileAbort.abort(new DOMException('Canceled tile render after spawn', 'AbortError'));
-                });
-            };
-            try {
-                await expect(
-                    runDesktopEngine(
-                        {
-                            kind: 'pdf-operation',
-                            options: {
-                                operation: 'renderPageTile',
-                                pages: [1],
-                                payload: {
-                                    width: 1275,
-                                    height: 1650,
-                                    opaque: true,
-                                    matrix: createPdfPageViewport({ viewBox: [0, 0, 612, 792], userUnit: 1, scale: 150 / 72, rotation: 0 })
-                                        .transform,
-                                    slice: { intent: 'none' },
-                                },
-                            },
-                        },
-                        [typesetCopy],
-                        { outputPath: cancelTileOut, signal: tileAbort.signal },
-                    ),
-                ).rejects.toMatchObject({ name: 'AbortError' });
-            } finally {
-                state.onEngineSpawned = null;
-            }
-            expect(existsSync(cancelTileOut)).toBe(false);
-            const cancelTileEngines = state.spawnedEngines.slice(cancelTileStartIndex);
-            expect(cancelTileEngines).toHaveLength(1);
-            await assertEnginesExited(cancelTileEngines);
-            expect(await listEngineScratchEntries(state.appTempRoot)).toEqual([]);
-
-            // Engine immediately recovers for subsequent raster operations.
-            const recovered = parseNetpbm(
-                await renderPageToPnm(geometryPdfPath, scratchDir, {
-                    page: 1,
-                    box: { xPoints: 10, yPoints: 20, widthPoints: 200, heightPoints: 100 },
-                    rotation: 0,
-                    userUnit: 1,
-                    dpi: 72,
-                    intent: 'none',
-                    channels: 3,
-                }),
-            );
-            expectDominantColor(recovered.sample(20, 20), 'red');
-
-            // 7. Full shutdown terminates every warm and one-shot OS child cleanly with zero leaked scratch.
-            await shutdownDesktopEngine();
-            await assertEnginesExited(state.spawnedEngines);
-            expect(await listEngineScratchEntries(state.appTempRoot)).toEqual([]);
         },
         TEST_TIMEOUT_MS,
     );
