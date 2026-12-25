@@ -1,0 +1,23 @@
+drill/native.py
+  s_5324c16b6c698e::t_52b02c4944b9f1 35
+drill/mac.sh
+  ai_agent 65-68
+drill/run.env
+  ai_agent 2
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "3f5071f52b1811e4337aa8199695117712259830",
+  "prompts": {},
+  "sessions": {
+    "s_5324c16b6c698e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8de0e67c-b964-40b5-8a2e-417914360269",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
