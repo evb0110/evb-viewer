@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Point, StatefulInteractiveElement, Styled, Window, div, fill, point, px, rgba, size,
+    Point, Styled, Window, div, fill, point, px, rgba, size,
 };
 
 const WIDTH: f32 = 14.0;

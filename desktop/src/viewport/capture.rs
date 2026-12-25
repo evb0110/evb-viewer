@@ -16,8 +16,8 @@ use crate::{
 };
 use gpui::{
     Bounds, Context, Div, FontWeight, InteractiveElement, KeyDownEvent, MouseButton, ParentElement,
-    Pixels, Point, StatefulInteractiveElement, Styled, Task, Window, div, fill, point,
-    prelude::FluentBuilder, px, rgba, size, transparent_black,
+    Pixels, Point, Styled, Task, Window, div, fill, point, prelude::FluentBuilder, px, rgba, size,
+    transparent_black,
 };
 use std::time::Duration;
 
