@@ -226,7 +226,7 @@ fn two_pdfs_that_differ_only_in_case_keep_their_own_notices() {
 #[test]
 fn a_notice_of_an_earlier_build_goes_to_the_pdf_its_copy_is_named_after() {
     in_a_folder_that_minds_case("kept-case-earlier", |folder| {
-        for (one, other) in [("Book.pdf", "book.pdf"), ("Atlas.PDF", "Atlas.pdf")] {
+        for (one, other) in [("Atlas.PDF", "Atlas.pdf"), ("Book.pdf", "book.pdf")] {
             let (one, other) = (kept_in(folder, one), kept_in(folder, other));
             for (one, other) in [(&one, &other), (&other, &one)] {
                 write_list(folder, &[(earlier(&one.original), one)]);
@@ -294,7 +294,9 @@ fn a_copy_of_a_failed_save_is_told_on_both_sides() {
     // The old app has one notice for a PDF and writes over it. It is not lost here.
     remember_in_stable(&dir, &third).unwrap();
     assert_eq!(theirs("find").unwrap(), text(&third));
-    assert_eq!(ours(), [second.clone(), third.clone()]);
+    let mut left = second.clone();
+    left.cause = KeptCause::Earlier;
+    assert_eq!(ours(), [left, third.clone()]);
     forget(&dir, &third).unwrap();
     assert_eq!(theirs("find").unwrap(), text(&second));
     fs::remove_dir_all(&dir).unwrap();
