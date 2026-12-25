@@ -1772,7 +1772,7 @@ pub async fn start(
             // A log saved without the store leaves its record in the profile.
             let profile = crate::application::profile_root().ok();
             let roots = [store.as_ref().map(Store::root), profile.as_deref()];
-            crate::output::recover_all(roots.into_iter().flatten())
+            crate::output::recover(roots.into_iter().flatten())
         })
         .await;
     let checkpoints = cx.update(|cx| {
@@ -1975,22 +1975,13 @@ pub async fn start(
             startup_notices.push(text);
         });
     }
-    if !matches!(&recovery, Ok(kept) if kept.is_empty()) {
-        cx.update(|cx| {
-            let strings = &cx
-                .global::<crate::shell::settings::Settings>()
-                .active
-                .strings;
-            match recovery {
-                Ok(kept) => startup_notices.extend(kept.iter().map(|file| file.notice(strings))),
-                Err(error) => {
-                    stderr_line!("evb-viewer-next: export recovery: {error}");
-                    startup_notices
-                        .push(strings.text("errors.export.restoredOnNextStart").to_owned());
-                }
-            }
-        });
+    for error in &recovery.problems {
+        stderr_line!("evb-viewer-next: export recovery: {error}");
     }
+    startup_notices.extend(cx.update(|cx| {
+        let settings = cx.global::<crate::shell::settings::Settings>();
+        recovery.notices(&settings.active.strings)
+    }));
     if !startup_notices.is_empty() || !kept_originals.is_empty() {
         let shown = cx.update(|cx| {
             let profile = profile(cx);

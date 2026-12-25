@@ -447,30 +447,44 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
     Ok(files.iter().map(|entry| entry.target.clone()).collect())
 }
 
+/// What start-up did with the records of interrupted writes. The record of a kept original is gone,
+/// so the reader must be told of it now, whatever went wrong with another record.
+#[derive(Debug, Default)]
+pub(crate) struct Recovered {
+    pub kept: Vec<Kept>,
+    pub problems: Vec<io::Error>,
+}
+
+impl Recovered {
+    pub fn notices(&self, strings: &crate::shell::catalog::Strings) -> Vec<String> {
+        let mut notices: Vec<_> = self.kept.iter().map(|file| file.notice(strings)).collect();
+        if !self.problems.is_empty() {
+            notices.push(strings.text("errors.export.restoredOnNextStart").to_owned());
+        }
+        notices
+    }
+}
+
 /// Settles the records under every root. A problem under one does not hold up the others.
-pub(crate) fn recover_all<'a>(roots: impl Iterator<Item = &'a Path>) -> io::Result<Vec<Kept>> {
-    let mut kept = Vec::new();
-    let mut problem = None;
+pub(crate) fn recover<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Recovered {
+    let mut recovered = Recovered::default();
     for root in roots {
-        match recover(root) {
-            Ok(found) => kept.extend(found),
-            Err(error) => problem = Some(error),
+        if let Err(error) = recover_root(root, &mut recovered) {
+            recovered.problems.push(error);
         }
     }
-    problem.map_or(Ok(kept), Err)
+    recovered
 }
 
 /// Only a dead owner's plan can be settled. Do not let the ordinary job sweep remove the only
 /// record of a displaced file. An unavailable volume or a sharing violation can wait for restart.
-fn recover(store: &Path) -> io::Result<Vec<Kept>> {
+fn recover_root(store: &Path, recovered: &mut Recovered) -> io::Result<()> {
     let root = store.join("export-recovery");
     fsio::assert_no_symlink(&root)?;
     let entries = match fs::read_dir(root) {
-        Err(error) if fsio::is_missing(&error) => return Ok(Vec::new()),
+        Err(error) if fsio::is_missing(&error) => return Ok(()),
         result => result?,
     };
-    let mut kept = Vec::new();
-    let mut problem = None;
     for entry in entries {
         let entry = entry?;
         if !entry.file_type()?.is_dir()
@@ -481,11 +495,11 @@ fn recover(store: &Path) -> io::Result<Vec<Kept>> {
         {
             continue;
         }
-        if let Err(error) = recover_one(store, &entry.path(), &mut kept) {
-            problem = Some(error);
+        if let Err(error) = recover_one(store, &entry.path(), &mut recovered.kept) {
+            recovered.problems.push(error);
         }
     }
-    problem.map_or(Ok(kept), Err)
+    Ok(())
 }
 
 fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> io::Result<()> {

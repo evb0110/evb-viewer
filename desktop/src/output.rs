@@ -10,7 +10,7 @@ mod publication;
 #[cfg(test)]
 pub use printing::Warning;
 pub use printing::{Orientation, Prepared, Print};
-pub(crate) use publication::recover_all;
+pub(crate) use publication::recover;
 
 use publication::{Destination, Part};
 use std::{io, path::Path};
