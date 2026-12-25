@@ -1,0 +1,11 @@
+desktop/src/workspace/checkpoint.rs
+  ai_agent 1706
+desktop/src/store/installed/left_out.rs
+  ai_agent 459-462
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "029344cbc9cef8f2f9bdfaae999c2798d3c99752",
+  "prompts": {}
+}
