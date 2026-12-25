@@ -1,0 +1,21 @@
+package.json
+  s_3187e7bc5ac925::t_4e88e22b053385 191
+landing/recorder/package.json
+  s_3187e7bc5ac925::t_4e88e22b053385 5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "c151e55bae983e45ebb495dae3064dbd888f6431",
+  "prompts": {},
+  "sessions": {
+    "s_3187e7bc5ac925": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6a7e6d5a-978c-450c-8ef2-f05c8a2cf0a5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
