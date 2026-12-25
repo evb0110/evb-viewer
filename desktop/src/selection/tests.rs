@@ -1306,6 +1306,90 @@ fn text_and_links_that_no_tag_names_are_still_spoken(cx: &mut gpui::TestAppConte
     }
 }
 
+/// The page is a tagged scan that names only its picture; the engine's own OCR writer fills it.
+#[gpui::test]
+#[ignore = "needs evb-engine beside the test binary"]
+fn a_tagged_scan_that_ocr_has_filled_is_spoken(cx: &mut gpui::TestAppContext) {
+    use crate::{engine::Reply, session::Session};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let scan = dir.path().join("scan.pdf");
+    let filled = dir.path().join("filled.pdf");
+    let picture = "/Figure << /MCID 0 >> BDC 0.9 g 100 100 200 200 re f EMC";
+    write_minimal_pdf(
+        &scan,
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>"
+                .to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /StructParents 0 >>"
+                .to_owned(),
+            format!(
+                "<< /Length {} >>\nstream\n{picture}\nendstream",
+                picture.len()
+            ),
+            "<< /Type /StructTreeRoot /K 6 0 R /ParentTree << /Nums [0 [6 0 R]] >> >>".to_owned(),
+            "<< /Type /StructElem /S /Figure /P 5 0 R /Pg 3 0 R /K 0 >>".to_owned(),
+        ],
+    );
+    let word = |text: &str, x: f64, space: bool| {
+        json!({
+            "text": text, "bbox": [x, 50.0, x + 60.0, 70.0], "direction": "ltr", "spaceAfter": space
+        })
+    };
+    let layer = json!({
+        "rasterWidthPx": 612.0, "rasterHeightPx": 792.0,
+        "blocks": [{"lines": [{
+            "bbox": [20.0, 50.0, 160.0, 70.0], "direction": "ltr",
+            "words": [word("Read", 20.0, true), word("aloud", 100.0, false)]
+        }]}]
+    });
+    crate::ocr::process_tests::with_layer(&scan, &layer, &filled);
+
+    let revision = crate::engine::file_revision(&filled).unwrap();
+    let mut session = Session::open(filled, revision).unwrap();
+    while !matches!(
+        session.next(Duration::from_secs(20)).unwrap().unwrap(),
+        Reply::Opened
+    ) {}
+    let mut text = layer::Layer::default();
+    text.place([placed(1)].into_iter());
+    let mut generation = 1;
+    let mut tagged = false;
+    while let Some(query) = text.request(generation, 1) {
+        session.read_viewer_data(generation, query).unwrap();
+        let data = loop {
+            match session.next(Duration::from_secs(20)).unwrap().unwrap() {
+                Reply::Data {
+                    generation: answered,
+                    data,
+                    ..
+                } if answered == generation => break data,
+                _ => continue,
+            }
+        };
+        let data = data.and_then(layer::PageData::decode);
+        tagged |= matches!(&data, Some(layer::PageData::Structure(Some(_))));
+        text.receive(generation, data);
+        generation += 1;
+    }
+    let _ = session.close();
+    assert!(tagged, "OCR keeps the tags of the page");
+
+    let (_, cx) = cx.add_window_view(move |_, _| A11yProbeView {
+        layer: text,
+        actions: Default::default(),
+    });
+    cx.simulate_accessibility_activation();
+    let tree = cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+        window.debug_a11y_tree_json().expect("a11y tree")
+    });
+    assert!(tree.contains("Read") && tree.contains("aloud"), "{tree}");
+}
+
 #[gpui::test]
 fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
     cx: &mut gpui::TestAppContext,
