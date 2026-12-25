@@ -296,7 +296,8 @@ pub struct MetadataCommand {
 
 impl MetadataCommand {
     pub fn bytes(&self) -> u64 {
-        self.before.bytes() + self.after.bytes()
+        // `before` is shared with the edit before this one, which is charged for it.
+        self.after.bytes()
     }
 }
 
@@ -656,6 +657,21 @@ mod tests {
         assert_eq!(store.waiting(), None);
         assert_eq!(store.current().bookmarks, recovered.bookmarks);
         assert_eq!(store.unsaved(), waiting);
+    }
+
+    #[test]
+    fn edits_of_a_large_outline_stay_within_undo() {
+        use crate::history::document::DocumentHistory;
+        let mut history = DocumentHistory::default();
+        for edit in 0..5 {
+            let title = format!("{edit}{}", "x".repeat(5 << 20));
+            assert!(history.set_metadata(Metadata {
+                bookmarks: Some(vec![json!({"title": title, "items": []})]),
+                ..Metadata::default()
+            }));
+        }
+        let undone = std::iter::from_fn(|| history.undo().then_some(())).count();
+        assert_eq!(undone, 5);
     }
 
     #[test]
