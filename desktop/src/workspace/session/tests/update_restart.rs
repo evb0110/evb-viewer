@@ -540,9 +540,11 @@ fn the_restart_asks_when_the_lost_work_cannot_be_written_again(cx: &mut gpui::Te
     std::fs::remove_dir_all(profile.root).unwrap();
 }
 
-/// The drafts lie on the person's own file. On other bytes they are not the work that was done.
+/// On a disk that cannot clone, the drafts lie on the person's own file. On other bytes they are not
+/// the work that was done.
 #[gpui::test]
 fn the_restart_asks_when_the_file_under_the_drafts_changed(cx: &mut gpui::TestAppContext) {
+    crate::store::fsio::NO_CLONE.set(true);
     for (index, kind) in ["untouched", "changed", "removed", "folder"]
         .into_iter()
         .enumerate()
@@ -580,6 +582,33 @@ fn the_restart_asks_when_the_file_under_the_drafts_changed(cx: &mut gpui::TestAp
         assert_eq!((ready.get(), dialogs(&mut before)), expected, "{kind}");
         std::fs::remove_dir_all(&profile.root).unwrap();
     }
+    crate::store::fsio::NO_CLONE.set(false);
+}
+
+/// With a private copy the drafts do not need the person's file, whatever happened to it.
+#[gpui::test]
+fn the_restart_keeps_work_on_a_private_copy_when_the_file_changed(cx: &mut gpui::TestAppContext) {
+    let profile = Profile::new("w45-outside-copy");
+    let path = profile.root.join("one.pdf");
+    let (writes, shared) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        let (shared, seed) = profile.changed("one.pdf", cx);
+        window::open(options, vec![seed], None, cx);
+        (writes, shared)
+    });
+    let first = cx.update(preserve);
+    settle(&writes, &profile.checkpoints, cx);
+    assert!(futures::executor::block_on(first));
+    cx.read(|cx| shared.read(cx).edits.clone().unwrap())
+        .keep_copy();
+
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.extend_from_slice(b"\n% another program\n");
+    std::fs::write(&path, bytes).unwrap();
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!((ready.get(), dialogs(cx)), (Some(true), 0));
+    std::fs::remove_dir_all(&profile.root).unwrap();
 }
 
 /// A document that came back from a crash and was not read yet can only be read back.
