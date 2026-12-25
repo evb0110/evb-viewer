@@ -8,8 +8,13 @@ use super::{
 use crate::{
     engine::Error,
     history::pages::PageMap,
+    jobs::Stop,
     layout::{self, PageBox},
-    pilot_edit::{Margins, PageOp, Paged, extract_name},
+    pilot_edit::{
+        Margins, PageOp, PageProgress, Paged,
+        combine_progress::{self, Progress, Ran},
+        extract_name,
+    },
     shell::{
         commands::{Action, Focus, Origin},
         menu_icons,
@@ -18,6 +23,7 @@ use crate::{
     },
     ui,
 };
+use futures::StreamExt as _;
 use gpui::{
     AnyElement, Bounds, Context, Modifiers, MouseButton, Pixels, Role, Window, div, point,
     prelude::*, px, size, svg,
@@ -144,6 +150,12 @@ impl Selection {
 pub(super) struct Targets {
     pub pages: Vec<u32>,
     pub generation: u64,
+}
+
+/// The insertion that runs from this view.
+pub(super) struct Inserting {
+    stop: Stop,
+    at: Progress,
 }
 
 impl Viewer {
@@ -320,7 +332,13 @@ impl Viewer {
             event["after"] = json!(after);
         }
         self.record(event);
-        let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
+        let started = match &op {
+            PageOp::Insert { sources, .. } => {
+                let files = sources.len();
+                self.start_insert(&shared, op, files, pages, generation, cx)
+            }
+            _ => shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx)),
+        };
         let task = match started {
             Ok(task) => task,
             Err(error) => {
@@ -328,11 +346,16 @@ impl Viewer {
                 return;
             }
         };
-        self.editor.feedback_key("pageOps.operationInProgress");
+        // An insertion says more in its own notice.
+        self.editor.feedback_key(match self.inserting {
+            Some(_) => "",
+            None => "pageOps.operationInProgress",
+        });
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |viewer, cx| {
+                viewer.inserting = None;
                 if viewer.document.as_ref().map(|doc| doc.id) != id && result.is_err() {
                     return;
                 }
@@ -366,8 +389,90 @@ impl Viewer {
                 self.editor.feedback_key("");
                 self.record(json!({"event": "page-operation-unchanged", "operation": name}));
             }
+            Err(error) if error.code == "cancelled" => {
+                self.editor.feedback_key("pageOps.canceled");
+                self.record(json!({"event": "page-operation-cancelled", "operation": name}));
+            }
             Err(error) => self.page_op_failed(name, &error, cx),
         }
+    }
+
+    /// Starts an insertion of `files` files that the reader can follow and stop.
+    fn start_insert(
+        &mut self,
+        shared: &gpui::Entity<crate::workspace::document::SharedDocument>,
+        op: PageOp,
+        files: usize,
+        pages: Arc<[PageBox]>,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<gpui::Task<Result<Paged, Error>>, Error> {
+        let stop = Stop::default();
+        let (reporter, mut reports) =
+            combine_progress::reports::<()>(cx.background_executor().clone());
+        let told = move |at| {
+            if let PageProgress::Files(at) = at {
+                reporter.progress(at);
+            }
+        };
+        let task = shared.update(cx, |shared, cx| {
+            shared.run_pages_cancellable(op, pages, generation, stop.clone(), told, cx)
+        })?;
+        self.inserting = Some(Inserting {
+            stop: stop.clone(),
+            at: Progress::new(files),
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(Ran::Progress(at)) = reports.next().await {
+                let _ = this.update(cx, |viewer, cx| {
+                    if let Some(inserting) = viewer.inserting.as_mut()
+                        && inserting.stop.same(&stop)
+                    {
+                        inserting.at = at;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+        Ok(task)
+    }
+
+    /// Where the insertion that runs here is, with Cancel.
+    pub(super) fn insert_toast(
+        &self,
+        tab_id: &str,
+        viewer: &gpui::Entity<Viewer>,
+        cx: &gpui::App,
+    ) -> Option<ui::ToastItem> {
+        let Inserting { stop, at } = self.inserting.as_ref()?;
+        let strings = &cx.global::<Settings>().active.strings;
+        let title = strings.text("pageOps.operationInProgress").to_owned();
+        let mut item = ui::ToastItem::new(format!("insert-{tab_id}"), ui::ToastTone::Info, title)
+            .lifetime(ui::ToastLifetime::Persistent)
+            .dismissible(false);
+        item.spinning = true;
+        if stop.stopped() {
+            return Some(item.description(strings.text("pageOps.canceling").to_owned()));
+        }
+        item.progress_percent = at.fraction().map(|fraction| (fraction * 100.) as u8);
+        item = item.description(at.line(strings));
+        if at.is_finishing() {
+            return Some(item);
+        }
+        let (stop, viewer) = (stop.clone(), viewer.downgrade());
+        let cancel = strings.text("common.cancel").to_owned();
+        Some(item.action(ui::ToastAction::new(
+            "insert-cancel",
+            cancel,
+            move |_, cx| {
+                stop.stop();
+                let _ = viewer.update(cx, |viewer, cx| {
+                    viewer.record(json!({"event": "insert-cancel-requested"}));
+                    cx.notify();
+                });
+            },
+        )))
     }
 
     pub(super) fn page_op_failed(
@@ -1128,6 +1233,68 @@ mod tests {
                 "success toast must offer Show in folder"
             );
         });
+    }
+
+    #[gpui::test]
+    fn a_running_insertion_counts_and_cancels(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("insert-cancel", cx);
+        let toast = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |viewer, cx| {
+                let mut toasts = viewer.collect_toasts("t", &view, cx);
+                assert_eq!(toasts.len(), 1, "one notice at a time");
+                toasts.remove(0)
+            })
+        };
+        let words = |item: &ui::ToastItem| item.description.clone().unwrap_or_default();
+        let stop = Stop::default();
+        view.update(cx, |viewer, _| {
+            viewer.inserting = Some(Inserting {
+                stop: stop.clone(),
+                at: Progress::new(3),
+            });
+        });
+        assert_eq!(words(&toast(cx)), "Reading pages…");
+        let engine = crate::engine::Progress {
+            completed: 1,
+            total: 3,
+            phase: Some("pages".into()),
+            page: Some(4),
+            input: Some(1),
+            pages: Some(8),
+        };
+        let mut counter = combine_progress::Counter::new(3);
+        let at = counter.engine(&engine, std::time::Instant::now());
+        view.update(cx, |viewer, _| viewer.inserting.as_mut().unwrap().at = at);
+        let shown = toast(cx);
+        assert_eq!(words(&shown), "Page 4 of 8 · File 2 of 3");
+        assert_eq!(shown.progress_percent, Some(50));
+        assert!(!shown.dismissible);
+        assert_eq!(shown.actions.len(), 1);
+
+        // Once the document takes the pages, Cancel would promise too much.
+        let finishing = Progress::finishing(3);
+        view.update(cx, |viewer, _| {
+            viewer.inserting.as_mut().unwrap().at = finishing
+        });
+        assert!(toast(cx).actions.is_empty());
+
+        cx.update(|window, cx| (shown.actions[0].on_click)(window, cx));
+        assert!(stop.stopped());
+        let stopping = toast(cx);
+        assert_eq!(words(&stopping), "Canceling…");
+        assert!(stopping.actions.is_empty());
+
+        view.update(cx, |viewer, cx| {
+            viewer.inserting = None;
+            viewer.finish_page_op("insert", Err(Error::new("cancelled", "Cancelled")), cx);
+        });
+        let ended = toast(cx);
+        assert_eq!(ended.tone, ui::ToastTone::Info);
+        assert_eq!(
+            ended.title.as_ref(),
+            "Page operation canceled. The document is unchanged."
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

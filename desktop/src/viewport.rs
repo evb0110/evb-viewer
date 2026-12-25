@@ -814,6 +814,7 @@ pub struct Viewer {
     scan: scan::Workspace,
     /// The active export of this view and its result.
     export: export::Export,
+    inserting: Option<pages::Inserting>,
     /// This reader as a tab of its window (M14).
     tab: tab::Tab,
     /// Whether this view is currently the active (shown) tab in its workspace pane.
@@ -993,6 +994,7 @@ impl Viewer {
             review: Default::default(),
             scan: Default::default(),
             export: Default::default(),
+            inserting: None,
             pane: Default::default(),
             #[cfg(test)]
             drawn_place: Default::default(),
@@ -5808,6 +5810,7 @@ impl Viewer {
         if let Some(export) = self.export_toast(tab_id, viewer, cx) {
             items.push(export);
         }
+        items.extend(self.insert_toast(tab_id, viewer, cx));
         items.extend(self.optimize_toast(tab_id, viewer, cx));
         if let Some(equalize) = self.equalize_toast(tab_id, viewer, cx) {
             items.push(equalize);

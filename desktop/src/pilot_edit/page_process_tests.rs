@@ -701,6 +701,71 @@ fn revision_id(check: &Check) -> Option<u64> {
         .and_then(|directory| directory.state().current.map(|current| current.id))
 }
 
+/// Cancel at each stage of an insertion: while a file is read, and after the last file, before the
+/// document takes the pages.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_cancelled_insertion_changes_nothing_and_the_next_one_is_one_undo_step() {
+    use super::pages::PageProgress;
+
+    let mut check = check("insert-cancel", 4);
+    run(&mut check, PageOp::Delete { pages: vec![3] }).unwrap();
+    let folder = check.source.with_file_name("insert-cancel-files");
+    fs::create_dir_all(&folder).unwrap();
+    let (scan, more) = (folder.join("scan.tif"), folder.join("more.pdf"));
+    super::combine_process_tests::long_tiff(&scan, 12);
+    numbered(&more, 2);
+    let insert = || PageOp::Insert {
+        after: 1,
+        sources: vec![more.clone(), scan.clone()],
+    };
+    let strings = crate::shell::catalog::Strings::default();
+    let before = (current(&check), revision_id(&check));
+    let bytes = fs::read(&before.0).unwrap();
+    for at in [
+        "Page 5 of 12 · File 2 of 2",
+        "Writing the PDF…",
+        "Finishing…",
+    ] {
+        let ticket = check
+            .edits
+            .begin_pages(insert(), &check.revision, boxes(&check))
+            .unwrap();
+        let stop = crate::jobs::Stop::default();
+        let mut lines = Vec::new();
+        let mut asked = None;
+        let done = ticket.run_cancellable(&stop, |progress| {
+            if let PageProgress::Files(progress) = progress {
+                let line = progress.line(&strings);
+                if line.starts_with(at) {
+                    asked.get_or_insert_with(std::time::Instant::now);
+                    stop.stop();
+                }
+                lines.push(line);
+            }
+        });
+        let waited = asked.unwrap_or_else(|| panic!("{at} is never told: {lines:?}"));
+        println!("{at}: stopped in {:?}", waited.elapsed());
+        let ended = check.edits.finish_pages(done).unwrap_err();
+        assert_eq!(ended.code, "cancelled", "{at}");
+        assert_eq!((current(&check), revision_id(&check)), before, "{at}");
+        assert_eq!(fs::read(&before.0).unwrap(), bytes, "{at}");
+    }
+
+    assert!(matches!(
+        run(&mut check, insert()).unwrap(),
+        Paged::Done { .. }
+    ));
+    assert_eq!(
+        engine::read_page_sizes(&current(&check))
+            .unwrap()
+            .page_count,
+        17
+    );
+    undo(&mut check);
+    assert_eq!(numbers(&current(&check)), ["1", "2", "3"]);
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn page_operation_reports_the_new_order_when_pruning_old_revisions_fails() {
