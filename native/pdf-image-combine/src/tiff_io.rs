@@ -3022,6 +3022,48 @@ fn streamed_partial_planar_tile<R: BufRead + Seek>(
     }
     Ok(result)
 }
+
+/// The visible part of one tile, read a whole tile row at a time. The TIFF library reads the rows of
+/// edge tiles in pieces, and then refuses sound LZW tiles whose rows are only a few bytes wide.
+fn streamed_tile<R: BufRead + Seek>(
+    decoder: &mut Decoder<R>,
+    plan: &TiffStreamPlan,
+    index: u32,
+    visible: usize,
+    rows: u32,
+) -> Result<Vec<u8>> {
+    let stride = usize::try_from(
+        (u64::from(plan.chunk_width) * u64::from(plan.bits) * u64::from(plan.channels)).div_ceil(8),
+    )?;
+    let mut row = vec![0u8; stride];
+    let mut pixels = Vec::with_capacity(
+        visible
+            .checked_mul(rows as usize)
+            .ok_or("TIFF tile size overflow")?,
+    );
+    let consume = |row: &mut [u8]| -> Result<()> {
+        normalize_tiff_raw_row(plan, row);
+        pixels.extend_from_slice(&row[..visible]);
+        Ok(())
+    };
+    let input = StoredChunk::open(
+        decoder.inner(),
+        plan.offsets[index as usize],
+        plan.counts[index as usize],
+        plan.fill_order,
+    )?;
+    match plan.compression {
+        1 => raw_tiff_rows(input, &mut row, rows, consume)?,
+        5 => lzw_tiff_rows(input, &mut row, rows, consume)?,
+        32773 => packbits_tiff_rows(input, &mut row, rows, consume)?,
+        8 | 32946 => {
+            deflate_tiff_rows(input, &mut row, rows, consume)?;
+        }
+        _ => return Err("Unsupported TIFF tile compression".into()),
+    }
+    Ok(pixels)
+}
+
 fn streamed_g4_tile<R: BufRead + Seek>(
     decoder: &mut Decoder<R>,
     plan: &TiffStreamPlan,
@@ -3075,7 +3117,9 @@ fn streamed_planar_or_chunk_bytes<R: BufRead + Seek>(
     let mut interleaved = vec![0u8; expected];
     for channel in 0..channels {
         let chunk = index + channel as u32 * plan.chunks_per_plane;
-        let plane = if !plan.strips && !plan.height.is_multiple_of(plan.rows_per_strip) {
+        let partial = !plan.height.is_multiple_of(plan.rows_per_strip);
+        // LZW: see `streamed_tile`.
+        let plane = if !plan.strips && (partial || plan.compression == 5) {
             let x = (index % plan.across) * plan.chunk_width;
             let y = (index / plan.across) * plan.rows_per_strip;
             streamed_partial_planar_tile(
@@ -3156,6 +3200,10 @@ fn stream_tiff_tile_rows<R: BufRead + Seek>(
             let index = band * plan.across + col;
             let pixels = if plan.compression == 4 {
                 streamed_g4_tile(decoder, plan, index, w, h)?
+            } else if (!plan.planar || plan.channels == 1)
+                && matches!(plan.compression, 1 | 5 | 8 | 32773 | 32946)
+            {
+                streamed_tile(decoder, plan, index, tile_stride, h)?
             } else {
                 streamed_planar_or_chunk_bytes(
                     decoder,

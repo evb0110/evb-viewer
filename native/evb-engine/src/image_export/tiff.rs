@@ -1088,6 +1088,31 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_scan_of_pure_noise_is_exact_at_every_depth() {
+        for (bits, components) in [(2u8, 1u8), (4, 1), (8, 1), (16, 1), (8, 3), (16, 3)] {
+            let (width, height) = (512u32, 130u32);
+            let stride = (width * u32::from(bits) * u32::from(components) / 8) as usize;
+            let mut state = 1u32;
+            let mut scan = bilevel_scan(width, height, |_, _| false);
+            scan.bits_per_component = bits;
+            scan.components = components;
+            scan.data = (0..stride * height as usize)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state >> 24) as u8
+                })
+                .collect();
+            let bytes = encode_exact(&scan, stride, true, || Ok(())).unwrap();
+            assert!(bytes.len() < scan.data.len() + 2048, "{bits} x{components}");
+            assert_eq!(
+                read_pages(&bytes)[0].samples,
+                scan.data,
+                "{bits} x{components}"
+            );
+        }
+    }
+
+    #[test]
     fn a_scan_wider_than_group_4_allows_stays_exact_deflate() {
         for (width, compression) in [(65_535, GROUP4), (65_536, DEFLATE)] {
             let scan = bilevel_scan(width, 2, |x, y| (x / 900 + y) % 2 == 0);

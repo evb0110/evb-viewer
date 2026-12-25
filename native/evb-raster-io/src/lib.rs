@@ -1235,25 +1235,46 @@ pub fn encode_tiff_strip_deflate(
         .map_err(|_| RasterError::too_large("Unable to allocate TIFF strip row buffer"))?;
     predicted_row.resize(row_bytes, 0);
 
-    let initial_compressed_cap = (expected_len / 4).clamp(256, 4 * 1024 * 1024);
-    let mut encoder = ZlibEncoder::new(
-        Vec::with_capacity(initial_compressed_cap),
-        Compression::fast(),
-    );
-    for row in data.chunks_exact(row_bytes) {
-        if bitonal {
-            encoder.write_all(row)?;
-        } else {
-            predicted_row[..samples].copy_from_slice(&row[..samples]);
-            filter_up_row(
-                &mut predicted_row[samples..],
-                &row[samples..],
-                &row[..row_bytes - samples],
-            );
-            encoder.write_all(&predicted_row)?;
+    deflate_strip(expected_len, |encoder| {
+        for row in data.chunks_exact(row_bytes) {
+            if bitonal {
+                encoder.write_all(row)?;
+            } else {
+                predicted_row[..samples].copy_from_slice(&row[..samples]);
+                filter_up_row(
+                    &mut predicted_row[samples..],
+                    &row[samples..],
+                    &row[..row_bytes - samples],
+                );
+                encoder.write_all(&predicted_row)?;
+            }
         }
+        Ok(())
+    })
+}
+
+/// The fastest level writes fixed codes, which make noise about 5% larger. Such a strip is written
+/// again with codes of its own, which grow by no more than the frames of stored blocks.
+fn deflate_strip(
+    raw: usize,
+    mut write: impl FnMut(&mut ZlibEncoder<Vec<u8>>) -> Result<(), RasterError>,
+) -> Result<Vec<u8>, RasterError> {
+    let mut encode = |level| {
+        let capacity = (raw / 4).clamp(256, 4 * 1024 * 1024);
+        let mut encoder = ZlibEncoder::new(Vec::with_capacity(capacity), level);
+        write(&mut encoder)?;
+        Ok::<_, RasterError>(encoder.finish()?)
+    };
+    let fast = encode(Compression::fast())?;
+    if fast.len() <= raw {
+        return Ok(fast);
     }
-    Ok(encoder.finish()?)
+    let own_codes = encode(Compression::new(2))?;
+    Ok(if own_codes.len() < fast.len() {
+        own_codes
+    } else {
+        fast
+    })
 }
 
 /// Lossless packed rows without horizontal prediction. In particular PDF
@@ -1268,12 +1289,7 @@ pub fn encode_tiff_raw_strip_deflate(
             "Invalid raw TIFF strip dimensions or data",
         ));
     }
-    let initial = (data.len() / 4).clamp(256, 4 * 1024 * 1024);
-    let mut encoder = ZlibEncoder::new(Vec::with_capacity(initial), Compression::fast());
-    for row in data.chunks_exact(row_bytes) {
-        encoder.write_all(row)?;
-    }
-    Ok(encoder.finish()?)
+    deflate_strip(data.len(), |encoder| Ok(encoder.write_all(data)?))
 }
 
 /// Expands one previously encoded strip for widening a page's sample layout.
