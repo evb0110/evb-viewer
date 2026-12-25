@@ -632,7 +632,7 @@ describe('latest release endpoint policy', () => {
         });
         vi.stubGlobal('defineEventHandler', (handler: unknown) => handler);
         vi.stubGlobal('useRuntimeConfig', () => ({ releaseMirrorBaseUrl: 'https://mirror.example.test/releases' }));
-        vi.stubGlobal('setHeader', setHeader);
+        vi.stubGlobal('setHeader', vi.fn());
         vi.stubGlobal('getCookie', vi.fn());
         vi.stubGlobal('setCookie', vi.fn());
         vi.stubGlobal(
@@ -671,7 +671,7 @@ describe('latest release endpoint policy', () => {
             releaseCanaryTag: '',
             releaseCanaryPercent: '0',
         }));
-        vi.stubGlobal('setHeader', setHeader);
+        vi.stubGlobal('setHeader', vi.fn());
         vi.stubGlobal(
             'getCookie',
             vi.fn(() => undefined),
@@ -727,7 +727,7 @@ describe('latest release endpoint policy', () => {
             releaseCanaryTag: '',
             releaseCanaryPercent: '0',
         }));
-        vi.stubGlobal('setHeader', setHeader);
+        vi.stubGlobal('setHeader', vi.fn());
         vi.stubGlobal(
             'getCookie',
             vi.fn(() => undefined),
