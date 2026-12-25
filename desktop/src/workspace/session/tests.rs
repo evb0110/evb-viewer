@@ -8031,7 +8031,7 @@ fn stable_import_startup_shows_single_toast_and_open_settings_button_opens_setti
         assert_eq!(item.title.as_ref(), "Copied from EVB Viewer");
         assert_eq!(
             item.description.as_deref(),
-            Some("Imported settings, recent files.")
+            Some("Copied: settings, recent files.")
         );
         assert_eq!(item.actions.len(), 1);
         assert_eq!(item.actions[0].label.as_ref(), "Open Settings");
@@ -12236,7 +12236,9 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
         cx.read(|cx| {
             let shared = shared.read(cx);
             assert!(!shared.dirty() && !shared.save_failed());
-            assert_eq!(shared.saved_path(), Some(path.as_path()));
+            // The app keeps the path without Windows' verbatim prefix.
+            let saved = crate::store::fsio::resolve_destination(&path).unwrap();
+            assert_eq!(shared.saved_path(), Some(saved.as_path()));
         });
     }
     let _ = handle.update(cx, |_, window, _| window.remove_window());

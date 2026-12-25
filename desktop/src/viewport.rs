@@ -4886,7 +4886,12 @@ impl Viewer {
         crate::assistant::runtime::sync_checking_delay(cx);
     }
 
+    #[cfg(test)]
     fn zoom_label(&self) -> String {
+        self.zoom_text(&crate::shell::catalog::Strings::new(0))
+    }
+
+    fn zoom_text(&self, strings: &crate::shell::catalog::Strings) -> String {
         if self.document.is_none() || matches!(self.status, Status::Opening) {
             return "–".into();
         }
@@ -4895,7 +4900,9 @@ impl Viewer {
         {
             return "–".into();
         }
-        format!("{}%", self.zoom_percent())
+        strings
+            .text("scanCleanup.preview.zoomValue")
+            .replace("{zoom}", &self.zoom_percent().to_string())
     }
 
     /// The zoom in whole percent, a half rounded up, as every surface shows it.
