@@ -1081,7 +1081,14 @@ fn run_existing_text_selection(
         }
     };
 
-    let texts = pdf.probe_page_texts(&page_numbers).unwrap_or_default();
+    let mut texts = HashMap::new();
+    let mut unreadable = HashMap::new();
+    for (page, existing) in pdf.probe_page_texts(&page_numbers).unwrap_or_default() {
+        texts.insert(page, existing.text);
+        if let Some(count) = existing.unreadable {
+            unreadable.insert(page, count);
+        }
+    }
 
     // Probe painted-text suppression boxes only for candidate hybrid pages.
     let mut fresh_hybrid = Vec::new();
@@ -1090,21 +1097,19 @@ fn run_existing_text_selection(
         let Some(vis) = visibility_map.get(&page.page_number) else {
             continue;
         };
-        if !vis.painted_text || vis.unsupported.is_some() {
+        let missing = unreadable.get(&page.page_number).copied();
+        if !selection::needs_boxes(vis, missing) || vis.unsupported.is_some() {
             continue;
         }
         let Some(text) = texts.get(&page.page_number) else {
             continue;
         };
-        if !selection::classify(text, vis, &page.languages).should_ocr(
-            supersession_policy,
-            vis,
-            text,
-            &page.languages,
-        ) {
+        if !selection::recognizes(supersession_policy, vis, text, missing, &page.languages) {
             continue;
         }
-        if vis.evb_ocr_layer {
+        // Hidden text that OCR replaces must not keep its new words away. On a
+        // page that was not read whole, this also finds what the writer refuses.
+        if vis.evb_ocr_layer || vis.hidden_text || vis.uncertain.is_some() {
             repeat_hybrid.push(page.page_number);
         } else {
             fresh_hybrid.push(page.page_number);
@@ -1118,17 +1123,16 @@ fn run_existing_text_selection(
             .unwrap_or_default()
     };
 
-    if !repeat_hybrid.is_empty() {
-        if let Ok(increment) =
-            pdf.strip_evb_ocr_increment(&repeat_hybrid, strip_hidden_mode(supersession_policy))
-        {
-            if !increment.is_empty() {
-                if let Ok(repeat_boxes) =
-                    pdf.probe_painted_text_boxes(Some(&increment), &repeat_hybrid)
-                {
-                    text_boxes.extend(repeat_boxes);
-                }
-            }
+    let mut boxes_after_strip = |pages: &[u32]| -> Result<()> {
+        let increment =
+            pdf.strip_evb_ocr_increment(pages, strip_hidden_mode(supersession_policy))?;
+        text_boxes.extend(pdf.probe_painted_text_boxes(Some(&increment), pages)?);
+        Ok(())
+    };
+    if !repeat_hybrid.is_empty() && boxes_after_strip(&repeat_hybrid).is_err() {
+        // A page that cannot be stripped is skipped, without the others.
+        for &page in &repeat_hybrid {
+            let _ = boxes_after_strip(&[page]);
         }
     }
 
@@ -1137,6 +1141,7 @@ fn run_existing_text_selection(
         supersession_policy,
         visibility: visibility_map,
         texts,
+        unreadable,
         text_boxes,
     });
 

@@ -31,5 +31,5 @@ features = ["no-serde-warnings"]
 [dependencies.evb-pdf-reader]
 version = "0.1.5"
 git = "https://github.com/evb0110/evb-pdf-rs"
-rev = "acf0aa00b64cfb105683e001172a53c89f870822"
+rev = "e200df9be0318c2d942ce6f3d875548ce3c15ad7"
 optional = true
