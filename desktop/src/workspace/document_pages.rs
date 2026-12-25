@@ -62,7 +62,7 @@ impl SharedDocument {
     /// `finish_pages` and `set_edits` record one.
     #[cfg(test)]
     pub fn commit_moved(&mut self, map: PageMap, cx: &mut Context<Self>) {
-        self.advance_generation();
+        self.advance_generation(Some(&map));
         self.moved(Some(Arc::new(map)), None);
         cx.notify();
     }
@@ -77,7 +77,7 @@ impl SharedDocument {
         if let Some(edits) = &mut self.edits {
             edits.apply_pages_for_test(map.clone(), parsed);
         }
-        self.advance_generation();
+        self.advance_generation(Some(&map));
         self.moved(Some(Arc::new(map)), None);
         cx.notify();
     }
@@ -186,7 +186,7 @@ impl SharedDocument {
         .then(|| (edits.moved(), edits.moved_checkpoint()));
         self.adopt_projection(projection);
         if let Some((moved, checkpoint)) = movement {
-            self.advance_generation();
+            self.advance_generation(moved.as_deref());
             self.moved(moved, checkpoint);
         }
         session::log(
@@ -240,7 +240,8 @@ impl SharedDocument {
             let movement =
                 (!edits.same_page_order()).then(|| (edits.moved(), edits.moved_checkpoint()));
             self.adopt_projection(projection);
-            self.advance_generation();
+            let map = movement.as_ref().and_then(|(moved, _)| moved.as_deref());
+            self.advance_generation(map);
             if let Some((moved, checkpoint)) = movement {
                 self.moved(moved, checkpoint);
             }
