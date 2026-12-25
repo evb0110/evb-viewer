@@ -125,6 +125,24 @@ fn assert_settled(target: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The target at `path` that a record can still put a file back to. Asks the drive only when there are such
+/// records, and only for the folder that a link in `path` leads to.
+pub(crate) fn unsettled_target(path: &Path) -> Option<PathBuf> {
+    if unsettled().is_empty() {
+        return None;
+    }
+    if assert_settled(path).is_err() {
+        return Some(path.to_owned());
+    }
+    let resolved = fsio::resolve_destination(path).ok()?;
+    awaits_settling(&resolved).then_some(resolved)
+}
+
+/// The same for a path as `unsettled_target` answers it, without asking the drive.
+pub(crate) fn awaits_settling(target: &Path) -> bool {
+    assert_settled(target).is_err()
+}
+
 fn check_target(path: &Path, store: &Path) -> io::Result<()> {
     if !path.is_absolute() || guard::reserved_for_output(path, store)? || !super::supported(path) {
         return Err(fsio::invalid("Invalid output destination"));

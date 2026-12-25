@@ -16,7 +16,7 @@ pub(crate) use publication::{
     Kept,
     tests::{Cut, Interrupted},
 };
-pub(crate) use publication::{Recovered, left, recover};
+pub(crate) use publication::{Recovered, awaits_settling, left, recover, unsettled_target};
 
 use publication::{Destination, Part};
 use std::{io, path::Path};

@@ -1278,12 +1278,26 @@ impl Viewer {
             .readers
             .clone();
         let lease = self.owner().and_then(|owner| owner.read(cx).lease());
-        let task = cx
-            .background_executor()
-            .spawn(async move { Opened::open(path, edits, readers, lease) });
+        self.stop_awaiting();
+        let source = path.clone();
+        let task = cx.background_executor().spawn(async move {
+            // Asked first: the file can come back while the open fails.
+            let unsettled = crate::output::unsettled_target(&path);
+            (Opened::open(path, edits, readers, lease), unsettled)
+        });
         cx.spawn(async move |this, cx| {
-            let opened = task.await;
-            let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
+            let (opened, unsettled) = task.await;
+            let _ = this.update(cx, |viewer, cx| {
+                if id == viewer.next_document
+                    && matches!(&opened, Err(error) if error.code == "not-found")
+                    && let Some(target) = unsettled
+                    && !viewer.await_settling(target)
+                {
+                    viewer.start_open(source, cx);
+                    return;
+                }
+                viewer.opened(id, opened, cx)
+            });
         })
         .detach();
         cx.notify();

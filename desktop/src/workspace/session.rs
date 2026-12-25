@@ -2375,6 +2375,11 @@ async fn tell_late_exports(mut settled: UnboundedReceiver<Exports>, cx: &mut Asy
     while let Some(recovery) = settled.next().await {
         log_waiting_exports(&recovery);
         let notices = cx.update(|cx| {
+            for window in workspaces(cx) {
+                let _ = window.update(cx, |workspace, _, cx| workspace.open_settled(cx));
+            }
+            // The Recent list looked while the file was away.
+            retry_recent(cx);
             let settings = cx.global::<crate::shell::settings::Settings>();
             recovery.notices(&settings.active.strings)
         });

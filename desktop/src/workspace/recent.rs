@@ -657,9 +657,12 @@ impl Recent {
 }
 
 /// A stale availability hint is never a reason to forget a document.
-/// A protected file, an I/O error or a directory is not a missing file, nor is one whose disk is away.
+/// A protected file, an I/O error or a directory is not a missing file, nor is one whose disk is away or
+/// which an interrupted export still has to put back.
 pub(super) fn is_missing(path: &Path) -> bool {
-    fs::metadata(path).is_err_and(|error| fsio::is_missing(&error)) && volume_mounted(path)
+    // Asked first: the file can come back between the two answers.
+    crate::output::unsettled_target(path).is_none()
+        && fs::metadata(path).is_err_and(|error| fsio::is_missing(&error)) && volume_mounted(path)
 }
 
 pub(super) fn availability(path: &Path) -> Availability {
