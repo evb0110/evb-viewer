@@ -1,0 +1,11 @@
+desktop/Cargo.toml
+  ai_agent 149,151-157
+desktop/scroll_bench.sh
+  ai_agent 5,15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e4a1bd626eec29d4d3fc831405c38fc0c3b2a76f",
+  "prompts": {}
+}
