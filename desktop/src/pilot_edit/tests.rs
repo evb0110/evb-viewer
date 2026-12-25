@@ -3299,6 +3299,120 @@ fn undo_of_a_file_change_waits_for_a_worker_off_the_ui_thread() {
     assert!(edits.can_redo() && !edits.dirty());
 }
 
+/// A worker holds the directory for as long as a drive takes. The window thread draws, begins a Save and closes
+/// the document meanwhile.
+#[test]
+fn the_window_thread_never_waits_for_the_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let mut edits = with_file_entry(root.path());
+    let document = edits.document.clone();
+    let before = edits.projection();
+    let token = document.shown().token;
+    let held = document.hold();
+    let now = edits.projection();
+    assert_eq!(now.destination, before.destination);
+    assert_eq!(now.directory, before.directory);
+    assert_eq!(now.version, before.version);
+    let path = |working: Option<store::lease::ReadLease>| working.map(|lease| lease.path.clone());
+    let working = path(before.working);
+    assert!(working.is_some());
+    assert_eq!(path(now.working), working);
+    assert_eq!(path(edits.working()), working);
+    assert!(!edits.is_away());
+    assert_eq!(document.shown().token, token);
+    assert!(edits.begin_save(None, "", Arc::from([]), false).is_ok());
+    drop(held);
+    assert_eq!(path(edits.working()), working);
+}
+
+/// The last view closes while the first draft still waits for the drive. Whoever makes the directory then
+/// removes it.
+#[test]
+fn a_document_closed_during_its_first_draft_leaves_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source.pdf");
+    std::fs::write(&source, ORIGINAL).unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    let revision = engine::file_revision(&source).unwrap();
+    let mut held = edits.document.hold();
+    let (kept, unsettled) = edits.close(true).unwrap();
+    assert!(kept.is_empty() && unsettled.is_none());
+    ensure_directory(&mut held, &edits.document, &source, &revision).unwrap();
+    assert_eq!(store.document_ids().unwrap().len(), 1);
+    drop(held);
+    assert!(store.document_ids().unwrap().is_empty());
+    assert!(edits.projection().directory.is_none());
+}
+
+/// A Save whose outcome is not known closes without a look at the drive. The next start settles it: discarded
+/// work is gone and the replaced version stays beside the file, and work nobody discarded comes back.
+#[test]
+fn closing_after_an_unsettled_save_leaves_the_drive_to_the_next_start() {
+    use crate::store::{
+        drill::{Forced, testing},
+        reach::{self, drills},
+    };
+    use crate::workspace::checkpoint::{Checkpoints, holds_unsaved_work};
+    for discarded in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let mut edits = with_file_entry(root.path());
+        // In the first case the new bytes took the name, in the other one they did not.
+        let points: &[&str] = match discarded {
+            true => &["s4-exchange", "move-linked"],
+            false => &["s4-exchange", "s4-displaced"],
+        };
+        for point in points {
+            testing::on(point, || Err(std::io::Error::other(Forced)));
+        }
+        let failed = edits.save(None, "", &[]);
+        testing::clear();
+        assert_eq!(failed.unwrap_err().code, "publication");
+        let store = edits.document.store.clone().unwrap();
+        let id = edits.projection().directory.unwrap();
+        let file = edits.projection().destination;
+        let is_settled = || {
+            let manifest = store
+                .root()
+                .join("documents")
+                .join(&id)
+                .join("manifest.json");
+            let manifest = std::fs::read(manifest).unwrap();
+            store::manifest::decode_bytes(&manifest)
+                .unwrap()
+                .is_settled()
+        };
+        assert!(!is_settled());
+
+        let drive = drills::Dead::new(&file);
+        let (kept, unsettled) = edits.close(discarded).unwrap();
+        assert!(kept.is_empty());
+        assert_eq!(
+            unsettled.map(|it| it.file()),
+            discarded.then(|| file.clone())
+        );
+        drop(edits);
+        assert!(!is_settled());
+
+        let start = || Checkpoints::new(store.clone()).plan_claim().unwrap();
+        assert!(reach::is_silent(&file));
+        let offered = usize::from(!discarded);
+        assert_eq!(start().documents(), offered);
+        assert!(!is_settled());
+        drive.answer();
+        drills::next_start(&file);
+        let claim = start();
+        assert_eq!(claim.documents(), offered);
+        assert_eq!(holds_unsaved_work(store.root(), &id), !discarded);
+        assert_eq!(store.document_ids().unwrap().len(), offered);
+        assert_eq!(claim.kept_originals.len(), usize::from(discarded));
+        if discarded {
+            let kept = std::fs::read(&claim.kept_originals[0].kept).unwrap();
+            assert_eq!(kept, ORIGINAL);
+        }
+    }
+}
+
 /// An OCR result the store holds and the history does not yet: Undo would cross the wrong entry.
 #[test]
 fn undo_before_a_committed_result_is_recorded_can_be_tried_again() {

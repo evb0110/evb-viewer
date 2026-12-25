@@ -1291,10 +1291,16 @@ impl Viewer {
             .readers
             .clone();
         let lease = self.owner().and_then(|owner| owner.read(cx).lease());
+        #[cfg(test)]
+        let gate = readers.take_start_gate();
         let task = files::run(path.clone(), cx.background_executor(), move || {
             Opened::open(path, edits, readers, lease)
         });
         cx.spawn(async move |this, cx| {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             let opened = task.await;
             let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
         })

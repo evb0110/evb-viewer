@@ -50,6 +50,8 @@ pub(crate) struct Readers {
     entries: Arc<Mutex<Vec<Weak<Reader>>>>,
     #[cfg(test)]
     open_gates: Arc<Mutex<VecDeque<OpenGate>>>,
+    #[cfg(test)]
+    start_gates: Arc<Mutex<VecDeque<OpenGate>>>,
 }
 
 pub(super) struct Reader {
@@ -142,6 +144,19 @@ impl Readers {
         let (tx, rx) = futures::channel::oneshot::channel();
         self.open_gates.lock().unwrap().push_back(rx);
         tx
+    }
+
+    /// As `push_open_gate` for the next first open of a tab, which goes on when the sender goes.
+    #[cfg(test)]
+    pub(crate) fn push_start_gate(&self) -> futures::channel::oneshot::Sender<Result<(), Error>> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.start_gates.lock().unwrap().push_back(rx);
+        tx
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_start_gate(&self) -> Option<OpenGate> {
+        self.start_gates.lock().unwrap().pop_front()
     }
 
     #[cfg(test)]

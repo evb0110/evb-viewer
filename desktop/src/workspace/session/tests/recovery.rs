@@ -538,6 +538,83 @@ fn quit_ends_the_app_while_a_tab_waits_for_its_drive(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A restored tab whose file still opens holds unsaved work. Quit ends the app without it, and the next start
+/// brings the work back.
+#[gpui::test]
+fn quit_ends_the_app_while_recovered_work_still_opens(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("opening-quit");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let seeds = vec![disk.seed("Book.pdf", Some(written("Not saved")), cx)];
+        window::open(disk.options.clone(), seeds, None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+    let id = disk.store.document_ids().unwrap().pop().unwrap();
+    let gate = cx.read(|cx| cx.global::<Session>().readers.push_start_gate());
+    disk.restore(cx);
+    cx.read(|cx| {
+        let tabs = workspaces(cx)[0].read(cx).unwrap().agent_tabs().1;
+        let viewer = tabs[0].3.read(cx);
+        assert!(viewer.owner().is_some() && !viewer.has_document_or_cold());
+    });
+    cx.update(quit);
+    disk.settle(cx);
+    assert!(cx.read(|cx| workspaces(cx).is_empty()));
+    assert!(checkpoint::holds_unsaved_work(disk.store.root(), &id));
+    cx.update(cancel_quit);
+    drop(gate);
+    disk.settle(cx);
+
+    disk.restore(cx);
+    let expected = ("Book.pdf".to_owned(), Some("Not saved".to_owned()));
+    assert_eq!(disk.shown(cx), [[expected]]);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The drive goes silent after the document opened and before its first edit. The edit is stored without
+/// the drive, so nothing holds a Quit, and it comes back.
+#[gpui::test]
+fn an_edit_is_stored_while_the_drive_of_its_file_is_silent(cx: &mut TestAppContext) {
+    use crate::store::reach::drills;
+    let root = crate::store::testing::scratch("silent-draft");
+    let disk = Disk::open(&root, cx);
+    let shared = cx.update(|cx| {
+        let seed = disk.seed("Far.pdf", None, cx);
+        let shared = seed.tab.shared.clone().unwrap();
+        window::open(disk.options.clone(), vec![seed], None, cx);
+        shared
+    });
+    disk.settle(cx);
+    assert!(disk.store.document_ids().unwrap().is_empty());
+    let file = root.join("Far.pdf");
+    let drive = drills::Dead::new(&file);
+    let written = cx.update(|cx| {
+        let tab = workspaces(cx)[0].read(cx).unwrap().agent_tabs().1[0]
+            .0
+            .clone();
+        shared.update(cx, |shared, cx| {
+            shared.set_note(&tab, Some(written("Without the drive")), cx)
+        });
+        preserve(cx)
+    });
+    disk.settle(cx);
+    assert!(written.now_or_never().unwrap());
+    let id = disk.store.document_ids().unwrap().pop().unwrap();
+    assert!(checkpoint::holds_unsaved_work(disk.store.root(), &id));
+    drop(shared);
+    end(cx);
+    drive.answer();
+    drills::next_start(&file);
+
+    disk.restore(cx);
+    let expected = ("Far.pdf".to_owned(), Some("Without the drive".to_owned()));
+    assert_eq!(disk.shown(cx), [[expected]]);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// #3235: a picture that is still being placed comes back where it was, and a cancelled one does not.
 #[gpui::test]
 fn a_picture_being_placed_comes_back_where_it_was(cx: &mut TestAppContext) {
