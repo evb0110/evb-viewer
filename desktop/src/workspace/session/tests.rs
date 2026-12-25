@@ -11697,11 +11697,6 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
             let name = names.iter().find(|name| name.contains("meanwhile"));
             std::fs::write(folder.join(name.unwrap()), b"{").unwrap();
         }
-        let names = || {
-            let names = crate::store::fsio::list(&folder).unwrap();
-            names.into_iter().collect::<BTreeSet<_>>()
-        };
-        let before = names();
 
         // There is no engine here to read the pages.
         let mut restored = claim_reading(&checkpoints, &Waiting::default(), |_| {
@@ -11721,7 +11716,15 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
             }
             _ => {
                 assert!(recovered.expect(&case).is_err(), "{case}");
-                assert_eq!(names(), before, "{case}");
+                let mut names = crate::store::fsio::list(&folder).unwrap();
+                // A disk that shares blocks gives the document its private copy at the first edit.
+                names.retain(|name| name != "r1.pdf");
+                names.sort();
+                assert_eq!(
+                    names,
+                    ["drafts-meanwhile-1-r1.json", "manifest.json"],
+                    "{case}"
+                );
             }
         }
     }
