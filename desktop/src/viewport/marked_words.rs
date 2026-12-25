@@ -132,6 +132,12 @@ impl AllWords {
         self.unread.len() as u32
     }
 
+    /// The marks whose words are here or still to read.
+    pub(super) fn marks(&self) -> usize {
+        let unread = self.unread.values().map(|(_, marks)| marks.len());
+        self.found.len() + unread.sum::<usize>()
+    }
+
     /// Reads the words that are missing. `progress` gets the number of pages read.
     pub(super) fn read(
         &mut self,

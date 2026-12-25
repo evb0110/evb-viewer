@@ -1,14 +1,16 @@
 //! Annotations (`createDocumentAgentAnnotations.ts` and its note actions): the live annotations of the
 //! shared history as stable-keyed summaries, and their edits through the same history calls the
 //! annotation tools make, each one undoable command of the shared document.
-use super::{Run, Viewer, later};
+use super::{super::marked_words::AllWords, Run, Viewer, later};
 use crate::{
     history::annotations::{Entity, Kind},
+    jobs::Stop,
     pilot_edit::{NoteDraft, PilotEdit, geometry, kinds},
     shell::commands::Action,
 };
 use gpui::{Context, Window};
 use serde_json::{Map, Value, json};
+use std::time::Duration;
 
 fn string<'a>(input: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     input
@@ -176,7 +178,23 @@ fn text_of(entity: &Entity) -> &str {
         .unwrap_or_default()
 }
 
-/// `normalizeAgentAnnotationComment`.
+/// How long a list waits for the words of marks on pages that are not on the screen.
+const WORDS_LIMIT: Duration = Duration::from_secs(20);
+
+/// Puts the marked words into the summaries of `reply[key]`, and says whether every mark has them.
+fn add_marked_words(reply: &mut Value, key: &str, marks: usize, words: &AllWords) {
+    let mut read = 0;
+    for item in reply[key].as_array_mut().into_iter().flatten() {
+        let id = item["id"].as_str().unwrap_or_default();
+        if let Some(Some(text)) = words.found.get(id) {
+            item["previewText"] = text.as_str().into();
+            read += 1;
+        }
+    }
+    reply["previewTextComplete"] = (read == marks).into();
+}
+
+/// `normalizeAgentAnnotationComment`. The marked words are the caller's to add.
 fn summary(entity: &Entity) -> Value {
     let field = |key: &str| entity.fields.get(key).cloned().unwrap_or(Value::Null);
     let id = &entity.identity.id;
@@ -279,7 +297,48 @@ impl Viewer {
         self.agent_edits()
             .ok()
             .and_then(|edits| edits.get(id))
-            .map_or(Value::Null, summary)
+            .map_or(Value::Null, |entity| self.agent_comment(entity))
+    }
+
+    /// The summary of one annotation, with its marked words if they are already read.
+    fn agent_comment(&self, entity: &Entity) -> Value {
+        let id = entity.identity.id.as_str();
+        let mut words = self.words_of(&[id].into()).found;
+        let mut comment = summary(entity);
+        comment["previewText"] = words.remove(id).flatten().into();
+        comment
+    }
+
+    /// Answers with a list of summaries once the words of its marks are read. Marks on pages that
+    /// cannot be read in time keep no words, and the answer says so.
+    fn agent_list(&self, mut reply: Value, key: &'static str, cx: &mut Context<Self>) -> Run {
+        let items = reply[key].as_array().into_iter().flatten();
+        let ids = items.filter_map(|item| item["id"].as_str());
+        let mut words = self.words_of(&ids.collect());
+        let marks = words.marks();
+        let Some(document) = self.document.as_ref().filter(|_| words.pages_to_read() > 0) else {
+            add_marked_words(&mut reply, key, marks, &words);
+            return Run::Done(reply);
+        };
+        let (grant, revision) = (document.grant.clone(), document.revision.to_string());
+        let (answer, wait) = later(Duration::from_secs(60));
+        let stop = Stop::default();
+        let (executor, late) = (cx.background_executor().clone(), stop.clone());
+        let limit = executor.timer(WORDS_LIMIT);
+        executor
+            .spawn(async move {
+                limit.await;
+                late.stop();
+            })
+            .detach();
+        executor
+            .spawn(async move {
+                words.read(grant, revision, &stop, &|_| {});
+                add_marked_words(&mut reply, key, marks, &words);
+                answer.send(Ok(reply));
+            })
+            .detach();
+        Run::Wait(wait)
     }
 
     fn agent_inventory(&self, uri: Value, key: &str, items: Vec<Value>, cx: &gpui::App) -> Value {
@@ -345,7 +404,8 @@ impl Viewer {
         match id {
             "annotation.list" => {
                 let items = self.agent_edits()?.live().map(summary).collect();
-                done(self.agent_inventory(uri("annotations"), "annotations", items, cx))
+                let reply = self.agent_inventory(uri("annotations"), "annotations", items, cx);
+                Ok(self.agent_list(reply, "annotations", cx))
             }
             "annotation.list_notes" => {
                 let open = self.editor.note_draft(cx);
@@ -372,12 +432,13 @@ impl Viewer {
                         note
                     })
                     .collect();
-                done(self.agent_inventory(uri("notes"), "notes", notes, cx))
+                let reply = self.agent_inventory(uri("notes"), "notes", notes, cx);
+                Ok(self.agent_list(reply, "notes", cx))
             }
             "annotation.focus" => {
                 let entity = self.agent_find(input)?;
                 self.focus_note(&entity.identity.id, window, cx);
-                done(json!({"comment": summary(&entity)}))
+                done(json!({"comment": self.agent_comment(&entity)}))
             }
             "annotation.open_note" => {
                 let entity = self.agent_find(input)?;
@@ -391,7 +452,7 @@ impl Viewer {
                         self.tab.id
                     ));
                 }
-                done(json!({"comment": summary(&entity)}))
+                done(json!({"comment": self.agent_comment(&entity)}))
             }
             "annotation.update_note" => {
                 let entity = self.agent_find(input)?;
@@ -421,7 +482,7 @@ impl Viewer {
                     .and_then(|doc| doc.pages.get(draft.page() - 1).copied())
                     .ok_or("The annotation's page is not in the document.")?;
                 let shape = self.agent_edits()?.prepare_note(draft, page);
-                let (answer, wait) = later(std::time::Duration::from_secs(60));
+                let (answer, wait) = later(Duration::from_secs(60));
                 let task = cx.background_executor().spawn(async move { shape() });
                 cx.spawn(async move |this, cx| {
                     let prepared = task.await;

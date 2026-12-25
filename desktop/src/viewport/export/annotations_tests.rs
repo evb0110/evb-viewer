@@ -280,3 +280,74 @@ fn the_button_waits_for_an_annotation_that_says_something(cx: &mut gpui::TestApp
     cx.update(|_, cx| assert!(!view.read(cx).controls.menu_open(cx)));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui::test]
+fn the_assistant_and_the_copy_of_a_mark_get_the_marked_words(cx: &mut gpui::TestAppContext) {
+    use crate::viewport::agent::Run;
+    let (dir, view, cx) = editable_tab("assistant-marked-words", cx);
+    cx.executor().allow_parking();
+    let words = |reply: &serde_json::Value, key: &str| {
+        let mut words: Vec<_> = reply[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["id"].as_str().unwrap().to_owned(),
+                    item["previewText"].as_str().map(str::to_owned),
+                )
+            })
+            .collect();
+        words.sort();
+        words
+    };
+    let row = |id: &str, words: Option<&str>| (id.to_owned(), words.map(str::to_owned));
+    let mut wait = cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            show_two_highlights(viewer, window, cx);
+            let input = serde_json::Map::new();
+            let mut list = |viewer: &mut Viewer, action: &str, cx: &mut Context<Viewer>| {
+                viewer
+                    .agent_action(action, &input, false, window, cx)
+                    .unwrap()
+            };
+            let Run::Done(reply) = list(viewer, "annotation.list", cx) else {
+                panic!("the page is on the screen");
+            };
+            let both = [row("bare", Some("😀")), row("noted", Some("A😀"))];
+            assert_eq!(words(&reply, "annotations"), both);
+            assert_eq!(reply["previewTextComplete"], true);
+            let Run::Done(reply) = list(viewer, "annotation.list_notes", cx) else {
+                panic!("the page is on the screen");
+            };
+            assert_eq!(words(&reply, "notes"), [row("noted", Some("A😀"))]);
+
+            // The page's menu copies the note, or the words of a mark without one.
+            assert_eq!(
+                viewer.annotation_copy_text(&mark("noted", "Check", 0.15)),
+                "Check"
+            );
+            assert_eq!(viewer.annotation_copy_text(&mark("bare", "", 0.18)), "😀");
+
+            // A page away from the screen that cannot be read.
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            let mut far = mark("far away", "", 0.15);
+            far.page_index = 1;
+            edits
+                .import(vec![mark("bare", "", 0.18), far], "rev-1")
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+            let Run::Wait(wait) = list(viewer, "annotation.list", cx) else {
+                panic!("the other page must be read first");
+            };
+            wait
+        })
+    });
+    cx.run_until_parked();
+    let reply = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
+    let words = words(&reply, "annotations");
+    assert!(words.contains(&row("bare", Some("😀"))), "{words:?}");
+    assert!(words.contains(&row("far away", None)), "{words:?}");
+    assert_eq!(reply["previewTextComplete"], false);
+    let _ = std::fs::remove_dir_all(dir);
+}

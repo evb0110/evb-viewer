@@ -181,20 +181,6 @@ fn annotation_delete_key(entity: &Entity) -> &'static str {
     }
 }
 
-fn annotation_copy_text(entity: &Entity) -> String {
-    let key = match entity.kind {
-        Kind::TextBox => "text",
-        _ => "contents",
-    };
-    entity
-        .fields
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
-}
-
 fn annotation_color(entity: &Entity) -> Option<String> {
     let raw = if entity.kind == Kind::Shape {
         entity
@@ -230,6 +216,21 @@ fn link_label(target: &LinkTarget, strings: &Strings) -> String {
 }
 
 impl Viewer {
+    /// The note of an annotation, or the words that a mark without a note stands on.
+    pub(super) fn annotation_copy_text(&self, entity: &Entity) -> String {
+        let key = match entity.kind {
+            Kind::TextBox => "text",
+            _ => "contents",
+        };
+        let text = entity.fields.get(key).and_then(Value::as_str);
+        let text = text.unwrap_or_default().trim();
+        if !text.is_empty() {
+            return text.to_owned();
+        }
+        let words = self.words_of(&[entity.identity.id.as_str()].into()).found;
+        words.into_values().flatten().next().unwrap_or_default()
+    }
+
     /// Right-click on the document canvas at `position` (C3, handoff 7).
     ///
     /// Samples `point_hit(position)` once, captures every target (`page`,
@@ -326,7 +327,7 @@ impl Viewer {
                 );
             }
             if !is_image {
-                let copy_text = annotation_copy_text(&entity);
+                let copy_text = self.annotation_copy_text(&entity);
                 let disabled = copy_text.is_empty();
                 entries.push(
                     ui::MenuItem::new(
