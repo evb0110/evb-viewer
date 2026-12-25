@@ -325,6 +325,7 @@ function Invoke-VisibleSetup($arguments, $text, $picture, $button = 1, $expected
     $null = $process.Handle
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $found = $null
+    $before = ''
     while (-not $found -and -not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 180) {
         Start-Sleep -Milliseconds 500
         $process.Refresh()
@@ -332,6 +333,9 @@ function Invoke-VisibleSetup($arguments, $text, $picture, $button = 1, $expected
         if ($window -eq 0) { continue }
         $texts = [Windows]::Texts($window)
         $found = $texts.Values | Where-Object { $_.Contains($text) } | Select-Object -First 1
+        # A page can still be without its texts, while the button already works.
+        $now = $texts.Values -join ' | '
+        if (-not $found -and $now -ne $before) { $before = $now; continue }
         # The last page has a checkbox to start the app. Its button would end setup.
         $last = $texts.Values | Where-Object { $_ -match '^&?Run EVB Viewer' }
         if ($last -and -not $found) { break }

@@ -391,8 +391,9 @@
 
 !macro evbClearFunctions UN
   ; Returns "true" if the app runs, and "proxy" if a program starts an MCP proxy again
-  ; as soon as it is ended. The last one has then just been ended: setup moves the
-  ; folder at once, before the next one is there. Another program, for example an assistant, can keep
+  ; as soon as it is ended. Its program is then held open, so that Windows starts no
+  ; other one, until the last one is gone: setup moves the folder at once, before the
+  ; next one is there. Another program, for example an assistant, can keep
   ; an MCP proxy running: the program of the app with one argument, and without a window
   ; or a document. The user cannot close it, so it is ended here, but only if nothing
   ; else of this name runs. desktop/src/assistant/proxy.rs knows the same two arguments.
@@ -410,6 +411,7 @@
     Push $8
     Push $9
 
+    StrCpy $evbHold ""
     StrCpy $0 0
     ${Do}
       StrCpy $7 "false"
@@ -456,6 +458,7 @@
             StrCpy $evbFound $8
           !endif
           ${if} $8 == "true"
+            StrCpy $evbProxy $6
             StrCpy $8 "false"
             StrCpy $6 ""
             System::Alloc 65536
@@ -522,13 +525,27 @@
         ${ExitDo}
       ${endIf}
       ; The program that wants the proxy can start it again.
-      ${if} $0 >= 3
-        StrCpy $7 "proxy"
+      ${if} $0 >= 6
         ${ExitDo}
+      ${endIf}
+      ${if} $0 >= 3
+      ${andIf} $evbHold == ""
+        ; To read, shared with nobody. A virus scanner can have it open for a moment.
+        System::Call 'kernel32::CreateFile(t "$evbProxy", i 0x80000000, i 0, p 0, i 3, i 0, p 0) p .r5'
+        ${if} $5 != -1
+          StrCpy $evbHold $5
+        ${endIf}
       ${endIf}
       Sleep 200
     ${Loop}
 
+    ${if} $7 == "false"
+    ${andIf} $0 >= 3
+      StrCpy $7 "proxy"
+    ${endIf}
+    ${if} $evbHold != ""
+      System::Call 'kernel32::CloseHandle(p $evbHold)'
+    ${endIf}
     StrCpy $0 $7
     Pop $9
     Pop $8
@@ -881,6 +898,8 @@
   !insertmacro evbElsewhereTexts
   !insertmacro evbNotUpdatedTexts
   Var evbFlushed
+  Var evbHold
+  Var evbProxy
   Var evbClearFrom
   Var evbClearHome
   Var evbClearFirst

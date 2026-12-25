@@ -789,7 +789,11 @@ test('setup ends only an MCP proxy of its own app, and only when nothing else ru
             '${if} $7 == "false"',
             'TerminateProcess(p r5, i 0)',
             // It never looks for ever.
-            '${if} $0 >= 3\n        StrCpy $7 "proxy"',
+            '${if} $0 >= 6\n        ${ExitDo}',
+            // Windows starts no program that is open without sharing. It is let go last.
+            'CreateFile(t "$evbProxy", i 0x80000000, i 0,',
+            '${andIf} $0 >= 3\n      StrCpy $7 "proxy"',
+            'CloseHandle(p $evbHold)',
         ]);
         assert.equal(running.split('TerminateProcess').length, 2);
         // Only an uninstaller stops for a proxy that starts again and again.
