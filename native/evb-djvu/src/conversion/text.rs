@@ -18,7 +18,7 @@ pub struct SourceText {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct SourceLine {
     pub words: Vec<SourceWord>,
-    /// Degrees counterclockwise, for a line that runs up or down the page.
+    /// Degrees counterclockwise, for a line that does not run from left to right.
     pub angle: Option<f64>,
 }
 
@@ -80,15 +80,8 @@ fn stands([left, top, right, bottom]: [f64; 4], text: &str) -> bool {
     text.chars().nth(2).is_some() && bottom - top > 1.5 * (right - left)
 }
 
-/// The zone's box on the displayed page, turned with it and kept inside it.
-fn shown(raw: [f64; 4], [w, h]: [f64; 2], rotation: u16) -> [f64; 4] {
-    let [l, b, r, t] = raw;
-    let ([l, b, r, t], [w, h]) = match rotation {
-        90 => ([h - t, l, h - b, r], [h, w]),
-        180 => ([w - r, h - t, w - l, h - b], [w, h]),
-        270 => ([b, w - r, t, w - l], [h, w]),
-        _ => ([l, b, r, t], [w, h]),
-    };
+/// The zone's box on the page as it is stored, from its top left and kept inside it.
+fn placed([l, b, r, t]: [f64; 4], [w, h]: [f64; 2]) -> [f64; 4] {
     let inside = |low: f64, high: f64, size: f64| {
         let low = low.clamp(0.0, (size - 1.0).max(0.0));
         (low, high.clamp(low + 1.0, size.max(low + 1.0)))
@@ -97,10 +90,22 @@ fn shown(raw: [f64; 4], [w, h]: [f64; 2], rotation: u16) -> [f64; 4] {
     [left, top, right, bottom]
 }
 
-/// The words of one row, each over its letters' share of the row's box.
-fn words(row: &str, [left, top, right, bottom]: [f64; 4]) -> Vec<SourceWord> {
+/// A box of the stored page of size `[w, h]` on the displayed page, which is turned
+/// counterclockwise.
+fn shown([l, t, r, b]: [f64; 4], [w, h]: [f64; 2], rotation: u16) -> [f64; 4] {
+    match rotation {
+        90 => [t, w - r, b, w - l],
+        180 => [w - r, h - b, w - l, h - t],
+        270 => [h - b, l, h - t, r],
+        _ => [l, t, r, b],
+    }
+}
+
+/// The words of one row, each over its letters' share of the row's box. A row that stands runs
+/// up the stored page, or down it when `down`.
+fn words(row: &str, [left, top, right, bottom]: [f64; 4], down: bool) -> Vec<SourceWord> {
     let letters = row.chars().count().max(1) as f64;
-    let upwards = stands([left, top, right, bottom], row);
+    let standing = stands([left, top, right, bottom], row);
     // One word of the other direction does not turn the line. The writer of the layer decides alike.
     let all = row.split_whitespace().count();
     let turned = row.split_whitespace().filter(|word| right_to_left(word));
@@ -118,9 +123,13 @@ fn words(row: &str, [left, top, right, bottom]: [f64; 4]) -> Vec<SourceWord> {
         if let Some(previous) = out.last_mut() {
             previous.space_after = true;
         }
-        let rect = if upwards {
+        let rect = if standing {
             let height = bottom - top;
-            [left, bottom - end * height, right, bottom - start * height]
+            if down {
+                [left, top + start * height, right, top + end * height]
+            } else {
+                [left, bottom - end * height, right, bottom - start * height]
+            }
         } else {
             let (start, end) = if mirrored {
                 (1.0 - end, 1.0 - start)
@@ -139,7 +148,8 @@ fn words(row: &str, [left, top, right, bottom]: [f64; 4]) -> Vec<SourceWord> {
     out
 }
 
-fn angle(words: &[SourceWord]) -> Option<f64> {
+/// Degrees counterclockwise at which the line runs on the stored page.
+fn angle(words: &[SourceWord], down: bool) -> u16 {
     let long = words.iter().filter(|w| w.text.chars().nth(2).is_some());
     let (all, standing) = long.fold((0, 0), |(all, standing), word| {
         (
@@ -148,20 +158,29 @@ fn angle(words: &[SourceWord]) -> Option<f64> {
         )
     });
     if standing * 2 <= all {
-        return None;
+        return 0;
     }
-    let (first, last) = (words.first()?.rect, words.last()?.rect);
-    Some(if first[1] < last[1] { -90.0 } else { 90.0 })
+    let (first, last) = (words[0].rect[1], words[words.len() - 1].rect[1]);
+    if first < last || (first == last && down) {
+        270
+    } else {
+        90
+    }
 }
 
+/// Words and lines are told apart on the stored page, where the text's boxes were made. Each word
+/// and the line's direction then turn with the page.
 fn lines(page: &PageText, rotation: u16) -> Vec<SourceLine> {
     let size = [f64::from(page.page_width), f64::from(page.page_height)];
+    // The box of a standing line does not say whether it runs up or down. Up is usual, but on a page
+    // turned by 90 degrees that would show it upside down.
+    let down = rotation == 90;
     let mut lines: Vec<Vec<SourceWord>> = Vec::new();
     let mut open = None;
     let mut read = 0;
     for zone in &page.zones {
         let raw = [zone.xmin, zone.ymin, zone.xmax, zone.ymax].map(|v| v as f64);
-        let rect = shown(raw, size, rotation);
+        let rect = placed(raw, size);
         let same_line = open == Some(zone.line_id);
         if zone.kind == "char" {
             // Letters say nothing of the spaces between them. The page's text does.
@@ -195,7 +214,8 @@ fn lines(page: &PageText, rotation: u16) -> Vec<SourceLine> {
         let height = (bottom - top) / rows.len().max(1) as f64;
         for (index, row) in rows.iter().enumerate() {
             let top = top + index as f64 * height;
-            let words = words(row.trim(), [left, top, right, (top + height).min(bottom)]);
+            let row_box = [left, top, right, (top + height).min(bottom)];
+            let words = words(row.trim(), row_box, down);
             match lines.last_mut().filter(|_| same_line && index == 0) {
                 Some(line) => {
                     if let Some(previous) = line.last_mut() {
@@ -212,9 +232,16 @@ fn lines(page: &PageText, rotation: u16) -> Vec<SourceLine> {
     }
     lines
         .into_iter()
-        .map(|words| SourceLine {
-            angle: angle(&words),
-            words,
+        .map(|mut words| {
+            let angle = match (angle(&words, down) + rotation) % 360 {
+                0 => None,
+                270 => Some(-90.0),
+                turned => Some(f64::from(turned)),
+            };
+            for word in &mut words {
+                word.rect = shown(word.rect, size, rotation);
+            }
+            SourceLine { words, angle }
         })
         .collect()
 }
@@ -281,11 +308,89 @@ mod tests {
                 lines[0].angle,
                 match rotation {
                     90 => Some(90.0),
+                    180 => Some(180.0),
                     270 => Some(-90.0),
                     _ => None,
                 },
                 "{rotation}"
             );
+        }
+    }
+
+    #[test]
+    fn a_line_without_words_is_split_before_it_turns_with_the_page() {
+        let latin = page("old map", &[("line", 1, "old map", [100, 500, 800, 520])]);
+        let hebrew = page("אבג דהו", &[("line", 1, "אבג דהו", [100, 500, 800, 520])]);
+        for (rotation, angle, left, right) in [
+            (
+                0,
+                None,
+                [100.0, 80.0, 400.0, 100.0],
+                [500.0, 80.0, 800.0, 100.0],
+            ),
+            (
+                90,
+                Some(90.0),
+                [80.0, 600.0, 100.0, 900.0],
+                [80.0, 200.0, 100.0, 500.0],
+            ),
+            (
+                180,
+                Some(180.0),
+                [600.0, 500.0, 900.0, 520.0],
+                [200.0, 500.0, 500.0, 520.0],
+            ),
+            (
+                270,
+                Some(-90.0),
+                [500.0, 100.0, 520.0, 400.0],
+                [500.0, 500.0, 520.0, 800.0],
+            ),
+        ] {
+            for (page, places) in [(&latin, [left, right]), (&hebrew, [right, left])] {
+                let lines = lines(page, rotation);
+                assert_eq!(lines.len(), 1);
+                assert_eq!(lines[0].angle, angle, "{rotation}");
+                let rects: Vec<_> = lines[0].words.iter().map(|word| word.rect).collect();
+                for (rect, place) in rects.iter().flatten().zip(places.iter().flatten()) {
+                    assert!((rect - place).abs() < 1e-6, "{rotation}: {rects:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_paragraph_is_split_into_lines_before_it_turns_with_the_page() {
+        let text = "one two\nsix ten";
+        let page = page(text, &[("paragraph", 0, text, [0, 0, 700, 200])]);
+        for (rotation, first_of_second_line) in [
+            (0, [0.0, 500.0, 300.0, 600.0]),
+            (90, [500.0, 700.0, 600.0, 1000.0]),
+            (180, [700.0, 0.0, 1000.0, 100.0]),
+            (270, [0.0, 0.0, 100.0, 300.0]),
+        ] {
+            let lines = lines(&page, rotation);
+            assert_eq!(read_back(&lines), ["one two", "six ten"]);
+            for (at, place) in lines[1].words[0].rect.iter().zip(first_of_second_line) {
+                assert!((at - place).abs() < 1e-6, "{rotation}: {:?}", lines[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_standing_line_runs_up_and_reads_upright_on_a_page_turned_on_its_side() {
+        let page = page("old map", &[("line", 1, "old map", [500, 100, 520, 450])]);
+        for (rotation, angle, first) in [
+            (0, Some(90.0), [500.0, 350.0, 520.0, 500.0]),
+            (90, None, [150.0, 480.0, 300.0, 500.0]),
+            (180, Some(-90.0), [480.0, 100.0, 500.0, 250.0]),
+            (270, None, [100.0, 500.0, 250.0, 520.0]),
+        ] {
+            let lines = lines(&page, rotation);
+            assert_eq!(lines[0].angle, angle, "{rotation}");
+            for (at, place) in lines[0].words[0].rect.iter().zip(first) {
+                assert!((at - place).abs() < 1e-6, "{rotation}: {:?}", lines[0]);
+            }
         }
     }
 
