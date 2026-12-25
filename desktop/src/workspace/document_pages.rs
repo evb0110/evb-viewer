@@ -1061,6 +1061,7 @@ mod draft_receipts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::AppContext as _;
 
     fn step(document: &mut SharedDocument, map: PageMap, key: u64, by_agent: bool) {
         let read = document.generation;

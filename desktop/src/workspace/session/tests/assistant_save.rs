@@ -120,7 +120,7 @@ impl Case<'_> {
     /// Runs the UI steps of `call` until it answers, or until the question shows.
     fn drive(&mut self, call: &mut Call, stop_at_question: bool) -> Option<Answer> {
         for _ in 0..1000 {
-            while let Ok(Some(job)) = call.jobs.try_next() {
+            while let Ok(job) = call.jobs.try_recv() {
                 self.cx.update(|_, cx| job(cx));
             }
             self.cx.run_until_parked();
