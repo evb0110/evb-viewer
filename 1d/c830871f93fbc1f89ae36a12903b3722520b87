@@ -1,0 +1,72 @@
+packages/i18n-app/messages/ru.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2702-2703
+desktop/vendor/gpui_platform_windows/src/events.rs
+  ai_agent 1620-1621
+desktop/scripts/notices.test.mjs
+  s_451c95bed59f39::t_08ae44ef97a019 55,89
+desktop/Cargo.toml
+  s_451c95bed59f39::t_d3e2bc0cc48c98 8,18-19
+desktop/src/application/graphics.rs
+  s_451c95bed59f39::t_08ae44ef97a019 1-169
+desktop/src/probe/teardown.rs
+  s_451c95bed59f39::t_08ae44ef97a019 84-91,120-121,131
+  s_451c95bed59f39::t_9780822a349022 23,142-167,173-184
+  ai_agent 168-172
+packages/i18n-app/messages/fr.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2673-2674
+desktop/vendor/gpui_platform_linux/README.md
+  ai_agent 55-58
+desktop/scripts/notices.mjs
+  s_451c95bed59f39::t_08ae44ef97a019 23
+packages/i18n-app/messages/de.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2691-2692
+packages/i18n-app/messages/nl.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2656-2657
+desktop/vendor/gpui_platform_windows/README.md
+  ai_agent 42-43
+desktop/src/application.rs
+  s_451c95bed59f39::t_9780822a349022 52-54
+  s_451c95bed59f39::t_08ae44ef97a019 8-10,645-646,751-752
+packages/i18n-app/messages/ptBr.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2654-2655
+desktop/vendor/gpui_renderer_d3d11/README.md
+  ai_agent 1-19
+scripts/ci/desktop-cargo-cache.mjs
+  s_451c95bed59f39::t_08ae44ef97a019 59
+desktop/vendor/gpui_renderer_d3d11/src/directx_renderer.rs
+  ai_agent 171
+packages/i18n-app/messages/en.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2604-2605
+desktop/src/application/shutdown.rs
+  s_451c95bed59f39::t_9780822a349022 498-499
+desktop/vendor/gpui_renderer_d3d11/src/directx_devices.rs
+  ai_agent 45-46,51,56-57,76,114,126
+desktop/vendor/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
+  ai_agent 19,72-74,86-87,89-93,95
+desktop/vendor/gpui_platform_windows/src/gpui_platform_windows.rs
+  ai_agent 41-43
+packages/i18n-app/messages/pt.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2659-2660
+packages/i18n-app/messages/it.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2655-2656
+desktop/src/workspace/session.rs
+  s_451c95bed59f39::t_08ae44ef97a019 1143-1152
+packages/i18n-app/messages/es.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2640-2641
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "1dc830871f93fbc1f89ae36a12903b3722520b87",
+  "prompts": {},
+  "sessions": {
+    "s_451c95bed59f39": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4e8e8bc1-d415-420b-9090-f54545fab618",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
