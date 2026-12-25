@@ -12,6 +12,7 @@ import { parseMacUpdaterFileEntries } from '../../scripts/release/notarize-macos
 import { macBundleInfo, macDmgOptions, selectDeveloperId, stageLegacyLauncher } from './package-macos.mjs';
 import { nativeInstallerNames } from '../../scripts/release/nativeArtifacts.ts';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
+import { polkitPolicy } from './deb/polkit-policy.mjs';
 import { linuxFloor, linuxMimeTypes, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
 import { findRejectedWindowsDlls } from './windows-dll-policy.mjs';
@@ -73,7 +74,8 @@ test('Next releases keep a separate install, updater and profile on every target
         assert.equal(plan.packageName, 'evb-viewer-next');
         assert.equal(plan.prefix, 'EVB-Viewer-Next');
         assert.equal(plan.expected.distribution, 'direct');
-        assert.equal(plan.expected.rehearsal, platform !== 'linux');
+        assert.equal(plan.expected.rehearsal, true);
+        assert.equal(plan.helper, platform === 'win32' ? 'evb-update-launcher' : 'evb-update-helper');
         assert.equal(plan.files[0][1], plan.executable + plan.extension);
     }
     const info = macBundleInfo(rehearsal('darwin', 'arm64'), shipping);
@@ -241,7 +243,11 @@ test('EVB Viewer opens the file types of the Electron app under the same names',
         extensions,
     );
     assert.match(setup, /\$\{if\} \$R0 < 17134/u);
-    assert.doesNotMatch(setup, /WriteRegStr .*CombineToPdf/u);
+    // The Explorer command keeps the Electron setup's key, so an update replaces it.
+    const electron = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
+    const key = setup.match(/^!define EVB_COMBINE_KEY "(.+)"$/mu)[1];
+    assert.ok(electron.includes(`WriteRegStr HKCU "${key}" ""`));
+    assert.match(setup, /\{EVB_COMBINE_KEY\}\\command" "" '"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}" --combine "%1"'/u);
 });
 
 test('a signed EVB Viewer comes only from the protected stable workflow', () => {
@@ -275,6 +281,38 @@ test('a signed EVB Viewer comes only from the protected stable workflow', () => 
     assert.throws(() => stable({ version, unsigned: true }));
     assert.throws(() => requireSigningRunner(hosted, 'Windows', 'nightly', '0.1.638-nightly.20261225.1'));
     assert.throws(() => rehearsal('win32', 'x64', { unsigned: true }));
+});
+
+test('a private feed drill never shares a version or a build with a release', () => {
+    const stable = (patch) => packagePlan({ identity: 'stable', platform: 'win32', arch: 'x64', env: {}, ...patch });
+    const drill = { version: '0.1.60001', unsigned: true, drill: true };
+    for (const [platform, arch] of targets) {
+        const plan = stable({ ...drill, platform, arch });
+        assert.equal(plan.expected.rehearsal, true);
+        assert.equal(plan.expected.distribution, 'stable');
+        // A drill binary does not fit into a release package, nor the reverse.
+        const release = stable({ version: '0.1.638', unsigned: true, platform, arch });
+        const info = { ...release.expected, version: plan.version, binary: 'evb-viewer-next', fixture: false, debug: false };
+        assert.throws(() => verifyBuild(plan, 'evb-viewer-next', info), /compiled rehearsal/u);
+    }
+    for (const patch of [
+        { ...drill, drill: false },
+        { ...drill, unsigned: false },
+        { ...drill, version: '0.1.638' },
+        { ...drill, version: '0.1.65536' },
+        { ...drill, identity: 'next' },
+    ]) {
+        assert.throws(() => stable(patch));
+    }
+    const hosted = {
+        ...env,
+        RUNNER_OS: 'Windows',
+        EVB_RELEASE_CHANNEL: 'stable',
+        EVB_RELEASE_DESKTOP: 'native',
+        EVB_NATIVE_DRILL: 'false',
+        EVB_RELEASE_VERSION: drill.version,
+    };
+    assert.throws(() => requireSigningRunner(hosted, 'Windows', 'stable', drill.version));
 });
 
 test('compiled identity is checked independently for viewer and helper', () => {
@@ -325,6 +363,49 @@ test('Linux checks the newest glibc import of the entire payload numerically', (
     assert.throws(() => linuxFloor('GLIBC_2.35.1', false));
     assert.throws(() => linuxFloor('GLIBC_2.35 GLIBC_2.36', false));
     assert.throws(() => linuxFloor('GLIBC_PRIVATE', true));
+});
+
+test('the Linux password dialog allows one program of the package and nothing without a password', () => {
+    for (const [plan, appId, program] of [
+        [rehearsal('linux', 'x64'), 'com.evb.viewer.next', '/opt/EVB Viewer Next/evb-update-helper'],
+        [
+            packagePlan({ identity: 'stable', unsigned: true, platform: 'linux', arch: 'arm64', version: '0.1.638', env: {} }),
+            'com.evb.viewer',
+            '/opt/EVB Viewer/evb-update-helper',
+        ],
+    ]) {
+        const { path: file, helper, text } = polkitPolicy(plan);
+        assert.equal(file, `/usr/share/polkit-1/actions/${appId}.update.policy`);
+        assert.equal(helper, program);
+        assert.deepEqual(
+            [...text.matchAll(/<action id="([^"]+)">/gu)].map(([, id]) => id),
+            [`${appId}.update`],
+        );
+        assert.deepEqual(
+            [...text.matchAll(/<allow_\w+>(\w+)</gu)].map(([, answer]) => answer),
+            Array(3).fill('auth_admin'),
+        );
+        assert.deepEqual(
+            [...text.matchAll(/<annotate key="[^"]*\.(\w+)">([^<]+)</gu)].map(([, key, value]) => [key, value]),
+            [
+                ['path', program],
+                ['argv1', '--install'],
+            ],
+        );
+        const messages = [...text.matchAll(/<message(?: xml:lang="(\w+)")?>([^<]+)</gu)];
+        assert.deepEqual(messages.map(([, language]) => language ?? 'en').sort(), [
+            'de',
+            'en',
+            'es',
+            'fr',
+            'it',
+            'nl',
+            'pt',
+            'pt_BR',
+            'ru',
+        ]);
+        assert.ok(messages.every(([, , message]) => message.includes(plan.productName) && !message.includes('{')));
+    }
 });
 
 test('each Next feed describes the actual bytes and one architecture', (t) => {

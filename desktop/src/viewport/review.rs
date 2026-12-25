@@ -9,6 +9,7 @@
 //! focus to the page). Copy and Apply feedback routes to the workspace toast stack without shifting
 //! the paragraph list.
 use super::Viewer;
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::Field,
     ocr::{
@@ -113,8 +114,9 @@ pub(super) struct Review {
     open: bool,
     /// User-chosen panel width before pane-width clamping; preserved across toggle/reopen.
     width: Option<f32>,
-    /// Effective panel width last applied to `Field`s so resize reflow runs only on change.
-    laid_out_width: f32,
+    /// The panel width and interface scale the `Field`s are laid out for. The page is read without a
+    /// window, so its fields can start with the scale of another one; drawing them corrects that.
+    laid_out: (f32, f32),
     /// Background-loaded page text, keyed by `(page, document generation, view path)`.
     content: ui::Kept<ReviewKey, Content>,
     focus: Option<FocusHandle>,
@@ -142,7 +144,7 @@ impl Default for Review {
         Self {
             open: false,
             width: None,
-            laid_out_width: 0.0,
+            laid_out: (0.0, 0.0),
             content: ui::Kept::new(),
             focus: None,
             tool: 0,
@@ -829,7 +831,8 @@ impl Viewer {
     fn sync_review_field_widths(&mut self, cx: &mut Context<Self>) {
         let effective = self.review_effective_width(cx);
         let scale = cx.global::<Settings>().active.scale();
-        if (self.review.laid_out_width - effective).abs() < 0.5 {
+        let (width, laid_out_scale) = self.review.laid_out;
+        if (width - effective).abs() < 0.5 && laid_out_scale == scale {
             return;
         }
         let Some(Content::Ready { page, fields }) = self.review.content.shown() else {
@@ -839,7 +842,7 @@ impl Viewer {
         let fields = fields.clone();
         let draft = self.review_draft(&page, cx);
         let widths = paragraph_field_widths(&draft, effective);
-        self.review.laid_out_width = effective;
+        self.review.laid_out = (effective, scale);
         for (idx, (field, width)) in fields.iter().zip(widths).enumerate() {
             let (font_size, line_height) = review_paragraph_typography(&draft, idx, scale);
             field.update(cx, |f, _cx| {
@@ -855,7 +858,7 @@ impl Viewer {
         let effective = self.review_effective_width(cx);
         let scale = cx.global::<Settings>().active.scale();
         let widths = paragraph_field_widths(&draft, effective);
-        self.review.laid_out_width = effective;
+        self.review.laid_out = (effective, scale);
         let applying = self.review.applying;
         self.review._changes.clear();
         let strings = cx.global::<Settings>().active.strings.clone();
@@ -2015,7 +2018,7 @@ impl Viewer {
                 Some(
                     div()
                         .id("review-export-only")
-                        .role(Role::Status)
+                        .message(Voice::Status, text(cx, "textReview.exportOnly"))
                         .text_size(px(tokens::FONT_SIZE_XS))
                         .text_color(theme.muted)
                         .whitespace_normal()
@@ -2171,7 +2174,7 @@ impl Viewer {
                 };
                 div()
                     .id("review-empty")
-                    .role(Role::Status)
+                    .message(Voice::Status, key.map(|k| text(cx, k)).unwrap_or_default())
                     .flex_1()
                     .min_h_0()
                     .p(px(tokens::SPACE_9XL))
@@ -2571,6 +2574,51 @@ pub(super) mod tests {
                 "locale {code} common.pdfPage must keep {{page}}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn text_read_while_another_window_was_drawn_has_the_size_of_its_own(cx: &mut TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("review-two-displays", cx);
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>().active.follow_display_for_test();
+        });
+        let other = cx.add_window(|_, _| gpui::Empty);
+        let mut other = gpui::VisualTestContext::from_window(other.into(), cx);
+        other.simulate_scale_factor_change(2.0);
+        cx.simulate_scale_factor_change(1.0);
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                Settings::follow_display(window, cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        let line = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let Some(Content::Ready { fields, .. }) = view.read(cx).review.content.shown()
+                else {
+                    panic!("expected ready review state");
+                };
+                fields[0].read(cx).paragraph_line_height()
+            })
+        };
+        let page = sample_page("Intro paragraph", None);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.set_pane(gpui::size(px(1280.0), px(800.)));
+                ready_review_page(viewer, page.clone(), window, cx);
+            })
+        });
+        draw(cx);
+        let own = line(cx);
+
+        draw(&mut other);
+        view.update(cx, |viewer, cx| {
+            viewer.review_read(Ok(Read::Page(page)), cx)
+        });
+        draw(cx);
+        assert_eq!(line(cx), own);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

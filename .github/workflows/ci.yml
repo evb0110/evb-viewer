@@ -1122,7 +1122,6 @@ jobs:
             /packages/i18n-app/
             /packages/i18n-core/
             /packages/contracts/
-            /electron/features/agent/t3ModelManifest.json
             /scripts/checkDesktopLocales.ts
             /scripts/ci/desktop-cargo-cache.mjs
             /scripts/win-system-dll-pattern.sh
@@ -1343,6 +1342,45 @@ jobs:
           target: ${{ matrix.target }}
           profile: debug
 
+      # The released Electron app and this one read each other's interrupted work.
+      # The harness needs the repository's own scripts and packages; the build stays.
+      - name: Check out the release round trip
+        if: ${{ matrix.mode == 'tests' || matrix.mode == 'full' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          clean: false
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Install the round trip's dependencies
+        if: ${{ matrix.mode == 'tests' || matrix.mode == 'full' }}
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+
+      - name: Exchange unsaved work with the released Electron app
+        if: ${{ matrix.mode == 'tests' || matrix.mode == 'full' }}
+        run: |
+          binary="$(cargo test --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "evb-viewer-next" and .profile.test) | .executable // empty' | tr -d '\r')"
+          cd ..
+          node --import tsx scripts/release/roundtrip/roundtrip.ts --work .devkit/roundtrip --native-store-tests "$binary"
+
+      - name: Upload the round trip report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: roundtrip-${{ env.TARGET }}
+          path: .devkit/roundtrip/report.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 3
+
   # Runs in parallel with desktop_native in the complete set, so Windows D25
   # behaviour checks on bgk-win11 keep the CI-built exe artifact without putting
   # a serial release compile on top of clippy and unit tests.
@@ -1379,7 +1417,6 @@ jobs:
             /packages/i18n-app/
             /packages/i18n-core/
             /packages/contracts/
-            /electron/features/agent/t3ModelManifest.json
             /scripts/ci/desktop-cargo-cache.mjs
             /scripts/win-system-dll-pattern.sh
             /scripts/release/windows-pe-dependencies.mjs
@@ -1805,7 +1842,7 @@ jobs:
           tests/unit/packages/documentStore.test.ts
 
       - name: Run real Windows filesystem acceptance
-        run: pnpm exec vitest run --project native-integration tests/integration/native/windowsAtomicPdfReplacement.test.ts
+        run: pnpm exec vitest run --project native-integration tests/integration/native/electron/windowsAtomicPdfReplacement.test.ts
 
   # Lean esbuild-only browser acceptance specs (no Nuxt server, no tessdata,
   # no djvulibre-bin). Runs immediately in Wave 1 without waiting on strict_build.

@@ -430,6 +430,7 @@ export default {
             inkPlacementTooLarge:
                 'O posicionamento por tinta não está disponível para documentos com mais de 20 000 páginas. Selecione um intervalo limitado ou outro alinhamento.',
             corruptXref: 'O índice do PDF está corrompido e não pôde ser lido.',
+            damagedImage: 'Uma imagem deste PDF está danificada e não foi possível lê-la.',
             unsupportedFilter: 'Este PDF utiliza um filtro de imagem não suportado.',
             invalidRequest: 'O pedido de limpeza da digitalização é inválido. Verifique o documento e as definições e tente novamente.',
             io: 'Não foi possível ler o PDF ou escrever o resultado limpo.',
@@ -966,6 +967,13 @@ export default {
         confirmCloseWindowDirtyTitle: 'Fechar janela com alterações por guardar?',
         confirmCloseWindowDirtyDescription: 'Existem alterações por guardar. Guarde-as antes de fechar a janela, descarte-as ou cancele.',
         discardChanges: 'Descartar alterações',
+        stopOcrTitle: 'Parar o reconhecimento de texto em {name}?',
+        stopCleanupTitle: 'Parar a limpeza de {name}?',
+        jobPagesDone: '{done} de {total} páginas estão prontas.',
+        closeStopsOcr: 'Ao fechar, o OCR é interrompido.',
+        closeStopsCleanup: 'Ao fechar, a limpeza é interrompida.',
+        keepJobRunning: 'Deixar continuar',
+        closeAndStopJob: 'Fechar e parar',
         transferErrors: {
             targetWindowsUnavailable: 'Não foi possível listar as outras janelas.',
             sourceChanged: 'O documento foi alterado durante a movimentação do separador.',
@@ -1082,6 +1090,24 @@ export default {
         annotations: 'Anotações',
         select: 'Selecionar',
         searchAnnotations: 'Pesquisar anotações, texto, autor, página...',
+        copyOrSave: 'Copiar ou guardar anotações',
+        copyAll: 'Copiar tudo',
+        copyShown: plural({
+            one: 'Copiar {count} mostrada',
+            other: 'Copiar {count} mostradas',
+        }),
+        saveAsText: 'Guardar como texto…',
+        saveAsWord: 'Guardar como Word…',
+        copied: plural({
+            one: '{count} anotação copiada',
+            other: '{count} anotações copiadas',
+        }),
+        saved: 'Anotações guardadas',
+        onPage: 'p. {page}',
+        onPrintedPage: 'p. {printed} (página {page} do PDF)',
+        noMarkedText: '[sem texto sob esta marca]',
+        unreadMarkedText: '[não foi possível ler o texto desta página]',
+        unreadMarks: 'Marcas cujo texto não pôde ser lido: {count}.',
         openNote: 'Abrir Nota',
         delete: 'Eliminar',
         inventoryIncompleteTitle: 'Lista de anotações incompleta',
@@ -1302,13 +1328,23 @@ export default {
         exportDocx: 'Exportar DOCX',
         start: 'Iniciar OCR',
         cancel: 'Cancelar OCR',
+        stillRunning: {
+            title: 'O OCR ainda está em curso',
+            pages: 'Esta alteração inutiliza o resultado do OCR.',
+            save: 'Guardar agora inutiliza o resultado do OCR.',
+            wait: 'Aguardar pelo OCR',
+            stop: 'Parar o OCR e continuar',
+        },
         copyLogs: 'Copiar registos',
         logsCopied: 'Registos copiados',
         logsCopyFailed: 'Falha ao copiar os registos',
     },
     djvu: {
-        sourceTextOmitted:
-            'O texto de origem não foi incluído. O PDF convertido contém apenas imagens das páginas. Execute OCR para adicionar texto para pesquisa e cópia.',
+        sourceTextOmitted: 'Não foi possível manter parte do texto de origem. Execute OCR para adicionar texto para pesquisa e cópia.',
+        textLostPages: plural({
+            one: 'O texto não foi mantido em {count} página: {pages}.',
+            other: 'O texto não foi mantido em {count} páginas: {pages}.',
+        }),
         bannerHint: 'Este ficheiro DjVu é apenas de leitura — converta-o para PDF para editar',
         convertToPdf: 'Converter para PDF...',
         overlayConverting: 'A converter DjVu para PDF...',
@@ -1363,6 +1399,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'Página {page} do PDF',
         pageRenderFailed: 'Não foi possível apresentar esta página',
+        pageImageIncomplete: 'Uma imagem desta página está danificada. Só é apresentada uma parte.',
         pageInteractionFailed: 'Não foi possível carregar as ligações e as interações com as anotações da página {page}.',
     },
     print: {
@@ -1418,6 +1455,7 @@ export default {
     menu: {
         noRecentFiles: 'Sem Ficheiros Recentes',
         clearRecentFiles: 'Limpar Ficheiros Recentes',
+        removeUnavailableRecentFiles: 'Remover Ficheiros Indisponíveis',
         file: 'Ficheiro',
         openFile: 'Abrir Ficheiro...',
         openRecent: 'Abrir Recente',
@@ -1813,7 +1851,7 @@ export default {
         pageEyebrow: 'Ferramentas PDF',
         dropTitle: 'Largue ficheiros para combinar',
         dropDescription:
-            'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF ou APNG. Cada ficheiro passa a fazer parte do PDF de saída pela ordem apresentada.',
+            'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF ou BMP. Cada ficheiro passa a fazer parte do PDF de saída pela ordem apresentada.',
         chooseFiles: 'Escolher ficheiros',
         addMore: 'Adicionar mais',
         listTitle: 'Ordem de saída',
@@ -1841,6 +1879,10 @@ export default {
         unsupportedFiles: plural({
             one: '{count} ficheiro não suportado foi ignorado.',
             other: '{count} ficheiros não suportados foram ignorados.',
+        }),
+        notAdded: plural({
+            one: 'Não foi possível adicionar {count} ficheiro. Abra a aplicação e tente novamente.',
+            other: 'Não foi possível adicionar {count} ficheiros. Abra a aplicação e tente novamente.',
         }),
         discardPending: 'Descartar resultado pendente',
         leaveWhileRunning: 'Cancele a combinação ou aguarde que termine.',
@@ -1944,6 +1986,10 @@ export default {
         recentFiles: 'Ficheiros Recentes',
         clearRecentFiles: 'Limpar Ficheiros Recentes',
         removeFromRecent: 'Remover dos Recentes',
+        removeUnavailable: 'Remover indisponíveis',
+        removeUnavailableHint:
+            'Remove desta lista os ficheiros que já não existem. Os que não podem ser verificados agora, como os de uma unidade desligada, permanecem.',
+        unavailableRemoved: 'Os ficheiros indisponíveis foram removidos dos ficheiros recentes',
         searchRecentFiles: 'Pesquisar ficheiros recentes',
         noRecentFiles: 'Ainda não há ficheiros recentes',
         noSearchResults: 'Nenhum ficheiro recente correspondente',
@@ -1983,6 +2029,9 @@ export default {
         deleteSquiggly: 'Eliminar sublinhado ondulado',
         openPopUpNote: 'Abrir Nota Pop-up',
         copyTextToClipboard: 'Copiar Texto para a Área de Transferência',
+        copyWithPageNumber: 'Copiar com número de página',
+        citedPage: '(p. {page})',
+        citedPages: '(pp. {first}-{last})',
         copySelectionToClipboard: 'Copiar Seleção para a Área de Transferência',
         markupSelection: 'Anotar Seleção',
         highlight: 'Realce',
@@ -2011,7 +2060,11 @@ export default {
         pageRange: 'Intervalo de Páginas',
         style: 'Estilo',
         prefix: 'Prefixo',
+        printedAs: 'Número impresso na página visível',
         startAt: 'Começar Em',
+        startsTooEarly: 'A página {page} só pode ter o número {number} se o intervalo começar na página {first} ou depois.',
+        startsTooHigh:
+            'A página {page} não pode ter o número {number}: a numeração começaria em {start}, mas este estilo começa no máximo em {max}.',
         startAdjusted: 'O valor inicial foi ajustado para {value} para este estilo de numeração.',
         clear: 'Limpar',
         applyNumbering: 'Aplicar numeração',
@@ -2295,7 +2348,7 @@ export default {
         performanceDescription: 'Controle a forma como o EVB Viewer equilibra a capacidade de resposta e o trabalho em segundo plano.',
         performanceMode: 'Modo de desempenho',
         performanceModeDescription:
-            'O modo automático adapta-se a este dispositivo. As alterações manuais são aplicadas depois de reiniciar a aplicação de ambiente de trabalho ou recarregar a aplicação Web.',
+            'O modo automático adapta-se a este dispositivo. As alterações manuais são aplicadas no próximo arranque do EVB Viewer.',
         performanceModeAuto: 'Automático (recomendado)',
         performanceModeLow: 'Baixo — minimizar o trabalho em segundo plano',
         performanceModeMedium: 'Médio — equilibrado',
@@ -2317,6 +2370,8 @@ export default {
         availableTitle: 'Atualização disponível',
         availableDescription: 'A versão {version} está disponível. Transferir em segundo plano?',
         offerDescription: 'A versão {version} está disponível.',
+        byHandDescription:
+            'A versão {version} está disponível. Esta cópia do EVB Viewer não consegue atualizar-se sozinha: transfira a nova versão e instale-a.',
         toolbarAvailableTooltip: 'A atualização {version} está disponível. Clique para transferir.',
         toolbarDownloadFailedTooltip: 'Falha ao transferir {version}. Clique para tentar novamente.',
         toolbarReadyTooltip: 'A versão {version} está pronta. Clique para instalar e reiniciar.',
@@ -2346,6 +2401,15 @@ export default {
             'Após o pedido de atualização, foi iniciada uma versão diferente. A instalação não foi confirmada. Tente atualizar novamente ou transfira a versão manualmente.',
         installPermissionDenied:
             'Não tem permissão para atualizar esta aplicação. Peça ao administrador para instalar a atualização ou use uma cópia na sua pasta Aplicações.',
+        installPasswordReason: 'É necessária a palavra-passe de administrador para atualizar o {name}.',
+        installNotAuthorized:
+            'A atualização não foi instalada porque a palavra-passe não foi aceite ou a respetiva janela foi fechada. A sua versão atual continua a funcionar: tente novamente ou transfira a versão e instale-a manualmente.',
+        noPasswordDialog:
+            'Este sistema não tem uma janela que possa pedir a palavra-passe de administrador, mas a sua versão atual continua a funcionar: transfira a nova versão e instale-a manualmente.',
+        packagesBusy:
+            'Outro programa está a instalar software neste momento, mas a sua versão atual continua a funcionar: tente novamente dentro de alguns minutos ou transfira a versão e instale-a manualmente.',
+        dependenciesMissing:
+            'O sistema não conseguiu fornecer os pacotes de que esta atualização precisa, mas a sua versão atual continua a funcionar: atualize o sistema e tente novamente, ou transfira a versão e instale-a manualmente.',
         installPreparationFailed: 'Não foi possível preparar a atualização para instalação. Tente novamente mais tarde.',
         storeUpdates: 'As atualizações desta versão são fornecidas pela Microsoft Store.',
         signedBuildRequired: 'As atualizações exigem uma versão da aplicação empacotada e assinada.',
@@ -2362,6 +2426,7 @@ export default {
         systemInstalling: 'A instalar a atualização…',
         installAction: 'Instalar e reiniciar',
         downloadAction: 'Transferir',
+        downloadPageAction: 'Abrir a página de transferência',
         deferAction: 'Mais tarde',
         skipAction: 'Ignorar esta versão',
         checkingAction: 'A verificar...',
@@ -2411,6 +2476,7 @@ export default {
             clear: 'Falha ao limpar ficheiros recentes',
             notFoundTitle: 'O ficheiro recente já não está disponível',
             notFoundDescription: '«{name}» não foi encontrado e foi removido dos ficheiros recentes',
+            restore: 'Falha ao restaurar os ficheiros recentes',
         },
         file: {
             renderFailedDescription: 'Não foi possível apresentar a página. Tente novamente.',
@@ -2461,6 +2527,8 @@ export default {
             recoveryKeptOriginalTitle: 'Foi conservada uma versão ao lado deste PDF',
             recoveryKeptOriginal:
                 'Outro programa alterou este PDF depois de o EVB Viewer começar a gravá-lo, durante a gravação ou mais tarde, por isso a versão de imediatamente antes dessa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até fechar este aviso.',
+            failedSaveKeptOriginal:
+                'A gravação deste PDF falhou depois de o ficheiro já ter sido substituído, por isso a versão anterior a essa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até fechar este aviso.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
             browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
             xfaFormUnsupportedTitle: 'Formulário XFA não suportado',
@@ -2481,6 +2549,8 @@ export default {
             chooseName: 'Escolha um novo nome de ficheiro para guardar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para guardar.',
             reopenFailed: 'O ficheiro foi guardado, mas não foi possível reabri-lo. As suas alterações continuam disponíveis no editor.',
+            savedWithoutRecovered:
+                'Guardado, exceto as alterações recuperadas nos marcadores, nas etiquetas de página ou na página inicial. Não foi possível ler este PDF por completo. Essas alterações são conservadas e haverá nova tentativa no próximo arranque.',
             savedLostRights:
                 'Guardado. Não foi possível manter os direitos de acesso deste ficheiro. Tem agora os direitos de acesso da respetiva pasta.',
             savedOtherKept: 'Guardado. Entretanto, outro programa alterou o ficheiro; a respetiva versão foi conservada como {fileName}.',
@@ -2619,6 +2689,9 @@ export default {
             finishPageOperation: 'Termine a operação de páginas antes de colocar uma imagem.',
             pictureKept: 'O documento foi alterado. A sua imagem foi conservada.',
             documentNotEditable: 'Não é possível editar o documento neste momento.',
+            historyBusy: 'O documento está ocupado. Tente novamente dentro de momentos.',
+            historyAfterSave: 'Esta alteração não pode ser anulada nem refeita depois de guardar.',
+            historyFileChanged: 'O ficheiro foi alterado ou movido fora da aplicação. Utilize «Guardar como» e tente novamente.',
             bookmarkDepth: 'Esta alteração faria com que o índice tivesse mais de {limit} níveis.',
             update: 'Não foi possível alterar esta anotação.',
             history: 'Não foi possível anular ou refazer esta alteração.',
@@ -2656,6 +2729,13 @@ export default {
             sessionRestoreDescription: 'Não foi possível reabrir os separadores da última sessão. Os dados de recuperação foram mantidos.',
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros foram mantidos em {path}.',
             windowLeftOut: 'Não foi possível reabrir os separadores de uma janela anterior. Os respetivos dados foram mantidos em {path}.',
+            folderLeftOut: 'Não foi possível ler alguns dados de recuperação de sessões anteriores. Foram mantidos em {path}.',
+            protectionLeftOut:
+                'O registo que protege um ficheiro assinado estava danificado. Ao guardar esse documento, o EVB Viewer pedirá um novo ficheiro. O registo foi mantido em {path}.',
+            secretsNotCarried:
+                'Não é possível ler os segredos do assistente guardados pela versão anterior. Introduza-os novamente nas definições para: {accounts}.',
+            graphicsDriverFailed:
+                'O controlador gráfico falhou e a aplicação desenha agora sem ele. Os seus documentos não são afetados, mas o deslocamento pode ser mais lento. Atualizar o controlador gráfico costuma ajudar.',
             documentNotReopenedTitle: 'Documento não reaberto',
             documentNotReopenedDescription:
                 '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Pode abri-lo novamente a partir de Ficheiros Recentes.',
@@ -2684,6 +2764,13 @@ export default {
             description: 'A aplicação encontrou um erro inesperado e pode não funcionar corretamente até ser recarregada.',
             startupTitle: 'Falha ao iniciar a aplicação',
             startupDescription: 'A aplicação não conseguiu concluir a inicialização. Recarregue-a e tente novamente.',
+            startupOtherComputer:
+                'Este perfil está marcado como aberto noutro computador, «{name}». Se o EVB Viewer ainda estiver aberto nesse computador, feche-o primeiro. Utilizar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho guardado.',
+            startupSameNameComputer:
+                'Este perfil está marcado como aberto, possivelmente noutro computador com o mesmo nome deste. Se o EVB Viewer ainda estiver aberto nesse computador, feche-o primeiro. Utilizar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho guardado.',
+            startupOpenAnyway: 'Abrir mesmo assim',
+            cannotDraw:
+                'A aplicação não conseguiu desenhar a sua janela, com ou sem o controlador gráfico. Reinicie o computador. Se não resultar, instale o controlador gráfico mais recente e as atualizações do Windows e volte a abrir a aplicação.',
             reload: 'Recarregar aplicação',
             copy: 'Copiar detalhes',
             copied: 'Copiado',
@@ -2828,7 +2915,10 @@ export default {
         restartTooltip: 'Reiniciar este leitor de páginas na mesma página e zoom',
         restartBusyTooltip: 'Não é possível reiniciar enquanto guarda ou altera o documento',
         total: 'Total',
-        processCount: '{count} processos',
+        processCount: plural({
+            one: '{count} processo',
+            other: '{count} processos',
+        }),
         sectionTasks: 'Tarefas ativas',
         sectionCaches: 'Caches de memória e gráficos',
         sectionComputer: 'Computador e modo',

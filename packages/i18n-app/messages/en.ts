@@ -393,6 +393,13 @@ export default {
         confirmCloseWindowDirtyTitle: 'Close window with unsaved changes?',
         confirmCloseWindowDirtyDescription: 'There are unsaved changes. Save them before closing the window, discard them, or cancel.',
         discardChanges: 'Discard changes',
+        stopOcrTitle: 'Stop reading text in {name}?',
+        stopCleanupTitle: 'Stop cleaning up {name}?',
+        jobPagesDone: '{done} of {total} pages are done.',
+        closeStopsOcr: 'Closing stops OCR.',
+        closeStopsCleanup: 'Closing stops the cleanup.',
+        keepJobRunning: 'Keep running',
+        closeAndStopJob: 'Close and stop',
         transferErrors: {
             targetWindowsUnavailable: 'Could not list the other windows.',
             sourceChanged: 'The document changed while the tab was moving.',
@@ -507,6 +514,24 @@ export default {
         annotations: 'Annotations',
         select: 'Select Drawing',
         searchAnnotations: 'Search annotations, text, author, page...',
+        copyOrSave: 'Copy or save annotations',
+        copyAll: 'Copy all',
+        copyShown: plural({
+            one: 'Copy {count} shown',
+            other: 'Copy {count} shown',
+        }),
+        saveAsText: 'Save as Text…',
+        saveAsWord: 'Save as Word…',
+        copied: plural({
+            one: '{count} annotation copied',
+            other: '{count} annotations copied',
+        }),
+        saved: 'Annotations saved',
+        onPage: 'p. {page}',
+        onPrintedPage: 'p. {printed} (PDF page {page})',
+        noMarkedText: '[no text under this mark]',
+        unreadMarkedText: '[the text of this page could not be read]',
+        unreadMarks: 'Marks whose text could not be read: {count}.',
         openNote: 'Open Note',
         delete: 'Delete',
         inventoryIncompleteTitle: 'Incomplete annotation list',
@@ -725,6 +750,13 @@ export default {
         exportDocx: 'Export DOCX',
         start: 'Start OCR',
         cancel: 'Cancel OCR',
+        stillRunning: {
+            title: 'OCR is still running',
+            pages: 'This change makes the OCR result unusable.',
+            save: 'Saving now makes the OCR result unusable.',
+            wait: 'Wait for OCR',
+            stop: 'Stop OCR and continue',
+        },
         copyLogs: 'Copy logs',
         logsCopied: 'Logs copied',
         logsCopyFailed: 'Failed to copy logs',
@@ -1157,6 +1189,7 @@ export default {
             inkPlacementTooLarge:
                 'Ink placement is unavailable for documents over 20,000 pages. Select a bounded page range or choose another alignment.',
             corruptXref: 'The PDF index is corrupt and could not be read.',
+            damagedImage: 'A picture in this PDF is damaged and could not be read.',
             unsupportedFilter: 'This PDF uses an unsupported image filter.',
             invalidRequest: 'The scan cleanup request is invalid. Review the document and settings, then try again.',
             io: 'The PDF could not be read or the cleaned result could not be written.',
@@ -1291,8 +1324,11 @@ export default {
             'The original compact text layers were rebuilt from the page images, so the file may be larger than the desktop app makes it.',
     },
     djvu: {
-        sourceTextOmitted:
-            'Source text was not included. The converted PDF contains only page images. Run OCR to add searchable text for search and copy.',
+        sourceTextOmitted: 'Some of the source text could not be kept. Run OCR to add searchable text for search and copy.',
+        textLostPages: plural({
+            one: 'Text was not kept on {count} page: {pages}.',
+            other: 'Text was not kept on {count} pages: {pages}.',
+        }),
         bannerHint: 'This DjVu file is view-only — convert it to PDF to edit',
         convertToPdf: 'Convert to PDF...',
         overlayConverting: 'Converting DjVu to PDF...',
@@ -1346,6 +1382,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF page {page}',
         pageRenderFailed: 'Unable to render this page',
+        pageImageIncomplete: 'A picture on this page is damaged. Only part of it is shown.',
         pageInteractionFailed: 'Page {page} links and annotation interactions could not be loaded.',
     },
     print: {
@@ -1400,6 +1437,7 @@ export default {
     menu: {
         noRecentFiles: 'No Recent Files',
         clearRecentFiles: 'Clear Recent Files',
+        removeUnavailableRecentFiles: 'Remove Unavailable Files',
         file: 'File',
         openFile: 'Open File...',
         openRecent: 'Open Recent',
@@ -1817,6 +1855,10 @@ export default {
             one: '{count} unsupported file was skipped.',
             other: '{count} unsupported files were skipped.',
         }),
+        notAdded: plural({
+            one: '{count} file could not be added. Open the app and try again.',
+            other: '{count} files could not be added. Open the app and try again.',
+        }),
         discardPending: 'Discard pending result',
         leaveWhileRunning: 'Cancel the combine or wait for it to finish first.',
         matchImagePageWidths: 'Make image pages the same width',
@@ -1916,6 +1958,10 @@ export default {
         recentFiles: 'Recent Files',
         clearRecentFiles: 'Clear Recent Files',
         removeFromRecent: 'Remove from Recent',
+        removeUnavailable: 'Remove unavailable',
+        removeUnavailableHint:
+            'Removes files that no longer exist from this list. Files that cannot be checked right now, such as those on a disconnected drive, stay.',
+        unavailableRemoved: 'Unavailable files were removed from Recent Files',
         searchRecentFiles: 'Search recent files',
         noRecentFiles: 'No recent files yet',
         noSearchResults: 'No matching recent files',
@@ -1954,6 +2000,9 @@ export default {
         deleteSquiggly: 'Delete squiggly underline',
         openPopUpNote: 'Open Pop-up Note',
         copyTextToClipboard: 'Copy Text to Clipboard',
+        copyWithPageNumber: 'Copy with page number',
+        citedPage: '(p. {page})',
+        citedPages: '(pp. {first}-{last})',
         copySelectionToClipboard: 'Copy Selection to Clipboard',
         markupSelection: 'Markup Selection',
         highlight: 'Highlight',
@@ -1982,7 +2031,11 @@ export default {
         pageRange: 'Page Range',
         style: 'Style',
         prefix: 'Prefix',
+        printedAs: 'The page on screen is printed as',
         startAt: 'Start At',
+        startsTooEarly: 'Page {page} can be printed as {number} only if the range starts at page {first} or later.',
+        startsTooHigh:
+            'Page {page} cannot be printed as {number}: the numbering would start at {start}, but this style starts at {max} at most.',
         startAdjusted: 'Start adjusted to {value} to fit this numbering style.',
         clear: 'Clear',
         applyNumbering: 'Apply numbering',
@@ -2255,8 +2308,7 @@ export default {
         performance: 'Performance',
         performanceDescription: 'Control how EVB Viewer balances responsiveness and background work.',
         performanceMode: 'Performance mode',
-        performanceModeDescription:
-            'Auto adapts to this device. Manual changes apply after restarting the desktop app or reloading the web app.',
+        performanceModeDescription: 'Auto adapts to this device. Manual changes apply the next time EVB Viewer starts.',
         performanceModeAuto: 'Auto (recommended)',
         performanceModeLow: 'Low — minimize background work',
         performanceModeMedium: 'Medium — balanced',
@@ -2277,6 +2329,8 @@ export default {
         availableTitle: 'Update available',
         availableDescription: 'Version {version} is available. Download it in the background?',
         offerDescription: 'Version {version} is available.',
+        byHandDescription:
+            'Version {version} is available. This copy of EVB Viewer cannot update itself: download the new version and install it.',
         toolbarAvailableTooltip: 'Update {version} is available. Click to download.',
         toolbarDownloadFailedTooltip: 'Download failed for {version}. Click to retry.',
         toolbarReadyTooltip: 'Version {version} is ready. Click to install and restart.',
@@ -2304,6 +2358,15 @@ export default {
             'A different version started after the update was requested. Installation has not been confirmed. Try updating again or download the release manually.',
         installPermissionDenied:
             'You do not have permission to update this app. Ask your administrator to install the update, or use a copy in your Applications folder.',
+        installPasswordReason: 'The administrator password is needed to update {name}.',
+        installNotAuthorized:
+            'The update was not installed because the password was not accepted or its dialog was closed. Your current version keeps working: try again, or download the version and install it yourself.',
+        noPasswordDialog:
+            'This system has no dialog that could ask for the administrator password, but your current version keeps working: download the new version and install it yourself.',
+        packagesBusy:
+            'Another program is installing software right now, but your current version keeps working: try again in a few minutes, or download the version and install it yourself.',
+        dependenciesMissing:
+            'The system could not provide the packages this update needs, but your current version keeps working: update your system and try again, or download the version and install it yourself.',
         installPreparationFailed: 'The update could not be prepared for installation. Try again later.',
         storeUpdates: 'Updates for this build are delivered by Microsoft Store.',
         signedBuildRequired: 'Updates require a signed packaged build.',
@@ -2320,6 +2383,7 @@ export default {
         systemInstalling: 'Installing update…',
         installAction: 'Install and Restart',
         downloadAction: 'Download',
+        downloadPageAction: 'Open Download Page',
         deferAction: 'Later',
         skipAction: 'Skip This Version',
         checkingAction: 'Checking...',
@@ -2369,6 +2433,7 @@ export default {
             clear: 'Failed to clear recent files',
             notFoundTitle: 'Recent file is no longer available',
             notFoundDescription: '"{name}" could not be found and was removed from recent files',
+            restore: 'Failed to restore recent files',
         },
         file: {
             renderFailedDescription: 'The page could not be drawn. Try again.',
@@ -2418,6 +2483,8 @@ export default {
             recoveryKeptOriginalTitle: 'A version was kept beside this PDF',
             recoveryKeptOriginal:
                 'Another program changed this PDF after EVB Viewer began saving it, during the save or later, so the version from just before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
+            failedSaveKeptOriginal:
+                'A save of this PDF failed after the file had already been replaced, so the version from before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
             browserStorageTitle: 'Browser storage is unavailable',
             browserStorageDescription: '“{name}” is open in memory, but it will not reappear after reload.',
             xfaFormUnsupportedTitle: 'XFA form not supported',
@@ -2436,6 +2503,8 @@ export default {
             chooseName: 'Choose a new file name to save a copy.',
             noPendingEdits: 'There are no pending edits to save.',
             reopenFailed: 'The file was saved but could not reopen. Your edits are still open.',
+            savedWithoutRecovered:
+                'Saved, except for recovered changes to bookmarks, page labels or the opening page. This PDF could not be read fully. These changes are kept and tried again on the next start.',
             savedLostRights: 'Saved. The access rights of this file could not be kept. It now has the access rights of its folder.',
             savedOtherKept: 'Saved. Another program changed the file meanwhile; its version was kept as {fileName}.',
             savedUnacknowledged: 'Saved. Recording the save failed; it is checked again on the next start.',
@@ -2565,6 +2634,9 @@ export default {
             finishPageOperation: 'Finish the page operation before placing a picture.',
             pictureKept: 'The document changed. Your picture was kept.',
             documentNotEditable: 'The document cannot be edited now.',
+            historyBusy: 'The document is busy. Try again in a moment.',
+            historyAfterSave: 'This change cannot be undone or redone after saving.',
+            historyFileChanged: 'The file was changed or moved outside the app. Use Save As, then try again.',
             bookmarkDepth: 'This edit would make the outline deeper than {limit} levels.',
             update: 'Unable to update this annotation.',
             history: 'Unable to undo or redo this change.',
@@ -2601,6 +2673,13 @@ export default {
             sessionRestoreDescription: 'The tabs from your last session could not be reopened. Their recovery data was kept.',
             documentLeftOut: 'One document from an earlier session could not be brought over. Its files are kept in {path}.',
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
+            folderLeftOut: 'Some recovery data from earlier sessions could not be read. It is kept in {path}.',
+            protectionLeftOut:
+                'The record that protects a signed file was damaged. EVB Viewer will ask for a new file when you save that document. The record is kept in {path}.',
+            secretsNotCarried:
+                'The assistant secrets saved by the earlier version cannot be read. Enter them again in Settings for: {accounts}.',
+            graphicsDriverFailed:
+                'The graphics driver failed, so the app now draws without it. Your documents are not affected, but scrolling can be slower. Updating the graphics driver often helps.',
             documentNotReopenedTitle: 'Document not reopened',
             documentNotReopenedDescription:
                 '{fileName} stopped the viewer while it was opening, so it was not reopened. You can open it again from Recent Files.',
@@ -2628,6 +2707,13 @@ export default {
             description: 'The app hit an unexpected error and may not work correctly until it reloads.',
             startupTitle: 'App startup failed',
             startupDescription: 'The app could not finish starting. Reload to try again.',
+            startupOtherComputer:
+                'This profile is marked as open on another computer, “{name}”. If EVB Viewer is still open there, close it first. Using the profile on two computers at once can damage saved work.',
+            startupSameNameComputer:
+                'This profile is marked as open, possibly on another computer with the same name as this one. If EVB Viewer is still open there, close it first. Using the profile on two computers at once can damage saved work.',
+            startupOpenAnyway: 'Open anyway',
+            cannotDraw:
+                'The app could not draw its window, with or without the graphics driver. Restart the computer. If that does not help, install the latest graphics driver and Windows updates, then start the app again.',
             reload: 'Reload App',
             copy: 'Copy details',
             copied: 'Copied',
@@ -2771,7 +2857,10 @@ export default {
         restartTooltip: 'Restart this page reader at the same page and zoom',
         restartBusyTooltip: 'Cannot restart while saving or modifying this document',
         total: 'Total',
-        processCount: '{count} processes',
+        processCount: plural({
+            one: '{count} process',
+            other: '{count} processes',
+        }),
         sectionTasks: 'Active tasks',
         sectionCaches: 'Memory caches & graphics',
         sectionComputer: 'Computer & mode',

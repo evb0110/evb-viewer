@@ -28,6 +28,7 @@ pub(crate) use figures::read_saved as read_saved_picture;
 mod find;
 mod health;
 mod input;
+mod marked_words;
 mod page_raster;
 mod pages;
 mod quiet;
@@ -40,6 +41,7 @@ mod stretched;
 mod styles;
 pub(crate) use chrome::SharedChrome;
 pub(crate) use controls::{ChoiceRow, RestartState};
+pub(crate) use export::text_lost_in_files;
 pub(crate) use reader::Readers;
 mod tab;
 pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;
@@ -51,6 +53,7 @@ pub(crate) mod pilot;
 mod thumbnails;
 mod unit;
 mod wheel;
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::{self, grant::Grant},
     djvu,
@@ -63,7 +66,7 @@ use crate::{
     ledger::{Ledger, Pool, Tier},
     page_labels::PageLabels,
     pilot_edit::PilotEdit,
-    selection::layer::{CURRENT_MARK, Layer, MARK, PageData, Placement, paint_at},
+    selection::layer::{Layer, PageData, Placement},
     session::{Session, TileRequest},
     shell::{settings::Settings, theme::Theme},
     tiles::{self, Delivery, PageReveal, TileKey, Tiles},
@@ -348,10 +351,14 @@ impl Document {
         width: u32,
         height: u32,
         pixels: Vec<u8>,
+        partial: bool,
         ledger: &mut Ledger,
     ) -> Result<Option<TileKey>, Error> {
         match self.tiles.delivered(generation, true, ledger) {
             Delivery::Ready(key) => {
+                if partial {
+                    self.tiles.note_damaged(&key);
+                }
                 let prepared = if key.rect[2] == width && key.rect[3] == height {
                     image::RgbaImage::from_raw(width, height, pixels)
                         .ok_or_else(|| {
@@ -572,6 +579,8 @@ struct Frame {
     /// so a page waiting on tiles is never mistaken for a blank book page.
     shell_labels: Vec<(Bounds<Pixels>, gpui::SharedString)>,
     refused: Vec<(u32, Bounds<Pixels>)>,
+    /// Pages that are painted, but miss rows of a damaged picture.
+    damaged: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
     /// `images` show the page before a turn. Everything placed by the new
     /// page's geometry (marks, annotations, notices) waits for its picture.
@@ -1084,6 +1093,7 @@ impl Viewer {
         if !visible {
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
+            self.scan.clear_caches();
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
@@ -1492,7 +1502,9 @@ impl Viewer {
                 {
                     // GPUI images are BGRA; the engine sends straight RGBA.
                     match &mut reply {
-                        Ok(Reply::Tile(tile)) => rgba_to_bgra(&mut tile.pixels),
+                        Ok(Reply::Tile(tile) | Reply::PartialTile(tile)) => {
+                            rgba_to_bgra(&mut tile.pixels)
+                        }
                         Ok(Reply::DjvuTile(tile)) => rgba_to_bgra(&mut tile.pixels),
                         _ => {}
                     }
@@ -1597,6 +1609,20 @@ impl Viewer {
                 }
                 return;
             }
+            // The disk cache cannot say that rows are missing.
+            Ok(Reply::PartialTile(tile))
+                if document
+                    .idle_preview_in_flight
+                    .as_ref()
+                    .is_some_and(|(gen_id, _)| *gen_id == tile.generation) =>
+            {
+                let (_, key) = document.idle_preview_in_flight.take().expect("matched");
+                document.preview_warm_failed_pages.insert(key.page);
+                if self.can_warm_preview_cache(cx) {
+                    self.schedule_preview_warm(crate::preview_cache::PAGE_PACE_DELAY, cx);
+                }
+                return;
+            }
             Ok(Reply::Failed {
                 generation: Some(gen_id),
                 error,
@@ -1619,8 +1645,11 @@ impl Viewer {
         }
         let mut tile_reply = false;
         let mut uploaded_tile: Option<TileKey> = None;
+        let partial = matches!(reply, Ok(Reply::PartialTile(_)));
         let result = match reply {
-            Ok(Reply::Tile(tile)) if matches!(document.source, Source::Pdf(_)) => {
+            Ok(Reply::Tile(tile) | Reply::PartialTile(tile))
+                if matches!(document.source, Source::Pdf(_)) =>
+            {
                 tile_reply = true;
                 document
                     .upload(
@@ -1628,6 +1657,7 @@ impl Viewer {
                         tile.width,
                         tile.height,
                         tile.pixels,
+                        partial,
                         &mut self.ledger,
                     )
                     .map(|key| {
@@ -1647,6 +1677,7 @@ impl Viewer {
                             tile.rect[2],
                             tile.rect[3],
                             tile.pixels,
+                            false,
                             &mut self.ledger,
                         )
                     })
@@ -1661,22 +1692,14 @@ impl Viewer {
                 }
                 Ok(())
             }
-            Ok(Reply::Data { generation, .. }) if matches!(document.source, Source::Djvu(_)) => {
-                if let Source::Djvu(view) = &mut document.source {
-                    let value = match &text {
-                        Some(PageData::DjvuText(value)) => Some(value),
-                        _ => None,
-                    };
-                    view.receive_zones(generation, value);
-                }
-                // Matches painted from the new zones: the next rest reports them.
-                self.rested = false;
-                Ok(())
-            }
             Ok(Reply::Data { generation, .. }) => {
                 if let Some(page) = document.text.receive(generation, text) {
                     let status = document.text.status(page).as_str();
                     let bytes = document.text.bytes();
+                    if matches!(document.source, Source::Djvu(_)) {
+                        // Matches painted from the new text: the next rest reports them.
+                        self.rested = false;
+                    }
                     self.record(json!({"event":"page-text","document":id,"page":page,"status":status,"bytes":bytes}));
                 }
                 Ok(())
@@ -1714,12 +1737,6 @@ impl Viewer {
                     && text_owns_failure(&document.tiles, &document.text, generation, &error.code)
                 {
                     document.text.receive(generation, None);
-                } else if let Some(generation) = generation
-                    && let Source::Djvu(view) = &mut document.source
-                    && view.reading()
-                    && document.tiles.pending(generation).is_none()
-                {
-                    view.receive_zones(generation, None);
                 } else if let Some(generation) = generation {
                     if let Some(key) = document.tiles.pending(generation) {
                         match &mut document.source {
@@ -1761,7 +1778,9 @@ impl Viewer {
                 }
                 Ok(())
             }
-            Ok(Reply::Tile(_)) => Err(Error::new("protocol", "unexpected PDF tile")),
+            Ok(Reply::Tile(_) | Reply::PartialTile(_)) => {
+                Err(Error::new("protocol", "unexpected PDF tile"))
+            }
             Ok(_) => Ok(()),
             Err(error) => Err(error),
         };
@@ -2775,8 +2794,13 @@ impl Viewer {
             // Match Stable (`usePageShortcuts.ts`): when a toolbar button has
             // keyboard focus from Tab (or Escape returning to the trigger),
             // PageDown/PageUp/Home/End still turn pages while Space and Enter
-            // press the focused button.
+            // press the focused button. So do the keys a bookmark or search
+            // list leaves alone after a click in it.
             let modifiers = event.keystroke.modifiers;
+            let in_list = self.tab.sidebar.as_ref().is_some_and(|sidebar| {
+                sidebar.focuses.outline.is_focused(window)
+                    || sidebar.focuses.list.is_focused(window)
+            });
             if self.document.is_some()
                 && !self.editor.composing()
                 && !self.controls.entering_page()
@@ -2788,7 +2812,7 @@ impl Viewer {
                 && !self.is_task_manager_page()
                 && !modifiers.modified()
                 && !event.prefer_character_input
-                && self.controls.toolbar_focus.contains_focused(window, cx)
+                && (in_list || self.controls.toolbar_focus.contains_focused(window, cx))
             {
                 let key = event.keystroke.key.as_str();
                 match key {
@@ -3166,18 +3190,13 @@ impl Viewer {
         let Some(document) = &mut self.document else {
             return;
         };
-        let places = places.iter().copied();
-        match &mut document.source {
-            Source::Pdf(_) => {
-                document.text.read_notes = read_notes;
-                document.text.place(places);
-                document.text.retain_visible_link(bounds);
-            }
-            // DjVu search matches paint on the same placements (M16).
-            Source::Djvu(view) => {
-                view.places = places.map(|place| (place.number as u32, place)).collect();
-            }
-        }
+        document.text.read_notes = read_notes;
+        document.text.djvu_turns = match &document.source {
+            Source::Pdf(_) => None,
+            Source::Djvu(view) => Some(view.turns.clone()),
+        };
+        document.text.place(places.iter().copied());
+        document.text.retain_visible_link(bounds);
     }
 
     /// The pages that meet the viewport, in device pixels.
@@ -3646,10 +3665,7 @@ impl Viewer {
         };
         // Do not advance the session generation past a read still owed.
         // Its page is held by the document, and its reply retires the slot.
-        if document.tiles.needs_plan()
-            || document.text.reading()
-            || matches!(&document.source, Source::Djvu(view) if view.reading())
-        {
+        if document.tiles.needs_plan() || document.text.reading() {
             return;
         }
         if self
@@ -3731,44 +3747,31 @@ impl Viewer {
                 break;
             }
         }
-        // Priority 2 (speed review R02.1): dispatch visible page text layer and
-        // DjVu search zones BEFORE offscreen read-ahead tiles or rail thumbnails,
+        // Priority 2 (speed review R02.1): dispatch visible page text layer
+        // BEFORE offscreen read-ahead tiles or rail thumbnails,
         // so selection/links/search hits never wait behind background decodes in
         // the single FIFO evb-engine pipe.
-        let mut started_text_or_zones = false;
+        let mut started_text = false;
         if failed.is_none()
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.visible_work_done()
             && self.zoom_settles.is_none()
             && let Some(query) = document.text.request(generation, self.page)
         {
-            if let Err(error) = document.session.read_viewer_data(generation, query) {
+            let sent = match &document.source {
+                Source::Pdf(_) => document.session.read_viewer_data(generation, query),
+                Source::Djvu(_) => document.session.read_djvu(generation, query),
+            };
+            if let Err(error) = sent {
                 failed = Some(error.to_string());
             } else {
-                started_text_or_zones = true;
-            }
-        }
-        // DjVu zones of pages in view with a match in the result window.
-        let wanted = self.djvu_mark_pages();
-        if failed.is_none()
-            && !started_text_or_zones
-            && let Some(document) = self.document.as_mut()
-            && document.tiles.wanted_in_flight() == 0
-            && document.tiles.visible_work_done()
-            && self.zoom_settles.is_none()
-            && let Source::Djvu(view) = &mut document.source
-            && let Some(task) = view.zone_request(generation, &wanted)
-        {
-            if let Err(error) = document.session.read_djvu(generation, task) {
-                failed = Some(error.to_string());
-            } else {
-                started_text_or_zones = true;
+                started_text = true;
             }
         }
         // Priority 3: one whole-page underlay, ahead of read-ahead and rail.
         // Do not queue speculative work behind the optional call.
         if failed.is_none()
-            && !started_text_or_zones
+            && !started_text
             && self.zoom_settles.is_none()
             && let Some(document) = self.document.as_mut()
             && document.tiles.wanted_in_flight() == 0
@@ -3790,7 +3793,7 @@ impl Viewer {
         // Priority 4: offscreen read-ahead tiles (only once visible tiles and the
         // current page's text/zone read are not waiting on the engine pipe).
         if failed.is_none()
-            && !started_text_or_zones
+            && !started_text
             && let Some(document) = self.document.as_mut()
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.visible_work_done()
@@ -3812,7 +3815,7 @@ impl Viewer {
         // visible before overscan. Yield to an immediately-started text/zone read so
         // the visible page's text layer never queues behind thumbnails.
         if failed.is_none()
-            && !started_text_or_zones
+            && !started_text
             && let Some(document) = self.document.as_mut()
             && !document.tiles.base_in_flight()
         {
@@ -4175,6 +4178,9 @@ impl Viewer {
                 cannot_draw = true;
                 frame.refused.push((probe.page, page_bounds));
                 continue;
+            }
+            if document.tiles.damaged(&probe) {
+                frame.damaged.push((probe.page, page_bounds));
             }
             // D33 complete reveal: paint a visible page's sharp raster only as
             // a complete set; otherwise keep its stretched/rotated stand-ins
@@ -4970,8 +4976,7 @@ impl Render for Viewer {
         let hint = hint_text.map(|hint_text| {
             div()
                 .id("zoom-area-hint")
-                .role(Role::Status)
-                .aria_label(hint_text.clone())
+                .message(Voice::Status, hint_text.clone())
                 .absolute()
                 .top(px(8.0))
                 .left_0()
@@ -5013,9 +5018,15 @@ impl Render for Viewer {
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
+                let note_label = cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .text("annotations.text")
+                    .to_owned();
                 move |builder| {
                     if let Some((id, scale, text, note)) = accessible.take() {
-                        links.set(text.accessible(id, scale, note, builder));
+                        links.set(text.accessible(id, scale, note, &note_label, builder));
                     }
                 }
             })
@@ -5191,12 +5202,6 @@ impl Render for Viewer {
                                     viewer.paint_review_highlight(window, theme, cx);
                                     document.text.paint(window, &viewer.search_marks());
                                     viewer.text_pointer(window, &entity);
-                                    if let Source::Djvu(view) = &document.source {
-                                        for (page, quads, current) in viewer.djvu_marks(view) {
-                                            let color = if current { CURRENT_MARK } else { MARK };
-                                            paint_at(window, view.places[&page], &quads, color);
-                                        }
-                                    }
                                     painted
                                 }
                             } else {
@@ -6626,6 +6631,43 @@ mod tests {
                 assert_eq!(tiles.next_visible_request(102, &viewer.ledger), Some(key));
             });
         });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_page_with_a_cut_picture_is_painted_and_says_so(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("cut-picture", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("page-notice").is_none());
+        view.update(cx, |viewer, cx| {
+            let mut generation = 1000;
+            while let Some(key) = {
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                tiles.next_visible_request(generation, &viewer.ledger)
+            } {
+                let [_, _, width, height] = key.rect;
+                let tile = crate::engine::Tile {
+                    generation,
+                    width,
+                    height,
+                    reused: false,
+                    pixels: vec![200; (width * height * 4) as usize],
+                };
+                viewer.reply(key.document, None, Ok(Reply::PartialTile(tile)), None, cx);
+                generation += 1;
+            }
+            assert!(generation > 1000);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+            let frame = viewer.prepare(bounds, 1.0, false, cx);
+            assert!(!frame.damaged.is_empty());
+            assert!(frame.refused.is_empty());
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("page-notice").is_some());
+        assert!(cx.read(|cx| {
+            let doc = view.read(cx).document.as_ref().unwrap();
+            doc.tiles.counts.delivered > 0 && !doc.tiles.has_refusal_for_page(1)
+        }));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -8260,7 +8302,8 @@ mod tests {
             assert_eq!(doc.tiles.next_request(9001, ledger), Some(key.clone()));
             let pixels: Vec<u8> = (0..24).collect();
             assert_eq!(
-                doc.upload(9001, 2, 3, pixels.clone(), ledger).unwrap(),
+                doc.upload(9001, 2, 3, pixels.clone(), false, ledger)
+                    .unwrap(),
                 Some(key.clone())
             );
             let image = doc.tiles.image(&key).unwrap();
@@ -8577,6 +8620,31 @@ mod tests {
                 let key = doc.idle_preview_key(1).unwrap();
                 assert!(!doc.tiles.refused(&key));
             });
+        });
+
+        // A page with a cut picture is never stored, and not asked for again.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.idle_preview_in_flight = Some((601, doc.idle_preview_key(3).unwrap()));
+                let tile = crate::engine::Tile {
+                    generation: 601,
+                    width: 128,
+                    height: 166,
+                    reused: false,
+                    pixels: bgra.clone(),
+                };
+                viewer.reply(doc_id, None, Ok(Reply::PartialTile(tile)), None, cx);
+                let doc = viewer.document.as_mut().unwrap();
+                assert!(!doc.preview_writing_pages.contains(&3));
+                assert!(doc.preview_skip_warm(3));
+                doc._preview_warm_task = None;
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let doc = view.read(cx).document.as_ref().unwrap();
+            assert!(!doc.preview_cached_pages.contains(&3));
         });
 
         // 2. Successful write publishes membership and resumes pacing only after acknowledgement.

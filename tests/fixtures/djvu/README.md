@@ -42,6 +42,11 @@ budget error.
 times for bounded TIFF grouping acceptance. The corpus generator recreates it
 with `djvm`; tests need no host generator tools or 501-page document setup.
 
+`sources/two-directions.djvu` is not part of the corpus. It is
+`sources/search-marker.djvu` with `djvused` text of two lines, "old maps" and
+two Hebrew words, each word with its own box. Conversion tests read the text
+back from the PDF.
+
 `limits/dense-jb2-records.djvu` is not part of the corpus. It is DjVuLibre
 3.5.30 `cjb2 -dpi 300` of a 1500 by 1500 bitonal page with 3 by 3 dots on a
 5-pixel pitch. Its single JB2 stream holds 90,001 records, more than the
