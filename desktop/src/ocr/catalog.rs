@@ -145,14 +145,16 @@ pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Erro
             read.insert(
                 number,
                 match text {
-                    PageText::Text { text, incomplete } if !text.trim().is_empty() => Read::Page(Page {
-                        number,
-                        incomplete,
-                        digest: digest(&text, None),
-                        layout: None,
-                        word_map: None,
-                        text,
-                    }),
+                    PageText::Text { text, incomplete } if !text.trim().is_empty() => {
+                        Read::Page(Page {
+                            number,
+                            incomplete,
+                            digest: digest(&text, None),
+                            layout: None,
+                            word_map: None,
+                            text,
+                        })
+                    }
                     PageText::Text { .. } => Read::Empty,
                     PageText::Unavailable | PageText::OverBudget => Read::Unavailable,
                 },

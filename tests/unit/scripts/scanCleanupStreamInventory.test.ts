@@ -10,7 +10,9 @@ describe('Scan Cleanup stream evidence', () => {
         const root = await mkdtemp(join(tmpdir(), 'evb-stream-inventory-'));
         const extract = (two: boolean) => async (_pdf: string, prefix: string) => {
             await writeFile(prefix + '-000.bin', 'known stream');
-            if (two) await writeFile(prefix + '-001.bin', 'only in first run');
+            if (two) {
+                await writeFile(prefix + '-001.bin', 'only in first run');
+            }
         };
         try {
             const first = await collectLevel3StreamHashes('synthetic.pdf', root, {}, extract(true));

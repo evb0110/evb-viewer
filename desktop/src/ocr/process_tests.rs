@@ -533,11 +533,18 @@ fn docx_exports_readable_text_but_names_incomplete_page() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("mixed.pdf");
     fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/electron/interop/print-semitic/reference.pdf"),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/electron/interop/print-semitic/reference.pdf"),
         &input,
-    ).unwrap();
+    )
+    .unwrap();
     let (outcome, xml) = export_docx(&input, &dir.path().join("mixed.docx"));
-    assert_eq!(outcome, crate::output::docx::Outcome::Saved { unavailable: vec![1] });
+    assert_eq!(
+        outcome,
+        crate::output::docx::Outcome::Saved {
+            unavailable: vec![1]
+        }
+    );
     assert!(xml.unwrap().contains("ABC"));
 }
 
