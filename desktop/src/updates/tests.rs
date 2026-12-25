@@ -4,15 +4,15 @@ use super::*;
 use base64::Engine as _;
 use evb_updater::fixture::FixtureConfig;
 use evb_updater::health::{CandidateHealth, LEGACY_MARKER_FILE};
-use evb_updater::successor::{Native, Place};
+use evb_updater::successor::{Native, Open, Place};
 use evb_updater::windows::{
     HANDOFF_FILE, Handoff, HandoffChannel, LAUNCHER_EXECUTABLE, LOCK_FILE, RESULT_FILE,
 };
 use evb_updater::{Arch, Os, StageLock, Target};
 use sha2::{Digest, Sha256, Sha512};
 use std::fs::{self, File};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use tempfile::TempDir;
 
 #[path = "../../updater/tests/selector/server.rs"]
@@ -234,7 +234,7 @@ impl Installer for Probe {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         _: &PublisherPolicy,
-        _: &dyn Fn() -> bool,
+        _: &Attempt,
     ) -> Result<Release, Unprepared> {
         if let Some(problem) = self.blocked.lock().unwrap().take() {
             return Err(Unprepared::Blocked(problem, "the system refused".into()));
@@ -1501,7 +1501,7 @@ fn only_the_files_of_the_electron_updater_are_removed() {
 }
 
 /// The first EVB Viewer that is the native app.
-const SUCCESSOR: &str = "0.1.700";
+const SUCCESSOR: &str = "0.2.0";
 
 fn publish_evb_viewer(server: &Server, native: bool) {
     let artifact = format!("EVB-Viewer-{SUCCESSOR}-x64-setup.exe");
@@ -1546,6 +1546,13 @@ struct Computer {
     running: AtomicBool,
     broken_setup: AtomicBool,
     starts: AtomicUsize,
+    /// Called when the setup begins to change the computer.
+    setting_up: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Called just before that.
+    preparing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// An earlier move was cut and is not over, or cannot be settled.
+    unsettled: Mutex<Option<Result<(), String>>>,
+    itself: Weak<Computer>,
 }
 
 impl Computer {
@@ -1584,13 +1591,37 @@ impl Place for Computer {
     fn occupied(&self) -> Result<bool, String> {
         Ok(self.running.load(Ordering::SeqCst))
     }
-    fn install(&self, stage: &VerifiedStage, _: &PublisherPolicy) -> Result<PathBuf, String> {
+    fn recover(&self) -> Result<bool, String> {
+        match self.unsettled.lock().unwrap().clone() {
+            Some(left) => left.map(|()| false),
+            None => Ok(true),
+        }
+    }
+    fn install(
+        &self,
+        stage: VerifiedStage,
+        _: Option<&str>,
+        _: &PublisherPolicy,
+        proceed: &dyn Fn() -> bool,
+    ) -> Result<Open, String> {
         assert_eq!(fs::read(stage.artifact_path()).unwrap(), BYTES);
+        if let Some(meanwhile) = self.preparing.lock().unwrap().take() {
+            meanwhile();
+        }
+        if !proceed() {
+            return Err("the move was cancelled".into());
+        }
+        if let Some(meanwhile) = self.setting_up.lock().unwrap().take() {
+            meanwhile();
+        }
         if self.broken_setup.load(Ordering::SeqCst) {
             return Err("the disk is full".into());
         }
         self.put(stage.tag().version(), *self.setup.lock().unwrap());
-        Ok("EVB Viewer".into())
+        let computer = self.itself.clone();
+        Ok(Box::new(move || {
+            computer.upgrade().unwrap().launch(Path::new("EVB Viewer"))
+        }))
     }
     fn launch(&self, app: &Path) -> Result<(), String> {
         assert_eq!(app, Path::new("EVB Viewer"));
@@ -1620,14 +1651,19 @@ struct Moving {
 
 impl Moving {
     fn new(native: bool) -> Self {
+        Self::of(VERSION, native)
+    }
+
+    fn of(next: &str, native: bool) -> Self {
         let (probe, server) = (Probe::new(), feed());
         publish_evb_viewer(&server, native);
-        let computer = Arc::new(Computer {
+        let computer = Arc::new_cyclic(|itself| Computer {
+            itself: itself.clone(),
             root: probe.root.path().join("successor"),
             profile: probe.root.path().join("EVB Viewer"),
             ..Computer::default()
         });
-        let mut app = probe.start(&server, VERSION);
+        let mut app = probe.start(&server, next);
         app.follow(
             updater_of(&server, Channel::Stable),
             Ok(Arc::new(successor::Successor {
@@ -1699,6 +1735,18 @@ fn next_installs_evb_viewer_hands_over_and_exits() {
     moving.probe.uncharged();
 }
 
+/// A Next built after that EVB Viewer has a higher version, and moves to it all the same.
+#[test]
+fn next_moves_whatever_the_two_versions_are() {
+    for next in ["0.1.638-nightly.20261225.1", "0.2.1-nightly.20261230.1"] {
+        let mut moving = Moving::of(next, true);
+        moving.ready();
+        assert_eq!(moving.install(), Event::Exit, "{next}");
+        let installed = moving.computer.native().unwrap().version;
+        assert_eq!(installed, Some(release(SUCCESSOR)), "{next}");
+    }
+}
+
 #[test]
 fn an_electron_release_is_never_offered_to_next() {
     let mut moving = Moving::new(false);
@@ -1723,7 +1771,7 @@ fn next_updates_itself_before_it_moves() {
 
 #[test]
 fn an_installed_native_evb_viewer_is_only_started() {
-    for version in [SUCCESSOR, "0.1.701"] {
+    for version in [SUCCESSOR, "0.2.1"] {
         let mut moving = Moving::new(true);
         moving.computer.put(version, Start::Works);
         moving.ready();
@@ -1762,17 +1810,17 @@ fn an_installed_evb_viewer_that_does_not_run_is_installed_again() {
 fn a_newer_evb_viewer_that_does_not_run_is_not_replaced_by_an_older_one() {
     for start in [Start::Refused, Start::Silent, Start::Dies] {
         let mut moving = Moving::new(true);
-        moving.computer.put("0.1.701", start);
+        moving.computer.put("0.2.1", start);
         for _ in 0..2 {
             moving.ready();
             let event = moving.install();
             assert!(matches!(event, Event::InstallFailed(_)), "{start:?}");
             moving.stays();
             let installed = moving.computer.native().unwrap().version;
-            assert_eq!(installed, Some(release("0.1.701")));
+            assert_eq!(installed, Some(release("0.2.1")));
             assert!(!moving.downloaded());
         }
-        moving.computer.put("0.1.701", Start::Works);
+        moving.computer.put("0.2.1", Start::Works);
         moving.ready();
         assert_eq!(moving.install(), Event::Exit, "{start:?}");
     }
@@ -1780,10 +1828,10 @@ fn a_newer_evb_viewer_that_does_not_run_is_not_replaced_by_an_older_one() {
     let mut moving = Moving::new(true);
     moving.ready();
     assert!(moving.downloaded());
-    moving.computer.put("0.1.701", Start::Silent);
+    moving.computer.put("0.2.1", Start::Silent);
     assert!(matches!(moving.install(), Event::InstallFailed(_)));
     let installed = moving.computer.native().unwrap().version;
-    assert_eq!(installed, Some(release("0.1.701")));
+    assert_eq!(installed, Some(release("0.2.1")));
 }
 
 #[test]
@@ -1830,4 +1878,120 @@ fn a_move_that_fails_leaves_next_as_it_was() {
     moving.computer.broken_setup.store(false, Ordering::SeqCst);
     moving.ready();
     assert_eq!(moving.install(), Event::Exit);
+}
+
+/// Runs the move on a thread and stops it where `at` says, so that `meanwhile`
+/// can act on the owner as the user would.
+fn paused(
+    moving: &mut Moving,
+    at: impl FnOnce(&Computer) -> &Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    meanwhile: impl FnOnce(&mut Moving),
+) -> (Event, usize) {
+    let (entered, reached) = std::sync::mpsc::channel();
+    let (go_on, paused) = std::sync::mpsc::channel::<()>();
+    *at(&moving.computer).lock().unwrap() = Some(Box::new(move || {
+        entered.send(()).unwrap();
+        paused.recv().unwrap();
+    }));
+    let ticket = moving.app.begin_install().unwrap();
+    let job = preserved(&mut moving.app, ticket);
+    let told = Arc::new(AtomicUsize::new(0));
+    let count = told.clone();
+    job.when_cancel_changes(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let worker = std::thread::spawn(move || job.run());
+    reached.recv().unwrap();
+    meanwhile(moving);
+    go_on.send(()).unwrap();
+    let event = moving.app.finish(worker.join().unwrap());
+    (event, told.load(Ordering::SeqCst))
+}
+
+#[test]
+fn cancel_before_the_setup_begins_leaves_the_computer_as_it_was() {
+    let mut moving = Moving::new(true);
+    moving.ready();
+    let (event, told) = paused(
+        &mut moving,
+        |computer| &computer.preparing,
+        |moving| {
+            assert!(moving.app.can_cancel());
+            assert!(moving.app.cancel_install());
+        },
+    );
+    assert_eq!((event, told), (Event::Stale, 0));
+    assert_eq!(moving.app.state(), &State::Idle);
+    assert!(moving.computer.native().is_none());
+    assert_eq!(moving.starts(), 0);
+    moving.stays();
+    moving.ready();
+    assert_eq!(moving.install(), Event::Exit);
+}
+
+/// The setup cannot be taken back, so from there on there is no Cancel.
+#[test]
+fn a_setup_that_has_begun_cannot_be_cancelled() {
+    let mut moving = Moving::new(true);
+    moving.ready();
+    let (event, told) = paused(
+        &mut moving,
+        |computer| &computer.setting_up,
+        |moving| {
+            assert!(!moving.app.can_cancel());
+            assert!(!moving.app.cancel_install());
+            assert_eq!(moving.app.state(), &State::Rechecking(release(SUCCESSOR)));
+        },
+    );
+    assert_eq!((event, told), (Event::Exit, 1));
+    assert!(moving.computer.native().is_some());
+    assert_eq!(moving.starts(), 1);
+}
+
+/// An installed EVB Viewer that does not start is installed again. That can be
+/// cancelled until its setup begins.
+#[test]
+fn cancel_comes_back_when_the_installed_evb_viewer_does_not_start() {
+    let mut moving = Moving::new(true);
+    moving.computer.put(SUCCESSOR, Start::Refused);
+    moving.ready();
+    let (event, told) = paused(
+        &mut moving,
+        |computer| &computer.preparing,
+        |moving| {
+            assert!(moving.app.can_cancel());
+            assert!(moving.app.cancel_install());
+        },
+    );
+    assert_eq!((event, told), (Event::Stale, 2));
+    moving.stays();
+}
+
+/// As the reader sees it: Next is up to date, but the move is not over.
+#[test]
+fn a_move_that_was_cut_is_settled_before_evb_viewer_is_offered_again() {
+    let mut moving = Moving::new(true);
+    let left = |moving: &Moving, how| *moving.computer.unsettled.lock().unwrap() = how;
+    left(&moving, Some(Ok(())));
+    assert_eq!(moving.check(), Event::Refused(Refusal::Busy));
+    let reason = "version 0.1.637 is kept at /Caches/swap.app";
+    left(&moving, Some(Err(reason.to_owned())));
+    assert_eq!(moving.check(), Event::Unsettled(reason.to_owned()));
+    // It can be tried again.
+    assert_eq!(moving.app.state(), &State::Idle);
+    left(&moving, None);
+    assert_eq!(moving.check(), Event::Available);
+}
+
+#[test]
+fn a_newer_next_is_offered_even_if_a_move_cannot_be_settled() {
+    for how in [Ok(()), Err("damaged".to_owned())] {
+        let mut moving = Moving::new(true);
+        publish(&moving.server, NEWER);
+        *moving.computer.unsettled.lock().unwrap() = Some(how);
+        assert_eq!(moving.check(), Event::Available);
+        assert!(
+            matches!(moving.app.state(), State::Available(offer) if offer.tag == release(NEWER))
+        );
+    }
 }

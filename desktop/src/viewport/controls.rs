@@ -1864,7 +1864,7 @@ impl Viewer {
     }
 
     /// Opens the anchored zoom popover with presets and inline custom zoom input.
-    pub(super) fn open_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.is_none()
             || shell::fullscreen(window)
             || self.controls.settings_page.is_some()
