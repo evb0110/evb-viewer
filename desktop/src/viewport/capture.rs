@@ -1,6 +1,7 @@
 //! A01. The initiating pane owns selection until it loses focus, or the system
 //! takes the clipboard. Closing a tab cancels an outstanding render.
 use super::{Error, Source, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     jobs::Stop,
     layout::page_transform,
@@ -15,8 +16,8 @@ use crate::{
 };
 use gpui::{
     Bounds, Context, Div, FontWeight, InteractiveElement, KeyDownEvent, MouseButton, ParentElement,
-    Pixels, Point, Role, StatefulInteractiveElement, Styled, Task, Window, div, fill, point,
-    prelude::FluentBuilder, px, rgba, size, transparent_black,
+    Pixels, Point, Styled, Task, Window, div, fill, point, prelude::FluentBuilder, px, rgba, size,
+    transparent_black,
 };
 use std::time::Duration;
 
@@ -282,7 +283,7 @@ impl Viewer {
                 panel.child(
                     div()
                         .id("capture-hint")
-                        .role(Role::Status)
+                        .message(Voice::Status, label.clone())
                         .text_size(px(11.2 * scale))
                         .child(label),
                 )

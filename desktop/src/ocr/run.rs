@@ -445,7 +445,6 @@ fn validate(source: &Path, candidate: &Path, report: &Value, handle: &Handle) ->
 mod tests {
     use super::*;
     use crate::ocr::chooser::{PageRange, Quality, Segmentation};
-    use std::path::PathBuf;
 
     /// The options Electron's `buildEngineOcrOptions` and `buildSearchablePdfOptions` send for the
     /// same dialog state, field for field.
@@ -572,6 +571,7 @@ mod tests {
         use std::{
             env, fs,
             os::unix::fs::PermissionsExt,
+            path::PathBuf,
             process::Command,
             time::{Duration, Instant},
         };

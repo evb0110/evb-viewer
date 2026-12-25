@@ -137,6 +137,22 @@ pub fn trim_allocator() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub fn trim_allocator() {}
 
+/// Keeps glibc returning a freed pixel buffer to the system at once, whichever thread allocated
+/// it. By default the first large buffer freed raises the size up to which buffers share an
+/// arena, and `malloc_trim` leaves the free end of every arena but the first alone, so each
+/// thread's arena keeps the pictures of closed tabs. Setting the size, here to glibc's own start
+/// value, turns the raising off. Call it before the first thread starts.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn return_freed_buffers() {
+    // SAFETY: mallopt only changes allocator settings.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn return_freed_buffers() {}
+
 /// The tiles of a `width`×`height` page raster that meet `visible` (x0, y0,
 /// x1, y1 in raster pixels), nearest the centre of `visible` first.
 pub fn grid(width: u32, height: u32, visible: [i64; 4], size: u32) -> Vec<[u32; 4]> {
@@ -6061,5 +6077,56 @@ mod tests {
         assert!(images.iter().all(|(key, _)| target.contains(key)));
         tiles.retire_other_scales(&mut ledger);
         assert!(tiles.image(&base).is_none());
+    }
+
+    /// The setting is the process's, so the check starts this test alone in a second process.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn freed_tile_buffers_leave_no_resident_memory_in_other_threads() {
+        const ALONE: &str = "EVB_TEST_FREED_BUFFERS";
+        if std::env::var_os(ALONE).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "tiles::tests::freed_tile_buffers_leave_no_resident_memory_in_other_threads",
+                    "--exact",
+                    "--test-threads=1",
+                ])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            assert!(
+                child.status.success(),
+                "{}",
+                String::from_utf8_lossy(&child.stdout)
+            );
+            return;
+        }
+        let resident_mib = || {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+            line.split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+                / 1024
+        };
+        return_freed_buffers();
+        // A decoded page is freed first, as in a reading session, then tiles in another thread.
+        drop(std::hint::black_box(vec![1u8; 24 << 20]));
+        let before = resident_mib();
+        // Measured from here: an allocation of the measurement in the thread would hide the fault.
+        std::thread::spawn(|| {
+            let tiles: Vec<_> = (0..40).map(|_| vec![1u8; 512 * 512 * 4]).collect();
+            drop(std::hint::black_box(tiles));
+        })
+        .join()
+        .unwrap();
+        trim_allocator();
+        let kept = resident_mib().saturating_sub(before);
+        assert!(
+            kept < 10,
+            "{kept} MiB stay resident after 40 tiles are freed"
+        );
     }
 }

@@ -5,7 +5,7 @@
 [workspace]
 members = ["updater", "vendor/evb_pointer"]
 default-members = [".", "updater", "vendor/evb_pointer"]
-exclude = ["vendor/gpui_platform_linux", "vendor/gpui_platform_macos", "vendor/gpui_platform_windows"]
+exclude = ["vendor/gpui_platform_linux", "vendor/gpui_platform_macos", "vendor/gpui_platform_windows", "vendor/gpui_renderer_d3d11"]
 resolver = "3"
 
 [patch.crates-io]
@@ -15,6 +15,8 @@ gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
 # GPUI #4598: caption button hit-testing before the top resize band. See the vendor README.
 gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
+# Draw in software when the graphics driver fails. See the vendor README.
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 
 [package]
 name = "evb-desktop"

@@ -1423,6 +1423,7 @@ export default {
     menu: {
         noRecentFiles: 'Keine zuletzt verwendeten Dateien',
         clearRecentFiles: 'Zuletzt verwendete Dateien löschen',
+        removeUnavailableRecentFiles: 'Nicht verfügbare Dateien entfernen',
         file: 'Datei',
         openFile: 'Datei öffnen...',
         openRecent: 'Zuletzt verwendet',
@@ -1827,7 +1828,7 @@ export default {
         pageEyebrow: 'PDF-Werkzeuge',
         dropTitle: 'Dateien zum Zusammenführen ablegen',
         dropDescription:
-            'Verwenden Sie PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF oder APNG. Jede Datei wird in der angezeigten Reihenfolge Teil des Ausgabe-PDFs.',
+            'Verwenden Sie PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF oder BMP. Jede Datei wird in der angezeigten Reihenfolge Teil des Ausgabe-PDFs.',
         chooseFiles: 'Dateien auswählen',
         addMore: 'Weitere hinzufügen',
         listTitle: 'Ausgabereihenfolge',
@@ -1957,6 +1958,10 @@ export default {
         recentFiles: 'Zuletzt verwendete Dateien',
         clearRecentFiles: 'Zuletzt verwendete Dateien löschen',
         removeFromRecent: 'Aus zuletzt verwendet entfernen',
+        removeUnavailable: 'Nicht verfügbare entfernen',
+        removeUnavailableHint:
+            'Entfernt nicht mehr vorhandene Dateien aus dieser Liste. Dateien, die gerade nicht geprüft werden können, etwa auf einem getrennten Laufwerk, bleiben erhalten.',
+        unavailableRemoved: 'Nicht verfügbare Dateien wurden aus den zuletzt verwendeten Dateien entfernt',
         searchRecentFiles: 'Zuletzt verwendete Dateien suchen',
         noRecentFiles: 'Noch keine zuletzt verwendeten Dateien',
         noSearchResults: 'Keine passenden zuletzt verwendeten Dateien',
@@ -2305,7 +2310,7 @@ export default {
         performanceDescription: 'Steuern Sie, wie EVB Viewer Reaktionsfähigkeit und Hintergrundarbeit ausbalanciert.',
         performanceMode: 'Leistungsmodus',
         performanceModeDescription:
-            'Automatisch passt sich an dieses Gerät an. Manuelle Änderungen gelten nach einem Neustart der Desktop-App oder einem Neuladen der Web-App.',
+            'Automatisch passt sich an dieses Gerät an. Manuelle Änderungen gelten ab dem nächsten Start von EVB Viewer.',
         performanceModeAuto: 'Automatisch (empfohlen)',
         performanceModeLow: 'Niedrig — Hintergrundarbeit minimieren',
         performanceModeMedium: 'Mittel — ausgewogen',
@@ -2421,6 +2426,7 @@ export default {
             clear: 'Zuletzt verwendete Dateien konnten nicht gelöscht werden',
             notFoundTitle: 'Zuletzt verwendete Datei ist nicht mehr verfügbar',
             notFoundDescription: '„{name}“ wurde nicht gefunden und aus den zuletzt verwendeten Dateien entfernt',
+            restore: 'Zuletzt verwendete Dateien konnten nicht wiederhergestellt werden',
         },
         file: {
             renderFailedDescription: 'Die Seite konnte nicht dargestellt werden. Versuchen Sie es erneut.',
@@ -2648,6 +2654,10 @@ export default {
             finishPageOperation: 'Schließen Sie den Seitenvorgang ab, bevor Sie ein Bild platzieren.',
             pictureKept: 'Das Dokument wurde geändert. Ihr Bild wurde beibehalten.',
             documentNotEditable: 'Das Dokument kann derzeit nicht bearbeitet werden.',
+            historyBusy: 'Das Dokument ist gerade beschäftigt. Versuchen Sie es gleich noch einmal.',
+            historyAfterSave: 'Diese Änderung kann nach dem Speichern nicht rückgängig gemacht oder wiederholt werden.',
+            historyFileChanged:
+                'Die Datei wurde außerhalb der App geändert oder verschoben. Verwenden Sie „Speichern unter“ und versuchen Sie es erneut.',
             bookmarkDepth: 'Durch diese Änderung hätte die Lesezeichenstruktur mehr als {limit} Ebenen.',
             update: 'Diese Anmerkung konnte nicht aktualisiert werden.',
             history: 'Diese Änderung konnte nicht rückgängig gemacht oder wiederholt werden.',
@@ -2688,6 +2698,8 @@ export default {
             documentLeftOut:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
+            graphicsDriverFailed:
+                'Der Grafiktreiber ist ausgefallen, deshalb zeichnet die App jetzt ohne ihn. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein. Oft hilft es, den Grafiktreiber zu aktualisieren.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
             documentNotReopenedDescription:
                 '{fileName} hat die Anzeige beim Öffnen beendet und wurde deshalb nicht wieder geöffnet. Sie können es über „Zuletzt verwendete Dateien“ erneut öffnen.',
@@ -2860,7 +2872,10 @@ export default {
         restartTooltip: 'Diesen Seitenleser auf derselben Seite und Zoomstufe neu starten',
         restartBusyTooltip: 'Neustart während des Speicherns oder Änderns nicht möglich',
         total: 'Gesamt',
-        processCount: '{count} Prozesse',
+        processCount: plural({
+            one: '{count} Prozess',
+            other: '{count} Prozesse',
+        }),
         sectionTasks: 'Aktive Aufgaben',
         sectionCaches: 'Speichercaches & Grafik',
         sectionComputer: 'Computer & Modus',
