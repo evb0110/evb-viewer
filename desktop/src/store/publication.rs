@@ -297,7 +297,7 @@ pub fn displaced_path(destination: &Path) -> PathBuf {
         .unwrap_or_default()
         .to_string_lossy();
     let displaced = destination.with_file_name(format!(".{name}.evb-replaced"));
-    if !fs::symlink_metadata(&displaced).is_err_and(|error| fsio::is_name_refused(&error)) {
+    if !fsio::entry(&displaced).is_err_and(|error| fsio::is_name_refused(&error)) {
         return displaced;
     }
     let digest = witness::hex(&Sha256::digest(name.as_bytes())[..8]);
@@ -333,20 +333,24 @@ pub(super) fn may_have_left(destination: &str, temp: Option<&str>) -> bool {
 
 /// `buildOutputFileNameWithSuffix`: `stem<suffix>.ext` within the file-name byte limit.
 pub(crate) fn name_with_suffix(file_name: &str, suffix: &str) -> io::Result<String> {
+    name_within(MAX_PATH_COMPONENT_BYTES, file_name, suffix)
+}
+
+fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String> {
     let extension = match file_name.rfind('.') {
         Some(dot) if dot > 0 && file_name != ".." => &file_name[dot..],
         _ => "",
     };
     let stem = &file_name[..file_name.len() - extension.len()];
     let tail = format!("{suffix}{extension}");
-    if tail.len() > MAX_PATH_COMPONENT_BYTES {
+    if tail.len() > limit {
         return Err(fsio::invalid(
             "output filename suffix exceeds the file name limit",
         ));
     }
     let mut kept = String::new();
     for character in stem.chars() {
-        if kept.len() + character.len_utf8() > MAX_PATH_COMPONENT_BYTES - tail.len() {
+        if kept.len() + character.len_utf8() > limit - tail.len() {
             break;
         }
         kept.push(character);
@@ -355,17 +359,25 @@ pub(crate) fn name_with_suffix(file_name: &str, suffix: &str) -> io::Result<Stri
 }
 
 /// `keepOriginalBeside`: moves `source` to "<stem> (original)<ext>", then "(original 2)" and on, never over
-/// another file. A taken name that already is this file (a move a crash cut short) is used.
+/// another file. A taken name that already is this file (a move a crash cut short) is used. Where the volume
+/// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes.
 pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let mut limit = MAX_PATH_COMPONENT_BYTES;
     for copy in 1u32.. {
         let suffix = if copy == 1 {
             " (original)".to_string()
         } else {
             format!(" (original {copy})")
         };
-        let kept = target.with_file_name(name_with_suffix(&name, &suffix)?);
-        let taken = fs::symlink_metadata(&kept).is_ok();
+        let mut kept = target.with_file_name(name_within(limit, &name, &suffix)?);
+        let mut found = fsio::entry(&kept);
+        if limit > name.len() && found.as_ref().is_err_and(fsio::is_name_refused) {
+            limit = name.len();
+            kept = target.with_file_name(name_within(limit, &name, &suffix)?);
+            found = fsio::entry(&kept);
+        }
+        let taken = found.is_ok();
         if !taken || fsio::same_file(&kept, source) {
             if taken {
                 fsio::remove(source)?;
@@ -382,13 +394,14 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
 /// it when its bytes are the `original` and the destination then holds what the save `installed`, and otherwise
 /// keeps it beside the destination. Returns where it was kept. Without an `original` the metadata of `baseline`
 /// decides. `kept`: the attributes the new file took from the displaced
-/// one, which the reader may have changed until the replacement.
+/// one, which the reader may have changed until the replacement. `staging`: the free name the staged copy had.
 fn settle_displaced(
     destination: &Path,
     baseline: Option<&str>,
     installed: Option<&mut Installed>,
     original: Option<&Original>,
     kept: Option<&attributes::Attributes>,
+    staging: Option<&Path>,
 ) -> io::Result<Option<PathBuf>> {
     let displaced = displaced_path(destination);
     let Some(found) = witness::path_fact(&displaced)? else {
@@ -429,7 +442,12 @@ fn settle_displaced(
                 io::Result::Ok(attributes::follow(kept, &displaced, destination))
             })?;
         }
-        fsio::remove(&displaced)?;
+        // A share, and a FAT volume under Windows, keeps the name of a removed file while a program has it
+        // open, as this one has what it opened, and the next Save needs this name. The record names the other.
+        let removed =
+            staging.filter(|staging| fsio::rename_to_missing(&displaced, staging).is_ok());
+        drill::point("s5-set-aside")?;
+        fsio::remove(removed.unwrap_or(&displaced))?;
         return Ok(None);
     }
     keep_original_beside(&displaced, destination).map(Some)
@@ -437,7 +455,7 @@ fn settle_displaced(
 
 /// Puts back or keeps beside the destination what a Save that failed or never finished moved aside.
 fn keep_displaced(destination: &Path) -> io::Result<Option<PathBuf>> {
-    settle_displaced(destination, None, None, None, None)
+    settle_displaced(destination, None, None, None, None, None)
 }
 
 /// Whether the staging name holds nothing of anyone else's: missing, or the staged copy by `is_staged`, which
@@ -674,6 +692,7 @@ pub fn publish(
             Some(&mut installed),
             original,
             kept.as_ref(),
+            Some(&temp),
         )?;
         Ok(if installed.witness().is_some() {
             Outcome::Published {

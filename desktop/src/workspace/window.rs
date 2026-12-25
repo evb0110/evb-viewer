@@ -1711,6 +1711,14 @@ impl WorkspaceWindow {
         }
     }
 
+    /// Before the system ends the app: what stands in an open field of any tab becomes an edit or a setting.
+    pub(super) fn keep_typed_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let viewers: Vec<_> = self.tabs.values().cloned().collect();
+        for viewer in viewers {
+            viewer.update(cx, |viewer, cx| viewer.keep_typed_values(window, cx));
+        }
+    }
+
     pub(crate) fn open_updates_dialog(
         &mut self,
         window: &mut Window,
@@ -2399,6 +2407,7 @@ impl WorkspaceWindow {
         technical: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        crate::application::update::file_card_shown(key, cx);
         let strings = &cx.global::<Settings>().active.strings;
         let title = strings.text("errors.file.open");
         // Opening the same file again cannot make it smaller.
@@ -5644,6 +5653,16 @@ impl Render for WorkspaceWindow {
         let root = div()
             .id("workspace")
             .relative()
+            .when(crate::application::update::card_unpainted(cx), |root| {
+                root.child(
+                    canvas(
+                        |_, _, _| (),
+                        |_, (), _, cx| crate::application::update::page_ready(cx),
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            })
             .key_context("Workspace")
             .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;

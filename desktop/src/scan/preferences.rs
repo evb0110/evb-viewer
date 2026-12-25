@@ -905,6 +905,27 @@ pub fn write_document(
     Ok(Ok((file, sha256)))
 }
 
+/// Stores the choices of the file with the SHA-256 that `from` finds for the one that a Save put in its
+/// place, `to`, after `follow` took them through the page changes that were saved. `None`: there are none.
+pub fn carry_document(
+    profile: &Path,
+    from: impl FnOnce() -> Option<String>,
+    follow: impl FnOnce(&mut Options),
+    to: DocumentWrite,
+    now_ms: f64,
+) -> std::io::Result<Option<Result<(FileId, String), NotStored>>> {
+    let saved = load(profile, now_ms)?;
+    // Only then is a large file worth hashing.
+    if !saved.has_documents() {
+        return Ok(None);
+    }
+    let Some(mut options) = from().and_then(|sha256| saved.document_options(&sha256)) else {
+        return Ok(None);
+    };
+    follow(&mut options);
+    write_document(profile, &DocumentWrite { options, ..to }, now_ms).map(Some)
+}
+
 pub fn now_ms() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
