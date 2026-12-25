@@ -14,8 +14,7 @@ use crate::{
     ui::{TooltipExt as _, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, MouseButton, Role, SharedString, Window, div, prelude::*,
-    px,
+    AnyElement, ClickEvent, Context, MouseButton, Role, SharedString, Window, div, prelude::*, px,
 };
 use std::time::Duration;
 
