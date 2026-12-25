@@ -2690,18 +2690,14 @@ impl Viewer {
             update::UpdateToastKind::ReadyToInstall { version } => ToastItem::new(
                 id,
                 ToastTone::Info,
-                strings.text("updates.readyTitle").to_owned(),
+                strings.text(update::ready_title(cx)).to_owned(),
             )
-            .description(update::offer_text(
-                "updates.readyDescription",
-                &version,
-                strings,
-            ))
+            .description(update::ready_description(&version, cx))
             .lifetime(ToastLifetime::Default)
             .action(
                 ToastAction::new(
                     "install-update",
-                    strings.text("updates.installAction").to_owned(),
+                    strings.text(update::Command::Install.label(cx)).to_owned(),
                     |_, cx| update::perform(update::Command::Install, cx),
                 )
                 .primary(),

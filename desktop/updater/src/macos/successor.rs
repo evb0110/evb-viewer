@@ -8,6 +8,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -17,11 +18,13 @@ use super::handoff::{
     HandoffChannel, HandoffManifest, HelperHandle, MOVE_FLAG, place_helper, spawn_with,
     staging_beside, staging_name,
 };
+use super::image::Image;
 use super::install::{
-    LaunchServices, Launcher, Recovery, Room, bundle_idle, check_target, lasting, own_policy,
+    LaunchServices, Launcher, Recovery, Room, bundle_idle, check_target, obstacle, own_policy,
     recover_move,
 };
 use super::journal::{Journal, Phase};
+use super::own_copy::own_copy;
 use super::process::shipit_install_running;
 use super::signature::MacVerifier;
 use super::swap::{
@@ -34,22 +37,37 @@ use crate::{
     VerifiedStage,
 };
 
-const APPLICATIONS: &str = "/Applications";
+pub(super) const APPLICATIONS: &str = "/Applications";
 /// How long the helper may take from the go-ahead to the start of the new app.
 /// It checks both bundles before the exchange and the new one after it.
 const EXCHANGE: Duration = Duration::from_secs(5 * 60);
 
-fn app_name(identity: Identity) -> String {
+pub(super) fn app_name(identity: Identity) -> String {
     format!("{}.app", identity.product_name())
 }
 
-fn exists(path: &Path) -> bool {
+pub(super) fn exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
+}
+
+/// `app`, if it is the native EVB Viewer.
+fn native_at(app: &Path) -> Option<Native> {
+    let helper = app.join("Contents/MacOS").join(HELPER_EXECUTABLE);
+    if !helper.is_file() {
+        return None;
+    }
+    let info = bundle::info(app).ok()?;
+    (info.identifier == Identity::Stable.bundle_id()).then(|| Native {
+        app: app.to_owned(),
+        version: ReleaseTag::parse_version(&info.version),
+    })
 }
 
 pub(crate) struct Successor {
     next: PathBuf,
     target: PathBuf,
+    /// The EVB Viewer for all users, if the target is one only for this user.
+    shared: Option<PathBuf>,
     /// The one of EVB Viewer itself, where it looks for an update to confirm.
     staging: PathBuf,
     verifier: MacVerifier,
@@ -57,7 +75,7 @@ pub(crate) struct Successor {
 
 impl Successor {
     /// An EVB Viewer beside Next, else one in Applications, else a new one
-    /// beside Next.
+    /// beside Next. A newer one that this user has alone comes before it.
     pub(crate) fn beside(next: &Path) -> Result<Self, Error> {
         let parent = next
             .parent()
@@ -70,12 +88,23 @@ impl Successor {
         } else {
             sibling
         };
+        let version = |app: &Path| native_at(app).and_then(|native| native.version);
+        match own_copy(&target) {
+            Some(own) if version(&own) > version(&target) => {
+                Self::at(next.to_owned(), own, Some(target))
+            }
+            _ => Self::at(next.to_owned(), target, None),
+        }
+    }
+
+    fn at(next: PathBuf, target: PathBuf, shared: Option<PathBuf>) -> Result<Self, Error> {
         let staging = staging_beside(&target, &staging_name(Identity::Stable))
             .map_err(|error| Error::io("finding a staging directory", error))?;
         Ok(Self {
-            next: next.to_owned(),
+            next,
             verifier: MacVerifier::new(target.clone()),
             target,
+            shared,
             staging,
         })
     }
@@ -96,6 +125,7 @@ impl Successor {
             version: stage.tag().version().to_owned(),
             channel: HandoffChannel::Stable,
             cohort: cohort.map(str::to_owned),
+            app: None,
         };
         let next = MacVerifier::new(self.next.clone());
         place_helper(&self.staging, &manifest, &next, &own_policy()?)?;
@@ -170,31 +200,35 @@ impl Place for Successor {
     }
 
     fn native(&self) -> Option<Native> {
-        let helper = self.target.join("Contents/MacOS").join(HELPER_EXECUTABLE);
-        let info = bundle::info(&self.target).ok()?;
-        (helper.is_file() && info.identifier == Identity::Stable.bundle_id()).then(|| Native {
-            app: self.target.clone(),
-            version: ReleaseTag::parse_version(&info.version),
-        })
+        native_at(&self.target)
     }
 
     fn occupied(&self) -> Result<bool, String> {
-        if !exists(&self.target) {
-            return Ok(false);
-        }
-        let installing = shipit_install_running(Identity::Stable.bundle_id())
-            .map_err(|error| error.to_string())?;
-        Ok(installing || !bundle_idle(&self.target))
+        let apps: Vec<&Path> = [Some(&self.target), self.shared.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(PathBuf::as_path)
+            .collect();
+        occupied(&apps)
     }
 
     fn obstacle(&self) -> Option<Blocked> {
-        lasting(&self.staging, || {
-            if exists(&self.target) {
-                check_target(&self.target, &self.staging)
-            } else {
-                check_new(&self.target, &self.staging)
-            }
-        })
+        obstacle(&self.target, &self.staging)
+    }
+
+    fn for_this_user(&self) -> Option<Arc<dyn Place>> {
+        let own = own_copy(&self.target)?;
+        let place = Self::at(self.next.clone(), own, Some(self.target.clone())).ok()?;
+        Some(Arc::new(place))
+    }
+
+    fn folder(&self) -> Option<&Path> {
+        self.target.parent()
+    }
+
+    fn with_administrator(&self) -> Option<Arc<dyn Place>> {
+        let place = Image::new(self.target.clone(), self.verifier.clone(), true)?;
+        Some(Arc::new(place))
     }
 
     fn recover(&self) -> Result<bool, String> {
@@ -231,6 +265,9 @@ impl Place for Successor {
         if !proceed() {
             return Err(cancelled().into());
         }
+        if let Some(folder) = self.target.parent() {
+            fs::create_dir_all(folder).map_err(|error| cannot_create(&self.target, &error))?;
+        }
         bundle::single_app(&staging.join(SCRATCH_DIR).join(EXTRACTED_DIR)).and_then(|staged| {
             let id = Identity::Stable.bundle_id();
             put_in_place(&staged, &self.target, there.as_ref(), staging, id, &|app| {
@@ -252,6 +289,17 @@ impl Place for Successor {
     fn launch(&self, app: &Path) -> Result<(), String> {
         start(app)
     }
+}
+
+/// Whether an EVB Viewer that runs is in the way of replacing one of `apps`.
+pub(super) fn occupied(apps: &[&Path]) -> Result<bool, String> {
+    let there: Vec<_> = apps.iter().filter(|app| exists(app)).collect();
+    if there.is_empty() {
+        return Ok(false);
+    }
+    let installing =
+        shipit_install_running(Identity::Stable.bundle_id()).map_err(|error| error.to_string())?;
+    Ok(installing || !there.into_iter().all(|app| bundle_idle(app)))
 }
 
 fn start(app: &Path) -> Result<(), String> {
@@ -423,8 +471,8 @@ fn kept_at(aside: &Path, mut error: Error) -> Error {
 }
 
 /// Whether `staged`, on the volume of the staging directory, can move to
-/// `target`, where nothing is yet.
-fn check_new(target: &Path, staged: &Path) -> Result<(), Error> {
+/// `target`, where nothing is yet. A missing folder is made by the installation.
+pub(super) fn check_new(target: &Path, staged: &Path) -> Result<(), Error> {
     let parent = target
         .parent()
         .ok_or_else(|| Error::new(Reason::Invalid, "the target has no parent"))?;
@@ -437,7 +485,11 @@ fn check_new(target: &Path, staged: &Path) -> Result<(), Error> {
             "the app runs from a translocated copy; move it to Applications",
         ));
     }
-    let there = fs::metadata(parent)
+    let folder = parent
+        .ancestors()
+        .find(|dir| dir.exists())
+        .unwrap_or(parent);
+    let there = fs::metadata(folder)
         .map_err(|error| Error::io("inspecting the installation", error))?
         .dev();
     if Room::of(staged)?.device != there {
@@ -446,10 +498,10 @@ fn check_new(target: &Path, staged: &Path) -> Result<(), Error> {
             "the staging directory is on another volume",
         ));
     }
-    check_writable(parent).map_err(|error| cannot_create(target, &error))
+    check_writable(folder).map_err(|error| cannot_create(target, &error))
 }
 
-fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
+pub(super) fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
     check_new(target, staged)?;
     rename_new(staged, target).map_err(|error| cannot_create(target, &error))?;
     let parent = target.parent().expect("a checked target has a folder");
@@ -750,6 +802,7 @@ mod tests {
         let place = Successor {
             next: case.apps.join("EVB Viewer Next.app"),
             target: target.clone(),
+            shared: None,
             staging: case.staging.clone(),
             verifier: MacVerifier::new(target.clone()),
         };

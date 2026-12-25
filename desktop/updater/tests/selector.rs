@@ -1144,3 +1144,144 @@ fn staging_links_neither_redirect_the_lock_nor_touch_external_data() {
     assert_eq!(fs::read(outside.join("keep")).unwrap(), b"untouched");
     assert!(!dir.join("scratch").exists() && !dir.join("stage.json").exists());
 }
+
+/// Beside the update file there is an image, which only some feeds list.
+fn with_image(version_tag: &str, listed: bool) -> (Release, String) {
+    let mut release = Release::new(MAC, version_tag);
+    let image = release.artifact.replace(".zip", ".dmg");
+    let download = release.download(&image);
+    release.server.set(&download, Response::ok(BYTES));
+    let asset = json!({
+        "name": image, "size": BYTES.len(), "state": "uploaded",
+        "digest": format!("sha256:{}", digest_hex(BYTES)),
+        "browser_download_url": format!("{}{download}", release.server.origin),
+    });
+    release.record["assets"].as_array_mut().unwrap().push(asset);
+    if listed {
+        let entry = format!(
+            "  - url: {image}\n    sha512: {}\n    size: {}\npath:",
+            STANDARD.encode(Sha512::digest(BYTES)),
+            BYTES.len()
+        );
+        let feed = release.feed.replacen("path:", &entry, 1);
+        release.replace_feed(feed);
+    } else {
+        release.publish();
+    }
+    (release, image)
+}
+
+#[test]
+fn the_image_of_a_release_passes_the_same_checks_as_its_update_file() {
+    for (version, listed) in [(TAG, false), (TAG, true), (LATER, true)] {
+        let (release, image) = with_image(version, listed);
+        let updater = release.updater(MAC, APPLE).for_disk_image();
+        let running = tag(STABLE);
+        let request = CheckRequest {
+            channel: tag(version).channel(),
+            ..check(&running)
+        };
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let candidate = available(&updater, &request);
+        assert_eq!(candidate.artifact_name(), image);
+        staged(&updater, &request, dir, "TEST000001").unwrap();
+        let signer = Signer("TEST000001");
+        let stage = updater.recheck(&request, dir, &signer).unwrap();
+        assert_eq!(stage.artifact_path(), dir.join(&image));
+        drop(stage);
+        // The app's own update never takes it for its file, nor the reverse.
+        let own = release.updater(MAC, APPLE);
+        assert!(matches!(
+            own.recheck(&request, dir, &signer),
+            Err(Refusal::Integrity(_))
+        ));
+        assert!(
+            own.stage(&request, &candidate, dir, &signer, |_| {
+                ControlFlow::Continue(())
+            })
+            .is_err()
+        );
+
+        staged(&updater, &request, dir, "TEST000001").unwrap();
+        assert!(Updater::discard_installed(dir, &running).unwrap());
+        assert!(dir.join(&image).exists());
+        let other = match tag(version).channel() {
+            Channel::Stable => "v9.0.0-nightly.20990101.1",
+            Channel::Nightly => "v9.0.0",
+        };
+        assert!(Updater::discard_installed(dir, &tag(other)).unwrap());
+        assert!(dir.join(&image).exists(), "another app says nothing");
+        assert!(!Updater::discard_installed(dir, &tag(version)).unwrap());
+        assert!(!dir.join(&image).exists() && !dir.join("stage.json").exists());
+
+        // Another publisher, and other bytes.
+        assert!(matches!(
+            staged(&updater, &request, dir, "OTHER"),
+            Err(Refusal::Publisher(_))
+        ));
+        let download = release.download(&image);
+        let other = Response::ok(vec![0; BYTES.len()]);
+        release.server.set(&download, other);
+        assert!(matches!(
+            staged(&updater, &request, dir, "TEST000001"),
+            Err(Refusal::Integrity(_))
+        ));
+        assert!(!dir.join(&image).exists());
+    }
+}
+
+#[test]
+fn an_image_that_the_release_does_not_vouch_for_is_not_offered() {
+    let running = tag(STABLE);
+    let request = check(&running);
+    let release = Release::new(MAC, TAG);
+    let updater = release.updater(MAC, APPLE).for_disk_image();
+    assert!(matches!(
+        updater.check(&request),
+        Ok(Selection::NoFeed { .. })
+    ));
+
+    // The feed and GitHub do not agree about it.
+    let (mut release, _) = with_image(TAG, true);
+    let updater = release.updater(MAC, APPLE).for_disk_image();
+    let size = json!(BYTES.len() + 1);
+    release.record["assets"][2]["size"] = size;
+    release.publish();
+    assert!(matches!(updater.check(&request), Err(Refusal::Metadata(_))));
+    let (release, image) = with_image(TAG, true);
+    let updater = release.updater(MAC, APPLE).for_disk_image();
+    let digest = STANDARD.encode(Sha512::digest(b"other"));
+    let (before, after) = release.feed.split_once(&image).unwrap();
+    let start = after.find("sha512: ").unwrap() + 8;
+    let end = start + after[start..].find('\n').unwrap();
+    let feed = format!(
+        "{before}{image}{}{digest}{}",
+        &after[..start],
+        &after[end..]
+    );
+    let mut release = release;
+    release.replace_feed(feed);
+    let root = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        staged(&updater, &request, root.path(), "TEST000001"),
+        Err(Refusal::Integrity(_))
+    ));
+
+    // The website relays update files only, so without GitHub there is none.
+    let (release, _) = with_image(LATER, true);
+    let updater = release.updater(MAC, APPLE).for_disk_image();
+    release.block_github(503);
+    assert!(matches!(
+        updater.check(&stable(&running)),
+        Err(Refusal::Unavailable(_))
+    ));
+
+    // Only the Mac has one.
+    let release = Release::new(WIN, TAG);
+    let updater = release.updater(WIN, UNSIGNED).for_disk_image();
+    assert!(matches!(
+        updater.check(&request),
+        Err(Refusal::UnsupportedTarget(_))
+    ));
+}

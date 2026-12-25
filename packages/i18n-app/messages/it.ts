@@ -2444,6 +2444,23 @@ export default {
             'Il sistema non ha potuto fornire i pacchetti necessari per questo aggiornamento, ma la versione attuale continua a funzionare: aggiorna il sistema e riprova, oppure scarica la versione e installala manualmente.',
         installNeedsAdministrator:
             'Solo un amministratore può modificare l’app in questa cartella, ma la versione attuale continua a funzionare: chiedi a un amministratore di installare l’aggiornamento, oppure scarica la nuova versione e mettila nella cartella Applicazioni all’interno della tua cartella Inizio, dove può aggiornarsi da sola.',
+        installForMeDescription:
+            'Solo un amministratore può modificare l’app in questa cartella, ma la versione attuale continua a funzionare. Puoi installare l’aggiornamento solo per te, senza password: va nella cartella Applicazioni all’interno della tua cartella Inizio e lì si aggiorna da solo. L’icona nel Dock e l’app predefinita per i file PDF potrebbero aprire ancora la vecchia copia.',
+        installForEveryoneDescription:
+            'Con il nome e la password di un amministratore puoi invece sostituire l’app per tutti.',
+        installInFolderDescription:
+            'Per aggiornare l’app per tutti, un amministratore deve mettere la nuova versione in questa cartella: {folder}',
+        imageNotOpened:
+            'L’immagine disco con la nuova versione non si è aperta, quindi non è stato installato nulla e la versione attuale continua a funzionare: cerca gli aggiornamenti e riprova. Se non basta, apri tu l’immagine. I dettagli indicano dove si trova.',
+        installForMeAction: 'Installa solo per me',
+        installWithAdministratorAction: 'Installa con un amministratore',
+        administratorReadyDescription:
+            'L’app si chiude, il tuo lavoro resta salvato e si apre una finestra con la versione {version}. Trascina l’app sulla cartella Applicazioni e scegli “Sostituisci”. Il Mac chiede quindi il nome e la password di un amministratore. Al termine, riapri l’app.',
+        quitAndOpenAction: 'Esci e apri',
+        newerCopyTitle: 'Una versione più recente è installata per te',
+        newerCopyDescription:
+            'La versione {version} è nella cartella Applicazioni all’interno della tua cartella Inizio. I documenti aperti e le modifiche non salvate passano con te.',
+        openNewerCopyAction: 'Aprila',
         installNeedsAdministratorWindows:
             'Solo un amministratore può modificare questa app, ma la versione attuale continua a funzionare: chiedi a un amministratore di installare l’aggiornamento, oppure scarica la nuova versione e installala solo per te.',
         installMisplaced:

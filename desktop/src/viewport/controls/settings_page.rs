@@ -2148,7 +2148,7 @@ impl Viewer {
                 actions = actions
                     .child(action_btn(
                         "settings-updates-install",
-                        t("updates.installAction"),
+                        t(update::Command::Install.label(cx)),
                         true,
                         true,
                         update::Command::Install,
@@ -2176,6 +2176,15 @@ impl Viewer {
                         true,
                         offer,
                     ))
+                    .children(update::second_offer(cx).map(|other| {
+                        action_btn(
+                            "settings-updates-other-way",
+                            t(other.label(cx)),
+                            false,
+                            other.enabled(cx),
+                            other,
+                        )
+                    }))
                     .child(action_btn(
                         "settings-updates-skip",
                         t("updates.skipAction"),

@@ -2460,6 +2460,23 @@ export default {
             'Le système n’a pas pu fournir les paquets nécessaires à cette mise à jour, mais votre version actuelle continue de fonctionner : mettez votre système à jour et réessayez, ou téléchargez la version et installez-la vous-même.',
         installNeedsAdministrator:
             'Seul un administrateur peut modifier l’application dans ce dossier, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et placez-la dans le dossier Applications de votre dossier personnel, où elle peut se mettre à jour elle-même.',
+        installForMeDescription:
+            'Seul un administrateur peut modifier l’application dans ce dossier, mais votre version actuelle continue de fonctionner. Vous pouvez installer la mise à jour seulement pour vous, sans mot de passe : elle va dans le dossier Applications de votre dossier personnel et s’y met à jour elle-même. L’icône du Dock et l’application par défaut pour les fichiers PDF peuvent encore ouvrir l’ancienne copie.',
+        installForEveryoneDescription:
+            'Avec le nom et le mot de passe d’un administrateur, vous pouvez aussi remplacer l’application pour tout le monde.',
+        installInFolderDescription:
+            'Pour mettre à jour l’application pour tout le monde, un administrateur doit placer la nouvelle version dans ce dossier : {folder}',
+        imageNotOpened:
+            'L’image disque de la nouvelle version ne s’est pas ouverte. Rien n’a été installé et votre version actuelle continue de fonctionner : recherchez les mises à jour et réessayez. Si cela ne suffit pas, ouvrez l’image vous-même. Les détails indiquent où elle se trouve.',
+        installForMeAction: 'Installer seulement pour moi',
+        installWithAdministratorAction: 'Installer avec un administrateur',
+        administratorReadyDescription:
+            'L’application se ferme, votre travail est conservé et une fenêtre s’ouvre avec la version {version}. Faites glisser l’application sur le dossier Applications et choisissez « Remplacer ». Votre Mac demande alors le nom et le mot de passe d’un administrateur. Rouvrez ensuite l’application.',
+        quitAndOpenAction: 'Quitter et ouvrir',
+        newerCopyTitle: 'Une version plus récente est installée pour vous',
+        newerCopyDescription:
+            'La version {version} se trouve dans le dossier Applications de votre dossier personnel. Vos documents ouverts et vos modifications non enregistrées suivent.',
+        openNewerCopyAction: 'L’ouvrir',
         installNeedsAdministratorWindows:
             'Seul un administrateur peut modifier cette application, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et installez-la uniquement pour vous.',
         installMisplaced:

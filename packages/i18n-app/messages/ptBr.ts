@@ -2451,6 +2451,23 @@ export default {
             'O sistema não conseguiu fornecer os pacotes de que esta atualização precisa, mas sua versão atual continua funcionando: atualize o sistema e tente novamente, ou baixe a versão e instale-a manualmente.',
         installNeedsAdministrator:
             'Só um administrador pode alterar o aplicativo nesta pasta, mas sua versão atual continua funcionando: peça a um administrador para instalar a atualização, ou baixe a nova versão e coloque-a na pasta Aplicativos dentro da sua pasta pessoal, onde ela pode se atualizar sozinha.',
+        installForMeDescription:
+            'Só um administrador pode alterar o aplicativo nesta pasta, mas sua versão atual continua funcionando. Você pode instalar a atualização só para você, sem senha: ela vai para a pasta Aplicativos dentro da sua pasta pessoal e se atualiza ali sozinha. O ícone no Dock e o aplicativo padrão para arquivos PDF ainda podem abrir a cópia antiga.',
+        installForEveryoneDescription:
+            'Com o nome e a senha de um administrador, você pode substituir o aplicativo para todos.',
+        installInFolderDescription:
+            'Para atualizar o aplicativo para todos, um administrador precisa colocar a nova versão nesta pasta: {folder}',
+        imageNotOpened:
+            'A imagem de disco com a nova versão não abriu, então nada foi instalado e sua versão atual continua funcionando: busque atualizações e tente novamente. Se não resolver, abra a imagem manualmente. Os detalhes mostram onde ela está.',
+        installForMeAction: 'Instalar só para mim',
+        installWithAdministratorAction: 'Instalar com um administrador',
+        administratorReadyDescription:
+            'O aplicativo é fechado, seu trabalho é mantido e uma janela com a versão {version} é aberta. Arraste o aplicativo para a pasta Aplicativos e escolha “Substituir”. O Mac pede então o nome e a senha de um administrador. No fim, abra o aplicativo de novo.',
+        quitAndOpenAction: 'Sair e abrir',
+        newerCopyTitle: 'Há uma versão mais recente instalada para você',
+        newerCopyDescription:
+            'A versão {version} está na pasta Aplicativos dentro da sua pasta pessoal. Seus documentos abertos e as alterações não salvas vão junto.',
+        openNewerCopyAction: 'Abrir',
         installNeedsAdministratorWindows:
             'Só um administrador pode alterar este aplicativo, mas sua versão atual continua funcionando: peça a um administrador para instalar a atualização, ou baixe a nova versão e instale-a somente para você.',
         installMisplaced:

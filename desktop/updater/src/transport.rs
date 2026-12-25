@@ -110,6 +110,7 @@ pub(crate) struct Fetched {
     pub catalog: Option<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Transport {
     agent: ureq::Agent,
 }
