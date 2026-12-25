@@ -1,0 +1,62 @@
+desktop/src/assistant/runtime.rs
+  ai_agent 111-113,158-159,315,358-362,364-368,374-385,400-427,430-432,438-441,449-456,458-459,468,515,520-523,530-532,537-540,542-543,546-584,586-631,640,644
+  s_b6831f39ed218e::t_01e0b6cd3f7571 585
+desktop/src/assistant/codex_registration.rs
+  ai_agent 178
+packages/i18n-app/messages/it.ts
+  ai_agent 2353,2822
+packages/i18n-app/messages/ptBr.ts
+  ai_agent 2359,2823
+packages/i18n-app/messages/fr.ts
+  ai_agent 2365,2837
+desktop/src/assistant/server.rs
+  ai_agent 20,27
+packages/i18n-app/messages/de.ts
+  ai_agent 2374,2861
+packages/i18n-app/messages/en.ts
+  ai_agent 2324,2767
+packages/i18n-app/messages/pt.ts
+  ai_agent 2363,2828
+desktop/src/assistant/panel/guide.rs
+  ai_agent 518,592
+desktop/src/shell/settings.rs
+  ai_agent 5,897,1135,1142-1143,1149,1152,1157,1169-1170,1182-1186,1201,1208,1292-1293,1302-1303
+desktop/src/store/installed/next_tests.rs
+  ai_agent 678-716
+desktop/src/stable_import.rs
+  ai_agent 15,577-578
+desktop/src/assistant/mod.rs
+  ai_agent 6
+packages/i18n-app/messages/es.ts
+  ai_agent 2346,2808
+desktop/src/assistant/consent.rs
+  ai_agent 1-85
+docs/gpui-migration.md
+  ai_agent 2010
+packages/i18n-app/messages/nl.ts
+  ai_agent 2356,2823
+desktop/examples/fake-provider.rs
+  ai_agent 6,714-715
+desktop/src/assistant/runtime/tests.rs
+  ai_agent 111-177,180-185,187-188,191-195,198,210-211,218-223,225-226,231-251,256-274
+desktop/src/viewport/controls/settings_assistant.rs
+  ai_agent 466-468,2876-2878,2886-2890,2895-2897,2901-2905,2909-2924,3020
+packages/i18n-app/messages/ru.ts
+  ai_agent 2418,2875
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "dad64b22ec68ae188c4e81cf633db33e9f28dffd",
+  "prompts": {},
+  "sessions": {
+    "s_b6831f39ed218e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b8bd2e03-015d-45d8-a30b-867ffe64bf4c",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
