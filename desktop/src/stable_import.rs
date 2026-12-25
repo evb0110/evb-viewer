@@ -2579,7 +2579,7 @@ mod tests {
         };
         let (en_title, en_desc) = format_summary(&subset, &en).unwrap();
         assert_eq!(en_title, "Copied from EVB Viewer");
-        assert_eq!(en_desc, "Imported settings, OCR models.");
+        assert_eq!(en_desc, "Copied: settings, OCR models.");
 
         let (de_title, de_desc) = format_summary(&subset, &de).unwrap();
         assert_eq!(de_title, "Aus EVB Viewer kopiert");

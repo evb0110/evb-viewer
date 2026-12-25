@@ -7466,7 +7466,7 @@ fn stable_import_startup_shows_single_toast_and_open_settings_button_opens_setti
         assert_eq!(item.title.as_ref(), "Copied from EVB Viewer");
         assert_eq!(
             item.description.as_deref(),
-            Some("Imported settings, recent files.")
+            Some("Copied: settings, recent files.")
         );
         assert_eq!(item.actions.len(), 1);
         assert_eq!(item.actions[0].label.as_ref(), "Open Settings");
