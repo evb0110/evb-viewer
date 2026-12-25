@@ -869,9 +869,18 @@ impl DocumentDirectory {
     }
 
     /// The destination holds the baseline's bytes under other metadata, `fact`. The revisions that hold
-    /// those bytes keep naming them.
-    pub fn rebaseline(&mut self, fact: String) -> Result<(), StoreError> {
+    /// those bytes keep naming them, and a baseline that names its content keeps that.
+    pub fn rebaseline(&mut self, mut fact: String) -> Result<(), StoreError> {
         self.admit()?;
+        if witness::content_fact(&fact).is_none()
+            && let Some(content) = self
+                .manifest
+                .baseline
+                .as_deref()
+                .and_then(witness::content_fact)
+        {
+            fact = format!("{fact} {content}");
+        }
         let mut next = self.manifest.clone();
         let before = next.baseline.replace(fact.clone());
         let held = |witness: &Option<String>| witness::same(witness.as_deref(), before.as_deref());

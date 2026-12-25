@@ -1723,6 +1723,8 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
     enum Known {
         Nothing,
         Content,
+        /// The baseline itself names it, as the predecessor's can.
+        Baseline,
         Copy,
     }
     let page = |index: u32| {
@@ -1732,15 +1734,19 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
             user_unit: 1.,
         })
     };
-    for (known, same) in [
-        (Known::Nothing, true),
-        (Known::Nothing, false),
-        (Known::Content, true),
-        (Known::Content, false),
-        (Known::Copy, true),
-        (Known::Copy, false),
+    for (known, same, in_place) in [
+        (Known::Nothing, true, false),
+        (Known::Nothing, false, false),
+        (Known::Content, true, false),
+        (Known::Content, false, false),
+        (Known::Baseline, true, false),
+        (Known::Baseline, false, false),
+        // Not even another file: its bytes written over, and the time put back.
+        (Known::Baseline, false, true),
+        (Known::Copy, true, false),
+        (Known::Copy, false, false),
     ] {
-        let case = format!("known: {known:?}, same bytes: {same}");
+        let case = format!("known: {known:?}, same bytes: {same}, in place: {in_place}");
         let root = tempfile::tempdir().unwrap();
         let copy = if known == Known::Copy {
             Copy::Background
@@ -1757,6 +1763,13 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
             edits.keep_copy_with(|_, _| false, page);
             crate::store::fsio::NO_CLONE.set(false);
         }
+        if known == Known::Baseline {
+            let named = store::witness::file_witness(&source, true)
+                .unwrap()
+                .unwrap();
+            let mut slot = edits.document.directory.lock().unwrap();
+            slot.as_mut().unwrap().rebaseline(named).unwrap();
+        }
         let id = edits.directory_id().unwrap();
         drop(edits);
 
@@ -1765,12 +1778,18 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
             bytes[10] ^= 1;
         }
         let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
-        let other = root.path().join("other.pdf");
+        let other = if in_place {
+            source.clone()
+        } else {
+            root.path().join("other.pdf")
+        };
         std::fs::write(&other, &bytes).unwrap();
         let file = File::options().write(true).open(&other).unwrap();
         file.set_modified(modified).unwrap();
         drop(file);
-        std::fs::rename(&other, &source).unwrap();
+        if !in_place {
+            std::fs::rename(&other, &source).unwrap();
+        }
         let fact = store::witness::path_fact(&source).unwrap();
 
         // The second start must not know more than the first one.
@@ -1793,9 +1812,16 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
             let directory = slot.as_mut().unwrap();
             let _ = edits.document.destination(directory);
             let _ = edits.document.destination_by_content(directory);
-            assert_eq!(directory.snapshot().baseline == fact, proven, "{case}");
+            let baseline = directory.snapshot().baseline.clone().unwrap();
+            let file = fact.as_deref().unwrap();
+            assert_eq!(baseline.starts_with(file), proven || in_place, "{case}");
+            assert_eq!(
+                store::witness::content_fact(&baseline).is_some(),
+                known == Known::Baseline,
+                "{case}"
+            );
             let expected = directory.state().current.map(|current| current.id);
-            if proven || expected.is_none() || start == 1 {
+            if proven || start == 1 {
                 continue;
             }
             let saved = directory
