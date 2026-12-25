@@ -32,7 +32,7 @@ use std::{
 
 const DIR: &str = "left-out";
 const FILE_NAME: &str = "left-out.json";
-const UNREAD: &str = ".unread-";
+pub(super) const UNREAD: &str = ".unread-";
 /// A store without unsaved work that made room for the one that returned.
 const REPLACED: &str = ".replaced-";
 
@@ -224,7 +224,7 @@ fn carry_windows(store: &Path, windows: Vec<(String, Stored)>) -> (Vec<PathBuf>,
 
 /// Puts the store of an earlier start back once it can be read again and `root` holds no unsaved work.
 /// A cut between the two renames leaves no store at `root`, so the next start finishes the return.
-fn take_back_store(root: &Path) -> io::Result<()> {
+pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
     // Something in it can still be unreadable. Its own folders come back by themselves.
     let aside = stores_aside(root)
         .into_iter()
