@@ -1144,7 +1144,12 @@ impl Field {
         let room = self.max_bytes.map_or(usize::MAX, |max| {
             max.saturating_sub(self.text.len() - range.len())
         });
-        let new_text = &new_text[..new_text.floor_char_boundary(room)];
+        let fits = &new_text[..new_text.floor_char_boundary(room)];
+        if fits.is_empty() && !new_text.is_empty() {
+            self.cancel_composition(window, cx);
+            return;
+        }
+        let new_text = fits;
         if !self.accepts_replacement(&range, new_text, cx) {
             self.cancel_composition(window, cx);
             return;
