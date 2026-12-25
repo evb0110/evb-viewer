@@ -560,8 +560,10 @@ export default {
                 other: 'Sono state tralasciate {count} pagine escluse.',
             }),
         },
-        sourceTextOmitted:
-            'Il testo originale è stato omesso nei risultati di {count} pagina/e di origine: {pages}. Ricerca e copia non sono disponibili nelle pagine di output interessate. Esegui OCR sul PDF pulito per ripristinare il testo ricercabile.',
+        sourceTextOmitted: plural({
+            one: 'Il testo originale è stato omesso nel risultato di {count} pagina di origine: {pages}. Ricerca e copia non sono disponibili nelle pagine di output interessate. Esegui OCR sul PDF pulito per ripristinare il testo ricercabile.',
+            other: 'Il testo originale è stato omesso nel risultato di {count} pagine di origine: {pages}. Ricerca e copia non sono disponibili nelle pagine di output interessate. Esegui OCR sul PDF pulito per ripristinare il testo ricercabile.',
+        }),
         sourceTextOmittedMorePages: '{pages} e altre {remaining}',
         accessibilityTagsRemoved:
             'I tag di accessibilità sono stati rimossi perché le pagine pulite non corrispondono più alla struttura originale del documento.',
@@ -2962,7 +2964,10 @@ export default {
         assistantServerExternalSubtitle: 'Per app esterne',
         assistantServerEmbeddedSubtitle: 'Per assistente integrato',
         assistantServerListening: 'In ascolto sulla porta {port}',
-        assistantServerHandling: 'Attivo ({count} richieste)',
+        assistantServerHandling: plural({
+            one: 'Attivo ({count} richiesta)',
+            other: 'Attivo ({count} richieste)',
+        }),
     },
     stableImport: {
         title: 'Copiato da EVB Viewer',

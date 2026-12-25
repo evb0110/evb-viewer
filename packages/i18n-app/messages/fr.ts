@@ -345,8 +345,8 @@ export default {
             zoomIn: 'Zoom avant',
             zoomOut: 'Zoom arrière',
             zoomFit: 'Ajuster',
-            zoomValue: '{zoom}%',
-            toggleZoom: 'Zoom {zoom}, basculer entre l’ajustement et 100 %',
+            zoomValue: '{zoom} %',
+            toggleZoom: 'Zoom {zoom}, basculer entre l’ajustement et 100 %',
             loading: 'Création de l’aperçu du nettoyage…',
             loadingPage: 'Chargement de la page {page}…',
             refreshing: "Mise à jour de l'aperçu…",
@@ -366,7 +366,7 @@ export default {
             matchedCanvasUnavailable:
                 "La taille de page unifiée est désactivée pour ce document : ses tailles de page n'ont pas pu être mesurées. Chaque page conserve la sienne.",
             matchedCanvasProvisional: 'La taille de page peut encore changer tant que toutes les pages ne sont pas analysées.',
-            updatingPreviousPlacement: 'La prévisualisation est en cours de mise à jour ; le placement utilise les paramètres précédents.',
+            updatingPreviousPlacement: 'La prévisualisation est en cours de mise à jour ; le placement utilise les réglages précédents.',
             sizeReview: {
                 setsWidth: 'La page {page} fixe la largeur commune.',
                 setsHeight: 'La page {page} fixe la hauteur commune.',
@@ -557,9 +557,11 @@ export default {
                 other: '{count} pages exclues ont été laissées de côté.',
             }),
         },
-        sourceTextOmitted:
-            'Le texte source a été omis dans les résultats de {count} page(s) source : {pages}. La recherche et la copie sont indisponibles sur les pages de sortie concernées. Lancez l’OCR du PDF nettoyé pour rétablir la recherche de texte.',
-        sourceTextOmittedMorePages: '{pages} et {remaining} autres',
+        sourceTextOmitted: plural({
+            one: 'Le texte source a été omis dans le résultat de {count} page source : {pages}. La recherche et la copie sont indisponibles sur les pages de sortie concernées. Lancez l’OCR du PDF nettoyé pour rétablir la recherche de texte.',
+            other: 'Le texte source a été omis dans le résultat de {count} pages sources : {pages}. La recherche et la copie sont indisponibles sur les pages de sortie concernées. Lancez l’OCR du PDF nettoyé pour rétablir la recherche de texte.',
+        }),
+        sourceTextOmittedMorePages: '{pages} et {remaining} de plus',
         accessibilityTagsRemoved:
             'Les balises d’accessibilité ont été supprimées, car les pages nettoyées ne correspondent plus à la structure d’origine du document.',
         sourceLayersReconstructed:
@@ -1308,7 +1310,7 @@ export default {
         },
         preparing: 'Préparation de l’OCR...',
         modelDownload: {
-            progress: 'Téléchargement de {language} : {received} / {total} Mo ({percent} %)',
+            progress: 'Téléchargement de {language} : {received} / {total} Mo ({percent} %)',
             retrying: 'Nouvelle tentative de téléchargement de {language} (tentative {attempt} sur {attempts})',
         },
         progressStage: {
@@ -1616,8 +1618,8 @@ export default {
             codexMissing: 'Codex est introuvable. Installez Codex sur cet ordinateur ou choisissez son exécutable dans les paramètres.',
             invalidExecutable: '{provider} ne correspond pas à un exécutable pris en charge. Vérifiez le fichier dans les paramètres.',
             claudeMissing:
-                'Claude Code est introuvable. Installez Claude Code ou indiquez l’exécutable claude de cette instance dans les réglages.',
-            piMissing: 'Pi est introuvable. Installez Pi ou indiquez l’exécutable pi de cette instance dans les réglages.',
+                'Claude Code est introuvable. Installez Claude Code ou indiquez l’exécutable claude de cette instance dans les paramètres.',
+            piMissing: 'Pi est introuvable. Installez Pi ou indiquez l’exécutable pi de cette instance dans les paramètres.',
             codexSignIn: 'Codex CLI n’est pas authentifié. Exécutez `{command} login` puis actualisez l’état.',
             codexSignInHome:
                 'Codex CLI n’est pas authentifié. Exécutez `{command} login` avec CODEX_HOME défini sur {home} puis actualisez l’état.',
@@ -1652,11 +1654,11 @@ export default {
                 'Le stockage sécurisé des identifiants est indisponible sur ce système ; EVB Viewer ne peut donc pas enregistrer de valeur secrète.',
             secretNotRemoved:
                 'La modification a été enregistrée, mais l’ancien secret n’a pas pu être supprimé du stockage sécurisé des identifiants.',
-            secretMissing: '{label} : le secret {name} n’est pas défini. Saisissez-le de nouveau dans les réglages.',
+            secretMissing: '{label} : le secret {name} n’est pas défini. Saisissez-le de nouveau dans les paramètres.',
             secretUnreadable:
-                '{label} : le secret {name} n’a pas pu être déchiffré sur cet ordinateur. Saisissez-le de nouveau dans les réglages.',
+                '{label} : le secret {name} n’a pas pu être déchiffré sur cet ordinateur. Saisissez-le de nouveau dans les paramètres.',
             argsUnreadable:
-                '{label} : les arguments de lancement n’ont pas pu être déchiffrés sur cet ordinateur. Saisissez-les de nouveau dans les réglages.',
+                '{label} : les arguments de lancement n’ont pas pu être déchiffrés sur cet ordinateur. Saisissez-les de nouveau dans les paramètres.',
             unmatchedQuote: 'Les arguments de lancement contiennent un guillemet non fermé.',
             shadowSameAsBase: 'Le dossier fantôme de Codex doit différer de son dossier de base.',
             shadowCodexOnly: '{label} : un dossier fantôme ne s’applique qu’aux instances Codex.',
@@ -1690,7 +1692,7 @@ export default {
             }),
             inspecting: 'Analyse du contenu…',
             inspectFailed: 'Impossible d’analyser le contenu. Vous pouvez quand même optimiser.',
-            imageShare: '{percent} % d’images',
+            imageShare: '{percent} % d’images',
             noImages: 'Aucune image',
             dpi: '~{dpi} DPI',
             flateImages: '{count} Flate/brutes',
@@ -1759,8 +1761,8 @@ export default {
             dpiCaption: 'N’agrandit jamais les images de résolution inférieure.',
             imageScale: 'Échelle d’image',
             scaleCaption: 'Réduit les dimensions des images en pourcentage, même sur des scans à 72 DPI.',
-            scaleOriginal: '100 % (Original)',
-            scaleOption: '{percent} %',
+            scaleOriginal: '100 % (Original)',
+            scaleOption: '{percent} %',
             color: 'Couleur',
             colorOriginal: 'Conserver l’original',
             colorGrayscale: 'Niveaux de gris',
@@ -1804,7 +1806,7 @@ export default {
             comparePresets: 'Comparer les préréglages',
             minimalLossyTitle: 'Aucune image n’a été recompressée',
             minimalLossyMessage:
-                'Cette copie a économisé moins de 2 % sans compression avec perte des images. Essayez un préréglage plus fort ou une qualité inférieure.',
+                'Cette copie a économisé moins de 2 % sans compression avec perte des images. Essayez un préréglage plus fort ou une qualité inférieure.',
             tryPreset: 'Essayer {preset}',
         },
         preview: {
@@ -1820,7 +1822,7 @@ export default {
             after: 'Après',
             zoom: 'Zoom',
             fit: 'Ajuster',
-            actualSize: '100 %',
+            actualSize: '100 %',
             loading: 'Rendu de l’aperçu…',
             unavailable: 'Aucun aperçu n’est disponible pour cette page.',
             beforeAlt: 'Page {page} avant l’optimisation',
@@ -1959,7 +1961,6 @@ export default {
         enterSearchHint:
             'La recherche s’effectue page par page : les expressions ne peuvent donc pas s’étendre sur plusieurs pages. Utilisez des guillemets doubles ("...") pour conserver les espaces au début ou à la fin.',
         typeMinChars: plural({
-            zero: 'Saisissez au moins {count} caractères',
             one: 'Saisissez au moins {count} caractère',
             other: 'Saisissez au moins {count} caractères',
         }),
@@ -1975,7 +1976,6 @@ export default {
         regexTooComplex: 'Cette expression régulière est trop complexe. Simplifiez-la et réessayez.',
         queryTooLong: 'Raccourcissez votre recherche à {count} caractères maximum.',
         resultCount: plural({
-            zero: '{count} résultats',
             one: '{count} résultat',
             other: '{count} résultats',
         }),
@@ -1983,7 +1983,6 @@ export default {
         showingRange: 'Résultats {start}–{end}. Continuez avec Suivant ou Précédent.',
         page: 'Page {page}',
         pageWithCount: plural({
-            zero: 'Page {page} ({count} correspondances)',
             one: 'Page {page} ({count} correspondance)',
             other: 'Page {page} ({count} correspondances)',
         }),
@@ -2092,7 +2091,6 @@ export default {
         targetUnavailableNonContiguous: 'Cible non disponible : la sélection n’est pas contiguë.',
         targetNone: 'Cible : aucune. Saisissez une plage ou sélectionnez des miniatures contiguës.',
         pageWord: plural({
-            zero: 'pages',
             one: 'page',
             other: 'pages',
         }),
@@ -2130,13 +2128,11 @@ export default {
         defaultColor: 'Couleur du texte par défaut',
         setColor: 'Définir la couleur {color}',
         styleSelectedBookmarks: plural({
-            zero: "Le style s'applique à {count} signets sélectionnés",
             one: "Le style s'applique à {count} signet sélectionné",
             other: "Le style s'applique à {count} signets sélectionnés",
         }),
         removeBookmark: 'Supprimer le signet',
         removeSelectedBookmarks: plural({
-            zero: 'Supprimer {count} signets sélectionnés',
             one: 'Supprimer {count} signet sélectionné',
             other: 'Supprimer {count} signets sélectionnés',
         }),
@@ -2152,7 +2148,7 @@ export default {
         savingChanges: 'Enregistrement des modifications',
         fileSizeUnknown: 'Taille : -',
         fileSizeValue: 'Taille : {size}',
-        zoomValue: 'Zoom : {zoom}%',
+        zoomValue: 'Zoom : {zoom} %',
         showInDownloads: 'Enregistrer dans Téléchargements et afficher',
         showInFolder: 'Afficher dans le dossier',
         showInFolderUnavailableWeb: 'Stocké dans ce navigateur',
@@ -2160,19 +2156,16 @@ export default {
     relativeTime: {
         yesterday: 'Hier',
         daysAgo: plural({
-            zero: 'Il y a {count} jours',
             one: 'Il y a {count} jour',
             other: 'Il y a {count} jours',
         }),
         oneHourAgo: 'Il y a 1 heure',
         hoursAgo: plural({
-            zero: 'Il y a {count} heures',
             one: 'Il y a {count} heure',
             other: 'Il y a {count} heures',
         }),
         oneMinuteAgo: 'Il y a 1 minute',
         minutesAgo: plural({
-            zero: 'Il y a {count} minutes',
             one: 'Il y a {count} minute',
             other: 'Il y a {count} minutes',
         }),
@@ -2190,7 +2183,6 @@ export default {
         selectAll: 'Tout sélectionner',
         invertSelection: 'Inverser la sélection',
         pagesSelected: plural({
-            zero: '{count} pages sélectionnées',
             one: '{count} page sélectionnée',
             other: '{count} pages sélectionnées',
         }),
@@ -2215,7 +2207,7 @@ export default {
         details: 'Détails',
         count: '{completed}/{total}',
         timeLeft: '{time} restant',
-        percent: '{percent} %',
+        percent: '{percent} %',
         more: plural({
             one: '+{count} autre',
             other: '+{count} autres',
@@ -2243,7 +2235,7 @@ export default {
         backToViewer: 'Retour au lecteur',
     },
     settings: {
-        search: 'Rechercher dans les réglages',
+        search: 'Rechercher dans les paramètres',
         title: 'Paramètres',
         pageEyebrow: 'Espace de travail',
         aboutTitle: 'À propos d’EVB Viewer et remerciements',
@@ -2279,7 +2271,7 @@ export default {
         defaultViewerAlreadyDefault: 'EVB Viewer Next est votre application par défaut pour PDF et DjVu.',
         uiScale: 'Taille de l’interface',
         uiScaleDescription:
-            'Auto s’adapte aux écrans Windows mis à l’échelle au-delà de 100 %. Choisissez un préréglage pour passer outre.',
+            'Auto s’adapte aux écrans Windows mis à l’échelle au-delà de 100 %. Choisissez un préréglage pour passer outre.',
         uiScaleAuto: 'Auto',
         uiScaleCompact: 'Compact',
         uiScaleDefault: 'Par défaut',
@@ -2371,7 +2363,8 @@ export default {
         stable: 'Stable',
         nightly: 'Nightly',
         channelHelp: 'Les versions Nightly intègrent les dernières nouveautés, mais peuvent être moins fiables.',
-        androidChannelHelp: 'Changer de canal conserve vos fichiers et réglages. Nightly contient des nouveautés encore en cours de test.',
+        androidChannelHelp:
+            'Changer de canal conserve vos fichiers et paramètres. Nightly contient des nouveautés encore en cours de test.',
         waitForStable: 'Vous conserverez la version {version} jusqu’à la sortie d’une version stable plus récente.',
         nightlyUnavailable: 'Nightly est indisponible pour le moment. Le canal stable reste sélectionné.',
         channelSaveFailed: 'Impossible d’enregistrer le canal de mise à jour.',
@@ -2386,7 +2379,7 @@ export default {
         toolbarDownloadFailedTooltip: 'Échec du téléchargement de {version}. Cliquez pour réessayer.',
         toolbarReadyTooltip: 'La version {version} est prête. Cliquez pour installer et redémarrer.',
         downloadingTitle: 'Téléchargement de la mise à jour',
-        downloadingDescription: 'Téléchargement de {version} : {percent}%',
+        downloadingDescription: 'Téléchargement de {version} : {percent} %',
         readyTitle: 'Mise à jour prête à installer',
         readyDescription: 'La version {version} a été téléchargée. Redémarrez maintenant pour l’installer.',
         upToDateTitle: 'Votre version est à jour',
@@ -2444,7 +2437,7 @@ export default {
         unknownError: 'erreur inconnue',
         checkingStatus: 'Recherche de mises à jour...',
         preparingStatus: 'Préparation de la mise à jour...',
-        downloadingStatus: 'Mise à jour vers {version} : {percent}%',
+        downloadingStatus: 'Mise à jour vers {version} : {percent} %',
         downloadedBytes: '{transferred} sur {total} téléchargés',
         restartStatus: 'Redémarrer pour mettre à jour',
         restartingStatus: 'Redémarrage pour la mise à jour...',
@@ -2749,7 +2742,7 @@ export default {
             protectionLeftOut:
                 'L’enregistrement qui protège un fichier signé était endommagé. À l’enregistrement de ce document, EVB Viewer demandera un nouveau fichier. L’enregistrement endommagé est conservé dans {path}.',
             secretsNotCarried:
-                'Les secrets de l’assistant enregistrés par la version précédente ne peuvent pas être lus. Saisissez-les de nouveau dans les réglages pour : {accounts}.',
+                'Les secrets de l’assistant enregistrés par la version précédente ne peuvent pas être lus. Saisissez-les de nouveau dans les paramètres pour : {accounts}.',
             graphicsDriverFailed:
                 'Le pilote graphique a échoué et l’application affiche désormais sans lui. Vos documents ne sont pas affectés, mais le défilement peut être plus lent. Mettre à jour le pilote graphique aide souvent.',
             documentNotReopenedTitle: 'Document non rouvert',
@@ -2922,7 +2915,7 @@ export default {
             'Plage de travail privée (Private working set), comme dans le Gestionnaire des tâches Windows. Inclut les processus enfants.',
         memoryTooltipLinuxPss: 'Proportional Set Size (PSS) depuis Linux /proc. Inclut les processus enfants.',
         processorTooltip:
-            'Utilisation du processeur mesurée entre deux relevés à 1 seconde pour le processus et ses enfants. 100% correspond à un cœur complet ({cores} cœurs logiques).',
+            'Utilisation du processeur mesurée entre deux relevés à 1 seconde pour le processus et ses enfants. 100 % correspond à un cœur complet ({cores} cœurs logiques).',
         memoryInfoLabel: 'À propos de la mesure mémoire',
         processorInfoLabel: 'À propos de la mesure processeur',
         inTheApp: 'dans l’app',
@@ -2948,7 +2941,7 @@ export default {
         computerMemoryValue: '{free} libres sur {total}',
         computerMemoryUnknown: 'Indisponible',
         performanceMode: 'Mode de performance',
-        openSettings: 'Réglages',
+        openSettings: 'Paramètres',
         sortPausedHint: 'Tri en pause tant que le pointeur survole la liste',
         appSubtitle: 'Application principale',
         appWindows: '{count} fenêtres',
@@ -2970,7 +2963,7 @@ export default {
         jobSubtitle: 'Tâche en arrière-plan',
         jobQueued: 'En attente',
         jobStopping: 'Arrêt…',
-        jobProgress: 'Étape {completed} sur {total} ({percent}%)',
+        jobProgress: 'Étape {completed} sur {total} ({percent} %)',
         jobRunning: 'En cours',
         assistantProgram: 'Assistant ({provider})',
         assistantProgramSubtitle: 'Programme de l’assistant',
@@ -2984,7 +2977,10 @@ export default {
         assistantServerExternalSubtitle: 'Pour les applications externes',
         assistantServerEmbeddedSubtitle: 'Pour l’assistant intégré',
         assistantServerListening: 'À l’écoute sur le port {port}',
-        assistantServerHandling: 'Actif ({count} requêtes)',
+        assistantServerHandling: plural({
+            one: 'Actif ({count} requête)',
+            other: 'Actif ({count} requêtes)',
+        }),
     },
     stableImport: {
         title: 'Copié depuis EVB Viewer',
