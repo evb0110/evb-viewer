@@ -750,7 +750,7 @@ export default {
         resetProviderTitle: 'Ripristina provider',
         resetProviderConfirm: 'Ripristinare {name} alle impostazioni predefinite?',
         deleteProviderTitle: 'Elimina provider',
-        deleteProviderConfirm: 'Rimuovere l’istanza del provider {name}?',
+        deleteProviderConfirm: 'Rimuovere l’istanza del provider {name}? Verranno rimosse anche le sue conversazioni in questa app.',
         accentColor: 'Colore accento',
         clearAccentColor: 'Rimuovi colore',
         runtime: 'Runtime',
@@ -2453,6 +2453,8 @@ export default {
             'Nel frattempo è stata pubblicata o installata un’altra versione, ma la versione attuale continua a funzionare: cerca di nuovo gli aggiornamenti.',
         installDidNotStart:
             'La nuova versione non si è avviata, ma la versione attuale continua a funzionare: riavvia il computer, poi cerca di nuovo gli aggiornamenti.',
+        copyKept:
+            'Un passaggio precedente a EVB Viewer ha lasciato una copia dell’app in {path}. La versione attuale continua a funzionare: sposta la copia in un’altra cartella o eliminala, poi cerca di nuovo gli aggiornamenti.',
         installInterrupted:
             'Un aggiornamento precedente non è stato completato, ma la versione attuale continua a funzionare: chiudi l’app, riaprila e cerca gli aggiornamenti.',
         installRestartComputer: 'L’aggiornamento sarà completo solo dopo un riavvio: riavvia il computer, poi riapri l’app.',

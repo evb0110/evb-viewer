@@ -1444,6 +1444,18 @@ impl PilotEdit {
         stored.filter(|_| is_untouched)?.known_bytes()
     }
 
+    /// Reads the SHA-256 of the file as it opened, if that was the version `revision`, also after a Save
+    /// put another one in its place. Reads the whole file: call it on a worker.
+    pub fn opened_sha256(&self) -> impl Fn(&str) -> Option<String> + Send + use<> {
+        // Not the history, which the next edit would have to copy.
+        let document = self.document.clone();
+        move |revision| {
+            let mut opened = document.opened_bytes().ok()?;
+            let is_version = engine::handle_revision(&opened).ok()? == revision;
+            is_version.then(|| crate::preview_cache::hash_reader(&mut *opened).ok())?
+        }
+    }
+
     /// Keeps the opened bytes with the first stored edits: they tell a file another program only touched
     /// from one it changed, and after a crash the edits still have their pages. Where no copy can be, the
     /// directory describes the opened version instead. Copies or reads the whole file where the disk

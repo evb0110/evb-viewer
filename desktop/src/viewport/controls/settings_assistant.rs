@@ -186,7 +186,7 @@ pub(super) fn provider_status(
         return ProviderStatus {
             tone: ProviderTone::Warning,
             headline: strings.text("assistant.statusNotAuthenticated").to_owned(),
-            message: Some(sign_in_message(instance, checked.home.as_deref(), strings)),
+            message: Some(checked.sign_in_message(instance, strings)),
         };
     }
     if let Some(Catalog::Failed(why)) = catalog {
@@ -230,29 +230,6 @@ pub(super) fn provider_status(
         },
         message: None,
     }
-}
-
-/// How to sign in: with the CLI and the account directory this instance uses.
-fn sign_in_message(instance: &Instance, home: Option<&str>, strings: &Strings) -> String {
-    let key = match (instance.driver, home.is_some()) {
-        (Driver::Codex, false) => "dialogs.agentAssistant.codexSignIn",
-        (Driver::Codex, true) => "dialogs.agentAssistant.codexSignInHome",
-        (Driver::Claude, false) => "dialogs.agentAssistant.claudeSignIn",
-        (Driver::Claude, true) => "dialogs.agentAssistant.claudeSignInHome",
-        (Driver::Pi, false) => "dialogs.agentAssistant.piSignIn",
-        (Driver::Pi, true) => "dialogs.agentAssistant.piSignInHome",
-    };
-    let command = match &instance.binary_path {
-        None => instance.driver.id().to_owned(),
-        Some(path) if cfg!(windows) => {
-            format!("& '{}'", path.to_string_lossy().replace('\'', "''"))
-        }
-        Some(path) => format!("'{}'", path.to_string_lossy().replace('\'', r"'\''")),
-    };
-    strings
-        .text(key)
-        .replace("{command}", &command)
-        .replace("{home}", &format!("{:?}", home.unwrap_or_default()))
 }
 
 /// The version beside a provider's name (`formatSettingsAssistantVersion`).
