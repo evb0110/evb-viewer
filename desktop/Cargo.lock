@@ -1660,6 +1660,7 @@ name = "evb-desktop"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "anyhow",
  "arboard",
  "base64",
  "block2 0.6.2",
@@ -2726,6 +2727,7 @@ dependencies = [
  "find-msvc-tools",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "log",
  "parking_lot",

@@ -2712,6 +2712,8 @@ export default {
                 'L’application a rencontré une erreur inattendue et peut ne pas fonctionner correctement tant qu’elle n’est pas rechargée.',
             startupTitle: 'Le démarrage de l’application a échoué',
             startupDescription: 'L’application n’a pas pu terminer son démarrage. Rechargez-la puis réessayez.',
+            cannotDraw:
+                'L’application n’a pas pu afficher sa fenêtre, avec ou sans le pilote graphique. Redémarrez l’ordinateur. Si cela ne suffit pas, installez le dernier pilote graphique et les mises à jour de Windows, puis relancez l’application.',
             reload: 'Recharger l’application',
             copy: 'Copier les détails',
             copied: 'Copié',

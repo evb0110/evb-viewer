@@ -89,8 +89,9 @@ impl PageSubset {
         sources: &[SourcePdf<S>],
         output: W,
     ) -> Result<W> {
-        write_document(
+        write_like_sources(
             &self.document,
+            packs_objects(sources.iter().map(|source| &source.document)),
             |id| self.raw(sources, id),
             |id, path, value| self.spelling(sources, id, path, value),
             output,
@@ -105,7 +106,12 @@ impl PageSubset {
         len: u64,
     ) -> Result<()> {
         let cached = evb_pdf_reader::pdf_source::RangeCacheSource::new(output);
-        verify_written(&self.document, |id| self.raw(sources, id), &cached, len)
+        let raw = |id| self.raw(sources, id);
+        if packs_objects(sources.iter().map(|source| &source.document)) {
+            verify_packed(&self.document, raw, &cached, len)
+        } else {
+            verify_written(&self.document, raw, &cached, len)
+        }
     }
 
     /// The source range of a copied stream.
@@ -134,6 +140,132 @@ impl PageSubset {
             source.spelling(inherited_owner(source, id, key, None).ok()??, path, value)
         })
     }
+}
+
+/// Whether a page edit packs its objects into object streams: when a source
+/// has a cross-reference stream, which needs PDF 1.5 as object streams do.
+/// Without one the output keeps its loose objects and classic table, as
+/// PDF/A-1 and older readers require.
+pub(crate) fn packs_objects<'a>(sources: impl IntoIterator<Item = &'a Document>) -> bool {
+    sources.into_iter().any(|source| {
+        matches!(
+            source.reference_table.cross_reference_type,
+            lopdf::xref::XrefType::CrossReferenceStream
+        )
+    })
+}
+
+/// Writes a page edit's output, packed or classic; see `write_document`.
+pub(crate) fn write_like_sources<'a, 's, S: ByteSource + 'a, W: Write>(
+    document: &Document,
+    packed: bool,
+    raw: impl Fn(ObjectId) -> Option<(&'a S, u64, u64)>,
+    spelling: impl Fn(ObjectId, &[u8], f32) -> Option<&'s str>,
+    output: W,
+) -> Result<W> {
+    if packed {
+        crate::structure::write_packed_document(document, raw, spelling, output)
+    } else {
+        write_document(document, raw, spelling, output)
+    }
+}
+
+/// `verify_written` for packed output: reopens it, and checks that every
+/// object of `document` is there and as a stream begins and ends with the
+/// bytes it was written from, and that no reference or page was lost.
+fn verify_packed<'a, S: ByteSource + 'a, O: ByteSource>(
+    document: &Document,
+    raw: impl Fn(ObjectId) -> Option<(&'a S, u64, u64)>,
+    output: &O,
+    len: u64,
+) -> Result<()> {
+    let mut end = [0; 6];
+    let end_at = len
+        .checked_sub(6)
+        .ok_or_else(|| corrupt("The written PDF is empty"))?;
+    output.read_at(end_at, &mut end).map_err(io_domain_error)?;
+    if end != *b"%%EOF\n" {
+        return Err(corrupt("The written PDF does not end with %%EOF"));
+    }
+    let written = SourcePdf::open_strict_verify(output, len)?;
+    for (id, object) in &document.objects {
+        if !written
+            .document
+            .objects
+            .get(id)
+            .is_some_and(|found| std::mem::discriminant(found) == std::mem::discriminant(object))
+        {
+            return Err(corrupt(format!(
+                "The written PDF lacks object {} {}",
+                id.0, id.1
+            )));
+        }
+        let Object::Stream(stream) = object else {
+            continue;
+        };
+        let same = match (written.stream_range(*id), raw(*id)) {
+            (Some(copy), Some(source)) if stream.content.is_empty() => same_ends(copy, source),
+            (Some(copy), _) => {
+                let content = stream.content.as_slice();
+                same_ends(copy, (content, 0, content.len() as u64))
+            }
+            (None, _) => Ok(false),
+        };
+        if !same.map_err(io_domain_error)? {
+            return Err(corrupt(format!(
+                "Written stream {} differs from its source",
+                id.0
+            )));
+        }
+    }
+    let written = written.document;
+    let mut pending = Vec::new();
+    let mut reached = HashSet::new();
+    collect_references(&written.trailer, &mut pending);
+    while let Some(id) = pending.pop() {
+        if reached.insert(id) {
+            let object = written.objects.get(&id).ok_or_else(|| {
+                corrupt(format!(
+                    "Written reference {} {} R resolves to nothing",
+                    id.0, id.1
+                ))
+            })?;
+            collect_object_references(object, &mut pending);
+        }
+    }
+    let pages = written.get_pages();
+    if pages.len() != document.get_pages().len() {
+        return Err(corrupt("The written page tree lost pages"));
+    }
+    for page in pages.into_values() {
+        let parent = written.get_dictionary(page)?.get(b"Parent")?;
+        written.get_dictionary(parent.as_reference()?)?;
+        for key in [b"MediaBox".as_slice(), b"Resources"] {
+            resolve_inherited_object(&written, page, key)?
+                .ok_or_else(|| corrupt("A written page lacks its media box or resources"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether two byte ranges have one length and the same first and last bytes.
+fn same_ends<A: ByteSource + ?Sized, B: ByteSource + ?Sized>(
+    (a, a_start, a_len): (&A, u64, u64),
+    (b, b_start, b_len): (&B, u64, u64),
+) -> std::io::Result<bool> {
+    if a_len != b_len {
+        return Ok(false);
+    }
+    let sample = a_len.min(16);
+    for at in [0, a_len - sample] {
+        let (mut left, mut right) = ([0; 16], [0; 16]);
+        a.read_at(a_start + at, &mut left[..sample as usize])?;
+        b.read_at(b_start + at, &mut right[..sample as usize])?;
+        if left != right {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn edit_page_structure<S: ByteSource>(
@@ -2188,6 +2320,7 @@ fn page_subset_verify_batches_output_reads_with_range_cache() {
     let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
     doc.trailer.set("Root", catalog);
     let mut input = Vec::new();
+    doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
     doc.save_to(&mut input).unwrap();
 
     let sources = open_page_structure_sources([Ok((&input[..], input.len() as u64))]).unwrap();

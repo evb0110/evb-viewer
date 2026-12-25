@@ -782,7 +782,7 @@ impl Shared {
         let inputs: Vec<&Path> = spec.inputs.iter().map(PathBuf::as_path).collect();
         let events = control;
         let budget = run_budget(active_jobs);
-        let process = match RunProcess::spawn_with_budget(
+        let mut process = match RunProcess::spawn_with_budget(
             &self.config.engine,
             &inputs,
             &dir,
@@ -854,6 +854,7 @@ impl Shared {
                 }
             }
             Err(error) => {
+                process.report_failure(&crate::engine::job_name(&spec.job), &error);
                 // A failed or crashed engine keeps its checkpoint for a retry.
                 let proven = process.kill().is_ok();
                 self.release(slot, scratch, true, proven);
