@@ -334,6 +334,57 @@ fn a_notice_of_an_earlier_build_never_goes_to_the_neighbour_with_its_key() {
     });
 }
 
+/// The key of an earlier build is one for two folders that differ only in case, too. The copy lies beside its
+/// PDF, which says of which it is.
+#[test]
+fn a_notice_of_an_earlier_build_goes_to_the_folder_its_copy_is_in() {
+    let dir = crate::store::testing::scratch("kept-case-folders");
+    let folder = if cfg!(target_os = "macos") {
+        PathBuf::from(format!(
+            "/private/tmp/evb-kept-folders-{}",
+            std::process::id()
+        ))
+    } else {
+        dir.join("minds")
+    };
+    minding_case(&dir, &folder, |folder| {
+        let [upper, lower] = ["Books", "books"].map(|name| {
+            fs::create_dir(folder.join(name)).unwrap();
+            kept_in(&folder.join(name), "Book.pdf")
+        });
+        let merged = folder.join("merged");
+        fs::create_dir(&merged).unwrap();
+        for (one, other) in [(&upper, &lower), (&lower, &upper)] {
+            write_list(folder, &[(earlier(&one.original), one)]);
+            let _ = fs::remove_file(path(&merged));
+            merge(folder, &merged, str::to_owned).unwrap();
+            for profile in [folder, &merged] {
+                assert_eq!(find(profile, &other.original), []);
+                assert_eq!(find(profile, &one.original), std::slice::from_ref(one));
+                let wrong = KeptOriginal::new(&other.original, one.kept.clone(), one.cause);
+                forget(profile, &wrong).unwrap();
+                assert_eq!(find(profile, &one.original), std::slice::from_ref(one));
+            }
+        }
+        if cfg!(any(windows, target_os = "macos")) {
+            // A copy that lies in neither, and one whose PDF is gone.
+            let away = folder.join("Book (original).pdf");
+            fs::write(&away, b"kept").unwrap();
+            let away = KeptOriginal::new(&upper.original, away, upper.cause);
+            write_list(folder, &[(earlier(&upper.original), &away)]);
+            let told = |of: &KeptOriginal| find(folder, &of.original);
+            let unclear = |of: &KeptOriginal, copy: &KeptOriginal| {
+                KeptOriginal::new(&of.original, copy.kept.clone(), KeptCause::Unclear)
+            };
+            assert_eq!(told(&lower), [unclear(&lower, &away)]);
+            assert_eq!(told(&upper), [unclear(&upper, &away)]);
+            write_list(folder, &[(earlier(&upper.original), &upper)]);
+            fs::remove_file(&upper.original).unwrap();
+            assert_eq!(told(&lower), [unclear(&lower, &upper)]);
+        }
+    });
+}
+
 /// 0.1.637 tells one copy of a PDF. Here each shows once and with its cause, also after 0.1.637 told it
 /// or wrote over it.
 #[test]

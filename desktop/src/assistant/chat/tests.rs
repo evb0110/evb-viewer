@@ -203,6 +203,11 @@ fn each_driver_chats_through_scoped_tools_and_reports_its_bound_document() {
                 .iter()
                 .any(|a| a.len() >= 64 && a.chars().all(|c| c.is_ascii_hexdigit()))
         );
+        // A command file on Windows is given nothing after a line break, and `cmd.exe` takes at most
+        // 8,191 characters, with the program, the model and the session to resume.
+        assert!(!args.iter().any(|a| a.contains('\n')), "{driver:?}");
+        let length: usize = args.iter().map(|a| a.replace('"', "\"\"").len() + 3).sum();
+        assert!(length < 7_600, "{driver:?}: {length}");
         match driver {
             Driver::Claude => {
                 for flag in [

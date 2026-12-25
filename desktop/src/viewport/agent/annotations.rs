@@ -721,8 +721,10 @@ impl Viewer {
         )?;
         let clamp = |[x, y]: [f64; 2]| [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)];
         let page_index = page_no as u32 - 1;
-        let opacity = number(input, "opacity");
-        let width = number(input, "strokeWidth");
+        // One value the writer refuses would stop every later Save of the document.
+        let positive = |key| number(input, key).filter(|n| *n > 0.);
+        let opacity = positive("opacity").map(|n| n.min(1.));
+        let width = positive("strokeWidth");
         let color = string(input, "color").and_then(hex);
         if tool == "draw" {
             let mut lines = strokes(input);
@@ -781,6 +783,9 @@ impl Viewer {
             start: clamp(start),
             end: clamp(end),
         };
+        if !sketch.large_enough() {
+            return Err("Shape geometry is too small or invalid.".into());
+        }
         let mut fields = self.sketch_fields(&sketch, cx);
         if let Some(color) = color {
             fields["strokeColor"] = color.into();

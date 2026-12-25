@@ -146,6 +146,8 @@ struct Drafting {
     generation: u64,
     notes: NoteDrafts,
     pictures: Vec<Annotation>,
+    /// How many pages the Assistant took out, so that the next start asks before a Save too.
+    removed_by_agent: u32,
 }
 
 #[derive(Default)]
@@ -872,6 +874,7 @@ impl SharedDocument {
             generation: edits.generation(),
             notes: self.notes.clone(),
             pictures: self.placed_pictures().cloned().collect(),
+            removed_by_agent: self.agent_removals().iter().map(|(_, pages)| pages).sum(),
         }
     }
 
@@ -1050,7 +1053,7 @@ impl SharedDocument {
                 }
             }
         }
-        edits.set_removed_by_assistant(self.agent_removals().iter().map(|(_, pages)| pages).sum());
+        edits.set_removed_by_assistant(wanted.removed_by_agent);
         let revision = self.revision.clone();
         let notes = wanted.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
@@ -1296,13 +1299,11 @@ pub fn recovered(
     let revision = String::new();
     let entity = cx.new(|cx| {
         let mut document = SharedDocument::new(source, revision, Some(edits), cx);
-        document.notes = notes.clone();
-        let generation = document.edits.as_ref().map_or(0, PilotEdit::generation);
-        document.drafts.stored = Some(Drafting {
-            generation,
-            notes,
-            pictures: Vec::new(),
-        });
+        document.notes = notes;
+        document.drafts.stored = document
+            .edits
+            .as_ref()
+            .map(|edits| document.drafting(edits));
         document
     });
     session::register(&entity, cx);

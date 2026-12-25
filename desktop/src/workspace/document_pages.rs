@@ -78,8 +78,7 @@ impl SharedDocument {
             && last.generation > generation
         {
             last.by_agent = true;
-            // The drafts record holds it for the next start.
-            self.drafts.stored = None;
+            // The drafts record holds it for the next start. The change's own write may run already.
             self.persist_drafts(cx);
         }
     }
@@ -896,37 +895,58 @@ mod draft_receipts {
         });
     }
 
+    /// Records a real revision of the store as the deletion of the second page.
+    fn record_deletion(root: &Path, doc: &mut SharedDocument, cx: &mut Context<SharedDocument>) {
+        let candidate = root.join("candidate.pdf");
+        std::fs::write(&candidate, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let mut edits = doc.edits.clone().unwrap();
+        let basis = edits.ocr_basis().unwrap();
+        let notes = NoteDrafts::new();
+        edits
+            .adopt_ocr(&basis, &doc.revision, &candidate, &notes, &|| false)
+            .unwrap();
+        edits.apply_pages_for_test(PageMap::delete(2, &[1]).unwrap(), Vec::new());
+        doc.set_edits("left", edits, cx);
+    }
+
+    /// The change itself starts a write of the drafts, and the Assistant's mark comes while it runs. The
+    /// mark still reaches the disk, so that the next start asks before a Save.
+    #[gpui::test]
+    fn the_assistants_removal_is_stored_though_a_write_runs(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.persist = true;
+                let read = doc.generation;
+                record_deletion(root.path(), doc, cx);
+                assert!(doc.drafts.writing);
+                doc.changed_by_agent(read, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert!(doc.drafts.failure.is_none() && !doc.drafts.writing);
+            assert_eq!(doc.agent_removals(), [(doc.generation, 1)]);
+            assert_eq!(doc.edits.as_ref().unwrap().removed_by_assistant(), 1);
+        });
+    }
+
     /// An Assistant's Redo that takes pages out again is its own removal, wherever the step ran, so its
     /// Save asks. The user's is not.
     #[gpui::test]
     fn a_page_deletion_the_assistant_redoes_is_its_removal(cx: &mut TestAppContext) {
         use crate::{
-            history::ledger::Direction,
-            pilot_edit::{NoteDrafts, Step},
-            store::directory::DocumentDirectory,
+            history::ledger::Direction, pilot_edit::Step, store::directory::DocumentDirectory,
         };
         for by_agent in [false, true] {
             let root = tempfile::tempdir().unwrap();
             let shared = open_generated(root.path(), cx);
             cx.update(|cx| shared.update(cx, |doc, _| doc.persist = true));
-            let candidate = root.path().join("candidate.pdf");
-            std::fs::write(&candidate, crate::whiteboard::build_blank_pdf(1)).unwrap();
             cx.update(|cx| {
                 shared.update(cx, |doc, cx| {
-                    let mut edits = doc.edits.clone().unwrap();
-                    let basis = edits.ocr_basis().unwrap();
-                    // A real revision of the store, recorded as a page deletion.
-                    edits
-                        .adopt_ocr(
-                            &basis,
-                            &doc.revision,
-                            &candidate,
-                            &NoteDrafts::new(),
-                            &|| false,
-                        )
-                        .unwrap();
-                    edits.apply_pages_for_test(PageMap::delete(2, &[1]).unwrap(), Vec::new());
-                    doc.set_edits("left", edits, cx);
+                    record_deletion(root.path(), doc, cx);
                 })
             });
             cx.run_until_parked();

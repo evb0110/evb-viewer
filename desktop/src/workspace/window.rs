@@ -2741,12 +2741,22 @@ impl WorkspaceWindow {
                     self.run_tab_command(&menu.tab, command, window, cx);
                 }
             }
+            TabEvent::Dropped(paths) => {
+                if let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone()) {
+                    self.open_dropped(paths.clone(), &pane, window, cx);
+                }
+            }
             TabEvent::Unlock(path) => {
                 let path = path.clone();
                 if let Some(viewer) = self.tabs.get(tab).cloned() {
                     viewer.update(cx, |viewer, cx| viewer.unlock(path, window, cx));
                 }
             }
+            // The checkpoint tells the next start whether a document was still opening.
+            TabEvent::PasswordQuestion if self.restoring.contains(tab) => {
+                self.write_checkpoint_now(cx);
+            }
+            TabEvent::PasswordQuestion => {}
             TabEvent::StopOcr => {
                 if let Some(viewer) = self.tabs.get(tab).cloned() {
                     viewer.update(cx, |viewer, cx| viewer.show_stop_ocr(window, cx));
@@ -3599,9 +3609,17 @@ impl WorkspaceWindow {
             session::restored_tab(tab, ok, cx);
             if self.restoring.is_empty() {
                 session::log(json!({"event": "restored", "window": self.id}), cx);
+            }
+            if !self.restore_pending(cx) {
                 self.write_checkpoint_now(cx);
             }
         }
+    }
+
+    /// Whether a restored document is still opening. One that waits for its password is not: it
+    /// did not stop the app, and the reader may leave the question open for days.
+    fn restore_pending(&self, cx: &App) -> bool {
+        self.restore_blocks_close(Scope::UpdateRestart, cx)
     }
 
     /// Whether a restored tab that is still opening holds the close. A tab that only waits for its
@@ -3812,6 +3830,11 @@ impl WorkspaceWindow {
 
     fn try_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if session::is_quitting(cx) {
+            return false;
+        }
+        // Closing the last window is a quit too, and only a quit asks about a lost refusal.
+        if session::ends_app(Scope::Window, cx) && cx.global::<Settings>().refusal_unsaved() {
+            cx.defer(session::quit);
             return false;
         }
         let answers = session::take_close_answers(window, cx);
@@ -4335,7 +4358,7 @@ impl WorkspaceWindow {
                     .collect(),
                 tabs,
                 not_reopened: None,
-                restoring: !self.restoring.is_empty(),
+                restoring: self.restore_pending(cx),
             },
         }
     }
@@ -4385,7 +4408,7 @@ impl WorkspaceWindow {
         session::checkpoint(&self.id, stored, tag, written, cx);
     }
 
-    fn select_pane(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_pane(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.active_pane != pane {
             self.model.activate_pane(pane);
             self.sync_chrome(window, cx);
@@ -4771,7 +4794,7 @@ impl WorkspaceWindow {
                     .on_drop(cx.listener({
                         let pane = pane.id.clone();
                         move |workspace, paths: &gpui::ExternalPaths, window, cx| {
-                            workspace.open_dropped(paths, &pane, window, cx)
+                            workspace.open_dropped(paths.paths().to_vec(), &pane, window, cx)
                         }
                     }))
                     .on_drop(
@@ -5038,7 +5061,7 @@ impl WorkspaceWindow {
         let drop_pane = pane.id.clone();
         strip = strip.on_drop(cx.listener(
             move |workspace, paths: &gpui::ExternalPaths, window, cx| {
-                workspace.open_dropped(paths, &drop_pane, window, cx)
+                workspace.open_dropped(paths.paths().to_vec(), &drop_pane, window, cx)
             },
         ));
         let strip_pane = pane.id.clone();
@@ -5255,10 +5278,10 @@ impl WorkspaceWindow {
         self.moved(moved, window, cx);
     }
 
-    /// Files dropped on a pane's strip open in that pane, as on its pages.
+    /// Files dropped on a pane's strip or on its page open in that pane.
     fn open_dropped(
         &mut self,
-        paths: &gpui::ExternalPaths,
+        paths: Vec<PathBuf>,
         pane: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -5277,7 +5300,7 @@ impl WorkspaceWindow {
         window.activate_window();
         if let Some(handle) = WorkspaceHandle::of(window.window_handle()) {
             crate::application::submit_in_pane(
-                paths.paths().to_vec(),
+                paths,
                 crate::application::OpenTarget {
                     window: handle,
                     pane: pane.to_owned(),
@@ -5285,7 +5308,7 @@ impl WorkspaceWindow {
                 cx,
             );
         } else {
-            crate::application::submit(paths.paths().to_vec(), cx);
+            crate::application::submit(paths, cx);
         }
     }
 
@@ -6081,7 +6104,7 @@ mod tests {
             let opened = cx
                 .global::<session::Session>()
                 .readers
-                .inert_pdf(path, page);
+                .inert_pdf(path.clone(), page);
             let dirty = workspace.add(Seed::opened(Ok(opened)), false, window, cx);
             let mut draft =
                 crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
@@ -6092,7 +6115,25 @@ mod tests {
                 Decision::Prompted
             );
             assert!(viewer.read(cx).waiting_for_password());
-            assert!(workspace.capture(cx).workspace.restoring);
+            assert!(!workspace.capture(cx).workspace.restoring);
+            // A typed password can open a document that stops the app.
+            viewer.update(cx, |viewer, cx| {
+                viewer.show_password_for_test(path.clone(), true, window, cx)
+            });
+            workspace.on_tab_event(&locked, &TabEvent::PasswordQuestion, window, cx);
+            let written = |workspace: &WorkspaceWindow| {
+                Stored::decode(workspace.last_written.as_ref().unwrap())
+                    .unwrap()
+                    .unwrap()
+                    .workspace
+                    .restoring
+            };
+            assert!(written(&workspace));
+            viewer.update(cx, |viewer, cx| {
+                viewer.show_password_for_test(path.clone(), false, window, cx)
+            });
+            workspace.on_tab_event(&locked, &TabEvent::PasswordQuestion, window, cx);
+            assert!(!written(&workspace));
             workspace
         });
     }

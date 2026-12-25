@@ -485,10 +485,11 @@ impl Viewer {
         let mut targets = Vec::new();
         match (&session.status, dialog.page) {
             (Status::Running(_), _) => {
+                // The first one is what Enter does in a window that was only opened to look.
+                targets.push(Act::Hide);
                 if !session.stopping {
                     targets.push(Act::Stop);
                 }
-                targets.push(Act::Hide);
             }
             (Status::Applying, _) => {
                 targets.push(Act::Hide);
@@ -1303,6 +1304,11 @@ impl Viewer {
                     )
                     .child(progress_caption),
                 );
+                footer_buttons.push(FooterAction::new(
+                    Act::Hide,
+                    ButtonKind::Ghost,
+                    t("common.hide"),
+                ));
                 if matches!(session.status, Status::Running(_)) {
                     body = body.child(
                         div()
@@ -1320,11 +1326,6 @@ impl Viewer {
                             .enabled(!session.stopping),
                     );
                 }
-                footer_buttons.push(FooterAction::new(
-                    Act::Hide,
-                    ButtonKind::Ghost,
-                    t("common.hide"),
-                ));
             }
             (
                 Status::Finished(outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. })),
@@ -2275,6 +2276,13 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
         assert!(cx.debug_bounds("ocr-keep-reading").is_some());
+        // Enter in a window that was only opened to look must not throw the finished pages away.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(!view.read(cx).ocr_dialog_open());
+            assert!(!view.read(cx).ocr_document().unwrap().read(cx).ocr.stopping);
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -709,6 +709,12 @@ pub fn role_prompt() -> &'static str {
     &crate::assistant::mcp::contract().role_prompt
 }
 
+/// The role prompt as an argument, on one line. On Windows npm installs a CLI as a command file, and
+/// `cmd.exe` drops the rest of the command after a line break.
+fn role_argument() -> String {
+    role_prompt().replace('\n', " ")
+}
+
 #[cfg(all(test, unix))]
 pub mod double;
 #[cfg(test)]
