@@ -13,7 +13,6 @@ use std::{
 /// An approved destination for a new PDF.
 pub struct PdfCopy {
     destination: Destination,
-    path: PathBuf,
     store: PathBuf,
 }
 
@@ -42,13 +41,13 @@ impl PdfCopy {
         }
         Ok(Self {
             destination,
-            path,
             store: store.to_path_buf(),
         })
     }
 
     /// Streams `output` into the guarded staging file and promotes it only if the
-    /// captured target state still holds.
+    /// captured target state still holds. Returns the place it was written to, which a folder
+    /// link pointed to at the choice.
     pub fn write(self, output: &Path, strings: &Strings) -> Result<PathBuf, Error> {
         self.write_unless(&Stop::default(), output, strings)
     }
@@ -60,18 +59,13 @@ impl PdfCopy {
         output: &Path,
         strings: &Strings,
     ) -> Result<PathBuf, Error> {
-        let Self {
-            destination,
-            path,
-            store,
-        } = self;
+        let Self { destination, store } = self;
         destination
             .write(&store, &|| check(stop), |file| {
                 io::copy(&mut File::open(output)?, file)?;
                 Ok(())
             })
-            .map_err(|failure| Error::new("destination", failure.notice(strings)))?;
-        Ok(path)
+            .map_err(|failure| Error::new("destination", failure.notice(strings)))
     }
 }
 
@@ -93,6 +87,11 @@ mod tests {
             "unexpected leftover stage files in {}: {leftovers:?}",
             dir.display()
         );
+    }
+
+    /// Where a file chosen as `path` is written: a temporary folder can lie behind a link.
+    fn written(path: &Path) -> PathBuf {
+        crate::store::fsio::resolve_destination(path).unwrap()
     }
 
     struct ClearHooks;
@@ -177,7 +176,10 @@ mod tests {
             let retry = dir.path().join("retry.pdf");
             let retried =
                 PdfCopy::select(retry.clone(), &[source.as_path()], &store, &strings).unwrap();
-            assert_eq!(retried.write(&candidate, &strings).unwrap(), retry);
+            assert_eq!(
+                retried.write(&candidate, &strings).unwrap(),
+                written(&retry)
+            );
             assert_eq!(fs::read(&retry).unwrap(), b"optimized-bytes");
             assert_no_stage_files(dir.path());
         }
@@ -252,6 +254,37 @@ mod tests {
         assert_no_stage_files(dir.path());
     }
 
+    /// The app opens the returned path, so it must not lead to a file of the same name elsewhere.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_link_moved_meanwhile_does_not_change_the_returned_file() {
+        let _clear = ClearHooks;
+        let strings = Strings::default();
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let source = dir.path().join("source.pdf");
+        let candidate = dir.path().join("candidate.pdf");
+        let (chosen, other) = (dir.path().join("chosen"), dir.path().join("other"));
+        let link = dir.path().join("link");
+        fs::write(&source, b"source-bytes").unwrap();
+        fs::write(&candidate, b"optimized-bytes").unwrap();
+        fs::create_dir(&chosen).unwrap();
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("copy.pdf"), b"another-file").unwrap();
+        std::os::unix::fs::symlink(&chosen, &link).unwrap();
+
+        let copy =
+            PdfCopy::select(link.join("copy.pdf"), &[source.as_path()], &store, &strings).unwrap();
+        testing::on("export-promote", move || {
+            fs::remove_file(&link)?;
+            std::os::unix::fs::symlink(&other, &link)
+        });
+        let returned = copy.write(&candidate, &strings).unwrap();
+        testing::clear();
+        assert_eq!(returned, written(&chosen.join("copy.pdf")));
+        assert_eq!(fs::read(&returned).unwrap(), b"optimized-bytes");
+    }
+
     #[cfg(unix)]
     #[test]
     fn unchanged_approved_target_succeeds_with_its_permissions() {
@@ -284,7 +317,10 @@ mod tests {
 
         let approved =
             PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
-        assert_eq!(approved.write(&candidate, &strings).unwrap(), target);
+        assert_eq!(
+            approved.write(&candidate, &strings).unwrap(),
+            written(&target)
+        );
         assert_eq!(fs::read(&target).unwrap(), b"optimized-bytes");
         assert_eq!(
             fs::metadata(&target).unwrap().permissions().mode() & 0o777,
@@ -353,7 +389,7 @@ mod tests {
         });
 
         let copy = PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
-        assert_eq!(copy.write(&candidate, &strings).unwrap(), target);
+        assert_eq!(copy.write(&candidate, &strings).unwrap(), written(&target));
         assert_eq!(fs::read(&target).unwrap(), b"optimized-bytes");
         assert_no_stage_files(dir.path());
 

@@ -456,7 +456,7 @@ export default {
             noSource: 'Apri un PDF di origine prima di avviare la pulizia.',
             allBlank: 'Non rimane nessuna pagina. Disattiva «Salta le pagine vuote».',
             noIncludedPages: 'Includi almeno una pagina prima di avviare la pulizia.',
-            loadingChoices: 'Caricamento opzioni…',
+            loadingChoices: 'Caricamento impostazioni…',
             invalidMargins: 'I margini devono essere compresi tra 0 e 25 mm.',
             unavailable: 'La pulizia delle scansioni non è disponibile su questo sistema.',
             otherDocumentRunning: 'È in corso la pulizia di un altro documento. Avvia questo al termine.',
@@ -471,10 +471,10 @@ export default {
         completedTitle: 'Pulizia delle scansioni completata',
         completedPartialTitle: 'Pagine selezionate pulite',
         choicesNotStored: {
-            title: 'Queste scelte di pulizia non vengono salvate',
-            fileChanged: 'Il file è stato modificato dopo l’apertura. Le tue scelte valgono finché non lo chiudi.',
-            tooManyPages: 'Le scelte per più di {max} pagine non possono essere salvate. Valgono finché non chiudi il file.',
-            failed: 'Impossibile scrivere il file delle impostazioni. Le tue scelte valgono finché non chiudi il file.',
+            title: 'Queste impostazioni di pulizia non vengono salvate',
+            fileChanged: 'Il file è stato modificato dopo l’apertura. Le tue impostazioni valgono finché non lo chiudi.',
+            tooManyPages: 'Le impostazioni per più di {max} pagine non possono essere salvate. Valgono finché non chiudi il file.',
+            failed: 'Non è stato possibile salvare queste impostazioni. Valgono finché non chiudi il documento.',
         },
         notSavedYet: 'Non ancora salvato.',
         openResultFailed: 'Non è stato possibile aprire il PDF pulito',
@@ -2622,6 +2622,9 @@ export default {
                 '{file} è stato modificato durante l’esportazione, quindi è stato conservato. La versione precedente si trova accanto come {kept}.',
             restoredOnNextStart:
                 'Alcuni file sostituiti dall’esportazione non sono ancora stati ripristinati. EVB Viewer li ripristinerà al prossimo avvio.',
+            stillHidden:
+                'Un’esportazione interrotta ha lasciato versioni precedenti dei tuoi file con nomi nascosti in {folder}: {files}. EVB Viewer riprova a ogni avvio. Puoi anche ridare tu ai file il loro nome.',
+            settledOnStart: 'Un’esportazione interrotta è stata sistemata. Non devi fare nulla.',
         },
         browser: {
             documentTooLarge:
@@ -2763,7 +2766,7 @@ export default {
             windowLeftOut:
                 'Non è stato possibile riaprire le schede di una finestra precedente. I relativi dati sono conservati in {path}.',
             storeLeftOut:
-                'Il lavoro di una sessione precedente si trova anche in un secondo percorso, che l’app non ha aperto. È conservato in {path}.',
+                'Parte del lavoro di una sessione precedente si trova in un’altra cartella. L’app non l’ha aperta. È conservata in {path}.',
             folderLeftOut: 'Non è stato possibile leggere alcuni dati di recupero di sessioni precedenti. Sono conservati in {path}.',
             protectionLeftOut:
                 'Il record che protegge un file firmato era danneggiato. Quando salverai quel documento, EVB Viewer chiederà un nuovo file. Il record è conservato in {path}.',
