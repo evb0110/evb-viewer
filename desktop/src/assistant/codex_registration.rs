@@ -11,17 +11,16 @@
 //! original, so a failure cannot truncate the user's other servers. Removal
 //! happens only for an entry that still matches EVB's own launch exactly; a
 //! user-edited entry is left alone and reported as needing repair.
+use super::process::{Finished, Provider, Spec};
 use std::{
     ffi::OsString,
-    io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
 const PLACEHOLDER: &str = "__EVB_MCP_TOKEN_PLACEHOLDER__";
 const TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_OUTPUT: usize = 256 * 1024;
 pub const INSTALL_URL: &str = "https://developers.openai.com/codex/app";
 
 /// How a client launches EVB's stdio proxy.
@@ -99,12 +98,6 @@ pub struct Codex {
     pub env: Vec<(OsString, OsString)>,
 }
 
-struct Output {
-    ok: bool,
-    stdout: String,
-    stderr: String,
-}
-
 fn redact(text: &str, token: &str) -> String {
     if token.is_empty() {
         text.to_owned()
@@ -114,65 +107,31 @@ fn redact(text: &str, token: &str) -> String {
 }
 
 impl Codex {
-    fn run(&self, args: &[&str]) -> Result<Output, String> {
+    fn run(&self, args: &[&str]) -> Result<Finished, String> {
         self.run_for(args, TIMEOUT)
     }
 
-    fn run_for(&self, args: &[&str], timeout: Duration) -> Result<Output, String> {
+    /// The CLI from npm is a script that starts the real one. At the deadline all of it ends:
+    /// otherwise it could still change the configuration after the user was told that it failed.
+    fn run_for(&self, args: &[&str], timeout: Duration) -> Result<Finished, String> {
         let deadline = Instant::now() + timeout;
-        let timeout_error =
-            || format!("Codex did not finish within {} seconds.", timeout.as_secs());
-        let mut child = Command::new(&self.program)
-            .args(args)
-            .env_clear()
-            .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .env("NO_COLOR", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Codex could not start: {e}"))?;
-        let collect = |reader: Box<dyn Read + Send>| {
-            let (sender, receiver) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let mut buffer = Vec::new();
-                let _ = reader.take(MAX_OUTPUT as u64).read_to_end(&mut buffer);
-                let _ = sender.send(buffer);
-            });
-            receiver
-        };
-        let stdout = collect(Box::new(child.stdout.take().expect("piped")));
-        let stderr = collect(Box::new(child.stderr.take().expect("piped")));
-        let status = loop {
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(timeout_error());
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(error.to_string());
-                }
-            }
-        };
-        let receive = |stream: std::sync::mpsc::Receiver<Vec<u8>>| {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(timeout_error());
-            }
-            stream.recv_timeout(remaining).map_err(|_| timeout_error())
-        };
-        let stdout = receive(stdout)?;
-        let stderr = receive(stderr)?;
-        Ok(Output {
-            ok: status.success(),
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
-        })
+        let mut env = self.env.clone();
+        env.push(("NO_COLOR".into(), "1".into()));
+        let (lines, received) = mpsc::channel();
+        let cli = Provider::spawn(
+            Spec {
+                program: &self.program,
+                args: args.iter().map(Into::into).collect(),
+                env,
+                cwd: Path::new("."),
+                // Quit does not end it: it may be writing the user's configuration.
+                within: None,
+            },
+            lines,
+        )
+        .map_err(|e| format!("Codex could not start: {e}"))?;
+        cli.finish(&received, deadline)
+            .ok_or_else(|| format!("Codex did not finish within {} seconds.", timeout.as_secs()))
     }
 
     fn config_path(&self) -> PathBuf {
@@ -349,8 +308,54 @@ mod tests {
             )
             .unwrap();
         assert!(!output.ok);
-        assert_eq!(output.stdout, "out");
+        assert_eq!(output.stdout.trim(), "out");
         assert_eq!(output.stderr, "err");
+    }
+
+    fn assert_ends(pid: i32) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "it still runs");
+    }
+
+    /// The launcher from npm is a parent of the CLI that writes the configuration.
+    #[test]
+    fn a_timeout_also_ends_what_the_command_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = dir.path().join("pid");
+        let codex = Codex {
+            program: PathBuf::from("/bin/sh"),
+            env: vec![("STARTED".into(), started.clone().into())],
+        };
+        // A busy machine may need longer to start the second process.
+        for timeout in [200, 1_000, 5_000, 20_000] {
+            let result = codex.run_for(
+                &["-c", "/bin/sleep 300 & echo $! > \"$STARTED\"; wait"],
+                Duration::from_millis(timeout),
+            );
+            assert!(matches!(result, Err(error) if error.contains("did not finish within")));
+            let pid = std::fs::read_to_string(&started).unwrap_or_default();
+            if let Ok(pid) = pid.trim().parse() {
+                return assert_ends(pid);
+            }
+        }
+        panic!("the command never started its child");
+    }
+
+    /// What it leaves behind would hold its output, and with it the readers, for as long as it runs.
+    #[test]
+    fn a_finished_command_does_not_wait_for_what_it_left_running() {
+        let codex = Codex {
+            program: PathBuf::from("/bin/sh"),
+            env: vec![],
+        };
+        let output = codex
+            .run_for(&["-c", "/bin/sleep 300 & echo $!"], Duration::from_secs(60))
+            .unwrap();
+        assert!(output.ok);
+        assert_ends(output.stdout.trim().parse().unwrap());
     }
 
     #[test]

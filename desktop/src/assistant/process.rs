@@ -19,6 +19,8 @@ use std::{
 
 pub const MAX_LINE: usize = super::limits::MAX_PROVIDER_LINE;
 const STDERR_TAIL: usize = 4096;
+/// What is kept of the output of a command that `finish` waits for.
+const MAX_OUTPUT: usize = 256 * 1024;
 
 pub enum Line {
     Text(String),
@@ -113,6 +115,15 @@ pub struct Provider {
     stdin: Option<ChildStdin>,
     tree: Arc<Tree>,
     stderr: Arc<Mutex<VecDeque<u8>>>,
+    stderr_reader: thread::JoinHandle<()>,
+}
+
+/// A command that ended by itself.
+pub struct Finished {
+    pub ok: bool,
+    pub stdout: String,
+    /// As `Provider::diagnostic`.
+    pub stderr: String,
 }
 
 impl Provider {
@@ -148,7 +159,7 @@ impl Provider {
             .spawn(move || read_lines(stdout, lines))?;
         let tail = Arc::new(Mutex::new(VecDeque::new()));
         let sink = tail.clone();
-        thread::Builder::new()
+        let stderr_reader = thread::Builder::new()
             .name("evb-provider-err".into())
             .spawn(move || {
                 let mut stderr = stderr;
@@ -169,6 +180,7 @@ impl Provider {
             child,
             tree,
             stderr: tail,
+            stderr_reader,
         })
     }
 
@@ -195,6 +207,54 @@ impl Provider {
         let tail = self.stderr.lock().unwrap();
         let text = String::from_utf8_lossy(&tail.iter().copied().collect::<Vec<_>>()).into_owned();
         super::sanitize(&text)
+    }
+
+    /// Waits for a command that ends by itself. `None`: not before `deadline`. Nothing it started is
+    /// left either way, so its output ends and the readers do too.
+    pub fn finish(mut self, lines: &mpsc::Receiver<Line>, deadline: Instant) -> Option<Finished> {
+        const STEP: Duration = Duration::from_millis(20);
+        self.stdin = None;
+        let mut stdout = String::new();
+        let mut open = true;
+        let mut take = |line| match line {
+            Line::Text(line) => {
+                if stdout.len() + line.len() < MAX_OUTPUT {
+                    stdout.push_str(&line);
+                    stdout.push('\n');
+                }
+                true
+            }
+            Line::Oversized | Line::Closed => false,
+        };
+        let status = loop {
+            if let Some(status) = self.exited() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            if !open {
+                thread::sleep(STEP);
+            } else if let Ok(line) = lines.recv_timeout(STEP) {
+                open = take(line);
+            }
+        };
+        // What the command left running would keep both pipes open.
+        self.tree.kill();
+        while open {
+            open = take(receive_before(lines, deadline).ok()?);
+        }
+        while !self.stderr_reader.is_finished() {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        Some(Finished {
+            ok: status.success(),
+            stdout,
+            stderr: self.diagnostic(),
+        })
     }
 
     /// Closes stdin, gives the CLI `grace` to exit, then kills the tree.
