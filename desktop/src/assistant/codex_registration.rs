@@ -175,7 +175,7 @@ impl Codex {
         })
     }
 
-    pub(super) fn config_path(&self) -> PathBuf {
+    fn config_path(&self) -> PathBuf {
         let home = self
             .env
             .iter()
