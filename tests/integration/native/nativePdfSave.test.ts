@@ -189,5 +189,24 @@ describe('native PDF save integration', () => {
         await expect(save('annotation.pdf', { freeTextNotes: [annotation] })).resolves.toEqual(book);
         const removed = { bookmarks: { totalPages: 3, untitledLabel: 'Untitled', items: [] } };
         await expect(save('removed.pdf', removed)).resolves.toEqual({ ...Object(book), bookmarks: [] });
+
+        const pageLabels = {
+            totalPages: 3,
+            ranges: [
+                { startPage: 1, style: 'r', prefix: '', startNumber: 1 },
+                { startPage: 2, style: 'D', prefix: 'A-', startNumber: 1 },
+            ],
+        };
+        const relabelled = await save('labels.pdf', { pageLabels });
+        expect(relabelled).toEqual({ ...Object(book), pageLabels: expect.any(Array) });
+        expect(relabelled).toMatchObject({ pageLabels: [{ pageIndex: 0 }, { pageIndex: 1, prefix: 'A-' }] });
+        await expect(save('opening.pdf', { openingPage: { totalPages: 3, pageIndex: 2 } })).resolves.toEqual({
+            ...Object(book),
+            openingPageIndex: 2,
+        });
+        await expect(save('no-opening.pdf', { openingPage: { totalPages: 3, pageIndex: null } })).resolves.toEqual({
+            ...Object(book),
+            openingPageIndex: null,
+        });
     }, NATIVE_INTEGRATION_TIMEOUT_MS);
 });
