@@ -1411,6 +1411,7 @@ export default {
     menu: {
         noRecentFiles: 'No hay archivos recientes',
         clearRecentFiles: 'Borrar archivos recientes',
+        removeUnavailableRecentFiles: 'Quitar archivos no disponibles',
         file: 'Archivo',
         openFile: 'Abrir archivo...',
         openRecent: 'Abrir reciente',
@@ -1933,6 +1934,10 @@ export default {
         recentFiles: 'Archivos recientes',
         clearRecentFiles: 'Borrar archivos recientes',
         removeFromRecent: 'Quitar de recientes',
+        removeUnavailable: 'Quitar no disponibles',
+        removeUnavailableHint:
+            'Quita de esta lista los archivos que ya no existen. Los que no se pueden comprobar ahora, como los de una unidad desconectada, se conservan.',
+        unavailableRemoved: 'Los archivos no disponibles se quitaron de los archivos recientes',
         searchRecentFiles: 'Buscar archivos recientes',
         noRecentFiles: 'Aún no hay archivos recientes',
         noSearchResults: 'No hay archivos recientes coincidentes',
@@ -2393,6 +2398,7 @@ export default {
             clear: 'No se pudieron borrar los archivos recientes',
             notFoundTitle: 'El archivo reciente ya no está disponible',
             notFoundDescription: '«{name}» no se encontró y se eliminó de los archivos recientes',
+            restore: 'No se pudieron restaurar los archivos recientes',
         },
         file: {
             renderFailedDescription: 'No se pudo mostrar la página. Vuelve a intentarlo.',
@@ -2637,6 +2643,8 @@ export default {
                 'No se pudieron volver a abrir las pestañas de tu última sesión. Se conservaron sus datos de recuperación.',
             documentLeftOut: 'No se pudo recuperar un documento de una sesión anterior. Sus archivos se conservan en {path}.',
             windowLeftOut: 'No se pudieron volver a abrir las pestañas de una ventana anterior. Sus datos se conservan en {path}.',
+            graphicsDriverFailed:
+                'El controlador de gráficos ha fallado y la aplicación ahora dibuja sin él. Tus documentos no se ven afectados, pero el desplazamiento puede ser más lento. Actualizar el controlador de gráficos suele ayudar.',
             documentNotReopenedTitle: 'Documento no reabierto',
             documentNotReopenedDescription:
                 '{fileName} detuvo el visor mientras se abría, así que no se volvió a abrir. Puedes abrirlo de nuevo desde Archivos recientes.',

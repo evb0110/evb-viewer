@@ -196,10 +196,23 @@ impl Viewer {
             }
             item.into()
         };
+        // The File menu's image export, named as in Stable's page menu.
+        let export = ExportImages.state(focus);
         let mut entries = vec![
             ui::MenuEntry::Label(title.into()),
             row(DeletePages, focus),
             row(ExtractPages, focus),
+            ui::MenuItem::new(
+                Choice::Command {
+                    action: ExportImages,
+                    target: export.target,
+                    pages: Some(targets.clone()),
+                },
+                strings.text("pageOps.exportPages"),
+            )
+            .icon(menu_icons::icon(ExportImages))
+            .disabled(!export.enabled)
+            .into(),
             ui::MenuEntry::Separator,
             row(RotatePagesClockwise, focus),
             row(RotatePagesCounterclockwise, focus),
