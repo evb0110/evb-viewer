@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { run } from './cut-release.mjs';
+import { nativeMarker, nativeMarkerFile } from './desktopReleaseFiles.mjs';
 import { verifyNativeMatrix } from './nativeArtifacts.ts';
 import { collect } from './publish-next.mjs';
 
@@ -13,7 +14,5 @@ assert.ok(root && sha && version, 'Usage: verify-native-stable.mjs <directory wi
 assert.equal(run('git', ['rev-parse', 'HEAD']), sha);
 const { assets, receipts } = await collect(root, version, 'stable');
 const files = await verifyNativeMatrix(sha, version, assets, receipts, 'stable');
-// The last EVB Viewer Next moves its user to EVB Viewer only when the release has
-// this file. An Electron release must never get it (desktop/updater/src/selector.rs).
-await writeFile(join(assets, 'evb-viewer-native.json'), JSON.stringify({ schema: 1, version, commit: sha }) + '\n', { flag: 'wx' });
+await writeFile(join(assets, nativeMarkerFile), nativeMarker(version, sha), { flag: 'wx' });
 console.log(JSON.stringify(files, null, 2));

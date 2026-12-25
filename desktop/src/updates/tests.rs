@@ -141,11 +141,14 @@ struct Probe {
     disk_full: AtomicBool,
     refuse: AtomicBool,
     previous: Mutex<Option<PreviousHandoff>>,
+    /// The version that `previous` is about.
+    attempted: Mutex<Option<&'static str>>,
     /// What `prepare` does instead of preparing, as the macOS helper can.
     unprepared: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// Why the system refuses, as polkit and dpkg can.
     blocked: Mutex<Option<Problem>>,
-    by_hand: AtomicBool,
+    /// Why this installation cannot take any version.
+    obstacle: Mutex<Option<Blocked>>,
 }
 
 impl Probe {
@@ -160,9 +163,10 @@ impl Probe {
             disk_full: AtomicBool::new(false),
             refuse: AtomicBool::new(false),
             previous: Mutex::default(),
+            attempted: Mutex::new(Some(VERSION)),
             unprepared: Mutex::default(),
             blocked: Mutex::default(),
-            by_hand: AtomicBool::new(false),
+            obstacle: Mutex::default(),
         })
     }
 
@@ -210,14 +214,17 @@ impl Installer for Probe {
     fn verifier(&self) -> &dyn PublisherVerifier {
         self
     }
-    fn by_hand(&self) -> bool {
-        self.by_hand.load(Ordering::SeqCst)
+    fn obstacle(&self, _: &ReleaseTag) -> Option<Blocked> {
+        self.obstacle.lock().unwrap().clone()
     }
     fn running(&self) -> bool {
         false
     }
-    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
-        Ok(self.previous.lock().unwrap().take())
+    fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
+        let attempted = self.attempted.lock().unwrap();
+        let attempted = attempted.and_then(ReleaseTag::parse_version);
+        let previous = self.previous.lock().unwrap().take();
+        Ok(previous.map(|previous| (previous, attempted)))
     }
 
     fn confirm(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
@@ -235,9 +242,9 @@ impl Installer for Probe {
         request: CheckRequest<'_>,
         _: &PublisherPolicy,
         _: &Attempt,
-    ) -> Result<Release, Unprepared> {
+    ) -> Result<Release, Blocked> {
         if let Some(problem) = self.blocked.lock().unwrap().take() {
-            return Err(Unprepared::Blocked(problem, "the system refused".into()));
+            return Err(Blocked::new(problem, "the system refused"));
         }
         if let Some(meanwhile) = &*self.unprepared.lock().unwrap() {
             meanwhile();
@@ -296,7 +303,7 @@ fn checking_next_never_downloads_or_visits_an_electron_feed() {
             .iter()
             .any(|(url, _)| url.contains("/latest"))
     );
-    assert!(matches!(app.state(), State::Available(_)));
+    assert!(matches!(app.state(), State::Available(..)));
     assert!(
         !server
             .requests()
@@ -325,7 +332,7 @@ fn retry_keeps_the_offer_but_rechecks_it_before_install() {
         app.finish(failed.run()),
         Event::Refused(Refusal::Unavailable(_))
     ));
-    assert!(matches!(app.state(), State::Available(_)));
+    assert!(matches!(app.state(), State::Available(..)));
     assert!(app.begin_install().is_none());
 
     server.set(&path, Response::ok(BYTES));
@@ -400,7 +407,7 @@ fn a_feed_that_keeps_moving_ends_in_an_offer_not_in_a_loop_or_failure() {
         })
         .unwrap();
     assert_eq!(app.finish(download.run()), Event::Available);
-    assert!(matches!(app.state(), State::Available(_)));
+    assert!(matches!(app.state(), State::Available(..)));
     let checks = server
         .requests()
         .iter()
@@ -451,7 +458,7 @@ fn a_release_replaced_before_restart_becomes_the_offer_and_nothing_is_installed(
     let ticket = app.begin_install().unwrap();
     let job = preserved(&mut app, ticket);
     assert_eq!(app.finish(job.run()), Event::Available);
-    assert!(matches!(app.state(), State::Available(offer) if offer.tag == release(NEWER)));
+    assert!(matches!(app.state(), State::Available(offer, _) if offer.tag == release(NEWER)));
     assert!(app.accepts_mutations());
     probe.uncharged();
     let download = app.download(|_| {}).unwrap();
@@ -489,6 +496,7 @@ fn a_release_replaced_after_the_app_quit_is_not_counted_as_a_failed_update() {
     let _commit = probe.store().commit_install(VERSION).unwrap();
     *probe.previous.lock().unwrap() = Some(PreviousHandoff::Windows {
         outcome: "replaced".into(),
+        problem: Some(Problem::Changed),
         relaunched: Some(true),
         raw: String::new(),
     });
@@ -520,6 +528,29 @@ fn a_refused_password_keeps_the_download_for_another_try() {
 }
 
 #[test]
+fn rights_lost_after_the_download_stop_the_install_before_the_quit() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    ready(&mut app);
+    let obstacle = Blocked::new(Problem::NeedsAdministrator, "the policy changed");
+    *probe.obstacle.lock().unwrap() = Some(obstacle);
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(
+        app.finish(job.run()),
+        Event::InstallBlocked(Problem::NeedsAdministrator, "the policy changed".into())
+    );
+    assert_eq!(app.state(), &State::Ready(release(VERSION)));
+    assert!(app.accepts_mutations());
+    probe.uncharged();
+
+    *probe.obstacle.lock().unwrap() = None;
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(app.finish(job.run()), Event::Exit);
+}
+
+#[test]
 fn an_install_the_system_refused_after_the_app_quit_is_no_failed_version() {
     let (probe, server) = (Probe::new(), feed());
     let refused = Reply::Refused {
@@ -542,15 +573,21 @@ fn an_install_the_system_refused_after_the_app_quit_is_no_failed_version() {
 }
 
 #[test]
-fn an_installation_updated_by_hand_offers_but_never_downloads() {
+fn an_installation_that_cannot_take_the_update_offers_but_never_downloads() {
     let (probe, server) = (Probe::new(), feed());
-    probe.by_hand.store(true, Ordering::SeqCst);
+    let obstacle = Blocked::new(Problem::NeedsAdministrator, "Permission denied");
+    *probe.obstacle.lock().unwrap() = Some(obstacle.clone());
     let mut app = offered(&probe, &server);
-    assert!(app.by_hand() && app.download(|_| {}).is_none());
-    assert!(matches!(app.state(), State::Available(_)));
+    assert_eq!(app.obstacle(), Some(&obstacle));
+    assert!(app.download(|_| {}).is_none());
+    assert!(matches!(app.state(), State::Available(..)));
     assert!(!requested(&server, VERSION) && !probe.dir.exists());
     app.dismiss_offer();
     assert_eq!(app.state(), &State::Idle);
+
+    // An administrator can have changed that since.
+    *probe.obstacle.lock().unwrap() = None;
+    ready(&mut app);
 }
 
 #[test]
@@ -853,6 +890,8 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
     let launcher = Arc::new(windows::Windows {
         dir: probe.dir.clone(),
         install: probe.root.path().join("install"),
+        store: probe.store(),
+        rights: |_| None,
     });
     let start = || {
         Updates::assemble(
@@ -889,6 +928,7 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
             report.previous_handoff,
             (count == 1).then(|| PreviousHandoff::Windows {
                 outcome: "deferred".into(),
+                problem: Some(Problem::Other),
                 relaunched: Some(true),
                 raw: r#"{"outcome":"deferred","relaunched":true}"#.into(),
             })
@@ -914,6 +954,8 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     let launcher = Arc::new(windows::Windows {
         dir: probe.dir.clone(),
         install: install.clone(),
+        store: probe.store(),
+        rights: |_| None,
     });
     let launch = Updates::assemble(
         admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
@@ -932,6 +974,7 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     let manifest: Handoff = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(manifest.schema, evb_updater::windows::HANDOFF_SCHEMA);
     assert_eq!(manifest.install_dir, install);
+    assert_eq!(manifest.version, VERSION);
     assert_eq!(manifest.app_pid, std::process::id());
     assert_eq!(manifest.channel, HandoffChannel::Nightly);
     assert_eq!(manifest.cohort.as_deref(), Some(COHORT));
@@ -1032,7 +1075,7 @@ fn a_mac_handoff_that_cannot_be_read_stays_open_until_it_can() {
     fs::write(&journal, b"{").unwrap();
     assert!(matches!(
         mac.recover(&running),
-        Ok(Some(PreviousHandoff::Unsettled(_)))
+        Ok(Some((PreviousHandoff::Unsettled(_), None)))
     ));
     assert!(mac.confirm(&running).is_err());
     assert!(!*mac.settled.lock().unwrap());
@@ -1545,6 +1588,7 @@ struct Computer {
     claim: Mutex<Option<StageLock>>,
     running: AtomicBool,
     broken_setup: AtomicBool,
+    obstacle: Mutex<Option<Blocked>>,
     starts: AtomicUsize,
     /// Called when the setup begins to change the computer.
     setting_up: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -1591,6 +1635,9 @@ impl Place for Computer {
     fn occupied(&self) -> Result<bool, String> {
         Ok(self.running.load(Ordering::SeqCst))
     }
+    fn obstacle(&self) -> Option<Blocked> {
+        self.obstacle.lock().unwrap().clone()
+    }
     fn recover(&self) -> Result<bool, String> {
         match self.unsettled.lock().unwrap().clone() {
             Some(left) => left.map(|()| false),
@@ -1603,7 +1650,7 @@ impl Place for Computer {
         _: Option<&str>,
         _: &PublisherPolicy,
         proceed: &dyn Fn() -> bool,
-    ) -> Result<Open, String> {
+    ) -> Result<Open, Blocked> {
         assert_eq!(fs::read(stage.artifact_path()).unwrap(), BYTES);
         if let Some(meanwhile) = self.preparing.lock().unwrap().take() {
             meanwhile();
@@ -1620,7 +1667,11 @@ impl Place for Computer {
         self.put(stage.tag().version(), *self.setup.lock().unwrap());
         let computer = self.itself.clone();
         Ok(Box::new(move || {
-            computer.upgrade().unwrap().launch(Path::new("EVB Viewer"))
+            computer
+                .upgrade()
+                .unwrap()
+                .launch(Path::new("EVB Viewer"))
+                .map_err(|reason| Blocked::new(Problem::DidNotStart, reason))
         }))
     }
     fn launch(&self, app: &Path) -> Result<(), String> {
@@ -1766,7 +1817,9 @@ fn next_updates_itself_before_it_moves() {
     let mut moving = Moving::new(true);
     publish(&moving.server, NEWER);
     assert_eq!(moving.check(), Event::Available);
-    assert!(matches!(moving.app.state(), State::Available(offer) if offer.tag == release(NEWER)));
+    assert!(
+        matches!(moving.app.state(), State::Available(offer, _) if offer.tag == release(NEWER))
+    );
 }
 
 #[test]
@@ -1814,7 +1867,10 @@ fn a_newer_evb_viewer_that_does_not_run_is_not_replaced_by_an_older_one() {
         for _ in 0..2 {
             moving.ready();
             let event = moving.install();
-            assert!(matches!(event, Event::InstallFailed(_)), "{start:?}");
+            assert!(
+                matches!(event, Event::InstallBlocked(Problem::DidNotStart, _)),
+                "{start:?}"
+            );
             moving.stays();
             let installed = moving.computer.native().unwrap().version;
             assert_eq!(installed, Some(release("0.2.1")));
@@ -1829,7 +1885,10 @@ fn a_newer_evb_viewer_that_does_not_run_is_not_replaced_by_an_older_one() {
     moving.ready();
     assert!(moving.downloaded());
     moving.computer.put("0.2.1", Start::Silent);
-    assert!(matches!(moving.install(), Event::InstallFailed(_)));
+    assert!(matches!(
+        moving.install(),
+        Event::InstallBlocked(Problem::DidNotStart, _)
+    ));
     let installed = moving.computer.native().unwrap().version;
     assert_eq!(installed, Some(release("0.2.1")));
 }
@@ -1841,13 +1900,31 @@ fn next_stays_open_until_evb_viewer_runs() {
         *moving.computer.setup.lock().unwrap() = start;
         moving.ready();
         let event = moving.install();
-        assert!(matches!(event, Event::InstallFailed(_)), "{start:?}");
+        assert!(
+            matches!(event, Event::InstallBlocked(Problem::DidNotStart, _)),
+            "{start:?}"
+        );
         moving.stays();
         // The next try installs it again, and that one runs.
         *moving.computer.setup.lock().unwrap() = Start::Works;
         moving.ready();
         assert_eq!(moving.install(), Event::Exit, "{start:?}");
     }
+}
+
+#[test]
+fn next_says_that_evb_viewer_cannot_be_installed_before_it_downloads_it() {
+    let obstacle = Blocked::new(Problem::NeedsAdministrator, "Permission denied");
+    let mut moving = Moving::new(true);
+    *moving.computer.obstacle.lock().unwrap() = Some(obstacle.clone());
+    assert_eq!(moving.check(), Event::Available);
+    assert_eq!(moving.app.obstacle(), Some(&obstacle));
+    assert!(moving.app.download(|_| {}).is_none() && !moving.downloaded());
+    moving.stays();
+    // One that somebody has installed only has to start.
+    moving.computer.put(SUCCESSOR, Start::Works);
+    moving.ready();
+    assert_eq!(moving.install(), Event::Exit);
 }
 
 #[test]
@@ -1983,6 +2060,219 @@ fn a_move_that_was_cut_is_settled_before_evb_viewer_is_offered_again() {
     assert_eq!(moving.check(), Event::Available);
 }
 
+/// The next start of 0.1.630.
+fn after_windows_result(probe: &Probe, server: &Server, result: &str) -> Box<Updates> {
+    fs::create_dir_all(&probe.dir).unwrap();
+    fs::write(probe.dir.join(RESULT_FILE), result).unwrap();
+    let launch = Updates::assemble(
+        admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
+        probe.settings(),
+        || updater(server),
+        || {
+            Ok(Arc::new(windows::Windows {
+                dir: probe.dir.clone(),
+                install: probe.root.path().join("install"),
+                store: probe.store(),
+                rights: |_| None,
+            }))
+        },
+    );
+    let Launch::Run(app) = launch else {
+        panic!("unexpected yield")
+    };
+    app
+}
+
+#[test]
+fn a_windows_result_says_why_and_counts_only_against_a_version_that_ran() {
+    let (probe, server) = (Probe::new(), feed());
+    for (result, problem, counted) in [
+        (
+            r#"{"outcome":"installer-failed","version":"0.1.631-nightly.20261220.2","code":1223,"problem":"not-authorized"}"#,
+            Some(Problem::NotAuthorized),
+            false,
+        ),
+        (
+            r#"{"outcome":"deferred","version":"0.1.631-nightly.20261220.2","problem":"still-running"}"#,
+            Some(Problem::StillRunning),
+            false,
+        ),
+        (
+            r#"{"outcome":"replaced","version":"0.1.631-nightly.20261220.2","problem":"changed"}"#,
+            Some(Problem::Changed),
+            false,
+        ),
+        (
+            r#"{"outcome":"installer-failed","code":2,"problem":"other"}"#,
+            Some(Problem::Other),
+            true,
+        ),
+        // From a launcher of 0.1.637 or older, which names no problem.
+        (
+            r#"{"finished_at_unix":4102444800,"outcome":"replaced","reason":"the staged release was withdrawn","relaunched":true}"#,
+            Some(Problem::Changed),
+            false,
+        ),
+        // The new version runs, so whatever stopped its first start is over.
+        (
+            r#"{"outcome":"installed-unverified","version":"0.1.630","problem":"other"}"#,
+            None,
+            true,
+        ),
+        // A newer version than that one was installed by hand since.
+        (
+            r#"{"outcome":"installer-failed","version":"0.1.629","code":2,"problem":"other"}"#,
+            None,
+            true,
+        ),
+        (
+            r#"{"outcome":"deferred","version":"0.1.629","problem":"still-running"}"#,
+            None,
+            true,
+        ),
+        (
+            r#"{"outcome":"rejected","version":"0.1.629","problem":"unverified"}"#,
+            None,
+            true,
+        ),
+        (
+            r#"{"outcome":"installed-unverified","version":"0.1.629","problem":"other"}"#,
+            None,
+            true,
+        ),
+        (
+            r#"{"outcome":"installed-unverified","version":"0.1.631","problem":"other"}"#,
+            Some(Problem::Other),
+            true,
+        ),
+    ] {
+        let _commit = probe.store().commit_install(VERSION).unwrap();
+        let app = after_windows_result(&probe, &server, result);
+        let report = app.startup_report().unwrap();
+        let previous = report.previous_handoff.as_ref().unwrap();
+        assert_eq!(previous.problem(), problem, "{result}");
+        assert_eq!(report.legacy.is_some(), counted, "{result}");
+        let _ = fs::remove_file(probe.store().legacy_marker_path());
+    }
+}
+
+/// When a launcher finished, in the seconds it writes. The version was asked for
+/// half a second after `SAME_SECOND`.
+const SAME_SECOND: i64 = 1_766_500_000;
+const NEXT_SECOND: i64 = SAME_SECOND + 1;
+const HOUR_BEFORE: i64 = SAME_SECOND - 60 * 60;
+
+fn ask_for(probe: &Probe, version: &str) {
+    let store = HealthStore::with_clock(probe.settings().profile_dir, || SAME_SECOND * 1000 + 500);
+    let _commit = store.commit_install(version).unwrap();
+}
+
+/// From a launcher that did not say which version it was to install.
+#[test]
+fn an_old_windows_result_is_about_the_version_that_was_asked_for_before_it() {
+    for (asked, finished, told) in [
+        (Some("0.1.629"), NEXT_SECOND, false),
+        (Some("0.1.630"), NEXT_SECOND, false),
+        (Some("0.1.631"), NEXT_SECOND, true),
+        // It can be about any version.
+        (None, NEXT_SECOND, true),
+        // Nobody can say which of the two came first.
+        (Some("0.1.629"), SAME_SECOND, true),
+        (Some("0.1.629"), HOUR_BEFORE, true),
+    ] {
+        let (probe, server) = (Probe::new(), feed());
+        if let Some(version) = asked {
+            ask_for(&probe, version);
+        }
+        let result = format!(
+            r#"{{"finished_at_unix":{finished},"outcome":"installer-failed","code":2,"relaunched":true}}"#
+        );
+        let app = after_windows_result(&probe, &server, &result);
+        let report = app.startup_report().unwrap();
+        let problem = report.previous_handoff.as_ref().unwrap().problem();
+        assert_eq!(
+            problem,
+            told.then_some(Problem::Other),
+            "{asked:?} {finished}"
+        );
+    }
+}
+
+/// None of these results counts against its own version. A request for another
+/// version stays, and this start counts for it.
+#[test]
+fn a_result_withdraws_only_the_request_it_is_about() {
+    for (named, finished, withdrawn) in [
+        (Some(NEWER), NEXT_SECOND, true),
+        (Some(VERSION), NEXT_SECOND, false),
+        (None, NEXT_SECOND, true),
+        (None, SAME_SECOND, false),
+        (None, HOUR_BEFORE, false),
+    ] {
+        let (probe, server) = (Probe::new(), feed());
+        ask_for(&probe, NEWER);
+        let named = named.map_or_else(String::new, |v| format!(r#""version":"{v}","#));
+        let result = format!(
+            r#"{{{named}"finished_at_unix":{finished},"outcome":"replaced","problem":"changed"}}"#
+        );
+        let app = after_windows_result(&probe, &server, &result);
+        let left = app.startup_report().unwrap().legacy.as_ref();
+        let left = left.map(|left| (&*left.marker.pending_version, left.marker.startup_attempts));
+        assert_eq!(left, (!withdrawn).then_some((NEWER, 1.0)), "{result}");
+    }
+
+    let refused = Reply::Refused {
+        problem: Problem::Busy,
+        detail: "locked".into(),
+    };
+    for attempted in [Some(VERSION), None] {
+        let (probe, server) = (Probe::new(), feed());
+        ask_for(&probe, NEWER);
+        *probe.previous.lock().unwrap() = Some(PreviousHandoff::Linux(refused.clone()));
+        *probe.attempted.lock().unwrap() = attempted;
+        let app = probe.start(&server, "0.1.630");
+        let left = app.startup_report().unwrap().legacy.as_ref().unwrap();
+        assert_eq!(left.marker.pending_version, NEWER, "{attempted:?}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_result_withdraws_only_the_request_it_is_about() {
+    use evb_updater::macos::{JOURNAL_FILE, MacVerifier};
+    for (attempted, withdrawn) in [(NEWER, true), (VERSION, false)] {
+        let (probe, server) = (Probe::new(), feed());
+        let root = probe.root.path().canonicalize().unwrap();
+        let (target, dir) = (root.join("empty.app"), root.join("staging"));
+        fs::create_dir(&dir).unwrap();
+        let journal = serde_json::json!({
+            "schema":1, "target":target, "staged":dir.join("swap.app"),
+            "old_version":"0.1.630", "new_version":attempted,
+            "phase":"not-applied", "reason":"busy"
+        });
+        fs::write(dir.join(JOURNAL_FILE), journal.to_string()).unwrap();
+        ask_for(&probe, NEWER);
+        let mac = Arc::new(macos::Mac {
+            dir,
+            verifier: MacVerifier::new(target),
+            settled: Mutex::default(),
+        });
+        let launch = Updates::assemble(
+            admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
+            probe.settings(),
+            || updater(&server),
+            || Ok(mac),
+        );
+        let Launch::Run(app) = launch else {
+            panic!("unexpected yield")
+        };
+        let report = app.startup_report().unwrap();
+        let problem = report.previous_handoff.as_ref().unwrap().problem();
+        assert_eq!(problem, Some(Problem::Busy));
+        assert_eq!(report.legacy.is_none(), withdrawn, "{attempted}");
+    }
+}
+
 #[test]
 fn a_newer_next_is_offered_even_if_a_move_cannot_be_settled() {
     for how in [Ok(()), Err("damaged".to_owned())] {
@@ -1991,7 +2281,7 @@ fn a_newer_next_is_offered_even_if_a_move_cannot_be_settled() {
         *moving.computer.unsettled.lock().unwrap() = Some(how);
         assert_eq!(moving.check(), Event::Available);
         assert!(
-            matches!(moving.app.state(), State::Available(offer) if offer.tag == release(NEWER))
+            matches!(moving.app.state(), State::Available(offer, _) if offer.tag == release(NEWER))
         );
     }
 }

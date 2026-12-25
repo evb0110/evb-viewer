@@ -82,7 +82,7 @@ export const PACKAGING_SCRIPT_INPUTS = [
     'desktop/scripts/**',
     'desktop/assets/next/**',
     'desktop/Cargo.toml',
-    'desktop/updater/src/windows.rs',
+    'desktop/updater/src/**',
     'build/**',
     'electron-builder.yml',
     'package.json',
@@ -274,6 +274,15 @@ export const CI_LANES = [
         afterMerge: true,
     },
 
+    {
+        id: 'desktop_engine_tests',
+        workflows: [{ file: 'ci.yml', jobId: 'desktop_engine_tests' }],
+        tier: { full: 'push', 'desktop-focus': 'push' },
+        inputs: [...DESKTOP_NATIVE_INPUTS, 'native/**'],
+        platform: 'linux-x64',
+        reason: 'Page, combine and protected-file tests of EVB Viewer Next against the real evb-engine on Linux and Windows; after every merge',
+        afterMerge: true,
+    },
     {
         id: 'packaging_scripts',
         workflows: [{ file: 'ci.yml', jobId: 'packaging_scripts' }],
@@ -824,7 +833,7 @@ export function buildCiRunLaneSummary(options: {
         if (lane.matrix) {
             return matrixLabels.has(lane.matrix.label);
         }
-        if (lane.id === 'desktop_native_windows_exe') {
+        if (lane.id === 'desktop_native_windows_exe' || lane.id === 'desktop_engine_tests') {
             return options.completeSet && matrixLabels.size > 0;
         }
         if (lane.id === 'packaging_scripts') {

@@ -945,7 +945,8 @@ export function requireWorkflowGates(needs, event) {
         }
     }
 
-    const desktopWindowsExeRequired = completeSet && jobs.has('desktop_native');
+    // Both jobs belong to desktop_native in the complete set.
+    const desktopCompleteRequired = completeSet && jobs.has('desktop_native');
     if (outputs.desktop_matrix !== undefined) {
         const desktopMatrix = JSON.parse(outputs.desktop_matrix);
         const expectedDesktopMatrix = expandDesktopNativeMatrix(jobs.has('desktop_native'), completeSet);
@@ -982,9 +983,11 @@ export function requireWorkflowGates(needs, event) {
             if (!(nativeResult === 'success' || (nativeResult === 'skipped' && !jobs.has('desktop_native')))) {
                 failures.push(`desktop_native: ${nativeResult}`);
             }
-            const winExeResult = needs.desktop_native_windows_exe?.result ?? 'missing';
-            if (!(winExeResult === 'success' || (winExeResult === 'skipped' && !desktopWindowsExeRequired))) {
-                failures.push(`desktop_native_windows_exe: ${winExeResult}`);
+            for (const companion of ['desktop_native_windows_exe', 'desktop_engine_tests']) {
+                const companionResult = needs[companion]?.result ?? 'missing';
+                if (!(companionResult === 'success' || (companionResult === 'skipped' && !desktopCompleteRequired))) {
+                    failures.push(`${companion}: ${companionResult}`);
+                }
             }
             return failures;
         }
@@ -997,9 +1000,10 @@ export function requireWorkflowGates(needs, event) {
         rejected.push(`packaging_scripts: ${packagingResult}`);
     }
     const nativeBuildResult = needs.build_native_linux?.result ?? 'missing';
-    const nativeBuildValid = NATIVE_BUILD_CONSUMERS.some((job) => jobs.has(job))
-        ? nativeBuildResult === 'success' || (nativeBuildResult === 'skipped' && nativeCacheHit)
-        : nativeBuildResult === 'skipped' || nativeBuildResult === 'success';
+    const nativeBuildValid =
+        desktopCompleteRequired || NATIVE_BUILD_CONSUMERS.some((job) => jobs.has(job))
+            ? nativeBuildResult === 'success' || (nativeBuildResult === 'skipped' && nativeCacheHit)
+            : nativeBuildResult === 'skipped' || nativeBuildResult === 'success';
     if (!nativeBuildValid) {
         rejected.push(`build_native_linux: ${nativeBuildResult}`);
     }
@@ -1501,6 +1505,10 @@ export function classifyChangedFiles(files, options = {}) {
                 addJobs(selected, ['rust', ...PRODUCT_JOBS, 'scan_cleanup_oracles']);
                 selectAllRealAppTests();
                 recordFallback(file, 'NATIVE_PATTERNS', 'all_real_app_tests');
+                // EVB Viewer Next runs the same engine, and desktop_engine_tests needs its test program.
+                if (file.startsWith('native/') && (event === 'push' || (options.prLabels ?? []).includes(FULL_CI_LABEL))) {
+                    selected.add('desktop_native');
+                }
             }
             matched = true;
         }
