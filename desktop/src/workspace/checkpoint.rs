@@ -279,6 +279,7 @@ impl Checkpoints {
 
     pub fn write(&self, window: &str, stored: &Stored) -> io::Result<()> {
         fsio::write_atomic(&self.path(window)?, &stored.encode())
+            .map_err(|error| fsio::name_full_disk(self.store.root(), error))
     }
 
     /// The user closed this window.

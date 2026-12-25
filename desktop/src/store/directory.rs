@@ -622,19 +622,9 @@ impl DocumentDirectory {
         self.admit()?;
         self.apply_mutation(expected, mutation)
             .map_err(|error| match error {
-                StoreError::Io(error) => self.name_full_disk(error).into(),
+                StoreError::Io(error) => fsio::name_full_disk(&self.root, error).into(),
                 error => error,
             })
-    }
-
-    /// Tells the store's own full disk from the one a Save writes to.
-    fn name_full_disk(&self, error: io::Error) -> io::Error {
-        match error.kind() {
-            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
-                fsio::at(&self.root, error)
-            }
-            _ => error,
-        }
     }
 
     fn apply_mutation(
@@ -2258,7 +2248,7 @@ impl DocumentDirectory {
         let mut failure = None;
         if let Err(error) = drill::point("commit")
             .and_then(|()| fsio::write_atomic(&path, &text))
-            .map_err(|error| self.name_full_disk(error))
+            .map_err(|error| fsio::name_full_disk(&self.root, error))
         {
             let on_disk = fs::read(&path).ok();
             if on_disk.as_deref() != Some(text.as_slice()) {
@@ -2340,7 +2330,7 @@ impl DocumentDirectory {
                     // As with `commit_change`: a file that landed counts although the folder did not sync.
                     if fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
                         let _ = fsio::remove(&path);
-                        return Err(self.name_full_disk(error).into());
+                        return Err(fsio::name_full_disk(&self.root, error).into());
                     }
                     log::warn!("Unsaved edits were written with a sync error: {error}");
                 }
@@ -2412,7 +2402,7 @@ impl DocumentDirectory {
         if created.is_err() {
             self.discard_copy(name);
         }
-        Ok(created.map_err(|error| self.name_full_disk(error))?)
+        Ok(created.map_err(|error| fsio::name_full_disk(&self.root, error))?)
     }
 }
 

@@ -10056,6 +10056,53 @@ fn ordinary_quit_holds_on_failed_checkpoint_and_allows_explicit_quit_preserving_
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The notice at quit gives the same advice as the one beside the document.
+#[gpui::test]
+fn a_quit_held_by_a_full_disk_names_the_folder_of_the_app(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::testing as hooks;
+    let root = crate::store::testing::scratch("quit-held-full-disk");
+    let checkpoints = Checkpoints::new(Store::open(&root).unwrap());
+    let ledger = Ledger::new(checkpoints);
+    let (sender, writes) = mpsc::channel();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            ledger: ledger.clone(),
+        });
+        let opened = cx.global::<Session>().readers.inert_pdf(path, page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(quit);
+    for _ in 0..8 {
+        cx.run_until_parked();
+        for job in writes.try_iter() {
+            hooks::on("manifest-temp-written", || {
+                Err(std::io::ErrorKind::StorageFull.into())
+            });
+            ledger.perform(job);
+        }
+    }
+    hooks::clear();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let text = cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        let held = toasts.item_for_test("quit-preservation-held").unwrap();
+        held.description.clone().unwrap()
+    });
+    let folder = root.display().to_string();
+    assert!(text.contains(&folder), "{text}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[gpui::test]
 fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_enters_recent(
     cx: &mut gpui::TestAppContext,

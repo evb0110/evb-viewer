@@ -3932,7 +3932,7 @@ fn full_store(error: &StoreError) -> Option<&Path> {
     }
 }
 
-fn store_error(error: StoreError) -> Error {
+pub(crate) fn store_error(error: StoreError) -> Error {
     if let Some(folder) = full_store(&error) {
         return app_disk_full(folder, &error);
     }

@@ -30,9 +30,10 @@ use crate::{
     pilot_edit::{
         PilotEdit, Unrecovered, combine,
         combine_progress::{self, Progress, Ran},
-        recovery,
+        recovery, store_error,
     },
     scan::completed::{Brought, Waiting},
+    shell::catalog::NoticeText,
     store::{Store, directory::DocumentDirectory, installed::left_out},
     ui,
     viewport::{Opened, Options},
@@ -41,7 +42,7 @@ use futures::{FutureExt as _, Stream, StreamExt as _, channel::oneshot, future};
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity, Window, WindowId};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
     io::Write as _,
     path::{Path, PathBuf},
@@ -87,7 +88,7 @@ struct Ledger {
     /// Windows that closed. None of them is written again: a removal and a write exclude each other.
     closed: Arc<Mutex<HashSet<String>>>,
     /// Windows whose last write failed, so what they hold is not on disk yet.
-    failed: Arc<Mutex<HashSet<String>>>,
+    failed: Arc<Mutex<HashMap<String, Error>>>,
     /// Closed windows whose file could not be deleted yet, each with the window its tabs went to.
     /// Every later job tries again.
     left: Arc<Mutex<BTreeMap<String, Option<String>>>>,
@@ -156,16 +157,16 @@ impl Ledger {
                 if let Err(error) = &result {
                     stderr_line!("evb-viewer-next: cannot write a workspace checkpoint: {error}");
                 }
+                let is_written = result.is_ok();
                 let mut failed = self.failed.lock().unwrap();
-                if result.is_ok() {
-                    failed.remove(&window);
-                } else {
-                    failed.insert(window);
-                }
+                match result {
+                    Ok(()) => failed.remove(&window),
+                    Err(error) => failed.insert(window, store_error(error.into())),
+                };
                 if let Some(written) = written {
-                    let _ = written.send(result.is_ok());
+                    let _ = written.send(is_written);
                 }
-                tag.filter(|_| result.is_ok())
+                tag.filter(|_| is_written)
             }
             Job::Barrier(done) => {
                 let _ = done.send(self.failed.lock().unwrap().is_empty());
@@ -643,7 +644,25 @@ pub fn checkpoint_failed(window: &str, cx: &App) -> bool {
     let writer = &cx.global::<Session>().writer;
     writer
         .as_ref()
-        .is_some_and(|writer| writer.ledger.failed.lock().unwrap().contains(window))
+        .is_some_and(|writer| writer.ledger.failed.lock().unwrap().contains_key(window))
+}
+
+/// Why the last edits or a window's record are not on disk, where the reader can be told.
+fn unprotected_reason(cx: &App) -> Option<Error> {
+    let session = cx.global::<Session>();
+    let records = session.writer.as_ref().and_then(|writer| {
+        let failed = writer.ledger.failed.lock().unwrap();
+        failed
+            .values()
+            .find(|error| error.user_reason.is_some())
+            .cloned()
+    });
+    records.or_else(|| {
+        documents(cx).find_map(|document| {
+            let error = document.read(cx).recovery_failure()?;
+            error.user_reason.is_some().then(|| error.clone())
+        })
+    })
 }
 
 /// A window closed for good: its checkpoint goes now, and no queued write brings it back
@@ -1895,6 +1914,7 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
     cx.global_mut::<Session>().quitting = None;
     crate::application::shutdown::quit_cancelled();
     log(json!({"event": "quit-held"}), cx);
+    let reason = unprotected_reason(cx);
     let (title, description, quit_label) = {
         let strings = &cx
             .global::<crate::shell::settings::Settings>()
@@ -1904,7 +1924,11 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
             strings
                 .text("errors.workspace.recoveryProtectionTitle")
                 .to_owned(),
-            strings.text("errors.save.writeFailed").to_owned(),
+            match &reason {
+                Some(error) => NoticeText::from_error(error, "errors.save.writeFailed"),
+                None => NoticeText::Key("errors.save.writeFailed"),
+            }
+            .render(strings),
             strings.text("menu.quit").to_owned(),
         )
     };

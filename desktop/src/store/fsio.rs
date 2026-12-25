@@ -418,6 +418,14 @@ pub(crate) fn at(folder: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), Located { folder, error })
 }
 
+/// Tells a full disk under the app's own `folder` from one a file is saved to.
+pub(crate) fn name_full_disk(folder: &Path, error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => at(folder, error),
+        _ => error,
+    }
+}
+
 pub(crate) fn folder_of(error: &io::Error) -> Option<&Path> {
     let located = error.get_ref()?.downcast_ref::<Located>()?;
     Some(&located.folder)
