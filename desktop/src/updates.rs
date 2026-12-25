@@ -242,6 +242,10 @@ impl Attempt {
     }
 }
 
+/// What an earlier handoff came to, and the version it was to install. That is
+/// `None` where nobody can tell.
+type Receipt = (PreviousHandoff, Option<ReleaseTag>);
+
 trait Installer: Send + Sync {
     fn dir(&self) -> &Path;
     fn verifier(&self) -> &dyn PublisherVerifier;
@@ -252,7 +256,7 @@ trait Installer: Send + Sync {
     }
     fn running(&self) -> bool;
     /// Settles an earlier handoff, but never counts this start as successful.
-    fn recover(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String>;
+    fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String>;
     /// Reports that this version is usable, which can take seconds.
     fn confirm(&self, _running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
         Ok(None)
@@ -526,26 +530,33 @@ impl Updates {
         }
         // Let the macOS helper resolve any interrupted exchange before
         // allowing the selector to discard or stage another update.
-        let recovery = installer.and_then(|i| i.recover(&running).map(|previous| (i, previous)));
+        let recovery = installer.and_then(|i| {
+            let (previous, attempted) = i.recover(&running)?.unzip();
+            Ok((i, previous, attempted.flatten()))
+        });
         let unconfirmed = match &recovery {
-            Ok((installer, Some(previous))) if previous.is_open() => {
+            Ok((installer, Some(previous), _)) if previous.is_open() => {
                 Some((installer.clone(), running.clone()))
             }
             _ => None,
         };
         // None of this says anything about the version that was to be installed.
         let withdrawn = match &recovery {
-            Ok((_, Some(PreviousHandoff::Linux(reply)))) => *reply != Reply::Installed,
-            Ok((_, Some(previous))) => previous
+            Ok((_, Some(PreviousHandoff::Linux(reply)), _)) => *reply != Reply::Installed,
+            Ok((_, Some(previous), _)) => previous
                 .problem()
                 .is_some_and(|problem| problem.keeps_download() || problem == Problem::Changed),
             _ => false,
         };
-        if withdrawn && let Err(error) = store.withdraw_install() {
+        // Another version can have been asked for since.
+        if withdrawn
+            && let Ok((_, _, Some(attempted))) = &recovery
+            && let Err(error) = store.withdraw_install(attempted.version())
+        {
             return disabled(Disabled::Health(error.to_string()), unconfirmed);
         }
         let mut outdated_marker = None;
-        if let Ok((installer, _)) = &recovery
+        if let Ok((installer, ..)) = &recovery
             && let Some(_locks) = handoff_locks(installer.dir())
         {
             outdated_marker = match store.remove_outdated(running.version()) {
@@ -564,7 +575,7 @@ impl Updates {
             Err(error) => return disabled(Disabled::Health(error.to_string()), unconfirmed),
         };
         let mut previous_handoff = None;
-        let handoff = recovery.map(|(installer, previous)| {
+        let handoff = recovery.map(|(installer, previous, _)| {
             let applied = startup
                 .legacy
                 .as_ref()
@@ -724,7 +735,8 @@ impl Updates {
                     let previous = if usable {
                         engine.installer.confirm(&engine.running)
                     } else {
-                        engine.installer.recover(&engine.running)
+                        let receipt = engine.installer.recover(&engine.running);
+                        receipt.map(|receipt| receipt.map(|(previous, _)| previous))
                     };
                     match previous.map_err(Refusal::Storage)? {
                         Some(PreviousHandoff::Finalizing) => return Err(Refusal::Busy),
