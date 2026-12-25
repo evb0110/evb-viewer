@@ -146,14 +146,18 @@ pub(super) fn bitmap(png: &[u8], turned: bool) -> Result<Bitmap, Error> {
 /// the margins are most of a page.
 const STRIP: usize = 64;
 
+/// The least length of a part in the coarser grid, where a page is scaled. Its edges are rounded in
+/// the finer grid, which would make a line cut out alone up to half as dark or as wide again.
+const ROOM: usize = 4;
+
 /// What one page may take in the print queue at more than the least resolution. Text on white paper
 /// stays below it at 600 dpi on A4, also with a line marked in colour; a coloured or tinted sheet
 /// would take 35 to 104 MB.
 pub(super) const QUEUE: usize = 24 << 20;
 
 /// One direction of a page: its pixels, and the device pixels they are scaled to. A part is cut out
-/// along the coarser of the two grids. So it is scaled as within the whole page, and a line of one
-/// pixel never shrinks to nothing.
+/// along the coarser of the two grids, with a little room around it. So it is scaled as within the
+/// whole page, and a line of one pixel never shrinks to nothing.
 struct Axis {
     pixels: usize,
     start: i32,
@@ -189,14 +193,19 @@ impl Axis {
         (pixels, on_paper(device.start)..on_paper(device.end))
     }
 
-    /// The smallest part that holds `ink`.
+    /// The part that holds `ink`.
     fn around(&self, ink: Range<usize>) -> (Range<usize>, Range<i32>) {
-        if self.shrinks() {
-            let first = ink.start * self.device / self.pixels;
-            self.part(first..(ink.end * self.device).div_ceil(self.pixels))
-        } else {
-            self.part(ink)
+        if self.device == self.pixels {
+            return self.part(ink);
         }
+        let (ink, length) = if self.shrinks() {
+            let first = ink.start * self.device / self.pixels;
+            let end = (ink.end * self.device).div_ceil(self.pixels);
+            (first..end, self.device)
+        } else {
+            (ink, self.pixels)
+        };
+        self.part(ink.start.saturating_sub(ROOM)..(ink.end + ROOM).min(length))
     }
 
     /// The whole length in parts of about `STRIP` pixels, each at the end of the one before.
@@ -206,9 +215,16 @@ impl Axis {
         } else {
             (self.pixels, STRIP)
         };
-        (0..length)
-            .step_by(step)
-            .map(move |start| self.part(start..(start + step).min(length)))
+        // A shorter rest belongs to the last strip.
+        let count = ((length + step - ROOM.min(step)) / step).max(1);
+        (0..count).map(move |at| {
+            let end = if at + 1 == count {
+                length
+            } else {
+                (at + 1) * step
+            };
+            self.part(at * step..end)
+        })
     }
 }
 
@@ -570,19 +586,34 @@ mod tests {
                         "{dpi} dpi: {found}, not {wanted}"
                     );
                 };
-                let first = &areas[0];
                 for area in &areas {
-                    near(area.across.start, place.origin.0, mark[0].0);
-                    near(area.across.end, place.origin.0, mark[0].1);
+                    // Where the ink of this strip starts and ends, on the paper.
+                    let bytes = page.cut(area);
+                    let row = bytes
+                        .chunks(area.stride())
+                        .map(|row| &row[..area.columns.len()])
+                        .find(|row| row.contains(&0))
+                        .unwrap();
+
+                    let on_paper = |column: usize| {
+                        area.across.start + (column * area.across.len() / row.len()) as i32
+                    };
+                    let first = row.iter().position(|&level| level == 0).unwrap();
+                    let last = row.iter().rposition(|&level| level == 0).unwrap();
+                    near(on_paper(first), place.origin.0, mark[0].0);
+                    near(on_paper(last + 1), place.origin.0, mark[0].1);
                 }
                 for pair in areas.windows(2) {
                     assert_eq!(pair[0].rows.end, pair[1].rows.start);
                     assert_eq!(pair[0].down.end, pair[1].down.start, "no gap");
                 }
                 // The first row with ink in the first strip.
-                let line = first.columns.len().next_multiple_of(4);
+                let first = &areas[0];
                 let bytes = page.cut(first);
-                let ink = bytes.chunks(line).position(|row| row[0] == 0).unwrap();
+                let ink = bytes
+                    .chunks(first.stride())
+                    .position(|row| row[..first.columns.len()].contains(&0))
+                    .unwrap();
                 let ink = ink * first.down.len() / first.rows.len();
                 near(first.down.start + ink as i32, place.origin.1, mark[1].0);
             }
@@ -682,7 +713,7 @@ mod tests {
                 let found = printed(&page, &areas, paper);
                 let ink = |paper: &[f64]| paper.iter().map(|level| 255. - level).sum::<f64>();
                 let (all, cut) = (ink(&wanted), ink(&found));
-                assert!((all - cut).abs() < all / 3., "{case}: {cut} of {all}");
+                assert!((all - cut).abs() < all / 8., "{case}: {cut} of {all}");
                 // No ink further than one device pixel from where the whole page has it.
                 for (at, _) in found.iter().enumerate().filter(|(_, level)| **level < 250.) {
                     let (x, y) = (at % paper.0, at / paper.0);
