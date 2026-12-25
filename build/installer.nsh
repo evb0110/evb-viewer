@@ -1300,8 +1300,14 @@
         Pop $R3
         ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged
         ${if} $R3 != $R4
-          ; Cut before it was judged. Setup never finished it.
-          ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
+          ; Cut before it was judged. Once it is registered, it has passed the first
+          ; check and can be in use: then it stays until the next one is proven.
+          StrCpy $R4 ""
+          ReadRegStr $R2 SHELL_CONTEXT "${EVB_REPAIR_KEY}" DisplayVersion
+          ReadRegStr $R5 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayVersion
+          ${if} $R2 == $R5
+            ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
+          ${endIf}
         ${endIf}
       ${endIf}
       ${if} $R3 != ""
@@ -1782,15 +1788,17 @@
   Call evbMendShortcut
   Push "$newStartMenuLink"
   Call evbMendShortcut
-  StrCpy $evbFlushed "true"
-  !insertmacro evbFlushFile "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-  !insertmacro evbFlushFile "$INSTDIR\${UNINSTALL_FILENAME}"
   ${if} ${FileExists} "$newStartMenuLink"
     !insertmacro evbFlushFile "$newStartMenuLink"
   ${endIf}
   ${if} ${FileExists} "$newDesktopLink"
     !insertmacro evbFlushFile "$newDesktopLink"
   ${endIf}
+  ; A shortcut that is not on the disk, for example a read-only one, is no reason to
+  ; keep the old version.
+  StrCpy $evbFlushed "true"
+  !insertmacro evbFlushFile "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+  !insertmacro evbFlushFile "$INSTDIR\${UNINSTALL_FILENAME}"
   ${if} $installMode == "all"
     !insertmacro evbFlushKey 0x80000002 "${UNINSTALL_REGISTRY_KEY}"
   ${else}
@@ -1843,6 +1851,15 @@
       !insertmacro evbTakeBack
       MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)" /SD IDOK
       !insertmacro evbEndSetup
+    ${endIf}
+    ; Every file is good, and only a flush has failed. From now on this is the complete
+    ; version: the setup of a later one must not put the older one back over it.
+    StrCpy $evbFlushed "true"
+    ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"
+    ${if} $evbFlushed == "true"
+      DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
+      !insertmacro evbFlushRegistry
     ${endIf}
     !insertmacro evbGiveUp
   ${endIf}
