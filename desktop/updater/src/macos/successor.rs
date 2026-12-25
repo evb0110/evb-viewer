@@ -18,7 +18,8 @@ use super::handoff::{
     staging_beside, staging_name,
 };
 use super::install::{
-    LaunchServices, Launcher, Recovery, bundle_idle, check_target, own_policy, recover_move,
+    LaunchServices, Launcher, Recovery, Room, bundle_idle, check_target, lasting, own_policy,
+    recover_move,
 };
 use super::journal::{Journal, Phase};
 use super::process::shipit_install_running;
@@ -28,7 +29,10 @@ use super::swap::{
 };
 use super::{Error, HANDOFF_SCHEMA, HELPER_EXECUTABLE, Reason, SCRATCH_DIR};
 use crate::successor::{Native, NextApp, Open, Place};
-use crate::{Identity, PublisherPolicy, PublisherVerifier, ReleaseTag, Updater, VerifiedStage};
+use crate::{
+    Blocked, Identity, Problem, PublisherPolicy, PublisherVerifier, ReleaseTag, Updater,
+    VerifiedStage,
+};
 
 const APPLICATIONS: &str = "/Applications";
 /// How long the helper may take from the go-ahead to the start of the new app.
@@ -109,8 +113,8 @@ impl Successor {
         }
         let staging = self.staging.clone();
         Ok(Box::new(move || {
-            helper.commit().map_err(|error| error.to_string())?;
-            wait_for_launch(&staging, &mut helper).map_err(|error| error.to_string())
+            helper.commit()?;
+            Ok(wait_for_launch(&staging, &mut helper)?)
         }))
     }
 }
@@ -182,6 +186,16 @@ impl Place for Successor {
         Ok(installing || !bundle_idle(&self.target))
     }
 
+    fn obstacle(&self) -> Option<Blocked> {
+        lasting(&self.staging, || {
+            if exists(&self.target) {
+                check_target(&self.target, &self.staging)
+            } else {
+                check_new(&self.target, &self.staging)
+            }
+        })
+    }
+
     fn recover(&self) -> Result<bool, String> {
         recover_move(&self.staging)
             .map(|recovery| matches!(recovery, Recovery::Idle | Recovery::Resolved(_)))
@@ -194,34 +208,33 @@ impl Place for Successor {
         cohort: Option<&str>,
         _: &PublisherPolicy,
         proceed: &dyn Fn() -> bool,
-    ) -> Result<Open, String> {
+    ) -> Result<Open, Blocked> {
         // What is there now decides, and only that folder may be replaced.
-        let there = Folder::at(&self.target).map_err(|error| error.to_string())?;
+        let there = Folder::at(&self.target)
+            .map_err(|error| Error::io("inspecting the installation", error))?;
         // The same version again is only a repair of an app that does not run.
         let repairs = self
             .native()
             .is_some_and(|native| native.version.as_ref() == Some(stage.tag()));
         if there.is_some() && !repairs {
-            return self
-                .replace(stage, cohort, proceed)
-                .map_err(|error| error.to_string());
+            return Ok(self.replace(stage, cohort, proceed)?);
         }
         // The recheck that sealed `stage` just extracted and verified this
         // bundle, and `stage` still holds the lock on the directory.
         let staging = stage.artifact_path().parent().ok_or("invalid stage")?;
         if !proceed() {
-            return Err(cancelled().to_string());
+            return Err(cancelled().into());
         }
-        bundle::single_app(&staging.join(SCRATCH_DIR).join(EXTRACTED_DIR))
-            .and_then(|staged| {
-                let id = Identity::Stable.bundle_id();
-                put_in_place(&staged, &self.target, there.as_ref(), staging, id)
-            })
-            .map_err(|error| error.to_string())?;
+        bundle::single_app(&staging.join(SCRATCH_DIR).join(EXTRACTED_DIR)).and_then(|staged| {
+            let id = Identity::Stable.bundle_id();
+            put_in_place(&staged, &self.target, there.as_ref(), staging, id)
+        })?;
         drop(stage);
         let _ = Updater::discard(&self.staging);
         let target = self.target.clone();
-        Ok(Box::new(move || start(&target)))
+        Ok(Box::new(move || {
+            start(&target).map_err(|reason| Blocked::new(Problem::DidNotStart, reason))
+        }))
     }
 
     fn launch(&self, app: &Path) -> Result<(), String> {
@@ -274,9 +287,16 @@ fn put_in_place(
     synced
 }
 
+fn cannot_create(target: &Path, error: &io::Error) -> Error {
+    Error::new(
+        classify(error),
+        format!("cannot create {}: {error}", target.display()),
+    )
+}
+
 fn changed(target: &Path) -> Error {
     Error::new(
-        Reason::Invalid,
+        Reason::Version,
         format!("{} was changed in the meantime", target.display()),
     )
 }
@@ -300,17 +320,14 @@ fn confirm_exchange(
         Ok(()) => kept,
         Err(_) => staged.to_owned(),
     };
-    Err(Error::new(
-        Reason::Invalid,
-        format!(
-            "{}; it is kept at {}",
-            changed(target).detail,
-            kept.display()
-        ),
-    ))
+    let mut error = changed(target);
+    error.detail = format!("{}; it is kept at {}", error.detail, kept.display());
+    Err(error)
 }
 
-fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
+/// Whether `staged`, on the volume of the staging directory, can move to
+/// `target`, where nothing is yet.
+fn check_new(target: &Path, staged: &Path) -> Result<(), Error> {
     let parent = target
         .parent()
         .ok_or_else(|| Error::new(Reason::Invalid, "the target has no parent"))?;
@@ -323,25 +340,22 @@ fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
             "the app runs from a translocated copy; move it to Applications",
         ));
     }
-    let device = |path: &Path| {
-        fs::metadata(path)
-            .map(|metadata| metadata.dev())
-            .map_err(|error| Error::io("inspecting the installation", error))
-    };
-    if device(staged)? != device(parent)? {
+    let there = fs::metadata(parent)
+        .map_err(|error| Error::io("inspecting the installation", error))?
+        .dev();
+    if Room::of(staged)?.device != there {
         return Err(Error::new(
             Reason::CrossVolume,
             "the staging directory is on another volume",
         ));
     }
-    let refused = |error: io::Error| {
-        Error::new(
-            classify(&error),
-            format!("cannot create {}: {error}", target.display()),
-        )
-    };
-    check_writable(parent).map_err(refused)?;
-    rename_new(staged, target).map_err(refused)?;
+    check_writable(parent).map_err(|error| cannot_create(target, &error))
+}
+
+fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
+    check_new(target, staged)?;
+    rename_new(staged, target).map_err(|error| cannot_create(target, &error))?;
+    let parent = target.parent().expect("a checked target has a folder");
     sync_dir(parent).map_err(|error| Error::io("syncing the installation", error))
 }
 
@@ -349,7 +363,7 @@ pub(crate) fn remove_next(own: &Path, record: &Path) -> Result<NextApp, Error> {
     let name = app_name(Identity::Next);
     let mut left = NextApp::Gone;
     for dir in own.parent().into_iter().chain([Path::new(APPLICATIONS)]) {
-        match remove_app(&dir.join(&name), Identity::Next, record)? {
+        match remove_app(&dir.join(&name), Identity::Next.bundle_id(), record)? {
             NextApp::Gone => {}
             other => left = other,
         }
@@ -390,15 +404,15 @@ impl Folder {
 /// Takes the app out of sight first, so that a cut never leaves half an app
 /// under its name. `record` names it from before that until it is deleted, and
 /// nothing else is ever deleted.
-fn remove_app(app: &Path, identity: Identity, record: &Path) -> Result<NextApp, Error> {
+fn remove_app(app: &Path, bundle_id: &str, record: &Path) -> Result<NextApp, Error> {
     let failed = |error| Error::io("removing EVB Viewer Next", error);
-    let hidden = format!(".{}.removed-", identity.bundle_id());
+    let hidden = format!(".{bundle_id}.removed-");
     finish_removal(record, &hidden).map_err(failed)?;
     let Some(folder) = Folder::at(app).map_err(failed)? else {
         return Ok(NextApp::Gone);
     };
     let is_dir = app.symlink_metadata().map_err(failed)?.is_dir();
-    if !is_dir || bundle::info(app)?.identifier != identity.bundle_id() {
+    if !is_dir || bundle::info(app)?.identifier != bundle_id {
         return Ok(NextApp::Gone);
     }
     if !bundle_idle(app) {
@@ -460,7 +474,9 @@ mod tests {
     use super::*;
 
     fn app(path: &Path, identifier: &str, mark: &str) {
-        fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
+        for dir in ["MacOS", "Resources"] {
+            fs::create_dir_all(path.join("Contents").join(dir)).unwrap();
+        }
         fs::write(
             path.join("Contents/Info.plist"),
             format!(
@@ -473,11 +489,11 @@ mod tests {
             ),
         )
         .unwrap();
-        fs::write(path.join("Contents/mark"), mark).unwrap();
+        fs::write(path.join("Contents/Resources/mark"), mark).unwrap();
     }
 
     fn mark(path: &Path) -> String {
-        fs::read_to_string(path.join("Contents/mark")).unwrap()
+        fs::read_to_string(path.join("Contents/Resources/mark")).unwrap()
     }
 
     struct Case {
@@ -599,20 +615,81 @@ mod tests {
         assert_eq!(mark(&case.staged), "native");
     }
 
+    /// Of the apps that a test starts. If macOS objects to one, it shows a window
+    /// to whoever uses this computer, so it must not look like EVB Viewer.
+    const STARTED_ID: &str = "com.evb.viewer.updater-fixture";
+    const STAYS: &str = "EVB_TEST_STAYS";
+
+    /// Not a test: what an app started by [`Running`] does.
+    #[test]
+    #[ignore = "started by other tests"]
+    fn stays_until_it_is_ended() {
+        if std::env::var_os(STAYS).is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
+    }
+
+    /// An app that runs, signed, since macOS calls an unsigned one damaged.
+    struct Running(std::process::Child);
+
+    impl Running {
+        fn start(path: &Path, mark: &str) -> Self {
+            use std::process::{Command, Stdio};
+            app(path, STARTED_ID, mark);
+            let executable = path.join("Contents/MacOS/app");
+            fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+            for args in [
+                &["--force", "--sign", "-"][..],
+                &["--verify", "--deep", "--strict"],
+            ] {
+                let signed = Command::new("/usr/bin/codesign")
+                    .args(args)
+                    .arg(path)
+                    .output()
+                    .unwrap();
+                assert!(signed.status.success(), "{args:?}: {signed:?}");
+            }
+            let child = Command::new(&executable)
+                .args(["--ignored", "--exact"])
+                .arg(
+                    concat!(module_path!(), "::stays_until_it_is_ended")
+                        .split_once("::")
+                        .unwrap()
+                        .1,
+                )
+                .env(STAYS, "1")
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            Self(child)
+        }
+
+        fn stays(&mut self) -> bool {
+            self.0.try_wait().unwrap().is_none()
+        }
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     #[test]
     fn an_app_that_runs_is_not_exchanged() {
         let case = case();
-        let target = case.apps.join("EVB Viewer.app");
-        app(&target, "com.evb.viewer", "electron");
-        let executable = target.join("Contents/MacOS/app");
-        fs::copy("/bin/sleep", &executable).unwrap();
-        let mut child = std::process::Command::new(&executable)
-            .arg("30")
-            .spawn()
-            .unwrap();
-        let refused = case.put_in_place(&target);
-        child.kill().unwrap();
-        child.wait().unwrap();
+        let target = case.apps.join("Started by a test.app");
+        let mut running = Running::start(&target, "electron");
+        let there = Folder::at(&target).unwrap();
+        let refused = put_in_place(
+            &case.staged,
+            &target,
+            there.as_ref(),
+            &case.staging,
+            STARTED_ID,
+        );
+        assert!(running.stays());
         assert_eq!(refused.unwrap_err().reason, Reason::AppStillRunning);
         assert_eq!(mark(&target), "electron");
     }
@@ -620,17 +697,10 @@ mod tests {
     #[test]
     fn a_next_that_runs_is_still_there() {
         let case = case();
-        let next = case.apps.join("EVB Viewer Next.app");
-        app(&next, "com.evb.viewer.next", "next");
-        let executable = next.join("Contents/MacOS/app");
-        fs::copy("/bin/sleep", &executable).unwrap();
-        let mut child = std::process::Command::new(&executable)
-            .arg("30")
-            .spawn()
-            .unwrap();
-        let gone = remove_app(&next, Identity::Next, &case.record());
-        child.kill().unwrap();
-        child.wait().unwrap();
+        let next = case.apps.join("Started by a test.app");
+        let mut running = Running::start(&next, "next");
+        let gone = remove_app(&next, STARTED_ID, &case.record());
+        assert!(running.stays());
         assert_eq!(gone.unwrap(), NextApp::Later);
         assert_eq!(mark(&next), "next");
     }
@@ -641,19 +711,19 @@ mod tests {
         let next = case.apps.join("EVB Viewer Next.app");
         app(&next, "org.example.other", "other");
         assert_eq!(
-            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
             NextApp::Gone
         );
         assert_eq!(mark(&next), "other");
         fs::remove_dir_all(&next).unwrap();
         app(&next, "com.evb.viewer.next", "next");
         assert_eq!(
-            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
             NextApp::Gone
         );
         assert_eq!(fs::read_dir(&case.apps).unwrap().count(), 0);
         assert_eq!(
-            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
             NextApp::Gone
         );
     }
@@ -668,7 +738,7 @@ mod tests {
         }
         app(&next, "com.evb.viewer.next", "next");
         assert_eq!(
-            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
             NextApp::Gone
         );
         assert!(!exists(&next) && !exists(&hidden("-1")) && !case.record().exists());
@@ -677,7 +747,7 @@ mod tests {
         fs::create_dir_all(hidden("-1").join("Contents")).unwrap();
         write_record(&case.record(), &removal(&hidden("-1"), &hidden("-1"))).unwrap();
         assert_eq!(
-            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
             NextApp::Gone
         );
         assert!(!exists(&hidden("-1")) && !case.record().exists());
@@ -687,7 +757,7 @@ mod tests {
             app(&next, "com.evb.viewer.next", "next");
             write_record(&case.record(), &removal(&path, &case.apps)).unwrap();
             assert_eq!(
-                remove_app(&next, Identity::Next, &case.record()).unwrap(),
+                remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
                 NextApp::Gone
             );
             assert!(!exists(&next) && !case.record().exists());
@@ -738,12 +808,12 @@ mod tests {
         write_record(&case.record(), &removal(&aside, &aside)).unwrap();
         let next = closed.join("EVB Viewer Next.app");
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
-        let refused = remove_app(&next, Identity::Next, &case.record());
+        let refused = remove_app(&next, Identity::Next.bundle_id(), &case.record());
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(refused.is_err());
         assert_eq!(mark(&aside), "next");
         assert_eq!(
-            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
             NextApp::Gone
         );
         assert!(!exists(&aside) && !case.record().exists());

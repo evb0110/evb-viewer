@@ -121,3 +121,20 @@ index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..31477fe750cca544f0f5c88baf8aa226
  !macro doStartApp
    # otherwise app window will be in background
    HideWindow
+diff --git a/templates/nsis/installer.nsi b/templates/nsis/installer.nsi
+index 4b1f42e4e96ba2b3e7d6d8d2f9ee19b46779a422..81d4ff84c526b2f6d8c340da0b9a0f9d6bb85977 100644
+--- a/templates/nsis/installer.nsi
++++ b/templates/nsis/installer.nsi
+@@ -107,9 +107,11 @@ Section "install" INSTALL_SECTION_ID
+                 ${Case} 0
+                   ${Break}
+                 ${Case} 1223 ;user aborted
++                  SetErrorLevel 1223
+                   ${Break}
+                 ${Default}
+-                  MessageBox mb_IconStop|mb_TopMost|mb_SetForeground "Unable to elevate, error $0"
++                  MessageBox mb_IconStop|mb_TopMost|mb_SetForeground "Unable to elevate, error $0" /SD IDOK
++                  SetErrorLevel $0
+                   ${Break}
+               ${EndSwitch}
+               Quit
