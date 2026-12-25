@@ -1480,3 +1480,37 @@ fn work_written_during_a_save_is_adopted_once() {
     let left = fsio::list(&fixture.doc_dir()).unwrap();
     assert_eq!(left.len(), 2, "the manifest and its drafts: {left:?}");
 }
+
+/// A program that changes the file after its bytes were compared, and before that is written down, is seen by
+/// the next start: what the system tells of the file then belongs to no version the document knows.
+#[test]
+fn a_change_after_the_comparison_is_not_taken_for_the_compared_file() {
+    for has_look in [true, false] {
+        let fixture = Fixture::new("foreign-compared");
+        let path = fixture.file("a.pdf", ORIGINAL);
+        let length = ORIGINAL.len() as u64;
+        let content = witness::content_of_path(&path, length).unwrap();
+        hooks::let_time_pass();
+        let mut doc = fixture.open_from(&path);
+        doc.describe_opened(&content, None, None).unwrap();
+        // Another program marks the file, so its version gets a new name.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(later).unwrap();
+        drop(file);
+        let look = witness::Seen::at_path(&path).unwrap().unwrap();
+        let fact = look.fact().to_owned();
+        let lasting = look.lasting().filter(|_| has_look);
+        // Into another step of the clock.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        change_in_place(&path).unwrap();
+        doc.rebaseline_seen(fact, lasting).unwrap();
+        drop(doc);
+        let doc = fixture.reopen();
+        hooks::take_read();
+        let (found, _) = doc.judge_destination_to_show().unwrap();
+        let read = hooks::take_read();
+        hooks::clear();
+        assert_eq!((found, read), (Destination::Other, length), "{has_look}");
+    }
+}
