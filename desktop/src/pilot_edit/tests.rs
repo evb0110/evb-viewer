@@ -3439,3 +3439,47 @@ fn recovered_metadata_waits_until_the_catalog_can_be_read() {
     drop(edits);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
+    let find = |entries: serde_json::Value, pdf_ref: Option<&str>| {
+        let removal = Removal {
+            identity: Identity {
+                name: "shared".into(),
+                page_index: 2,
+            },
+            pdf_ref: pdf_ref.map(str::to_owned),
+        };
+        let chunk = serde_json::json!({ "entries": entries }).to_string();
+        match_removals([Ok(chunk)].into_iter(), &[removal])
+            .map(|targets| {
+                targets
+                    .iter()
+                    .map(|target| target.object_number)
+                    .collect::<Vec<_>>()
+            })
+            .map_err(|error| error.message)
+    };
+    let entry = |name: &str, page: u32, object: u32| {
+        serde_json::json!({
+            "name": name, "pageIndex": page, "objectNumber": object, "generationNumber": 0,
+        })
+    };
+    let twins = serde_json::json!([
+        entry("shared", 2, 7),
+        entry("shared", 2, 8),
+        entry("other", 2, 9),
+    ]);
+    assert_eq!(find(twins.clone(), Some("7 0 R")), Ok(vec![7]));
+    assert_eq!(find(twins.clone(), Some("8 0 R")), Ok(vec![8]));
+    // Nothing says which of the two is meant.
+    for unknown in [None, Some("9 0 R"), Some("10 0 R")] {
+        assert_eq!(
+            find(twins.clone(), unknown),
+            Err("Ambiguous saved annotation".to_owned())
+        );
+    }
+    // A name on another page is no twin, and a name found once needs no object.
+    let single = serde_json::json!([entry("shared", 1, 7), entry("shared", 2, 8)]);
+    assert_eq!(find(single, Some("7 0 R")), Ok(vec![8]));
+}
