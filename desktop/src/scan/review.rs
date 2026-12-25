@@ -270,6 +270,9 @@ pub struct Review {
     pub made_partial: bool,
     /// Whether the saved choices have been read (or failed to read).
     pub load_state: LoadState,
+    /// A flush read the general preferences before the first load brought this document's own
+    /// choices, so that load still has to add them.
+    pub choices_due: bool,
     /// Bumped by each edit; only the newest schedules a debounced write of the saved choices.
     pub saves: u64,
     /// Monotonic edit generation awaiting persistence; compared with `prefs_saved`.
@@ -393,7 +396,7 @@ impl Review {
         self.rebuild_size_warnings();
     }
 
-    fn remap_options(
+    pub(crate) fn remap_options(
         options: &mut Options,
         map: &PageMap,
         mut restored: Option<&mut BTreeMap<u32, PageOverride>>,
@@ -434,7 +437,7 @@ impl Review {
         dropped
     }
 
-    /// Merges the stored preferences that finished loading with any edits made meanwhile, and
+    /// Merges the stored choices that finished loading with any edits made meanwhile, and
     /// rebases the in-memory undo/redo deltas so Undo returns to the loaded choices instead of
     /// defaults.
     pub fn apply_loaded(&mut self, loaded: Options) {
