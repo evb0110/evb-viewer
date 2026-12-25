@@ -353,10 +353,12 @@ fn change_later(point: &str, path: &Path) {
 }
 
 /// Another program writes into the replaced version while its bytes are compared, before it would be removed.
+/// Also in the same step of the clock as the rename, where no time tells.
 #[test]
 fn a_replaced_version_written_during_its_comparison_is_kept() {
-    for (save_as, longer) in [(false, false), (false, true), (true, false), (true, true)] {
-        let case = format!("{save_as}, {longer}");
+    for case in 0..80 {
+        let [save_as, longer, clock_stands] = [1, 2, 4].map(|bit| case & bit != 0);
+        let case = format!("{case}: {save_as}, {longer}, {clock_stands}");
         let fixture = Fixture::new("written-while-compared");
         let book = fixture.file("Book.pdf", ORIGINAL);
         let other = fixture.file("Other.pdf", EXTERNAL);
@@ -367,8 +369,10 @@ fn a_replaced_version_written_during_its_comparison_is_kept() {
         } else {
             (&book, ORIGINAL)
         };
+        if clock_stands {
+            hooks::stop_clock();
+        }
         let chosen = witness::choice(target).unwrap().unwrap();
-        std::thread::sleep(Duration::from_millis(50));
         let displaced = publication::displaced_path(target);
         let mut is_written = false;
         hooks::on("content-read", move || {
@@ -684,6 +688,84 @@ fn a_change_while_the_new_file_is_compared_is_no_save() {
         let edited = concat(&[ORIGINAL, EDIT_A]);
         let expected = if writes { changed(&edited) } else { edited };
         assert_eq!(fs::read(&book).unwrap(), expected);
+    }
+}
+
+/// Another program writes the new file while its bytes are compared, and the volume tells no change time. Before
+/// the replaced version is removed, and once more before the document counts as saved.
+#[test]
+fn a_change_no_metadata_shows_while_the_new_file_is_compared_is_no_save() {
+    for (reading, clock_stands) in [(1, false), (3, false), (1, true)] {
+        let fixture = Fixture::new("unseen-in-comparison");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        if clock_stands {
+            hooks::stop_clock();
+            // Another time on the volume makes the Save read the file.
+            let shown = book.clone();
+            hooks::on("s4-replaced", move || show_another_time(&shown, false));
+        } else {
+            hooks::on("change-time", || Err(io::Error::other(drill::Forced)));
+        }
+        let written = book.clone();
+        let mut readings = 0;
+        hooks::on("installed-compared", move || {
+            readings += 1;
+            if readings == reading {
+                change_in_place(&written)?;
+            }
+            Ok(())
+        });
+        let result = save(&mut doc);
+        hooks::clear();
+        let SaveResult::Conflict { kept_original, .. } = result else {
+            panic!("{reading}: {result:?}");
+        };
+        let kept = kept_original.map(|kept| fs::read(kept).unwrap());
+        assert_eq!(kept, (reading == 1).then(|| ORIGINAL.to_vec()), "{reading}");
+        assert!(doc.state().dirty, "{reading}");
+        let edited = concat(&[ORIGINAL, EDIT_A]);
+        assert_eq!(fs::read(&book).unwrap(), changed(&edited), "{reading}");
+        assert_eq!(current_bytes(&doc), edited, "{reading}");
+    }
+}
+
+/// The app ended before it wrote the Save down. At the next start another program writes the file while it is read.
+#[test]
+fn a_change_while_a_start_reads_the_new_file_is_no_save() {
+    for clock in ["moves", "stands", "is not told"] {
+        let fixture = Fixture::new("changed-at-start");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        hooks::on("s5-before-acknowledge", || {
+            Err(io::Error::from_raw_os_error(28))
+        });
+        save(&mut doc);
+        hooks::clear();
+        assert!(doc.snapshot().pending_publish.is_some());
+        drop(doc);
+        match clock {
+            "stands" => hooks::stop_clock(),
+            "is not told" => hooks::on("change-time", || Err(io::Error::other(drill::Forced))),
+            _ => {}
+        }
+        let written = book.clone();
+        let mut is_written = false;
+        hooks::on("content-read", move || {
+            if !std::mem::replace(&mut is_written, true) {
+                change_in_place(&written)?;
+            }
+            Ok(())
+        });
+        let doc = fixture.reopen();
+        hooks::clear();
+        let edited = concat(&[ORIGINAL, EDIT_A]);
+        assert_eq!(fs::read(&book).unwrap(), changed(&edited));
+        assert!(doc.state().dirty, "{clock}");
+        assert_eq!(current_bytes(&doc), edited);
+        assert_eq!(fixture.beside(), ["Book.pdf"]);
     }
 }
 

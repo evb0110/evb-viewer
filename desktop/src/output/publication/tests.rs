@@ -741,12 +741,20 @@ fn a_move_that_gives_another_id_is_no_change_of_the_file() {
             .select("book.docx")
             .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
         testing::clear();
-        assert_eq!(fs::read(&path).unwrap(), b"complete");
         let copy = b.path("book (original).docx");
         if changes {
-            assert!(matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported));
-            assert_eq!(fs::read(&copy).unwrap(), b"other's!");
+            // Where the volume moves the time too, the change shows before the export is in its place.
+            let other = if matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported) {
+                assert_eq!(fs::read(&path).unwrap(), b"complete");
+                &copy
+            } else {
+                assert!(result.is_err());
+                assert!(!copy.exists());
+                &path
+            };
+            assert_eq!(fs::read(other).unwrap(), b"other's!");
         } else {
+            assert_eq!(fs::read(&path).unwrap(), b"complete");
             result.unwrap();
             assert!(!copy.exists());
         }
@@ -785,7 +793,9 @@ fn a_move_that_shows_another_time_is_no_change_of_the_file() {
         assert_eq!(result.is_ok(), changes.is_none(), "{changes:?}");
         let beside: Vec<Vec<u8>> = fs::read_dir(path.parent().unwrap())
             .unwrap()
-            .filter_map(|entry| fs::read(entry.unwrap().path()).ok())
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.file_name() != b.output.file_name())
+            .filter_map(|path| fs::read(path).ok())
             .collect();
         if changes.is_none() {
             assert_eq!(beside, [b"complete"]);
@@ -902,11 +912,13 @@ fn a_replaced_file_changed_before_its_removal_is_kept() {
     );
 }
 
+type Change = fn(&Path) -> io::Result<()>;
+
 /// Another program writes into the replaced file while its bytes are checked, at each check of the export.
 #[test]
 fn a_replaced_file_written_during_its_check_is_kept() {
     // Longer, as long with another time, and as long with the old time: only the last change tells that one.
-    let changes: [(fn(&Path) -> io::Result<()>, bool); 5] = [
+    let changes: [(Change, bool); 5] = [
         (|path| fs::write(path, b"other's, longer"), true),
         (|path| fs::write(path, b"other's, longer"), false),
         (|path| fs::write(path, b"other's!"), true),

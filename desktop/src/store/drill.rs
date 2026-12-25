@@ -70,7 +70,7 @@ pub use testing::point;
 
 #[cfg(test)]
 pub mod testing {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::io;
     use std::time::Duration;
@@ -84,6 +84,7 @@ pub mod testing {
     thread_local! {
         static HOOKS: RefCell<HashMap<String, Hook>> = RefCell::new(HashMap::new());
         static SEEN: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
+        static CLOCK_STANDS: Cell<bool> = const { Cell::new(false) };
     }
 
     /// A volume that answers a swap with success, but renames the staged file over `target`.
@@ -119,7 +120,22 @@ pub mod testing {
         on("full-sync", move || Err(io::Error::from_raw_os_error(code)));
     }
 
+    /// Every change of a file falls into one step of the volume's clock, until `clear`.
+    pub fn stop_clock() {
+        CLOCK_STANDS.set(true);
+    }
+
+    /// The change time a file shows by this clock.
+    pub fn clock<T: Default>(told: T) -> T {
+        if CLOCK_STANDS.get() {
+            T::default()
+        } else {
+            told
+        }
+    }
+
     pub fn clear() {
+        CLOCK_STANDS.set(false);
         HOOKS.with(|hooks| hooks.borrow_mut().clear());
         SEEN.with(|seen| seen.borrow_mut().clear());
     }

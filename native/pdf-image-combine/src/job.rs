@@ -4,7 +4,7 @@ use crate::{
 };
 use evb_native_support::{
     batch::{decoded_batch_budget, run_ordered_batch, BatchOutput, BatchStep},
-    job::{Host, Input},
+    job::{Host, Input, InputProgress},
     NativeError, NativeErrorEnvelope,
 };
 use std::{io::Write, path::Path};
@@ -76,6 +76,40 @@ fn sendable(error: Box<dyn std::error::Error>) -> NativeError {
     NativeError::new(code, message)
 }
 
+/// The page directories of the TIFFs, reported before any page is read, so a host can say how long
+/// a book is from the start. A damaged file is left to its own turn, which names what is wrong.
+pub fn report_tiff_pages(host: &impl Host, names: &[String]) -> Result<()> {
+    let total = names.len() as u32;
+    let mut any = false;
+    for (index, name) in names.iter().enumerate() {
+        if !name_has_extension(name, &["tif", "tiff"]) {
+            continue;
+        }
+        let frames = tiff_io::verify_tiff_ifd_chain(
+            &mut Input::open(host, index)?,
+            name,
+            tiff_io::DEFAULT_MAX_TIFF_FRAMES,
+        );
+        if let Ok(frames @ 1..) = frames {
+            any = true;
+            host.progress_input(
+                0,
+                total,
+                "reading-pages",
+                InputProgress {
+                    input: index as u32,
+                    page: None,
+                    pages: Some(frames as u32),
+                },
+            )?;
+        }
+    }
+    if any {
+        host.progress_input(0, total, "pages", InputProgress::default())?;
+    }
+    Ok(())
+}
+
 /// Consume inputs in order, keeping huge multi-page TIFFs seekable while
 /// decoding/encoding bounded images in decoded-size-bounded parallel batches.
 pub fn write_images(
@@ -99,7 +133,13 @@ pub fn write_images(
                 let index = first + offset;
                 let is_tiff = name_has_extension(name, &["tif", "tiff"]);
                 let len = host.input_len(index)?;
-                if is_tiff && (cfg!(target_family = "wasm") || len > MAX_PARALLEL_TIFF_BYTES) {
+                // A lone TIFF has no other file to share the workers with, and its pages can be
+                // reported one by one when it streams.
+                if is_tiff
+                    && (cfg!(target_family = "wasm")
+                        || names.len() == 1
+                        || len > MAX_PARALLEL_TIFF_BYTES)
+                {
                     return Ok(BatchStep::Ready((index, name.as_str())));
                 }
                 if len > max_input_bytes {
@@ -169,6 +209,7 @@ pub fn write_images(
             |out| {
                 match out {
                     BatchOutput::Ready((index, name)) => {
+                        let mut page_number = 0;
                         tiff_io::visit_tiff_pdf_pages_from_reader(
                             Input::open(host, index)?,
                             name,
@@ -179,6 +220,17 @@ pub fn write_images(
                             |page| {
                                 pdf.add_image_page(&page, None, None, 0)?;
                                 count += 1;
+                                page_number += 1;
+                                host.progress_input(
+                                    index as u32,
+                                    total as u32,
+                                    "pages",
+                                    InputProgress {
+                                        input: index as u32,
+                                        page: Some(page_number),
+                                        pages: None,
+                                    },
+                                )?;
                                 Ok(())
                             },
                         )?;

@@ -499,6 +499,12 @@ fn placed_image(entity: &Entity, payload: &mut Value) -> Result<(), Error> {
         push(payload, "placedImageGeometryUpdates", record);
         return Ok(());
     }
+    if entity.saved_object().is_some() {
+        // Its deletion was saved: the writer shows the image object still in the file again.
+        record["sourceImage"] = image;
+        push(payload, "placedImageGeometryUpdates", record);
+        return Ok(());
+    }
     if image["kind"] != "raster" {
         return Err(Error::new(
             "image",
@@ -885,7 +891,7 @@ impl Budget {
             }
             Kind::PlacedImage => {
                 next.collection_items = next.collection_items.saturating_add(1);
-                if has_saved_ref {
+                if has_saved_ref || entity.saved_object().is_some() {
                     next.placed_image_geometry_updates =
                         next.placed_image_geometry_updates.saturating_add(1);
                 } else {
