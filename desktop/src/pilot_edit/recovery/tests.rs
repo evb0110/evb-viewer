@@ -696,28 +696,24 @@ fn a_draft_of_an_earlier_read_goes_onto_the_annotations_it_was_made_on() {
         let edits = on_a_later_read(electron_m17(), bytes);
         let note = edits.get("anno_n1").unwrap();
         assert_eq!(note.fields["contents"], "ܫܠܡܐ edited");
-        // The page is proven to be the same one, so a deliberate move stays.
-        assert_eq!(note.fields["position"]["left"], 0.5);
-        assert_eq!(
-            edits.get("evb-shape:anno_s1").unwrap().fields["rect"]["left"],
-            0.2
-        );
+        // The record does not tell whether the page was turned: moves and new annotations stay out.
+        for (id, field) in [("anno_n1", "position"), ("evb-shape:anno_s1", "rect")] {
+            let bytes = read_of_the_same_bytes();
+            let held = bytes.iter().find(|held| held.identity.id == id).unwrap();
+            assert_eq!(edits.get(id).unwrap().fields[field], held.fields[field]);
+        }
+        assert!(NEW.iter().all(|id| edits.get(id).is_none()));
         assert_eq!(edits.get("anno_u1").unwrap().fields["color"], "#aa0000");
         assert_eq!(
             edits.removed().collect::<Vec<_>>(),
             vec![(page, "17R".to_owned())]
         );
-        for id in NEW {
-            let new = edits.get(id).unwrap();
-            assert!(new.identity.pdf_ref.is_none(), "{id}");
-            assert_eq!(new.page_index, page, "{id}");
-        }
     }
 }
 
-/// Another place and no moment of creation: only the note is proven, and its place is of the old page.
+/// The note keeps its moment of creation, which is no proof: many programs write whole seconds.
 #[test]
-fn a_draft_over_a_turned_page_keeps_its_places_out() {
+fn a_draft_changes_nothing_that_stands_elsewhere_now() {
     let mut bytes = read_of_the_same_bytes();
     for held in &mut bytes {
         for key in ["position", "rect"] {
@@ -730,15 +726,7 @@ fn a_draft_over_a_turned_page_keeps_its_places_out() {
         }
     }
     let edits = on_a_later_read(electron_m17(), bytes);
-    let note = edits.get("anno_n1").unwrap();
-    assert_eq!(note.fields["contents"], "ܫܠܡܐ edited");
-    assert_eq!(note.fields["position"]["left"], 0.05);
-    assert_eq!(
-        edits.get("evb-shape:anno_s1").unwrap().fields["rect"]["left"],
-        0.05
-    );
-    assert_eq!(edits.get("anno_u1").unwrap().fields["color"], "#00aa00");
-    assert_eq!(edits.removed().count(), 0);
+    assert!(!edits.dirty());
     assert!(NEW.iter().all(|id| edits.get(id).is_none()));
 }
 
@@ -796,13 +784,15 @@ fn a_draft_never_reaches_the_twin_that_took_its_number() {
             let edits = on_a_later_read(record.clone(), swapped);
             assert!(!edits.dirty(), "{case}");
             assert_eq!(edits.live().count(), 2, "{case}");
-            // Told apart by its place, the same draft arrives where the numbers stayed.
-            if page == 0 && created == 0 {
+            if page == 0 {
+                // The twin alone is not taken for the one that is gone.
+                let alone = vec![twin(19, page, left, created)];
+                assert!(!on_a_later_read(record.clone(), alone).dirty(), "{case}");
+                // Where the numbers stayed, the same draft arrives.
                 let kept = vec![twin(19, 0, 0.1, created), twin(20, page, left, created)];
                 let edits = on_a_later_read(record, kept);
                 assert!(edits.dirty(), "{case}");
-                assert!(edits.get("new-note").is_some(), "{case}");
-                assert_eq!(edits.live().count(), if deleted { 2 } else { 3 }, "{case}");
+                assert_eq!(edits.live().count(), if deleted { 1 } else { 2 }, "{case}");
             }
         }
     }
