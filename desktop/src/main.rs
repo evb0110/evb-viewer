@@ -263,6 +263,12 @@ fn main() {
                 paths.extend(args.map(|value| application::argument(value, &cwd)));
                 break;
             }
+            // A shortcut can still carry a switch of the Electron app or of
+            // Chromium, such as "--disable-gpu". It names no file.
+            Some(option) if option.starts_with("--") => {
+                let name = option.split('=').next().unwrap_or_default();
+                stderr_line!("evb-viewer-next: unknown option {name}");
+            }
             _ => paths.push(application::argument(arg, &cwd)),
         }
         next = args.next();
