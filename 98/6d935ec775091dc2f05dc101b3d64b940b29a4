@@ -1,0 +1,21 @@
+desktop/src/print/raster.rs
+  s_759a2d7cd70fe1::t_3c769ac6b3e89a 5,13-21,50,54,60,190-193,200-207,211,234,257,280,310
+desktop/src/print.rs
+  s_759a2d7cd70fe1::t_3c769ac6b3e89a 601
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "986d935ec775091dc2f05dc101b3d64b940b29a4",
+  "prompts": {},
+  "sessions": {
+    "s_759a2d7cd70fe1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "66d3d99c-6fec-4b84-9cbd-d141a808736e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
