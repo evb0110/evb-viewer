@@ -325,7 +325,7 @@ mod tests {
             let together = std::sync::Barrier::new(2);
             let start = |tx| {
                 together.wait();
-                Instance::claim_as(&profile, &[profile.join("a.pdf")], tx, true)
+                Instance::claim_as(&profile, &[profile.join("a.pdf")], tx, true, &|_| false)
             };
             let other = tx.clone();
             let starts = thread::scope(|scope| {
