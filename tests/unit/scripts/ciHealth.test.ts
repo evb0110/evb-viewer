@@ -101,6 +101,7 @@ interface ICiHealthModule {
         runGh: (args: string[]) => string | Promise<string>,
         scope: { from: number; to: number; branch: string; workflow: string },
     ) => Promise<{ metrics: ILandingMetrics; flipFindings: unknown[]; nonLandingWorkflows: unknown[] }>;
+    failedTests: (log: string) => { file: string; title: string }[];
     createNativeGithubApiRunner: (config: {
         token: string;
         repo: string;
@@ -587,6 +588,27 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
                 return endpoint.includes('event=pull_request') ? full : endpoint.includes('/pulls?') ? '[]' : '';
             }, SCOPE),
         ).rejects.toThrow("pull_request reached the Actions API's 1,000-run limit");
+    });
+
+    it('names the failed tests of Vitest, cargo test and cargo nextest in a job log, each once', () => {
+        const log = [
+            'FAIL  unit-core tests/unit/a.test.ts > a suite > a title',
+            'test store::tests::keeps_the_file ... FAILED',
+            'test store::tests::refuses - should panic ... FAILED',
+            'test store::tests::passes ... ok',
+            'test result: FAILED. 12 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.20s',
+            '        FAIL [   0.123s] (12/345) evb-engine files::tests::reads',
+            '     Summary [   4.000s] 345 tests run: 344 passed, 1 failed, 0 skipped',
+            '        FAIL [   0.123s] evb-engine files::tests::reads',
+        ]
+            .map((line) => `2026-12-02T10:11:12.1234567Z ${line}`)
+            .join('\n');
+        expect(ciHealth.failedTests(log)).toEqual([
+            { file: 'tests/unit/a.test.ts', title: 'a suite > a title' },
+            { file: 'cargo test', title: 'store::tests::keeps_the_file' },
+            { file: 'cargo test', title: 'store::tests::refuses' },
+            { file: 'evb-engine', title: 'files::tests::reads' },
+        ]);
     });
 
     it('serves paginated landing REST calls via native fetch with 502 attempt fallback, retries, and gh fallback for non-API commands', async () => {
