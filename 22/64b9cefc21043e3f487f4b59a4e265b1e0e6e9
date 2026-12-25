@@ -1,0 +1,231 @@
+scripts/lib/runEngine.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-119
+packages/i18n-app/messages/ptBr.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1420,1946-1949,2415
+tests/helpers/recognizedText.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-18
+scripts/lib/evbEngineBinary.d.mts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-14
+packages/i18n-app/messages/ru.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1438,1986-1989,2463
+scripts/release/verifyPackagedCorePdfSmoke.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 48-49
+tests/integration/native/pdfimagesReplacementParity.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 12,368,638,659,680,723,752,807,818,829,890
+scripts/diagnostics/scan-cleanup-corpus-verify.mjs
+  s_b2b50d4f26ba04::t_40550eb51af427 22-23,795,985
+tests/unit/scripts/changedAreaClassifier.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 630
+tests/unit/scripts/ocrQualityEngine.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 23
+desktop/scripts/old-reader-check.mjs
+  s_b2b50d4f26ba04::t_40550eb51af427 5-6,11-12,33,51
+tests/integration/native/electron/optimizePdfRasterCutoverHarness.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-262
+.github/workflows/ci.yml
+  s_b2b50d4f26ba04::t_40550eb51af427 1806
+desktop/scripts/old-reader/freeze.mjs
+  s_b2b50d4f26ba04::t_40550eb51af427 1-60
+tests/integration/native/electron/desktopSearchIndex.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-351
+tests/integration/native/electron/ocrRasterCutoverHarness.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-346
+tests/integration/native/electron/windowsAtomicPdfReplacement.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 42-43
+tests/integration/native/desktopPdfRasterEngine.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 4,6,9,13,233,265,415,459,584,793,929,994,1002,1009,1051,1058
+tests/integration/native/electron/nativePdfPublication.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-48
+tests/integration/native/nativeSearchWordBoxes.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-2,18,122
+packages/i18n-app/messages/nl.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1419,1947-1950,2412
+packages/i18n-app/messages/pt.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1421,1948-1951,2419
+tests/helpers/timingBudget.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-13
+scripts/scan.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 11,300,372
+scripts/ocrQualityEngine.mjs
+  s_b2b50d4f26ba04::t_40550eb51af427 5
+desktop/src/viewport/pages.rs
+  s_b2b50d4f26ba04::t_40550eb51af427 199-200,205-215
+tests/integration/native/desktopSearchSemanticsParity.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 9-10,106,133,148,176
+tests/helpers/enginePdf.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-135
+tests/integration/native/desktopViewerDataAndLabels.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 9,12,88,264,399
+tests/integration/native/electron/desktopPageSizeStreaming.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-74
+tests/integration/native/electron/imageExportHiddenElectron.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 17
+tests/integration/native/electron/signedOriginalOpenSafety.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-424
+tests/integration/native/ocrOutputContract.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 12-14,91,135,150,188,234,274,326
+tests/helpers/croppedPdfFixture.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-205
+packages/pdf-core/nativeTextPage.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-104
+desktop/src/workspace/session/tests/ahead.rs
+  s_b2b50d4f26ba04::t_40550eb51af427 231-313
+desktop/src/viewport/controls.rs
+  s_b2b50d4f26ba04::t_40550eb51af427 2526
+tests/e2e/electron/helpers/viewerCommittedSurfaceContract.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 4
+tests/integration/native/electron/desktopEngineLifecycle.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-220
+desktop/src/workspace/session.rs
+  s_b2b50d4f26ba04::t_40550eb51af427 14-16,1182-1194
+packages/i18n-app/messages/it.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1416,1946-1949,2408
+tests/e2e/electron/helpers/fixtures.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 26-27
+tests/fixtures/release/roundtrip/legacyWriter.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 11
+tests/integration/native/desktopImageCombineEngine.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 12-13,293,295,337,339-340,342,370-372,388,402,457,509,511-512,525,532,555,568,614,625,640-642,677
+packages/i18n-app/messages/es.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1414,1937-1940,2401
+desktop/src/viewport/export.rs
+  s_b2b50d4f26ba04::t_40550eb51af427 1196,1218-1221,1224,1884-1925
+tests/fixtures/release/roundtrip/hooks.mjs
+  s_b2b50d4f26ba04::t_40550eb51af427 2
+tests/integration/native/desktopPdfLargeFileEngine.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 12,15-16,163,185,208,210,214,232,234,245,247,254-258,264-268,272-273,278,281-282,296,306,354,362
+tests/integration/native/electron/ocrRasterCutoverHiddenElectron.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 21,27
+tests/e2e/electron/scan-cleanup/scanCleanupLowDpiLargePage.e2e.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 9
+packages/i18n-app/messages/de.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1426,1961-1964,2429
+desktop/src/viewport/controls/view.rs
+  s_b2b50d4f26ba04::t_40550eb51af427 59,2794-2796,2831,2842-2865,3056,3087,3190,3256
+desktop/scripts/make-scan-witnesses.mjs
+  s_b2b50d4f26ba04::t_40550eb51af427 31
+tests/integration/native/electron/nativePdfSearch.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1
+tests/integration/native/desktopRasterExportEngine.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 8,84,117,166,199,211,239,259,297,339,368,394,412,438,454
+tests/helpers/nonEmbeddedCjkSearchFixture.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-77
+tests/integration/native/electron/engineExecutableResolution.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-47
+desktop/scripts/old-reader/generated/app.mjs
+  s_b2b50d4f26ba04::t_40550eb51af427 1-1929
+scripts/diagnostics/scan-cleanup-preview-harness.mjs
+  s_b2b50d4f26ba04::t_40550eb51af427 905,932
+desktop/src/viewport/controls/settings_page.rs
+  s_b2b50d4f26ba04::t_40550eb51af427 3078-3082
+desktop/src/viewport/controls/output.rs
+  s_b2b50d4f26ba04::t_40550eb51af427 3,501-512,533-537,634,2144-2182
+tests/e2e/electron/helpers/electronApiHelpers.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 7,12,149
+tests/integration/native/electron/windowsAtomicPdfPublicationHarnessMain.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-91
+tests/integration/native/nativePdfSave.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 2,10-11,34-35,59,82,101,104
+scripts/lib/evbEngineBinary.mjs
+  s_b2b50d4f26ba04::t_40550eb51af427 1-56
+desktop/src/viewport.rs
+  s_b2b50d4f26ba04::t_40550eb51af427 2778-2779,2781-2784,2796
+tests/integration/native/electron/hold-file-handle.ps1
+  s_b2b50d4f26ba04::t_40550eb51af427 1-64
+desktop/src/viewport/bookmarks.rs
+  s_b2b50d4f26ba04::t_40550eb51af427 4278-4287
+tests/integration/native/electron/printRasterFallbackHarness.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-401
+desktop/src/workspace/window.rs
+  s_b2b50d4f26ba04::t_40550eb51af427 370-371,1887-1905
+packages/pdf-core/pageText.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-13
+desktop/src/workspace/recent.rs
+  s_b2b50d4f26ba04::t_40550eb51af427 15,57-67,74,93-96,156-157,215,254,258,260,266-328,368,429-431,459-490,583,586-597,641-643,661,671,675-748
+tests/integration/native/nativePlacedImageLifecycle.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 30,161,178
+electron/features/search/pdfTextExtraction.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 8-9,21-22,60,83-85
+tests/integration/native/electron/pageOutputWithoutPoppler.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-230
+.dependency-cruiser.cjs
+  s_b2b50d4f26ba04::t_40550eb51af427 74-75
+tests/e2e/electron/viewer/viewerSmoke.e2e.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 25
+desktop/src/workspace/session/history.rs
+  ai_agent 4-6,8-15,24-26,38-39,77-81,93-94,157-175,189,208-211,224,235,342-391
+tests/integration/native/nativePdfText.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 9-11,81,148,222,229,360
+.oxlintrc.json
+  s_b2b50d4f26ba04::t_40550eb51af427 16
+desktop/src/workspace/actions.rs
+  s_b2b50d4f26ba04::t_40550eb51af427 5,18-19,35,57-62
+electron/features/search/pdfPageTexts.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 14
+tests/integration/native/pdfPageCountParity.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 5-7,110
+desktop/scripts/old-reader/register.mjs
+  s_b2b50d4f26ba04::t_40550eb51af427 1
+tests/integration/native/electron/pdfOptimization.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-361
+tests/integration/native/electron/windowsAtomicPdfPublicationHarness.cjs
+  s_b2b50d4f26ba04::t_40550eb51af427 38
+tests/integration/native/ocrTextLayerReaders.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 12-13,16,214,235
+electron/features/search/public.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 12
+tests/helpers/ocrOutputFixtures.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 4-5
+tests/integration/native/electron/desktopDjvuRead.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-488
+tests/integration/native/electron/printRasterFallbackHiddenElectron.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 20-21
+tests/integration/native/desktopPdfEngineOperations.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 25-26,147,156,172,181,195,208,219,241,253,265,277,286,296,304,493,515,581,596,601,658,676,703,713,742,754,772,800
+desktop/src/viewport/tab.rs
+  s_b2b50d4f26ba04::t_40550eb51af427 4163
+scripts/test-ocr-quality-corpus.mjs
+  s_b2b50d4f26ba04::t_40550eb51af427 26
+tests/integration/native/popplerUserUnitCropBoxGeometry.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-2,5,8-10,28,51,108
+tests/integration/native/desktopPdfStructureContract.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 6-8,113,119,128,139,157,176,183,203,235,261
+tests/integration/native/electron/optimizePdfRasterCutoverHiddenElectron.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 16-17
+packages/i18n-app/messages/fr.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1421,1954-1957,2428
+electron/features/search/searchIndex.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 22
+tests/integration/native/nativeBookmarkContinuation.test.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 26,89,107
+packages/i18n-app/messages/en.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1403,1920-1923,2377
+tests/fixtures/release/roundtrip/legacyReader.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 37,44
+tests/helpers/fixtureFonts.ts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-16
+desktop/src/viewport/results.rs
+  s_b2b50d4f26ba04::t_40550eb51af427 925-939
+desktop/scripts/old-reader/generated/app.d.mts
+  s_b2b50d4f26ba04::t_40550eb51af427 1-58
+scripts/release/roundtrip/README.md
+  s_b2b50d4f26ba04::t_40550eb51af427 14
+.github/workflows/offload.yml
+  s_b2b50d4f26ba04::t_40550eb51af427 724
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "2264b9cefc21043e3f487f4b59a4e265b1e0e6e9",
+  "prompts": {},
+  "sessions": {
+    "s_b2b50d4f26ba04": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4c911bb5-c888-4466-9077-357cc9ae6b38",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
