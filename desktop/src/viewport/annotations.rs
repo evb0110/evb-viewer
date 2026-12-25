@@ -33,6 +33,27 @@ pub(super) use settling::Settling;
 
 /// A press that moves less is a click.
 pub(super) const DRAG_START: f32 = 6.;
+const CARRY_EDGE: f64 = 40.;
+const CARRY_STEP: f64 = 6.;
+const CARRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// Edge scrolling belongs to the one current carry, never the wheel stream.
+pub(super) struct CarryScroll {
+    position: Point<Pixels>,
+    shift: bool,
+    _task: gpui::Task<()>,
+}
+
+fn carry_edge_delta(pointer: f64, start: f64, end: f64, page_start: f64, page_end: f64) -> f64 {
+    let zone = CARRY_EDGE.min((end - start) * 0.5);
+    if pointer < start + zone {
+        -CARRY_STEP.min((start - page_start).max(0.))
+    } else if pointer > end - zone {
+        CARRY_STEP.min((page_end - end).max(0.))
+    } else {
+        0.
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Grip {
@@ -400,6 +421,7 @@ impl Viewer {
             }
             _ => CursorStyle::ClosedHand,
         };
+        self.editor.carry_scroll = None;
         self.editor.carry = Some(Carry {
             id: entity.identity.id.clone(),
             page_index,
@@ -432,6 +454,7 @@ impl Viewer {
             return;
         };
         let at = marker_point(doc.pages[note.page() - 1], pdf);
+        self.editor.carry_scroll = None;
         self.editor.carry = Some(Carry {
             id: note.id().to_owned(),
             page_index: note.annotation().page_index,
@@ -558,6 +581,7 @@ impl Viewer {
         }
         if movable || is_note {
             self.document.as_mut().unwrap().text.clear();
+            self.editor.carry_scroll = None;
             self.editor.carry = Some(Carry {
                 id,
                 page_index,
@@ -578,6 +602,26 @@ impl Viewer {
 
     /// Follows a carry with the pointer, within its page.
     pub(super) fn carry_to(&mut self, position: Point<Pixels>, shift: bool) -> bool {
+        let Some(number) = self
+            .editor
+            .carry
+            .as_ref()
+            .map(|carry| carry.page_index as usize + 1)
+        else {
+            return false;
+        };
+        // Pointer delivery can precede the canvas repaint after a scroll.
+        // Use the current geometry for both timer and ordinary input.
+        let pdf = if let Some(geometry) = &self.geometry {
+            self.placements(&self.place(geometry, self.scale_factor), self.scale_factor)
+                .into_iter()
+                .find(|place| place.number == number)
+                .map(|place| place.pdf_point(position))
+        } else {
+            self.document
+                .as_ref()
+                .and_then(|doc| doc.text.pdf_point_on(number, position))
+        };
         let Some(carry) = self.editor.carry.as_mut() else {
             return false;
         };
@@ -601,10 +645,7 @@ impl Viewer {
             return false;
         };
         // Off the page the pointer still carries; the move stays on the page.
-        if let Some(pdf) = doc
-            .text
-            .pdf_point_on(carry.page_index as usize + 1, position)
-        {
+        if let Some(pdf) = pdf {
             carry.last = marker_point(page, pdf);
             carry.shift = shift;
             if carry.grip == Grip::Move
@@ -628,8 +669,116 @@ impl Viewer {
         true
     }
 
+    /// Only scroll toward a part of the *carried page* beyond the measured pane.
+    fn carry_scroll_delta(&self, position: Point<Pixels>) -> (f64, f64) {
+        let Some(carry) = self
+            .editor
+            .carry
+            .as_ref()
+            .filter(|carry| carry.press.is_none() && carry.movable && carry.grip == Grip::Move)
+        else {
+            return (0., 0.);
+        };
+        let Some(geometry) = &self.geometry else {
+            return (0., 0.);
+        };
+        let Some(place) = self
+            .placements(&self.place(geometry, self.scale_factor), self.scale_factor)
+            .into_iter()
+            .find(|place| place.number == carry.page_index as usize + 1)
+        else {
+            return (0., 0.);
+        };
+        let f = |x: Pixels| f64::from(f32::from(x));
+        let (x, y) = (f64::from(self.origin.0), f64::from(self.origin.1));
+        let right = x + self.viewport.0;
+        let bottom = y + self.viewport.1;
+        let dx = carry_edge_delta(
+            f(position.x),
+            x,
+            right,
+            f(place.bounds.origin.x),
+            f(place.bounds.bottom_right().x),
+        );
+        let mut dy = carry_edge_delta(
+            f(position.y),
+            y,
+            bottom,
+            f(place.bounds.origin.y),
+            f(place.bounds.bottom_right().y),
+        );
+        // The ordinary scroll path turns paged rows at their ends. A carry
+        // may reveal only its own page, so don't submit a row-turn packet.
+        if !self.continuous {
+            let max = (geometry.content_height - geometry.viewport_height).max(0.);
+            if (dy > 0. && self.scroll.top >= max) || (dy < 0. && self.scroll.top <= 0.) {
+                dy = 0.;
+            }
+        }
+        (dx, dy)
+    }
+
+    pub(super) fn sync_carry_scroll(
+        &mut self,
+        position: Point<Pixels>,
+        shift: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.carry_scroll_delta(position) == (0., 0.) {
+            self.editor.carry_scroll = None;
+            return;
+        }
+        if let Some(scroll) = self.editor.carry_scroll.as_mut() {
+            scroll.position = position;
+            scroll.shift = shift;
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(CARRY_INTERVAL).await;
+                if !this
+                    .update(cx, |viewer, cx| viewer.tick_carry_scroll(cx))
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        });
+        self.editor.carry_scroll = Some(CarryScroll {
+            position,
+            shift,
+            _task: task,
+        });
+    }
+
+    pub(super) fn tick_carry_scroll(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((position, shift)) = self
+            .editor
+            .carry_scroll
+            .as_ref()
+            .map(|scroll| (scroll.position, scroll.shift))
+        else {
+            return false;
+        };
+        let (dx, dy) = self.carry_scroll_delta(position);
+        if (dx, dy) == (0., 0.) {
+            self.editor.carry_scroll = None;
+            return false;
+        }
+        let before = self.scroll;
+        self.scroll_by(dx, dy);
+        if self.scroll == before {
+            self.editor.carry_scroll = None;
+            return false;
+        }
+        self.carry_to(position, shift);
+        cx.notify();
+        true
+    }
+
     /// Remove the transient display edit both on drop and on cancellation.
     pub(super) fn take_carry(&mut self) -> Option<Carry> {
+        self.editor.carry_scroll = None;
         let carry = self.editor.carry.take()?;
         if carry.press.is_none()
             && carry.inline.is_none()
