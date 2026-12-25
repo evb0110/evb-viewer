@@ -16,6 +16,7 @@ mod annotations;
 mod annotations_panel;
 mod bookmarks;
 mod capture;
+mod changed;
 pub(crate) mod chrome;
 mod comments;
 mod context_menu;
@@ -2994,7 +2995,7 @@ impl Viewer {
     }
 
     /// Fits the pages to `viewport`. The top edge keeps what it shows.
-    fn fit(&mut self, viewport: (f64, f64), scale_factor: f32) -> Arc<Geometry> {
+    fn fit(&mut self, viewport: (f64, f64), scale_factor: f32, cx: &gpui::App) -> Arc<Geometry> {
         let first_layout = self.geometry.is_none();
         if first_layout {
             let same_area = viewport == self.viewport;
@@ -3031,6 +3032,7 @@ impl Viewer {
                 self.rested = false;
             }
         }
+        self.show_changed_places(cx);
         let geometry = self.layout(viewport, scale_factor);
         self.scroll = geometry.settled(self.scroll);
         if first_layout {
@@ -3065,8 +3067,10 @@ impl Viewer {
         // The sums are of 32-bit floats: less than a hundredth of a pixel is the same size.
         let near = |a: f64, b: f64| (a - b).abs() < 0.01;
         let same = near(area.0, self.viewport.0) && near(area.1, self.viewport.1);
-        if area.0 > 0.0 && area.1 > 0.0 && !same {
-            self.geometry = Some(self.fit(area, window.scale_factor()));
+        // Pages read again after an Undo can lie elsewhere, and the toolbar names the page gone to.
+        let moves = self.changed_places_ready();
+        if area.0 > 0.0 && area.1 > 0.0 && (!same || moves) {
+            self.geometry = Some(self.fit(area, window.scale_factor(), cx));
         } else if self.continuous
             && let Some(geometry) = &self.geometry
         {
@@ -3107,7 +3111,7 @@ impl Viewer {
             return Frame::default();
         }
         self.sync_whiteboard_flow(cx);
-        let geometry = self.fit(viewport, scale_factor);
+        let geometry = self.fit(viewport, scale_factor, cx);
         let now = cx.background_executor().now();
         let driven = self.dragging_pages() || self.motion().moving;
         let (top, height) = if self.continuous {

@@ -221,6 +221,18 @@ impl AnnotationCommand {
 }
 
 impl AnnotationCommand {
+    /// The changed annotations as an Undo or Redo leaves them, one it removes as it was.
+    pub fn outcome(&self, undo: bool) -> impl Iterator<Item = &Entity> {
+        self.changes.iter().filter_map(move |change| {
+            let (from, to) = if undo {
+                (&change.after, &change.before)
+            } else {
+                (&change.before, &change.after)
+            };
+            to.as_ref().or(from.as_ref())
+        })
+    }
+
     /// Names the image object the file has of a picture instead of holding the bytes it was placed with.
     pub fn refer_to(&mut self, images: &HashMap<String, Value>) {
         for change in &mut self.changes {

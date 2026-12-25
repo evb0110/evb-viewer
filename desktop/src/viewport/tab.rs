@@ -447,6 +447,9 @@ pub(super) struct Tab {
     pub history: History,
     pending_view: Option<ViewState>,
     pub(super) whiteboard_append: Option<(u64, u32)>,
+    /// What the reader's last Undo or Redo changed, until this view shows that generation of the bytes
+    /// and has gone there.
+    pub(super) changed_places: Option<(u64, Vec<crate::pilot_edit::Place>)>,
     pending_note: Option<NoteDraft>,
     /// The anchor the first layout of an opened document scrolls to.
     pub anchor: Option<Anchor>,
@@ -787,6 +790,7 @@ impl Viewer {
     pub(super) fn set_owner(&mut self, shared: Entity<SharedDocument>) {
         if self.tab.shared.as_ref().map(|owner| owner.entity_id()) != Some(shared.entity_id()) {
             self.tab.whiteboard_append = None;
+            self.tab.changed_places = None;
         }
         self.tab.shared = Some(shared);
     }
@@ -1677,6 +1681,7 @@ impl Viewer {
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
         self.tab.whiteboard_append = None;
+        self.tab.changed_places = None;
         self.controls.mark_menu_stale();
         if !std::mem::take(&mut self.tab.attached) {
             return;
@@ -1894,13 +1899,18 @@ impl Viewer {
 
     /// A link's destination: an explicit jump that Back returns from (AT02).
     pub(super) fn follow_link(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.explicit_jump(page, cx);
+        cx.notify();
+    }
+
+    /// A jump to the top of `page` that Back returns from.
+    pub(super) fn explicit_jump(&mut self, page: usize, cx: &gpui::App) {
         if let Some(key) = self.history_key(cx) {
             let live = self.live_anchor();
             let rows = self.navigation_rows();
             self.tab.history.explicit_jump(key, live, rows);
         }
         self.jump(page);
-        cx.notify();
     }
 
     /// Opens the sidebar on the Search tab with its query focused and selected (Ctrl+F).

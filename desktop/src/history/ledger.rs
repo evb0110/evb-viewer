@@ -151,7 +151,7 @@ impl<C> Ledger<C> {
         self.entries.iter().map(|entry| &entry.command)
     }
 
-    pub fn commands_mut(&mut self) -> impl Iterator<Item = &mut C> {
+    pub fn commands_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut C> {
         self.entries.iter_mut().map(|entry| &mut entry.command)
     }
 

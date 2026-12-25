@@ -199,6 +199,54 @@ impl PageMap {
             .map(|(index, _)| index as u32)
     }
 
+    /// The result pages that show what the map did, ascending: those added, drawn anew or moved. Where it
+    /// only removed pages, those now standing in their places.
+    pub fn outcome(&self) -> Vec<u32> {
+        // The longest run of pages still in their old order did not move: `ends[n]` is where the run of
+        // length `n + 1` with the lowest last page ends, and `before` links each run backwards.
+        let source = |index: usize| match self.pages[index] {
+            Slot::From(page) => Some(page),
+            Slot::Inserted => None,
+        };
+        let mut ends: Vec<usize> = Vec::new();
+        let mut before = vec![None; self.pages.len()];
+        for index in 0..self.pages.len() {
+            let Some(page) = source(index) else { continue };
+            let length = ends.partition_point(|&end| source(end) < Some(page));
+            before[index] = length.checked_sub(1).map(|shorter| ends[shorter]);
+            if length == ends.len() {
+                ends.push(index);
+            } else {
+                ends[length] = index;
+            }
+        }
+        let mut stayed = vec![false; self.pages.len()];
+        let mut last = ends.last().copied();
+        while let Some(index) = last {
+            stayed[index] = true;
+            last = before[index];
+        }
+        let shown: Vec<u32> = (0u32..)
+            .zip(&stayed)
+            .filter(|(page, stayed)| !**stayed || self.redrawn(*page))
+            .map(|(page, _)| page)
+            .collect();
+        if !shown.is_empty() {
+            return shown;
+        }
+        let mut places = Vec::new();
+        let mut kept = 0;
+        for page in 0..self.previous {
+            if self.pages.get(kept as usize) == Some(&Slot::From(page)) {
+                kept += 1;
+            } else {
+                places.push(kept.min(self.next_count().saturating_sub(1)));
+            }
+        }
+        places.dedup();
+        places
+    }
+
     /// `invertPageIdentityDelta`: the map Undo applies. A page the operation removed comes back as a
     /// page with no source in the result.
     pub fn invert(&self) -> Self {
@@ -257,6 +305,25 @@ impl PageMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_outcome_names_the_pages_that_show_a_change() {
+        let removed = PageMap::delete(6, &[2, 3]).unwrap();
+        assert_eq!(removed.outcome(), [2], "the page now in their place");
+        assert_eq!(
+            removed.invert().outcome(),
+            [2, 3],
+            "the pages that are back"
+        );
+        let last = PageMap::delete(6, &[5]).unwrap();
+        assert_eq!(last.outcome(), [4], "the new last page");
+        let moved = PageMap::move_pages(100, &[2], 90).unwrap();
+        assert_eq!(moved.outcome(), [89], "not the pages that only moved up");
+        assert_eq!(moved.invert().outcome(), [2]);
+        assert_eq!(PageMap::touch(6, &[1, 4]).unwrap().outcome(), [1, 4]);
+        assert_eq!(PageMap::insert(6, 3, 2).unwrap().outcome(), [3, 4]);
+        assert!(PageMap::identity(6).outcome().is_empty());
+    }
 
     fn sources(map: &PageMap) -> Vec<Option<u32>> {
         map.slots()

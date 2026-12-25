@@ -710,13 +710,15 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.history_stopping_ocr(redo, None, cx);
+        self.step_history(redo, true, None, cx);
     }
 
-    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`.
-    pub(super) fn history_stopping_ocr(
+    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`. `shown`: the reader asked
+    /// for it here, so this view goes to what it changed.
+    pub(super) fn step_history(
         &mut self,
         redo: bool,
+        shown: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
@@ -737,18 +739,30 @@ impl Viewer {
             (shared.has_open_note(), shared.has_open_picture())
         });
         use crate::pilot_edit::Step;
+        let places = edits.next_places(direction);
         match edits.begin_step(direction, note_open || picture_open) {
             Ok(Step::Done(true)) => {
                 self.drop_missing(&edits);
                 self.commit_edits(edits, cx);
                 self.stepped(redo, cx);
+                if shown {
+                    self.tab.changed_places = Some((self.shown_generation(), places));
+                    self.show_changed_places(cx);
+                }
             }
             Ok(Step::Done(false)) => self.editor.feedback_key(""),
             // Nothing ran yet: the answer asks for the step again.
             Ok(Step::File(ticket)) if self.ocr_reading(cx) && self.ocr_now(cx) != stops => {
-                self.ask_after_ocr(AfterOcr::Step { redo, ticket }, cx);
+                self.ask_after_ocr(
+                    AfterOcr::Step {
+                        redo,
+                        shown,
+                        ticket,
+                    },
+                    cx,
+                );
             }
-            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, stops, cx),
+            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, shown, stops, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {
                 self.editor.feedback_key("errors.annotation.finishPicture");
             }
@@ -763,6 +777,7 @@ impl Viewer {
         &mut self,
         ticket: StepTicket,
         redo: bool,
+        shown: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
@@ -789,7 +804,13 @@ impl Viewer {
                 }
                 match result {
                     Ok(()) => {
+                        let generation = shared.read(cx).generation;
                         if let Some(edits) = shared.read(cx).edits.clone() {
+                            if shown {
+                                // This view reads the new bytes first.
+                                viewer.tab.changed_places =
+                                    Some((generation, edits.stepped_places()));
+                            }
                             viewer.drop_missing(&edits);
                             viewer.rested = false;
                             if let Some(document) = &mut viewer.document {
