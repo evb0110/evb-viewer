@@ -42,18 +42,12 @@ pub(in crate::viewport) struct CombineFile {
     pub is_image: bool,
 }
 
-/// A combined PDF waiting to open, be saved via Save As, or be discarded.
-pub(in crate::viewport) struct PendingCombine {
+/// A generated PDF ready to open.
+pub(in crate::viewport) struct CombinedResult {
     edits: PilotEdit,
     name: PathBuf,
     pages: u64,
     source_text_not_preserved: bool,
-}
-
-impl PendingCombine {
-    fn retire(self) {
-        let _ = self.edits.retire(true);
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,9 +64,6 @@ pub(in crate::viewport) struct CombinePage {
     match_widths: bool,
     /// The active run: `(stop, processed, total)`.
     running: Option<(Stop, u32, u32)>,
-    /// A finished combined PDF that could not be opened yet (Retry / Save As / Discard).
-    pending: Option<PendingCombine>,
-    saving_pending: bool,
     /// Selected row index for keyboard reordering (`Alt+Up`/`Alt+Down`) and removal (`Delete`).
     selected: Option<usize>,
     /// Pointer drag-to-reorder source index.
@@ -90,15 +81,12 @@ pub(in crate::viewport) struct CombinePage {
 impl Drop for CombinePage {
     fn drop(&mut self) {
         self.stop();
-        if let Some(pending) = self.pending.take() {
-            pending.retire();
-        }
     }
 }
 
 enum Ran {
     Progress(u32, u32),
-    Done(Box<Result<PendingCombine, Option<Error>>>),
+    Done(Box<Result<CombinedResult, Option<Error>>>),
 }
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -138,8 +126,6 @@ impl CombinePage {
             next_id: 1,
             match_widths: true,
             running: None,
-            pending: None,
-            saving_pending: false,
             selected: None,
             drag_from: None,
             announcement: None,
@@ -159,7 +145,7 @@ impl CombinePage {
     }
 
     pub(in crate::viewport) fn is_busy(&self) -> bool {
-        self.running.is_some() || self.pending.is_some() || self.saving_pending
+        self.is_running()
     }
 
     pub(in crate::viewport) fn stop(&self) {
@@ -264,15 +250,6 @@ impl CombinePage {
                 .replace("{total}", &self.files.len().to_string()),
         );
         true
-    }
-
-    pub(super) fn discard_pending(&mut self) {
-        if self.running.is_some() || self.saving_pending {
-            return;
-        }
-        if let Some(pending) = self.pending.take() {
-            pending.retire();
-        }
     }
 
     #[cfg(test)]
@@ -494,12 +471,7 @@ impl Viewer {
 
     fn combine_run(&mut self, cx: &mut Context<Self>) {
         if let Some(page) = self.controls.combine_page.as_mut() {
-            if page.is_running() || page.saving_pending {
-                return;
-            }
-            // Retry opening an already-built pending combined PDF without re-combining.
-            if let Some(pending) = page.pending.take() {
-                self.open_combined_result(pending, cx);
+            if page.is_running() {
                 return;
             }
             if page.files.is_empty() {
@@ -559,7 +531,7 @@ impl Viewer {
                         let _ = edits.retire(true);
                         return Err(None);
                     }
-                    Ok(PendingCombine {
+                    Ok(CombinedResult {
                         edits,
                         name,
                         pages,
@@ -582,7 +554,7 @@ impl Viewer {
         cx.notify();
     }
 
-    fn open_combined_result(&mut self, pending: PendingCombine, cx: &mut Context<Self>) {
+    fn open_combined_result(&mut self, pending: CombinedResult, cx: &mut Context<Self>) {
         self.record(json!({
             "event": "combined",
             "pages": pending.pages,
@@ -599,82 +571,6 @@ impl Viewer {
             source_text_not_preserved: pending.source_text_not_preserved,
         });
         cx.notify();
-    }
-
-    fn combine_save_pending_as(&mut self, cx: &mut Context<Self>) {
-        let (lease, suggested_name) = {
-            let Some(page) = self.controls.combine_page.as_mut() else {
-                return;
-            };
-            if page.is_running() || page.saving_pending {
-                return;
-            }
-            let Some(pending) = page.pending.as_ref() else {
-                return;
-            };
-            let Some(lease) = pending.edits.working() else {
-                page.set_notice(text(cx, "errors.file.save"), true);
-                cx.notify();
-                return;
-            };
-            page.saving_pending = true;
-            let file_name = pending
-                .name
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "combined.pdf".to_owned());
-            (lease, file_name)
-        };
-        let dir = dirs::document_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let response = cx.prompt_for_new_path(&dir, Some(&suggested_name));
-        self.controls.set_picker(true);
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let outcome = response.await;
-            let _ = this.update(cx, |viewer, cx| {
-                viewer.controls.set_picker(false);
-                if let Some(page) = viewer.controls.combine_page.as_mut() {
-                    page.saving_pending = false;
-                }
-                match outcome {
-                    Ok(Ok(Some(dest))) => match std::fs::copy(&lease.path, &dest) {
-                        Ok(_) => {
-                            if let Some(page) = viewer.controls.combine_page.as_mut() {
-                                page.discard_pending();
-                            }
-                        }
-                        Err(error) => {
-                            let detail = format!("{}: {error}", dest.display());
-                            crate::app_log::error(&format!("cannot save combined PDF: {detail}"));
-                            let err = text(cx, "errors.file.save");
-                            if let Some(page) = viewer.controls.combine_page.as_mut() {
-                                page.set_notice_with_detail(err, Some(detail), true);
-                            }
-                        }
-                    },
-                    Ok(Ok(None)) => {}
-                    Ok(Err(error)) => {
-                        let detail = error.to_string();
-                        crate::app_log::error(&format!("combine save dialog failed: {detail}"));
-                        let err = text(cx, "errors.file.save");
-                        if let Some(page) = viewer.controls.combine_page.as_mut() {
-                            page.set_notice_with_detail(err, Some(detail), true);
-                        }
-                    }
-                    Err(_) => {
-                        let err = text(cx, "errors.file.save");
-                        if let Some(page) = viewer.controls.combine_page.as_mut() {
-                            page.set_notice(err, true);
-                        }
-                    }
-                }
-                drop(lease);
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn combine_event(&mut self, event: Ran, cx: &mut Context<Self>) {
@@ -763,7 +659,6 @@ impl Viewer {
         let has_files = !page.files.is_empty();
         let locked = page.is_busy();
         let running = page.is_running();
-        let has_pending = page.pending.is_some();
         let divider = theme.border.opacity(0.6);
         let dropzone_bg = if active.dark {
             theme.elevated.blend(theme.primary.opacity(0.08))
@@ -971,7 +866,6 @@ impl Viewer {
             let small_btn = |id: &'static str,
                              icon: &'static str,
                              label: String,
-                             outlined: bool,
                              enabled: bool| {
                 let mut b = div()
                     .id(id)
@@ -985,11 +879,7 @@ impl Viewer {
                     .py(px(tokens::SPACE_SM * scale))
                     .rounded(px(tokens::CONTROL_RADIUS))
                     .border_1()
-                    .border_color(if outlined {
-                        theme.border
-                    } else {
-                        gpui::transparent_black()
-                    })
+                    .border_color(gpui::transparent_black())
                     .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                     .text_color(theme.text)
                     .children(icon_svg(icon, 13.5 * scale, theme.muted))
@@ -1012,41 +902,10 @@ impl Viewer {
                 .flex_wrap()
                 .items_center()
                 .gap(px(tokens::SPACE_SM * scale));
-            if has_pending && !running {
-                let save_as = small_btn(
-                    "combine-save-pending",
-                    "ph:floppy-disk",
-                    t("toolbar.saveAs"),
-                    true,
-                    !page.saving_pending,
-                )
-                .when(!page.saving_pending, |b| {
-                    b.on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                        viewer.combine_save_pending_as(cx);
-                    }))
-                });
-                let discard = small_btn(
-                    "combine-discard-pending",
-                    "ph:x-circle",
-                    t("combinePdf.discardPending"),
-                    false,
-                    !page.saving_pending,
-                )
-                .when(!page.saving_pending, |b| {
-                    b.on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                        if let Some(page) = viewer.controls.combine_page.as_mut() {
-                            page.discard_pending();
-                            cx.notify();
-                        }
-                    }))
-                });
-                header_actions = header_actions.child(save_as).child(discard);
-            }
             let clear_btn = small_btn(
                 "combine-clear",
                 "ph:trash",
                 t("combinePdf.clear"),
-                false,
                 !locked,
             )
             .debug_selector(|| "combine-clear".into())
@@ -1456,11 +1315,9 @@ impl Viewer {
                         }),
                 );
 
-            // Footer: output hint + Cancel (when running) + Primary Combine / Retry action.
+            // Footer: output hint + Cancel (when running) + Primary Combine action.
             let primary_label = if running {
                 t("combinePdf.combining")
-            } else if has_pending {
-                t("common.retry")
             } else {
                 strings.count("combinePdf.combineCountAction", file_count)
             };
@@ -1483,7 +1340,7 @@ impl Viewer {
                 // `combine-progress` owns the single combining progress mark; keep the disabled button static.
                 .children(icon_svg("ph:stack-plus", 15.0 * scale, primary_fg))
                 .child(primary_label);
-            if running || page.saving_pending {
+            if running {
                 primary_btn = primary_btn
                     .opacity(tokens::OPACITY_DISABLED)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
