@@ -24,6 +24,7 @@
 //! Windows replace journals and backups (`*.evb-atomic-replace.json`,
 //! `*.bak-*`) belong to the durable store (M12) and are never touched here.
 
+use crate::version::ReleaseTag;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::{
@@ -66,6 +67,15 @@ pub fn normalize_version(version: &str) -> &str {
 
 fn same_version(left: &str, right: &str) -> bool {
     normalize_version(left) == normalize_version(right)
+}
+
+/// The pending version is older than the running one, so its installer can no
+/// longer matter. Versions that cannot be compared are not outdated.
+fn outdated(marker: &LegacyMarker, current_version: &str) -> bool {
+    let parse = |version| ReleaseTag::parse_version(normalize_version(version));
+    parse(&marker.pending_version)
+        .zip(parse(current_version))
+        .is_some_and(|(pending, current)| pending < current)
 }
 
 /// The Electron marker. Numbers stay JavaScript numbers so a marker the old
@@ -427,6 +437,23 @@ impl HealthStore {
         self.remove(&self.legacy_marker_path())
     }
 
+    /// Removes a marker for a version older than the running one, which was
+    /// installed some other way. Returns the marker it removed. Call only while
+    /// no installer handoff can run.
+    pub fn remove_outdated(
+        &self,
+        current_version: &str,
+    ) -> Result<Option<LegacyMarker>, HealthError> {
+        let _guard = self.guard();
+        let marker = self
+            .read_legacy()
+            .filter(|marker| outdated(marker, current_version));
+        if marker.is_some() {
+            self.remove(&self.legacy_marker_path())?;
+        }
+        Ok(marker)
+    }
+
     /// The installer may still be replacing the old version that is starting
     /// now. `installer_running` is the platform probe (ShipIt, the macOS
     /// helper or the Windows launcher). It runs only when the marker names
@@ -461,14 +488,15 @@ impl HealthStore {
     }
 
     /// Counts this process start. Call once, early, before any UI and after
-    /// [`Self::pending_install_handoff`]. Removes temporary files an
-    /// interrupted write left behind.
+    /// [`Self::pending_install_handoff`]. An outdated marker says nothing about
+    /// this start and is not counted. Removes temporary files an interrupted
+    /// write left behind.
     pub fn record_startup(&self, current_version: &str) -> Result<Startup, HealthError> {
         let _guard = self.guard();
         self.remove_interrupted_writes();
 
         let legacy = match self.read_legacy() {
-            Some(marker) => {
+            Some(marker) if !outdated(&marker, current_version) => {
                 let marker = LegacyMarker {
                     startup_attempts: marker.startup_attempts + 1.0,
                     ..marker
@@ -479,7 +507,7 @@ impl HealthStore {
                     marker,
                 })
             }
-            None => None,
+            _ => None,
         };
 
         let mut stored = self.candidate_for(current_version);

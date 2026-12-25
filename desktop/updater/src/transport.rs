@@ -127,6 +127,19 @@ impl Transport {
         Self { agent }
     }
 
+    /// The same routes and trust with connections of its own.
+    pub fn reconnected(&self) -> Self {
+        Self {
+            agent: ureq::Agent::new_with_config(self.agent.config().clone()),
+        }
+    }
+
+    /// Ends every running and later request, also one that waits for a
+    /// server which has stopped sending.
+    pub fn close(&self) {
+        self.agent.clone().shutdown();
+    }
+
     /// GETs at most `limit` bytes. Non-2xx statuses are returned, not raised,
     /// so callers can tell a paused rollout (503) from a broken one.
     pub fn get_bounded(

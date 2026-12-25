@@ -1286,6 +1286,32 @@ fn prepare_image_converts_webp_to_png_and_draft_clamps_clicked_point_inside_page
     );
 }
 
+#[test]
+fn prepare_image_refuses_the_pixel_count_that_save_refuses() {
+    // Only the header says how large the picture is, so nothing of that size is decoded here.
+    let sized = |width: u16, height: u16| {
+        let mut jpeg = exif_oriented_portrait_jpeg(1);
+        let frame = jpeg.windows(2).position(|m| m == [0xFF, 0xC0]).unwrap();
+        jpeg[frame + 5..frame + 7].copy_from_slice(&height.to_be_bytes());
+        jpeg[frame + 7..frame + 9].copy_from_slice(&width.to_be_bytes());
+        super::prepare_image(&jpeg)
+    };
+    let largest = sized(10_000, 8_000).unwrap();
+    assert_eq!(largest.raster["width"], 10_000);
+    assert_eq!(largest.raster["height"], 8_000);
+    let error = sized(10_000, 8_001).err().unwrap();
+    assert_eq!(error.message, "This image is too large to place.");
+
+    // A GIF of 32,768 x 32,768 pixels with one 1 x 1 frame: a few bytes that would unpack to 4 GB.
+    let mut gif = b"GIF89a".to_vec();
+    gif.extend([
+        0x00, 0x80, 0x00, 0x80, 0x80, 0x00, 0x00, 0, 0, 0, 255, 255, 255,
+    ]);
+    gif.extend([0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0, 0x3B]);
+    let error = super::prepare_image(&gif).err().unwrap();
+    assert_eq!(error.message, "This image is too large to place.");
+}
+
 /// The fixture as another program could rewrite it: the same two pages in form, other words on them.
 fn other_program_pdf() -> Vec<u8> {
     let mut bytes = std::fs::read("tests/fixtures/print/marked-two-page.pdf").unwrap();

@@ -526,6 +526,8 @@ fn window_options(
             show: !(cfg!(windows) && matches!(bounds, gpui::WindowBounds::Maximized(_))),
             window_bounds: Some(bounds),
             window_min_size: Some(size(px(MIN_WINDOW_SIZE.0), px(MIN_WINDOW_SIZE.1))),
+            // The desktop entry's name: Linux docks find the icon by it.
+            app_id: Some(crate::version::Identity::THIS_BUILD.package_name().into()),
             ..Default::default()
         },
     )

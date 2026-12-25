@@ -208,10 +208,7 @@ fn main() {
         pause: std::time::Duration::ZERO,
         edits: None,
         // Lanes that cannot pass arguments (the pilot) set the tier this way.
-        memory: std::env::var("EVB_MEMORY_MIB")
-            .ok()
-            .and_then(|mib| mib.parse::<u64>().ok())
-            .map(|mib| mib << 20),
+        memory: ledger::resources::memory_override(),
     };
     let mut window_size = None;
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -224,7 +221,8 @@ fn main() {
             // NSIS passes this to the successor on relaunch. It confers no
             // update authority. A literal path after "--" is still a file.
             Some("--updated")
-                if cfg!(windows) && option_env!("EVB_APP_DISTRIBUTION") == Some("direct") => {}
+                if cfg!(windows) && evb_desktop::version::Identity::THIS_BUILD.updates_itself() => {
+            }
             Some("--log") => options.log = value().map(PathBuf::from),
             Some("--reader-teardown") => {
                 reader_teardown = Some(value().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0));

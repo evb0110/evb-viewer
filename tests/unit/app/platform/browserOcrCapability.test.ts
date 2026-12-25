@@ -74,7 +74,7 @@ describe('OCR request validation parity across desktop, browser and the assistan
         const { validateCreateSearchablePdfPayload } = await import('@electron/features/ocr/contracts');
         const { OCR_PLATFORM_FEATURE } = await import('@contracts/ocrPlatformFeature');
         const { parseAgentOcrRunOptions } = await import('@contracts/agentOcr');
-        const { validateMcpToolArguments } = await import('@electron/features/agent/mcp/mcpToolDefinitions');
+        const { validateMcpToolArguments } = await import('@contracts/mcp/mcpToolDefinitions');
         // The decoder the desktop registrar runs on every ocr:createSearchablePdf invoke.
         const decodeIpcArgs = OCR_PLATFORM_FEATURE.ipcCodecs[OCR_PLATFORM_FEATURE.invokeChannels.createSearchablePdf]!.decodeArgs;
         let requestNumber = 0;
