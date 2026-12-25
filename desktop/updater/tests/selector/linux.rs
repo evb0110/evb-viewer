@@ -1,9 +1,7 @@
 //! The root half of a Linux install against the same private release server.
 //! dpkg and apt are a recording; nothing here runs as root.
 use super::*;
-use evb_updater::linux::{
-    COMMIT, Fields, Installed, Packages, Problem, Reply, Request, Site, serve,
-};
+use evb_updater::linux::{COMMIT, Fields, Installed, Packages, Reply, Request, Site, serve};
 use std::cell::{Cell, RefCell};
 
 const PACKAGE: &str = "evb-viewer-next";
@@ -219,7 +217,7 @@ fn bytes_other_than_the_published_ones_never_reach_dpkg() {
     for bytes in [&changed[..], &longer] {
         let dpkg = Dpkg::new();
         let replies = serve_with(&release, &dpkg, &sent(TAG, bytes, COMMIT));
-        assert_eq!(refusal(&replies).0, Problem::Other);
+        assert_eq!(refusal(&replies).0, Problem::Unverified);
         assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (0, 0));
     }
 }
@@ -227,16 +225,16 @@ fn bytes_other_than_the_published_ones_never_reach_dpkg() {
 #[test]
 fn only_the_selected_release_is_accepted() {
     let release = Release::new(LINUX, TAG);
-    for wanted in [
-        "v0.1.631-nightly.20261220.1",
-        "v0.1.631-nightly.20261221.1",
-        "v0.1.632",
-        "../../etc/passwd",
-        "next-v0.1.631-nightly.20261220.2",
+    for (wanted, problem) in [
+        ("v0.1.631-nightly.20261220.1", Problem::Changed),
+        ("v0.1.631-nightly.20261221.1", Problem::Changed),
+        ("v0.1.632", Problem::Other),
+        ("../../etc/passwd", Problem::Other),
+        ("next-v0.1.631-nightly.20261220.2", Problem::Other),
     ] {
         let dpkg = Dpkg::new();
         let replies = serve_with(&release, &dpkg, &sent(wanted, BYTES, COMMIT));
-        assert_eq!(refusal(&replies).0, Problem::Other, "{wanted}");
+        assert_eq!(refusal(&replies).0, problem, "{wanted}");
         assert_eq!(dpkg.installs.get(), 0);
     }
     landing(&release.server, NEXT, "next-v0.1.631-nightly.20261219.1");
@@ -463,11 +461,16 @@ fn the_waiter_confirms_the_commit_and_keeps_only_a_committed_result() {
     let alone = tempfile::tempdir_in(built.parent().unwrap()).unwrap();
     let helper = alone.path().join("evb-update-helper");
     fs::hard_link(built, &helper).unwrap();
-    for committed in [true, false] {
+    for (committed, tag) in [
+        (true, None),
+        (true, Some("v0.2.0")),
+        (false, Some("v0.2.0")),
+    ] {
         let staging = tempfile::tempdir().unwrap();
         let mut waiter = Command::new(&helper)
             .arg("--relaunch")
             .arg(staging.path())
+            .args(tag)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -486,7 +489,7 @@ fn the_waiter_confirms_the_commit_and_keeps_only_a_committed_result() {
         waiter.wait().unwrap();
         assert_eq!(
             take_result(staging.path()).unwrap(),
-            committed.then_some(Reply::Installed)
+            committed.then(|| (Reply::Installed, tag.and_then(ReleaseTag::parse_tag)))
         );
     }
 }

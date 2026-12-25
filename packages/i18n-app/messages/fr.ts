@@ -2438,6 +2438,28 @@ export default {
             'Un autre programme installe des logiciels en ce moment, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes, ou téléchargez la version et installez-la vous-même.',
         dependenciesMissing:
             'Le système n’a pas pu fournir les paquets nécessaires à cette mise à jour, mais votre version actuelle continue de fonctionner : mettez votre système à jour et réessayez, ou téléchargez la version et installez-la vous-même.',
+        installNeedsAdministrator:
+            'Seul un administrateur peut modifier l’application dans ce dossier, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et placez-la dans le dossier Applications de votre dossier personnel, où elle peut se mettre à jour elle-même.',
+        installNeedsAdministratorWindows:
+            'Seul un administrateur peut modifier cette application, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et installez-la uniquement pour vous.',
+        installMisplaced:
+            'L’application ne peut pas se mettre à jour depuis son emplacement actuel, mais votre version actuelle continue de fonctionner : quittez-la, déplacez-la dans le dossier Applications et ouvrez-la depuis ce dossier.',
+        installUpdateFolder:
+            'EVB Viewer ne peut pas écrire dans le dossier où il conserve les mises à jour, mais votre version actuelle continue de fonctionner : demandez à un administrateur de vous donner accès à ce dossier, ou téléchargez la nouvelle version et installez-la vous-même.',
+        installStillRunning:
+            'L’application n’était pas complètement fermée, la mise à jour n’a donc pas été installée, mais votre version actuelle continue de fonctionner : réessayez, et redémarrez votre ordinateur si cela se reproduit.',
+        installUnverified:
+            'La mise à jour n’a pas pu être vérifiée et n’a donc pas été installée, mais votre version actuelle continue de fonctionner : recherchez à nouveau les mises à jour.',
+        installChanged:
+            'Une autre version a été publiée ou installée entre-temps, mais votre version actuelle continue de fonctionner : recherchez à nouveau les mises à jour.',
+        installDidNotStart:
+            'La nouvelle version n’a pas démarré, mais votre version actuelle continue de fonctionner : redémarrez votre ordinateur, puis recherchez à nouveau les mises à jour.',
+        installInterrupted:
+            'Une mise à jour précédente n’est pas terminée, mais votre version actuelle continue de fonctionner : quittez l’application, rouvrez-la et recherchez les mises à jour.',
+        installRestartComputer:
+            'La mise à jour ne sera complète qu’après un redémarrage : redémarrez votre ordinateur, puis rouvrez l’application.',
+        installSuppressed:
+            'Cette version n’a pas pu être installée après plusieurs tentatives, mais votre version actuelle continue de fonctionner : attendez la prochaine version.',
         installPreparationFailed: 'La mise à jour n’a pas pu être préparée pour l’installation. Réessayez plus tard.',
         storeUpdates: 'Les mises à jour de cette version sont fournies par Microsoft Store.',
         signedBuildRequired: 'Les mises à jour nécessitent une version de l’application distribuée et signée.',
