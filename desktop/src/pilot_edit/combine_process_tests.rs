@@ -381,7 +381,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
         &strings,
     )
     .unwrap()
-    .write(&candidate.output.path, &Default::default(), &strings)
+    .write(&candidate.output.path, &strings)
     .unwrap();
     assert!(qpdf_check(&copy));
     assert_eq!(engine::read_page_sizes(&copy).unwrap().pages.len(), 2);
