@@ -1891,6 +1891,22 @@ impl Viewer {
         cx.notify();
     }
 
+    /// The second click of a double-click renames the row in place. The first one already went to
+    /// the bookmark, so this does not go there again.
+    fn rename_clicked_bookmark(
+        &mut self,
+        clicked: &Row,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(outline) = self.outline() {
+            outline.suppress_next_click = false;
+            outline.selection = Selection::single(Some(clicked.path.clone()));
+            outline.marked = None;
+        }
+        self.start_rename(window, cx);
+    }
+
     fn bookmark_drag_press(&mut self, source: Path, start: Point<Pixels>, cx: &mut Context<Self>) {
         if !self.editable() || !self.bookmark_edit_mode() {
             return;
@@ -3024,11 +3040,16 @@ impl Viewer {
                                         });
                                     },
                                 )
-                                .on_click(move |event: &ClickEvent, _, cx| {
+                                .on_click(move |event: &ClickEvent, window, cx| {
                                     let clicked = clicked.clone();
                                     let modifiers = event.modifiers();
+                                    let twice = event.click_count() == 2 && !modifiers.modified();
                                     entity_click.update(cx, |viewer, cx| {
-                                        viewer.bookmark_row_click(&clicked, modifiers, cx);
+                                        if twice && viewer.editable() {
+                                            viewer.rename_clicked_bookmark(&clicked, window, cx);
+                                        } else {
+                                            viewer.bookmark_row_click(&clicked, modifiers, cx);
+                                        }
                                     });
                                 });
                             if can_edit {
@@ -3073,6 +3094,7 @@ impl Viewer {
                                 ),
                                 None => entry.child(
                                     div()
+                                        .debug_selector(move || format!("bookmark-title-{index}"))
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
@@ -4386,6 +4408,76 @@ mod tests {
         assert_eq!(press("down"), [0, 1]);
         assert_eq!(press("left"), [0], "a closed branch goes to its parent");
         assert_eq!(press("left"), [0], "closes the open parent");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The first click goes to the bookmark, the second renames its row in place, in and out of
+    /// Edit mode. Enter keeps the new title and Escape gives it up.
+    #[gpui::test]
+    fn a_double_click_on_a_title_renames_it_in_place(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = outline_tab("bookmarks-double-click", five(), cx);
+        let press = |index: usize, count: usize, cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let selector: &'static str =
+                Box::leak(format!("bookmark-title-{index}").into_boxed_str());
+            let position = cx.debug_bounds(selector).expect("title").center();
+            for click_count in 1..=count {
+                cx.simulate_event(gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Default::default(),
+                    click_count,
+                    first_mouse: false,
+                });
+                cx.simulate_event(gpui::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Default::default(),
+                    click_count,
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, _| {
+                    let shown = viewer.sync_outline().expect("outline").0;
+                    let last = shown.last().expect("row").title.clone();
+                    let renaming = viewer.outline().expect("outline").rename.is_some();
+                    (viewer.page, renaming, last)
+                })
+            })
+        };
+        // A's child is shown on page 1, so D is the last of five rows.
+        let rows =
+            cx.update(|_, cx| view.update(cx, |viewer, _| viewer.sync_outline().unwrap().0.len()));
+        press(rows - 1, 1, cx);
+        assert_eq!(
+            state(cx),
+            (4, false, "D".into()),
+            "one click only goes there"
+        );
+
+        for (editing, key, typed, kept) in [
+            (false, "enter", "Read", "Read"),
+            (false, "escape", "Given up", "Read"),
+            (true, "enter", "Edited", "Edited"),
+        ] {
+            if editing {
+                set_editing(&view, cx);
+            }
+            let last = cx.update(|_, cx| {
+                view.update(cx, |viewer, _| viewer.sync_outline().unwrap().0.len() - 1)
+            });
+            press(last, 2, cx);
+            assert!(state(cx).1, "the title is a field: {typed}");
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes(key);
+            assert_eq!(state(cx), (4, false, kept.into()), "{typed}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -328,6 +328,12 @@ pub enum TabEvent {
         path: Option<PathBuf>,
         view: Box<ViewState>,
     },
+    /// Back on About and Acknowledgements leads to the tab with this viewer. `opened`: this tab was
+    /// opened for that page alone.
+    LeaveAbout {
+        to: gpui::EntityId,
+        opened: bool,
+    },
     /// A recent file opens in a new tab and this one stays.
     OpenInNewTab(PathBuf),
     /// A finished cleanup follows its source tab without interrupting another reader.

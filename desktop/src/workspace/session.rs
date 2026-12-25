@@ -21,7 +21,7 @@ use super::{
     close::{self, Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
     recent::{ReadingView, Recent},
-    window::{self, Seed, WorkspaceHandle},
+    window::{self, Seed, WorkspaceHandle, WorkspaceWindow},
 };
 use crate::{
     assistant::providers::store::UnreadSecrets,
@@ -38,7 +38,7 @@ use crate::{
     viewport::{Opened, Options},
 };
 use futures::{FutureExt as _, Stream, StreamExt as _, channel::oneshot, future};
-use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity, Window, WindowId};
+use gpui::{AnyWindowHandle, App, AsyncApp, Context, Entity, Global, WeakEntity, Window, WindowId};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -1124,11 +1124,22 @@ pub fn close_updates_dialog(cx: &mut App) {
 
 /// Opens Settings at About in the front workspace window.
 pub fn show_about(cx: &mut App) {
-    with_front_window(cx, |cx| {
+    in_front_window(WorkspaceWindow::show_about, cx);
+}
+
+pub fn show_acknowledgements(cx: &mut App) {
+    in_front_window(WorkspaceWindow::show_acknowledgements, cx);
+}
+
+fn in_front_window(
+    run: fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>),
+    cx: &mut App,
+) {
+    with_front_window(cx, move |cx| {
         if let Some(handle) = front(cx) {
             let _ = handle.update(cx, |workspace, window, cx| {
                 activate_if_inactive(window);
-                workspace.show_about(window, cx);
+                run(workspace, window, cx);
             });
         }
     });

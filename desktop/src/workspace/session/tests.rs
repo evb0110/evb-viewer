@@ -173,6 +173,80 @@ fn assistant_provider_notice_never_covers_input_or_send_at_minimum_window(
     });
 }
 
+/// The line about a running check lies over the top of the messages: the heading and the buttons of
+/// the start screen keep their place when it comes and goes, and it covers neither.
+#[gpui::test]
+fn a_provider_check_moves_nothing_on_the_assistant_start_screen(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::{
+        panel,
+        providers::{Driver, Instance},
+        runtime::{self, Assistant, Catalog},
+    };
+    use crate::shell::settings::PreferenceEdit;
+
+    let (root, handle, mut visual) = window_of("assistant-check", &["document.pdf"], cx);
+    visual.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    let provider = Instance {
+        id: "test-provider".into(),
+        driver: Driver::Codex,
+        display_name: "A provider with quite a long name for one line".into(),
+        accent_color: None,
+        enabled: true,
+        binary_path: None,
+        home_path: None,
+        shadow_home_path: None,
+        launch_args: None,
+        launch_args_secret: false,
+        launch_args_blob: false,
+        environment: vec![],
+        custom_models: vec![],
+        hidden_models: vec![],
+        customized: true,
+    };
+    handle
+        .update(&mut visual, |workspace, window, cx| {
+            Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+            runtime::install_with(Some(root.clone()), true, vec![], cx);
+            let tab = workspace.agent_tabs().0.unwrap().clone();
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            panel::toggle(Some(tab), Some(viewer), window, cx);
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.instances = Some(vec![provider]);
+            assistant.selected = Some("test-provider".into());
+            assistant.instances_error = None;
+        })
+        .unwrap();
+    let mut look = |catalog: Catalog, shown: bool| {
+        visual.update(|window, cx| {
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.catalogs.insert("test-provider".into(), catalog);
+            if shown {
+                assistant
+                    .checking_delay
+                    .force_elapsed_for_test(crate::ui::motion::LOADING_REVEAL_DELAY);
+            }
+            cx.refresh_windows();
+            window.draw(cx).clear(cx);
+        });
+        let line = visual.debug_bounds("assistant-provider-checking");
+        assert_eq!(line.is_some(), shown);
+        let title = visual.debug_bounds("assistant-empty-title").expect("title");
+        let presets = visual.debug_bounds("assistant-presets").expect("presets");
+        if let Some(line) = line {
+            assert!(line.bottom() <= title.top(), "{line:?} covers {title:?}");
+        }
+        (title, presets)
+    };
+    let before = look(Catalog::Ready(Vec::new()), false);
+    assert_eq!(look(Catalog::Checking, true), before, "the check began");
+    assert_eq!(
+        look(Catalog::Ready(Vec::new()), false),
+        before,
+        "the check ended"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[gpui::test]
 fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppContext) {
     use crate::assistant::{
@@ -2777,6 +2851,54 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Each split arrow says what it opens and where: the document once more, or an empty pane when
+/// the tab holds none.
+#[gpui::test]
+fn split_arrows_name_what_opens_and_where(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("split-arrow-names");
+    let (handle, _) = three_tabs(&root, cx);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_accessibility_activation();
+    let names = |view: &mut gpui::VisualTestContext| {
+        view.run_until_parked();
+        handle
+            .update(view, |w, window, cx| {
+                let pane = w.agent_tabs().1[0].1.clone();
+                w.open_split_menu(&pane, window, cx);
+            })
+            .unwrap();
+        view.run_until_parked();
+        view.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json().unwrap()
+        })
+    };
+    let same = [
+        "Show this document again on the left",
+        "Show this document again on the right",
+        "Show this document again above",
+        "Show this document again below",
+    ];
+    let empty = [
+        "Open an empty pane on the left",
+        "Open an empty pane on the right",
+        "Open an empty pane above",
+        "Open an empty pane below",
+    ];
+    let tree = names(&mut view);
+    for name in same {
+        assert!(tree.contains(name), "{name}");
+    }
+    view.simulate_keystrokes("escape");
+    view.dispatch_action(crate::shell::commands::NewTab);
+    let tree = names(&mut view);
+    for name in empty {
+        assert!(tree.contains(name), "{name}");
+    }
+    assert!(!same.iter().any(|name| tree.contains(name)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// C2 follow-up: the title-row split-view menu opens on C3 `ui::Menu`, supports
 /// direction changes, linked Another View, Move Open Tab, and Join Panes.
 #[gpui::test]
@@ -5165,6 +5287,110 @@ fn acknowledgements_opens_settings_at_about_beside_a_document(cx: &mut gpui::Tes
             assert!(viewer.read(cx).is_settings_page());
         })
         .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Help > Acknowledgements opens that page itself, and its Back button names the page the user came
+/// from and leads there.
+#[gpui::test]
+fn acknowledgements_open_directly_and_back_leads_where_the_user_was(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("acknowledgements", &["alpha.pdf", "beta.pdf"], cx);
+    let state = |view: &mut gpui::VisualTestContext| {
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let (title, tabs, settings, about) = handle
+            .update(view, |workspace, _, cx| {
+                let viewer = workspace.active_viewer().unwrap().read(cx);
+                (
+                    viewer.shown_title(cx),
+                    workspace.agent_tabs().1.len(),
+                    viewer.is_settings_page(),
+                    viewer.about_shown(),
+                )
+            })
+            .unwrap();
+        (title, tabs, settings, about)
+    };
+    let back_label = |view: &mut gpui::VisualTestContext| {
+        view.update(|window, _| {
+            let tree: Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap().clone();
+            nodes
+                .values()
+                .filter_map(|node| node["aria"]["label"].as_str())
+                .find(|label| label.starts_with("Back to"))
+                .map(str::to_owned)
+        })
+    };
+    let press_back = |view: &mut gpui::VisualTestContext| {
+        let back = view.debug_bounds("settings-about-back").expect("Back");
+        view.simulate_click(back.center(), gpui::Modifiers::none());
+    };
+    view.simulate_accessibility_activation();
+    let (before, ..) = state(&mut view);
+
+    // From a document: the settings tab opened for the page goes with it.
+    view.update(|_, cx| cx.dispatch_action(&crate::shell::commands::Acknowledgements));
+    let (_, tabs, _, about) = state(&mut view);
+    assert_eq!((tabs, about), (3, true));
+    let label = back_label(&mut view).expect("a label");
+    assert!(label.contains(&before), "{label}");
+    // Asked again, it still knows where the user was.
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    assert_eq!(back_label(&mut view), Some(label));
+    press_back(&mut view);
+    assert_eq!(state(&mut view), (before.clone(), 2, false, false));
+
+    // From the settings: back to them.
+    view.update(|_, cx| {
+        run_in_window(
+            crate::shell::commands::Action::Reader(crate::shell::catalog::Command::Settings),
+            cx,
+        )
+    });
+    let (_, tabs, settings, _) = state(&mut view);
+    assert_eq!((tabs, settings), (3, true));
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    assert!(state(&mut view).3);
+    assert_eq!(back_label(&mut view).as_deref(), Some("Back to Settings"));
+    press_back(&mut view);
+    let (_, tabs, settings, about) = state(&mut view);
+    assert_eq!((tabs, settings, about), (3, true, false));
+
+    // From a document while a settings tab is open elsewhere: that tab stays.
+    handle
+        .update(&mut view, |workspace, window, cx| {
+            let tab = workspace.agent_tabs().1[0].0.clone();
+            workspace.activate_tab(&tab, window, cx);
+        })
+        .unwrap();
+    let (first, ..) = state(&mut view);
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    assert!(state(&mut view).3);
+    press_back(&mut view);
+    assert_eq!(state(&mut view), (first, 3, false, false));
+
+    // From the Start page: back to it, in the same tab.
+    view.update(|_, cx| run_in_window(crate::shell::commands::Action::NewTab, cx));
+    let (_, tabs, ..) = state(&mut view);
+    handle
+        .update(&mut view, |workspace, window, cx| {
+            // Without another settings tab the page opens in this one.
+            let viewer = workspace.agent_tabs().1;
+            let settings = viewer.iter().find(|(.., v)| v.read(cx).is_settings_page());
+            let id = settings.unwrap().0.clone();
+            workspace.close_tab(&id, window, cx);
+        })
+        .unwrap();
+    assert_eq!(state(&mut view).1, tabs - 1);
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    let (_, now, _, about) = state(&mut view);
+    assert_eq!((now, about), (tabs - 1, true));
+    assert_eq!(back_label(&mut view).as_deref(), Some("Back to Start"));
+    press_back(&mut view);
+    let (title, now, settings, _) = state(&mut view);
+    assert_eq!((title.as_str(), now, settings), ("", tabs - 1, false));
     std::fs::remove_dir_all(root).unwrap();
 }
 

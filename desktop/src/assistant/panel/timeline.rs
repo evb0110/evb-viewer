@@ -628,6 +628,7 @@ fn render_timeline_contents(
         content = content.child(
             div()
                 .id("assistant-empty-state")
+                .debug_selector(|| "assistant-empty-state".into())
                 .flex()
                 .flex_col()
                 .items_center()
@@ -637,6 +638,7 @@ fn render_timeline_contents(
                 .text_center()
                 .child(
                     div()
+                        .debug_selector(|| "assistant-empty-title".into())
                         .font_family(crate::ui::display_font(cx))
                         .text_size(px(tokens::TEXT_SIZE_TITLE_LG))
                         .font_weight(FontWeight::NORMAL)
