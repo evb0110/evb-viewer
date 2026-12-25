@@ -838,10 +838,17 @@ pub(super) mod tests {
         use super::{Event, search};
         use gpui::{point, px};
 
+        // The option, the lines, the clicked one, and where the engine finds the word.
+        type Case = (
+            Option<usize>,
+            &'static [&'static str],
+            usize,
+            &'static [usize],
+        );
+
         let (dir, view, cx) = super::super::tab::tests::editable_tab("search-options", cx);
-        // The option, the lines, the clicked one, and where the engine finds the
-        // word: a line the option rules out or a joined hyphen shifts any count.
-        let cases: [(Option<usize>, &[&str], usize, &[usize]); 4] = [
+        // A line the option rules out or a joined hyphen shifts any count.
+        let cases: [Case; 4] = [
             (Some(0), &["ROW", "row", "row"], 1, &[4, 8]),
             (Some(1), &["rows", "row", "row"], 1, &[5, 9]),
             (None, &["exam-", "ple", "row", "row"], 2, &[8, 12]),
