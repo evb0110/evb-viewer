@@ -2442,6 +2442,149 @@ fn a_discard_after_undo_and_a_second_failure_keeps_the_original() {
     }
 }
 
+/// Some volumes give a renamed file another id. The version an unfinished Save wrote there is still known by
+/// its content, so a touch of the timestamp is not another program's change.
+#[test]
+fn redo_knows_the_unfinished_save_on_a_volume_that_renumbers_files() {
+    use crate::history::ledger::Direction;
+    use crate::store::drill::{Forced, testing};
+    let changed = [ORIGINAL, b"% searchable\n"].concat();
+    let root = tempfile::tempdir().unwrap();
+    let mut edits = with_file_entry(root.path());
+    let path = root.path().join("source.pdf");
+    let renamed = path.clone();
+    testing::on("s4-replaced", move || {
+        let modified = std::fs::metadata(&renamed)?.modified()?;
+        let other = renamed.with_file_name("renumbered.pdf");
+        std::fs::write(&other, std::fs::read(&renamed)?)?;
+        File::options()
+            .write(true)
+            .open(&other)?
+            .set_modified(modified)?;
+        std::fs::rename(&other, &renamed)?;
+        Err(std::io::Error::other(Forced))
+    });
+    edits.save(None, "", &[]).unwrap_err();
+    testing::clear();
+    assert!(edits.step(Direction::Undo, false).unwrap());
+    testing::on("s3-copied", || Err(std::io::Error::other(Forced)));
+    edits.save(None, "", &[]).unwrap_err();
+    testing::clear();
+
+    let file = File::options().write(true).open(&path).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    file.set_modified(later).unwrap();
+    drop(file);
+    assert_eq!(edits.step(Direction::Redo, false), Ok(true));
+    assert_eq!(std::fs::read(&path).unwrap(), changed);
+    assert!(edits.step(Direction::Undo, false).unwrap());
+    edits.save(None, "", &[]).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
+}
+
+/// Without any Undo: more edits after a Save reported as failed, and a second failure. A Discard then
+/// leaves the original too, not only what the first Save wrote.
+#[test]
+fn a_discard_after_two_failed_saves_keeps_the_original() {
+    use crate::store::drill::{Forced, testing};
+    let first = [ORIGINAL, b"% searchable\n"].concat();
+    let second = [ORIGINAL, b"% searchable again\n"].concat();
+    for (point, installed) in [("s3-copied", &first), ("s4-replaced", &second)] {
+        let root = tempfile::tempdir().unwrap();
+        let mut edits = with_file_entry(root.path());
+        testing::on("s4-replaced", || Err(std::io::Error::other(Forced)));
+        edits.save(None, "", &[]).unwrap_err();
+        testing::clear();
+        let basis = edits.ocr_basis().unwrap();
+        let candidate = root.path().join("candidate.pdf");
+        std::fs::write(&candidate, &second).unwrap();
+        let adopted = edits
+            .adopt_ocr(&basis, "", &candidate, &NoteDrafts::default(), &|| false)
+            .unwrap();
+        edits.ocr_adopted(adopted);
+        testing::on(point, || Err(std::io::Error::other(Forced)));
+        edits.save(None, "", &[]).unwrap_err();
+        testing::clear();
+        edits.retire(true).unwrap();
+        let read = |name: &str| std::fs::read(root.path().join(name)).ok();
+        assert_eq!(read("source.pdf").as_ref(), Some(installed), "{point}");
+        assert_eq!(
+            read("source (original).pdf").as_deref(),
+            Some(ORIGINAL),
+            "{point}"
+        );
+    }
+}
+
+/// The record of a staged copy that could not be removed stays after a Save that changed nothing. It is no
+/// reason to refuse Undo or to name another program, and it does not hide a real change by one.
+#[test]
+fn undo_goes_on_over_the_record_of_a_staged_copy() {
+    use crate::history::ledger::Direction;
+    use crate::store::drill::{Forced, testing};
+    let changed = [ORIGINAL, b"% searchable\n"].concat();
+    let foreign = b"%PDF-1.7\n% another program\n%%EOF\n";
+    for conflict in [false, true] {
+        for then in ["save", "discard", "foreign"] {
+            let case = format!("conflict: {conflict}, then: {then}");
+            let root = tempfile::tempdir().unwrap();
+            let mut edits = with_file_entry(root.path());
+            let path = root.path().join("source.pdf");
+            testing::on("staged-removal", || Err(std::io::Error::other(Forced)));
+            if conflict {
+                // Another program writes the file during the Save, and then puts the version before back.
+                let racing = path.clone();
+                testing::on("s3-staged", move || std::fs::write(&racing, foreign));
+            } else {
+                testing::on("s3-copied", || Err(std::io::Error::other(Forced)));
+            }
+            let failed = edits.save(None, "", &[]).unwrap_err();
+            testing::clear();
+            assert_eq!(failed.code == "conflict", conflict, "{case}");
+            let recorded = |edits: &PilotEdit| {
+                let directory = edits.document.directory.lock().unwrap();
+                directory
+                    .as_ref()
+                    .unwrap()
+                    .snapshot()
+                    .pending_publish
+                    .is_some()
+            };
+            assert!(recorded(&edits), "{case}");
+            if conflict {
+                let refused = edits.step(Direction::Undo, false).unwrap_err();
+                assert_eq!(refused.code, "file-changed", "{case}");
+                std::fs::write(&path, ORIGINAL).unwrap();
+            }
+            for direction in [Direction::Undo, Direction::Redo, Direction::Undo] {
+                assert_eq!(edits.step(direction, false), Ok(true), "{case}");
+            }
+            assert!(recorded(&edits), "{case}");
+            let mut expected = ORIGINAL;
+            match then {
+                "save" => {
+                    assert_eq!(edits.step(Direction::Redo, false), Ok(true), "{case}");
+                    edits.save(None, "", &[]).unwrap();
+                    assert!(!edits.dirty(), "{case}");
+                    expected = &changed;
+                }
+                "foreign" => {
+                    std::fs::write(&path, foreign).unwrap();
+                    let refused = edits.step(Direction::Redo, false).unwrap_err();
+                    assert_eq!(refused.code, "file-changed", "{case}");
+                    expected = foreign;
+                    edits.retire(true).unwrap();
+                }
+                _ => edits.retire(true).unwrap(),
+            }
+            let mut names = store::fsio::list(root.path()).unwrap();
+            names.sort();
+            assert_eq!(names, ["candidate.pdf", "source.pdf", "store"], "{case}");
+            assert_eq!(std::fs::read(&path).unwrap(), expected, "{case}");
+        }
+    }
+}
+
 /// A Save that landed but could not be recorded is the document's own: Undo goes on. Once another program
 /// writes over it, even with the same size and time, Undo is refused.
 #[test]

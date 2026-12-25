@@ -4006,46 +4006,55 @@ fn a_crash_during_undo_across_a_save_leaves_one_whole_side() {
     }
 }
 
-/// A Save with later edits took the file's name and then failed. Undo and Redo go on over it, and a Discard
-/// leaves both the version it wrote and the one it replaced.
+/// A Save with later edits took the file's name and then failed, or was done but not recorded. Undo and Redo
+/// go on over it. A Discard leaves the version it wrote and, unless the Save was reported as done, the one
+/// it replaced.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
-fn a_failed_save_then_undo_then_discard_keeps_every_version() {
+fn an_unfinished_save_then_undo_then_discard_keeps_every_version() {
     use crate::history::ledger::Direction;
     use crate::store::drill::{Forced, testing};
-    for shared in [true, false] {
-        crate::store::fsio::NO_CLONE.set(!shared);
-        let mut check = check(&format!("failed-undo-discard-{shared}"), 3);
-        run(&mut check, PageOp::Delete { pages: vec![1] }).unwrap();
-        reread(&mut check);
-        highlight(&mut check, 1);
-        let pages = boxes(&check);
-        testing::on("s4-replaced", || Err(std::io::Error::other(Forced)));
-        let failed = check.edits.save(None, &check.revision, &pages);
-        testing::clear();
-        crate::store::fsio::NO_CLONE.set(false);
-        assert_eq!(failed.unwrap_err().code, "publication");
-        assert_eq!(numbers(&check.source), ["1", "3"]);
-        assert_eq!(highlighted(&check.source), [1]);
-        reread(&mut check);
+    for (point, done) in [("s4-replaced", false), ("s5-before-acknowledge", true)] {
+        for shared in [true, false] {
+            crate::store::fsio::NO_CLONE.set(!shared);
+            let mut check = check(&format!("unfinished-{done}-{shared}"), 3);
+            run(&mut check, PageOp::Delete { pages: vec![1] }).unwrap();
+            reread(&mut check);
+            highlight(&mut check, 1);
+            let pages = boxes(&check);
+            testing::on(point, || Err(std::io::Error::other(Forced)));
+            let saved = check.edits.save(None, &check.revision, &pages);
+            testing::clear();
+            crate::store::fsio::NO_CLONE.set(false);
+            if done {
+                assert_eq!(saved.unwrap(), super::Saved::Unacknowledged);
+            } else {
+                assert_eq!(saved.unwrap_err().code, "publication");
+            }
+            assert_eq!(numbers(&check.source), ["1", "3"]);
+            assert_eq!(highlighted(&check.source), [1]);
+            reread(&mut check);
 
-        // The highlight, then the deletion.
-        while check.edits.can_undo() {
+            // The highlight, then the deletion.
+            while check.edits.can_undo() {
+                assert!(check.edits.step(Direction::Undo, false).unwrap());
+            }
+            assert_eq!(fs::read(current(&check)).unwrap(), check.original);
+            assert!(check.edits.dirty());
+            assert!(check.edits.step(Direction::Redo, false).unwrap());
+            assert_eq!(numbers(&current(&check)), ["1", "3"]);
             assert!(check.edits.step(Direction::Undo, false).unwrap());
-        }
-        assert_eq!(fs::read(current(&check)).unwrap(), check.original);
-        assert!(check.edits.step(Direction::Redo, false).unwrap());
-        assert_eq!(numbers(&current(&check)), ["1", "3"]);
-        assert!(check.edits.step(Direction::Undo, false).unwrap());
 
-        let written = fs::read(&check.source).unwrap();
-        check.edits.retire(true).unwrap();
-        assert_eq!(fs::read(&check.source).unwrap(), written);
-        let name = check.source.file_stem().unwrap().to_str().unwrap();
-        let kept = check
-            .source
-            .with_file_name(format!("{name} (original).pdf"));
-        assert_eq!(fs::read(kept).unwrap(), check.original);
+            let written = fs::read(&check.source).unwrap();
+            check.edits.retire(true).unwrap();
+            assert_eq!(fs::read(&check.source).unwrap(), written);
+            let name = check.source.file_stem().unwrap().to_str().unwrap();
+            let kept = check
+                .source
+                .with_file_name(format!("{name} (original).pdf"));
+            let expected = (!done).then(|| check.original.clone());
+            assert_eq!(fs::read(kept).ok(), expected);
+        }
     }
 }
 

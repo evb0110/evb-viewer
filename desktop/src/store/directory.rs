@@ -1704,6 +1704,16 @@ impl DocumentDirectory {
                     ..current
                 });
             }
+            // The document went on, so the installed version is in the history: it stays the baseline's copy.
+            if verified && let Some(installed) = &history_pending {
+                for revision in &mut next.history {
+                    if let HistoryRevision::File(revision) = revision
+                        && revision.id == installed.id
+                    {
+                        revision.witness = Some(found.clone());
+                    }
+                }
+            }
         }
         // A destination that could not be read keeps its record for later.
         next.pending_publish = match settled {

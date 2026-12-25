@@ -331,6 +331,42 @@ fn a_restore_that_did_not_commit_fails_and_changes_nothing() {
     assert_eq!(current_bytes(&doc), EXTERNAL);
 }
 
+/// A Save fails after it replaced the file, and a second Save with more edits fails too, before or after it
+/// replaced the file. A Discard, or a crash and then a Discard, leaves the original beside the file.
+#[test]
+fn a_discard_after_two_failed_saves_leaves_the_original() {
+    for (point, installed) in [
+        ("s3-copied", concat(&[ORIGINAL, EDIT_A])),
+        ("s4-replaced", concat(&[ORIGINAL, EDIT_A, EDIT_B])),
+    ] {
+        for crash in [false, true] {
+            let fixture = Fixture::new("two-failed-saves");
+            let book = fixture.file("Book.pdf", ORIGINAL);
+            let mut doc = fixture.open_from(&book);
+            append(&mut doc, EDIT_A);
+            hooks::on("s4-replaced", || Err(io::Error::other(drill::Forced)));
+            assert!(save_fails(&mut doc));
+            hooks::clear();
+            append(&mut doc, EDIT_B);
+            hooks::on(point, || Err(io::Error::other(drill::Forced)));
+            assert!(save_fails(&mut doc));
+            hooks::clear();
+            if crash {
+                drop(doc);
+                doc = fixture.reopen();
+            }
+            doc.remove().unwrap();
+            assert_eq!(fs::read(&book).unwrap(), installed, "{point}, {crash}");
+            let kept = fixture.files.join("Book (original).pdf");
+            assert_eq!(
+                fs::read(kept).ok().as_deref(),
+                Some(ORIGINAL),
+                "{point}, {crash}"
+            );
+        }
+    }
+}
+
 /// The store cannot write down that a Save is done, after the original is gone. The Save counts as done, so
 /// no Discard can want the original back, and the next start settles the record.
 #[test]
