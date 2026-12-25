@@ -201,7 +201,7 @@ impl WorkspaceView {
 pub fn kind_of(path: &std::path::Path) -> Kind {
     if crate::djvu::is_djvu(path) {
         Kind::Djvu
-    } else if crate::application::extension(path).eq_ignore_ascii_case("pdf") {
+    } else if crate::application::format(path) == Some("pdf") {
         Kind::Pdf
     } else {
         Kind::Empty

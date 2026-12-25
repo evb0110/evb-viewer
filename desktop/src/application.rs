@@ -30,6 +30,7 @@ use grant::Grant;
 use std::{
     collections::VecDeque,
     ffi::OsString,
+    io::Read as _,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -409,26 +410,63 @@ fn submit_with(paths: Vec<PathBuf>, target: Option<OpenTarget>, new_tab: bool, c
     pump(cx);
 }
 
-/// Only the format check ignores trailing quotes and whitespace. The path used for
-/// grants, history and opening must retain every character of the user's name.
-pub(crate) fn extension(path: &Path) -> &str {
-    path.extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default()
-        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\u{feff}'))
+/// The document ending of a name, in lower case. Only this check ignores trailing quotes and
+/// whitespace. The path used for grants, history and opening must retain every character of the
+/// user's name.
+pub(crate) fn ending(path: &Path) -> Option<&'static str> {
+    let ending = path
+        .extension()?
+        .to_str()?
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\u{feff}'));
+    crate::pilot_edit::combine::COMBINABLE
+        .into_iter()
+        .find(|known| ending.eq_ignore_ascii_case(known))
 }
 
-fn supported(path: &Path) -> bool {
-    extension(path).eq_ignore_ascii_case("pdf")
-        || crate::djvu::is_djvu(path)
-        || crate::pilot_edit::combine::is_image(path)
+/// What a file opens as, named by its usual ending: what its name says, or, when the name says
+/// nothing the app knows, what its first bytes are. Mail and archives hand out such names.
+pub(crate) fn format(path: &Path) -> Option<&'static str> {
+    ending(path).or_else(|| {
+        // Opening a pipe would wait for a writer.
+        if !std::fs::metadata(path).ok()?.is_file() {
+            return None;
+        }
+        let mut head = Vec::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(1024)
+            .read_to_end(&mut head)
+            .ok()?;
+        signature(&head)
+    })
+}
+
+fn signature(head: &[u8]) -> Option<&'static str> {
+    let starts = |magic: &[u8]| head.starts_with(magic);
+    if starts(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if starts(b"\xff\xd8\xff") {
+        Some("jpg")
+    } else if [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"]
+        .iter()
+        .any(|magic| starts(*magic))
+    {
+        Some("tif")
+    } else if starts(b"AT&TFORM") && matches!(head.get(12..16), Some(b"DJVU" | b"DJVM")) {
+        Some("djvu")
+    } else if head.windows(5).any(|bytes| bytes == b"%PDF-") {
+        // Readers take the header anywhere in the first kilobyte.
+        Some("pdf")
+    } else {
+        None
+    }
 }
 
 fn probe(path: PathBuf) -> Result<Grant, Error> {
-    if !supported(&path) {
+    let grant = Grant::acquire(path)?;
+    if format(&grant.path).is_none() {
         return Err(Error::new("file-type", "Unsupported document type"));
     }
-    let grant = Grant::acquire(path)?;
     // M18: an image opens as a new PDF of its pages (`openCombinedInputPaths`).
     if crate::pilot_edit::combine::is_image(&grant.path) {
         return Err(Error::new("image", "An image opens as a new PDF"));
@@ -1146,9 +1184,54 @@ mod tests {
         for name in ["\"quoted.pdf\"", "'book.DjVu'\u{a0}", "scan.PNG \u{feff}\""] {
             let path = argument(name.into(), &cwd);
             assert_eq!(path, cwd.join(name));
-            assert!(supported(&path));
+            assert!(ending(&path).is_some());
         }
-        assert!(!supported(Path::new("\"book.pdf.exe\"")));
+        assert!(ending(Path::new("\"book.pdf.exe\"")).is_none());
+    }
+
+    #[test]
+    fn a_name_that_says_nothing_opens_as_what_the_file_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let written = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let djvu = b"AT&TFORM\0\0\0\x20DJVUINFO";
+        for (name, bytes, expected) in [
+            ("attachment", &b"%PDF-1.7\n"[..], "pdf"),
+            ("Invoice 12.2024", b"\r\n%PDF-1.4\n", "pdf"),
+            ("scan", b"II*\0\x08\0\0\0", "tif"),
+            ("scan.part", b"MM\0*\0\0\0\x08", "tif"),
+            ("picture", b"\x89PNG\r\n\x1a\n\0\0", "png"),
+            ("photo", b"\xff\xd8\xff\xe0\0\x10JFIF", "jpg"),
+            ("book", djvu, "djvu"),
+        ] {
+            let path = written(name, bytes);
+            assert_eq!(format(&path), Some(expected), "{name}");
+            match expected {
+                "pdf" | "djvu" => assert_eq!(probe(path.clone()).unwrap().path, path),
+                _ => assert_eq!(probe(path).err().unwrap().code, "image", "{name}"),
+            }
+        }
+        // A known ending is believed: the engine names what is wrong with the file.
+        assert_eq!(format(&written("a.djvu", b"%PDF-1.7")), Some("djvu"));
+        for (name, bytes) in [
+            ("letter.docx", &b"PK\x03\x04"[..]),
+            ("notes", b"text"),
+            ("nothing", b""),
+        ] {
+            let error = probe(written(name, bytes)).err().unwrap();
+            assert_eq!(
+                open_error_key(&error.code, None),
+                "errors.file.unsupportedFileType",
+                "{name}"
+            );
+        }
+        assert_eq!(
+            probe(dir.path().join("gone")).err().unwrap().code,
+            "not-found"
+        );
     }
 
     #[test]

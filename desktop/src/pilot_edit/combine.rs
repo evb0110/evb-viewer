@@ -9,6 +9,7 @@ use super::{
     store_error,
 };
 use crate::{
+    application::{ending, format},
     engine::{self, Scratch},
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
     store::{Store, directory::DocumentDirectory},
@@ -27,18 +28,14 @@ pub const COMBINABLE: [&str; 12] = [
     "pdf", "djvu", "djv", "png", "jpg", "jpeg", "jp2", "tif", "tiff", "bmp", "webp", "gif",
 ];
 
-fn extension(path: &Path) -> String {
-    crate::application::extension(path).to_ascii_lowercase()
-}
-
 /// A file Combine takes.
 pub fn combinable(path: &Path) -> bool {
-    COMBINABLE.contains(&extension(path).as_str())
+    format(path).is_some()
 }
 
 /// An image file, which opens as a new PDF of its pages.
 pub fn is_image(path: &Path) -> bool {
-    combinable(path) && !matches!(extension(path).as_str(), "pdf" | "djvu" | "djv")
+    format(path).is_some_and(|format| !matches!(format, "pdf" | "djvu" | "djv"))
 }
 
 /// `buildCombinedPdfOutputPath`: where Save proposes to write the result. One input keeps its stem;
@@ -49,7 +46,12 @@ pub fn combined_name(inputs: &[PathBuf]) -> PathBuf {
     };
     let dir = first.parent().map(Path::to_owned).unwrap_or_default();
     if inputs.len() == 1 {
-        let stem = first.file_stem().unwrap_or_default().to_string_lossy();
+        // In "Invoice 12.2024" the year is no ending.
+        let stem = match ending(first) {
+            Some(_) => first.file_stem(),
+            None => first.file_name(),
+        };
+        let stem = stem.unwrap_or_default().to_string_lossy();
         return dir.join(format!("{stem}.pdf"));
     }
     let ms = std::time::SystemTime::now()
@@ -62,10 +64,18 @@ fn job(inputs: &[PathBuf], match_widths: bool) -> serde_json::Value {
     let names: Vec<String> = inputs
         .iter()
         .map(|path| {
-            path.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            // The engine goes by the plain ending of a name, so it gets one.
+            match format(path) {
+                Some(format)
+                    if !path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(format)) =>
+                {
+                    format!("{name}.{format}")
+                }
+                _ => name.into_owned(),
+            }
         })
         .collect();
     let mut options = json!({"names": names, "reportSourceText": true});
@@ -283,7 +293,7 @@ pub fn one_pdf_reporting(
     let ended = |error: Error| (!stop.stopped()).then_some(error);
     match sources {
         [] => Err(Some(Error::new("invalid-request", "Nothing to insert"))),
-        [only] if extension(only) == "pdf" => Ok((None, only.clone(), Vec::new())),
+        [only] if format(only) == Some("pdf") => Ok((None, only.clone(), Vec::new())),
         _ if !sources.iter().all(|source| combinable(source)) => {
             Err(Some(Error::new("invalid-request", "Unsupported input")))
         }
@@ -352,6 +362,29 @@ mod tests {
         assert!(scratch.is_none());
         assert_eq!(path, single_pdf);
         assert!(lost.is_empty());
+    }
+
+    #[test]
+    fn the_engine_gets_a_name_with_the_ending_the_window_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let unnamed = dir.path().join("Invoice 12.2024");
+        std::fs::write(&unnamed, b"\xff\xd8\xff\xe0").unwrap();
+        let inputs = ["scan.tiff ", "Photo.PNG", "book.djvu\"", "a.pdf"].map(PathBuf::from);
+        let names = |inputs: &[PathBuf]| job(inputs, false)["options"]["names"].take();
+        assert_eq!(
+            names(&inputs),
+            json!(["scan.tiff .tiff", "Photo.PNG", "book.djvu\".djvu", "a.pdf"])
+        );
+        assert_eq!(
+            names(std::slice::from_ref(&unnamed)),
+            json!(["Invoice 12.2024.jpg"])
+        );
+        // Save proposes the whole name; only an ending the app knows gives way.
+        assert_eq!(
+            combined_name(std::slice::from_ref(&unnamed)),
+            dir.path().join("Invoice 12.2024.pdf")
+        );
+        assert_eq!(combined_name(&inputs[..1]), PathBuf::from("scan.pdf"));
     }
 
     #[test]
