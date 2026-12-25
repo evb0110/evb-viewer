@@ -16,7 +16,7 @@ use evb_updater::{
 use serde_json::{Value, json};
 use server::{Response, Server};
 use sha2::{Digest, Sha256, Sha512};
-use std::{fs, ops::ControlFlow, path::Path};
+use std::{fs, ops::ControlFlow, path::Path, time::Duration};
 
 const LATEST: &str = "/landing/api/releases/latest";
 const NEXT: &str = "/landing/api/releases/next";
@@ -782,6 +782,164 @@ fn interrupted_or_oversized_downloads_leave_no_handoff_and_can_retry() {
             })
             .unwrap(),
     );
+}
+
+const HALF: usize = BYTES.len() / 2;
+
+fn tagged(response: Response, etag: &str) -> Response {
+    response.header("ETag", etag)
+}
+
+/// The second half of the file, for a client that has the first one.
+fn second_half(etag: &str) -> Response {
+    half(etag, HALF)
+}
+
+/// The second half of the file, announced as the part from `start`.
+fn half(etag: &str, start: usize) -> Response {
+    let (end, len) = (start + HALF - 1, BYTES.len());
+    let range = format!("bytes {start}-{end}/{len}");
+    let mut rest = Response::ok(&BYTES[HALF..]).header("Content-Range", &range);
+    rest.status = 206;
+    tagged(rest, etag)
+}
+
+impl Release {
+    fn asset(&self) -> String {
+        let version_tag = self.tag.strip_prefix("next-").unwrap_or(&self.tag);
+        format!("/assets/{version_tag}/{}?signed=1", self.artifact)
+    }
+
+    /// The `Range` and `If-Range` of every request for `path`.
+    fn ranges(&self, path: &str) -> Vec<Vec<String>> {
+        let requests = self.server.requests().into_iter();
+        requests
+            .filter(|(requested, _)| requested == path)
+            .map(|(_, headers)| {
+                let headers = headers.lines().map(str::to_ascii_lowercase);
+                headers.filter(|line| line.contains("range:")).collect()
+            })
+            .collect()
+    }
+
+    /// Downloads the update as a Next app and returns the percentages it reported.
+    fn fetch(&self) -> (Result<(), Refusal>, Vec<u8>) {
+        let updater = self.updater(WIN, UNSIGNED);
+        let running = tag(STABLE);
+        let request = check(&running);
+        let candidate = available(&updater, &request);
+        let root = tempfile::tempdir().unwrap();
+        let mut progress = Vec::new();
+        let result = updater
+            .stage(&request, &candidate, root.path(), &Signer(""), |percent| {
+                progress.extend(percent);
+                ControlFlow::Continue(())
+            })
+            .map(drop);
+        let file = root.path().join(&self.artifact);
+        match &result {
+            Ok(()) => assert_eq!(fs::read(file).unwrap(), BYTES),
+            Err(_) => assert!(!file.exists()),
+        }
+        assert!(
+            !root
+                .path()
+                .join(format!("{}.partial", self.artifact))
+                .exists()
+        );
+        (result, progress)
+    }
+}
+
+#[test]
+fn a_download_that_falls_silent_continues_where_it_stopped() {
+    let release = Release::new(WIN, TAG);
+    let asset = release.asset();
+    release.server.first(
+        &asset,
+        [
+            tagged(Response::ok(BYTES), "\"a\"").silent_after(HALF),
+            // The network is not back at once.
+            Response::status(503),
+            second_half("\"a\""),
+        ],
+    );
+    let (result, progress) = release.fetch();
+    assert_eq!(result, Ok(()));
+    assert_eq!((progress[0], progress.last()), (50, Some(&100)));
+    assert!(progress.is_sorted(), "{progress:?}");
+    let resumed = vec![format!("range: bytes={HALF}-"), "if-range: \"a\"".into()];
+    assert_eq!(
+        release.ranges(&asset),
+        [vec![], resumed.clone(), resumed],
+        "the redirect target must be asked for the rest only"
+    );
+}
+
+#[test]
+fn a_download_starts_again_when_the_server_cannot_continue_the_same_file() {
+    let old = vec![b'x'; BYTES.len()];
+    let whole = || Response::ok(BYTES);
+    let elsewhere = half("\"a\"", 0);
+    for (before, after, requests) in [
+        // The file was replaced, so the server ignores the range.
+        (
+            tagged(Response::ok(old), "\"a\""),
+            vec![tagged(whole(), "\"b\"")],
+            2,
+        ),
+        // Without a strong ETag nobody can tell whether the rest belongs to it.
+        (tagged(whole(), "W/\"a\""), vec![whole()], 2),
+        (
+            tagged(whole(), "\"a\""),
+            vec![second_half("\"b\""), whole()],
+            3,
+        ),
+        (tagged(whole(), "\"a\""), vec![elsewhere, whole()], 3),
+    ] {
+        let release = Release::new(WIN, TAG);
+        let asset = release.asset();
+        let mut responses = vec![before.silent_after(HALF)];
+        responses.extend(after);
+        release.server.first(&asset, responses);
+        // Anything after the scripted answers is a request too many.
+        release.server.set(&asset, Response::status(500));
+        assert_eq!(release.fetch().0, Ok(()));
+        assert_eq!(release.ranges(&asset).len(), requests);
+    }
+}
+
+#[test]
+fn a_slow_download_that_keeps_moving_is_left_alone() {
+    let release = Release::new(WIN, TAG);
+    let asset = release.asset();
+    // Three seconds in all. The fixture's limit for silence is two.
+    let slow = Response::ok(BYTES).slowly(Duration::from_millis(500));
+    release.server.set(&asset, slow);
+    assert_eq!(release.fetch().0, Ok(()));
+    assert_eq!(release.ranges(&asset).len(), 1);
+}
+
+#[test]
+fn a_download_that_stays_silent_is_given_up_and_the_mirror_takes_over() {
+    let silent = || tagged(Response::ok(BYTES), "\"a\"").silent_after(HALF);
+    let release = Release::new(WIN, TAG);
+    let asset = release.asset();
+    release.server.first(&asset, [silent()]);
+    release.server.set(&asset, Response::status(503));
+    assert!(matches!(release.fetch().0, Err(Refusal::Unavailable(_))));
+    assert_eq!(release.ranges(&asset).len(), 4);
+
+    let release = Release::new(WIN, LATER);
+    let asset = release.asset();
+    release.server.first(&asset, [silent()]);
+    release.server.set(&asset, Response::status(503));
+    let updater = release.updater(WIN, UNSIGNED);
+    let running = tag(NATIVE);
+    let root = tempfile::tempdir().unwrap();
+    staged(&updater, &stable(&running), root.path(), "").unwrap();
+    let mirrored = release.mirrored(&release.artifact);
+    assert_eq!(release.ranges(&mirrored), [Vec::<String>::new()]);
 }
 
 #[test]

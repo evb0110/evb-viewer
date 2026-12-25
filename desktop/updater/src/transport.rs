@@ -1,16 +1,34 @@
 //! HTTPS to pinned endpoints only. The agent never follows redirects itself:
 //! each route names the single hop it accepts, and every read is bounded.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// How long a download may go without a single byte. A slow one that still
+/// moves has no limit.
+#[cfg(not(feature = "fixture"))]
+const DOWNLOAD_SILENCE: Duration = Duration::from_secs(30);
+#[cfg(feature = "fixture")]
+const DOWNLOAD_SILENCE: Duration = Duration::from_secs(2);
+/// The waits before each new try of a download that broke off. They start
+/// again whenever a try gets further than all before it.
+#[cfg(not(feature = "fixture"))]
+const DOWNLOAD_PAUSES: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+];
+#[cfg(feature = "fixture")]
+const DOWNLOAD_PAUSES: [Duration; 3] = [Duration::from_millis(50); 3];
+/// How soon a wait between two tries notices a cancellation.
+const CANCEL_POLL: Duration = Duration::from_millis(100);
 const USER_AGENT: &str = concat!("EVB-Viewer-Next-Updater/", env!("CARGO_PKG_VERSION"));
 
 /// The pinned endpoint set. A rehearsal binary contains no public routes.
@@ -69,6 +87,7 @@ impl Endpoints {
 }
 
 /// Which single redirect a request may take.
+#[derive(Clone, Copy)]
 pub(crate) enum Route<'a> {
     /// The answer must come from the requested URL itself.
     Direct,
@@ -100,6 +119,31 @@ impl std::fmt::Display for TransportError {
             Self::Cancelled => formatter.write_str("transfer cancelled"),
         }
     }
+}
+
+/// Where a download goes. Some servers can only send a file from its start.
+pub(crate) trait Sink: Write {
+    /// Forgets everything written so far.
+    fn restart(&mut self) -> io::Result<()>;
+}
+
+/// What a download keeps from one try to the next.
+#[derive(Default)]
+struct Transfer {
+    received: u64,
+    /// The strong ETag of the received bytes. Without one they cannot be continued.
+    etag: Option<String>,
+    reported: u8,
+    /// The highest percentage of all tries, `None` until the server has
+    /// answered with the file.
+    furthest: Option<u8>,
+}
+
+/// What ends a request that takes too long.
+#[derive(Clone, Copy)]
+enum Limit {
+    Total(Duration),
+    Silence(Duration),
 }
 
 pub(crate) struct Fetched {
@@ -147,6 +191,7 @@ impl Transport {
             .proxy(proxy)
             .tls_config(tls)
             .user_agent(USER_AGENT)
+            .timeout_resolve(Some(CONNECT_TIMEOUT))
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_recv_response(Some(RESPONSE_TIMEOUT))
             .build()
@@ -176,7 +221,7 @@ impl Transport {
         headers: &[(&str, &str)],
         limit: u64,
     ) -> Result<Fetched, TransportError> {
-        let mut response = self.call(url, route, headers, METADATA_TIMEOUT)?;
+        let mut response = self.call(url, route, headers, Limit::Total(METADATA_TIMEOUT))?;
         let status = response.status().as_u16();
         let set_cookies = response
             .headers()
@@ -223,7 +268,9 @@ impl Transport {
         })
     }
 
-    /// Streams exactly `expected` bytes into `sink`. Only HTTP 200 is accepted.
+    /// Streams exactly `expected` bytes into `sink`. A download that breaks off
+    /// or falls silent is tried again and continues where it stopped, if the
+    /// server still has the same file.
     /// Calls `progress` on every chunk (with `Some(percent)` when whole
     /// percentage advances and `None` otherwise) and aborts immediately when
     /// `progress` returns `ControlFlow::Break(())`.
@@ -232,33 +279,113 @@ impl Transport {
         url: &str,
         route: Route<'_>,
         expected: u64,
-        sink: &mut dyn Write,
+        sink: &mut dyn Sink,
         mut progress: impl FnMut(Option<u8>) -> ControlFlow<()>,
+    ) -> Result<(), TransportError> {
+        let mut transfer = Transfer::default();
+        let mut pauses = DOWNLOAD_PAUSES.iter();
+        loop {
+            let before = transfer.furthest;
+            let result =
+                self.try_download(url, route, expected, &mut transfer, sink, &mut progress);
+            // A source that never sent the file is not worth waiting for: the
+            // caller may have another one.
+            if transfer.furthest.is_none() || !matches!(result, Err(TransportError::Unavailable(_)))
+            {
+                return result;
+            }
+            if transfer.furthest > before {
+                pauses = DOWNLOAD_PAUSES.iter();
+            }
+            let Some(&pause) = pauses.next() else {
+                return result;
+            };
+            let resume = Instant::now() + pause;
+            loop {
+                if progress(None).is_break() {
+                    return Err(TransportError::Cancelled);
+                }
+                let left = resume.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                thread::sleep(left.min(CANCEL_POLL));
+            }
+        }
+    }
+
+    fn try_download(
+        &self,
+        url: &str,
+        route: Route<'_>,
+        expected: u64,
+        transfer: &mut Transfer,
+        sink: &mut dyn Sink,
+        progress: &mut impl FnMut(Option<u8>) -> ControlFlow<()>,
     ) -> Result<(), TransportError> {
         if progress(None).is_break() {
             return Err(TransportError::Cancelled);
         }
-        let mut response = self.call(url, route, &[], DOWNLOAD_TIMEOUT)?;
+        let range = format!("bytes={}-", transfer.received);
+        let known = transfer.etag.take().filter(|_| transfer.received > 0);
+        let headers = match &known {
+            Some(etag) => vec![("Range", range.as_str()), ("If-Range", etag.as_str())],
+            None => Vec::new(),
+        };
+        let answer = self.call(url, route, &headers, Limit::Silence(DOWNLOAD_SILENCE));
+        let mut response = match answer {
+            Ok(response) => response,
+            Err(error) => {
+                transfer.etag = known;
+                return Err(error);
+            }
+        };
         if progress(None).is_break() {
             return Err(TransportError::Cancelled);
         }
-        let status = response.status().as_u16();
-        if status != 200 {
-            return Err(TransportError::Unavailable(format!(
-                "{url} answered HTTP {status}"
-            )));
+        let header = |name: &str| {
+            let value = response.headers().get(name)?;
+            value.to_str().ok().map(str::to_owned)
+        };
+        let etag = header("etag").filter(|etag| etag.starts_with('"'));
+        match response.status().as_u16() {
+            200 => {
+                if transfer.received > 0 {
+                    sink.restart().map_err(|error| {
+                        TransportError::Sink(format!("restarting {url}: {error}"))
+                    })?;
+                    transfer.received = 0;
+                    transfer.reported = 0;
+                }
+                transfer.furthest = transfer.furthest.max(Some(0));
+            }
+            206 if known.is_some() => {
+                let rest = format!("bytes {}-{}/{expected}", transfer.received, expected - 1);
+                // The next try then asks for the whole file.
+                if etag != known || header("content-range") != Some(rest) {
+                    return Err(TransportError::Unavailable(format!(
+                        "{url} did not continue the same file"
+                    )));
+                }
+            }
+            status => {
+                transfer.etag = known;
+                return Err(TransportError::Unavailable(format!(
+                    "{url} answered HTTP {status}"
+                )));
+            }
         }
+        transfer.etag = etag;
+        let remaining = expected - transfer.received;
         if let Some(length) = content_length(&response)?
-            && length != expected
+            && length != remaining
         {
             return Err(TransportError::Length(format!(
-                "{url} declares {length} bytes, expected {expected}"
+                "{url} declares {length} bytes, expected {remaining}"
             )));
         }
-        let mut reader = response.body_mut().as_reader().take(expected + 1);
+        let mut reader = response.body_mut().as_reader().take(remaining + 1);
         let mut buffer = vec![0_u8; 256 * 1024];
-        let mut received = 0_u64;
-        let mut reported = 0;
         loop {
             if progress(None).is_break() {
                 return Err(TransportError::Cancelled);
@@ -269,20 +396,21 @@ impl Transport {
             if read == 0 {
                 break;
             }
-            received += read as u64;
-            if received > expected {
+            if transfer.received + read as u64 > expected {
                 return Err(TransportError::Length(format!(
                     "{url} sent more than {expected} bytes"
                 )));
             }
             sink.write_all(&buffer[..read])
                 .map_err(|error| TransportError::Sink(format!("writing {url}: {error}")))?;
+            transfer.received += read as u64;
             // The authenticated asset size is bounded to 1 GiB. Report only
             // whole percentage changes, even on a fragmented connection, while
             // checking cancellation on every read chunk.
-            let percent = (received * 100 / expected) as u8;
-            let tick = if percent > reported {
-                reported = percent;
+            let percent = (transfer.received * 100 / expected) as u8;
+            let tick = if percent > transfer.reported {
+                transfer.reported = percent;
+                transfer.furthest = transfer.furthest.max(Some(percent));
                 Some(percent)
             } else {
                 None
@@ -291,22 +419,25 @@ impl Transport {
                 return Err(TransportError::Cancelled);
             }
         }
-        if received != expected {
+        if transfer.received != expected {
             return Err(TransportError::Length(format!(
-                "{url} sent {received} of {expected} bytes"
+                "{url} sent {} of {expected} bytes",
+                transfer.received
             )));
         }
         Ok(())
     }
 
+    /// The redirect target gets the same headers. A request that carries a
+    /// cookie or credential must therefore take `Route::Direct`.
     fn call(
         &self,
         url: &str,
         route: Route<'_>,
         headers: &[(&str, &str)],
-        timeout: Duration,
+        limit: Limit,
     ) -> Result<ureq::http::Response<ureq::Body>, TransportError> {
-        let first = self.send(url, headers, timeout)?;
+        let first = self.send(url, headers, limit)?;
         if !first.status().is_redirection() {
             return Ok(first);
         }
@@ -333,7 +464,7 @@ impl Transport {
             )));
         }
         // Signed Location queries must never end up in diagnostics.
-        let second = self.send(&location, &[], timeout).map_err(|_| {
+        let second = self.send(&location, headers, limit).map_err(|_| {
             TransportError::Unavailable(format!("{url} redirect target unavailable"))
         })?;
         if second.status().is_redirection() {
@@ -346,15 +477,18 @@ impl Transport {
         &self,
         url: &str,
         headers: &[(&str, &str)],
-        timeout: Duration,
+        limit: Limit,
     ) -> Result<ureq::http::Response<ureq::Body>, TransportError> {
         let mut request = self.agent.get(url);
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        request
-            .config()
-            .timeout_global(Some(timeout))
+        let config = request.config();
+        let config = match limit {
+            Limit::Total(limit) => config.timeout_global(Some(limit)),
+            Limit::Silence(limit) => config.timeout_per_read(Some(limit)),
+        };
+        config
             .build()
             .call()
             .map_err(|error| TransportError::Unavailable(format!("{url}: {error}")))

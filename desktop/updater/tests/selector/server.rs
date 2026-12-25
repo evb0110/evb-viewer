@@ -1,6 +1,6 @@
 //! Isolated HTTPS. Every server has its own key, CA, ephemeral port and routes.
 //! No OS trust store, proxy, external network, profile or installer is involved.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{
@@ -15,10 +15,11 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned, pki_types::PrivatePkcs
 
 #[derive(Clone)]
 pub struct Response {
-    status: u16,
+    pub status: u16,
     headers: String,
     declared_len: usize,
     stalled: bool,
+    pause: Duration,
     pub body: Vec<u8>,
 }
 
@@ -30,6 +31,7 @@ impl Response {
             headers: String::new(),
             declared_len: body.len(),
             stalled: false,
+            pause: Duration::ZERO,
             body,
         }
     }
@@ -49,6 +51,21 @@ impl Response {
         self
     }
 
+    /// Announces the whole body, sends `len` bytes and waits for the client to leave.
+    #[allow(dead_code)] // Only the updater's own tests let a download fall silent.
+    pub fn silent_after(mut self, len: usize) -> Self {
+        self.body.truncate(len);
+        self.stalled = true;
+        self
+    }
+
+    /// Waits before every four bytes of the body.
+    #[allow(dead_code)] // As above.
+    pub fn slowly(mut self, pause: Duration) -> Self {
+        self.pause = pause;
+        self
+    }
+
     pub fn header(mut self, name: &str, value: &str) -> Self {
         self.headers.push_str(&format!("{name}: {value}\r\n"));
         self
@@ -58,6 +75,7 @@ impl Response {
 #[derive(Default)]
 struct State {
     routes: HashMap<String, Response>,
+    first: HashMap<String, VecDeque<Response>>,
     requests: Vec<(String, String)>,
 }
 
@@ -132,9 +150,10 @@ impl Server {
                     let mut state = state.lock().unwrap();
                     state.requests.push((path.to_owned(), headers));
                     state
-                        .routes
-                        .get(path)
-                        .cloned()
+                        .first
+                        .get_mut(path)
+                        .and_then(VecDeque::pop_front)
+                        .or_else(|| state.routes.get(path).cloned())
                         .unwrap_or_else(|| Response::status(404))
                 };
                 let head = format!(
@@ -142,10 +161,18 @@ impl Server {
                     reply.status, reply.headers, reply.declared_len
                 );
                 // A client refusing length or status may close immediately.
-                let _ = tls
-                    .write_all(head.as_bytes())
-                    .and_then(|()| tls.write_all(&reply.body))
-                    .and_then(|()| tls.flush());
+                let _ = tls.write_all(head.as_bytes()).and_then(|()| {
+                    if reply.pause.is_zero() {
+                        tls.write_all(&reply.body)?;
+                    } else {
+                        for part in reply.body.chunks(4) {
+                            tls.flush()?;
+                            thread::sleep(reply.pause);
+                            tls.write_all(part)?;
+                        }
+                    }
+                    tls.flush()
+                });
                 if reply.stalled {
                     let limit = Some(Duration::from_secs(30));
                     tls.sock.set_read_timeout(limit).unwrap();
@@ -163,6 +190,16 @@ impl Server {
             .unwrap()
             .routes
             .insert(path.to_owned(), response);
+    }
+
+    /// Answers the next requests with these, one each, before the set response.
+    #[allow(dead_code)] // As `silent_after`.
+    pub fn first(&self, path: &str, responses: impl IntoIterator<Item = Response>) {
+        self.state
+            .lock()
+            .unwrap()
+            .first
+            .insert(path.to_owned(), responses.into_iter().collect());
     }
 
     pub fn redirect(&self, path: &str, status: u16, destination: &str) {

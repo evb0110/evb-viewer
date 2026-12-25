@@ -21,7 +21,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
 
-use crate::transport::{Endpoints, Route, Transport, TransportError};
+use crate::transport::{Endpoints, Route, Sink, Transport, TransportError};
 use crate::version::{Channel, ReleaseTag};
 use crate::{Identity, PublisherEvidence, PublisherPolicy, PublisherVerifier, Refusal, Target};
 
@@ -1564,6 +1564,16 @@ impl HashingWriter {
             self.sha256.finalize().into(),
             self.sha512.finalize().into(),
         )
+    }
+}
+
+impl Sink for HashingWriter {
+    fn restart(&mut self) -> io::Result<()> {
+        self.file.set_len(0)?;
+        self.file.rewind()?;
+        self.sha256 = Sha256::new();
+        self.sha512 = Sha512::new();
+        Ok(())
     }
 }
 
