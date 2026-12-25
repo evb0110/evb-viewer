@@ -4003,3 +4003,190 @@ fn a_crash_during_undo_across_a_save_leaves_one_whole_side() {
         );
     }
 }
+
+fn store_drafts(check: &Check) {
+    let permit = Arc::new(());
+    check
+        .edits
+        .clone()
+        .store_drafts(
+            &check.revision,
+            &Default::default(),
+            &Arc::downgrade(&permit),
+        )
+        .unwrap();
+}
+
+/// The Save published an edit that the bytes an Undo brings back lack. The live state equals the
+/// published file there, so only the drafts can carry the edit over a crash.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_crash_after_undo_across_a_save_keeps_what_the_undone_bytes_lack() {
+    use crate::store::directory::DocumentDirectory;
+    for deletion in [true, false] {
+        // What wrote the drafts last: the step itself, the writer after it, or an OCR result.
+        for writer in ["step", "drafts", "ocr"] {
+            let case = format!("across-lack-{deletion}-{writer}");
+            let mut check = check_pdf(&case, |path| numbered_with_notes(path, 3, None, &[0]));
+            reread(&mut check);
+            if deletion {
+                check.edits.remove("marker-0").unwrap();
+            } else {
+                highlight(&mut check, 1);
+            }
+            run(
+                &mut check,
+                PageOp::Rotate {
+                    pages: vec![2],
+                    angle: 90,
+                },
+            )
+            .unwrap();
+            reread(&mut check);
+            save(&mut check);
+            assert!(check.edits.undo());
+            match writer {
+                "drafts" => store_drafts(&check),
+                "ocr" => {
+                    let basis = check.edits.ocr_basis().unwrap();
+                    let candidate = check.source.with_file_name(format!("{case}-ocr.pdf"));
+                    fs::copy(&basis.input, &candidate).unwrap();
+                    check
+                        .edits
+                        .adopt_ocr(
+                            &basis,
+                            &check.revision,
+                            &candidate,
+                            &Default::default(),
+                            &|| false,
+                        )
+                        .unwrap();
+                }
+                _ => {}
+            }
+
+            let store = check.edits.document.store.clone().unwrap();
+            let id = check.edits.directory_id().unwrap();
+            let (source, pages) = (check.source.clone(), boxes(&check));
+            drop(check);
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            let drafts = directory.drafts().unwrap();
+            assert!(drafts.is_some(), "{case}: the disk names the pending edit");
+            let (mut edits, _) =
+                PilotEdit::recover(source.clone(), &store, directory, "tab", |page| {
+                    pages.get(page as usize).copied()
+                })
+                .unwrap();
+            let revision = engine::file_revision(&source).unwrap();
+            let bytes = edits.working().unwrap().path.clone();
+            assert_eq!(rotations(&bytes), [0, 0, 0], "{case}");
+            edits
+                .import(PilotEdit::read_annotations(&bytes).unwrap(), &revision)
+                .unwrap();
+            assert_eq!(edits.live().count(), if deletion { 0 } else { 2 }, "{case}");
+            edits.save(None, &revision, &pages).unwrap();
+            assert_eq!(rotations(&source), [0, 0, 0], "{case}");
+            assert_eq!(
+                PilotEdit::read_annotations(&source).unwrap().len(),
+                if deletion { 0 } else { 2 },
+                "{case}"
+            );
+        }
+    }
+}
+
+/// Another program's change of `path` that keeps the size, the time and the file id.
+fn change_unseen(path: &Path) -> Vec<u8> {
+    use std::io::Write;
+    let fact = crate::store::witness::path_fact(path).unwrap();
+    let mut bytes = fs::read(path).unwrap();
+    let at = bytes
+        .windows(11)
+        .position(|part| part == b"Page number")
+        .unwrap();
+    bytes[at] = b'p';
+    let mut file = fs::File::options().write(true).open(path).unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    file.write_all(&bytes).unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    assert_eq!(crate::store::witness::path_fact(path).unwrap(), fact);
+    bytes
+}
+
+/// A step compares the file's bytes, not its date, before it takes the file for the document's own.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_step_refuses_a_file_changed_under_the_same_metadata() {
+    use crate::history::ledger::Direction;
+    for (saved, cloned) in [(true, true), (true, false), (false, true), (false, false)] {
+        crate::store::fsio::NO_CLONE.set(!cloned);
+        let case = format!("across-unseen-{saved}-{cloned}");
+        let mut check = check(&case, 3);
+        run(&mut check, PageOp::Delete { pages: vec![1] }).unwrap();
+        reread(&mut check);
+        if saved {
+            save(&mut check);
+        }
+        // The same bytes let the step through.
+        undo(&mut check);
+        redo(&mut check);
+        let found = change_unseen(&check.source);
+        for _ in 0..2 {
+            let error = check.edits.step(Direction::Undo, false).unwrap_err();
+            assert_eq!(error.code, "file-changed", "{case}");
+        }
+        crate::store::fsio::NO_CLONE.set(false);
+        assert!(check.edits.can_undo(), "{case}");
+        assert_eq!(numbers(&current(&check)), ["1", "3"], "{case}");
+        assert_eq!(fs::read(&check.source).unwrap(), found, "{case}");
+    }
+}
+
+/// Where the disk shares no blocks, the Save makes the copy of the opened version Undo needs. When the
+/// file changed unseen before that, the version is gone: Undo says so and never shows the other bytes.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_save_never_keeps_another_programs_version_as_the_opened_one() {
+    use crate::history::ledger::Direction;
+    for ocr in [false, true] {
+        for changed in [false, true] {
+            crate::store::fsio::NO_CLONE.set(true);
+            let case = format!("across-original-{ocr}-{changed}");
+            let mut check = check(&case, 3);
+            if ocr {
+                let basis = check.edits.ocr_basis().unwrap();
+                let candidate = check.source.with_file_name(format!("{case}-ocr.pdf"));
+                numbered(&candidate, 2);
+                let adopted = check
+                    .edits
+                    .adopt_ocr(
+                        &basis,
+                        &check.revision,
+                        &candidate,
+                        &Default::default(),
+                        &|| false,
+                    )
+                    .unwrap();
+                check.edits.ocr_adopted(adopted);
+            } else {
+                run(&mut check, PageOp::Delete { pages: vec![2] }).unwrap();
+            }
+            reread(&mut check);
+            if changed {
+                change_unseen(&check.source);
+            }
+            save(&mut check);
+            crate::store::fsio::NO_CLONE.set(false);
+            if changed {
+                let error = check.edits.step(Direction::Undo, false).unwrap_err();
+                assert_eq!(error.code, "history-revision", "{case}");
+                assert!(check.edits.can_undo(), "{case}");
+                assert_eq!(numbers(&current(&check)), ["1", "2"], "{case}");
+            } else {
+                undo(&mut check);
+                assert_eq!(fs::read(current(&check)).unwrap(), check.original, "{case}");
+            }
+        }
+    }
+}

@@ -1179,3 +1179,67 @@ fn reconcile_buckets_match_within_page_rounding_without_guessing_ambiguity() {
     assert!(dup_store.get("other").is_some());
     assert!(dup_store.get("x1").is_none() && dup_store.get("x2").is_none());
 }
+
+/// Large documents keep fewer states: the oldest file entries go while the files take too much.
+#[test]
+fn file_entries_are_bounded_by_what_their_files_take() {
+    use super::document::{DocumentHistory, MAX_FILE_BYTES};
+    use std::collections::BTreeMap;
+    let quarter = MAX_FILE_BYTES / 4;
+    let sizes = |size: u64| (1..=20).map(|id| (id, size)).collect::<BTreeMap<_, _>>();
+    let mut history = DocumentHistory::default();
+    for after in 2..=9 {
+        history.record_file(after);
+        history.limit_file_bytes(&sizes(quarter));
+    }
+    assert_eq!(history.file_revisions(), BTreeSet::from([5, 6, 7, 8]));
+    assert!((0..4).all(|_| history.undo()) && !history.can_undo());
+    assert_eq!(history.revision(), 5);
+    assert!((0..4).all(|_| history.redo()));
+    // The newest change can always be undone.
+    history.record_file(10);
+    history.limit_file_bytes(&sizes(MAX_FILE_BYTES * 2));
+    assert_eq!(history.file_revisions(), BTreeSet::from([9]));
+    assert!(history.undo());
+}
+
+/// The annotations of the other sides are full states: their estimate is bounded together too.
+#[test]
+fn file_entries_are_bounded_by_what_their_annotations_take() {
+    use super::document::{DocumentHistory, MAX_SIDE_MEMORY};
+    let image: std::sync::Arc<str> = "A".repeat(MAX_SIDE_MEMORY as usize / 4).into();
+    let mut history = DocumentHistory::default();
+    let mut entity = note(&json!({"id": "n", "contents": "new"}), false);
+    entity.image_data = Some(image);
+    history.create(entity).unwrap();
+    for after in 2..=9 {
+        history.record_file(after);
+    }
+    assert_eq!(history.file_revisions(), BTreeSet::from([6, 7, 8]));
+    assert!((0..3).all(|_| history.undo()));
+    assert_eq!(history.revision(), 6);
+}
+
+/// After Undo across a Save the live state equals the saved file while its own bytes lack the edit.
+#[test]
+fn pending_edits_are_measured_against_the_working_bytes() {
+    let mut history = super::document::DocumentHistory::default();
+    history
+        .create(note(&json!({"id": "n", "contents": "new"}), false))
+        .unwrap();
+    history
+        .record_pages(
+            2,
+            super::pages::PageMap::touch(1, &[0]).unwrap(),
+            vec![on_page("n", 0)],
+            Default::default(),
+            None,
+            &[],
+        )
+        .unwrap();
+    let save = history.begin_save(None);
+    history.settle(save, Settled::Published(&[])).unwrap();
+    assert!(!history.dirty() && !history.pending());
+    assert!(history.undo());
+    assert!(history.pending());
+}

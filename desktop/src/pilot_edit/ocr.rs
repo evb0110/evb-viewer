@@ -9,11 +9,9 @@
 //! revision in the same commit.
 use super::{Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_error};
 use crate::{
-    engine::{self, UserReason},
-    history::ledger::Direction,
+    engine,
     store::{
-        StoreError,
-        directory::{Change, DraftsAfter, Mutation, MutationResult, RestoreResult, Source},
+        directory::{Change, DraftsAfter, Mutation, MutationResult, Source},
         lease::ReadLease,
     },
 };
@@ -38,19 +36,6 @@ pub struct OcrBasis {
     /// Keeps the working revision's file while the run reads it.
     #[allow(dead_code, reason = "held, never read")]
     pub lease: Option<ReadLease>,
-}
-
-fn busy() -> Error {
-    Error::new("busy", "The document is being saved or changed.")
-        .with_reason(UserReason::HistoryBusy)
-}
-
-fn unavailable() -> Error {
-    Error::new(
-        "history-revision",
-        "The document's version on the other side of this change is not available.",
-    )
-    .with_reason(UserReason::HistoryAfterSave)
 }
 
 impl PilotEdit {
@@ -110,6 +95,7 @@ impl PilotEdit {
             {
                 return Err(changed());
             }
+            self.document.describe_opened(document)?;
         }
         crate::store::drill::delay_at("ocr-adoption");
         if stopped() {
@@ -118,13 +104,9 @@ impl PilotEdit {
                 "OCR was stopped before its result was applied.",
             ));
         }
-        let drafts = if self.history.dirty() || !notes.is_empty() {
-            let next = document.snapshot().next;
-            recovery::encode(self, notes, document.id(), next)?
-                .map_or(DraftsAfter::Clear, DraftsAfter::Replace)
-        } else {
-            DraftsAfter::Clear
-        };
+        let next = document.snapshot().next;
+        let drafts = recovery::encode(self, notes, document.id(), next)?
+            .map_or(DraftsAfter::Clear, DraftsAfter::Replace);
         let mutation = Mutation {
             change: Change::Rewrite {
                 source: Source::Path(candidate),
@@ -141,9 +123,7 @@ impl PilotEdit {
                 // Undo needs both sides: keep them with every revision history already names.
                 let mut kept = self.history.file_revisions();
                 kept.extend([basis.expected.unwrap_or(1), revision.id]);
-                if let Err(error) = document.retain(&kept.into_iter().collect::<Vec<_>>()) {
-                    log::warn!("Could not prune OCR history: {error}");
-                }
+                self.document.keep_revisions(document, kept);
                 Ok(Adopted { after: revision.id })
             }
             MutationResult::Stale { .. } | MutationResult::Conflict => Err(changed()),
@@ -177,7 +157,9 @@ impl PilotEdit {
     /// The UI thread's record of an adopted OCR result: one undoable file entry, and the working
     /// bytes hold what the destination lacks, so the document is unsaved until a Save publishes them.
     pub fn ocr_adopted(&mut self, adopted: Adopted) {
-        Arc::make_mut(&mut self.history).record_file(adopted.after);
+        let history = Arc::make_mut(&mut self.history);
+        history.record_file(adopted.after);
+        history.limit_file_bytes(&self.document.revision_bytes.lock().unwrap());
         self.unpublished = true;
         self.generation += 1;
         self.bytes += 1;
@@ -187,99 +169,5 @@ impl PilotEdit {
     /// Which bytes are current, as a count of the file entries' changes: views reopen when it moves.
     pub fn bytes(&self) -> u64 {
         self.bytes
-    }
-
-    /// One Undo or Redo. A file entry makes the revision across it current in the store, without a copy
-    /// and with that side's unsaved edits as the drafts of the same commit, so a crash finds one side or
-    /// the other. The published file is not touched. A step that cannot be done is refused with its reason
-    /// and stays on the timeline, so nothing older is undone in its place; `busy` can be tried again: a
-    /// worker holds the document, or its result is not in this history yet.
-    pub fn step(&mut self, direction: Direction, note_open: bool) -> Result<bool, Error> {
-        if self.paging {
-            return Err(busy());
-        }
-        if !self.history.bookmark_step_allowed(direction) {
-            return Err(Error::new(
-                "bookmark-depth",
-                format!(
-                    "Undo or Redo would recreate a bookmark tree deeper than {} levels",
-                    crate::history::metadata::MAX_BOOKMARK_DEPTH
-                ),
-            )
-            .with_reason(UserReason::BookmarkDepth(
-                crate::history::metadata::MAX_BOOKMARK_DEPTH,
-            )));
-        }
-        let Some(checkpoint) = self.history.next_file(direction).cloned() else {
-            let changed = Arc::make_mut(&mut self.history).step(direction);
-            self.generation += u64::from(changed);
-            return Ok(changed);
-        };
-        if note_open {
-            return Err(
-                Error::new("note", "Finish or cancel the note being written first.")
-                    .with_reason(UserReason::FinishNote),
-            );
-        }
-        let shared = self.document.clone();
-        let (false, Ok(mut slot)) = (
-            self.history.annotations().saving(),
-            shared.directory.try_lock(),
-        ) else {
-            return Err(busy());
-        };
-        let document = slot.as_mut().ok_or_else(unavailable)?;
-        if super::history_revision(document) != self.history.revision() {
-            return Err(busy());
-        }
-        if shared.destination(document)?.is_none() && document.snapshot().destination.is_some() {
-            return Err(Error::new(
-                "file-changed",
-                "The file was changed or moved by another program.",
-            )
-            .with_reason(UserReason::HistoryFileChanged));
-        }
-        let mut next = self.clone();
-        Arc::make_mut(&mut next.history).step(direction);
-        next.generation += 1;
-        next.bytes += 1;
-        // M18: the views follow the pages back, or forward again. File entries without a page map (OCR,
-        // Text Review Apply) keep the page order intact.
-        let change = match &checkpoint.pages {
-            Some(map) => {
-                let map = match direction {
-                    Direction::Undo => Arc::new(map.invert()),
-                    Direction::Redo => map.clone(),
-                };
-                super::PageChange::Moved(map, Some(checkpoint.key()))
-            }
-            None => super::PageChange::SameOrder,
-        };
-        next.moved = Some((next.bytes, change));
-        let revision = next.history.revision();
-        let drafts = if next.history.dirty() {
-            recovery::encode(&next, &NoteDrafts::new(), document.id(), revision)?
-                .map_or(DraftsAfter::Clear, DraftsAfter::Replace)
-        } else {
-            DraftsAfter::Clear
-        };
-        // The side left must outlive the store's change of current revision.
-        let kept: Vec<u64> = next.history.file_revisions().into_iter().collect();
-        let current = document.state().current.map(|current| current.id);
-        match document
-            .restore(current, revision, drafts)
-            .map_err(|error| match error {
-                StoreError::Damaged(_) => unavailable(),
-                error => store_error(error),
-            })? {
-            RestoreResult::Committed(_) => {}
-            RestoreResult::Stale { .. } | RestoreResult::Conflict => return Err(unavailable()),
-        }
-        if let Err(error) = document.retain(&kept) {
-            log::warn!("Could not prune history: {error}");
-        }
-        next.unpublished = document.snapshot().needs_publication();
-        *self = next;
-        Ok(true)
     }
 }

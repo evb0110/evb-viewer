@@ -15,12 +15,16 @@ use super::plan::{self, Plan};
 use crate::layout::PageBox;
 use serde_json::{Map, Value};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
 /// Electron's `MAX_HISTORY_ENTRIES`: 20 file states, so at most 19 file changes can be undone.
 pub const MAX_FILE_STATES: usize = 20;
+/// What the other sides of the file entries may take together, beside the live state: their files on the
+/// disk, and an estimate of their annotations in memory. The newest one stays whatever it takes.
+pub const MAX_FILE_BYTES: u64 = 4 << 30;
+pub const MAX_SIDE_MEMORY: u64 = 256 << 20;
 
 /// One change of the document's bytes (M20; Electron `createDocumentHistory`'s file command). What lies
 /// across it waits in the history (`sides`): Undo and Redo swap that side with the live one, and nothing
@@ -58,6 +62,19 @@ struct Side {
     revision: u64,
     annotations: PageState,
     metadata: MetadataSide,
+    /// The estimate of `annotations` in memory.
+    memory: u64,
+}
+
+impl Side {
+    fn new(revision: u64, annotations: PageState, metadata: MetadataSide) -> Self {
+        Self {
+            revision,
+            memory: annotations.memory(),
+            annotations,
+            metadata,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -182,6 +199,16 @@ impl DocumentHistory {
         self.annotations.has_changes_since_saved_baseline() || self.metadata.dirty()
     }
 
+    /// Whether the bytes of `revision` lack anything of the live state: what a recovery draft records.
+    /// After Undo across a Save the live state can equal the saved file and still not be in them.
+    pub fn pending(&self) -> bool {
+        self.annotations
+            .pending_changes()
+            .iter()
+            .any(|(_, fields)| !fields.is_empty())
+            || !self.metadata.unsaved().is_empty()
+    }
+
     fn release(&mut self, discarded: Vec<Command>) {
         for command in discarded {
             match command {
@@ -265,11 +292,7 @@ impl DocumentHistory {
 
     /// Records new bytes, revision `after`, under the same live state: what is unsaved stays unsaved.
     pub fn record_file(&mut self, after: u64) {
-        let side = Side {
-            revision: self.revision,
-            annotations: self.annotations.side(),
-            metadata: self.metadata.side(),
-        };
+        let side = Side::new(self.revision, self.annotations.side(), self.metadata.side());
         self.record_checkpoint(after, None, side);
     }
 
@@ -284,11 +307,11 @@ impl DocumentHistory {
         read_revision: Option<String>,
         pages: &[PageBox],
     ) -> Result<u64, Error> {
-        let side = Side {
-            revision: self.revision,
-            annotations: self.annotations.take_pages(parsed, read_revision, pages)?,
-            metadata: self.metadata.take_pages(metadata),
-        };
+        let side = Side::new(
+            self.revision,
+            self.annotations.take_pages(parsed, read_revision, pages)?,
+            self.metadata.take_pages(metadata),
+        );
         Ok(self.record_checkpoint(after, Some(Arc::new(map)), side))
     }
 
@@ -307,24 +330,46 @@ impl DocumentHistory {
         let discarded = self.ledger.register(registration);
         self.release(discarded);
         // `pushHistoryEntry`: the oldest file state goes once there are as many as the bound.
-        loop {
-            let files: Vec<&FileCheckpoint> = self.files().collect();
-            if files.len() <= 1 || files.len() < MAX_FILE_STATES {
-                break;
-            }
-            let oldest = files[0].clone();
-            // Older entries than a page operation's belong to the numbering before it.
-            let discarded = if oldest.pages.is_some() {
-                self.ledger.drop_through(
-                    |command| matches!(command, Command::File(file) if file.key == oldest.key),
-                )
-            } else {
-                self.ledger
-                    .forget(Source::File, &BTreeSet::from([oldest.entity()]))
-            };
-            self.release(discarded);
+        while self.files().count() >= MAX_FILE_STATES {
+            self.drop_oldest_file();
+        }
+        while self.files().count() > 1
+            && self.sides.values().map(|side| side.memory).sum::<u64>() > MAX_SIDE_MEMORY
+        {
+            self.drop_oldest_file();
         }
         key
+    }
+
+    /// Drops the oldest file entries while the files across them, `sizes` by revision, take more than
+    /// `MAX_FILE_BYTES`. The store lets those files go at its next change of the kept revisions.
+    pub fn limit_file_bytes(&mut self, sizes: &BTreeMap<u64, u64>) {
+        while self.files().count() > 1
+            && self
+                .file_revisions()
+                .iter()
+                .filter_map(|revision| sizes.get(revision))
+                .sum::<u64>()
+                > MAX_FILE_BYTES
+        {
+            self.drop_oldest_file();
+        }
+    }
+
+    fn drop_oldest_file(&mut self) {
+        let Some(oldest) = self.files().next().cloned() else {
+            return;
+        };
+        // Older entries than a page operation's belong to the numbering before it.
+        let discarded = if oldest.pages.is_some() {
+            self.ledger.drop_through(
+                |command| matches!(command, Command::File(file) if file.key == oldest.key),
+            )
+        } else {
+            self.ledger
+                .forget(Source::File, &BTreeSet::from([oldest.entity()]))
+        };
+        self.release(discarded);
     }
 
     fn files(&self) -> impl Iterator<Item = &FileCheckpoint> {
@@ -388,6 +433,7 @@ impl DocumentHistory {
                 let side = Arc::make_mut(side);
                 std::mem::swap(&mut self.revision, &mut side.revision);
                 self.annotations.exchange(&mut side.annotations);
+                side.memory = side.annotations.memory();
                 self.metadata.exchange(&mut side.metadata);
             }
             Command::Metadata(command) => {

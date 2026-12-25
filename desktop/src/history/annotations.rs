@@ -303,6 +303,29 @@ pub struct PageState {
     read_revision: Option<String>,
 }
 
+impl PageState {
+    /// About what the state takes in memory; the saved form of an annotation weighs as much as itself.
+    pub fn memory(&self) -> u64 {
+        const ENTITY: u64 = 512;
+        self.entities
+            .iter()
+            .map(|(id, entity)| {
+                let fields: u64 = entity
+                    .fields
+                    .iter()
+                    .map(|(key, value)| ENTITY / 8 + key.len() as u64 + estimate(value, 0))
+                    .sum();
+                let copies = 1 + u64::from(self.working.contains_key(id));
+                copies * (ENTITY + fields)
+                    + entity
+                        .image_data
+                        .as_ref()
+                        .map_or(0, |data| data.len() as u64)
+            })
+            .sum()
+    }
+}
+
 fn rebase_identity(mut identity: Identity, pdf_ref: Option<String>) -> Identity {
     identity.pdf_ref = pdf_ref;
     identity

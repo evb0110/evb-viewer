@@ -292,7 +292,8 @@ impl PilotEdit {
             source_text_not_preserved,
         } = committed;
         let map = Arc::new(map);
-        let key = Arc::make_mut(&mut self.history)
+        let history = Arc::make_mut(&mut self.history);
+        let key = history
             .record_pages(
                 after,
                 (*map).clone(),
@@ -302,6 +303,7 @@ impl PilotEdit {
                 &pages,
             )
             .map_err(|error| Error::new("history", error))?;
+        history.limit_file_bytes(&self.document.revision_bytes.lock().unwrap());
         self.unpublished = true;
         self.generation += 1;
         self.bytes += 1;
@@ -730,9 +732,7 @@ impl PageTicket {
         match directory.mutate(expected, mutation).map_err(store_error)? {
             MutationResult::Committed(committed) => {
                 kept.extend([expected.unwrap_or(1), committed.id]);
-                if let Err(error) = directory.retain(&kept.into_iter().collect::<Vec<_>>()) {
-                    log::warn!("Could not prune page operation history: {error}");
-                }
+                document.keep_revisions(directory, kept);
                 Ok((
                     Some(Committed {
                         after: committed.id,

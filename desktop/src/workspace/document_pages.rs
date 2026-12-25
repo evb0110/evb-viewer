@@ -2,13 +2,14 @@
 //! it runs on a worker that holds the document's directory, as a Save does, and every view follows
 //! its pages through the operation's page-identity delta when it reads the new bytes. While it runs,
 //! editing, Save, OCR adoption and draft writes of the document wait (Electron's document operation
-//! lease), so what it reads is what the history holds when it is recorded.
+//! lease), so what it reads is what the history holds when it is recorded. An Undo or Redo of a page
+//! operation or an OCR result runs the same way.
 use super::{SharedDocument, session};
 use crate::{
     engine::Error,
     history::pages::PageMap,
     layout::PageBox,
-    pilot_edit::{PageOp, Paged, PagesDone},
+    pilot_edit::{PageOp, Paged, PagesDone, StepDone, StepTicket},
 };
 use gpui::{Context, Task};
 use serde_json::json;
@@ -197,6 +198,53 @@ impl SharedDocument {
             }}),
             cx,
         );
+        self.drafts.stored = None;
+        self.persist_drafts(cx);
+        cx.notify();
+        result
+    }
+
+    /// Runs an Undo or Redo that changes the current bytes, begun on the edits a view shows. The task
+    /// answers once the history holds the other side, or why nothing changed.
+    pub fn run_step(
+        &mut self,
+        ticket: StepTicket,
+        cx: &mut Context<Self>,
+    ) -> Result<Task<Result<(), Error>>, Error> {
+        let held = self.saving || self.paging || self.correcting || self.ocr.applying();
+        let Some(edits) = self
+            .edits
+            .as_mut()
+            .filter(|edits| !held && ticket.belongs_to(edits))
+        else {
+            return Err(StepTicket::busy());
+        };
+        edits.set_paging(true);
+        self.paging = true;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move { ticket.run() });
+        Ok(cx.spawn(async move |this, cx| {
+            let done = task.await;
+            this.update(cx, |document, cx| document.finish_step(done, cx))
+                .unwrap_or_else(|_| Err(Error::new("closed", "The document closed")))
+        }))
+    }
+
+    fn finish_step(&mut self, done: StepDone, cx: &mut Context<Self>) -> Result<(), Error> {
+        self.paging = false;
+        let edits = self.edits.as_mut().expect("a step ran on edits");
+        edits.set_paging(false);
+        let result = edits.finish_step(done);
+        if result.is_ok() {
+            let projection = edits.projection();
+            let movement =
+                (!edits.same_page_order()).then(|| (edits.moved(), edits.moved_checkpoint()));
+            self.adopt_projection(projection);
+            self.advance_generation();
+            if let Some((moved, checkpoint)) = movement {
+                self.moved(moved, checkpoint);
+            }
+        }
         self.drafts.stored = None;
         self.persist_drafts(cx);
         cx.notify();
@@ -618,11 +666,23 @@ mod draft_receipts {
             for _ in 0..times {
                 cx.update(|cx| {
                     shared.update(cx, |doc, cx| {
+                        use crate::{history::ledger::Direction, pilot_edit::Step};
                         let mut edits = doc.edits.clone().unwrap();
-                        assert!(if undo { edits.undo() } else { edits.redo() });
-                        doc.set_edits("left", edits, cx);
+                        let direction = if undo {
+                            Direction::Undo
+                        } else {
+                            Direction::Redo
+                        };
+                        match edits.begin_step(direction, false).unwrap() {
+                            Step::Done(changed) => {
+                                assert!(changed);
+                                doc.set_edits("left", edits, cx);
+                            }
+                            Step::File(ticket) => doc.run_step(*ticket, cx).unwrap().detach(),
+                        }
                     })
                 });
+                cx.run_until_parked();
             }
             cx.run_until_parked();
             let count = reread(cx);
@@ -638,6 +698,60 @@ mod draft_receipts {
         let (count, first, second) = step(false, 1, cx);
         assert_eq!((count, first, second), (1, Some(0), None));
         assert_eq!(std::fs::read(&target).unwrap(), published);
+    }
+
+    /// A file step reads whole files. The UI thread starts it without the directory, holds edits
+    /// meanwhile, and every view follows when it is done.
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn a_file_step_leaves_the_ui_thread_free(cx: &mut TestAppContext) {
+        use crate::{history::ledger::Direction, pilot_edit::Step};
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let deleted = delete_second_page(&shared, cx);
+        finish_delete(&shared, deleted, cx);
+        cx.run_until_parked();
+        let begin = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    let mut edits = doc.edits.clone().unwrap();
+                    let Step::File(ticket) = edits.begin_step(Direction::Undo, false).unwrap()
+                    else {
+                        panic!("a file step needs a worker");
+                    };
+                    doc.run_step(*ticket, cx)
+                })
+            })
+        };
+        let generation = cx.read(|cx| shared.read(cx).generation);
+        let edits = cx.read(|cx| shared.read(cx).edits.clone().unwrap());
+        // A worker holds the directory: starting must not wait for it.
+        let task = edits.with_directory_held_for_test(|| begin(cx).unwrap());
+        cx.update(|cx| {
+            shared.update(cx, |doc, _| {
+                assert!(doc.paging && !doc.edits.as_ref().unwrap().editable());
+                assert_eq!(doc.generation, generation);
+                let refused = doc
+                    .edits
+                    .clone()
+                    .unwrap()
+                    .begin_step(Direction::Undo, false);
+                assert_eq!(refused.err().unwrap().code, "busy");
+            })
+        });
+        cx.run_until_parked();
+        futures::executor::block_on(task).unwrap();
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert!(!doc.paging && doc.generation == generation + 1);
+            assert!(doc.edits.as_ref().unwrap().can_redo());
+            assert_eq!(
+                crate::engine::read_page_sizes(&doc.view_path())
+                    .unwrap()
+                    .page_count,
+                2
+            );
+        });
     }
 
     #[gpui::test]

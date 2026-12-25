@@ -2286,18 +2286,59 @@ fn with_file_entry(root: &std::path::Path) -> PilotEdit {
     edits
 }
 
+/// The UI thread begins and records a file step without the directory, which a worker can hold for long.
 #[test]
-fn undo_of_a_file_change_waits_for_a_worker_and_can_be_tried_again() {
+fn undo_of_a_file_change_waits_for_a_worker_off_the_ui_thread() {
+    use super::Step;
     use crate::history::ledger::Direction;
     let root = tempfile::tempdir().unwrap();
     let mut edits = with_file_entry(root.path());
     let document = edits.document.clone();
     let held = document.directory.lock().unwrap();
-    assert_eq!(edits.step(Direction::Undo, false).unwrap_err().code, "busy");
-    assert!(edits.can_undo());
+    let Step::File(ticket) = edits.begin_step(Direction::Undo, false).unwrap() else {
+        panic!("a file step needs a worker");
+    };
+    assert!(ticket.belongs_to(&edits));
+    let worker = std::thread::spawn(move || ticket.run());
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(!worker.is_finished());
     drop(held);
-    assert!(edits.step(Direction::Undo, false).unwrap());
+    let done = worker.join().unwrap();
+    let held = document.directory.lock().unwrap();
+    edits.finish_step(done).unwrap();
+    drop(held);
     assert!(edits.can_redo() && !edits.dirty());
+}
+
+/// An OCR result the store holds and the history does not yet: Undo would cross the wrong entry.
+#[test]
+fn undo_before_a_committed_result_is_recorded_can_be_tried_again() {
+    use crate::history::ledger::Direction;
+    let root = tempfile::tempdir().unwrap();
+    let mut edits = with_file_entry(root.path());
+    let basis = edits.ocr_basis().unwrap();
+    let candidate = root.path().join("second.pdf");
+    std::fs::copy(&basis.input, &candidate).unwrap();
+    let adopted = edits
+        .adopt_ocr(&basis, "", &candidate, &NoteDrafts::default(), &|| false)
+        .unwrap();
+    assert_eq!(edits.step(Direction::Undo, false).unwrap_err().code, "busy");
+    edits.ocr_adopted(adopted);
+    assert!(edits.step(Direction::Undo, false).unwrap());
+    assert!(edits.can_undo() && edits.can_redo());
+}
+
+/// Each kept file is counted once, as the store has it, for the bound on what Undo may take.
+#[test]
+fn the_history_knows_what_its_revisions_take() {
+    let root = tempfile::tempdir().unwrap();
+    let edits = with_file_entry(root.path());
+    let directory = edits.document.directory.lock().unwrap();
+    let directory = directory.as_ref().unwrap();
+    let current = directory.snapshot().current.as_ref().unwrap();
+    let sizes = edits.document.revision_bytes.lock().unwrap();
+    assert_eq!(sizes.get(&current.id), Some(&current.length));
+    assert_eq!(*sizes, directory.revision_bytes());
 }
 
 #[test]

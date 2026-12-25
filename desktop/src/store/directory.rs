@@ -25,7 +25,7 @@ use super::signed::{self, Protected};
 use super::{Store, StoreError, drill, fsio, publication, witness};
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -905,6 +905,29 @@ impl DocumentDirectory {
         self.commit(next)
     }
 
+    /// What each kept revision takes on the disk, by id. Revisions in one file share its bytes: the
+    /// shortest takes its length, each longer one what it adds.
+    pub fn revision_bytes(&self) -> BTreeMap<u64, u64> {
+        let manifest = &self.manifest;
+        let mut files: Vec<&Revision> = manifest
+            .current
+            .iter()
+            .chain(manifest.history.iter().filter_map(HistoryRevision::as_file))
+            .collect();
+        files.sort_by_key(|revision| (&revision.file, revision.length));
+        let mut previous: Option<&Revision> = None;
+        files
+            .into_iter()
+            .map(|revision| {
+                let shared = previous
+                    .replace(revision)
+                    .filter(|other| other.file == revision.file)
+                    .map_or(0, |other| other.length);
+                (revision.id, revision.length - shared)
+            })
+            .collect()
+    }
+
     /// The store's own copy of the bytes the baseline names, if it keeps one: the version the
     /// destination had when it was opened or last saved.
     pub fn baseline_copy(&self) -> Option<ReadLease> {
@@ -1399,7 +1422,8 @@ impl DocumentDirectory {
     }
 
     /// Gives revision 1, kept without a file while the destination holds it, a file of its own before a
-    /// publish replaces the destination's bytes.
+    /// publish replaces the destination's bytes. Without the opened bytes it keeps none, and the store
+    /// refuses to restore that revision afterwards.
     fn keep_destination_revision(&mut self) -> Result<(), StoreError> {
         let manifest = self.manifest.clone();
         let Some(kept) = manifest
@@ -1419,6 +1443,13 @@ impl DocumentDirectory {
         let Ok(Some(created)) = self.create_from_destination(&name, false, false) else {
             return Ok(());
         };
+        // Equal metadata does not make another program's version the opened one.
+        let path = self.dir.join(&name);
+        let content = witness::content_of_path(&path, created.length).ok();
+        if content.is_none() || content.as_deref() != manifest.opened_content() {
+            let _ = fsio::remove(&path);
+            return Ok(());
+        }
         let revision = HistoryRevision::File(Revision {
             witness: kept.witness().map(str::to_string),
             text_identity: kept.text_identity().map(str::to_string),
