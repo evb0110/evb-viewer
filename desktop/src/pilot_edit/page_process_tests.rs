@@ -240,6 +240,109 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
     assert!((left[1] - left[0] - 0.1).abs() < 1e-3, "{left:?}");
 }
 
+/// Undo of a picture's deletion that was saved brings the picture back, also when the deletion was
+/// saved into a rebuilt file, when Undo ran before the Save ended, and after a crash.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
+    let mut png = Vec::new();
+    image::RgbaImage::from_fn(80, 40, |x, _| {
+        image::Rgba([if x < 40 { 255 } else { 0 }, 0, 9, 255])
+    })
+    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    .unwrap();
+    let mut failed = Vec::new();
+    for case in ["saved", "rebuilt", "during the save", "crash"] {
+        let name = format!("undo-picture-{}", case.replace(' ', "-"));
+        let mut doc = check(&name, 1);
+        let pages = boxes(&doc);
+        let prepared = super::prepare_image(&png).unwrap();
+        let draft = PilotEdit::image_draft_from_prepared(0, pages[0], prepared, None);
+        doc.edits.accept_image(draft).unwrap();
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+
+        // The file opened anew: the picture is in the file alone.
+        let stores = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap());
+        let store = || Store::open(&stores.join(format!("{name}-again"))).unwrap();
+        let revision = engine::file_revision(&doc.source).unwrap();
+        let before = PilotEdit::read_annotations(&doc.source).unwrap();
+        let id = before[0].identity.id.clone();
+        doc.edits = PilotEdit::new(doc.source.clone(), Some(store()));
+        doc.edits.import(before.clone(), &revision).unwrap();
+        doc.edits.remove(&id).unwrap();
+        let ticket = doc
+            .edits
+            .begin_save(None, &revision, pages.clone(), case == "rebuilt")
+            .unwrap();
+        if case == "during the save" {
+            assert!(doc.edits.undo());
+        }
+        let done = ticket.run();
+        doc.edits.finish_save(done).unwrap();
+        assert!(PilotEdit::read_annotations(&doc.source).unwrap().is_empty());
+        if case != "during the save" {
+            assert!(doc.edits.undo());
+        }
+        // The view paints an unsaved picture from its own bytes.
+        let bytes = doc.edits.get(&id).unwrap().image_data_base64().is_some();
+        highlight(&mut doc, 0);
+        if case == "crash" {
+            store_drafts(&doc);
+            let directory = doc.edits.directory_id().unwrap();
+            drop(doc.edits);
+            let store = store();
+            let directory =
+                crate::store::directory::DocumentDirectory::open(&store, &directory).unwrap();
+            match PilotEdit::recover(doc.source.clone(), &store, directory, "tab", |page| {
+                pages.get(page as usize).copied()
+            }) {
+                Ok((edits, _)) => doc.edits = edits,
+                Err(_) => {
+                    failed.push(format!("{case}: the drafts are not recovered"));
+                    continue;
+                }
+            }
+            let read = PilotEdit::read_annotations(&current(&doc)).unwrap();
+            doc.edits.import(read, &revision).unwrap();
+        }
+        if let Err(error) = doc.edits.save(None, &revision, &pages) {
+            failed.push(format!("{case}: [{}] {}", error.code, error.message));
+            continue;
+        }
+        let after = PilotEdit::read_annotations(&doc.source).unwrap();
+        assert_eq!(after.len(), 2, "{case}");
+        let picture = after
+            .iter()
+            .find(|entity| entity.identity.id == id)
+            .unwrap();
+        assert_eq!(picture.fields["rect"], before[0].fields["rect"], "{case}");
+        if case != "rebuilt" {
+            assert_eq!(picture.fields["image"], before[0].fields["image"], "{case}");
+        }
+        let object = |key: &str| picture.fields["image"][key].as_u64().unwrap();
+        let pixels = crate::viewport::read_saved_picture(
+            doc.source.clone(),
+            engine::file_revision(&doc.source).unwrap(),
+            1,
+            (object("objectNumber"), object("generationNumber")),
+            8_000_000.,
+        )
+        .unwrap();
+        let pixels = pixels.as_bytes(0).unwrap();
+        let at = |x: usize| &pixels[4 * (20 * 80 + x)..][..4];
+        // BGRA.
+        assert_eq!(
+            (at(10), at(70)),
+            (&[9, 0, 255, 255][..], &[9, 0, 0, 255][..]),
+            "{case}"
+        );
+        if !bytes {
+            failed.push(format!("{case}: nothing to paint before the Save"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn heavy_ink_saves_and_reopens_every_stroke_across_the_mutation_limit() {
