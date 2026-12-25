@@ -9,7 +9,7 @@ use self::kinds::Target;
 use crate::{
     engine::{self, Error, Scratch},
     history::{
-        annotations::{Binding, Entity, Identity as EntityIdentity, Kind},
+        annotations::{Binding, Entity, Identity as EntityIdentity, Kind, MAX_KEPT_PICTURES},
         document::{DocumentHistory, PendingSave, Settled},
     },
     jobs::Stop,
@@ -37,7 +37,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub mod combine;
@@ -746,6 +746,8 @@ pub struct SaveTicket {
     save_as_expected: Expected,
     pending: PendingSave,
     deletes: Vec<Removal>,
+    /// The saved pictures among them, which Undo can bring back.
+    pictures: Vec<SavedPicture>,
     written: Vec<Entity>,
     /// The metadata parts the working bytes lack (M18).
     metadata: serde_json::Map<String, Value>,
@@ -767,6 +769,12 @@ struct Removal {
     pdf_ref: Option<String>,
 }
 
+/// A picture only the file holds.
+struct SavedPicture {
+    id: String,
+    object: (u64, u64),
+}
+
 enum Outcome {
     Published(Vec<Binding>),
     Working(Vec<Binding>),
@@ -779,6 +787,8 @@ pub struct SaveDone {
     history_revision: Option<u64>,
     outcome: Outcome,
     result: Result<Saved, Error>,
+    /// The pixels of the deleted pictures, for Undo.
+    kept_pictures: Vec<(String, Arc<str>)>,
     /// What this save, or settling a prior interrupted publish, kept beside a destination, so the UI
     /// can persist and display kept-original notices (ED-24).
     pub kept_originals: Vec<KeptOriginal>,
@@ -2621,6 +2631,16 @@ impl PilotEdit {
             .iter()
             .cloned()
             .partition(|entity| entity.deleted);
+        let pictures = deleted
+            .iter()
+            .filter(|entity| entity.image_data.is_none())
+            .filter_map(|entity| {
+                Some(SavedPicture {
+                    id: entity.identity.id.clone(),
+                    object: entity.saved_object()?,
+                })
+            })
+            .collect();
         let deletes = deleted
             .into_iter()
             .map(|entity| Removal {
@@ -2643,6 +2663,7 @@ impl PilotEdit {
             save_as_expected,
             pending,
             deletes,
+            pictures,
             written,
             metadata,
             waiting: self
@@ -2676,6 +2697,9 @@ impl PilotEdit {
             .map_err(|error| Error::new("history", error))?;
         if let Some(revision) = done.history_revision {
             history.set_revision(revision);
+        }
+        if !matches!(done.outcome, Outcome::Unwritten) {
+            history.keep_pictures(done.kept_pictures);
         }
         match done.outcome {
             Outcome::Published(_) => {
@@ -2837,6 +2861,7 @@ impl SaveTicket {
             save_as_expected,
             pending,
             deletes,
+            pictures,
             written,
             metadata,
             waiting,
@@ -2853,6 +2878,7 @@ impl SaveTicket {
                 history_revision: None,
                 outcome: Outcome::Published(Vec::new()),
                 result: Ok(saved()),
+                kept_pictures: Vec::new(),
                 kept_originals: Vec::new(),
                 left_out: None,
             };
@@ -2865,12 +2891,14 @@ impl SaveTicket {
                 history_revision: None,
                 outcome: Outcome::Unwritten,
                 result: Err(store_error(error)),
+                kept_pictures: Vec::new(),
                 kept_originals: Vec::new(),
                 left_out: None,
             };
         }
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
+        let mut kept_pictures = Vec::new();
         let (outcome, result, kept_originals) =
             match ensure_directory(&mut slot, &document, &source, &revision) {
                 Ok(directory) => publish(
@@ -2879,6 +2907,7 @@ impl SaveTicket {
                     save_as.as_deref(),
                     save_as_expected,
                     &deletes,
+                    (&pictures, &mut kept_pictures),
                     &written,
                     &metadata,
                     waiting,
@@ -2921,10 +2950,78 @@ impl SaveTicket {
             history_revision,
             outcome,
             result,
+            kept_pictures,
             kept_originals,
             left_out,
         }
     }
+}
+
+/// How long one Save reads the pictures it deletes.
+const MAX_KEEPING: Duration = Duration::from_secs(10);
+
+/// Reads the pictures a Save is about to delete from `input`, each whole or not at all: Undo may have to
+/// write the copy in its place. One that cannot be read does not stop the Save: Undo restores it from
+/// its image object, and a Save into a file without that object names it (`lost_picture`).
+fn keep_pictures(input: &Path, pictures: &[SavedPicture]) -> Vec<(String, Arc<str>)> {
+    if pictures.is_empty() {
+        return Vec::new();
+    }
+    let started = Instant::now();
+    let mut kept: Vec<(String, Arc<str>)> = Vec::new();
+    let read = |picture: &SavedPicture| -> Result<Arc<str>, Error> {
+        let (object, generation) = picture.object;
+        let job = json!({"kind": "pdf-operation", "options": {"operation": "placedImageSource",
+            "payload": {"objectNumber": object, "generationNumber": generation}}});
+        let scratch = Scratch::create()?;
+        let source = engine::run(&[input], &scratch, job)?
+            .output
+            .ok_or_else(|| Error::new("protocol", "No picture was produced"))?;
+        let bytes = std::fs::read(source)?;
+        // Read back now: a copy a later Save would refuse is not kept.
+        stored_raster(&bytes)?;
+        Ok(base64::engine::general_purpose::STANDARD
+            .encode(bytes)
+            .into())
+    };
+    for picture in pictures {
+        if started.elapsed() > MAX_KEEPING
+            || kept.iter().map(|(_, copy)| copy.len()).sum::<usize>() > MAX_KEPT_PICTURES
+        {
+            log::warn!(
+                "Undo keeps {} of {} deleted pictures",
+                kept.len(),
+                pictures.len()
+            );
+            break;
+        }
+        match read(picture) {
+            Ok(copy) => kept.push((picture.id.clone(), copy)),
+            Err(error) => log::warn!(
+                "deleted picture not kept: [{}] {}",
+                error.code,
+                error.message
+            ),
+        }
+    }
+    kept
+}
+
+/// The record of a picture that was in the file, from its bytes. A PDF does not heed the EXIF
+/// orientation of a JPEG, so this does not either.
+fn stored_raster(bytes: &[u8]) -> Result<Value, Error> {
+    let refuse = |error: image::ImageError| Error::new("image", error);
+    let format = image::guess_format(bytes).map_err(refuse)?;
+    let (width, height) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .map_err(refuse)?;
+    if bytes.len() > MAX_RASTER {
+        return Err(Error::new(
+            "image",
+            "The picture is too large to place again",
+        ));
+    }
+    Ok(raster_record(bytes, format.to_mime_type(), width, height))
 }
 
 /// Default minimum PDF byte size for automatic Save As lossless optimization
@@ -3048,6 +3145,7 @@ fn publish(
     save_as: Option<&Path>,
     save_as_expected: Expected,
     deletes: &[Removal],
+    (pictures, kept_pictures): (&[SavedPicture], &mut Vec<(String, Arc<str>)>),
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     waiting: Option<(crate::history::metadata::Recovered, u64)>,
@@ -3070,6 +3168,8 @@ fn publish(
     let state = document.state();
     let expected = state.current.as_ref().map(|current| current.id);
     let input = base.path.clone();
+    // Before the bytes lose them.
+    *kept_pictures = keep_pictures(&input, pictures);
     // After a refused publication the working revision already holds every edit: publish it as it is.
     let mut rebuilt = None;
     let output = if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
@@ -3308,7 +3408,9 @@ fn run_engine(
     }
 }
 
-/// The engine writes the frozen edits onto `input`; the result lives in the returned scratch.
+/// The engine writes the frozen edits onto `input`; the result lives in the returned scratch. A picture
+/// Undo brought back goes to its image object in the file, which an optimized or repaired file has lost:
+/// then its own copy is written. Without a copy the refusal names the picture.
 fn write(
     input: &Path,
     deletes: &[Removal],
@@ -3318,6 +3420,111 @@ fn write(
     slot: Option<&Slot>,
     stop: Option<&Stop>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
+    let stopped = || stop.is_some_and(Stop::stopped);
+    write_all(input, deletes, written, metadata, pages, slot, stop).or_else(|error| {
+        // A stopped copy says nothing about its pictures.
+        if stopped() {
+            return Err(error);
+        }
+        let error = match with_own_pictures(written) {
+            Some(copies) => match write_all(input, deletes, &copies, metadata, pages, slot, stop) {
+                Ok(saved) => return Ok(saved),
+                Err(cancelled) if stopped() => return Err(cancelled),
+                Err(_) => error,
+            },
+            None => error,
+        };
+        Err(lost_picture(input, written, pages, &error, stop).unwrap_or(error))
+    })
+}
+
+/// Whether Undo brought this picture back after a Save had deleted it.
+fn is_restored_picture(entity: &Entity) -> bool {
+    entity.kind == Kind::PlacedImage
+        && entity.identity.pdf_ref.is_none()
+        && entity.saved_object().is_some()
+}
+
+/// The first restored picture that is neither in the file nor kept. The engine's refusal does not say
+/// which one it means, and a full disk refuses too: the file must take another picture in its place.
+fn lost_picture(
+    input: &Path,
+    written: &[Entity],
+    pages: &[PageBox],
+    refusal: &Error,
+    stop: Option<&Stop>,
+) -> Option<Error> {
+    let takes = |picture: &Entity| {
+        let alone = std::slice::from_ref(picture);
+        let metadata = serde_json::Map::new();
+        write_all(input, &[], alone, &metadata, pages, None, stop).is_ok()
+    };
+    let lost = written.iter().find(|entity| {
+        if !is_restored_picture(entity) || entity.image_data.is_some() || takes(entity) {
+            return false;
+        }
+        let mut pixel = std::io::Cursor::new(Vec::new());
+        let drawn = image::RgbaImage::new(1, 1).write_to(&mut pixel, image::ImageFormat::Png);
+        let mut other = (*entity).clone();
+        other.fields.insert(
+            "image".into(),
+            raster_record(pixel.get_ref(), "image/png", 1, 1),
+        );
+        other.detach_image_data();
+        drawn.is_ok() && takes(&other)
+    })?;
+    let page = lost.page_index as usize + 1;
+    Some(
+        Error::new(
+            "image",
+            format!(
+                "The restored picture on page {page} is not in the file any more: {}",
+                refusal.message
+            ),
+        )
+        .with_reason(crate::engine::UserReason::PictureLost(page)),
+    )
+}
+
+/// A restored picture as a new one of its kept copy; `None` for any other annotation.
+fn own_picture(entity: &Entity) -> Option<Entity> {
+    if !is_restored_picture(entity) {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(entity.image_data_base64()?)
+        .ok()?;
+    let mut copy = entity.clone();
+    copy.fields
+        .insert("image".into(), stored_raster(&bytes).ok()?);
+    copy.detach_image_data();
+    Some(copy)
+}
+
+/// `written` with every restored picture as a new one of its kept copy; `None` without such a picture.
+fn with_own_pictures(written: &[Entity]) -> Option<Vec<Entity>> {
+    let own: Vec<Option<Entity>> = written.iter().map(own_picture).collect();
+    own.iter().any(Option::is_some).then(|| {
+        own.into_iter()
+            .zip(written)
+            .map(|(own, entity)| own.unwrap_or_else(|| entity.clone()))
+            .collect()
+    })
+}
+
+fn write_all(
+    input: &Path,
+    deletes: &[Removal],
+    written: &[Entity],
+    metadata: &serde_json::Map<String, Value>,
+    pages: &[PageBox],
+    slot: Option<&Slot>,
+    stop: Option<&Stop>,
+) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
+    let named = |error: Error, written: &[Entity]| match stop {
+        Some(stop) if stop.stopped() => error,
+        _ => unwritable_picture(written).unwrap_or(error),
+    };
     let targets = resolve_targets(input, deletes, stop)?;
     let mut batches = kinds::batches(written, &targets, metadata).into_iter();
     let first = batches
@@ -3328,7 +3535,8 @@ fn write(
         map.extend(first.metadata);
     }
     let (mut scratch, mut output, mut bindings) =
-        write_batch(input, first.written, payload, pages, slot, stop)?;
+        write_batch(input, first.written, payload, pages, slot, stop)
+            .map_err(|error| named(error, first.written))?;
     // Each append reads its predecessor's private PDF. Only the last one reaches
     // the store, after every batch has returned its new object references.
     for batch in batches {
@@ -3336,13 +3544,46 @@ fn write(
         if let Value::Object(map) = &mut payload {
             map.extend(batch.metadata);
         }
-        let (next, path, created) =
-            write_batch(&output, batch.written, payload, pages, slot, stop)?;
+        let (next, path, created) = write_batch(&output, batch.written, payload, pages, slot, stop)
+            .map_err(|error| named(error, batch.written))?;
         scratch = next;
         output = path;
         bindings.extend(created);
     }
     Ok((scratch, output, bindings))
+}
+
+/// Drafts can hold pictures that earlier versions placed without `save_writes`. The engine's refusal
+/// does not say which one it means.
+fn unwritable_picture(written: &[Entity]) -> Option<Error> {
+    let picture = written.iter().find(|entity| {
+        entity.kind == Kind::PlacedImage
+            && entity.identity.pdf_ref.is_none()
+            && entity.image_data_base64().is_some_and(|data| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .map_or(true, |bytes| {
+                        !save_writes(&bytes, entity.fields["image"]["mimeType"] == "image/jpeg")
+                    })
+            })
+    })?;
+    let side = |name: &str| picture.fields["image"][name].as_u64().unwrap_or(0) as usize;
+    let (page, width, height) = (
+        picture.page_index as usize + 1,
+        side("width"),
+        side("height"),
+    );
+    Some(
+        Error::new(
+            "image",
+            format!("The picture on page {page} ({width} x {height} pixels) cannot be saved."),
+        )
+        .with_reason(crate::engine::UserReason::PictureUnwritable {
+            page,
+            width,
+            height,
+        }),
+    )
 }
 
 fn write_batch(
@@ -3632,6 +3873,50 @@ fn gif_has_block(bytes: &[u8]) -> bool {
     matches!(bytes.get(13 + table), Some(0x21 | 0x2C | 0x3B))
 }
 
+/// Whether Save writes a PNG or JPEG as it is (`build_placed_raster_streams` in `pdf-page-ops`). It
+/// refuses the whole document for one it does not.
+fn save_writes(bytes: &[u8], jpeg: bool) -> bool {
+    if jpeg {
+        return jpeg_components(bytes).is_some_and(|count| matches!(count, 1 | 3));
+    }
+    let whole = || -> Result<(), png::DecodingError> {
+        let mut decoder = png::Decoder::new_with_limits(
+            std::io::Cursor::new(bytes),
+            png::Limits { bytes: MAX_RASTER },
+        );
+        decoder.set_ignore_text_chunk(true);
+        decoder.set_ignore_iccp_chunk(true);
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+        let mut reader = decoder.read_info()?;
+        while reader.next_row()?.is_some() {}
+        reader.finish()
+    };
+    whole().is_ok()
+}
+
+/// The colour components of a JPEG with 8 bits each, from its frame header.
+fn jpeg_components(bytes: &[u8]) -> Option<u8> {
+    let mut at = 2;
+    loop {
+        at += bytes.get(at..)?.iter().position(|byte| *byte == 0xFF)?;
+        at += bytes[at..].iter().position(|byte| *byte != 0xFF)?;
+        let marker = bytes[at];
+        at += 1;
+        match marker {
+            0xD9 => return None,
+            0x01 | 0xD0..=0xD8 => continue,
+            _ => {}
+        }
+        let length = usize::from(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]));
+        let segment = bytes.get(at + 2..at + length.max(2))?;
+        // Every start of a frame, but not the three tables among them.
+        if matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            return (*segment.first()? == 8).then(|| segment.get(5).copied())?;
+        }
+        at += length.max(2);
+    }
+}
+
 /// Reads the picture formats `ACCEPTED_IMAGES` names and resolves EXIF orientation; those a PDF does
 /// not hold as they are become a PNG. Runs on a worker thread: conversion never blocks the UI thread.
 pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
@@ -3687,7 +3972,8 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
         return Err(too_large());
     }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    if let Some(mime) = direct_mime {
+    // The others become a PNG, or are damaged.
+    if let Some(mime) = direct_mime.filter(|mime| save_writes(bytes, *mime == "image/jpeg")) {
         match orientation {
             Orientation::NoTransforms => {
                 return Ok(PreparedImage {
@@ -3720,7 +4006,10 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
             _ => {}
         }
     }
-    let mut decoded = image::DynamicImage::from_decoder(decoder).map_err(|_| refuse())?;
+    let mut decoded = image::DynamicImage::from_decoder(decoder).map_err(|_| {
+        Error::new("image", "This image file is damaged and cannot be placed.")
+            .with_reason(crate::engine::UserReason::ImageDamaged)
+    })?;
     decoded.apply_orientation(orientation);
     let (out_w, out_h) = (decoded.width(), decoded.height());
     if out_w == 0 || out_h == 0 || out_w > 32_768 || out_h > 32_768 {

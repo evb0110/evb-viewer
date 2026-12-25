@@ -2716,10 +2716,15 @@ export default {
             imageTooLarge: 'Cette image est trop grande pour être insérée.',
             imageHtml: 'Ce SVG contient du texte HTML qui ne peut pas être inséré. Exportez-le en image PNG.',
             imageBytesMissing: 'Les données de l’image ne sont plus disponibles. L’image n’a pas été enregistrée.',
+            imageDamaged: 'Ce fichier image est endommagé et ne peut pas être inséré.',
+            pictureUnwritable:
+                'L’image de la page {page} ({width} × {height} pixels) ne peut pas être enregistrée. Supprimez-la, puis enregistrez à nouveau. Vos autres modifications sont conservées.',
             finishNote: 'Terminez ou annulez d’abord la note en cours.',
             finishPicture: 'Terminez ou annulez d’abord le placement de l’image en cours.',
             finishPageOperation: 'Terminez l’opération sur les pages avant de placer une image.',
             pictureKept: 'Le document a changé. Votre image a été conservée.',
+            pictureLost:
+                'L’image restaurée de la page {page} n’est plus dans le fichier et il n’en reste aucune copie. Supprimez-la pour enregistrer les autres modifications.',
             documentNotEditable: 'Le document ne peut pas être modifié pour le moment.',
             historyBusy: 'Le document est occupé. Réessayez dans un instant.',
             historyAfterSave: 'Cette modification ne peut plus être annulée ni rétablie après l’enregistrement.',

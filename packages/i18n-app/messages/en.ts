@@ -2646,10 +2646,15 @@ export default {
             imageTooLarge: 'This image is too large to place.',
             imageHtml: 'This SVG contains HTML text that cannot be placed. Export it as a PNG image.',
             imageBytesMissing: 'The image data is no longer available. The image remains unsaved.',
+            imageDamaged: 'This image file is damaged and cannot be placed.',
+            pictureUnwritable:
+                'The picture on page {page} ({width} × {height} pixels) cannot be saved. Delete it, then save again. Your other changes are kept.',
             finishNote: 'Finish or cancel the note being written first.',
             finishPicture: 'Finish or cancel the picture being placed first.',
             finishPageOperation: 'Finish the page operation before placing a picture.',
             pictureKept: 'The document changed. Your picture was kept.',
+            pictureLost:
+                'The restored picture on page {page} is no longer in the file, and no copy of it is left. Delete it to save the other changes.',
             documentNotEditable: 'The document cannot be edited now.',
             historyBusy: 'The document is busy. Try again in a moment.',
             historyAfterSave: 'This change cannot be undone or redone after saving.',

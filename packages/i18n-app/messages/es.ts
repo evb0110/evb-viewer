@@ -2683,10 +2683,15 @@ export default {
             imageTooLarge: 'Esta imagen es demasiado grande para insertarla.',
             imageHtml: 'Este SVG contiene texto HTML que no se puede insertar. Expórtalo como imagen PNG.',
             imageBytesMissing: 'Los datos de la imagen ya no están disponibles. La imagen sigue sin guardarse.',
+            imageDamaged: 'Este archivo de imagen está dañado y no se puede insertar.',
+            pictureUnwritable:
+                'La imagen de la página {page} ({width} × {height} píxeles) no se puede guardar. Elimínala y vuelve a guardar. Tus demás cambios se conservan.',
             finishNote: 'Termina o cancela primero la nota que estás escribiendo.',
             finishPicture: 'Termina o cancela primero la colocación de la imagen.',
             finishPageOperation: 'Termina la operación de páginas antes de colocar una imagen.',
             pictureKept: 'El documento ha cambiado. Se ha conservado tu imagen.',
+            pictureLost:
+                'La imagen restaurada de la página {page} ya no está en el archivo y no queda ninguna copia. Elimínala para guardar los demás cambios.',
             documentNotEditable: 'El documento no se puede editar en este momento.',
             historyBusy: 'El documento está ocupado. Inténtelo de nuevo en un momento.',
             historyAfterSave: 'Este cambio no se puede deshacer ni rehacer después de guardar.',
