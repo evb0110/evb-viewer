@@ -17,6 +17,9 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
+/// What Undo keeps of deleted pictures in one document, in base64.
+pub const MAX_KEPT_PICTURES: usize = 256 * 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
@@ -283,6 +286,9 @@ pub struct AnnotationStore {
     next_frontier: u64,
     /// Identities of entities a replay removed, so a redo of a saved creation restores the saved object.
     removed: HashMap<String, PersistenceIdentity>,
+    /// The whole pictures, as a PNG or JPEG in base64, whose deletion was saved: the file shows them no
+    /// more. Oldest first, within `MAX_KEPT_PICTURES`.
+    kept_pictures: Vec<(String, Arc<str>)>,
     retained: HashMap<String, u32>,
     read_whole_document: bool,
     read_revision: Option<String>,
@@ -855,12 +861,22 @@ impl AnnotationStore {
                 && live.persisted_revision >= 0
                 && live.identity.pdf_ref.is_none()
         });
+        let image_data = snapshot.image_data.clone().or_else(|| {
+            restored_after_saved_delete
+                .then(|| {
+                    let mut kept = self.kept_pictures.iter();
+                    kept.find(|(id, _)| id == snapshot.id())
+                        .map(|(_, picture)| picture.clone())
+                })
+                .flatten()
+        });
         Some(Entity {
             persisted_revision: if restored_after_saved_delete {
                 -1
             } else {
                 persisted.persisted_revision
             },
+            image_data,
             identity: rebase_identity(snapshot.identity.clone(), persisted.pdf_ref),
             ..snapshot
         })
@@ -874,6 +890,33 @@ impl AnnotationStore {
             }),
             None => self.removed.get(id).cloned(),
         }
+    }
+
+    /// Takes the pictures whose deletion a Save has just settled. Undo can already have restored one
+    /// while the Save ran. Above the limit the oldest go.
+    pub fn keep_pictures(&mut self, pictures: Vec<(String, Arc<str>)>) {
+        for (id, picture) in pictures {
+            let Some(entity) = self.entities.get_mut(&id) else {
+                continue;
+            };
+            if !entity.deleted && entity.identity.pdf_ref.is_none() && entity.image_data.is_none() {
+                entity.image_data = Some(picture.clone());
+            }
+            self.kept_pictures.retain(|(kept, _)| *kept != id);
+            self.kept_pictures.push((id, picture));
+        }
+        let mut size = self
+            .kept_pictures
+            .iter()
+            .map(|(_, picture)| picture.len())
+            .sum::<usize>();
+        self.kept_pictures.retain(|(_, picture)| {
+            let over = size > MAX_KEPT_PICTURES;
+            if over {
+                size -= picture.len();
+            }
+            !over
+        });
     }
 
     fn retain(&mut self, ids: &BTreeSet<String>) {
@@ -904,6 +947,7 @@ impl AnnotationStore {
             self.saved.remove(&id);
             self.working.remove(&id);
             self.removed.remove(&id);
+            self.kept_pictures.retain(|(kept, _)| *kept != id);
         }
     }
 

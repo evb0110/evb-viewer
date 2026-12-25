@@ -3,12 +3,25 @@
 //!
 //! `left-out.json` names documents whose directory has no manifest, which stay where they are. A
 //! window record that cannot be read is moved into the folder, so it never stops another start.
+//!
+//! A folder of the store that cannot be read is renamed beside its place, and its contents return at
+//! the first start that can read it. An unreadable store is renamed too. It returns as a whole while
+//! the new one holds no unsaved work, and the windows of the new one open beside its own. The new one
+//! is renamed and never deleted. Otherwise both stay, and every start names the place. The signed originals stay in place, because without them Save could replace a
+//! signed file. For a damaged record of one of those, the document gets a new record once the
+//! damaged one is safe in the folder.
+//!
+//! Nothing here stops a start. What cannot be set aside stays in place, and this session leaves the
+//! documents it concerns alone.
+use super::inspection::{self, Checked};
 use crate::{
     shell::catalog::Strings,
     store::{
-        fsio,
+        drill, fsio,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
+        signed,
     },
+    workspace::checkpoint::{Stored, WORKSPACES_DIR},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,6 +32,9 @@ use std::{
 
 const DIR: &str = "left-out";
 const FILE_NAME: &str = "left-out.json";
+pub(super) const UNREAD: &str = ".unread-";
+/// A store without unsaved work that made room for the one that returned.
+const REPLACED: &str = ".replaced-";
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,11 +44,15 @@ pub(super) enum Notice {
     Settled,
 }
 
-#[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 struct LeftOut {
     documents: BTreeMap<String, Notice>,
     told_windows: BTreeSet<String>,
+    /// Unreadable folders, by their path from the folder that holds the store.
+    folders: BTreeMap<String, Notice>,
+    /// Damaged records of signed originals, by their file name in `left-out/signed-originals`.
+    originals: BTreeMap<String, Notice>,
 }
 
 fn dir(root: &Path) -> PathBuf {
@@ -53,37 +73,371 @@ fn save(root: &Path, left: &LeftOut) -> io::Result<()> {
 }
 
 /// Every document without a manifest, for a list that no longer says which ones it protects.
-fn rebuilt(root: &Path) -> io::Result<LeftOut> {
+fn rebuilt(root: &Path) -> LeftOut {
     let documents = root.join(DOCUMENTS_DIR);
     let mut left = LeftOut::default();
-    for id in fsio::list(&documents)? {
-        if manifest::is_store_id(&id) && !documents.join(&id).join(MANIFEST_NAME).try_exists()? {
+    // A folder that cannot be read is set aside, and `take_back` protects what it holds.
+    for id in fsio::list(&documents).unwrap_or_default() {
+        if manifest::is_store_id(&id)
+            && !documents
+                .join(&id)
+                .join(MANIFEST_NAME)
+                .try_exists()
+                .unwrap_or(false)
+        {
             left.documents.insert(id, Notice::Settled);
         }
     }
-    save(root, &left)?;
-    Ok(left)
+    left
 }
 
-/// Records `documents` before anything moves, sets the window records aside, and returns every
-/// document this session must leave alone.
-pub(super) fn keep(
-    root: &Path,
-    documents: &BTreeMap<String, Notice>,
-    windows: &[PathBuf],
-) -> io::Result<BTreeSet<String>> {
-    let mut left = load(root).or_else(|error| {
-        stderr_line!("evb-viewer-next: the list of what was left out is made anew: {error}");
-        rebuilt(root)
-    })?;
-    let known = left.documents.len();
-    for (id, notice) in documents {
-        left.documents.entry(id.clone()).or_insert(*notice);
+/// The folder that holds the store.
+fn above(root: &Path) -> &Path {
+    root.parent().unwrap_or(root)
+}
+
+fn aside_name(folder: &Path, kind: &str) -> PathBuf {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    folder.with_file_name(format!("{name}{kind}{}", fsio::random_hex(4)))
+}
+
+fn unread_name(folder: &Path) -> PathBuf {
+    aside_name(folder, UNREAD)
+}
+
+/// The path from the folder that holds the store, as the list names a folder.
+fn listed_name(root: &Path, folder: &Path) -> String {
+    let name = folder.strip_prefix(above(root)).unwrap_or(folder);
+    name.to_string_lossy().into_owned()
+}
+
+/// Every document that can be listed now, for a folder that could not be read and stays in place.
+fn every_document(root: &Path) -> Vec<String> {
+    fsio::list(&root.join(DOCUMENTS_DIR)).unwrap_or_default()
+}
+
+/// Renames an unreadable folder. macOS 15 refuses that for a folder its owner cannot write to, so the
+/// owner gets access for the rename only. The folder keeps its own permissions.
+fn set_aside(folder: &Path, target: &Path) -> io::Result<()> {
+    drill::point("store-aside")?;
+    let renamed = fsio::retry_windows(|| std::fs::rename(folder, target));
+    #[cfg(unix)]
+    if let Err(error) = &renamed
+        && error.kind() == io::ErrorKind::PermissionDenied
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = folder.symlink_metadata()?;
+        // Changing the permissions of a link would change its target.
+        if meta.is_dir() {
+            let own = meta.permissions();
+            let mut open = own.clone();
+            open.set_mode(own.mode() | 0o700);
+            std::fs::set_permissions(folder, open)?;
+            let renamed = std::fs::rename(folder, target);
+            let place = if renamed.is_ok() { target } else { folder };
+            std::fs::set_permissions(place, own)?;
+            return renamed;
+        }
     }
-    if left.documents.len() != known {
+    renamed
+}
+
+/// Stores an earlier start could not read, beside `root`.
+fn stores_aside(root: &Path) -> Vec<PathBuf> {
+    let name = root.file_name().unwrap_or_default().to_string_lossy();
+    let prefix = format!("{name}{UNREAD}");
+    fsio::list(above(root))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|name| name.starts_with(&prefix))
+        .map(|name| above(root).join(name))
+        .collect()
+}
+
+/// The windows of a store without unsaved work, by the names of their records, or `None` when it holds
+/// some. A missing store holds nothing. An entry it does not know counts as work, and so does whatever
+/// cannot be read, as an error.
+fn windows_without_work(root: &Path) -> io::Result<Option<Vec<(String, Stored)>>> {
+    let entries = |dir: &Path| -> io::Result<Vec<String>> {
+        fsio::assert_no_symlink(dir)?;
+        let mut names = fsio::list(dir)?;
+        names.retain(|name| name != ".DS_Store");
+        Ok(names)
+    };
+    let mut windows = Vec::new();
+    for name in entries(root)? {
+        let folder = root.join(&name);
+        for entry in entries(&folder)? {
+            let place = folder.join(&entry);
+            let clean = match name.as_str() {
+                DOCUMENTS_DIR => inspection::is_without_work(&place)?,
+                WORKSPACES_DIR if inspection::interrupted_write(&entry).is_some() => true,
+                WORKSPACES_DIR => {
+                    let (stored, _) = inspection::window(&place)?;
+                    let mut shown = stored.workspace.tabs.iter().filter(|t| t.has_document());
+                    // A tab without a file shows a document that only the store can hold. A directory
+                    // that is missing can be one an interrupted import still brings.
+                    let documents = root.join(DOCUMENTS_DIR);
+                    let clean = shown.clone().all(|tab| tab.source_ref.is_some())
+                        && stored
+                            .directories
+                            .values()
+                            .all(|id| documents.join(id).is_dir());
+                    if shown.next().is_some() || stored.workspace.not_reopened.is_some() {
+                        windows.push((entry, stored));
+                    }
+                    clean
+                }
+                DIR => {
+                    entry == FILE_NAME || inspection::interrupted_write(&entry) == Some(FILE_NAME)
+                }
+                _ => false,
+            };
+            if !clean {
+                return Ok(None);
+            }
+        }
+        if ![DOCUMENTS_DIR, WORKSPACES_DIR, signed::DIR, DIR].contains(&name.as_str()) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(windows))
+}
+
+/// Writes `windows` into `store`. Their documents had nothing unsaved, so each tab opens its file.
+/// Returns the records written, and whether that is all of them.
+fn carry_windows(store: &Path, windows: Vec<(String, Stored)>) -> (Vec<PathBuf>, bool) {
+    let mut written = Vec::new();
+    let mut all = true;
+    for (name, mut stored) in windows {
+        stored.directories.clear();
+        let target = store.join(WORKSPACES_DIR).join(name);
+        let result = match target.symlink_metadata() {
+            Err(error) if fsio::is_missing(&error) => fsio::write_atomic(&target, &stored.encode()),
+            Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(()) => written.push(target),
+            Err(error) => {
+                stderr_line!("evb-viewer-next: a window is not carried over: {error}");
+                all = false;
+            }
+        }
+    }
+    (written, all)
+}
+
+/// Puts the store of an earlier start back once it can be read again and `root` holds no unsaved work.
+/// A cut between the two renames leaves no store at `root`, so the next start finishes the return.
+pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
+    // Something in it can still be unreadable. Its own folders come back by themselves.
+    let aside = stores_aside(root)
+        .into_iter()
+        .filter(|store| fsio::assert_no_symlink(store).is_ok() && fsio::list(store).is_ok());
+    let modified = |store: &PathBuf| store.metadata().and_then(|meta| meta.modified()).ok();
+    let Some(store) = aside.max_by_key(modified) else {
+        return Ok(());
+    };
+    let Some(windows) = windows_without_work(root)? else {
+        return Ok(());
+    };
+    let new = aside_name(root, REPLACED);
+    let moved = root.try_exists()?;
+    if moved {
+        fsio::retry_windows(|| std::fs::rename(root, &new))?;
+    }
+    let (written, all) = carry_windows(&store, windows);
+    drill::point("store-return")?;
+    if let Err(error) = fsio::retry_windows(|| std::fs::rename(&store, root)) {
+        for record in written {
+            let _ = std::fs::remove_file(record);
+        }
+        if moved {
+            std::fs::rename(&new, root)?;
+        }
+        return Err(error);
+    }
+    fsio::sync_parent(root);
+    if !all {
+        let mut left = load(root)?;
+        left.folders.insert(listed_name(root, &new), Notice::Due);
         save(root, &left)?;
     }
-    for window in windows {
+    Ok(())
+}
+
+/// Puts back what an earlier start could not read. Returns whether anything came back into a folder
+/// of the store: no window record may name it any more.
+pub(super) fn take_back(root: &Path) -> bool {
+    if let Err(error) = take_back_store(root) {
+        stderr_line!("evb-viewer-next: a store that was set aside stays there: {error}");
+    }
+    let mut returned = false;
+    for name in fsio::list(root).unwrap_or_default() {
+        let Some((folder, _)) = name.split_once(UNREAD) else {
+            continue;
+        };
+        let aside = root.join(&name);
+        if ![DOCUMENTS_DIR, WORKSPACES_DIR].contains(&folder)
+            || fsio::assert_no_symlink(&aside).is_err()
+        {
+            continue;
+        }
+        let Ok(entries) = fsio::list(&aside) else {
+            continue;
+        };
+        let place = root.join(folder);
+        for entry in entries {
+            let target = place.join(&entry);
+            if target.symlink_metadata().is_ok() {
+                continue;
+            }
+            match fsio::ensure_dir(&place)
+                .and_then(|()| std::fs::rename(aside.join(&entry), &target))
+            {
+                Ok(()) => returned = true,
+                Err(error) => {
+                    stderr_line!("evb-viewer-next: {entry:?} stays in {name}: {error}");
+                }
+            }
+        }
+        // Only an empty folder goes.
+        let _ = std::fs::remove_dir(&aside);
+    }
+    returned
+}
+
+/// Keeps the damaged record of `id` as `kept` and protects `original` by a new one. The document is
+/// protected at every moment, because the new record replaces the damaged one at once.
+fn renew_protection(root: &Path, id: &str, original: &Path, kept: &Path) -> io::Result<()> {
+    fsio::ensure_dir(kept.parent().unwrap_or(root))?;
+    std::fs::hard_link(root.join(signed::DIR).join(format!("{id}.json")), kept)?;
+    signed::write(root, id, &signed::capture(original))
+}
+
+/// Sets the folder of the list aside, and names its place in the new list.
+fn set_list_aside(root: &Path, left: &mut LeftOut) -> io::Result<()> {
+    let target = unread_name(&dir(root));
+    set_aside(&dir(root), &target)?;
+    left.folders.insert(listed_name(root, &target), Notice::Due);
+    Ok(())
+}
+
+/// Writes the list. When its folder takes no file, a new folder does.
+fn record(root: &Path, left: &mut LeftOut) -> io::Result<()> {
+    let Err(error) = save(root, left) else {
+        return Ok(());
+    };
+    set_list_aside(root, left).map_err(|_| error)?;
+    save(root, left)
+}
+
+/// Records what was left out, sets unreadable folders and records aside, and returns every document
+/// this session must leave alone.
+pub(super) fn keep(root: &Path, mut checked: Checked) -> BTreeSet<String> {
+    let mut refused = checked.refused;
+    if checked.unread_folders.iter().any(|folder| folder == root) {
+        // `untold` finds it by its name.
+        let new = set_aside(root, &unread_name(root)).and_then(|()| fsio::ensure_dir(root));
+        if let Err(error) = new {
+            stderr_line!("evb-viewer-next: the document store stays as it is: {error}");
+            // Nothing in it was checked, so nothing in it opens.
+            refused.extend(every_document(root));
+            // While it cannot be read, `untold` names it without the list.
+            if let Ok(mut left) = load(root) {
+                left.folders.insert(listed_name(root, root), Notice::Due);
+                let _ = save(root, &left);
+            }
+            return refused;
+        }
+        checked.unread_folders.clear();
+    }
+    let mut lost = false;
+    let mut listed = true;
+    let known = checked.patience.read(|| {
+        drill::point("left-out-read")?;
+        load(root)
+    });
+    let mut left = known.unwrap_or_else(|error| {
+        stderr_line!("evb-viewer-next: the list of what was left out is made anew: {error}");
+        lost = true;
+        let mut left = rebuilt(root);
+        if let Err(error) = set_list_aside(root, &mut left) {
+            // The unread list must not be replaced.
+            stderr_line!("evb-viewer-next: the unread list stays in place: {error}");
+            listed = false;
+        }
+        left
+    });
+    let known = left.clone();
+    for (id, notice) in checked.left_out {
+        left.documents.entry(id).or_insert(notice);
+    }
+    let mut folders = Vec::new();
+    for folder in checked.unread_folders {
+        let place = if folder == root.join(signed::DIR) {
+            folder
+        } else {
+            let target = unread_name(&folder);
+            folders.push((folder, target.clone()));
+            target
+        };
+        left.folders
+            .entry(listed_name(root, &place))
+            .or_insert(Notice::Due);
+    }
+    let mut originals = Vec::new();
+    for (id, original) in checked.unread_originals {
+        let kept = format!("{id}.{}.json", fsio::random_hex(4));
+        left.originals.insert(kept.clone(), Notice::Due);
+        originals.push((id, original, dir(root).join(signed::DIR).join(kept)));
+    }
+    if listed
+        && (lost || left != known)
+        && let Err(error) = record(root, &mut left)
+    {
+        stderr_line!("evb-viewer-next: what was left out cannot be recorded: {error}");
+        listed = false;
+    }
+    refused.extend(left.documents.keys().cloned());
+    if !listed {
+        // Without a record nothing moves. What could not be checked does not open.
+        if folders
+            .iter()
+            .any(|(folder, _)| *folder == root.join(DOCUMENTS_DIR))
+        {
+            refused.extend(checked.named);
+            refused.extend(every_document(root));
+        }
+        refused.extend(originals.into_iter().map(|(id, ..)| id));
+        return refused;
+    }
+    for (folder, target) in folders {
+        if let Err(error) = set_aside(&folder, &target) {
+            stderr_line!(
+                "evb-viewer-next: {} stays in place: {error}",
+                folder.display()
+            );
+            if folder == root.join(DOCUMENTS_DIR) {
+                refused.extend(checked.named.iter().cloned());
+                refused.extend(every_document(root));
+            }
+            left.folders
+                .entry(listed_name(root, &folder))
+                .or_insert(Notice::Due);
+            if let Err(error) = save(root, &left) {
+                stderr_line!("evb-viewer-next: its place cannot be recorded: {error}");
+            }
+        }
+    }
+    for (id, original, kept) in originals {
+        if let Err(error) = renew_protection(root, &id, &original, &kept) {
+            stderr_line!("evb-viewer-next: document {id} stays as it is, unprotected: {error}");
+            refused.insert(id);
+        }
+    }
+    for window in &checked.unread_windows {
         let name = window.file_stem().unwrap_or_default().to_string_lossy();
         let target = dir(root).join(format!("{name}.{}.json", fsio::random_hex(4)));
         // A record that cannot be moved stays in place. The claim reports it and removes nothing.
@@ -93,7 +447,7 @@ pub(super) fn keep(
             stderr_line!("evb-viewer-next: window record {name} cannot be set aside: {error}");
         }
     }
-    Ok(left.documents.into_keys().collect())
+    refused
 }
 
 /// What the reader has not been told yet.
@@ -101,9 +455,45 @@ pub(super) fn keep(
 pub(crate) struct Untold {
     documents: Vec<String>,
     windows: Vec<String>,
+    folders: Vec<String>,
+    originals: Vec<String>,
 }
 
-pub(crate) fn untold(root: &Path) -> io::Result<Untold> {
+/// The entries nobody was told about whose place exists. An interrupted start can name one that does
+/// not.
+fn due(entries: BTreeMap<String, Notice>, place: impl Fn(&str) -> PathBuf) -> Vec<String> {
+    entries
+        .into_iter()
+        .filter(|(name, notice)| *notice == Notice::Due && place(name).symlink_metadata().is_ok())
+        .map(|(name, _)| name)
+        .collect()
+}
+
+fn original_place(root: &Path, name: &str) -> PathBuf {
+    dir(root).join(signed::DIR).join(name)
+}
+
+/// A store that was set aside is named at every start until it returns or the reader moves it.
+pub(crate) fn untold(root: &Path) -> Untold {
+    let mut untold = listed(root).unwrap_or_else(|error| {
+        stderr_line!("evb-viewer-next: what was left out cannot be read: {error}");
+        let place = if fsio::list(root).is_ok() {
+            dir(root)
+        } else {
+            root.to_owned()
+        };
+        Untold {
+            folders: vec![listed_name(root, &place)],
+            ..Untold::default()
+        }
+    });
+    for store in stores_aside(root) {
+        untold.folders.push(listed_name(root, &store));
+    }
+    untold
+}
+
+fn listed(root: &Path) -> io::Result<Untold> {
     let left = load(root)?;
     Ok(Untold {
         windows: fsio::list(&dir(root))?
@@ -118,12 +508,17 @@ pub(crate) fn untold(root: &Path) -> io::Result<Untold> {
             .filter(|(_, notice)| *notice == Notice::Due)
             .map(|(id, _)| id)
             .collect(),
+        folders: due(left.folders, |name| above(root).join(name)),
+        originals: due(left.originals, |name| original_place(root, name)),
     })
 }
 
 impl Untold {
     pub(crate) fn is_empty(&self) -> bool {
-        self.documents.is_empty() && self.windows.is_empty()
+        self.documents.is_empty()
+            && self.windows.is_empty()
+            && self.folders.is_empty()
+            && self.originals.is_empty()
     }
 
     pub(crate) fn notices(&self, root: &Path, strings: &Strings) -> Vec<String> {
@@ -142,7 +537,25 @@ impl Untold {
             .windows
             .iter()
             .map(|name| text("errors.workspace.windowLeftOut", dir(root).join(name)));
-        documents.chain(windows).collect()
+        let folders = self.folders.iter().map(|name| {
+            let key = if name.contains(REPLACED) {
+                "errors.workspace.windowLeftOut"
+            } else {
+                "errors.workspace.folderLeftOut"
+            };
+            text(key, above(root).join(name))
+        });
+        let originals = self.originals.iter().map(|name| {
+            text(
+                "errors.workspace.protectionLeftOut",
+                original_place(root, name),
+            )
+        });
+        folders
+            .chain(documents)
+            .chain(windows)
+            .chain(originals)
+            .collect()
     }
 
     /// Called once the notices are on screen.
@@ -152,6 +565,12 @@ impl Untold {
             left.documents.insert(id, Notice::Settled);
         }
         left.told_windows.extend(self.windows);
+        for name in self.folders {
+            left.folders.insert(name, Notice::Settled);
+        }
+        for name in self.originals {
+            left.originals.insert(name, Notice::Settled);
+        }
         save(root, &left)
     }
 }

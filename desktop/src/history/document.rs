@@ -199,6 +199,11 @@ impl DocumentHistory {
         self.annotations.has_changes_since_saved_baseline() || self.metadata.dirty()
     }
 
+    /// Whether recovered metadata that waits for a read of the PDF is all the destination lacks.
+    pub fn only_metadata_waits(&self) -> bool {
+        !self.annotations.has_changes_since_saved_baseline() && self.metadata.only_waits()
+    }
+
     /// Whether the bytes of `revision` lack anything of the live state: what a recovery draft records.
     /// After Undo across a Save the live state can equal the saved file and still not be in them.
     pub fn pending(&self) -> bool {
@@ -527,6 +532,11 @@ impl DocumentHistory {
     /// Takes over the running Saves of `current`, the history this one replaces.
     pub fn keep_saves_of(&mut self, current: &Self) {
         self.annotations.keep_saves_of(&current.annotations);
+    }
+
+    /// The pixels of the pictures whose deletion a settled Save wrote, for Undo.
+    pub fn keep_pictures(&mut self, pictures: Vec<(String, Arc<str>)>) {
+        self.annotations.keep_pictures(pictures);
     }
 
     /// S5: records what the store did with this Save. A frontier settles once.

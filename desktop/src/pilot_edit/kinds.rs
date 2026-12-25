@@ -148,10 +148,12 @@ pub(crate) fn read_inventory(
             .run(spec, stop, &mut |_, _| {})
             .map_err(|error| error.unwrap_or_else(cancelled))
     };
-    // An unreadable catalog must remain unavailable for editing.
-    let metadata = run(super::metadata::catalog_job())
-        .and_then(|(_, report)| super::metadata::from_report(&report, total_pages as u32))
-        .unwrap_or_default();
+    let catalog = || {
+        run(super::metadata::catalog_job())
+            .and_then(|(_, report)| super::metadata::from_report(&report, total_pages as u32))
+    };
+    // A failure can pass. A catalog that stays unreadable must remain unavailable for editing.
+    let metadata = catalog().or_else(|_| catalog()).unwrap_or_default();
     let (output, _) = run(annotation_job())?;
     let output = output.ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
     let (entities, inventory) = parse_bounded_stream(
@@ -474,6 +476,15 @@ pub(super) fn stable_key(id: &str) -> String {
     }
 }
 
+/// The image object of a picture read from a file.
+pub(super) fn saved_object(entity: &Entity) -> Option<(u64, u64)> {
+    let image = entity.fields.get("image")?;
+    Some((
+        image.get("objectNumber")?.as_u64()?,
+        image.get("generationNumber")?.as_u64()?,
+    ))
+}
+
 /// A placed image: created from its retained bytes, or moved in place with its stored image.
 fn placed_image(entity: &Entity, payload: &mut Value) -> Result<(), Error> {
     let rect = rect_of(entity.fields.get("rect"))
@@ -494,6 +505,12 @@ fn placed_image(entity: &Entity, payload: &mut Value) -> Result<(), Error> {
         if image.get("objectNumber").is_some() {
             record["sourceImage"] = image;
         }
+        push(payload, "placedImageGeometryUpdates", record);
+        return Ok(());
+    }
+    if saved_object(entity).is_some() {
+        // Its deletion was saved: the writer shows the image object still in the file again.
+        record["sourceImage"] = image;
         push(payload, "placedImageGeometryUpdates", record);
         return Ok(());
     }
@@ -883,7 +900,7 @@ impl Budget {
             }
             Kind::PlacedImage => {
                 next.collection_items = next.collection_items.saturating_add(1);
-                if has_saved_ref {
+                if has_saved_ref || saved_object(entity).is_some() {
                     next.placed_image_geometry_updates =
                         next.placed_image_geometry_updates.saturating_add(1);
                 } else {

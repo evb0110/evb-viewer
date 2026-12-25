@@ -162,8 +162,8 @@ impl IconButton {
         self
     }
 
-    /// Active/selected toggle state (active styling; a `Button` reports it as pressed,
-    /// another role as selected).
+    /// Active styling. A tab or a choice also reports it as selected; a plain button reports
+    /// nothing, so one that keeps a state uses `pressed`.
     #[allow(dead_code)]
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = Some(selected);
@@ -342,23 +342,18 @@ impl RenderOnce for IconButton {
             .when(!shortcut.is_empty(), |el| {
                 el.aria_keyshortcuts(shortcut.clone())
             })
-            // A button with a selected state offers Windows accessibility tools no press,
-            // so a selected button is a pressed one.
+            // A button with a selected state offers Windows accessibility tools no press.
             .when_some(
                 self.selected.filter(|_| self.role != Role::Button),
                 |el, sel| el.aria_selected(sel),
             )
-            .when_some(
-                self.pressed
-                    .or(self.selected.filter(|_| self.role == Role::Button)),
-                |el, pressed| {
-                    el.aria_toggled(if pressed {
-                        gpui::Toggled::True
-                    } else {
-                        gpui::Toggled::False
-                    })
-                },
-            )
+            .when_some(self.pressed, |el, pressed| {
+                el.aria_toggled(if pressed {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+            })
             .when_some(self.focus.as_ref(), |el, handle| el.track_focus(handle))
             .flex_none()
             .flex()

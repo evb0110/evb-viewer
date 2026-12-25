@@ -320,14 +320,15 @@ fn collect_sampling_inputs(
                 jobs::Phase::Running | jobs::Phase::Ended => match job.progress {
                     Some((done, total)) if total > 0 => {
                         let pct = ((u64::from(done) * 100) / u64::from(total)).min(100);
-                        fill_placeholders(
+                        let steps = fill_placeholders(
                             strings.text("taskManager.jobProgress"),
                             &[
                                 ("completed", done.to_string()),
                                 ("total", total.to_string()),
                                 ("percent", pct.to_string()),
                             ],
-                        )
+                        );
+                        jobs::eta::with_time(steps, job.left, strings)
                     }
                     _ => strings.text("taskManager.jobRunning").to_owned(),
                 },
@@ -989,6 +990,8 @@ impl Viewer {
         // Table rows.
         let mut rows_el = div()
             .id("tm-table-body")
+            .role(Role::List)
+            .aria_label(text(cx, "taskManager.sectionTasks"))
             .w_full()
             .flex()
             .flex_col()
@@ -1105,6 +1108,17 @@ impl Viewer {
 
                 let row_view = div()
                     .id(row_el_id)
+                    .role(Role::ListItem)
+                    .aria_label(format!(
+                        "{}, {}: {mem_text}, {}: {cpu_text}",
+                        row.descriptor.title(),
+                        strings.text("taskManager.columnMemory"),
+                        strings.text("taskManager.columnProcessor"),
+                    ))
+                    .aria_description(subtitle_line.clone())
+                    .aria_selected(is_selected)
+                    // Up and Down move the mark while the page keeps the keyboard.
+                    .when(is_selected, |el| el.aria_active_descendant())
                     .w_full()
                     .flex()
                     .items_center()

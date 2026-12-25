@@ -73,6 +73,8 @@ pub enum UserReason {
     FinishPicture,
     FinishPageOperation,
     PictureKept,
+    /// The page of a picture that Undo brought back and nothing holds any more.
+    PictureLost(usize),
     DocumentNotEditable,
     HistoryBusy,
     HistoryAfterSave,

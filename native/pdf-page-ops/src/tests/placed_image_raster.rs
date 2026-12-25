@@ -293,3 +293,65 @@ fn png_aggregate_decode_budget_rejects_small_compressed_headers_before_expansion
     let error = validate_placed_images(&images).unwrap_err();
     assert!(error.to_string().contains("aggregate decoded-byte"));
 }
+
+/// Also after its deletion, while an appended file still holds the image: a JPEG as the same bytes, a
+/// PNG with the same colour and transparency.
+#[test]
+fn a_placed_image_gives_back_the_picture_it_was_placed_from() {
+    let pixels = [255, 0, 0, 255, 9, 8, 7, 0];
+    let png = raster_png_bytes(png::ColorType::Rgba, &pixels);
+    let jpeg = minimal_jpeg_bytes();
+    for (mime, bytes) in [("image/png", &png), ("image/jpeg", &jpeg)] {
+        let mut original = Vec::new();
+        create_test_document().0.save_to(&mut original).unwrap();
+        let append = |base: &[u8], mutations: &NativeMutationsFile| {
+            append_native_mutations_to_bytes(base, mutations, "D:20260908120000Z")
+                .unwrap()
+                .data
+        };
+        let saved = append(&original, &inline_raster_mutations(bytes, mime));
+        let stamp = collect_parsed_annotations(&Document::load_mem(&saved).unwrap(), "")
+            .unwrap()
+            .into_iter()
+            .find_map(|entry| match entry {
+                PdfAnnotationParseEntry::Stamp(stamp) => Some(stamp),
+                _ => None,
+            })
+            .unwrap();
+        let deleted = append(
+            &saved,
+            &NativeMutationsFile {
+                deletes: vec![AnnotationDelete {
+                    page_index: 0,
+                    object_number: Some(stamp.object_number as u32),
+                    generation_number: Some(stamp.generation_number as u16),
+                    stable_key: Some("inline-raster".to_string()),
+                    created_at: None,
+                }],
+                ..Default::default()
+            },
+        );
+        let read = |file: &[u8], number: u64| {
+            placed_image_source(file, file.len() as u64, (number as u32, 0))
+        };
+        for file in [&saved, &deleted] {
+            let source = read(file, stamp.image.object_number).unwrap();
+            if mime == "image/jpeg" {
+                assert_eq!(source, *bytes);
+                continue;
+            }
+            let mut reader = png::Decoder::new(std::io::Cursor::new(source))
+                .read_info()
+                .unwrap();
+            let mut samples = vec![0; reader.output_buffer_size().unwrap()];
+            let frame = reader.next_frame(&mut samples).unwrap();
+            assert_eq!(frame.color_type, png::ColorType::Rgba);
+            assert_eq!((frame.width, frame.height), (2, 1));
+            assert_eq!(samples, pixels);
+        }
+        assert!(
+            read(&saved, stamp.object_number).is_err(),
+            "the annotation is not an image"
+        );
+    }
+}

@@ -8,7 +8,7 @@ import { cloneProfile } from './cloneProfile';
 import { bytesOf } from './payloads';
 import { readFixture, writeFixture, type TAdapter } from './runChild';
 import { createSandbox, createWorkDir, REPO_ROOT } from './sandbox';
-import { expectation, scenarioSchema, type TScenario } from './scenarios';
+import { expectation, isWorkScenario, scenarioSchema, type TScenario } from './scenarios';
 import { diffSnapshots, snapshot } from './treeSnapshot';
 import { checkMutations, checkObservation, checkQuarantine } from './verdict';
 
@@ -57,7 +57,16 @@ async function runScenario(root: string, name: TScenario, direction: IDirection)
         const reread = await readFixture(clone, 'recover', direction.reader);
         assert.deepEqual(reread, recovery, 'Second process saw different recovery state');
         assert.deepEqual(await snapshot(clone), after, 'Second recovery changed persisted bytes');
-        return { ...evidence, reread, status: 'pass' };
+        if (!isWorkScenario(name) || typeof direction.writer !== 'object') {
+            return { ...evidence, reread, status: 'pass' };
+        }
+        // The user goes back to the native app after the released one stored the same work in its own form.
+        await readFixture(clone, 'claim', direction.reader);
+        const claimed = await snapshot(clone);
+        assert.ok(diffSnapshots(after, claimed).length, 'The released app did not store the work');
+        const returned = await readFixture(clone, 'recover', direction.writer);
+        checkObservation(name, returned, await snapshot(clone));
+        return { ...evidence, reread, returned, status: 'pass' };
     } finally {
         assert.deepEqual(await snapshot(fixture), source, 'Original fixture changed');
     }
@@ -94,6 +103,9 @@ export async function runRoundtrip(options: {
         for (const scenario of scenarios) {
             // Deliberately incompatible controls are for the legacy reader only.
             if (expectation(scenario).block && label !== 'legacy-control') {
+                continue;
+            }
+            if (expectation(scenario).exchangeOnly && label === 'legacy-control') {
                 continue;
             }
             const root = join(work, `${label}-${scenario}`);

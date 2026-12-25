@@ -9,15 +9,15 @@ use self::kinds::Target;
 use crate::{
     engine::{self, Error, Scratch},
     history::{
-        annotations::{Binding, Entity, Identity as EntityIdentity, Kind},
+        annotations::{Binding, Entity, Identity as EntityIdentity, Kind, MAX_KEPT_PICTURES},
         document::{DocumentHistory, PendingSave, Settled},
     },
     layout::PageBox,
     store::{
         self, Store, StoreError,
         directory::{
-            Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, Name, SaveOptions,
-            SaveResult, Source,
+            Change, DocumentDirectory, DraftGuard, DraftResult, DraftsAfter, Init, Mutation, Name,
+            SaveOptions, SaveResult, Source,
         },
         kept_notices::{KeptCause, KeptOriginal},
         publication::Expected,
@@ -36,7 +36,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub mod combine;
@@ -210,6 +210,7 @@ impl Slot {
                 directory: None,
                 requires_save_as: false,
                 working: None,
+                version: self.fact.clone(),
             };
         };
         let state = document.state();
@@ -223,6 +224,7 @@ impl Slot {
             directory: Some(state.id),
             requires_save_as: !published_destination || state.protected_original.is_some(),
             working,
+            version: state.baseline,
         }
     }
 
@@ -619,6 +621,8 @@ pub(crate) struct DocumentProjection {
     pub directory: Option<String>,
     pub requires_save_as: bool,
     pub working: Option<store::lease::ReadLease>,
+    /// The version of the destination's file these edits were made on.
+    pub(crate) version: Option<String>,
 }
 
 #[derive(Clone)]
@@ -693,9 +697,13 @@ pub struct SaveTicket {
     save_as_expected: Expected,
     pending: PendingSave,
     deletes: Vec<Removal>,
+    /// The saved pictures among them, which Undo can bring back.
+    pictures: Vec<SavedPicture>,
     written: Vec<Entity>,
     /// The metadata parts the working bytes lack (M18).
     metadata: serde_json::Map<String, Value>,
+    /// Recovered metadata this Save cannot write, and the edits' generation: the commit keeps it.
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: Arc<[PageBox]>,
     /// Repair PDF and Save (M18): the bytes are rebuilt and validated before they publish.
     repair: bool,
@@ -712,6 +720,12 @@ struct Removal {
     pdf_ref: Option<String>,
 }
 
+/// A picture only the file holds.
+struct SavedPicture {
+    id: String,
+    object: (u64, u64),
+}
+
 enum Outcome {
     Published(Vec<Binding>),
     Working(Vec<Binding>),
@@ -724,6 +738,8 @@ pub struct SaveDone {
     history_revision: Option<u64>,
     outcome: Outcome,
     result: Result<Saved, Error>,
+    /// The pixels of the deleted pictures, for Undo.
+    kept_pictures: Vec<(String, Arc<str>)>,
     /// What this save, or settling a prior interrupted publish, kept beside a destination, so the UI
     /// can persist and display kept-original notices (ED-24).
     pub kept_originals: Vec<KeptOriginal>,
@@ -1334,6 +1350,10 @@ impl PilotEdit {
             Self::with_opened(source, Some(store.clone()), None)
         };
         edits.unpublished = directory.snapshot().needs_publication();
+        // On a failure the file counts as changed, and the edits still come back.
+        if let Err(error) = directory.follow_renumbered() {
+            log::warn!("Could not follow a renumbered file: {error}");
+        }
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         slot.changed_since_crash = directory.snapshot().current.is_none()
             && slot.fact.as_deref().is_some_and(|fact| {
@@ -1375,19 +1395,13 @@ impl PilotEdit {
         let mut notes = NoteDrafts::new();
         if let Some(drafts) = directory.drafts().map_err(|error| error.to_string())? {
             edits.baseline = Baseline::Recovering;
-            let recovered = if crate::version::product_name() == crate::version::NEXT_NAME
-                && drafts["annotationRecovery"]["payload"]["native"] == 1
-            {
-                recovery::legacy(&drafts, tab, &page)?
-            } else {
-                recovery::decode(
-                    &drafts,
-                    &directory.path(""),
-                    directory.snapshot(),
-                    tab,
-                    &page,
-                )?
-            };
+            let recovered = recovery::decode(
+                &drafts,
+                &directory.path(""),
+                directory.snapshot(),
+                tab,
+                &page,
+            )?;
             edits.generation = recovered.generation;
             Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
@@ -2523,6 +2537,16 @@ impl PilotEdit {
             .iter()
             .cloned()
             .partition(|entity| entity.deleted);
+        let pictures = deleted
+            .iter()
+            .filter(|entity| entity.image_data.is_none())
+            .filter_map(|entity| {
+                Some(SavedPicture {
+                    id: entity.identity.id.clone(),
+                    object: kinds::saved_object(entity)?,
+                })
+            })
+            .collect();
         let deletes = deleted
             .into_iter()
             .map(|entity| Removal {
@@ -2545,8 +2569,14 @@ impl PilotEdit {
             save_as_expected,
             pending,
             deletes,
+            pictures,
             written,
             metadata,
+            waiting: self
+                .history
+                .metadata()
+                .waiting()
+                .map(|parts| (parts.clone(), self.generation)),
             pages,
             repair,
             optimize_lossless,
@@ -2573,6 +2603,9 @@ impl PilotEdit {
             .map_err(|error| Error::new("history", error))?;
         if let Some(revision) = done.history_revision {
             history.set_revision(revision);
+        }
+        if !matches!(done.outcome, Outcome::Unwritten) {
+            history.keep_pictures(done.kept_pictures);
         }
         match done.outcome {
             Outcome::Published(_) => self.unpublished = false,
@@ -2731,8 +2764,10 @@ impl SaveTicket {
             save_as_expected,
             pending,
             deletes,
+            pictures,
             written,
             metadata,
+            waiting,
             pages,
             repair,
             optimize_lossless,
@@ -2746,6 +2781,7 @@ impl SaveTicket {
                 history_revision: None,
                 outcome: Outcome::Published(Vec::new()),
                 result: Ok(saved()),
+                kept_pictures: Vec::new(),
                 kept_originals: Vec::new(),
             };
         }
@@ -2757,11 +2793,13 @@ impl SaveTicket {
                 history_revision: None,
                 outcome: Outcome::Unwritten,
                 result: Err(store_error(error)),
+                kept_pictures: Vec::new(),
                 kept_originals: Vec::new(),
             };
         }
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
+        let mut kept_pictures = Vec::new();
         let (outcome, result, kept_originals) =
             match ensure_directory(&mut slot, &document, &source, &revision) {
                 Ok(directory) => publish(
@@ -2770,8 +2808,10 @@ impl SaveTicket {
                     save_as.as_deref(),
                     save_as_expected,
                     &deletes,
+                    (&pictures, &mut kept_pictures),
                     &written,
                     &metadata,
+                    waiting,
                     &pages,
                     repair,
                     optimize_lossless,
@@ -2800,9 +2840,77 @@ impl SaveTicket {
             history_revision,
             outcome,
             result,
+            kept_pictures,
             kept_originals,
         }
     }
+}
+
+/// How long one Save reads the pictures it deletes.
+const MAX_KEEPING: Duration = Duration::from_secs(10);
+
+/// Reads the pictures a Save is about to delete from `input`, each whole or not at all: Undo may have to
+/// write the copy in its place. One that cannot be read does not stop the Save: Undo restores it from
+/// its image object, and a Save into a file without that object names it (`lost_picture`).
+fn keep_pictures(input: &Path, pictures: &[SavedPicture]) -> Vec<(String, Arc<str>)> {
+    if pictures.is_empty() {
+        return Vec::new();
+    }
+    let started = Instant::now();
+    let mut kept: Vec<(String, Arc<str>)> = Vec::new();
+    let read = |picture: &SavedPicture| -> Result<Arc<str>, Error> {
+        let (object, generation) = picture.object;
+        let job = json!({"kind": "pdf-operation", "options": {"operation": "placedImageSource",
+            "payload": {"objectNumber": object, "generationNumber": generation}}});
+        let scratch = Scratch::create()?;
+        let source = engine::run(&[input], &scratch, job)?
+            .output
+            .ok_or_else(|| Error::new("protocol", "No picture was produced"))?;
+        let bytes = std::fs::read(source)?;
+        // Read back now: a copy a later Save would refuse is not kept.
+        stored_raster(&bytes)?;
+        Ok(base64::engine::general_purpose::STANDARD
+            .encode(bytes)
+            .into())
+    };
+    for picture in pictures {
+        if started.elapsed() > MAX_KEEPING
+            || kept.iter().map(|(_, copy)| copy.len()).sum::<usize>() > MAX_KEPT_PICTURES
+        {
+            log::warn!(
+                "Undo keeps {} of {} deleted pictures",
+                kept.len(),
+                pictures.len()
+            );
+            break;
+        }
+        match read(picture) {
+            Ok(copy) => kept.push((picture.id.clone(), copy)),
+            Err(error) => log::warn!(
+                "deleted picture not kept: [{}] {}",
+                error.code,
+                error.message
+            ),
+        }
+    }
+    kept
+}
+
+/// The record of a picture that was in the file, from its bytes. A PDF does not heed the EXIF
+/// orientation of a JPEG, so this does not either.
+fn stored_raster(bytes: &[u8]) -> Result<Value, Error> {
+    let refuse = |error: image::ImageError| Error::new("image", error);
+    let format = image::guess_format(bytes).map_err(refuse)?;
+    let (width, height) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .map_err(refuse)?;
+    if bytes.len() > MAX_RASTER {
+        return Err(Error::new(
+            "image",
+            "The picture is too large to place again",
+        ));
+    }
+    Ok(raster_record(bytes, format.to_mime_type(), width, height))
 }
 
 /// Default minimum PDF byte size for automatic Save As lossless optimization
@@ -2906,8 +3014,10 @@ fn publish(
     save_as: Option<&Path>,
     save_as_expected: Expected,
     deletes: &[Removal],
+    (pictures, kept_pictures): (&[SavedPicture], &mut Vec<(String, Arc<str>)>),
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: &[PageBox],
     repair: bool,
     optimize_lossless: bool,
@@ -2927,6 +3037,8 @@ fn publish(
     let state = document.state();
     let expected = state.current.as_ref().map(|current| current.id);
     let input = base.path.clone();
+    // Before the bytes lose them.
+    *kept_pictures = keep_pictures(&input, pictures);
     // After a refused publication the working revision already holds every edit: publish it as it is.
     let mut rebuilt = None;
     let output = if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
@@ -3008,11 +3120,21 @@ fn publish(
     let target_destination = save_as
         .map(Path::to_path_buf)
         .or_else(|| state.destination.as_ref().map(PathBuf::from));
+    let next = document.snapshot().next;
+    let drafts = waiting.map_or(DraftsAfter::Clear, |(parts, generation)| {
+        DraftsAfter::Replace(recovery::encode_waiting(
+            parts,
+            generation,
+            document.id(),
+            next,
+        ))
+    });
     let saved = document.save(SaveOptions {
         expected,
         byte_revision: Some(state.byte_revision),
-        commit: output.as_deref().map(|output| {
-            Mutation::new(Change::Rewrite {
+        commit: output.as_deref().map(|output| Mutation {
+            drafts,
+            ..Mutation::new(Change::Rewrite {
                 source: Source::Path(output),
                 imported: false,
                 open_only: false,
@@ -3122,8 +3244,102 @@ fn publish(
     }
 }
 
-/// The engine writes the frozen edits onto `input`; the result lives in the returned scratch.
+/// The engine writes the frozen edits onto `input`; the result lives in the returned scratch. A picture
+/// Undo brought back goes to its image object in the file, which an optimized or repaired file has lost:
+/// then its own copy is written. Without a copy the refusal names the picture.
 fn write(
+    input: &Path,
+    deletes: &[Removal],
+    written: &[Entity],
+    metadata: &serde_json::Map<String, Value>,
+    pages: &[PageBox],
+    slot: Option<&Slot>,
+) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
+    write_all(input, deletes, written, metadata, pages, slot).or_else(|error| {
+        let error = match with_own_pictures(written) {
+            Some(copies) => match write_all(input, deletes, &copies, metadata, pages, slot) {
+                Ok(saved) => return Ok(saved),
+                Err(_) => error,
+            },
+            None => error,
+        };
+        Err(lost_picture(input, written, pages, &error).unwrap_or(error))
+    })
+}
+
+/// Whether Undo brought this picture back after a Save had deleted it.
+fn is_restored_picture(entity: &Entity) -> bool {
+    entity.kind == Kind::PlacedImage
+        && entity.identity.pdf_ref.is_none()
+        && kinds::saved_object(entity).is_some()
+}
+
+/// The first restored picture that is neither in the file nor kept. The engine's refusal does not say
+/// which one it means, and a full disk refuses too: the file must take another picture in its place.
+fn lost_picture(
+    input: &Path,
+    written: &[Entity],
+    pages: &[PageBox],
+    refusal: &Error,
+) -> Option<Error> {
+    let takes = |picture: &Entity| {
+        let alone = std::slice::from_ref(picture);
+        write_all(input, &[], alone, &serde_json::Map::new(), pages, None).is_ok()
+    };
+    let lost = written.iter().find(|entity| {
+        if !is_restored_picture(entity) || entity.image_data.is_some() || takes(entity) {
+            return false;
+        }
+        let mut pixel = std::io::Cursor::new(Vec::new());
+        let drawn = image::RgbaImage::new(1, 1).write_to(&mut pixel, image::ImageFormat::Png);
+        let mut other = (*entity).clone();
+        other.fields.insert(
+            "image".into(),
+            raster_record(pixel.get_ref(), "image/png", 1, 1),
+        );
+        other.detach_image_data();
+        drawn.is_ok() && takes(&other)
+    })?;
+    let page = lost.page_index as usize + 1;
+    Some(
+        Error::new(
+            "image",
+            format!(
+                "The restored picture on page {page} is not in the file any more: {}",
+                refusal.message
+            ),
+        )
+        .with_reason(crate::engine::UserReason::PictureLost(page)),
+    )
+}
+
+/// A restored picture as a new one of its kept copy; `None` for any other annotation.
+fn own_picture(entity: &Entity) -> Option<Entity> {
+    if !is_restored_picture(entity) {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(entity.image_data_base64()?)
+        .ok()?;
+    let mut copy = entity.clone();
+    copy.fields
+        .insert("image".into(), stored_raster(&bytes).ok()?);
+    copy.detach_image_data();
+    Some(copy)
+}
+
+/// `written` with every restored picture as a new one of its kept copy; `None` without such a picture.
+fn with_own_pictures(written: &[Entity]) -> Option<Vec<Entity>> {
+    let own: Vec<Option<Entity>> = written.iter().map(own_picture).collect();
+    own.iter().any(Option::is_some).then(|| {
+        own.into_iter()
+            .zip(written)
+            .map(|(own, entity)| own.unwrap_or_else(|| entity.clone()))
+            .collect()
+    })
+}
+
+fn write_all(
     input: &Path,
     deletes: &[Removal],
     written: &[Entity],

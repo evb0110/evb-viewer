@@ -47,6 +47,7 @@ pub(crate) enum NoticeText {
         width: usize,
         height: usize,
     },
+    Page(&'static str, usize),
 }
 impl NoticeText {
     pub(crate) fn key(&self) -> &'static str {
@@ -55,6 +56,7 @@ impl NoticeText {
             | Self::Limit(key, _)
             | Self::Count(key, _)
             | Self::CountTotal(key, _, _)
+            | Self::Page(key, _)
             | Self::FileName(key, _)
             | Self::Picture { key, .. } => key,
         }
@@ -65,6 +67,9 @@ impl NoticeText {
             Self::Limit(key, n) => strings
                 .text(key)
                 .replace("{limit}", &strings.format_uint(*n as u64)),
+            Self::Page(key, n) => strings
+                .text(key)
+                .replace("{page}", &strings.format_uint(*n as u64)),
             Self::Count(key, n) => strings.count(key, *n),
             Self::CountTotal(key, n, total) => strings
                 .count(key, *n)
@@ -122,6 +127,7 @@ impl NoticeText {
             UserReason::FinishPicture => Self::Key("errors.annotation.finishPicture"),
             UserReason::FinishPageOperation => Self::Key("errors.annotation.finishPageOperation"),
             UserReason::PictureKept => Self::Key("errors.annotation.pictureKept"),
+            UserReason::PictureLost(page) => Self::Page("errors.annotation.pictureLost", *page),
             UserReason::DocumentNotEditable => Self::Key("errors.annotation.documentNotEditable"),
             UserReason::HistoryBusy => Self::Key("errors.annotation.historyBusy"),
             UserReason::HistoryAfterSave => Self::Key("errors.annotation.historyAfterSave"),
@@ -588,6 +594,7 @@ mod tests {
             UserReason::FinishPicture,
             UserReason::FinishPageOperation,
             UserReason::PictureKept,
+            UserReason::PictureLost(3),
             UserReason::DocumentNotEditable,
             UserReason::HistoryBusy,
             UserReason::HistoryAfterSave,
@@ -619,6 +626,7 @@ mod tests {
                 NoticeText::Key("errors.save.savedUnacknowledged"),
                 NoticeText::Key("errors.save.savedUnadopted"),
                 NoticeText::Key("errors.save.savedLostRights"),
+                NoticeText::Key("errors.save.savedWithoutRecovered"),
                 NoticeText::Key("errors.file.renderFailedDescription"),
                 NoticeText::Key("errors.file.renderEngineSilent"),
                 NoticeText::Key("errors.file.renderIncomplete"),
@@ -656,6 +664,7 @@ mod tests {
                 assert!(
                     !rendered.contains("{fileName}")
                         && !rendered.contains("{limit}")
+                        && !rendered.contains("{page}")
                         && !rendered.contains("{count}")
                         && !rendered.contains("{total}"),
                     "{code}: {}",
