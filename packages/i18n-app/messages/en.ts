@@ -1832,6 +1832,10 @@ export default {
             one: '{count} unsupported file was skipped.',
             other: '{count} unsupported files were skipped.',
         }),
+        notAdded: plural({
+            one: '{count} file could not be added. Open the app and try again.',
+            other: '{count} files could not be added. Open the app and try again.',
+        }),
         discardPending: 'Discard pending result',
         leaveWhileRunning: 'Cancel the combine or wait for it to finish first.',
         matchImagePageWidths: 'Make image pages the same width',

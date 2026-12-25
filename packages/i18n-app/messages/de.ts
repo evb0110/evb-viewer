@@ -1871,6 +1871,10 @@ export default {
             one: '{count} nicht unterstützte Datei wurde übersprungen.',
             other: '{count} nicht unterstützte Dateien wurden übersprungen.',
         }),
+        notAdded: plural({
+            one: '{count} Datei konnte nicht hinzugefügt werden. Öffnen Sie die App und versuchen Sie es erneut.',
+            other: '{count} Dateien konnten nicht hinzugefügt werden. Öffnen Sie die App und versuchen Sie es erneut.',
+        }),
         discardPending: 'Ausstehendes Ergebnis verwerfen',
         leaveWhileRunning: 'Brechen Sie das Zusammenführen ab oder warten Sie, bis es abgeschlossen ist.',
         matchImagePageWidths: 'Bildseiten auf gleiche Breite bringen',

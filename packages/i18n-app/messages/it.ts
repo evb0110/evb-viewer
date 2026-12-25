@@ -1856,6 +1856,10 @@ export default {
             one: '{count} file non supportato è stato ignorato.',
             other: '{count} file non supportati sono stati ignorati.',
         }),
+        notAdded: plural({
+            one: 'Impossibile aggiungere {count} file. Apri l’app e riprova.',
+            other: 'Impossibile aggiungere {count} file. Apri l’app e riprova.',
+        }),
         discardPending: 'Scarta il risultato in attesa',
         leaveWhileRunning: 'Annulla l’unione o attendi che termini.',
         matchImagePageWidths: 'Uniforma la larghezza delle pagine immagine',

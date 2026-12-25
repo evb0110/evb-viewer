@@ -225,6 +225,7 @@ fn main() {
     let mut paths = Vec::new();
     let mut unknown = Vec::new();
     let mut reader_teardown = None;
+    let mut combine = false;
     let mut next = first;
     while let Some(arg) = next {
         let mut value = || args.next().and_then(|value| value.into_string().ok());
@@ -234,6 +235,8 @@ fn main() {
             Some("--updated")
                 if cfg!(windows) && evb_desktop::version::Identity::THIS_BUILD.updates_itself() => {
             }
+            // Explorer starts one process with it for each selected picture.
+            Some("--combine") => combine = true,
             Some("--log") => options.log = value().map(PathBuf::from),
             Some("--reader-teardown") => {
                 reader_teardown = Some(value().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0));
@@ -283,6 +286,8 @@ fn main() {
         }
         next = args.next();
     }
+    // As in the Electron app, several pictures at once are to be one PDF.
+    combine |= paths.len() > 1 && paths.iter().all(|path| pilot_edit::combine::is_image(path));
     #[allow(clippy::print_stderr)]
     if let Some(cycles) = reader_teardown
         && (cycles == 0
@@ -319,7 +324,7 @@ fn main() {
     }));
     tiles::return_freed_buffers();
     let log = options.log.clone();
-    if let Err(failure) = application::run(options, window_size, paths, unknown, reader_teardown) {
+    if let Err(failure) = application::run(options, window_size, paths, unknown, combine, reader_teardown) {
         failure.report(log.as_deref());
         app_log::flush();
         std::process::exit(1);

@@ -7745,6 +7745,161 @@ fn a_crash_is_asked_about_once_and_the_answer_is_kept(cx: &mut gpui::TestAppCont
     assert!(!reports.exists(), "a refusal deletes the report");
 }
 
+#[gpui::test]
+fn pictures_from_explorer_join_one_combine_list(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let pictures: Vec<_> = ["10.png", "2.jpg", "1.tif"]
+        .iter()
+        .map(|name| dir.path().join(name))
+        .collect();
+    for picture in &pictures {
+        std::fs::write(picture, b"picture").unwrap();
+    }
+    let options = cx.update(test_session);
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    for picture in &pictures {
+        cx.update(|cx| combine(vec![picture.clone()], cx));
+        cx.run_until_parked();
+    }
+    cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 1);
+        let lists: Vec<_> = windows[0]
+            .read(cx)
+            .unwrap()
+            .agent_tabs()
+            .1
+            .into_iter()
+            .map(|(_, _, _, viewer)| viewer.read(cx).combine_names_for_test())
+            .collect();
+        assert_eq!(lists, [["1.tif", "2.jpg", "10.png"]]);
+    });
+}
+
+#[gpui::test]
+fn a_selection_from_explorer_stays_in_one_list_when_the_focus_changes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let picture = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, b"picture").unwrap();
+        path
+    };
+    let options = cx.update(test_session);
+    cx.update(|cx| window::open(options.clone(), vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let first = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let second = cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 2);
+        windows
+            .into_iter()
+            .find(|window| window.window_id() != first.window_id())
+            .unwrap()
+    });
+    let focus = |window: WorkspaceHandle, cx: &mut gpui::TestAppContext| {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let send = |name: &str, cx: &mut gpui::TestAppContext| {
+        let path = picture(name);
+        cx.update(|cx| combine(vec![path], cx));
+        cx.run_until_parked();
+    };
+    let lists = |window: WorkspaceHandle, cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            let tabs = window.read(cx).unwrap().agent_tabs().1;
+            tabs.into_iter()
+                .map(|(_, _, _, viewer)| viewer.read(cx).combine_names_for_test())
+                .filter(|names| !names.is_empty())
+                .collect::<Vec<_>>()
+        })
+    };
+
+    focus(first, cx);
+    send("10.png", cx);
+    // The user goes to the other window while the rest of the selection arrives.
+    focus(second, cx);
+    send("2.png", cx);
+    cx.read(|cx| {
+        let active = cx.active_window().unwrap();
+        assert_eq!(
+            active.window_id(),
+            second.window_id(),
+            "the user stays there"
+        );
+    });
+    // Several files at once are no part of that selection and do not end it.
+    let batch = ["a.png", "b.png"].map(picture).to_vec();
+    cx.update(|cx| combine(batch, cx));
+    cx.run_until_parked();
+    assert_eq!(lists(second, cx), [["a.png", "b.png"]]);
+    cx.executor().advance_clock(COMBINE_PAUSE / 2);
+    send("1.png", cx);
+    assert_eq!(lists(first, cx), [["1.png", "2.png", "10.png"]]);
+    assert_eq!(lists(second, cx), [["a.png", "b.png"]]);
+
+    // A later selection goes to the window in front.
+    cx.executor().advance_clock(COMBINE_PAUSE);
+    cx.run_until_parked();
+    send("later.png", cx);
+    assert_eq!(lists(first, cx), [["1.png", "2.png", "10.png"]]);
+    assert_eq!(lists(second, cx), [["a.png", "b.png", "later.png"]]);
+}
+
+#[gpui::test]
+fn pictures_from_outside_go_to_the_combine_list_in_view(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let send = |names: &[&str], cx: &mut gpui::TestAppContext| {
+        let paths = names
+            .iter()
+            .map(|name| {
+                let path = dir.path().join(name);
+                std::fs::write(&path, b"picture").unwrap();
+                path
+            })
+            .collect();
+        cx.update(|cx| combine(paths, cx));
+        cx.run_until_parked();
+    };
+    let options = cx.update(test_session);
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    send(&["a.png", "b.png"], cx);
+    // A second list, as one opens while the first is making its PDF.
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::NewTab), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |workspace, window, cx| {
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            assert!(!viewer.read(cx).is_combine_page());
+            viewer.update(cx, |viewer, cx| viewer.open_combine_page(window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    send(&["c.png", "d.png"], cx);
+    let lists: Vec<_> = cx.read(|cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        tabs.into_iter()
+            .map(|(_, _, _, viewer)| viewer.read(cx).combine_names_for_test())
+            .collect()
+    });
+    assert_eq!(lists, [["a.png", "b.png"], ["c.png", "d.png"]]);
+}
+
 type SplitPane = (String, String, Entity<crate::viewport::Viewer>);
 
 /// Helper: opens a window with two multi-page PDFs split side-by-side

@@ -1857,6 +1857,10 @@ export default {
             one: '{count} ficheiro não suportado foi ignorado.',
             other: '{count} ficheiros não suportados foram ignorados.',
         }),
+        notAdded: plural({
+            one: 'Não foi possível adicionar {count} ficheiro. Abra a aplicação e tente novamente.',
+            other: 'Não foi possível adicionar {count} ficheiros. Abra a aplicação e tente novamente.',
+        }),
         discardPending: 'Descartar resultado pendente',
         leaveWhileRunning: 'Cancele a combinação ou aguarde que termine.',
         matchImagePageWidths: 'Igualar a largura das páginas de imagem',
