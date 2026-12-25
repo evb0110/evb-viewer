@@ -2816,7 +2816,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} está dañado o incompleto. Se ha abierto una copia reparada en la que pueden faltar páginas. Guárdala con un nombre nuevo. El archivo original no cambia.',
             documentNotReopenedDescription:
-                '{fileName} detuvo el visor mientras se abría, así que no se volvió a abrir. Puedes abrirlo de nuevo desde Archivos recientes.',
+                'El visor se detuvo mientras se abría {fileName}, así que no se volvió a abrir. Puedes abrirlo de nuevo desde Archivos recientes.',
             unsavedWorkKeptDescription:
                 'No se pudieron abrir los cambios sin guardar de {fileName}. No se han eliminado. Se conservan en {path} y la aplicación lo intentará de nuevo en el próximo inicio.',
             openedAsLastSaved: 'El documento se abrió tal como se guardó por última vez.',

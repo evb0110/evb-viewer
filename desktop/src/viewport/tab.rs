@@ -283,6 +283,37 @@ impl ViewState {
     }
 }
 
+/// What a checkpoint keeps of a file that is still opening. Without a `view` the next start opens it as
+/// any file, where the reader left it.
+pub(crate) fn opening_state(
+    path: &std::path::Path,
+    owner: Option<&SharedDocument>,
+    view: Option<&ViewState>,
+) -> TabState {
+    let named = owner.map_or_else(|| path.to_path_buf(), SharedDocument::destination);
+    TabState {
+        source_ref: owner
+            .map_or(Some(path), SharedDocument::published_path)
+            .map(|path| path.to_string_lossy().into_owned()),
+        file_name: named
+            .file_name()
+            .map(|name| shown(&name.to_string_lossy()).into_owned()),
+        requires_save_as_on_first_save: owner.filter(|owner| owner.requires_save_as).map(|_| true),
+        was_encrypted: owner.map(|owner| owner.protected),
+        current_page: view.map(|v| v.page as u64),
+        zoom: view.map(|v| match v.zoom {
+            Zoom::Manual(z) => z,
+            _ => 1.0,
+        }),
+        zoom_mode: view.map(|v| zoom_mode(v.zoom).to_owned()),
+        continuous_scroll: view.map(|v| v.continuous),
+        view_mode: view.map(|v| view_mode_str(v.view_mode).to_owned()),
+        view_rotation: view.map(|v| v.rotation),
+        anchor: view.and_then(|v| v.anchor),
+        ..TabState::default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WorkspaceContext {
     pub tabs: usize,
@@ -589,32 +620,8 @@ impl Viewer {
             viewer.tab.history = view.history.clone();
         }
         if let Some(path) = &path {
-            let owner = shared.as_ref().map(|s| s.read(cx));
-            let source = owner.map_or_else(|| path.clone(), SharedDocument::destination);
-            viewer.tab.restoring = Some(TabState {
-                source_ref: owner
-                    .map_or(Some(path.as_path()), SharedDocument::published_path)
-                    .map(|path| path.to_string_lossy().into_owned()),
-                file_name: source
-                    .file_name()
-                    .map(|name| shown(&name.to_string_lossy()).into_owned()),
-                requires_save_as_on_first_save: shared
-                    .as_ref()
-                    .filter(|s| s.read(cx).requires_save_as)
-                    .map(|_| true),
-                was_encrypted: owner.map(|shared| shared.protected),
-                current_page: view.as_ref().map(|v| v.page as u64),
-                zoom: view.as_ref().map(|v| match v.zoom {
-                    Zoom::Manual(z) => z,
-                    _ => 1.0,
-                }),
-                zoom_mode: view.as_ref().map(|v| zoom_mode(v.zoom).to_owned()),
-                continuous_scroll: view.as_ref().map(|v| v.continuous),
-                view_mode: view.as_ref().map(|v| view_mode_str(v.view_mode).to_owned()),
-                view_rotation: view.as_ref().map(|v| v.rotation),
-                anchor: view.as_ref().and_then(|v| v.anchor),
-                ..TabState::default()
-            });
+            let owner = shared.as_ref().map(|shared| shared.read(cx));
+            viewer.tab.restoring = Some(opening_state(path, owner, view.as_ref()));
         }
         viewer.tab.pending_view = view;
         viewer.tab.pending_note = note;
@@ -1151,10 +1158,23 @@ impl Viewer {
                     ..TabState::default()
                 };
             }
+            // A file chosen in a Start tab, or read again, is named by its open alone.
+            let opening = self.options.file.as_ref().filter(|path| {
+                matches!(self.status, Status::Opening)
+                    && path.to_str().is_some()
+                    && (self.tab.settled || self.tab.restoring.is_none())
+            });
+            let state = match opening {
+                Some(path) => {
+                    let owner = self.shared().map(|shared| shared.read(cx));
+                    opening_state(path, owner, self.tab.pending_view.as_ref())
+                }
+                None => self.tab.restoring.clone().unwrap_or_default(),
+            };
             return TabState {
                 tab_id: tab.to_owned(),
                 pane_id: Some(pane.to_owned()),
-                ..self.tab.restoring.clone().unwrap_or_default()
+                ..state
             };
         };
         let shared = self.shared().map(|shared| shared.read(cx));

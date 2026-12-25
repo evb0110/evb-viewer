@@ -2835,7 +2835,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} está danificado ou incompleto. Está aberta uma cópia reparada, na qual podem faltar páginas. Guarde-a com um novo nome. O ficheiro original não será alterado.',
             documentNotReopenedDescription:
-                '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Pode abri-lo novamente a partir de Ficheiros Recentes.',
+                'O visualizador parou durante a abertura de {fileName}, por isso o ficheiro não foi reaberto. Pode abri-lo novamente a partir de Ficheiros Recentes.',
             unsavedWorkKeptDescription:
                 'Não foi possível abrir as alterações não guardadas em {fileName}. Não foram eliminadas. Estão guardadas em {path} e a aplicação tentará novamente no próximo arranque.',
             openedAsLastSaved: 'O documento foi aberto tal como foi guardado pela última vez.',

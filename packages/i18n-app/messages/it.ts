@@ -2829,7 +2829,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} è danneggiato o incompleto. È aperta una copia riparata in cui potrebbero mancare delle pagine. Salvala con un nuovo nome. Il file originale resta invariato.',
             documentNotReopenedDescription:
-                '{fileName} ha arrestato il visualizzatore durante l’apertura, quindi non è stato riaperto. Puoi riaprirlo da File recenti.',
+                'Il visualizzatore si è arrestato durante l’apertura di {fileName}, quindi il file non è stato riaperto. Puoi riaprirlo da File recenti.',
             unsavedWorkKeptDescription:
                 'Non è stato possibile aprire le modifiche non salvate a {fileName}. Non sono state eliminate. Sono conservate in {path} e l’app riproverà al prossimo avvio.',
             openedAsLastSaved: 'Il documento è stato aperto com’era all’ultimo salvataggio.',
