@@ -228,7 +228,7 @@ fn only_the_selected_release_is_accepted() {
     for (wanted, problem) in [
         ("v0.1.631-nightly.20261220.1", Problem::Changed),
         ("v0.1.631-nightly.20261221.1", Problem::Changed),
-        ("v0.1.632", Problem::Changed),
+        ("v0.1.632", Problem::Other),
         ("../../etc/passwd", Problem::Other),
         ("next-v0.1.631-nightly.20261220.2", Problem::Other),
     ] {
