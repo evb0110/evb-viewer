@@ -446,7 +446,7 @@ impl Checkpoints {
                         kept_originals.extend(document.take_kept_originals());
                         let state = document.state();
                         if !state.damaged && !state.dirty {
-                            let _ = document.remove();
+                            let _ = document.clean_up();
                             continue;
                         }
                         document.snapshot().clone()

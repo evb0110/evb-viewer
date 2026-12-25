@@ -141,6 +141,8 @@ impl Receipt {
 /// What one import brought into the store: each name in Next's profile and the one here.
 #[derive(Serialize, Deserialize)]
 struct Adopted {
+    /// The import, as in `Receipt`.
+    id: String,
     /// `work` of the profile it came from.
     work: String,
     /// As in `Receipt`, with what an earlier import of the same work had brought.
@@ -151,8 +153,31 @@ struct Adopted {
     /// Each file fact a whiteboard had in Next, and its name there. A backup restores the bytes of
     /// the file but not its fact, and the drafts on it name that one.
     facts: BTreeMap<String, String>,
-    /// Every file this import puts into the store, by its path there.
-    contents: Vec<String>,
+    /// Every file this import puts into the store, by its path there, and its length.
+    contents: BTreeMap<String, u64>,
+    /// The same for this profile's Whiteboards. They are not staged: they get their place first.
+    boards: BTreeMap<String, u64>,
+}
+
+fn record_path(root: &Path, id: &str) -> PathBuf {
+    root.join(ADOPTED).join(format!("{id}.json"))
+}
+
+/// The record that import `id` left in `root`. One that is damaged or of another import is none.
+fn adopted(root: &Path, id: &str) -> io::Result<Option<Adopted>> {
+    let path = record_path(root, id);
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(error) if fsio::is_missing(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let record = serde_json::from_slice::<Adopted>(&fs::read(&path)?).ok();
+    let record = record.filter(|record| record.id == id);
+    if record.is_none() {
+        log::warn!("{} is not the record of its import", path.display());
+    }
+    Ok(record)
 }
 
 /// The records of the imports into this store. One that cannot be read counts as none: work that
@@ -181,6 +206,9 @@ fn records(root: &Path) -> io::Result<Vec<Adopted>> {
 struct Gone {
     /// The windows that hold it now. Without any, the user let go of it.
     continued_as: BTreeSet<String>,
+    /// A start removed this document, because its file held everything. The user did not let go of
+    /// it, and that file can come back from a backup too.
+    cleaned: bool,
 }
 
 fn gone_path(root: &Path, dir: &str, name: &str) -> PathBuf {
@@ -195,21 +223,32 @@ fn read_gone(root: &Path, dir: &str, name: &str) -> Option<Gone> {
 /// The store is about to remove a document or a window, because the user closed or discarded it.
 /// If it came from Next, a backup of Next must not bring it back.
 pub(crate) fn let_go(root: &Path, dir: &str, name: &str) {
-    record_gone(root, dir, name, &[]);
+    record_gone(root, dir, name, &[], false);
+}
+
+/// A start is about to remove a document that holds nothing its file lacks.
+pub(crate) fn clean_up(root: &Path, id: &str) {
+    record_gone(root, DOCUMENTS_DIR, id, &[], true);
 }
 
 /// The store is about to remove a window whose tabs are in the windows `heirs` now.
 pub(crate) fn hand_over(root: &Path, window: &str, heirs: &[String]) {
-    record_gone(root, WORKSPACES_DIR, window, heirs);
+    record_gone(root, WORKSPACES_DIR, window, heirs, false);
 }
 
-fn record_gone(root: &Path, dir: &str, name: &str, heirs: &[String]) {
-    if let Err(error) = try_record_gone(root, dir, name, heirs) {
+fn record_gone(root: &Path, dir: &str, name: &str, heirs: &[String], cleaned: bool) {
+    if let Err(error) = try_record_gone(root, dir, name, heirs, cleaned) {
         log::warn!("a backup of EVB Viewer Next may bring {dir}/{name} back: {error}");
     }
 }
 
-fn try_record_gone(root: &Path, dir: &str, name: &str, heirs: &[String]) -> io::Result<()> {
+fn try_record_gone(
+    root: &Path,
+    dir: &str,
+    name: &str,
+    heirs: &[String],
+    cleaned: bool,
+) -> io::Result<()> {
     let write = |name: &str, gone: &Gone| -> io::Result<()> {
         fsio::write_atomic(&gone_path(root, dir, name), &serde_json::to_vec(gone)?)
     };
@@ -223,8 +262,11 @@ fn try_record_gone(root: &Path, dir: &str, name: &str, heirs: &[String]) -> io::
         names.values().any(|here| here == name)
     });
     if came {
-        let continued_as = heirs().collect();
-        write(name, &Gone { continued_as })?;
+        let gone = Gone {
+            continued_as: heirs().collect(),
+            cleaned,
+        };
+        write(name, &gone)?;
     }
     // Every start gives a window a new name, so what went on as this one goes on as its heirs.
     for earlier in fsio::list(&root.join(ADOPTED).join("gone").join(dir))? {
@@ -238,14 +280,19 @@ fn try_record_gone(root: &Path, dir: &str, name: &str, heirs: &[String]) -> io::
     Ok(())
 }
 
-/// Whether the store holds this document or window, or its record says what became of it and the
-/// windows that go on with it are there.
+/// Whether the store holds this document or window, or the user closed it here, or the windows
+/// that go on with it are there.
 fn is_accounted(root: &Path, dir: &str, name: &str) -> bool {
     is_present(root, dir, name)
         || read_gone(root, dir, name).is_some_and(|gone| {
             let mut heirs = gone.continued_as.iter();
-            heirs.all(|heir| is_present(root, dir, heir))
+            !gone.cleaned && heirs.all(|heir| is_present(root, dir, heir))
         })
+}
+
+/// Whether a start removed this document because its file held everything.
+fn is_cleaned(root: &Path, dir: &str, name: &str) -> bool {
+    read_gone(root, dir, name).is_some_and(|gone| gone.cleaned)
 }
 
 /// Whether the store holds this very document or window in a state that opens.
@@ -263,6 +310,11 @@ fn is_file(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|meta| meta.is_file())
 }
 
+fn has_length(path: &Path, length: u64) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.len() == length)
+}
+
 /// Whether a whiteboard, or what an interrupted save left beside one, is in its place. When that
 /// save is settled, only the whiteboard itself stays.
 fn is_board_here(path: &Path) -> bool {
@@ -276,12 +328,13 @@ fn board_of(path: &Path) -> PathBuf {
 }
 
 /// Whether the store and the profile hold every document, window and whiteboard of this work,
-/// apart from what the user closed here. Anything in doubt counts as missing.
+/// apart from what the user closed here and what a start cleaned up because its file held it all.
+/// Anything in doubt counts as missing.
 fn holds_all(root: &Path, profile: &Path, work: &str) -> io::Result<bool> {
     let boards = fsio::resolve_linked_directory(profile.join(WHITEBOARD_DIRECTORY_NAME))?;
     let earlier = Earlier::new(root, profile, work)?;
     let mut places = earlier.files.values().map(|place| below(&boards, place));
-    Ok(earlier.is_known && earlier.is_whole() && places.all(|place| is_board_here(&place)))
+    Ok(earlier.is_known && earlier.is_settled() && places.all(|place| is_board_here(&place)))
 }
 
 /// Where earlier imports of the very same work put it. A backup can bring Next's old profile back
@@ -297,12 +350,16 @@ pub(super) struct Earlier {
     /// The documents and windows, as `<folder>/<name in Next>`, that the store holds or that the
     /// user let go of. Any other one is imported again.
     held: BTreeSet<String>,
+    /// Those that a start removed because their file held everything, with no other copy lost. They
+    /// arrived, but an import brings them again: that file can come from a backup too.
+    cleaned: BTreeSet<String>,
 }
 
 impl Earlier {
     fn new(root: &Path, profile: &Path, work: &str) -> io::Result<Self> {
         let boards = fsio::resolve_linked_directory(profile.join(WHITEBOARD_DIRECTORY_NAME))?;
         let mut earlier = Self::default();
+        let mut lost = BTreeSet::new();
         for record in records(root)? {
             if record.work != work {
                 continue;
@@ -326,11 +383,16 @@ impl Earlier {
                     }
                     if is_accounted(root, dir, &here) {
                         earlier.held.insert(key);
+                    } else if is_cleaned(root, dir, &here) {
+                        earlier.cleaned.insert(key);
+                    } else {
+                        lost.insert(key);
                     }
                     all.insert(name, here);
                 }
             }
         }
+        earlier.cleaned.retain(|key| !lost.contains(key));
         Ok(earlier)
     }
 
@@ -352,6 +414,11 @@ impl Earlier {
     /// Whether no document or window has to come again.
     fn is_whole(&self) -> bool {
         self.held.len() == self.documents.len() + self.windows.len()
+    }
+
+    /// Whether nothing of it is missing.
+    fn is_settled(&self) -> bool {
+        self.held.union(&self.cleaned).count() == self.documents.len() + self.windows.len()
     }
 }
 
@@ -709,15 +776,18 @@ fn prepare(
                 facts.insert(fact, name.clone());
             }
         }
+        let boards = lengths_of(all.values(), profile)?;
         let record = serde_json::to_vec(&Adopted {
+            id: id.clone(),
             work: work.clone(),
             files: all,
             documents,
             windows,
             facts,
             contents,
+            boards,
         })?;
-        fsio::write_atomic(&staged.join(ADOPTED).join(format!("{id}.json")), &record)?;
+        fsio::write_atomic(&record_path(staged, &id), &record)?;
         let checked = inspection::inspect(staged);
         if let Some(folder) = checked.unread_folders.first() {
             let error = format!("the copy in {} cannot be read", folder.display());
@@ -858,14 +928,25 @@ fn discard(next: &Path, profile: &Path, staging: &Path, id: &str) {
     let _ = fs::remove_dir(staging);
 }
 
-/// Puts what was committed into the store. Says no if nothing shows that all of it is there: neither
-/// the record of the import, which the store gets last, nor a complete copy that still waits.
+/// Puts what was committed into the store. Says no unless the record of this very import, which the
+/// store gets last, shows that all of it is there or still waits.
 fn finish(mut receipt: Receipt, profile: &Path, staging: &Path, root: &Path) -> io::Result<bool> {
     let staged = staging.join(&receipt.id);
-    let record = Path::new(ADOPTED).join(format!("{}.json", receipt.id));
-    let arrived = is_file(&root.join(&record));
-    if !arrived && !is_complete(&staged, root, &record)? {
+    let here = adopted(root, &receipt.id)?;
+    let arrived = here.is_some();
+    let record = match here {
+        Some(record) => Some(record),
+        None => adopted(&staged, &receipt.id)?,
+    };
+    let Some(record) = record else {
         return Ok(false);
+    };
+    if !is_complete(&record, arrived, &staged, root, profile)? {
+        return Ok(false);
+    }
+    if !arrived {
+        // Only a damaged one can be there, and the good one takes its place.
+        fsio::remove(&record_path(root, &receipt.id))?;
     }
     let mut placed = Vec::new();
     if !arrived && let Err(error) = place(&staged, root, &mut placed) {
@@ -893,32 +974,78 @@ fn finish(mut receipt: Receipt, profile: &Path, staging: &Path, root: &Path) -> 
     Ok(true)
 }
 
-/// Whether every file that the staged record names is there, or already in the store after a start
-/// that was cut short.
-fn is_complete(staged: &Path, root: &Path, record: &Path) -> io::Result<bool> {
-    let bytes = match fs::read(staged.join(record)) {
-        Ok(bytes) => bytes,
-        Err(error) if fsio::is_missing(&error) => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    let Ok(record) = serde_json::from_slice::<Adopted>(&bytes) else {
-        return Ok(false);
-    };
-    let mut names = record.contents.iter();
-    Ok(names.all(|name| is_file(&below(staged, name)) || is_file(&below(root, name))))
+/// Whether everything the record names is there. Before it `arrived`, each file has its length, in
+/// the staged copy or, after a start that was cut short, in the store. After that the user may have
+/// gone on with it: a document or window then opens or was closed here, and a whiteboard may have
+/// changed.
+fn is_complete(
+    record: &Adopted,
+    arrived: bool,
+    staged: &Path,
+    root: &Path,
+    profile: &Path,
+) -> io::Result<bool> {
+    let boards = fsio::resolve_linked_directory(profile.join(WHITEBOARD_DIRECTORY_NAME))?;
+    let mut whiteboards = record.boards.iter();
+    let mut contents = record.contents.iter();
+    Ok(whiteboards.all(|(place, length)| {
+        let path = below(&boards, place);
+        has_length(&path, *length) || arrived && is_board_here(&path)
+    }) && contents.all(|(name, length)| {
+        has_length(&below(root, name), *length)
+            || !arrived && has_length(&below(staged, name), *length)
+            || arrived && went_on(root, name)
+    }))
 }
 
-/// Every file below `dir`, by its path there.
-fn files_in(dir: &Path) -> io::Result<Vec<String>> {
-    let mut found = Vec::new();
+/// Whether the store accounts for the document or window that this file of it belongs to.
+fn went_on(root: &Path, file: &str) -> bool {
+    let mut parts = file.split('/');
+    let (Some(dir), Some(name)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    if dir != signed::DIR {
+        return is_accounted(root, dir, name) || is_cleaned(root, dir, name);
+    }
+    // The start replaces a damaged one, and it goes with its document.
+    let id = name.strip_suffix(".json").unwrap_or(name);
+    is_file(&below(root, file)) || read_gone(root, DOCUMENTS_DIR, id).is_some()
+}
+
+/// The length of each whiteboard in `places`. What an interrupted save left beside one can be gone:
+/// that save was settled here.
+fn lengths_of<'a>(
+    places: impl Iterator<Item = &'a String>,
+    profile: &Path,
+) -> io::Result<BTreeMap<String, u64>> {
+    let folder = fsio::resolve_linked_directory(profile.join(WHITEBOARD_DIRECTORY_NAME))?;
+    let mut lengths = BTreeMap::new();
+    for place in places {
+        let path = below(&folder, place);
+        match path.symlink_metadata() {
+            Ok(meta) => {
+                lengths.insert(place.clone(), meta.len());
+            }
+            Err(error) if fsio::is_missing(&error) && is_file(&board_of(&path)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(lengths)
+}
+
+/// Every file below `dir`, by its path there, and its length.
+fn files_in(dir: &Path) -> io::Result<BTreeMap<String, u64>> {
+    let mut found = BTreeMap::new();
     let mut inner = vec![String::new()];
     while let Some(folder) = inner.pop() {
-        for (name, kind) in entries(&below(dir, &folder), &mut Vec::new())? {
+        let folder_path = below(dir, &folder);
+        for (name, kind) in entries(&folder_path, &mut Vec::new())? {
             let path = format!("{folder}{name}");
             if kind.is_dir() {
                 inner.push(format!("{path}/"));
             } else {
-                found.push(path);
+                let length = folder_path.join(&name).symlink_metadata()?.len();
+                found.insert(path, length);
             }
         }
     }
