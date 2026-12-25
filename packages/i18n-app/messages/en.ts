@@ -174,7 +174,7 @@ export default {
         resetProviderTitle: 'Reset provider',
         resetProviderConfirm: 'Reset {name} to its default settings?',
         deleteProviderTitle: 'Delete provider',
-        deleteProviderConfirm: 'Remove the {name} provider instance?',
+        deleteProviderConfirm: 'Remove the {name} provider instance? Its conversations in this app are removed too.',
         accentColor: 'Accent color',
         clearAccentColor: 'Clear color',
         runtime: 'Runtime',

@@ -173,6 +173,7 @@ pub fn start(start: Start, events: Events) -> Result<Claude, String> {
             args: args(&start).into_iter().map(Into::into).collect(),
             env,
             cwd: start.cwd,
+            within: Some(start.within),
         },
         lines,
     )
@@ -201,6 +202,20 @@ fn text_blocks(message: &Value) -> String {
         .filter_map(|b| b["text"].as_str())
         .collect::<Vec<_>>()
         .join("")
+}
+
+/// Whether the CLI ended because the session to resume is not there: its files were removed, or the
+/// instance has another folder now. Older versions say it on stderr only.
+fn session_lost(message: &Value) -> bool {
+    let named = |text: &Value| text.as_str().is_some_and(names_lost_session);
+    message["startup_failure_reason"] == "resume_target_not_found"
+        || message["errors"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(named))
+}
+
+fn names_lost_session(text: &str) -> bool {
+    text.contains("No conversation found with session ID")
 }
 
 fn retry(message: &Value) -> super::Retry {
@@ -237,6 +252,10 @@ fn pump(
                     .upgrade()
                     .map(|p| p.lock().unwrap().diagnostic())
                     .unwrap_or_default();
+                if !checked && names_lost_session(&detail) {
+                    let _ = events.send(Event::SessionLost);
+                    return;
+                }
                 break if detail.is_empty() {
                     "Claude exited.".into()
                 } else {
@@ -280,6 +299,10 @@ fn pump(
                     Some(id) => Event::Resumable(id.to_owned()),
                     None => continue,
                 }
+            }
+            "result" if !checked && session_lost(&message) => {
+                let _ = events.send(Event::SessionLost);
+                return;
             }
             _ if !checked => {
                 break kill(
@@ -405,11 +428,16 @@ impl Session for Claude {
         }
         self.state.lock().unwrap().busy = true;
         let message = json!({"type": "user", "message": {"role": "user", "content": content}});
-        self.provider
+        let written = self
+            .provider
             .lock()
             .unwrap()
-            .write_line(&message.to_string())
-            .map_err(|e| format!("Claude stopped reading: {e}"))
+            .write_line(&message.to_string());
+        match written {
+            // The CLI has ended, and its last output says why (`pump`).
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+            other => other.map_err(|e| format!("Claude stopped reading: {e}")),
+        }
     }
 
     fn interrupt(&mut self) -> Result<(), String> {
@@ -480,6 +508,7 @@ pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<super::Repo
             args,
             env: launch.env.clone(),
             cwd,
+            within: None,
         },
         lines,
     )

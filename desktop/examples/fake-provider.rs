@@ -446,6 +446,22 @@ fn claude(args: &[String]) {
         .and_then(|i| args.get(i + 1))
         .cloned()
         .unwrap_or_else(|| "session-1".into());
+    // As 2.1.358 ends when the file of the session is gone.
+    if let Ok(lost) = env::var("FAKE_PROVIDER_LOST_SESSION")
+        && args.iter().any(|a| a == "--resume")
+        && std::path::Path::new(&lost).exists()
+    {
+        let error = format!("No conversation found with session ID: {session}");
+        if std::fs::read_to_string(&lost).is_ok_and(|how| how == "stdout") {
+            out(
+                json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
+                "session_id": session, "errors": [error],
+                "startup_failure_reason": "resume_target_not_found"}),
+            );
+        }
+        let _ = writeln!(std::io::stderr(), "{error}");
+        std::process::exit(1);
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let mut announced = false;
     let (send, receive) = std::sync::mpsc::channel::<Value>();

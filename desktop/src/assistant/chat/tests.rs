@@ -41,6 +41,10 @@ fn rig(behavior: &str) -> Rig {
             "FAKE_PROVIDER_CHILD".into(),
             profile.path().join("child.pid").into(),
         ),
+        (
+            "FAKE_PROVIDER_LOST_SESSION".into(),
+            profile.path().join("lost").into(),
+        ),
     ];
     let server_scopes = scopes.clone();
     let server_fake = fake.clone();
@@ -418,6 +422,121 @@ fn stop_interrupts_each_driver_and_ends_the_turns_grant() {
         assert_eq!(rig.last(&key), "Interrupted", "{driver:?}");
         // The process stays for the next message.
         assert!(rig.chats.get(&key).unwrap().process_id().is_some_and(alive));
+        rig.chats.shutdown();
+    }
+}
+
+/// A provider that hangs does not hold the chat: after the limit its process is ended, the text so
+/// far stays, and the next message gets an answer from a new process.
+#[test]
+fn a_stop_the_provider_does_not_confirm_ends_its_process_and_keeps_the_chat() {
+    for driver in [Driver::Codex, Driver::Claude, Driver::Pi] {
+        let mut rig = rig("");
+        rig.chats.stop_limit = Duration::from_millis(300);
+        let key = rig.key(driver.id(), "tab-a");
+        let instance = instance(driver.id(), driver);
+        let send = |rig: &mut Rig, text: &str| {
+            rig.chats
+                .send(&key, &instance, 1, rig.guard("tab-a"), say(text, None))
+                .unwrap();
+        };
+        send(&mut rig, "[slow] first");
+        let pid = rig.pid_once_running();
+        // SAFETY: a child of this test, which hangs from here on.
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGSTOP) }, 0);
+        while let Ok(event) = rig.events.try_recv() {
+            rig.chats.apply(event);
+        }
+        let answer = |chats: &Chats| {
+            let messages = &chats.get(&key).unwrap().messages;
+            let answer = messages.iter().find(|m| m.role == Role::Assistant);
+            answer.unwrap().text.clone()
+        };
+        let before = answer(&rig.chats);
+        rig.chats.stop(&key);
+        rig.settle(&key);
+        let notices: Vec<_> = rig
+            .chats
+            .get(&key)
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::Notice)
+            .map(|m| m.text.clone())
+            .collect();
+        assert_eq!(notices[0], "Interrupted", "{driver:?}");
+        // Only Pi loses what was said before, and says so.
+        assert_eq!(
+            notices.len(),
+            if driver == Driver::Pi { 2 } else { 1 },
+            "{notices:?}"
+        );
+        assert!(answer(&rig.chats).starts_with(&before), "{driver:?}");
+        assert!(gone(pid), "{driver:?} outlived its stop");
+
+        send(&mut rig, "second");
+        rig.settle(&key);
+        let chat = rig.chats.get(&key).unwrap();
+        assert_eq!(chat.status, Status::Idle, "{driver:?}");
+        assert!(
+            chat.process_id().is_some_and(|new| new != pid),
+            "{driver:?}"
+        );
+        assert_eq!(chat.messages.last().unwrap().role, Role::Assistant);
+        rig.chats.shutdown();
+    }
+}
+
+/// Claude's session file is gone: the message that finds out opens a new session, the old text stays
+/// here, and none of it is sent again.
+#[test]
+fn a_lost_claude_session_starts_anew_and_says_so_once() {
+    let _ = fake_provider();
+    for how in ["stdout", "stderr only"] {
+        let mut rig = rig("");
+        let key = rig.key("claude", "tab-a");
+        let claude = instance("claude", Driver::Claude);
+        let send = |rig: &mut Rig, text: &str| {
+            rig.chats
+                .send(&key, &claude, 1, rig.guard("tab-a"), say(text, None))
+                .unwrap();
+            rig.settle(&key);
+        };
+        send(&mut rig, "one");
+        let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
+        // SAFETY: a child of this test.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        rig.pump(|c| c.conversations.values().all(|c| c.process_id().is_none()));
+        let lost = rig.profile.path().join("lost");
+        std::fs::write(&lost, how).unwrap();
+
+        send(&mut rig, "two");
+        let messages = &rig.chats.get(&key).unwrap().messages;
+        let shown: Vec<_> = messages
+            .iter()
+            .map(|m| (m.role.clone(), m.text.as_str()))
+            .collect();
+        let answer = "Bound to alpha.pdf (1 tab); you said:";
+        assert_eq!(
+            shown,
+            [
+                (Role::User, "one"),
+                (Role::Assistant, format!("{answer} one").as_str()),
+                (Role::User, "two"),
+                (
+                    Role::Notice,
+                    "Claude could not continue the earlier conversation in this setup, so it starts with a fresh context."
+                ),
+                (Role::Assistant, format!("{answer} two").as_str()),
+            ],
+            "{how}"
+        );
+        // The new session goes on by itself.
+        send(&mut rig, "three");
+        assert_eq!(rig.last(&key), format!("{answer} three"), "{how}");
+        let records = rig.records();
+        let read = records.iter().filter(|r| r["method"] == "user").count();
+        assert_eq!(read, 3, "each message was read once: {how}");
         rig.chats.shutdown();
     }
 }

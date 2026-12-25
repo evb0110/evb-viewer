@@ -20,6 +20,7 @@
 use super::{
     attachments::{Attachment, MAX_IMAGES, Refused},
     models::Settings,
+    process::Children,
     providers::{self, Blocked, Driver, Event, Instance, Retry, Session},
     scope::{Binding, Scopes},
     secrets::Store,
@@ -32,6 +33,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
     thread,
+    time::Duration,
 };
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -387,7 +389,7 @@ pub struct Outgoing {
     pub settings: Settings,
 }
 
-/// A steer waiting for the running turn to settle.
+/// A message that goes once the running turn has settled: a steer, or one to repeat.
 struct Queued {
     outgoing: Outgoing,
     /// Each submission's own transcript line, in order.
@@ -431,6 +433,10 @@ pub struct Conversation {
     turn: Option<u64>,
     next_work_id: u64,
     process: Shared,
+    /// Ends `process`, also while a worker waits for it.
+    children: Children,
+    /// The message that resumes a Claude session, until the session is known to be there.
+    resuming: Option<Queued>,
     /// Set when the current turn is stopped or steered before it was sent:
     /// its start then submits nothing, as Electron's start does.
     cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -497,12 +503,16 @@ pub struct Environment {
     pub server_url: Box<dyn Fn() -> Result<String, String> + Send + Sync>,
 }
 
+/// How long a provider may take to confirm a stop. Then its process is ended.
+const STOP_LIMIT: Duration = Duration::from_secs(5);
+
 pub struct Chats {
     pub conversations: HashMap<Key, Conversation>,
     scopes: Scopes,
     environment: Arc<Environment>,
     events: UnboundedSender<Tagged>,
     next_generation: u64,
+    stop_limit: Duration,
 }
 
 impl Chats {
@@ -517,6 +527,7 @@ impl Chats {
             environment,
             events,
             next_generation: 0,
+            stop_limit: STOP_LIMIT,
         }
     }
 
@@ -554,6 +565,8 @@ impl Chats {
                 turn: None,
                 next_work_id: 1,
                 process: Arc::default(),
+                children: Children::default(),
+                resuming: None,
                 cancel: Arc::default(),
             })
     }
@@ -673,6 +686,7 @@ impl Chats {
         {
             thread::spawn(move || old.stop());
         }
+        let sent_for = guard.clone();
         scopes.bind(Binding {
             session: conversation.session_key.clone(),
             turn,
@@ -682,6 +696,7 @@ impl Chats {
         let needs_start = conversation.process.lock().unwrap().is_none();
         if needs_start {
             conversation.generation = started;
+            conversation.children = Children::default();
             conversation.started_with = Some(outgoing.settings.clone());
         }
         conversation.status = if needs_start {
@@ -691,10 +706,21 @@ impl Chats {
         };
         let generation = conversation.generation;
         let process = conversation.process.clone();
+        let children = conversation.children.clone();
         conversation.cancel = Arc::default();
         let cancel = conversation.cancel.clone();
         let session_key = conversation.session_key.clone();
         let resume = conversation.resumable.clone();
+        conversation.resuming = (needs_start
+            && conversation.driver == Driver::Claude
+            && resume.is_some())
+        .then(|| Queued {
+            outgoing: outgoing.clone(),
+            shown: Vec::new(),
+            instance: instance.clone(),
+            window,
+            guard: sent_for,
+        });
         let key = key.clone();
         let turn = providers::Turn {
             text: outgoing.text,
@@ -728,6 +754,7 @@ impl Chats {
                     key.clone(),
                     generation,
                     events.clone(),
+                    &children,
                 ) {
                     Ok(session) => {
                         *process.lock().unwrap() = Some(session);
@@ -790,6 +817,16 @@ impl Chats {
         // The turn's grant ends now: a tool call still in flight is denied.
         if let Some(turn) = conversation.turn {
             self.scopes.unbind(&conversation.session_key, turn);
+            let (events, limit) = (self.events.clone(), self.stop_limit);
+            let expired = Tagged {
+                key: key.clone(),
+                generation: conversation.generation,
+                event: Ok(Event::StopUnconfirmed(turn)),
+            };
+            thread::spawn(move || {
+                thread::sleep(limit);
+                let _ = events.unbounded_send(expired);
+            });
         }
         let process = conversation.process.clone();
         thread::spawn(move || {
@@ -940,6 +977,11 @@ impl Chats {
         if conversation.generation != tagged.generation {
             return false;
         }
+        if let Ok(Event::StopUnconfirmed(turn)) = tagged.event
+            && (conversation.status != Status::Stopping || conversation.turn != Some(turn))
+        {
+            return false;
+        }
         let end_turn = |c: &mut Conversation, scopes: &Scopes, work_status: WorkItemStatus| {
             if let Some(turn) = c.turn.take() {
                 scopes.unbind(&c.session_key, turn);
@@ -961,26 +1003,46 @@ impl Chats {
         };
         let provider = conversation.driver.label();
         conversation.retry = None;
+        let fresh = |c: &mut Conversation| {
+            if c.messages.iter().any(|m| m.role == Role::Assistant) {
+                c.messages.push(Message::notice(Notice::new(
+                    "dialogs.agentAssistant.freshContext",
+                    &[("provider", provider)],
+                )));
+            }
+        };
         match tagged.event {
             Err(notice) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
                 conversation.status = Status::Blocked(notice.clone());
                 conversation.messages.push(Message::notice(notice));
             }
-            Ok(Event::FreshContext) => {
-                if conversation
-                    .messages
-                    .iter()
-                    .any(|m| m.role == Role::Assistant)
+            Ok(Event::FreshContext) => fresh(conversation),
+            Ok(Event::SessionLost) => {
+                let stopped = conversation.status == Status::Stopping;
+                let waited = conversation.turn.is_some();
+                end_turn(conversation, &self.scopes, WorkItemStatus::Interrupted);
+                conversation.resumable = None;
+                let old = std::mem::take(&mut conversation.process);
+                thread::spawn(move || drop(old));
+                conversation.status = Status::Idle;
+                if stopped {
+                    conversation
+                        .messages
+                        .push(Message::notice(Notice::new("assistant.interrupted", &[])));
+                }
+                fresh(conversation);
+                // Nobody has read the message: it opens the new session, and nothing older goes along.
+                if let Some(message) = conversation.resuming.take()
+                    && waited
+                    && !stopped
                 {
-                    conversation.messages.push(Message::notice(Notice::new(
-                        "dialogs.agentAssistant.freshContext",
-                        &[("provider", provider)],
-                    )));
+                    conversation.queued = Some(message);
                 }
             }
             Ok(Event::Resumable(id)) => {
                 if !id.is_empty() {
+                    conversation.resuming = None;
                     conversation.resumable = Some(id);
                 }
                 if conversation.status == Status::Starting {
@@ -1078,6 +1140,24 @@ impl Chats {
                     .messages
                     .push(Message::notice(Notice::new("assistant.interrupted", &[])));
             }
+            Ok(Event::StopUnconfirmed(_)) => {
+                end_turn(conversation, &self.scopes, WorkItemStatus::Interrupted);
+                // A worker can hold the session, so its process ends from outside, and what it still
+                // reports belongs to no conversation. The next message starts a new one.
+                conversation.children.end();
+                let old = std::mem::take(&mut conversation.process);
+                thread::spawn(move || drop(old));
+                self.next_generation += 1;
+                conversation.generation = self.next_generation;
+                conversation.status = Status::Idle;
+                conversation
+                    .messages
+                    .push(Message::notice(Notice::new("assistant.interrupted", &[])));
+                // Pi keeps its context only in the process.
+                if conversation.resumable.is_none() {
+                    fresh(conversation);
+                }
+            }
             Ok(Event::Failed(detail)) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
                 conversation.status = Status::Idle;
@@ -1113,6 +1193,7 @@ fn start(
     key: Key,
     generation: u64,
     events: UnboundedSender<Tagged>,
+    children: &Children,
 ) -> Result<Box<dyn Session>, Notice> {
     let label = instance.label();
     let label = label.as_str();
@@ -1157,6 +1238,7 @@ fn start(
         providers::Start {
             launch,
             cwd: &environment.cwd,
+            within: children,
             mcp_url: url,
             mcp_token: token,
             settings,
