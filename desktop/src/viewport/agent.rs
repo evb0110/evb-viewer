@@ -446,18 +446,34 @@ impl Viewer {
                     window,
                     cx,
                 )?;
-                let edits = self.document.as_ref().and_then(|d| d.edits.as_ref());
-                if edits.map(PilotEdit::generation) == before {
-                    return Err(format!("{name} did not replay a history step."));
-                }
-                if let Some(shared) = self.shared().cloned() {
+                let answer = move |view: &Self, cx: &App| {
+                    let edits = view.shared().and_then(|s| s.read(cx).edits.as_ref());
+                    if edits.map(PilotEdit::generation) == before {
+                        return Err(format!("{name} did not replay a history step."));
+                    }
+                    Ok(json!({
+                        "canUndo": edits.is_some_and(PilotEdit::can_undo),
+                        "canRedo": edits.is_some_and(PilotEdit::can_redo),
+                        "canSave": edits.is_some_and(PilotEdit::dirty),
+                    }))
+                };
+                let Some(shared) = self.shared().cloned() else {
+                    return done(answer(self, cx)?);
+                };
+                if !shared.read(cx).paging {
+                    let answer = answer(self, cx)?;
                     shared.update(cx, |document, _| document.changed_by_agent(read));
+                    return done(answer);
                 }
-                let edits = self.document.as_ref().and_then(|d| d.edits.as_ref());
-                done(json!({
-                    "canUndo": edits.is_some_and(PilotEdit::can_undo),
-                    "canRedo": edits.is_some_and(PilotEdit::can_redo),
-                    "canSave": edits.is_some_and(PilotEdit::dirty),
+                // The step changes the bytes: a worker does it.
+                let viewer = cx.entity();
+                Ok(Run::Wait(Wait {
+                    poll: Box::new(move |cx| {
+                        let view = viewer.read(cx);
+                        let running = view.shared().is_some_and(|s| s.read(cx).paging);
+                        (!running).then(|| answer(view, cx))
+                    }),
+                    timeout: crate::assistant::limits::PAGE_OP_TIMEOUT,
                 }))
             }
             id if id.starts_with("bookmarks.") || id == "toc.read" => {

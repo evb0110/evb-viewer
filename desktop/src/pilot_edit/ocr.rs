@@ -10,12 +10,8 @@
 use super::{Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_error};
 use crate::{
     engine,
-    history::{
-        document::FileCheckpoint,
-        ledger::{Direction, Outcome},
-    },
     store::{
-        directory::{Change, DraftsAfter, Mutation, MutationResult, RestoreResult, Source},
+        directory::{Change, DraftsAfter, Mutation, MutationResult, Source},
         lease::ReadLease,
     },
 };
@@ -24,10 +20,9 @@ use std::{
     sync::Arc,
 };
 
-/// A committed OCR result: the revision it replaced (1 for the destination's own bytes) and its own.
+/// A committed OCR result: its store revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Adopted {
-    pub before: u64,
     pub after: u64,
 }
 
@@ -114,6 +109,7 @@ impl PilotEdit {
             {
                 return Err(changed());
             }
+            self.document.describe_opened(document)?;
         }
         crate::store::drill::delay_at("ocr-adoption");
         if stopped() {
@@ -122,13 +118,9 @@ impl PilotEdit {
                 "OCR was stopped before its result was applied.",
             ));
         }
-        let drafts = if self.history.dirty() || !notes.is_empty() {
-            let next = document.snapshot().next;
-            recovery::encode(self, notes, document.id(), next)?
-                .map_or(DraftsAfter::Clear, DraftsAfter::Replace)
-        } else {
-            DraftsAfter::Clear
-        };
+        let next = document.snapshot().next;
+        let drafts = recovery::encode(self, notes, document.id(), next)?
+            .map_or(DraftsAfter::Clear, DraftsAfter::Replace);
         let mutation = Mutation {
             change: Change::Rewrite {
                 source: Source::Path(candidate),
@@ -140,19 +132,13 @@ impl PilotEdit {
             // Recognized text is new text: search and selection read it afresh.
             inherit_text_identity: false,
         };
-        let before = basis.expected.unwrap_or(1);
         match document.mutate(expected, mutation).map_err(store_error)? {
             MutationResult::Committed(revision) => {
                 // Undo needs both sides: keep them with every revision history already names.
                 let mut kept = self.history.file_revisions();
-                kept.extend([before, revision.id]);
-                if let Err(error) = document.retain(&kept.into_iter().collect::<Vec<_>>()) {
-                    log::warn!("Could not prune OCR history: {error}");
-                }
-                Ok(Adopted {
-                    before,
-                    after: revision.id,
-                })
+                kept.extend([basis.expected.unwrap_or(1), revision.id]);
+                self.document.keep_revisions(document, kept);
+                Ok(Adopted { after: revision.id })
             }
             MutationResult::Stale { .. } | MutationResult::Conflict => Err(changed()),
         }
@@ -185,9 +171,10 @@ impl PilotEdit {
     /// The UI thread's record of an adopted OCR result: one undoable file entry, and the working
     /// bytes hold what the destination lacks, so the document is unsaved until a Save publishes them.
     pub fn ocr_adopted(&mut self, adopted: Adopted) {
-        Arc::make_mut(&mut self.history).record_file(adopted.before, adopted.after);
+        let history = Arc::make_mut(&mut self.history);
+        history.record_file(adopted.after);
+        history.limit_file_bytes(&self.document.revision_bytes.lock().unwrap());
         self.unpublished = true;
-        self.history_revision = adopted.after;
         self.generation += 1;
         self.bytes += 1;
         self.moved = Some((self.bytes, super::PageChange::SameOrder));
@@ -196,85 +183,5 @@ impl PilotEdit {
     /// Which bytes are current, as a count of the file entries' changes: views reopen when it moves.
     pub fn bytes(&self) -> u64 {
         self.bytes
-    }
-
-    /// One Undo or Redo. A file entry makes its revision current in the store, without a copy, while
-    /// the bytes are still the ones it left. Otherwise (a Save or another program changed them since)
-    /// it finds no work and leaves the timeline; nothing is written. A Save holding the directory makes
-    /// it wait for the next try.
-    pub fn step(&mut self, direction: Direction, note_open: bool) -> Result<bool, Error> {
-        if !self.history.bookmark_step_allowed(direction) {
-            return Err(Error::new(
-                "bookmark-depth",
-                format!(
-                    "Undo or Redo would recreate a bookmark tree deeper than {} levels",
-                    crate::history::metadata::MAX_BOOKMARK_DEPTH
-                ),
-            )
-            .with_reason(crate::engine::UserReason::BookmarkDepth(
-                crate::history::metadata::MAX_BOOKMARK_DEPTH,
-            )));
-        }
-        let slot = self.document.clone();
-        let kept = self.history.file_revisions();
-        let mut restored = None;
-        let mut moved = None;
-        let mut blocked = false;
-        let mut file = |checkpoint: &FileCheckpoint, direction: Direction| {
-            if note_open {
-                blocked = true;
-                return Outcome::Failed;
-            }
-            let Ok(mut slot) = slot.directory.try_lock() else {
-                return Outcome::Failed;
-            };
-            let Some(document) = slot.as_mut() else {
-                return Outcome::NoWork;
-            };
-            let (from, to) = match direction {
-                Direction::Undo => (checkpoint.after, checkpoint.before),
-                Direction::Redo => (checkpoint.before, checkpoint.after),
-            };
-            let current = document.state().current.map(|current| current.id);
-            if current.unwrap_or(1) != from {
-                return Outcome::NoWork;
-            }
-            match document.restore(current, to) {
-                Ok(RestoreResult::Committed(_)) => {
-                    let _ = document.retain(&kept.iter().copied().collect::<Vec<_>>());
-                    restored = Some((to, document.snapshot().needs_publication()));
-                    // M18: the views follow the pages back, or forward again. File entries without
-                    // a page map (OCR, Text Review Apply) keep the page order intact.
-                    moved = Some(match checkpoint.pages.as_ref() {
-                        Some(map) => {
-                            let map = match direction {
-                                Direction::Undo => Arc::new(map.invert()),
-                                Direction::Redo => map.clone(),
-                            };
-                            super::PageChange::Moved(map, Some(checkpoint.key()))
-                        }
-                        None => super::PageChange::SameOrder,
-                    });
-                    Outcome::Done
-                }
-                Ok(RestoreResult::Stale { .. } | RestoreResult::Conflict) => Outcome::NoWork,
-                Err(_) => Outcome::Failed,
-            }
-        };
-        let changed = Arc::make_mut(&mut self.history).step_with(direction, &mut file);
-        if let Some((revision, unpublished)) = restored {
-            self.history_revision = revision;
-            self.unpublished = unpublished;
-            self.bytes += 1;
-            self.moved = moved.map(|change| (self.bytes, change));
-        }
-        if blocked {
-            return Err(
-                Error::new("note", "Finish or cancel the note being written first.")
-                    .with_reason(crate::engine::UserReason::FinishNote),
-            );
-        }
-        self.generation += u64::from(changed);
-        Ok(changed)
     }
 }
