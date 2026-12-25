@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     Attempted, Fields, HANDOFF_LOCK_FILE, Installed, Packages, RESULT_FILE, Reply, Site, answer,
-    read_line, serve,
+    partial, read_line, serve,
 };
 use crate::{Blocked, Identity, Problem, Refusal, StageLock, Updater};
 
@@ -320,10 +320,6 @@ fn hold(staging: &Path) -> io::Result<(StageLock, File)> {
 fn reserve(file: &mut File) -> io::Result<()> {
     file.write_all(&[b'\n'; RESULT_BYTES])?;
     file.sync_all()
-}
-
-pub(super) fn partial(staging: &Path) -> PathBuf {
-    staging.join(format!("{RESULT_FILE}.partial"))
 }
 
 fn handoff_lock(staging: &Path) -> io::Result<StageLock> {
