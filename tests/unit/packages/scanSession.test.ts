@@ -188,8 +188,19 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
         expect(completed.results.map((record) => record.pageNumber)).toEqual([1, 2]);
         expect(completed.detectionResultStoreId).toBe(completed.jobId);
         expect(released).toEqual([]);
-        session.close();
+        const second = await session.api.detectAll({
+            sourcePdfPath: requireDocumentRef('/docs/scan.pdf'),
+            ownerId: 'owner-1',
+            documentRevision: 'rev-1',
+            options: DEFAULT_OPTIONS,
+        });
+        await vi.waitFor(() => expect(states.at(-1)).toMatchObject({ jobId: second.jobId, status: 'completed' }));
+        const owner = { ownerId: 'owner-1', documentRevision: 'rev-1' };
+        expect(await session.api.getDetectionJobState(started.jobId, owner)).toBeNull();
+        expect(await session.api.getDetectionJobState(second.jobId, owner)).toMatchObject({ status: 'completed' });
         expect(released).toEqual([recordFile]);
+        session.close();
+        expect(released).toEqual([recordFile, recordFile]);
     });
 
     it('rejects stale detail bases across unknown, wrong page/owner/source/revision, and delivers raw previews once', async () => {
