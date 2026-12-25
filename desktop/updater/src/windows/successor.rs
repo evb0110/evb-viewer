@@ -11,7 +11,8 @@ use std::process::Command;
 
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, RRF_RT_REG_SZ, RegCloseKey,
+    RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -56,6 +57,43 @@ pub(super) fn registry_value(root: HKEY, key: &str, value: &str) -> io::Result<O
         .map_err(io::Error::other)
 }
 
+/// How many values `key` has, none if there is no such key.
+fn registry_values(root: HKEY, key: &str) -> io::Result<u32> {
+    let key: Vec<u16> = OsStr::new(key).encode_wide().chain([0]).collect();
+    let mut opened = std::ptr::null_mut();
+    // SAFETY: a NUL-terminated name and a writable handle.
+    match unsafe { RegOpenKeyExW(root, key.as_ptr(), 0, KEY_QUERY_VALUE, &mut opened) } {
+        ERROR_SUCCESS => {}
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return Ok(0),
+        error => return Err(io::Error::from_raw_os_error(error as i32)),
+    }
+    let mut values = 0;
+    // SAFETY: the open key, which is closed once, and a writable count. All
+    // that is not asked for is null.
+    let status = unsafe {
+        let status = RegQueryInfoKeyW(
+            opened,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut values,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        RegCloseKey(opened);
+        status
+    };
+    match status {
+        ERROR_SUCCESS => Ok(values),
+        error => Err(io::Error::from_raw_os_error(error as i32)),
+    }
+}
+
 fn registry_text(root: HKEY, key: &str, value: &str) -> Option<String> {
     let text = registry_value(root, key, value).ok()??;
     (!text.is_empty()).then_some(text)
@@ -71,17 +109,42 @@ fn root(scope: Scope) -> HKEY {
     }
 }
 
-/// The EVB Viewer that the setup recorded for `scope`, if it is still there.
+/// The setup was cut off before the new version was proven in its place, or a
+/// version it moved aside still has to return. `build/installer.nsh` describes
+/// the record, which the next setup settles.
+fn interrupted(scope: Scope) -> io::Result<bool> {
+    let record = format!(r"Software\{STABLE_KEY}-setup");
+    let under_way = registry_value(root(scope), &record, "Folder")?;
+    Ok(under_way.is_some_and(|folder| !folder.is_empty())
+        || registry_values(root(scope), &format!(r"{record}\Back"))? > 0)
+}
+
+/// The EVB Viewer that the setup recorded for `scope`. `None` only if there is
+/// certainly none: an app that is missing for the moment is an error.
 fn installed(scope: Scope) -> io::Result<Option<PathBuf>> {
     let key = format!(r"Software\{STABLE_KEY}");
-    let Some(dir) = registry_value(root(scope), &key, "InstallLocation")? else {
-        return Ok(None);
-    };
-    let app = PathBuf::from(dir).join(Identity::Stable.windows_executable());
-    if !app.is_absolute() {
-        return Err(io::Error::other("the setup recorded no folder"));
+    let dir = registry_value(root(scope), &key, "InstallLocation")?.map(PathBuf::from);
+    if let Some(dir) = &dir {
+        if !dir.is_absolute() {
+            return Err(io::Error::other("the setup recorded no folder"));
+        }
+        let app = dir.join(Identity::Stable.windows_executable());
+        if app.try_exists()? {
+            return Ok(Some(app));
+        }
     }
-    Ok(app.try_exists()?.then_some(app))
+    // An uninstaller that the setup runs deletes the folder's entry before the
+    // setup deletes its record.
+    if interrupted(scope)? {
+        return Err(io::Error::other("a setup was interrupted"));
+    }
+    match dir {
+        Some(dir) if dir.try_exists()? => Err(io::Error::other(format!(
+            "{} is there without the app",
+            dir.display()
+        ))),
+        _ => Ok(None),
+    }
 }
 
 /// The scope of the one installation that the move is about. This user's own
@@ -289,7 +352,7 @@ mod tests {
     use super::*;
     use std::fs;
     use windows_sys::Win32::System::Registry::{
-        REG_SZ, RegCloseKey, RegCreateKeyW, RegDeleteTreeW, RegOverridePredefKey, RegSetKeyValueW,
+        REG_SZ, RegCreateKeyW, RegDeleteTreeW, RegOverridePredefKey, RegSetKeyValueW,
     };
 
     fn wide(text: &str) -> Vec<u16> {
@@ -355,6 +418,12 @@ mod tests {
         assert_eq!(status, ERROR_SUCCESS);
     }
 
+    fn delete(root: HKEY, key: &str) {
+        // SAFETY: a NUL-terminated name below a root of this test.
+        let status = unsafe { RegDeleteTreeW(root, wide(key).as_ptr()) };
+        assert_eq!(status, ERROR_SUCCESS);
+    }
+
     /// Records a copy in `dir` under `root`, as the setup does.
     fn copy(root: HKEY, dir: &Path, version: &str, native: bool) -> PathBuf {
         fs::create_dir_all(dir).unwrap();
@@ -399,15 +468,48 @@ mod tests {
         assert_eq!(put_in_place(Scope::ThisUser, &offered).unwrap(), own);
         assert_eq!(found().as_ref(), Some(&own));
 
-        // A copy that is gone is no installation.
-        fs::remove_dir_all(&ours).unwrap();
-        assert_eq!(found().as_ref(), Some(&for_all));
+        // Nobody can say what is installed, so nothing is found or replaced.
+        let unclear = |what: &str| {
+            assert_eq!(found(), None, "{what}");
+            let obstacle = place.obstacle().expect(what);
+            assert_eq!(obstacle.problem, Problem::ByHand, "{what}");
+        };
+        fs::remove_file(&own).unwrap();
+        unclear("a folder without the app");
 
-        // Nobody can say what this names, so nothing is found or replaced.
+        // A setup was cut between its two moves.
+        fs::remove_dir_all(&ours).unwrap();
         let key = format!(r"Software\{STABLE_KEY}");
+        let record = format!("{key}-setup");
+        set(HKEY_CURRENT_USER, &record, "Folder", ours.to_str().unwrap());
+        unclear("a replacement under way");
+
+        // Another cut left only the version that must return, and then not even
+        // the entry of its folder.
+        delete(HKEY_CURRENT_USER, &record);
+        let aside = folder.path().join("ours.old-1");
+        let back = format!(r"{record}\Back");
+        set(HKEY_CURRENT_USER, &back, aside.to_str().unwrap(), "unknown");
+        unclear("a version that must return");
+        delete(HKEY_CURRENT_USER, &key);
+        unclear("a version that must return, without an entry");
+
+        // A copy that is gone as a whole was removed by hand. What the setup
+        // still wants to clear says nothing about it.
+        delete(HKEY_CURRENT_USER, &record);
+        set(
+            HKEY_CURRENT_USER,
+            &key,
+            "InstallLocation",
+            ours.to_str().unwrap(),
+        );
+        let folders = format!(r"{record}\Folders");
+        set(HKEY_CURRENT_USER, &folders, aside.to_str().unwrap(), "");
+        assert_eq!(found().as_ref(), Some(&for_all));
+        assert_eq!(scope().unwrap(), Scope::AllUsers);
+
         set(HKEY_CURRENT_USER, &key, "InstallLocation", "nowhere");
-        assert_eq!(found(), None);
-        assert_eq!(place.obstacle().unwrap().problem, Problem::ByHand);
+        unclear("no folder");
         drop(registry);
     }
 }

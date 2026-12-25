@@ -50,7 +50,7 @@ use crate::{
         tokens,
     },
     viewport::{
-        ChoiceRow, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput, TabSeed,
+        ChoiceRow, LostWork, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput, TabSeed,
         TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier, resolve_tab_lifecycle,
         text_lost_in_files,
     },
@@ -148,6 +148,14 @@ pub fn seeds(
                     note: document
                         .as_ref()
                         .and_then(|d| d.read(cx).note(&tab.tab_id).cloned()),
+                    lost_work: directory
+                        .or(tab.lost_directory.as_ref())
+                        .filter(|_| document.is_none())
+                        .map(|directory| LostWork {
+                            directory: directory.clone(),
+                            source_ref: tab.source_ref.clone(),
+                        }),
+                    holders: tab.holders,
                     shared: document,
                     view,
                     ..TabSeed::default()
@@ -2862,7 +2870,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let root = session::profile(cx).unwrap_or_else(std::env::temp_dir);
+        let root = session::whiteboard_root(cx);
         let path = match crate::whiteboard::create_whiteboard_file(&root) {
             Ok(path) => path,
             Err(error) => {
@@ -3890,6 +3898,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let from = seed.from.take().unwrap_or_default();
+        seed.tab.holders += 1;
         if let Some(carryover) = seed.toasts.take() {
             self.toasts.update(cx, |host, _| {
                 host.import_group_state("viewer", carryover);

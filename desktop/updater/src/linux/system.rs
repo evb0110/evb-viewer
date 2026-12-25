@@ -10,8 +10,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use super::{
-    Fields, HANDOFF_LOCK_FILE, Installed, Packages, RESULT_FILE, Reply, Site, answer, read_line,
-    serve,
+    Attempted, Fields, HANDOFF_LOCK_FILE, Installed, Packages, RESULT_FILE, Reply, Site, answer,
+    read_line, serve,
 };
 use crate::{Blocked, Identity, Problem, Refusal, StageLock, Updater};
 
@@ -59,8 +59,9 @@ pub fn install() -> ExitCode {
 /// `--relaunch`, as the user. Standard input is the installer's output. The app
 /// commits the install only after `ready` on standard output and exits only
 /// after `committed`, because from then on nobody else keeps the result or
-/// opens the app again.
-pub fn relaunch(staging: &Path) -> ExitCode {
+/// opens the app again. `tag` is the release the installer works on. An app from
+/// before this package can have started this without it.
+pub fn relaunch(staging: &Path, tag: Option<&str>) -> ExitCode {
     // The package replaces this file, so find the app beside it first.
     let app = std::env::current_exe()
         .map(|helper| helper.with_file_name(Identity::THIS_BUILD.package_name()));
@@ -86,15 +87,21 @@ pub fn relaunch(staging: &Path) -> ExitCode {
         return ExitCode::FAILURE;
     }
     answer(&mut output, &Reply::Committed);
-    let mut answers = Vec::new();
+    let mut result = Vec::new();
+    if let Some(tag) = tag {
+        let attempted = Attempted { tag: tag.into() };
+        result = serde_json::to_vec(&attempted).expect("a tag is plain data");
+        result.push(b'\n');
+    }
+    let room = RESULT_BYTES.saturating_sub(result.len()) as u64;
     // What a broken pipe leaves is judged by its last whole answer.
-    let _ = input.take(RESULT_BYTES as u64).read_to_end(&mut answers);
+    let _ = input.take(room).read_to_end(&mut result);
     // apt outlives a helper that was killed, and the app on the disk is the old
     // one until it is done.
     while installing(Identity::THIS_BUILD.package_name()) {
         std::thread::sleep(Duration::from_millis(500));
     }
-    if let Err(error) = keep_result(staging, partial, &answers) {
+    if let Err(error) = keep_result(staging, partial, &result) {
         eprintln!("evb-update-helper: {error}");
     }
     drop(lock);
@@ -484,7 +491,7 @@ mod tests {
         );
         assert_eq!(
             super::super::take_result(staging.path()).unwrap(),
-            Some(Reply::Installed)
+            Some((Reply::Installed, None))
         );
         let lock = handoff_lock(staging.path()).unwrap();
         assert!(handoff_lock(staging.path()).is_err());

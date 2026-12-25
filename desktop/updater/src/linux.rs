@@ -332,15 +332,28 @@ fn answer(output: &mut dyn Write, reply: &Reply) -> bool {
         .is_ok()
 }
 
-/// What the last handoff left in the app's staging directory. Reported once.
-pub fn take_result(staging: &Path) -> io::Result<Option<Reply>> {
+/// The line before the answers in the result.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Attempted {
+    tag: String,
+}
+
+/// What the last handoff left in the app's staging directory, and the release it
+/// was to install if the waiter was told. Reported once.
+pub fn take_result(staging: &Path) -> io::Result<Option<(Reply, Option<ReleaseTag>)>> {
     let path = staging.join(RESULT_FILE);
     let bytes = match fs::read(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         bytes => bytes?,
     };
     fs::remove_file(&path)?;
-    Ok(Some(last_reply(&bytes)))
+    let tag = bytes
+        .split(|byte| *byte == b'\n')
+        .next()
+        .and_then(|line| serde_json::from_slice::<Attempted>(line).ok())
+        .and_then(|attempted| ReleaseTag::parse_tag(&attempted.tag));
+    Ok(Some((last_reply(&bytes), tag)))
 }
 
 fn last_reply(bytes: &[u8]) -> Reply {
@@ -420,25 +433,31 @@ mod tests {
     fn the_last_answer_is_reported_once() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(take_result(dir.path()).unwrap(), None);
-        for (written, expected) in [
-            ("{\"state\":\"installed\"}\n", Reply::Installed),
+        let silent = || Reply::Refused {
+            problem: Problem::Other,
+            detail: "the installer ended without an answer".into(),
+        };
+        for (written, expected, tag) in [
+            ("{\"state\":\"installed\"}\n", Reply::Installed, None),
+            (
+                "{\"tag\":\"v0.2.0\"}\n{\"state\":\"installed\"}\n\n",
+                Reply::Installed,
+                Some("0.2.0"),
+            ),
+            ("{\"tag\":\"v0.2.0\"}\n\n", silent(), Some("0.2.0")),
             (
                 "{\"state\":\"refused\",\"problem\":\"no-space\",\"detail\":\"full\"}\n",
                 Reply::Refused {
                     problem: Problem::NoSpace,
                     detail: "full".into(),
                 },
+                None,
             ),
-            (
-                "",
-                Reply::Refused {
-                    problem: Problem::Other,
-                    detail: "the installer ended without an answer".into(),
-                },
-            ),
+            ("", silent(), None),
         ] {
             fs::write(dir.path().join(RESULT_FILE), written).unwrap();
-            assert_eq!(take_result(dir.path()).unwrap(), Some(expected));
+            let tag = tag.map(|version| ReleaseTag::parse_version(version).unwrap());
+            assert_eq!(take_result(dir.path()).unwrap(), Some((expected, tag)));
             assert_eq!(take_result(dir.path()).unwrap(), None);
         }
     }

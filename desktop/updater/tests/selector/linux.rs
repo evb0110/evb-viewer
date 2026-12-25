@@ -461,11 +461,16 @@ fn the_waiter_confirms_the_commit_and_keeps_only_a_committed_result() {
     let alone = tempfile::tempdir_in(built.parent().unwrap()).unwrap();
     let helper = alone.path().join("evb-update-helper");
     fs::hard_link(built, &helper).unwrap();
-    for committed in [true, false] {
+    for (committed, tag) in [
+        (true, None),
+        (true, Some("v0.2.0")),
+        (false, Some("v0.2.0")),
+    ] {
         let staging = tempfile::tempdir().unwrap();
         let mut waiter = Command::new(&helper)
             .arg("--relaunch")
             .arg(staging.path())
+            .args(tag)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -484,7 +489,7 @@ fn the_waiter_confirms_the_commit_and_keeps_only_a_committed_result() {
         waiter.wait().unwrap();
         assert_eq!(
             take_result(staging.path()).unwrap(),
-            committed.then_some(Reply::Installed)
+            committed.then(|| (Reply::Installed, tag.and_then(ReleaseTag::parse_tag)))
         );
     }
 }

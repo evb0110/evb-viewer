@@ -106,8 +106,8 @@ impl Installer for Successor {
         false
     }
 
-    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
-        Ok((!self.place.recover()?).then_some(PreviousHandoff::Finalizing))
+    fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
+        Ok((!self.place.recover()?).then_some((PreviousHandoff::Finalizing, None)))
     }
 
     fn prepare(

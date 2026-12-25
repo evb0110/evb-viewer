@@ -17,12 +17,12 @@ pub(super) struct Windows {
 
 impl Windows {
     /// Older launchers do not say which version they were to install. It is the
-    /// one that was asked for, unless that was asked only after this result.
+    /// one that was asked for, if that was certainly asked before this result.
     fn asked_for(&self, result: &serde_json::Value) -> Option<ReleaseTag> {
         let asked = self.store.requested_install()?;
         // In whole seconds, rounded down.
         let finished = result.get("finished_at_unix")?.as_f64()?;
-        if asked.install_requested_at >= (finished + 1.0) * 1000.0 {
+        if asked.install_requested_at >= finished * 1000.0 {
             return None;
         }
         ReleaseTag::parse_version(&asked.pending_version)
@@ -96,7 +96,7 @@ impl Installer for Windows {
         super::lock_held(&self.dir.join(LOCK_FILE))
     }
 
-    fn recover(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+    fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
         let path = self.dir.join(RESULT_FILE);
         let file = match File::open(&path) {
             Ok(file) => file,
@@ -118,18 +118,18 @@ impl Installer for Windows {
             let outcome = text("outcome")?.to_owned();
             // It is in place whatever became of its first start, or a newer one
             // came another way since.
+            let attempted = text("version")
+                .and_then(ReleaseTag::parse_version)
+                .or_else(|| self.asked_for(&value));
             let installed = outcome == "installed"
-                || text("version")
-                    .and_then(ReleaseTag::parse_version)
-                    .or_else(|| self.asked_for(&value))
-                    .is_some_and(|version| version <= *running);
+                || attempted.as_ref().is_some_and(|version| version <= running);
             // Launchers up to 0.1.637 name no problem.
             let unnamed = if outcome == "replaced" {
                 Problem::Changed
             } else {
                 Problem::Other
             };
-            Some(PreviousHandoff::Windows {
+            let previous = PreviousHandoff::Windows {
                 outcome,
                 problem: (!installed).then(|| {
                     value
@@ -139,7 +139,8 @@ impl Installer for Windows {
                 }),
                 relaunched: value.get("relaunched").and_then(serde_json::Value::as_bool),
                 raw: value.to_string(),
-            })
+            };
+            Some((previous, attempted))
         }))
     }
 

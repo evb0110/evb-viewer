@@ -141,6 +141,8 @@ struct Probe {
     disk_full: AtomicBool,
     refuse: AtomicBool,
     previous: Mutex<Option<PreviousHandoff>>,
+    /// The version that `previous` is about.
+    attempted: Mutex<Option<&'static str>>,
     /// What `prepare` does instead of preparing, as the macOS helper can.
     unprepared: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// Why the system refuses, as polkit and dpkg can.
@@ -164,6 +166,7 @@ impl Probe {
             disk_full: AtomicBool::new(false),
             refuse: AtomicBool::new(false),
             previous: Mutex::default(),
+            attempted: Mutex::new(Some(VERSION)),
             unprepared: Mutex::default(),
             blocked: Mutex::default(),
             obstacle: Mutex::default(),
@@ -243,8 +246,11 @@ impl Installer for Probe {
     fn running(&self) -> bool {
         false
     }
-    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
-        Ok(self.previous.lock().unwrap().take())
+    fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
+        let attempted = self.attempted.lock().unwrap();
+        let attempted = attempted.and_then(ReleaseTag::parse_version);
+        let previous = self.previous.lock().unwrap().take();
+        Ok(previous.map(|previous| (previous, attempted)))
     }
 
     fn confirm(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
@@ -1161,7 +1167,7 @@ fn a_mac_handoff_that_cannot_be_read_stays_open_until_it_can() {
     fs::write(&journal, b"{").unwrap();
     assert!(matches!(
         mac.recover(&running),
-        Ok(Some(PreviousHandoff::Unsettled(_)))
+        Ok(Some((PreviousHandoff::Unsettled(_), None)))
     ));
     assert!(mac.confirm(&running).is_err());
     assert!(!*mac.settled.lock().unwrap());
@@ -2176,17 +2182,17 @@ fn a_windows_result_says_why_and_counts_only_against_a_version_that_ran() {
     let (probe, server) = (Probe::new(), feed());
     for (result, problem, counted) in [
         (
-            r#"{"outcome":"installer-failed","code":1223,"problem":"not-authorized"}"#,
+            r#"{"outcome":"installer-failed","version":"0.1.631-nightly.20261220.2","code":1223,"problem":"not-authorized"}"#,
             Some(Problem::NotAuthorized),
             false,
         ),
         (
-            r#"{"outcome":"deferred","problem":"still-running"}"#,
+            r#"{"outcome":"deferred","version":"0.1.631-nightly.20261220.2","problem":"still-running"}"#,
             Some(Problem::StillRunning),
             false,
         ),
         (
-            r#"{"outcome":"replaced","problem":"changed"}"#,
+            r#"{"outcome":"replaced","version":"0.1.631-nightly.20261220.2","problem":"changed"}"#,
             Some(Problem::Changed),
             false,
         ),
@@ -2197,7 +2203,7 @@ fn a_windows_result_says_why_and_counts_only_against_a_version_that_ran() {
         ),
         // From a launcher of 0.1.637 or older, which names no problem.
         (
-            r#"{"finished_at_unix":1766500000,"outcome":"replaced","reason":"the staged release was withdrawn","relaunched":true}"#,
+            r#"{"finished_at_unix":4102444800,"outcome":"replaced","reason":"the staged release was withdrawn","relaunched":true}"#,
             Some(Problem::Changed),
             false,
         ),
@@ -2244,29 +2250,36 @@ fn a_windows_result_says_why_and_counts_only_against_a_version_that_ran() {
     }
 }
 
+/// When a launcher finished, in the seconds it writes. The version was asked for
+/// half a second after `SAME_SECOND`.
+const SAME_SECOND: i64 = 1_766_500_000;
+const NEXT_SECOND: i64 = SAME_SECOND + 1;
+const HOUR_BEFORE: i64 = SAME_SECOND - 60 * 60;
+
+fn ask_for(probe: &Probe, version: &str) {
+    let store = HealthStore::with_clock(probe.settings().profile_dir, || SAME_SECOND * 1000 + 500);
+    let _commit = store.commit_install(version).unwrap();
+}
+
 /// From a launcher that did not say which version it was to install.
 #[test]
 fn an_old_windows_result_is_about_the_version_that_was_asked_for_before_it() {
-    const HOUR: i64 = 60 * 60;
     for (asked, finished, told) in [
-        (Some("0.1.629"), 0, false),
-        (Some("0.1.630"), 0, false),
-        (Some("0.1.631"), 0, true),
+        (Some("0.1.629"), NEXT_SECOND, false),
+        (Some("0.1.630"), NEXT_SECOND, false),
+        (Some("0.1.631"), NEXT_SECOND, true),
         // It can be about any version.
-        (None, 0, true),
-        (Some("0.1.629"), -HOUR, true),
+        (None, NEXT_SECOND, true),
+        // Nobody can say which of the two came first.
+        (Some("0.1.629"), SAME_SECOND, true),
+        (Some("0.1.629"), HOUR_BEFORE, true),
     ] {
         let (probe, server) = (Probe::new(), feed());
         if let Some(version) = asked {
-            let _commit = probe.store().commit_install(version).unwrap();
+            ask_for(&probe, version);
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
         let result = format!(
-            r#"{{"finished_at_unix":{},"outcome":"installer-failed","code":2,"relaunched":true}}"#,
-            now.checked_add_signed(finished).unwrap()
+            r#"{{"finished_at_unix":{finished},"outcome":"installer-failed","code":2,"relaunched":true}}"#
         );
         let app = after_windows_result(&probe, &server, &result);
         let report = app.startup_report().unwrap();
@@ -2276,6 +2289,81 @@ fn an_old_windows_result_is_about_the_version_that_was_asked_for_before_it() {
             told.then_some(Problem::Other),
             "{asked:?} {finished}"
         );
+    }
+}
+
+/// None of these results counts against its own version. A request for another
+/// version stays, and this start counts for it.
+#[test]
+fn a_result_withdraws_only_the_request_it_is_about() {
+    for (named, finished, withdrawn) in [
+        (Some(NEWER), NEXT_SECOND, true),
+        (Some(VERSION), NEXT_SECOND, false),
+        (None, NEXT_SECOND, true),
+        (None, SAME_SECOND, false),
+        (None, HOUR_BEFORE, false),
+    ] {
+        let (probe, server) = (Probe::new(), feed());
+        ask_for(&probe, NEWER);
+        let named = named.map_or_else(String::new, |v| format!(r#""version":"{v}","#));
+        let result = format!(
+            r#"{{{named}"finished_at_unix":{finished},"outcome":"replaced","problem":"changed"}}"#
+        );
+        let app = after_windows_result(&probe, &server, &result);
+        let left = app.startup_report().unwrap().legacy.as_ref();
+        let left = left.map(|left| (&*left.marker.pending_version, left.marker.startup_attempts));
+        assert_eq!(left, (!withdrawn).then_some((NEWER, 1.0)), "{result}");
+    }
+
+    let refused = Reply::Refused {
+        problem: Problem::Busy,
+        detail: "locked".into(),
+    };
+    for attempted in [Some(VERSION), None] {
+        let (probe, server) = (Probe::new(), feed());
+        ask_for(&probe, NEWER);
+        *probe.previous.lock().unwrap() = Some(PreviousHandoff::Linux(refused.clone()));
+        *probe.attempted.lock().unwrap() = attempted;
+        let app = probe.start(&server, "0.1.630");
+        let left = app.startup_report().unwrap().legacy.as_ref().unwrap();
+        assert_eq!(left.marker.pending_version, NEWER, "{attempted:?}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_result_withdraws_only_the_request_it_is_about() {
+    use evb_updater::macos::{JOURNAL_FILE, MacVerifier};
+    for (attempted, withdrawn) in [(NEWER, true), (VERSION, false)] {
+        let (probe, server) = (Probe::new(), feed());
+        let root = probe.root.path().canonicalize().unwrap();
+        let (target, dir) = (root.join("empty.app"), root.join("staging"));
+        fs::create_dir(&dir).unwrap();
+        let journal = serde_json::json!({
+            "schema":1, "target":target, "staged":dir.join("swap.app"),
+            "old_version":"0.1.630", "new_version":attempted,
+            "phase":"not-applied", "reason":"busy"
+        });
+        fs::write(dir.join(JOURNAL_FILE), journal.to_string()).unwrap();
+        ask_for(&probe, NEWER);
+        let mac = Arc::new(macos::Mac {
+            dir,
+            verifier: MacVerifier::new(target),
+            settled: Mutex::default(),
+        });
+        let launch = Updates::assemble(
+            admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
+            probe.settings(),
+            || updater(&server),
+            || Ok(mac),
+        );
+        let Launch::Run(app) = launch else {
+            panic!("unexpected yield")
+        };
+        let report = app.startup_report().unwrap();
+        let problem = report.previous_handoff.as_ref().unwrap().problem();
+        assert_eq!(problem, Some(Problem::Busy));
+        assert_eq!(report.legacy.is_none(), withdrawn, "{attempted}");
     }
 }
 
