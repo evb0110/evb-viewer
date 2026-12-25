@@ -1,12 +1,14 @@
 use crate::{io::png::RgbImage, DewarpOptions};
 use scan_primitives::parallel::{self, prelude::*};
 use scan_primitives::{GrayImage, Point, Projective};
+use std::sync::Arc;
 use thiserror::Error;
 
 pub const DEWARP_GRID_SIZE: usize = 17;
 const MIN_CURVE_SEPARATION: f64 = 0.05;
 const MIN_ENDPOINT_CROSS_RATIO: f64 = 0.01;
 const MAX_JACOBIAN_RATIO: f64 = 20.0;
+const COLUMN_STEPS: usize = 256;
 
 #[derive(Clone, Debug, Error, PartialEq)]
 pub enum DewarpModelError {
@@ -43,6 +45,8 @@ pub struct DewarpModel {
     top: ArcPolyline,
     bottom: ArcPolyline,
     depth: f64,
+    /// Both curves at every u that `map_source_to_unit_approx` tries.
+    columns: Arc<[(Point, Point)]>,
 }
 
 #[derive(Clone, Debug)]
@@ -166,12 +170,21 @@ impl DewarpModel {
         validate_monotonic_x(&top_points, "top")?;
         validate_monotonic_x(&bottom_points, "bottom")?;
         validate_curve_separation(&top_points, &bottom_points)?;
+        let top = ArcPolyline::new(top_points, "top")?;
+        let bottom = ArcPolyline::new(bottom_points, "bottom")?;
+        let columns = (0..=COLUMN_STEPS)
+            .map(|step| {
+                let u = column_position(step);
+                (top.sample(u), bottom.sample(u))
+            })
+            .collect();
         let model = Self {
             homography,
             inverse_homography,
-            top: ArcPolyline::new(top_points, "top")?,
-            bottom: ArcPolyline::new(bottom_points, "bottom")?,
+            top,
+            bottom,
             depth: options.depth,
+            columns,
         };
         model.validate_jacobian()?;
         Ok(model)
@@ -196,10 +209,7 @@ impl DewarpModel {
         let normalized = self.homography.apply(source)?;
         let mut best = Point::new(0.0, 0.0);
         let mut best_distance = f64::INFINITY;
-        for step in 0..=256 {
-            let u = step as f64 / 256.0;
-            let top = self.top.sample(u);
-            let bottom = self.bottom.sample(u);
+        for (step, &(top, bottom)) in self.columns.iter().enumerate() {
             let dx = bottom.x - top.x;
             let dy = bottom.y - top.y;
             let length2 = dx * dx + dy * dy;
@@ -212,7 +222,7 @@ impl DewarpModel {
             if distance < best_distance {
                 let p = projected.clamp(0.0, 1.0);
                 let v = p * (1.0 + self.depth) / (1.0 + p * self.depth);
-                best = Point::new(u, v);
+                best = Point::new(column_position(step), v);
                 best_distance = distance;
             }
         }
@@ -258,6 +268,10 @@ impl DewarpModel {
         }
         Ok(())
     }
+}
+
+fn column_position(step: usize) -> f64 {
+    step as f64 / COLUMN_STEPS as f64
 }
 
 impl ArcPolyline {
@@ -1239,6 +1253,60 @@ mod tests {
                 })
                 .collect(),
             depth: 0.15,
+        }
+    }
+
+    /// The search as it was before the curves were sampled once.
+    fn map_source_to_unit_by_sampling(model: &DewarpModel, source: Point) -> Option<Point> {
+        let normalized = model.homography.apply(source)?;
+        let mut best = Point::new(0.0, 0.0);
+        let mut best_distance = f64::INFINITY;
+        for step in 0..=256 {
+            let u = step as f64 / 256.0;
+            let top = model.top.sample(u);
+            let bottom = model.bottom.sample(u);
+            let dx = bottom.x - top.x;
+            let dy = bottom.y - top.y;
+            let length2 = dx * dx + dy * dy;
+            if length2 <= 1e-12 {
+                continue;
+            }
+            let projected = ((normalized.x - top.x) * dx + (normalized.y - top.y) * dy) / length2;
+            let point = Point::new(top.x + dx * projected, top.y + dy * projected);
+            let distance = (point.x - normalized.x).powi(2) + (point.y - normalized.y).powi(2);
+            if distance < best_distance {
+                let p = projected.clamp(0.0, 1.0);
+                let v = p * (1.0 + model.depth) / (1.0 + p * model.depth);
+                best = Point::new(u, v);
+                best_distance = distance;
+            }
+        }
+        Some(best)
+    }
+
+    #[test]
+    fn sampling_the_curves_once_maps_every_point_as_before() {
+        let mut uneven = curves();
+        uneven.depth = -0.2;
+        for (step, point) in uneven.bottom_curve.iter_mut().enumerate() {
+            point.y += step as f64 * 1.7;
+        }
+        for options in [curves(), uneven] {
+            let model = DewarpModel::from_options(&options).unwrap();
+            // Beyond the page on all sides, and between its pixels.
+            for y in 0..30 {
+                for x in 0..40 {
+                    let source = Point::new(x as f64 * 5.3 - 10.0, y as f64 * 5.9 - 10.0);
+                    let bits = |point: Option<Point>| {
+                        point.map(|point| (point.x.to_bits(), point.y.to_bits()))
+                    };
+                    assert_eq!(
+                        bits(model.map_source_to_unit_approx(source)),
+                        bits(map_source_to_unit_by_sampling(&model, source)),
+                        "{source:?}"
+                    );
+                }
+            }
         }
     }
 
