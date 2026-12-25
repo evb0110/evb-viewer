@@ -730,9 +730,9 @@ mod pointer_tests {
                 assert!(!click(field(kind, more), cx), "{kind} is not filled in");
             }
             // With a tool on, the click is the tool's.
-            view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Draw, cx));
+            view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Highlight, cx));
             assert!(!click(field("Tx", json!({})), cx));
-            view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Draw, cx));
+            view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Highlight, cx));
 
             assert!(click(field("Tx", json!({})), cx), "hand: {hand}");
             let id = "viewer-form-tab";

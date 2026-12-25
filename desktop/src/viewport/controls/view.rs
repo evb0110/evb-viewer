@@ -2368,13 +2368,7 @@ impl Viewer {
                                 if viewer.tool_in_hand(cx)
                                     != Some(crate::viewport::editor::Tool::Text)
                                 {
-                                    viewer.dispatch(
-                                        Action::TextBox,
-                                        Origin::Toolbar,
-                                        None,
-                                        window,
-                                        cx,
-                                    );
+                                    viewer.platform(Action::TextBox, window, cx);
                                 }
                             });
                         },
