@@ -433,18 +433,15 @@ fn reject_the_entire_plan_when_one_record_cannot_be_replayed() {
 }
 
 #[test]
-fn only_the_next_reader_upgrades_the_old_native_envelope() {
+fn the_old_native_envelope_is_read_in_every_product() {
     let legacy_record = json!({"annotationRecovery":{
         "workingByteRevision":"native", "documentInstanceId":"",
         "payload":{"native":1,"entities":[],"noteDraft":{"page":1,"rect":[30.,90.,110.,100.],"text":"legacy"}}
     }});
-    assert!(
-        decode(&legacy_record, &directory(), &manifest(), "tab", |_| Some(
-            page(0)
-        ))
-        .is_err()
-    );
-    let recovered = legacy(&legacy_record, "tab", |_| Some(page(0))).unwrap();
+    let recovered = decode(&legacy_record, &directory(), &manifest(), "tab", |_| {
+        Some(page(0))
+    })
+    .unwrap();
     let edits = PilotEdit::new("unused.pdf".into(), None);
     let output = encode(&edits, &recovered.notes, "book", 2)
         .unwrap()
@@ -926,6 +923,11 @@ fn metadata_drafts_replay_their_parts_and_the_encoder_writes_them_back() {
     );
     let replayed = decode(&output, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
     assert_eq!(replayed.metadata, recovered.metadata);
+    // What a Save leaves of parts it could not write, for the revision it commits.
+    let left = encode_waiting(recovered.metadata.clone(), 7, "book", 2);
+    let replayed = decode(&left, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+    assert_eq!(replayed.metadata, recovered.metadata);
+    assert!(replayed.entities.is_empty() && replayed.notes.is_empty());
     // Native versions up to 25 December 2026 wrote it beside the envelope.
     let mut beside = output;
     beside["metadata"] = beside["annotationRecovery"]["payload"]["metadata"].take();
@@ -1188,6 +1190,59 @@ fn reopened_unsaved_notes_restore_the_commit_and_the_field_in_their_own_views() 
     );
     assert!(restored.get(&stroke).is_some());
     assert_eq!(fs::read(&source).unwrap(), original);
+    drop(restored);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Save gets the file's own bytes, before and after a restart: the engine writes the still picture of
+/// an animated PNG (`an_animated_png_is_saved_as_its_still_picture` in `pdf-page-ops`).
+#[test]
+fn an_unsaved_animated_png_reopens_with_the_bytes_save_writes() {
+    use base64::Engine as _;
+    let control = [b"acTL".as_slice(), &[0, 0, 0, 1, 0, 0, 0, 0]].concat();
+    let mut sum = flate2::Crc::new();
+    sum.update(&control);
+    let chunk = [
+        &8_u32.to_be_bytes(),
+        control.as_slice(),
+        &sum.sum().to_be_bytes(),
+    ]
+    .concat();
+    let mut animated = tiny_png();
+    // After the signature and the header.
+    animated.splice(33..33, chunk);
+
+    let root = scratch("open-animated-png");
+    let source = crate::whiteboard::create_whiteboard_file(&root).unwrap();
+    let store = Store::open(&root.join("document-store")).unwrap();
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    let prepared = crate::pilot_edit::prepare_image(&animated).unwrap();
+    let draft = PilotEdit::image_draft_from_prepared(0, square_page(), prepared, None);
+    let id = edits.accept_image(draft).unwrap();
+    let sent = |edits: &PilotEdit| {
+        let picture = edits.get(&id).unwrap().clone();
+        let payload = kinds::payload(&[picture], &[], &[square_page()]).unwrap();
+        base64::engine::general_purpose::STANDARD
+            .decode(payload["placedImages"][0]["bytesBase64"].as_str().unwrap())
+            .unwrap()
+    };
+    assert_eq!(sent(&edits), animated);
+    let permit = Arc::new(());
+    edits
+        .clone()
+        .store_drafts(&revision, &NoteDrafts::new(), &Arc::downgrade(&permit))
+        .unwrap();
+    let directory = edits.directory_id().unwrap();
+    drop(edits);
+    let directory = DocumentDirectory::open(&store, &directory).unwrap();
+    let (mut restored, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    restored.import(vec![], &revision).unwrap();
+    assert_eq!(sent(&restored), animated);
     drop(restored);
     fs::remove_dir_all(root).unwrap();
 }

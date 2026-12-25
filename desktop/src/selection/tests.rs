@@ -1151,7 +1151,7 @@ impl gpui::Render for A11yProbeView {
             .aria_label("Pages")
             .size_full()
             .a11y_synthetic_children(move |builder| {
-                let emitted = layer.accessible(1, 1.0, Default::default(), builder);
+                let emitted = layer.accessible(1, 1.0, Default::default(), "Text", builder);
                 *actions.borrow_mut() = emitted;
             })
     }

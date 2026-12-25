@@ -672,9 +672,47 @@ pub(super) fn encode(
     let token = revision.to_string();
     // M18: the metadata parts the bytes lack, as `captureRecovery` keeps them; one-based opening page.
     // A part nobody changed is absent, a removed one is there and empty.
-    let unsaved = edits.history.metadata().unsaved();
+    let metadata = metadata_parts(edits.history.metadata().unsaved(), edits.generation);
+    if entities.is_empty() && drafts.is_empty() && metadata.is_empty() {
+        return Ok(None);
+    }
+    let payload = json!({
+        "version": 3, "annotationReadRevision": token,
+        "annotationMutationGeneration": edits.generation, "changedFields": changes,
+        "heldFields": {}, "metadata": metadata, "entities": entities, "drafts": drafts
+    });
+    Ok(Some(envelope(payload, edits.generation, id, &token)))
+}
+
+/// The record of recovered metadata a Save cannot write, for the revision it commits.
+pub(super) fn encode_waiting(
+    parts: crate::history::metadata::Recovered,
+    generation: u64,
+    id: &str,
+    revision: u64,
+) -> Value {
+    let token = revision.to_string();
+    let payload = json!({
+        "version": 3, "annotationReadRevision": token,
+        "annotationMutationGeneration": generation, "changedFields": {},
+        "heldFields": {}, "metadata": metadata_parts(parts, generation), "entities": [], "drafts": []
+    });
+    envelope(payload, generation, id, &token)
+}
+
+fn envelope(payload: Value, generation: u64, id: &str, token: &str) -> Value {
+    json!({"annotationRecovery": {
+        "artifactId": "document-drafts", "documentInstanceId": id, "workingCopyRef": null,
+        "workingByteRevision": token, "annotationMutationGeneration": generation,
+        "payload": payload
+    }})
+}
+
+fn metadata_parts(
+    unsaved: crate::history::metadata::Recovered,
+    generation: u64,
+) -> Map<String, Value> {
     let mut metadata = Map::new();
-    let generation = edits.generation;
     if let Some(items) = unsaved.bookmarks {
         metadata.insert(
             "bookmarks".into(),
@@ -693,18 +731,7 @@ pub(super) fn encode(
             json!({"revision": generation, "dirty": true, "page": index.map(|index| index + 1)}),
         );
     }
-    if entities.is_empty() && drafts.is_empty() && metadata.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(json!({"annotationRecovery": {
-        "artifactId": "document-drafts", "documentInstanceId": id, "workingCopyRef": null,
-        "workingByteRevision": token, "annotationMutationGeneration": edits.generation,
-        "payload": {
-            "version": 3, "annotationReadRevision": token,
-            "annotationMutationGeneration": edits.generation, "changedFields": changes,
-            "heldFields": {}, "metadata": metadata, "entities": entities, "drafts": drafts
-        }
-    }})))
+    metadata
 }
 
 pub(super) fn rgb(value: Option<&Value>) -> Option<[u8; 3]> {
@@ -959,6 +986,11 @@ pub(crate) fn decode(
     tab: &str,
     page: impl Fn(u32) -> Option<PageBox>,
 ) -> Result<Recovered, String> {
+    // The record says who wrote it. Early Next versions wrote this one, and Next's documents can
+    // move into another profile.
+    if value["annotationRecovery"]["payload"]["native"] == 1 {
+        return legacy(value, tab, page);
+    }
     let record = Record::deserialize(value).map_err(|_| UNSUPPORTED)?;
     let envelope = record.annotation_recovery;
     let mut payload = envelope.payload;
@@ -1207,9 +1239,9 @@ pub(crate) fn decode(
     Ok(recovered)
 }
 
-/// Read-only compatibility for pre-cutover Next sessions. No installed
-/// profile can enter this path, and the next edit always writes v3.
-pub(super) fn legacy(
+/// Read-only compatibility for sessions of early Next versions. The next edit
+/// always writes v3.
+fn legacy(
     value: &Value,
     tab: &str,
     page: impl Fn(u32) -> Option<PageBox>,
