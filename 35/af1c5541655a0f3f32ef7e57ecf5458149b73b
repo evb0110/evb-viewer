@@ -1,0 +1,61 @@
+.github/workflows/ci.yml
+  s_b23b612bb230f1::t_24ee92fb1d8120 1345-1383
+desktop/tests/roundtrip/adapter.rs
+  s_b23b612bb230f1::t_e49dcb05d8e48f 11-12
+desktop/tests/roundtrip/work.rs
+  s_b23b612bb230f1::t_8e5b559c293dbe 223,286-287
+  s_b23b612bb230f1::t_e49dcb05d8e48f 1-222,224-285,288-331
+scripts/release/roundtrip/work.ts
+  s_b23b612bb230f1::t_9e848228fc8ec7 1-309
+desktop/tests/roundtrip/reader.rs
+  s_b23b612bb230f1::t_e49dcb05d8e48f 2,45-50,54-56,64-69,81,83,87-91
+.github/workflows/offload.yml
+  s_b23b612bb230f1::t_24ee92fb1d8120 408-443
+tests/fixtures/release/roundtrip/legacyWriter.ts
+  s_b23b612bb230f1::t_61fde3e3bcaf86 10-19,36-96,104-106,135-156
+  s_b23b612bb230f1::t_e49dcb05d8e48f 97-103
+desktop/tests/roundtrip/writer.rs
+  s_b23b612bb230f1::t_e49dcb05d8e48f 3,17,30-31,54,130-141,169-173,182
+scripts/release/roundtrip/verdict.ts
+  s_b23b612bb230f1::t_9e848228fc8ec7 5,7,49-56
+scripts/release/roundtrip/contract.ts
+  s_b23b612bb230f1::t_9e848228fc8ec7 4-12,43-44
+tests/fixtures/release/roundtrip/legacyReader.ts
+  s_b23b612bb230f1::t_61fde3e3bcaf86 9,12,50-78,103,113-115,120,125-129,135-137,142,144
+desktop/scripts/old-reader/generated/app.d.mts
+  s_b23b612bb230f1::t_9e848228fc8ec7 13-31,64-106
+desktop/scripts/old-reader/generated/app.mjs
+  s_b23b612bb230f1::t_02db6bbf303ad7 557-570,576-639,1543-1545,1747-1771,1933-2350
+scripts/release/roundtrip/runChild.ts
+  s_b23b612bb230f1::t_9e848228fc8ec7 7-8,38-43
+scripts/ci/lanes.ts
+  s_b23b612bb230f1::t_24ee92fb1d8120 73-74
+scripts/release/roundtrip/README.md
+  s_b23b612bb230f1::t_f976a6212341e8 18-19,40,47-51
+desktop/scripts/old-reader/freeze.mjs
+  s_b23b612bb230f1::t_02db6bbf303ad7 2,24,40-45
+scripts/release/roundtrip/roundtrip.ts
+  s_b23b612bb230f1::t_9e848228fc8ec7 99-101
+tests/unit/scripts/workflowSubsetClosure.test.ts
+  s_b23b612bb230f1::t_ed37f2ec0a4c8c 457-487,491-498,500-503,506-521,525-536,605-622
+tests/unit/scripts/releaseRoundtrip.test.ts
+  s_b23b612bb230f1::t_f976a6212341e8 119-129
+scripts/release/roundtrip/scenarios.ts
+  s_b23b612bb230f1::t_9e848228fc8ec7 3,19,35-36,39-43,71-81,87-88
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "35af1c5541655a0f3f32ef7e57ecf5458149b73b",
+  "prompts": {},
+  "sessions": {
+    "s_b23b612bb230f1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "91608946-1568-48ca-9b1a-fcd50d53900e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
