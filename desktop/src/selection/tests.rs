@@ -2019,7 +2019,7 @@ fn real_engine_proves_links_past_256_and_portioned_multipage_copy() {
         last_text: None,
     };
     let grant = crate::application::grant::Grant::acquire(book_pdf).unwrap();
-    let outcome = copy::copy_pdf_file(grant, book_rev, &req, false).unwrap();
+    let outcome = copy::copy_file(copy::TextSource::pdf(grant, book_rev), &req, false).unwrap();
     assert_eq!(outcome.copied_pages, 2_000);
     assert_eq!(outcome.failed_pages, 0);
     assert!(!outcome.truncated);
@@ -2047,7 +2047,8 @@ fn portioned_copy_refuses_a_replaced_pdf_even_with_cached_text() {
         first_text: Some("Old text".to_owned()),
         last_text: None,
     };
-    let error = copy::copy_pdf_file(grant, revision, &request, false).unwrap_err();
+    let error =
+        copy::copy_file(copy::TextSource::pdf(grant, revision), &request, false).unwrap_err();
     assert_eq!(
         error,
         "The document was replaced or modified. Reopen it before continuing."
@@ -2314,4 +2315,139 @@ fn shared_glyphless_rows_cover_descenders_without_moving_other_fonts() {
         99.,
         "a tight neighbor must retain its accent top"
     );
+}
+
+fn djvu_page(size: [u32; 2], text: &str, zones: &[(&str, u32, &str, [f64; 4])]) -> Value {
+    let zones: Vec<_> = zones
+        .iter()
+        .map(|(kind, line, text, [l, b, r, t])| {
+            json!({"type": kind, "lineId": line, "text": text,
+                "xmin": l, "ymin": b, "xmax": r, "ymax": t})
+        })
+        .collect();
+    json!({"text": text, "pageWidth": size[0], "pageHeight": size[1], "zones": zones})
+}
+
+/// A DjVu page as the viewport shows it, with its text read.
+fn djvu_layer(page: Value) -> layer::Layer {
+    let mut text = layer::Layer::default();
+    text.djvu_turns = Some(Default::default());
+    text.place([placed(1)].into_iter());
+    assert_eq!(text.request(1, 1), Some(djvu_text_query(1)));
+    text.answer_djvu_for_test(1, page);
+    // It has no structure, notes or links to read.
+    assert_eq!(text.request(1, 1), None);
+    text
+}
+
+#[test]
+fn a_djvu_is_selected_by_whole_words_across_lines() {
+    let mut text = djvu_layer(djvu_page(
+        [612, 792],
+        "The fox\nran home",
+        &[
+            ("word", 0, "The", [50., 700., 110., 720.]),
+            ("word", 0, "fox", [120., 700., 180., 720.]),
+            ("word", 1, "ran", [50., 660., 110., 680.]),
+            ("word", 1, "home", [120., 660., 200., 680.]),
+        ],
+    ));
+    assert_eq!(text.cursor(pointer(55., 82.)), gpui::CursorStyle::IBeam);
+    assert_eq!(text.cursor(pointer(400., 400.)), gpui::CursorStyle::Arrow);
+    // From inside "The" to inside "ran": both are taken whole, live and copied.
+    text.begin(pointer(75., 82.), 1);
+    text.extend(pointer(85., 122.));
+    assert_eq!(text.copy_text(), "The fox\nran");
+    assert_eq!(
+        text.selected()[0].1.quads,
+        [
+            [50., 720., 110., 720., 50., 700., 110., 700.],
+            [120., 720., 180., 720., 120., 700., 180., 700.],
+            [50., 680., 110., 680., 50., 660., 110., 660.],
+        ]
+    );
+    // Two clicks take a word, on its last letter too, and three the line.
+    for x in [55., 107.] {
+        text.begin(pointer(x, 82.), 2);
+        assert_eq!(text.copy_text(), "The", "{x}");
+    }
+    text.begin(pointer(140., 122.), 3);
+    assert_eq!(text.copy_text(), "ran home");
+}
+
+#[test]
+fn a_djvu_with_boxes_for_lines_only_is_selected_by_lines() {
+    let mut text = djvu_layer(djvu_page(
+        [612, 792],
+        "one two three\nfour",
+        &[
+            ("line", 0, "one two three", [50., 700., 310., 720.]),
+            ("line", 1, "four", [50., 660., 130., 680.]),
+        ],
+    ));
+    text.begin(pointer(115., 82.), 1);
+    text.extend(pointer(175., 82.));
+    assert_eq!(text.copy_text(), "one two three");
+    text.begin(pointer(150., 82.), 2);
+    assert_eq!(text.copy_text(), "one two three");
+}
+
+#[test]
+fn right_to_left_words_of_a_djvu_are_copied_in_reading_order() {
+    let mut text = djvu_layer(djvu_page(
+        [612, 792],
+        "שלום עולם",
+        &[
+            ("word", 0, "שלום", [300., 700., 380., 720.]),
+            ("word", 0, "עולם", [200., 700., 280., 720.]),
+        ],
+    ));
+    // The line starts at its right edge.
+    text.begin(pointer(375., 82.), 1);
+    text.extend(pointer(355., 82.));
+    assert_eq!(text.copy_text(), "שלום");
+    text.extend(pointer(205., 82.));
+    assert_eq!(text.copy_text(), "שלום עולם");
+}
+
+/// The boxes lie on the ink of `search-marker.djvu` as measured for each orientation: 300x140 raw
+/// pixels, the word at (45, 94)-(105, 116).
+#[test]
+fn the_text_of_a_turned_djvu_page_lies_over_its_word() {
+    let read = || {
+        let zones = [("word", 0, "MARKER", [45., 94., 105., 116.])];
+        let value = djvu_page([300, 140], "MARKER", &zones);
+        Inventory::from_data(json!({"op": "page-text", "value": value})).unwrap()
+    };
+    let found = indexed_hit(0, 0, "MARKER");
+    for (turn, view, [l, b, r, t]) in [
+        (0, [0., 0., 300., 140.], [45., 94., 105., 116.]),
+        (90, [0., 0., 140., 300.], [24., 45., 46., 105.]),
+        (180, [0., 0., 300., 140.], [195., 24., 255., 46.]),
+        (270, [0., 0., 140., 300.], [94., 195., 116., 255.]),
+    ] {
+        let mut page = read();
+        page.place_zones(view, turn);
+        let over = vec![[l, t, r, t, l, b, r, b]];
+        assert_eq!(page.select(0, 6).unwrap().quads, over, "{turn}");
+        assert_eq!(page.zone_quads(&found), Some(over), "{turn}");
+        // A match of another reading of the page is not marked.
+        assert_eq!(page.zone_quads(&indexed_hit(0, 0, "MARKED")), None);
+    }
+    // Boxes measured on an image of another size are not used, but the text can be copied.
+    let mut page = read();
+    page.place_zones([0., 0., 140., 300.], 0);
+    assert_eq!(page.zone_quads(&found), None);
+    let all = page.select(0, 6).unwrap();
+    assert_eq!((all.text, all.quads.len()), ("MARKER", 0));
+}
+
+#[test]
+fn a_double_click_on_the_last_letter_takes_its_word() {
+    let mut text = layer::Layer::default();
+    text.place([placed(1)].into_iter());
+    text.request(1, 1);
+    text.receive(1, 1, Some(layer::PageData::Text(inventory("ligature"))));
+    text.begin(pointer(148., 92.), 2);
+    assert_eq!(text.copy_text(), "oﬃce");
 }

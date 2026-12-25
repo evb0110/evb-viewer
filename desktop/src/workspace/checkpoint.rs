@@ -237,9 +237,31 @@ impl Checkpoints {
         fsio::write_atomic(&self.path(window)?, &stored.encode())
     }
 
+    /// The user closed this window.
     pub fn remove(&self, window: &str) -> io::Result<()> {
         let path = self.path(window)?;
-        next::let_go(self.store.root(), WORKSPACES_DIR, &format!("{window}.json"));
+        next::let_go(
+            self.store.root(),
+            WORKSPACES_DIR,
+            &format!("{window}{SUFFIX}"),
+        );
+        Self::delete(&path)
+    }
+
+    /// The windows `heirs`, whose checkpoints are on disk, hold the tabs of this one now.
+    pub fn hand_over(&self, window: &str, heirs: &[String]) -> io::Result<()> {
+        let path = self.path(window)?;
+        let heirs: Vec<_> = heirs.iter().map(|id| format!("{id}{SUFFIX}")).collect();
+        next::hand_over(self.store.root(), &format!("{window}{SUFFIX}"), &heirs);
+        Self::delete(&path)
+    }
+
+    /// Removes a checkpoint that a start could not use, without saying what became of its window.
+    pub fn discard(&self, window: &str) -> io::Result<()> {
+        Self::delete(&self.path(window)?)
+    }
+
+    fn delete(path: &Path) -> io::Result<()> {
         match fs::remove_file(path) {
             Err(error) if !fsio::is_missing(&error) => Err(error),
             _ => Ok(()),
@@ -483,6 +505,8 @@ pub struct Claim {
     pub windows: Vec<Stored>,
     /// Checkpoints the claim consumed; removed once the new ones are written.
     pub taken: Vec<String>,
+    /// For each of those that held a window, the places in `windows` of the ones its tabs are in now.
+    pub heirs: BTreeMap<String, Vec<usize>>,
     /// Checkpoints kept as they are because they cannot be read.
     pub unreadable: Vec<String>,
     /// Kept-original copies produced while settling pending publish receipts for unshown directories.
@@ -530,9 +554,12 @@ fn plan(
 ) -> Claim {
     let mut claim = Claim::default();
     let mut windows = Vec::new();
+    let mut held = BTreeMap::<String, BTreeSet<String>>::new();
     for (owner, read) in found {
         match read {
             Ok(Some(stored)) => {
+                let tabs = stored.workspace.tabs.iter();
+                held.insert(owner.clone(), tabs.map(|tab| tab.tab_id.clone()).collect());
                 windows.push(stored);
                 claim.taken.push(owner);
             }
@@ -691,6 +718,18 @@ fn plan(
             });
         }
     }
+    claim.heirs = held
+        .into_iter()
+        .map(|(owner, held)| {
+            let has_one = |stored: &Stored| {
+                let mut tabs = stored.workspace.tabs.iter();
+                tabs.any(|tab| held.contains(&tab.tab_id))
+            };
+            let places = windows.iter().enumerate();
+            let heirs = places.filter(|(_, stored)| has_one(stored));
+            (owner, heirs.map(|(place, _)| place).collect())
+        })
+        .collect();
     claim.windows = windows;
     claim
 }
@@ -837,6 +876,8 @@ mod tests {
             "the destination held only the uncommitted copy"
         );
         assert_eq!(claim.taken, ["w-source", "w-dest"]);
+        assert_eq!(claim.heirs["w-source"], [0]);
+        assert_eq!(claim.heirs["w-dest"], [0]);
         // Crash after the source dropped it, before the destination cleared the mark.
         let committed = window(1, &[("tab-s", None, None)]);
         let claim = plan(

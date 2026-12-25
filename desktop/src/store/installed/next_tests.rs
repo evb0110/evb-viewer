@@ -240,6 +240,13 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
+/// The store without the records of the imports, which every move adds to.
+fn work_in(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = files(root);
+    found.retain(|name, _| !name.starts_with("next-imports"));
+    found
+}
+
 fn working_copy(store: &Path, id: &str, destination: &Path) {
     let dir = store.join("documents").join(id);
     let revision = dir.join("r2.pdf");
@@ -1024,7 +1031,7 @@ fn a_backup_of_next_does_not_bring_work_the_store_has_taken_in() {
         let session = Store::open(&pair.root).unwrap();
         DocumentDirectory::remove_leftover(&session, "book").unwrap();
         Checkpoints::new(session).remove("w-next").unwrap();
-        let store = files(&pair.root);
+        let store = work_in(&pair.root);
         let boards = files(&pair.profile.join("Whiteboards"));
         copy_tree(&backup.join("next"), &pair.next);
         if profile_too {
@@ -1049,7 +1056,7 @@ fn a_backup_of_next_does_not_bring_work_the_store_has_taken_in() {
             assert_eq!(pair.refused(), ["board"]);
         } else {
             assert_eq!(now, boards);
-            assert_eq!(files(&pair.root), store);
+            assert_eq!(work_in(&pair.root), store);
         }
         assert!(!pair.run().unwrap());
     }
@@ -1071,11 +1078,11 @@ fn what_the_store_lost_comes_again_from_a_backup_of_next() {
         let backup = pair.base.join("backup");
         copy_tree(&pair.next, &backup);
         pair.run().unwrap();
-        let before = files(&pair.root);
+        let before = work_in(&pair.root);
         fsio::remove(&pair.root.join(lost)).unwrap();
         copy_tree(&backup, &pair.next);
         assert_eq!(pair.run().unwrap(), !lost.starts_with("signed"), "{lost}");
-        let after = files(&pair.root);
+        let after = work_in(&pair.root);
         let ids = fsio::list(&pair.root.join("documents")).unwrap();
         if ["documents/board/manifest.json", "documents/book/r2.pdf"].contains(&lost) {
             // Half of it is still there, so the whole one comes beside it.
@@ -1083,10 +1090,7 @@ fn what_the_store_lost_comes_again_from_a_backup_of_next() {
         } else {
             assert_eq!(ids.len(), 3, "{lost}");
             // The original of the lost book is still protected here, so the book gets a new id.
-            let kept = |name: &&PathBuf| {
-                !name.starts_with("next-imports")
-                    && !(lost == "documents/book" && name.starts_with(lost))
-            };
+            let kept = |name: &&PathBuf| !(lost == "documents/book" && name.starts_with(lost));
             for name in before.keys().filter(kept) {
                 assert_eq!(after.get(name), before.get(name), "{lost}: {name:?}");
             }
@@ -1097,8 +1101,136 @@ fn what_the_store_lost_comes_again_from_a_backup_of_next() {
         // All of it is there now, so the next backup brings nothing.
         copy_tree(&backup, &pair.next);
         assert!(!pair.run().unwrap(), "{lost}");
-        assert_eq!(files(&pair.root), after, "{lost}");
+        assert_eq!(work_in(&pair.root), after, "{lost}");
     }
+}
+
+/// Every start gives a window a new name and removes the old record.
+#[test]
+fn a_window_counts_as_here_only_while_its_successor_is() {
+    let pair = Pair::filled();
+    let backup = pair.base.join("backup");
+    copy_tree(&pair.next, &backup);
+    pair.run().unwrap();
+    let windows = pair.root.join("workspaces");
+    let checkpoints = || Checkpoints::new(Store::open(&pair.root).unwrap());
+    let go_on = |from: &str, to: &str| {
+        let record = |name: &str| windows.join(format!("{name}.json"));
+        fs::copy(record(from), record(to)).unwrap();
+        checkpoints().hand_over(from, &[to.to_owned()]).unwrap();
+        assert!(!record(from).exists());
+    };
+    go_on("w-next", "window-a");
+    go_on("window-a", "window-b");
+    copy_tree(&backup, &pair.next);
+    assert!(!pair.run().unwrap());
+    assert_eq!(fsio::list(&windows).unwrap().len(), 2);
+    // A partly restored store has what the record says, but not the window it names.
+    fs::remove_file(windows.join("window-b.json")).unwrap();
+    copy_tree(&backup, &pair.next);
+    assert!(pair.run().unwrap());
+    let names = fsio::list(&windows).unwrap();
+    assert_eq!(names.len(), 2);
+    let again = names.iter().find(|name| *name != "w-own.json").unwrap();
+    go_on(again.strip_suffix(".json").unwrap(), "window-c");
+    checkpoints().remove("window-c").unwrap();
+    copy_tree(&backup, &pair.next);
+    assert!(!pair.run().unwrap());
+    assert_eq!(fsio::list(&windows).unwrap(), ["w-own.json"]);
+}
+
+#[test]
+fn a_document_that_lost_its_manifest_was_not_closed_by_the_user() {
+    let pair = Pair::filled();
+    let backup = pair.base.join("backup");
+    copy_tree(&pair.next, &backup);
+    pair.run().unwrap();
+    let book = pair.root.join("documents/book");
+    fs::remove_file(book.join("manifest.json")).unwrap();
+    let store = Store::open(&pair.root).unwrap();
+    DocumentDirectory::remove_leftover(&store, "book").unwrap();
+    assert!(!book.exists());
+    copy_tree(&backup, &pair.next);
+    assert!(pair.run().unwrap());
+    assert!(book.join("manifest.json").is_file());
+}
+
+/// An import whose copy waits in the staging folder, after Next's profile was set aside.
+fn committed() -> (Pair, BTreeMap<PathBuf, Vec<u8>>, PathBuf) {
+    let pair = Pair::filled();
+    let before = files(&pair.next);
+    hooks::on("next-committed", || Err(io::ErrorKind::StorageFull.into()));
+    assert!(pair.run().is_err());
+    hooks::clear();
+    let staging = pair.root.with_file_name("next-import");
+    let staged = staging.join(&fsio::list(&staging).unwrap()[0]);
+    (pair, before, staged)
+}
+
+#[test]
+fn a_copy_that_was_lost_before_it_arrived_is_made_again() {
+    for lost in [
+        "",
+        "workspaces",
+        "next-imports",
+        "signed-originals/book.json",
+        "documents/book/r2.pdf",
+    ] {
+        let (pair, before, staged) = committed();
+        fsio::remove(&staged.join(lost)).unwrap();
+        assert!(pair.run().unwrap(), "{lost}");
+        pair.assert_moved(&before);
+    }
+}
+
+#[test]
+fn work_that_did_not_arrive_is_told_until_its_folder_is_back() {
+    let (pair, before, staged) = committed();
+    fs::remove_file(staged.join("documents/book/r2.pdf")).unwrap();
+    let kept = files(&staged);
+    let aside = pair.asides()[0].clone();
+    let elsewhere = pair.base.join("elsewhere");
+    fs::rename(&aside, &elsewhere).unwrap();
+    for _ in 0..2 {
+        let notice = pair.run_with(space::available).unwrap();
+        assert_eq!(notice, Some(Notice::Unfinished(aside.clone())));
+        assert_eq!(files(&staged), kept);
+        assert_eq!(pair.records()[0]["placed"], false);
+    }
+    fs::rename(&elsewhere, &aside).unwrap();
+    assert!(pair.run().unwrap());
+    pair.assert_moved(&before);
+}
+
+#[test]
+fn new_work_of_next_moves_beside_an_import_that_did_not_arrive() {
+    let (pair, _, staged) = committed();
+    fs::remove_file(staged.join("documents/book/r2.pdf")).unwrap();
+    let kept = files(&staged);
+    let aside = pair.asides()[0].clone();
+    fs::rename(&aside, pair.base.join("elsewhere")).unwrap();
+    write(
+        &pair.next.join("Whiteboards/later.pdf"),
+        b"%PDF-1.7 a later drawing",
+    );
+    assert!(pair.run().unwrap());
+    let later = pair.profile.join("Whiteboards/later.pdf");
+    assert_eq!(fs::read(later).unwrap(), b"%PDF-1.7 a later drawing");
+    assert_eq!(files(&staged), kept);
+    let notice = pair.run_with(space::available).unwrap();
+    assert_eq!(notice, Some(Notice::Unfinished(aside)));
+}
+
+/// A document whose first save was cut short. No app opens it, so its folder is named.
+#[test]
+fn work_without_a_manifest_moves_and_is_named() {
+    let pair = Pair::filled();
+    let cut = pair.next.join("document-store/documents/cut/r1.pdf");
+    write(&cut, b"%PDF-1.7 cut");
+    assert!(pair.run().unwrap());
+    assert_eq!(pair.records()[0]["left"], json!(["documents/cut"]));
+    let here = pair.root.join("documents/cut/r1.pdf");
+    assert_eq!(fs::read(here).unwrap(), b"%PDF-1.7 cut");
 }
 
 #[test]
@@ -1396,6 +1528,24 @@ fn work_the_user_went_on_with_still_counts_as_taken_over() {
     for record in pair.records() {
         assert_eq!(record["appRemoved"], true);
     }
+}
+
+/// Documents without a manifest open in no app, so only the notice says where they are.
+#[test]
+fn the_next_app_stays_until_the_user_was_told_what_is_left_and_where() {
+    let pair = Pair::filled();
+    let cut = pair.next.join("document-store/documents/cut/r1.pdf");
+    write(&cut, b"%PDF-1.7 cut");
+    let notice = pair.run_with(space::available).unwrap();
+    assert_eq!(notice, Some(Notice::Moved(pair.asides())));
+    assert!(matches!(retire(&pair), (Ok(None), 0)));
+    acknowledge(&pair.profile);
+    let aside = pair.asides()[0].clone();
+    let elsewhere = pair.base.join("elsewhere");
+    fs::rename(&aside, &elsewhere).unwrap();
+    assert!(matches!(retire(&pair), (Ok(None), 0)));
+    fs::rename(&elsewhere, &aside).unwrap();
+    assert!(matches!(retire(&pair), (Ok(None), 1)));
 }
 
 #[cfg(unix)]

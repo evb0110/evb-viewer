@@ -430,6 +430,7 @@ export default {
             inkPlacementTooLarge:
                 'Die Tintenplatzierung ist für Dokumente mit mehr als 20.000 Seiten nicht verfügbar. Wählen Sie einen begrenzten Seitenbereich oder eine andere Ausrichtung.',
             corruptXref: 'Der PDF-Index ist beschädigt und konnte nicht gelesen werden.',
+            damagedImage: 'Ein Bild in dieser PDF ist beschädigt und konnte nicht gelesen werden.',
             unsupportedFilter: 'Diese PDF-Datei verwendet einen nicht unterstützten Bildfilter.',
             invalidRequest:
                 'Die Anfrage zur Scanbereinigung ist ungültig. Prüfen Sie Dokument und Einstellungen und versuchen Sie es erneut.',
@@ -1344,7 +1345,11 @@ export default {
     },
     djvu: {
         sourceTextOmitted:
-            'Der Quelltext wurde nicht übernommen. Die konvertierte PDF enthält nur Seitenbilder. Führen Sie OCR aus, um Text für die Suche und das Kopieren hinzuzufügen.',
+            'Ein Teil des Quelltexts konnte nicht übernommen werden. Führen Sie OCR aus, um Text für die Suche und das Kopieren hinzuzufügen.',
+        textLostPages: plural({
+            one: 'Auf {count} Seite wurde der Text nicht übernommen: {pages}.',
+            other: 'Auf {count} Seiten wurde der Text nicht übernommen: {pages}.',
+        }),
         bannerHint: 'Diese DjVu-Datei ist schreibgeschützt – zum Bearbeiten in PDF konvertieren',
         convertToPdf: 'In PDF konvertieren...',
         overlayConverting: 'DjVu wird in PDF konvertiert...',
@@ -1399,6 +1404,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF-Seite {page}',
         pageRenderFailed: 'Diese Seite konnte nicht dargestellt werden',
+        pageImageIncomplete: 'Ein Bild auf dieser Seite ist beschädigt. Es wird nur teilweise angezeigt.',
         pageInteractionFailed: 'Links und Annotationsfunktionen auf Seite {page} konnten nicht geladen werden.',
     },
     print: {
@@ -3015,5 +3021,7 @@ export default {
         appKeptTitle: 'EVB Viewer Next ist noch installiert',
         appKeptDescription:
             'Der Ordner {path} enthält auch Dateien, die nicht zur App gehören. Deshalb wurde dort nichts gelöscht. Verschieben Sie Ihre Dateien an einen anderen Ort, dann entfernt EVB Viewer die alte App bei einem späteren Start.',
+        unfinishedDescription:
+            'Ein Teil Ihrer Arbeit aus EVB Viewer Next ist nicht angekommen. Der Ordner {path} enthält alles. Fehlt der Ordner, stellen Sie ihn aus einer Sicherung wieder her. Starten Sie dann EVB Viewer erneut.',
     },
 };

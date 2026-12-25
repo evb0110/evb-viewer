@@ -61,6 +61,8 @@ enum Job {
     },
     Remove {
         window: String,
+        /// The window its last tab went to.
+        heir: String,
         tag: &'static str,
     },
     /// Answers once every job queued before it is done: true when every open window's last write succeeded.
@@ -121,10 +123,10 @@ impl Writer {
                             let _ = done.send(unwritten.lock().unwrap().is_empty());
                             continue;
                         }
-                        Job::Remove { window, tag } => {
+                        Job::Remove { window, heir, tag } => {
                             let _closed = shut.lock().unwrap();
                             unwritten.lock().unwrap().remove(&window);
-                            if let Err(error) = store.remove(&window) {
+                            if let Err(error) = store.hand_over(&window, &[heir]) {
                                 stderr_line!(
                                     "evb-viewer-next: cannot remove a workspace checkpoint: {error}"
                                 );
@@ -541,12 +543,13 @@ pub fn retire_checkpoint(window: &str, cx: &App) {
 }
 
 /// As `retire_checkpoint`, in order after the writes already queued: the source of a move whose last tab
-/// left. `tag` names a crash drill point.
-pub fn retire_checkpoint_tagged(window: &str, tag: &'static str, cx: &App) {
+/// left for `heir`. `tag` names a crash drill point.
+pub fn retire_checkpoint_tagged(window: &str, heir: String, tag: &'static str, cx: &App) {
     if let Some(writer) = &cx.global::<Session>().writer {
         writer.closed.lock().unwrap().insert(window.to_owned());
         let _ = writer.sender.send(Job::Remove {
             window: window.to_owned(),
+            heir,
             tag,
         });
     }
@@ -2190,7 +2193,11 @@ fn tell_about_next(notice: crate::store::installed::next::Notice, cx: &mut App) 
                 match told {
                     Notice::Moved(_) => next::acknowledge(&profile),
                     Notice::AppKept(folder) => next::acknowledge_kept_app(&profile, &folder),
-                    Notice::Later | Notice::Full | Notice::Shared(_) | Notice::Linked(_) => {}
+                    Notice::Later
+                    | Notice::Full
+                    | Notice::Shared(_)
+                    | Notice::Linked(_)
+                    | Notice::Unfinished(_) => {}
                 }
             })
             .detach();
@@ -2275,6 +2282,7 @@ fn restore_windows(
             windows_ready: false,
         });
     }
+    let mut ids = Vec::with_capacity(claim.windows.len());
     for stored in claim.windows {
         let seeds = window::seeds(&stored, &shared, &notices, cx);
         log(
@@ -2284,6 +2292,7 @@ fn restore_windows(
         );
         // The window's own checkpoint, marked restoring, is durable before the claimed ones go.
         let id = super::model::new_id("window");
+        ids.push(id.clone());
         let mut marked = stored.clone();
         marked.workspace.restoring = true;
         if let Err(error) = checkpoints.write(&id, &marked) {
@@ -2304,7 +2313,14 @@ fn restore_windows(
         return windows;
     }
     for owner in claim.taken {
-        if let Err(error) = checkpoints.remove(&owner) {
+        let removed = match claim.heirs.get(&owner) {
+            Some(heirs) => {
+                let heirs: Vec<_> = heirs.iter().map(|place| ids[*place].clone()).collect();
+                checkpoints.hand_over(&owner, &heirs)
+            }
+            None => checkpoints.discard(&owner),
+        };
+        if let Err(error) = removed {
             stderr_line!("evb-viewer-next: cannot remove a claimed checkpoint: {error}");
         }
     }
