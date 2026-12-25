@@ -1,0 +1,23 @@
+desktop/src/updates/linux.rs
+  s_1f15482e47b125::t_c41eefa54f9f0b 6-7
+desktop/src/updates/tests/linux.rs
+  s_1f15482e47b125::t_c41eefa54f9f0b 160-161,164,169-173,181,191-192,194,203,211-215
+desktop/src/updates.rs
+  s_1f15482e47b125::t_c41eefa54f9f0b 14,879-881,884
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "52b10325f2d475698df354d44a8413bae2b7f835",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
