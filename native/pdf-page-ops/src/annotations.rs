@@ -275,11 +275,14 @@ pub(crate) fn update_note_geometry(
             marker_rect_to_pdf_rect(update.marker_rect, page_view, page_rotation)?
         };
 
+        let color = read_annotation_color(document, document.dictionary(target.annotation_id)?);
         let target_dict = document.dictionary_mut(target.annotation_id)?;
         let placement = (destination_page_id, pdf_rect, modified_at);
         let pdf_rect = place_note_target(target_dict, marker_form, placement, update);
         if marker_form {
             attach_pdf_2_0_note_appearance_to_object(document, target.annotation_id)?;
+        } else if target.annotation_subtype == "text" {
+            recolor_note_picture(document, target.annotation_id, color)?;
         }
         if let Some(popup_id) = target.popup_ref {
             let popup_dict = document.dictionary_mut(popup_id)?;
@@ -862,6 +865,27 @@ fn attach_pdf_2_0_note_appearance_to_object(
             "N" => Object::Reference(appearance_ref),
         },
     );
+    Ok(())
+}
+
+/// A picture stored with a note shows the colour it was drawn in, and print and other programs draw
+/// the picture. A note that was `color` before an update gets a new picture when it is another now.
+fn recolor_note_picture(
+    document: &mut impl PdfObjectStore,
+    object_id: ObjectId,
+    color: Option<String>,
+) -> Result<()> {
+    let note = document.dictionary(object_id)?;
+    if !note.has(b"AP") || read_annotation_color(document, note) == color {
+        return Ok(());
+    }
+    let Some(stream) = synthesized_note_icon_stream(document, note) else {
+        return Ok(());
+    };
+    let picture = document.add_object(stream);
+    let note = document.dictionary_mut(object_id)?;
+    note.set("AP", dictionary! { "N" => Object::Reference(picture) });
+    note.remove(b"AS");
     Ok(())
 }
 
