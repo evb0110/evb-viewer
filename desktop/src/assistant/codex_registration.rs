@@ -115,6 +115,10 @@ fn redact(text: &str, token: &str) -> String {
 
 impl Codex {
     fn run(&self, args: &[&str]) -> Result<Output, String> {
+        self.run_for(args, TIMEOUT)
+    }
+
+    fn run_for(&self, args: &[&str], timeout: Duration) -> Result<Output, String> {
         let mut child = Command::new(&self.program)
             .args(args)
             .env_clear()
@@ -136,7 +140,7 @@ impl Codex {
         });
         let mut stderr = Vec::new();
         let _ = (&mut err).take(MAX_OUTPUT as u64).read_to_end(&mut stderr);
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = Instant::now() + timeout;
         let status = loop {
             if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                 break status;
@@ -146,7 +150,7 @@ impl Codex {
                 let _ = child.wait();
                 return Err(format!(
                     "Codex did not finish within {} seconds.",
-                    TIMEOUT.as_secs()
+                    timeout.as_secs()
                 ));
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -308,6 +312,22 @@ mod tests {
                 ("PATH".into(), "/bin:/usr/bin".into()),
             ],
         }
+    }
+
+    #[test]
+    fn registration_timeout_covers_waiting_for_output() {
+        let codex = Codex { program: PathBuf::from("/bin/sh"), env: vec![] };
+        let result = codex.run_for(&["-c", "exec /bin/sleep 2"], Duration::from_millis(100));
+        assert!(matches!(result, Err(error) if error.contains("did not finish within")));
+    }
+
+    #[test]
+    fn registration_captures_both_streams_and_the_exit_status() {
+        let codex = Codex { program: PathBuf::from("/bin/sh"), env: vec![] };
+        let output = codex.run_for(&["-c", "printf out; printf err >&2; exit 3"], Duration::from_secs(5)).unwrap();
+        assert!(!output.ok);
+        assert_eq!(output.stdout, "out");
+        assert_eq!(output.stderr, "err");
     }
 
     #[test]
