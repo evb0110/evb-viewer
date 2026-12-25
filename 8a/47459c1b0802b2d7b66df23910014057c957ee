@@ -1,0 +1,11 @@
+desktop/src/store/installed/tests/way_back.rs
+  ai_agent 381-385,392
+desktop/scripts/old-reader/start.mjs
+  ai_agent 4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "8a47459c1b0802b2d7b66df23910014057c957ee",
+  "prompts": {}
+}
