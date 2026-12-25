@@ -443,6 +443,8 @@ pub struct OnDisk {
     pub file: preferences::FileId,
     /// Known once it was needed.
     pub sha256: Option<String>,
+    /// The same, as a Save that may replace the file finds it out while it runs.
+    pub before_save: Arc<std::sync::OnceLock<String>>,
     /// The choices as last read or written, by the pages of the file. `None` after a Save gave the
     /// file new bytes: the next write replaces what is stored for them.
     pub stored: Option<Options>,
@@ -456,6 +458,7 @@ impl OnDisk {
             generation,
             file,
             sha256: None,
+            before_save: Arc::default(),
             stored: None,
             restored: false,
         }
@@ -700,7 +703,7 @@ impl Review {
     }
 
     /// Whether the document's own choices may still arrive, in this load or in a later one.
-    fn awaits_choices(&self) -> bool {
+    pub fn awaits_choices(&self) -> bool {
         self.load_state != LoadState::Loaded || self.choices_due.is_some()
     }
 

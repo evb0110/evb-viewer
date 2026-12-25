@@ -595,7 +595,8 @@ impl SharedDocument {
                     let now = document.scan.on_disk.as_ref().map(|now| &now.file.revision);
                     hashed.as_ref().is_some_and(|(read, _)| Some(read) != now)
                 });
-                if is_saved && document.scan.load_state == LoadState::Loading {
+                if is_saved {
+                    document.scan.choices_due = None;
                     document.scan.load_state = LoadState::Unloaded;
                     document.open_scan(pages, cx);
                     return;
@@ -835,11 +836,13 @@ impl SharedDocument {
                     }
                 });
         self.scan.not_stored = None;
-        if matches!(
-            self.scan.load_state,
-            LoadState::Unloaded | LoadState::Loading
-        ) && let Some(source) = source
+        if self.scan.awaits_choices()
+            && let Some(source) = source
         {
+            // The edits made meanwhile go on top of what is taken along.
+            if let Some(on_disk) = &mut self.scan.on_disk {
+                on_disk.stored = self.scan.choices_due.clone();
+            }
             self.carry_stored_choices(source, cx);
         }
         if self.scan.document_dirty
@@ -849,6 +852,33 @@ impl SharedDocument {
             self.scan.prefs_dirty += 1;
             self.save_scan(cx);
         }
+    }
+
+    /// A Save began. The stored choices are found by the hash of the file it replaces, so a worker reads
+    /// that now: once the Save has ended, taking them along is one short write.
+    pub(super) fn know_scan_source(&mut self, cx: &mut Context<Self>) {
+        let (Some(profile), Some(edits), Some(on_disk)) =
+            (session::profile(cx), &self.edits, &self.scan.on_disk)
+        else {
+            return;
+        };
+        if !self.scan.awaits_choices() || on_disk.sha256.is_some() {
+            return;
+        }
+        let read = edits.sha256_beside_save();
+        let (revision, known) = (on_disk.file.revision.clone(), on_disk.before_save.clone());
+        cx.background_executor()
+            .spawn(async move {
+                let has_choices = preferences::load(&profile, preferences::now_ms())
+                    .is_ok_and(|saved| saved.has_documents());
+                if has_choices
+                    && known.get().is_none()
+                    && let Some(sha256) = read(&revision)
+                {
+                    let _ = known.set(sha256);
+                }
+            })
+            .detach();
     }
 
     /// The review has not read the choices stored for `source`, a file that Saves replaced since: a worker
@@ -884,7 +914,7 @@ impl SharedDocument {
             preferences::carry_document(
                 &profile,
                 || {
-                    let known = source.sha256.clone();
+                    let known = source.sha256.as_ref().or(source.before_save.get()).cloned();
                     known.or_else(|| opened.as_ref()?(&source.file.revision))
                 },
                 |options| {
@@ -2534,39 +2564,13 @@ mod tests {
     /// Scan Cleanup need not be opened for a Save to take the stored choices along to the new file.
     #[gpui::test]
     fn a_save_takes_the_stored_choices_along(cx: &mut gpui::TestAppContext) {
-        use crate::{
-            history::pages::PageMap, pilot_edit::NoteDraft, workspace::document::FailedSave,
-        };
+        use crate::{history::pages::PageMap, workspace::document::FailedSave};
 
-        let page = crate::layout::PageBox {
-            view_box: [0., 0., 595., 842.],
-            rotation: 0,
-            user_unit: 1.,
-        };
         for case in ["never opened", "closed at once", "pages moved", "loading"] {
             let dir = tempfile::tempdir().unwrap();
             let profile = dir.path().join("profile");
-            fs::create_dir_all(&profile).unwrap();
             let pdf = dir.path().join("scan.pdf");
-            fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-            write_old_choices(&profile, &pdf);
-            let revision = crate::engine::file_revision(&pdf).unwrap();
-            let document = cx.update(|cx| {
-                install_test_session(profile.clone(), cx);
-                let grant = Grant::acquire(pdf.clone()).unwrap();
-                let mut edits = PilotEdit::new(pdf.clone(), None);
-                edits.import(vec![], &revision).unwrap();
-                edits.set_fake_publish_for_test();
-                let mut note = NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
-                note.text = "A note to save".into();
-                edits.accept_sticky(note).unwrap();
-                cx.new(|cx| {
-                    let mut document =
-                        SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx);
-                    document.adopt_grant(&grant);
-                    document
-                })
-            });
+            let (document, revision, page) = annotated(&profile, &pdf, cx);
             cx.update(|cx| {
                 document.update(cx, |doc, cx| {
                     if case == "pages moved" {
@@ -2604,6 +2608,132 @@ mod tests {
             }
             assert_eq!(stored_exclusions(&profile, &pdf), [left_out], "{case}");
         }
+    }
+
+    /// A document with the old app's choices whose Save is faked, and its first page.
+    fn annotated(
+        profile: &std::path::Path,
+        pdf: &std::path::Path,
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<SharedDocument>, String, crate::layout::PageBox) {
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 595., 842.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        fs::create_dir_all(profile).unwrap();
+        fs::write(pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        write_old_choices(profile, pdf);
+        let revision = crate::engine::file_revision(pdf).unwrap();
+        let document = cx.update(|cx| {
+            install_test_session(profile.to_owned(), cx);
+            let grant = Grant::acquire(pdf.to_owned()).unwrap();
+            let mut edits = PilotEdit::new(pdf.to_owned(), None);
+            edits.import(vec![], &revision).unwrap();
+            edits.set_fake_publish_for_test();
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            note.text = "A note to save".into();
+            edits.accept_sticky(note).unwrap();
+            cx.new(|cx| {
+                let mut document =
+                    SharedDocument::new(pdf.to_owned(), revision.clone(), Some(edits), cx);
+                document.adopt_grant(&grant);
+                document
+            })
+        });
+        (document, revision, page)
+    }
+
+    /// The hash of the old file is known when the Save ends, so the choices follow at once, also where
+    /// nothing can read the old bytes any more.
+    #[gpui::test]
+    fn a_save_knows_the_replaced_file_before_it_ends(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (profile, pdf) = (dir.path().join("profile"), dir.path().join("scan.pdf"));
+        let (document, revision, page) = annotated(&profile, &pdf, cx);
+        let ticket = cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                let save = crate::workspace::document::FailedSave::Save;
+                doc.begin_save(save, &revision, Arc::from([page]), cx)
+                    .unwrap()
+                    .unwrap()
+            })
+        });
+        cx.run_until_parked();
+        // Written over in place: the handle of the opened file reads the new bytes.
+        let saved = [fs::read(&pdf).unwrap().as_slice(), b"% a note"].concat();
+        fs::write(&pdf, saved).unwrap();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| doc.finish_save(ticket.run(), cx).unwrap());
+        });
+        cx.run_until_parked();
+        assert_eq!(stored_exclusions(&profile, &pdf), [2]);
+    }
+
+    /// Choices that could not be read, or that a flush did not wait for, still follow a Save.
+    fn save_with_unread_choices(is_unreadable: bool, cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (profile, pdf) = (dir.path().join("profile"), dir.path().join("scan.pdf"));
+        let (document, revision, page) = annotated(&profile, &pdf, cx);
+        if is_unreadable {
+            // A folder in its place cannot be read as a file on any system.
+            let settings = preferences::path(&profile);
+            fs::rename(&settings, profile.join("aside")).unwrap();
+            fs::create_dir(&settings).unwrap();
+            cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                assert_eq!(document.read(cx).scan.load_state, LoadState::Failed);
+            });
+            fs::remove_dir(&settings).unwrap();
+            fs::rename(profile.join("aside"), &settings).unwrap();
+        }
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                if !is_unreadable {
+                    doc.open_scan(3, cx);
+                    doc.edit_scan(
+                        3,
+                        |options| options.edit_page(3, |page| page.excluded = true),
+                        cx,
+                    );
+                    doc.flush_scan_preferences_sync(cx);
+                    assert!(doc.scan.choices_due.is_some());
+                }
+                let save = crate::workspace::document::FailedSave::Save;
+                let ticket = doc
+                    .begin_save(save, &revision, Arc::from([page]), cx)
+                    .unwrap()
+                    .unwrap();
+                let saved = [fs::read(&pdf).unwrap().as_slice(), b"% a note"].concat();
+                fs::write(dir.path().join("new.pdf"), saved).unwrap();
+                fs::rename(dir.path().join("new.pdf"), &pdf).unwrap();
+                doc.finish_save(ticket.run(), cx).unwrap();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+        cx.run_until_parked();
+        let expected: &[u32] = if is_unreadable { &[2] } else { &[2, 3] };
+        cx.read(|cx| {
+            let options = &document.read(cx).scan.options;
+            let shown: Vec<u32> = (1..=3).filter(|p| options.page(*p).excluded).collect();
+            assert_eq!(shown, expected);
+        });
+        cx.update(|cx| document.update(cx, |doc, cx| doc.flush_scan_preferences_sync(cx)));
+        cx.run_until_parked();
+        assert_eq!(stored_exclusions(&profile, &pdf), expected);
+    }
+
+    #[gpui::test]
+    fn choices_that_could_not_be_read_follow_a_save(cx: &mut gpui::TestAppContext) {
+        save_with_unread_choices(true, cx);
+    }
+
+    #[gpui::test]
+    fn choices_that_a_flush_did_not_wait_for_follow_a_save(cx: &mut gpui::TestAppContext) {
+        save_with_unread_choices(false, cx);
     }
 
     /// Two Saves in a row, the second at `second`, while a write holds back what the first one stores.

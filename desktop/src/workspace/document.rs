@@ -1160,6 +1160,7 @@ impl SharedDocument {
             self.saving_intent = Some(intent);
             self.failed_save = None;
             self.drafts.reset();
+            self.know_scan_source(cx);
         }
         cx.notify();
         Some(ticket)
