@@ -803,10 +803,20 @@ it('does not advertise Android on prerendered pages for a cohort without an APK'
 
 it('keeps the language menu on screen when the translated header wraps on a phone', async () => {
     const phone = await browser.newContext({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true });
+    const hydration = Promise.withResolvers<void>();
     try {
         const page = await phone.newPage();
-        await page.goto(origin + '/ru/tutorials');
-        await page.locator('.language-switcher-trigger').tap();
+        await page.route('**/_nuxt/*.js*', async (route) => {
+            await hydration.promise;
+            await route.continue();
+        });
+        await page.goto(origin + '/ru/tutorials', { waitUntil: 'commit' });
+        const trigger = page.locator('.language-switcher-trigger');
+        await trigger.waitFor();
+        // Until the page is interactive the button says so instead of losing the tap.
+        expect(await trigger.isDisabled()).toBe(true);
+        hydration.resolve();
+        await trigger.tap();
         const menu = page.locator('.language-switcher-menu');
         await menu.waitFor();
         const bounds = await menu.boundingBox();
@@ -815,6 +825,7 @@ it('keeps the language menu on screen when the translated header wraps on a phon
         await menu.getByRole('button', { name: 'English', exact: true }).tap();
         await page.waitForURL(origin + '/tutorials');
     } finally {
+        hydration.resolve();
         await phone.close();
     }
 });
@@ -828,6 +839,8 @@ it('opens the language menu by keyboard, pointer and touch, and dismisses it in 
         await page.goto(origin + '/features');
         const trigger = page.locator('.language-switcher-trigger');
         const menu = page.locator('.language-switcher-menu');
+        // Focus, unlike a click, does not wait for the button to become enabled.
+        await trigger.click({ trial: true });
         await trigger.focus();
         await page.keyboard.press('Enter');
         expect(await trigger.getAttribute('aria-expanded')).toBe('true');
