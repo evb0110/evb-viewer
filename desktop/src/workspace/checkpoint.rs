@@ -930,6 +930,27 @@ mod tests {
     }
 
     #[test]
+    fn an_odd_place_or_half_a_character_does_not_cost_the_window() {
+        let old = window(5, &[("tab-a", Some("doc-1"), None)]);
+        let mut value: Value = serde_json::from_slice(&old.encode()).unwrap();
+        // A place that is not a number is written as null.
+        for odd in [
+            Value::Null,
+            json!("text"),
+            json!({"page": 1, "pageYFraction": null}),
+        ] {
+            value["layout"]["checkpoint"]["tabs"][0]["anchor"] = odd.clone();
+            let stored = Stored::decode(&serde_json::to_vec(&value).unwrap()).unwrap();
+            assert_eq!(stored.as_ref(), Some(&old), "{odd}");
+        }
+        value["layout"]["checkpoint"]["tabs"][0]["fileName"] = json!("half HALF.pdf");
+        let text = value.to_string().replace("HALF", r"\ud83d");
+        let stored = Stored::decode(text.as_bytes()).ok().flatten();
+        let name = stored.and_then(|stored| stored.workspace.tabs[0].file_name.clone());
+        assert_eq!(name.as_deref(), Some("half \u{fffd}.pdf"));
+    }
+
+    #[test]
     fn the_format_round_trips_and_matches_the_old_app_envelope() {
         let stored = window(5, &[("tab-a", Some("doc-1"), None)]);
         let bytes = stored.encode();

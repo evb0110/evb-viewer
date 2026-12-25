@@ -290,18 +290,65 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// 0.1.637 takes a file it cannot parse for an empty one. Here its bytes stay beside the new file.
     #[test]
-    fn unreadable_notice_file_is_not_overwritten() {
-        let dir = crate::store::testing::scratch("kept-notices-err");
+    fn a_damaged_notice_file_is_set_aside_and_new_notices_are_kept() {
+        let dir = crate::store::testing::scratch("kept-notices-damaged");
         let profile = dir.join("profile");
         fs::create_dir_all(&profile).unwrap();
-        let file = path(&profile);
-        fs::write(&file, b"{ not valid json").unwrap();
-        let original = dir.join("book.pdf");
-        let kept = dir.join("book (original).pdf");
+        let (original, kept) = (dir.join("book.pdf"), dir.join("book (original).pdf"));
+        fs::write(&kept, b"%PDF-1.4 old\n").unwrap();
         let notice = KeptOriginal::new(&original, kept, KeptCause::OtherProgram);
-        assert!(remember(&profile, &notice).is_err());
-        assert_eq!(fs::read(&file).unwrap(), b"{ not valid json");
+        for (round, damaged) in ["{ not valid json", "[]", "null"].into_iter().enumerate() {
+            fs::write(path(&profile), damaged).unwrap();
+            let remembered = remember(&profile, &notice);
+            assert!(remembered.is_ok(), "{damaged}: {remembered:?}");
+            assert_eq!(find(&profile, &original), std::slice::from_ref(&notice));
+            let aside: Vec<_> = fs::read_dir(&profile)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|e| e == "corrupt"))
+                .map(|path| fs::read_to_string(path).unwrap())
+                .collect();
+            assert_eq!(aside.len(), round + 1);
+            assert!(aside.iter().any(|text| text == damaged));
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_notice_file_that_cannot_be_read_stays() {
+        let dir = crate::store::testing::scratch("kept-notices-err");
+        let file = path(&dir);
+        fs::create_dir(&file).unwrap();
+        let notice = KeptOriginal::new(
+            &dir.join("book.pdf"),
+            dir.join("book (original).pdf"),
+            KeptCause::OtherProgram,
+        );
+        assert!(remember(&dir, &notice).is_err());
+        assert!(file.is_dir());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 0.1.637 skips a value that is not a path, and its own file reads as it is.
+    #[test]
+    fn a_notice_of_stable_stays_beside_an_odd_one() {
+        let dir = crate::store::testing::scratch("kept-notices-stable");
+        let written: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/stable-0.1.637/kept-original-notices.json.fixture"
+        ))
+        .unwrap();
+        let (_, kept) = written.as_object().unwrap().iter().next().unwrap();
+        let name = Path::new(kept.as_str().unwrap()).file_name().unwrap();
+        let (original, kept) = (dir.join("first.pdf"), dir.join(name));
+        fs::write(&kept, b"%PDF-1.4 old\n").unwrap();
+        let mut stored = Map::new();
+        stored.insert(normalize_key(&original), kept.to_str().unwrap().into());
+        stored.insert("/odd.pdf".into(), Value::Null);
+        fs::write(path(&dir), Value::Object(stored).to_string()).unwrap();
+        let notice = KeptOriginal::new(&original, kept, KeptCause::OtherProgram);
+        assert_eq!(find(&dir, &original), [notice]);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -2924,23 +2924,20 @@ mod tests {
         );
         assert_eq!(fs::read(&quarantined[0]).unwrap(), v99_bytes);
 
-        // 2. Nonnumeric version in Next settings: importer leaves exact bytes untouched
-        //    (does not coerce version to 2) and Settings::load quarantines it as corrupt.
+        // 2. A version that is no number in Next settings counts as the first one, as in Stable:
+        //    the choices stay, and the importer adds the missing ones.
         let next_nonnum = dir.path().join("next-nonnumeric");
         fs::create_dir_all(&next_nonnum).unwrap();
         let nonnum_bytes = b"{\"version\":\"future\",\"theme\":\"light\"}\n";
         fs::write(next_nonnum.join("settings.json"), nonnum_bytes).unwrap();
         let outcome = run_sync(&stable, &next_nonnum);
-        assert!(outcome.copied.is_empty());
-        assert_eq!(
-            fs::read(next_nonnum.join("settings.json")).unwrap(),
-            nonnum_bytes,
-            "nonnumeric version settings file must remain byte-for-byte untouched"
-        );
-        let _loaded = Settings::load(Some(&next_nonnum));
-        let quarantined = quarantined_files(&next_nonnum);
-        assert_eq!(quarantined.len(), 1);
-        assert_eq!(fs::read(&quarantined[0]).unwrap(), nonnum_bytes);
+        assert_eq!(outcome.copied, vec![Part::Settings]);
+        let merged = read_json(&next_nonnum.join("settings.json"));
+        assert_eq!(merged["theme"], "light");
+        assert_eq!(merged["locale"], "de");
+        let loaded = Settings::load(Some(&next_nonnum));
+        assert!(!loaded.active.dark);
+        assert!(quarantined_files(&next_nonnum).is_empty());
 
         // 3. Future import receipt (version 99): both sync and background OCR phases stop
         //    without modifying the receipt or importing settings/models.
@@ -3106,5 +3103,38 @@ mod tests {
             fs::read(scan::preferences::path(&next_v99)).unwrap(),
             v99_bytes
         );
+    }
+
+    #[test]
+    fn odd_values_in_stable_files_cost_only_themselves() {
+        let dir = tempfile::tempdir().unwrap();
+        let (stable, next) = (dir.path().join("EVB Viewer"), dir.path().join("Next"));
+        fs::create_dir_all(&stable).unwrap();
+        let written = include_str!("../tests/fixtures/stable-0.1.637/settings.json.fixture");
+        let odd = written.replacen("\"version\": 2", "\"version\": null", 1);
+        assert_ne!(odd, written);
+        fs::write(stable.join("settings.json"), odd).unwrap();
+        let mut list = serde_json::from_str::<Value>(include_str!(
+            "../tests/fixtures/stable-0.1.637/recentFiles.json.fixture"
+        ))
+        .unwrap();
+        list.as_object_mut().unwrap().remove("version");
+        for file in list["files"].as_array_mut().unwrap() {
+            let path = dir.path().join(file["fileName"].as_str().unwrap());
+            file["originalPath"] = path.to_str().unwrap().into();
+        }
+        list["files"][0]["fileSize"] = json!(-1);
+        list["files"][1]["fileSize"] = json!(1.5);
+        list["files"][1]["readingView"] = json!("text");
+        write_json(&stable.join("recentFiles.json"), &list);
+        let outcome = run_sync(&stable, &next);
+        assert_eq!(outcome.copied, vec![Part::Settings, Part::RecentFiles]);
+        let settings = read_json(&next.join("settings.json"));
+        assert_eq!(settings["theme"], "dark");
+        assert_eq!(settings["locale"], "de");
+        let files = read_json(&next.join("recentFiles.json"))["files"].clone();
+        let views = files.as_array().unwrap().iter();
+        let views: Vec<_> = views.map(|file| file["readingView"].is_object()).collect();
+        assert_eq!(views, [true, false, true]);
     }
 }

@@ -736,6 +736,13 @@ mod tests {
     }
 
     #[test]
+    fn a_name_with_half_a_character_does_not_cost_the_document() {
+        let text = br#"{"version":1,"ext":"pdf","name":"half \ud83d.pdf","next":2,"history":[]}"#;
+        let name = decode_bytes(text).ok().and_then(|manifest| manifest.name);
+        assert_eq!(name.as_deref(), Some("half \u{fffd}.pdf"));
+    }
+
+    #[test]
     fn refuses_what_is_manifest_refuses() {
         let base = || json!({"version": 1, "ext": "pdf", "next": 2, "history": []});
         assert!(decode(&base()).is_ok());

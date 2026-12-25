@@ -1458,4 +1458,69 @@ mod tests {
         saved.record_document(BOOK, &options, DOCUMENT_MAX_AGE_MS + 100.0);
         assert_eq!(count(&saved), 2, "the unreadable entry and the new one");
     }
+
+    /// The file 0.1.637 wrote, and the same one with a `settings` it takes for the defaults.
+    #[test]
+    fn unusable_settings_of_stable_do_not_cost_the_choices_for_each_document() {
+        let written =
+            include_str!("../../tests/fixtures/stable-0.1.637/scan-cleanup-settings.json.fixture");
+        let dir = scratch("odd-settings");
+        let now = 1_798_300_000_000.0;
+        let load_with = |settings: Option<Value>| {
+            let mut data: Value = serde_json::from_str(written).unwrap();
+            match settings {
+                Some(settings) => data["settings"] = settings,
+                None => drop(data.as_object_mut().unwrap().remove("settings")),
+            }
+            std::fs::write(path(&dir), data.to_string()).unwrap();
+            load(&dir, now).unwrap()
+        };
+        let stored: Value = serde_json::from_str(written).unwrap();
+        let saved = load_with(Some(stored["settings"].clone()));
+        assert_eq!(saved.preferences.binarization, Binarization::Wolf);
+        for odd in [
+            None,
+            Some(Value::Null),
+            Some(json!("text")),
+            Some(json!([])),
+        ] {
+            let saved = load_with(odd.clone());
+            assert_eq!(saved.preferences, Options::default(), "{odd:?}");
+            let options = saved.document_options(BOOK, now);
+            assert!(options.is_some(), "{odd:?}");
+            let options = options.unwrap();
+            assert_eq!(options.layout_mode, LayoutMode::ForceSingle);
+            assert!(options.page(3).excluded);
+            // The next save writes both.
+            save(&dir, &saved).unwrap();
+            assert!(
+                load(&dir, now)
+                    .unwrap()
+                    .document_options(BOOK, now)
+                    .is_some()
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `SCAN_CLEANUP_NORMALIZED_BOUNDS_EPSILON`: what rounding puts just off the page is clipped to it.
+    #[test]
+    fn a_box_and_a_zone_a_rounding_error_off_the_page_are_clipped() {
+        let page = json!({"rotationDegrees": 0, "layoutOverride": "auto", "excluded": false,
+            "manualSplit": null,
+            "manualContentBoxes": {"full": {"xNormalized": -1e-10, "yNormalized": 0.5,
+                "widthNormalized": 1.0000000001, "heightNormalized": 0.5, "rotationDegrees": 0}},
+            "manualZones": {"picture": [], "fill": [{"rotationDegrees": 0, "points": [
+                {"xNormalized": 0.0, "yNormalized": -1e-10},
+                {"xNormalized": 1.0000000001, "yNormalized": 0.0},
+                {"xNormalized": 1.0, "yNormalized": 1.0}]}]}});
+        let entry = json!({"lastUsedAtMs": 5, "overrides": {"1": page}});
+        let options = saved_with(entry).document_options(BOOK, 10.0);
+        assert!(options.is_some());
+        let page = options.unwrap().page(1);
+        let full = page.manual_content_boxes.get(Half::Full).unwrap();
+        assert_eq!((full.x_normalized, full.width_normalized), (0.0, 1.0));
+        let points = &page.manual_zones.fill[0].points;
+        assert_eq!((points[0].y_normalized, points[1].x_normalized), (0.0, 1.0));
+    }
 }

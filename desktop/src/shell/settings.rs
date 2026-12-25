@@ -1701,6 +1701,44 @@ mod tests {
         );
     }
 
+    /// `updateSettings` of 0.1.637 cuts the author at 256 UTF-16 units, here within an emoji, and wrote this file.
+    #[test]
+    fn an_author_cut_within_an_emoji_does_not_cost_the_stable_settings() {
+        let dir = crate::store::testing::scratch("settings-half-emoji");
+        let written = include_str!("../../tests/fixtures/stable-0.1.637/settings.json.fixture");
+        assert!(written.contains(r#"R\ud83d""#));
+        fs::write(dir.join("settings.json"), written).unwrap();
+        let settings = Settings::load(Some(&dir));
+        assert!(settings.startup_notice.is_none());
+        assert!(settings.active.dark);
+        assert_eq!(settings.active.value(0), "Deutsch");
+        assert_eq!(settings.active.error_reports, Consent::Denied);
+        assert!(!settings.active.usage_count);
+        assert_eq!(
+            settings.active.author_name,
+            format!("{}\u{fffd}", "R".repeat(255))
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `migrateSettings`: only a number above the known version is a newer file. The rest counts as the first.
+    #[test]
+    fn an_odd_version_does_not_cost_the_settings() {
+        let dir = crate::store::testing::scratch("settings-odd-version");
+        let file = dir.join("settings.json");
+        for version in ["null", r#""2""#, "0", "-3", "1.5", "2.0", "[]"] {
+            let text = format!(r#"{{"version":{version},"theme":"dark","locale":"de"}}"#);
+            fs::write(&file, &text).unwrap();
+            let settings = Settings::load(Some(&dir));
+            assert!(settings.startup_notice.is_none(), "{version}");
+            assert!(settings.active.dark, "{version}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        }
+        fs::write(&file, r#"{"version":2.5,"theme":"dark"}"#).unwrap();
+        assert!(!Settings::load(Some(&dir)).active.dark);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn changed_locale_preserves_foreign_keys_and_never_overwrites_a_newer_file() {
         let dir = crate::store::testing::scratch("shell-settings");

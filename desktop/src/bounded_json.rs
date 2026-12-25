@@ -106,4 +106,24 @@ mod tests {
         assert!(from_slice::<Value>(over.as_bytes()).is_err());
         assert!(from_slice::<Value>(br#"{"x":"bad\q"}"#).is_err());
     }
+
+    /// `JSON.stringify` writes half of a surrogate pair as `\ud83d`, and `JSON.parse` takes it and stray bytes.
+    #[test]
+    fn half_a_character_costs_only_itself() {
+        for (stored, read) in [
+            (&br#"["cut \ud83d","next"]"#[..], "cut \u{fffd}"),
+            (br#"["\udcd6 cut","next"]"#, "\u{fffd} cut"),
+            (br#"["\ud83d\ud83d\udcd6","next"]"#, "\u{fffd}\u{1f4d6}"),
+            (br#"["\\ud83d \ud83d\n","next"]"#, "\\ud83d \u{fffd}\n"),
+            (b"[\"stray \xff\",\"next\"]", "stray \u{fffd}"),
+            (br#"["whole \ud83d\udcd6","next"]"#, "whole \u{1f4d6}"),
+        ] {
+            let text = String::from_utf8_lossy(stored).into_owned();
+            let parsed = from_slice::<Value>(stored).ok();
+            assert_eq!(parsed, Some(serde_json::json!([read, "next"])), "{text}");
+        }
+        for broken in [&br#"["\ud83d"#[..], br#"["\ud8zz"]"#, b"[\"\xff\""] {
+            assert!(from_slice::<Value>(broken).is_err());
+        }
+    }
 }

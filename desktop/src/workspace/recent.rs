@@ -1487,4 +1487,127 @@ pub(super) mod tests {
         );
         fs::remove_dir_all(dir).unwrap();
     }
+
+    /// The list 0.1.637 wrote for three books, moved to `dir`, with `odd` in place of the second entry's fields.
+    fn stable_list(dir: &Path, odd: &Value) -> Vec<String> {
+        let mut data: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/stable-0.1.637/recentFiles.json.fixture"
+        ))
+        .unwrap();
+        let files = data["files"].as_array_mut().unwrap();
+        for file in files.iter_mut() {
+            let path = dir.join(file["fileName"].as_str().unwrap());
+            file["originalPath"] = path.to_str().unwrap().into();
+        }
+        for (key, value) in odd.as_object().unwrap() {
+            files[1][key] = value.clone();
+        }
+        let names = files.iter().map(|file| file["fileName"].as_str().unwrap());
+        let names = names.map(str::to_owned).collect();
+        fs::write(dir.join(FILE), serde_json::to_vec_pretty(&data).unwrap()).unwrap();
+        names
+    }
+
+    fn file_names(recent: &Recent) -> Vec<String> {
+        let names = recent.entries().iter().map(|entry| entry.file_name.clone());
+        names.collect()
+    }
+
+    /// `v.fallback(v.optional(STORED_RECENT_READING_VIEW_SCHEMA), undefined)` in `electron/recentFiles.ts`.
+    #[test]
+    fn an_unusable_position_costs_a_stable_entry_its_position_only() {
+        let dir = crate::store::testing::scratch("recent-odd-view");
+        let new = dir.join("new.pdf");
+        fs::write(&new, b"bytes").unwrap();
+        let listed = stable_list(&dir, &serde_json::json!({}));
+        let good = Recent::load(Some(&dir), true).unwrap();
+        assert_eq!(file_names(&good), listed);
+        assert!(good.entries().iter().all(|e| e.reading_view.is_some()));
+        let sound = serde_json::to_value(good.entries()[1].reading_view.as_ref()).unwrap();
+        let with = |key: &str, value: Value| {
+            let mut view = sound.clone();
+            view[key] = value;
+            view
+        };
+        let mut past = sound["anchor"].clone();
+        past["page"] = 81.into();
+        for odd in [
+            Value::Null,
+            "text".into(),
+            serde_json::json!({}),
+            with("currentPage", 0.into()),
+            with("currentPage", 81.into()),
+            with("pageCount", Value::Null),
+            with("zoom", (-1).into()),
+            with("zoomMode", 7.into()),
+            with("viewRotation", 45.into()),
+            with("anchor", serde_json::json!({"page": 12})),
+            with("anchor", past),
+            with("sourceSize", "9".into()),
+        ] {
+            let listed = stable_list(&dir, &serde_json::json!({"readingView": odd}));
+            let mut recent = Recent::load(Some(&dir), true).unwrap();
+            assert_eq!(file_names(&recent), listed, "{odd}");
+            let kept = recent.entries().iter().map(|e| e.reading_view.is_some());
+            assert_eq!(kept.collect::<Vec<_>>(), [true, false, true], "{odd}");
+            // The next open writes the list anew.
+            assert!(recent.opened(&new).unwrap());
+            let mut listed = listed;
+            listed.insert(0, "new.pdf".into());
+            assert_eq!(file_names(&Recent::load(Some(&dir), true).unwrap()), listed);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Page Up to the end of a tall page leaves `affinity: "end"` in 0.1.637 (`pdfNavigationRequestResolver.ts`).
+    #[test]
+    fn the_end_of_a_page_is_a_position_of_a_stable_entry() {
+        let dir = crate::store::testing::scratch("recent-end");
+        let end = serde_json::json!({"page": 12, "pageXFraction": 0.5, "pageYFraction": 1,
+            "viewportXFraction": 0.5, "viewportYFraction": 1, "affinity": "end"});
+        stable_list(&dir, &serde_json::json!({}));
+        let mut view = serde_json::to_value(
+            &Recent::load(Some(&dir), true).unwrap().entries()[1].reading_view,
+        )
+        .unwrap();
+        view["anchor"] = end;
+        let listed = stable_list(&dir, &serde_json::json!({"readingView": view}));
+        let recent = Recent::load(Some(&dir), true).unwrap();
+        assert_eq!(file_names(&recent), listed);
+        let stored = serde_json::to_value(recent.entries()[1].reading_view.as_ref()).unwrap();
+        assert_eq!(stored["anchor"]["affinity"], "end");
+        assert_eq!(stored["anchor"]["pageYFraction"], 1.0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn odd_numbers_and_names_do_not_cost_a_stable_entry() {
+        let dir = crate::store::testing::scratch("recent-odd-fields");
+        for odd in [
+            serde_json::json!({"fileSize": -1}),
+            serde_json::json!({"fileSize": 1.5}),
+            serde_json::json!({"timestamp": 1.0e12}),
+            serde_json::json!({"modifiedAt": 1.5}),
+            serde_json::json!({"modifiedAt": "today"}),
+        ] {
+            let listed = stable_list(&dir, &odd);
+            let recent = Recent::load(Some(&dir), true).unwrap();
+            assert_eq!(file_names(&recent), listed, "{odd}");
+        }
+        // Windows allows half of a surrogate pair in a file name, and Electron writes it as it is.
+        stable_list(&dir, &serde_json::json!({}));
+        let text = fs::read_to_string(dir.join(FILE)).unwrap();
+        fs::write(
+            dir.join(FILE),
+            text.replace("second.pdf", r"half \ud83d.pdf"),
+        )
+        .unwrap();
+        let recent = Recent::load(Some(&dir), true).unwrap();
+        assert!(!recent.load_failed());
+        assert_eq!(
+            file_names(&recent),
+            ["third.pdf", "half \u{fffd}.pdf", "first.pdf"]
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
