@@ -261,6 +261,9 @@ pub(crate) struct ImageWalk<'a> {
     /// Set when pinning traversals exceed `max_pin_nodes`; fail-safe leaves
     /// every candidate untouched so unwalked references cannot be degraded.
     pub(crate) pin_budget_exceeded: bool,
+    /// Names each Type 3 glyph read so far draws, or `None` for one that cannot be read. Pages
+    /// that share a font give those names their own XObjects.
+    glyph_draws: HashMap<ObjectId, Option<Vec<Vec<u8>>>>,
     /// Decoded content bytes read so far, for callers that bound the walk.
     pub(crate) content_bytes_read: Cell<usize>,
 }
@@ -282,6 +285,7 @@ impl<'a> ImageWalk<'a> {
             pin_visited: HashSet::new(),
             pin_nodes_visited: 0,
             pin_budget_exceeded: false,
+            glyph_draws: HashMap::new(),
             content_bytes_read: Cell::new(0),
         }
     }
@@ -516,7 +520,7 @@ impl ImageWalk<'_> {
     /// its `/CharProcs` resolve named XObjects from the enclosing `/Resources`
     /// (ISO 32000-1 §9.6.5). Inspect those streams so referenced images are pinned.
     fn enqueue_inherited_stream_xobjects(
-        &self,
+        &mut self,
         stream_id: ObjectId,
         parent_xobjects: Option<&Dictionary>,
         pending: &mut Vec<PinItem>,
@@ -524,30 +528,38 @@ impl ImageWalk<'_> {
         let Some(xobjects) = parent_xobjects else {
             return;
         };
-        let Some(bytes) = self.decoded_stream(stream_id, MAX_CONTENT_BYTES) else {
-            for (_, entry) in xobjects.iter() {
-                Self::enqueue_object_or_dict(entry, pending);
-            }
-            return;
+        let names = match self.glyph_draws.remove(&stream_id) {
+            Some(names) => names,
+            None => self.drawn_names(stream_id),
         };
-        let Ok(Ok(content)) = parse_content(&bytes) else {
-            for (_, entry) in xobjects.iter() {
-                Self::enqueue_object_or_dict(entry, pending);
+        match &names {
+            Some(names) => {
+                for entry in names.iter().filter_map(|name| xobjects.get(name).ok()) {
+                    Self::enqueue_object_or_dict(entry, pending);
+                }
             }
-            return;
-        };
-        for operation in &content.operations {
-            if operation.operator == "Do" {
-                if let Some(entry) = operation
-                    .operands
-                    .first()
-                    .and_then(|name| name.as_name().ok())
-                    .and_then(|name| xobjects.get(name).ok())
-                {
+            None => {
+                for (_, entry) in xobjects.iter() {
                     Self::enqueue_object_or_dict(entry, pending);
                 }
             }
         }
+        self.glyph_draws.insert(stream_id, names);
+    }
+
+    /// The names the `Do` operators of a stream draw, or `None` when it cannot be read.
+    fn drawn_names(&self, stream_id: ObjectId) -> Option<Vec<Vec<u8>>> {
+        let bytes = self.decoded_stream(stream_id, MAX_CONTENT_BYTES)?;
+        let content = parse_content(&bytes).ok()?.ok()?;
+        Some(
+            content
+                .operations
+                .iter()
+                .filter(|operation| operation.operator == "Do")
+                .filter_map(|operation| operation.operands.first()?.as_name().ok())
+                .map(<[u8]>::to_vec)
+                .collect(),
+        )
     }
 
     /// Pins what patterns, Type 3 fonts, and ExtGState soft masks in `resources`
@@ -1813,6 +1825,75 @@ mod tests {
         assert!(!report.changed);
         assert_eq!(report.json["images"], serde_json::json!([]));
         assert_eq!(report.json["pages"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_shared_type3_glyph_is_read_once_and_pins_the_picture_of_every_page() {
+        const GLYPH: &[u8] = b"500 0 d0 q 500 0 0 500 0 0 cm /Img Do Q\n";
+        const CONTENT: &[u8] = b"q 72 0 0 72 0 0 cm /Other Do Q\n";
+        for readable in [true, false] {
+            let mut document = Document::with_version("1.7");
+            let pages = document.new_object_id();
+            let mut glyph = Stream::new(dictionary! {}, GLYPH.to_vec());
+            if !readable {
+                glyph.dict.set("Filter", "Unknown");
+            }
+            let glyph = document.add_object(glyph);
+            let font = document.add_object(dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type3",
+                "CharProcs" => dictionary! { "a" => glyph },
+            });
+            let contents = document.add_object(Stream::new(dictionary! {}, CONTENT.to_vec()));
+            let drawn = [(); 3].map(|()| {
+                let images = [(); 2].map(|()| add_jpeg_image(&mut document));
+                let page = document.add_object(dictionary! {
+                    "Type" => "Page",
+                    "Parent" => pages,
+                    "MediaBox" => vec![0.into(), 0.into(), 400.into(), 400.into()],
+                    "Resources" => dictionary! {
+                        "Font" => dictionary! { "F" => font },
+                        "XObject" => dictionary! { "Img" => images[0], "Other" => images[1] },
+                    },
+                    "Contents" => contents,
+                });
+                (page, images)
+            });
+            document.set_object(
+                pages,
+                dictionary! {
+                    "Type" => "Pages",
+                    "Count" => 3,
+                    "Kids" => drawn.map(|(page, _)| Object::Reference(page)).to_vec(),
+                },
+            );
+            let catalog = document.add_object(dictionary! {
+                "Type" => "Catalog",
+                "Pages" => pages,
+            });
+            document.trailer.set("Root", catalog);
+
+            let bytes = save_document(document);
+            let (source, incremental) = incremental_from_bytes(&bytes).unwrap();
+            let mut walk = ImageWalk::new(
+                &incremental,
+                Some(&source as StructuralSource),
+                72.0,
+                MAX_PIN_TRAVERSAL_NODES,
+            );
+            for (number, (page, [named, other])) in (1..).zip(drawn) {
+                walk.walk_page(number, page).unwrap();
+                assert!(walk.pinned.contains(&named), "page {number}");
+                // What a glyph that cannot be read draws is unknown, so it pins every picture.
+                assert_eq!(walk.pinned.contains(&other), !readable, "page {number}");
+            }
+            if readable {
+                assert_eq!(
+                    walk.content_bytes_read.get(),
+                    GLYPH.len() + 3 * CONTENT.len()
+                );
+            }
+        }
     }
 
     #[test]
