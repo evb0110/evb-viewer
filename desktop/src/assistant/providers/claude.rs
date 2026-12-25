@@ -11,7 +11,7 @@
 //! that exposes anything else is refused. Stop is the CLI's interrupt
 //! control request; resume is `--resume` with the session id.
 use super::{Event, Events, Session, Start};
-use crate::assistant::process::{Line, Provider, Spec, receive_before};
+use crate::assistant::process::{Line, Provider, Spec, last_words, receive_before};
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex, mpsc},
@@ -248,10 +248,7 @@ fn pump(
             Ok(Line::Text(line)) => line,
             Ok(Line::Oversized) => break kill("Claude sent an oversized message.".into()),
             Ok(Line::Closed) | Err(_) => {
-                let detail = provider
-                    .upgrade()
-                    .map(|p| p.lock().unwrap().diagnostic())
-                    .unwrap_or_default();
+                let detail = last_words(&provider);
                 if !checked && names_lost_session(&detail) {
                     let _ = events.send(Event::SessionLost);
                     return;
@@ -300,7 +297,10 @@ fn pump(
                     None => continue,
                 }
             }
-            "result" if !checked && session_lost(&message) => {
+            "result"
+                if !checked
+                    && (session_lost(&message) || names_lost_session(&last_words(&provider))) =>
+            {
                 let _ = events.send(Event::SessionLost);
                 return;
             }

@@ -446,6 +446,10 @@ fn claude(args: &[String]) {
         .and_then(|i| args.get(i + 1))
         .cloned()
         .unwrap_or_else(|| "session-1".into());
+    if behavior("deaf") {
+        // Reads nothing, so a long message never fits into the pipe.
+        thread::sleep(Duration::from_secs(300));
+    }
     // As 2.1.358 ends when the file of the session is gone.
     if let Ok(lost) = env::var("FAKE_PROVIDER_LOST_SESSION")
         && args.iter().any(|a| a == "--resume")
@@ -459,6 +463,13 @@ fn claude(args: &[String]) {
                 "startup_failure_reason": "resume_target_not_found"}),
             );
         }
+        // The two pipes end in no fixed order.
+        #[cfg(unix)]
+        // SAFETY: nothing writes to stdout after this.
+        unsafe {
+            libc::close(1)
+        };
+        thread::sleep(Duration::from_millis(200));
         let _ = writeln!(std::io::stderr(), "{error}");
         std::process::exit(1);
     }

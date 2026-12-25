@@ -450,6 +450,29 @@ impl Conversation {
         )
     }
 
+    /// Ends the provider's process and answers once it is told to go. Never waits here: a worker can
+    /// hold the session for good, in a write that the provider does not read. The next message starts
+    /// another process.
+    fn end_process(&mut self) -> std::sync::mpsc::Receiver<()> {
+        let process = std::mem::take(&mut self.process);
+        let children = std::mem::take(&mut self.children);
+        let (tell, told) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let (stopped, by_itself) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                if let Some(mut session) = process.lock().unwrap().take() {
+                    session.stop();
+                }
+                let _ = stopped.send(());
+            });
+            let _ = by_itself.recv_timeout(END_LIMIT);
+            // Also one that is still starting.
+            children.end();
+            let _ = tell.send(());
+        });
+        told
+    }
+
     pub fn active_turn(&self) -> Option<u64> {
         self.turn
     }
@@ -505,6 +528,9 @@ pub struct Environment {
 
 /// How long a provider may take to confirm a stop. Then its process is ended.
 const STOP_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long a process may take to end by itself once its conversation needs it no more.
+const END_LIMIT: Duration = Duration::from_millis(700);
 
 pub struct Chats {
     pub conversations: HashMap<Key, Conversation>,
@@ -681,10 +707,12 @@ impl Chats {
         // Claude fixes model, effort and Fast mode per process: a change
         // ends it, and the next process resumes the session.
         if conversation.driver == Driver::Claude
-            && conversation.started_with.as_ref() != Some(&outgoing.settings)
-            && let Some(mut old) = conversation.process.lock().unwrap().take()
+            && conversation
+                .started_with
+                .as_ref()
+                .is_some_and(|with| *with != outgoing.settings)
         {
-            thread::spawn(move || old.stop());
+            conversation.end_process();
         }
         let sent_for = guard.clone();
         scopes.bind(Binding {
@@ -693,7 +721,11 @@ impl Chats {
             window,
             guard,
         });
-        let needs_start = conversation.process.lock().unwrap().is_none();
+        // A worker that still holds the session has one.
+        let needs_start = conversation
+            .process
+            .try_lock()
+            .is_ok_and(|process| process.is_none());
         if needs_start {
             conversation.generation = started;
             conversation.children = Children::default();
@@ -839,18 +871,13 @@ impl Chats {
     /// Discards one conversation: its process, token, grant and transcript.
     /// No remote erasure is implied; the provider may keep its own history.
     pub fn discard(&mut self, key: &Key) {
-        if let Some(conversation) = self.conversations.remove(key) {
+        if let Some(mut conversation) = self.conversations.remove(key) {
             self.scopes.revoke_session(&conversation.session_key);
             // A start still running sends nothing and drops the session it made.
             conversation
                 .cancel
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            let process = conversation.process;
-            thread::spawn(move || {
-                if let Some(mut session) = process.lock().unwrap().take() {
-                    session.stop();
-                }
-            });
+            conversation.end_process();
         }
     }
 
@@ -873,7 +900,8 @@ impl Chats {
             self.stop(&key);
             let conversation = self.conversations.get_mut(&key).expect("listed above");
             self.scopes.revoke_session(&conversation.session_key);
-            let process = std::mem::take(&mut conversation.process);
+            // A start still running sees its cancelled turn and sends nothing.
+            conversation.end_process();
             conversation.started_with = None;
             let generation = conversation.generation;
             if conversation.busy() {
@@ -887,13 +915,6 @@ impl Chats {
             self.next_generation += 1;
             let conversation = self.conversations.get_mut(&key).expect("listed above");
             conversation.generation = self.next_generation;
-            // A start still running sees its cancelled turn and drops the
-            // session it made, which ends the process.
-            thread::spawn(move || {
-                if let Some(mut session) = process.lock().unwrap().take() {
-                    session.stop();
-                }
-            });
         }
     }
 
@@ -908,14 +929,7 @@ impl Chats {
         conversation.turn = None;
         conversation.tool = None;
         conversation.status = Status::Idle;
-        let process = conversation.process.clone();
-        thread::spawn(move || {
-            // Not held while the process ends: the UI thread takes this lock too.
-            let session = process.lock().unwrap().take();
-            if let Some(mut session) = session {
-                session.stop();
-            }
-        });
+        conversation.end_process();
     }
 
     /// Retire every provider instance when its document tab goes away.
@@ -931,18 +945,26 @@ impl Chats {
         }
     }
 
+    /// Quit runs this on the window thread, so it has one short limit for all.
     pub fn shutdown(&mut self) {
-        let keys: Vec<Key> = self.conversations.keys().cloned().collect();
-        for key in keys {
-            if let Some(conversation) = self.conversations.remove(&key) {
+        let deadline = std::time::Instant::now() + END_LIMIT;
+        let ending: Vec<_> = self
+            .conversations
+            .drain()
+            .map(|(_, mut conversation)| {
                 self.scopes.revoke_session(&conversation.session_key);
                 conversation
                     .cancel
                     .store(true, std::sync::atomic::Ordering::SeqCst);
-                if let Some(mut session) = conversation.process.lock().unwrap().take() {
-                    session.stop();
-                }
-            }
+                (conversation.children.clone(), conversation.end_process())
+            })
+            .collect();
+        for (_, told) in &ending {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let _ = told.recv_timeout(left);
+        }
+        for (children, _) in ending {
+            children.end();
         }
         self.scopes.clear();
     }
@@ -1028,8 +1050,7 @@ impl Chats {
                 let waited = conversation.turn.is_some();
                 end_turn(conversation, &self.scopes, WorkItemStatus::Interrupted);
                 conversation.resumable = None;
-                let old = std::mem::take(&mut conversation.process);
-                thread::spawn(move || drop(old));
+                conversation.end_process();
                 conversation.status = Status::Idle;
                 if stopped {
                     conversation
@@ -1171,7 +1192,7 @@ impl Chats {
             }
             Ok(Event::Exited(reason)) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
-                conversation.process.lock().unwrap().take();
+                conversation.end_process();
                 // The next message starts a new process, resuming when it can.
                 if conversation.status != Status::Idle || conversation.driver == Driver::Pi {
                     conversation.messages.push(Message::notice(Notice::new(

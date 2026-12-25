@@ -108,6 +108,7 @@ pub struct Provider {
     stdin: Option<ChildStdin>,
     tree: Arc<Tree>,
     stderr: Arc<Mutex<VecDeque<u8>>>,
+    stderr_reader: thread::JoinHandle<()>,
 }
 
 impl Provider {
@@ -143,7 +144,7 @@ impl Provider {
             .spawn(move || read_lines(stdout, lines))?;
         let tail = Arc::new(Mutex::new(VecDeque::new()));
         let sink = tail.clone();
-        thread::Builder::new()
+        let stderr_reader = thread::Builder::new()
             .name("evb-provider-err".into())
             .spawn(move || {
                 let mut stderr = stderr;
@@ -164,6 +165,7 @@ impl Provider {
             child,
             tree,
             stderr: tail,
+            stderr_reader,
         })
     }
 
@@ -217,6 +219,23 @@ impl Provider {
         let _ = self.child.kill();
         let _ = self.child.wait();
         *self.tree.0.lock().unwrap() = None;
+    }
+}
+
+/// `Provider::diagnostic` once stdout has closed. The other pipe can still hold the reason then, so
+/// this waits for its end, but not long: something the CLI started can keep it open.
+pub fn last_words(provider: &Weak<Mutex<Provider>>) -> String {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let Some(provider) = provider.upgrade() else {
+            return String::new();
+        };
+        let provider = provider.lock().unwrap();
+        if provider.stderr_reader.is_finished() || Instant::now() >= deadline {
+            return provider.diagnostic();
+        }
+        drop(provider);
+        thread::sleep(Duration::from_millis(5));
     }
 }
 
