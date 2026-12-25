@@ -556,12 +556,16 @@ pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> (Option<Notice>, Recov
     (notice, exports)
 }
 
-/// Settles the exports that this profile of Next did not finish. `exports` outlives a failure of
+/// Settles the exports that these profiles of Next did not finish, all in one go so that they share
+/// the time a silent drive costs. `exports` outlives a failure of
 /// the import, because the record of a kept original is gone then. A record that cannot be settled
 /// yet stays, goes with the profile when that is set aside, and gets another try at every start.
-fn settle_exports(next: &Path, exports: &mut Recovered) {
-    let store = next.join("document-store");
-    exports.extend(recover([store.as_path(), next]));
+fn settle_exports<'a>(profiles: impl IntoIterator<Item = &'a Path>, exports: &mut Recovered) {
+    let roots: Vec<_> = profiles
+        .into_iter()
+        .flat_map(|next| [next.join("document-store"), next.to_owned()])
+        .collect();
+    exports.extend(recover(roots.iter().map(PathBuf::as_path)));
 }
 
 /// Whether this store or profile may still record an export that is not settled.
@@ -582,9 +586,11 @@ pub(super) fn run_in(
     exports: &mut Recovered,
 ) -> io::Result<Option<Notice>> {
     let receipts = receipts(profile)?;
-    for receipt in &receipts {
-        settle_exports(&aside(next, &receipt.id), exports);
-    }
+    let asides: Vec<_> = receipts
+        .iter()
+        .map(|receipt| aside(next, &receipt.id))
+        .collect();
+    settle_exports(asides.iter().map(PathBuf::as_path), exports);
     let pending: Vec<_> = receipts
         .into_iter()
         .filter(|receipt| !receipt.placed)
@@ -654,7 +660,7 @@ pub(super) fn run_in(
         log::warn!("{} leads to a folder of both apps", path.display());
         return Ok(Some(Notice::Shared(path)));
     }
-    settle_exports(next, exports);
+    settle_exports([next], exports);
     let id = fsio::random_hex(8);
     let receipt = prepare(next, profile, &root, &staging.join(&id), id.clone(), free)
         .and_then(|receipt| commit(next, &id, lock).map(|()| receipt))

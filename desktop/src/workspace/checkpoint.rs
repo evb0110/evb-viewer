@@ -32,6 +32,7 @@ use crate::{
         installed::next,
         kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
+        reach,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -252,9 +253,11 @@ pub fn holds_unsaved_work(root: &Path, directory: &str) -> bool {
 fn same_destination(source: Option<&str>, destination: Option<&str>) -> bool {
     match (source, destination) {
         (Some(source), Some(destination)) => {
+            // The folder of a file can only be resolved on a drive that answers.
             source == destination
-                || fsio::resolve_destination(Path::new(source))
-                    .is_ok_and(|resolved| resolved == Path::new(destination))
+                || !reach::is_silent(Path::new(source))
+                    && fsio::resolve_destination(Path::new(source))
+                        .is_ok_and(|resolved| resolved == Path::new(destination))
         }
         (None, None) => true,
         _ => false,

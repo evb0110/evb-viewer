@@ -5,7 +5,9 @@
 //! the start asks here first, before it reads any of these files, and leaves out what does not answer.
 //!
 //! Each file is asked on a thread of its own, which may stay behind when its drive never answers. It
-//! only looks at the file and opens it for reading. When it answers late, nobody listens any more.
+//! only looks at the file and opens it for reading, which follows links and folders there and not
+//! before. When it answers late, nobody listens any more. A file that is still in the cloud is not
+//! fetched for this question.
 use std::{
     collections::BTreeSet,
     io,
@@ -68,10 +70,11 @@ fn asked(
 ) -> BTreeSet<PathBuf> {
     let look = Arc::new(look);
     let (tx, rx) = mpsc::channel();
+    let mut threads = Vec::new();
     for file in &files {
         let (tx, look, file) = (tx.clone(), look.clone(), file.clone());
         // Without a thread there is no answer, and the file is left out.
-        let _ = thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("reach".into())
             .stack_size(256 << 10)
             .spawn(move || {
@@ -80,6 +83,7 @@ fn asked(
                 });
                 let _ = tx.send(Some(file));
             });
+        threads.extend(thread);
     }
     drop(tx);
     let mut left = files;
@@ -92,19 +96,71 @@ fn asked(
             Err(_) => break,
         }
     }
+    for thread in threads {
+        if !thread.is_finished() {
+            let_go(&thread);
+        }
+    }
     left
 }
+
+/// Windows ends a process only when the last request to a dead share has ended, and until then the
+/// process holds its locks. So the request is given up now.
+#[cfg(windows)]
+fn let_go(thread: &thread::JoinHandle<()>) {
+    use std::os::windows::io::AsRawHandle as _;
+    // SAFETY: the handle belongs to `thread`, which is borrowed here. Without a request that waits
+    // the call only fails.
+    unsafe { windows_sys::Win32::System::IO::CancelSynchronousIo(thread.as_raw_handle()) };
+}
+
+/// Elsewhere such a request ends with the process.
+#[cfg(not(windows))]
+fn let_go(_: &thread::JoinHandle<()>) {}
 
 /// A network drive can answer the first question from memory, but it is asked again at an open.
 fn look(file: &Path, progress: &dyn Fn()) {
     #[cfg(test)]
     drills::wait(file);
+    #[cfg(target_os = "macos")]
+    leave_in_the_cloud();
     let is_file = std::fs::metadata(file).is_ok_and(|meta| meta.is_file());
     progress();
     // The open of a pipe or a device could wait for something else than a drive.
     if is_file {
-        drop(std::fs::File::open(file));
+        let mut open = std::fs::File::options();
+        open.read(true);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(
+            &mut open,
+            windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_NO_RECALL,
+        );
+        drop(open.open(file));
     }
+}
+
+/// This thread gets an error instead of a download for a file or folder that is only in the cloud.
+#[cfg(target_os = "macos")]
+fn leave_in_the_cloud() {
+    unsafe extern "C" {
+        fn setiopolicy_np(
+            kind: libc::c_int,
+            scope: libc::c_int,
+            policy: libc::c_int,
+        ) -> libc::c_int;
+    }
+    // <sys/resource.h>
+    const IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES: libc::c_int = 3;
+    const IOPOL_SCOPE_THREAD: libc::c_int = 1;
+    const IOPOL_MATERIALIZE_DATALESS_FILES_OFF: libc::c_int = 1;
+    // SAFETY: takes three numbers and changes only this thread, which ends after the question.
+    unsafe {
+        setiopolicy_np(
+            IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES,
+            IOPOL_SCOPE_THREAD,
+            IOPOL_MATERIALIZE_DATALESS_FILES_OFF,
+        )
+    };
 }
 
 #[cfg(not(test))]
