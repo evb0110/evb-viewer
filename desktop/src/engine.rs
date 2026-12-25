@@ -1129,7 +1129,7 @@ impl ViewProcess {
     pub fn fail(mut self, error: &Error) {
         let error = error.clone();
         let exited = error.code == "exited";
-        let end = move || {
+        let mut end = move || {
             self.engine.report_failure("view", &error);
             let _ = self.engine.kill();
         };
