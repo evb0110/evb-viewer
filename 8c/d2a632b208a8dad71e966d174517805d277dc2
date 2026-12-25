@@ -1,0 +1,83 @@
+desktop/src/shell/commands.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 249-250
+desktop/src/viewport/editor.rs
+  s_b6831f39ed218e::t_c71568811a629d 1794-1797
+  s_b6831f39ed218e::t_e7668d91b37d45 386-388,399,402,1788-1793,1798-1803
+packages/i18n-app/messages/de.ts
+  s_b6831f39ed218e::t_c71568811a629d 2599,2601-2602,2605,2607-2608,2611,2646-2651,2742-2743
+desktop/src/viewport/controls/equalize.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 598-600
+desktop/src/engine.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 88-89
+packages/i18n-app/messages/fr.ts
+  s_b6831f39ed218e::t_c71568811a629d 2594-2596,2599-2601,2604,2636-2640,2724-2725
+desktop/src/viewport/controls/view.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 2607
+desktop/src/shell/menus.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 228,230,828-830
+desktop/src/workspace/document_protected.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 56-65,92-94,97-98,179,182-183
+  s_b6831f39ed218e::t_c71568811a629d 181
+desktop/src/store/tests.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 220-253
+desktop/src/shell/catalog.rs
+  s_b6831f39ed218e::t_c71568811a629d 92-96
+  s_b6831f39ed218e::t_e7668d91b37d45 46-47,66,91,97,117-142,187,654,699-702
+packages/i18n-app/messages/es.ts
+  s_b6831f39ed218e::t_c71568811a629d 2564-2566,2569-2571,2574,2605-2608,2691-2692
+packages/i18n-app/messages/nl.ts
+  s_b6831f39ed218e::t_c71568811a629d 2576-2578,2581-2583,2586,2619-2623,2707-2708
+desktop/src/viewport/agent/jobs.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 1025,1032,1035-1047,1056-1067
+packages/i18n-app/messages/ptBr.ts
+  s_b6831f39ed218e::t_c71568811a629d 2576-2578,2581-2583,2586,2619-2622,2704-2705
+desktop/src/store/directory.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 565,2224,2227-2229
+packages/i18n-app/messages/it.ts
+  s_b6831f39ed218e::t_c71568811a629d 2570-2572,2575-2577,2580,2612-2615,2698-2699
+desktop/src/viewport/find.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 699-715,1577-1588,1591-1593
+desktop/src/store/mod.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 44,46-48,91-94
+packages/i18n-app/messages/en.ts
+  s_b6831f39ed218e::t_c71568811a629d 2536-2538,2541-2543,2546,2572-2575,2655-2656
+packages/i18n-app/messages/ru.ts
+  s_b6831f39ed218e::t_c71568811a629d 2633-2635,2638-2640,2643,2672-2675,2758-2759
+packages/i18n-app/messages/pt.ts
+  s_b6831f39ed218e::t_c71568811a629d 2581-2583,2586-2588,2591,2623-2626,2710-2711
+desktop/src/pilot_edit.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 592,3389,3392,3751,3755,3759,3778
+  s_b6831f39ed218e::t_c71568811a629d 3400,3767,3771,3775-3777
+desktop/src/viewport/editor/save_tests.rs
+  s_b6831f39ed218e::t_c71568811a629d 318-371,379,388,2918
+desktop/src/viewport/tab.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 1578
+desktop/src/viewport/controls.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 913
+desktop/src/pilot_edit/page_process_tests.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 774-800
+desktop/src/viewport/pages.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 403,1115-1130,1136-1137
+  s_b6831f39ed218e::t_c71568811a629d 400-402,1131-1135
+desktop/src/pilot_edit/tests.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 46-54
+desktop/src/pilot_edit/pages.rs
+  s_b6831f39ed218e::t_e7668d91b37d45 313-314,316
+  s_b6831f39ed218e::t_c71568811a629d 315
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "8cd2a632b208a8dad71e966d174517805d277dc2",
+  "prompts": {},
+  "sessions": {
+    "s_b6831f39ed218e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b8bd2e03-015d-45d8-a30b-867ffe64bf4c",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
