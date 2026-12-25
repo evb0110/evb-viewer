@@ -1,0 +1,9 @@
+docs/gpui-migration.md
+  ai_agent 1951
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "7e81dde06e36ef1977998aeb1567d0ce46b206f9",
+  "prompts": {}
+}
