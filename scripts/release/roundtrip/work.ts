@@ -13,6 +13,7 @@ export const workScenarioSchema = v.picklist([
     'draft-text-box-crash',
     'draft-metadata-crash',
     'draft-saved-crash',
+    'draft-saved-label-crash',
     'draft-page-change-crash',
     'draft-recognized-crash',
 ]);
@@ -33,6 +34,11 @@ interface IWork {
     readonly editing?: true;
     /** What becomes of the saved notes, by their order in `SAVED`. Kept as they are when absent. */
     readonly saved?: readonly [string, null];
+    /**
+     * The saved label got the accepted text; then its editor was opened again for another text, size and colour, and is
+     * still open when the app dies.
+     */
+    readonly label?: { readonly accepted: string; readonly text: string; readonly fontSize: number; readonly color: string };
     readonly metadata?: {
         readonly bookmarks: readonly unknown[];
         readonly pageLabels: readonly unknown[];
@@ -62,13 +68,30 @@ function savedNote(id: string, pdfRef: string, contents: string, left: number) {
         open: false,
     } as const;
 }
+export const SAVED_LABEL = {
+    kind: 'text-box',
+    identity: { id: 'saved-label', pdfRef: '16 0 R' },
+    pageIndex: 1,
+    revision: 0,
+    persistedRevision: 0,
+    deleted: false,
+    createdAt: null,
+    modifiedAt: null,
+    author,
+    text: 'Saved label',
+    rect: { left: 0.1, top: 0.7, width: 0.4, height: 0.05 },
+    rotation: 0,
+    fontSize: 14,
+    color: '#111827',
+} as const;
 /**
- * What each app's read of the document reports. The bytes are opaque here, so the notes stand in for that read; every
- * replay goes over them.
+ * What each app's read of the document reports. The bytes are opaque here, so these annotations stand in for that
+ * read; every replay goes over them.
  */
 export const SAVED = [
     savedNote('saved-note-one', '12 0 R', 'Saved before', 0.7),
     savedNote('saved-note-two', '14 0 R', 'Saved as well', 0.8),
+    SAVED_LABEL,
 ] as const;
 
 const PICTURE = {
@@ -260,6 +283,10 @@ export const WORK = {
         },
     },
     'draft-saved-crash': { added: [], saved: ['Changed after the last save', null] },
+    'draft-saved-label-crash': {
+        added: [],
+        label: { accepted: 'Accepted first', text: 'Then typed again', fontSize: 19, color: '#dc2626' },
+    },
     'draft-page-change-crash': { added: [INK, highlight('')], saved: ['Changed after the pages', null], rewrite: 'before' },
     'draft-recognized-crash': { added: [INK, highlight('')], rewrite: 'recognized' },
 } as const satisfies Readonly<Record<TWorkScenario, IWork>>;
@@ -286,10 +313,15 @@ function says(expected: unknown, actual: unknown): boolean {
 
 /** The reader's app shows every annotation once, as the user left it, with the text typed into an open editor. */
 export function checkWork(name: TWorkScenario, observed: TObservedWork | null) {
-    const { added, saved, metadata } = workOf(name);
+    const { added, saved, label, metadata } = workOf(name);
     assert.ok(observed, 'The unsaved work was not replayed');
     assert.equal(observed.lostEditors, 0, 'Lost the text of an open editor');
-    const kept = SAVED.flatMap((note, index) => {
+    const kept = SAVED.flatMap<IWorkAnnotation>((note, index) => {
+        if (note.kind === 'text-box') {
+            const { kind, pageIndex, rect, rotation, text, fontSize, color } = note;
+            const shown = label ? { text: label.text, fontSize: label.fontSize, color: label.color } : { text, fontSize, color };
+            return [{ kind, pageIndex, author, rect, rotation, ...shown }];
+        }
         const contents = saved ? (saved[index] ?? null) : note.contents;
         const { kind, pageIndex, position, color } = note;
         return contents === null ? [] : [{ kind, pageIndex, author, position, color, contents }];

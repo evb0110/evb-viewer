@@ -31,8 +31,19 @@ pub(super) struct Work {
     editing: bool,
     #[serde(default)]
     saved: Vec<Option<String>>,
+    label: Option<Label>,
     metadata: Option<Parts>,
     rewrite: Option<Rewrite>,
+}
+
+/// The accepted text of the saved label, and what its editor holds after it was opened again.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Label {
+    accepted: String,
+    text: String,
+    font_size: Value,
+    color: Value,
 }
 
 #[derive(Deserialize)]
@@ -239,6 +250,18 @@ pub(super) fn record(
         }
     }
     let mut notes = NoteDrafts::new();
+    if let Some(label) = &work.label {
+        let saved = edits.live().find(|e| e.kind == Kind::TextBox).unwrap();
+        let id = saved.identity.id.clone();
+        let mut patch = Map::new();
+        patch.insert("text".into(), json!(label.accepted));
+        edits.update(&id, patch).unwrap();
+        let mut draft = NoteDraft::editing(edits.get(&id).unwrap()).unwrap();
+        draft.text = label.text.clone();
+        draft.restyle_label("fontSize", label.font_size.clone());
+        draft.restyle_label("color", label.color.clone());
+        notes.insert(TAB.into(), draft);
+    }
     for (index, added) in work.added.iter().enumerate() {
         let typing = work.editing && index + 1 == work.added.len();
         if let Some(draft) = add(&mut edits, added, typing) {

@@ -8,7 +8,7 @@ import { RESULT_PREFIX } from '@scripts/release/roundtrip/contract';
 import { bytesOf, DRAFT } from '@scripts/release/roundtrip/payloads';
 import { childSandbox } from '@scripts/release/roundtrip/sandbox';
 import { isWorkScenario, scenarioSchema, type TScenario } from '@scripts/release/roundtrip/scenarios';
-import { SAVED, workOf, type TWorkScenario } from '@scripts/release/roundtrip/work';
+import { SAVED, SAVED_LABEL, workOf, type TWorkScenario } from '@scripts/release/roundtrip/work';
 import {
     AnnotationStore,
     captureCanonicalAnnotationRecovery,
@@ -35,7 +35,7 @@ function crash(): Promise<never> {
 
 /** Work as the released app records it while the user is still in the document. */
 function recordWork(name: TWorkScenario, revision: string) {
-    const { added, editing, saved, metadata } = workOf(name);
+    const { added, editing, saved, label, metadata } = workOf(name);
     const annotations = new AnnotationStore();
     annotations.replaceFromDocument(SAVED, [], undefined, [], [], false, revision);
     saved?.forEach((contents, index) => {
@@ -91,6 +91,14 @@ function recordWork(name: TWorkScenario, revision: string) {
             });
         }
     });
+    if (label) {
+        const { id } = SAVED_LABEL.identity;
+        const { accepted, text, ...style } = label;
+        annotations.updateTextBox(id, { text: accepted });
+        // The released app commits a colour or a size at once, also while the editor is open.
+        annotations.updateTextBox(id, style);
+        drafts.push({ annotationId: id, kind: 'text-box', canonicalRevision: annotations.get(id)!.revision, text, generation: 1 });
+    }
     const part = { revision: 1, dirty: true };
     return {
         ...captureCanonicalAnnotationRecovery(annotations, drafts),

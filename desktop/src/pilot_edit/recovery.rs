@@ -22,6 +22,9 @@ const MAX_SAFE: u64 = (1 << 53) - 1;
 const MAX_TEXT: usize = 1_000_000;
 /// On a changed saved label's identity: the colour and size its open editor proposes.
 const DRAFT_STYLE: &str = "draftStyle";
+/// On the same identity: what `DRAFT_STYLE` replaced. The predecessor commits a colour or a size at once
+/// and reads them on the entity, among its changed fields, so the proposal stands there for it.
+const DRAFT_COMMITTED: &str = "draftCommitted";
 /// A native editor whose original annotation has been removed.
 const DRAFT_DETACHED: &str = "draftDetached";
 /// On a text box's identity: where its open editor was placed, while the text still sizes the box.
@@ -343,11 +346,38 @@ struct Payload {
     metadata: MetadataRecovery,
 }
 
+/// Takes the fields only an open editor proposes back out of an entity's changed ones.
+fn withdraw(changed: &mut BTreeMap<String, Vec<String>>, id: &str, names: &[&str]) -> Option<()> {
+    if names.is_empty() {
+        return Some(());
+    }
+    let fields = changed.get_mut(id)?;
+    fields.retain(|name| !names.contains(&name.as_str()));
+    if fields.is_empty() {
+        changed.remove(id);
+    }
+    Some(())
+}
+
 impl Payload {
-    /// Takes the editors `DRAFT_EDITOR` holds back out of their entities.
+    /// Takes the editors `DRAFT_EDITOR` holds, and the style `DRAFT_COMMITTED` stands aside for, back
+    /// out of their entities.
     fn unfold_editors(&mut self, value: &Value) -> Option<()> {
         for entity in &mut self.entities {
             let id = &entity.identity.id;
+            if let Some(committed) = marker(value, id, DRAFT_COMMITTED) {
+                let fields = committed.get("fields")?.as_object()?;
+                if fields.keys().any(|key| key != "color" && key != "fontSize") {
+                    return None;
+                }
+                let named = committed.get("changes")?.as_array()?;
+                let named = named
+                    .iter()
+                    .map(Value::as_str)
+                    .collect::<Option<Vec<_>>>()?;
+                withdraw(&mut self.changed_fields, id, &named)?;
+                entity.fields.extend(fields.clone());
+            }
             let Some(folded) = marker(value, id, DRAFT_EDITOR) else {
                 continue;
             };
@@ -357,11 +387,7 @@ impl Payload {
             }
             if let Some(committed) = folded.get("contents") {
                 if folded.get("changes") == Some(&Value::Bool(true)) {
-                    let fields = self.changed_fields.get_mut(id)?;
-                    fields.retain(|name| name != "contents");
-                    if fields.is_empty() {
-                        self.changed_fields.remove(id);
-                    }
+                    withdraw(&mut self.changed_fields, id, &["contents"])?;
                 }
                 entity.fields.insert("contents".into(), committed.clone());
             }
@@ -529,29 +555,48 @@ pub(super) fn encode(
                 .expect("the detached editor has an entity");
             recorded["identity"][DRAFT_DETACHED] = json!(true);
             recorded["identity"][DRAFT_STYLE] = json!(style);
-        } else if !changes.contains_key(&id) {
-            // The working bytes hold any committed style. The v3 entity
-            // can carry the proposal, including for older readers; record
-            // the explicit style patch on identity so recovery does not
+        } else if held.is_none() {
+            // A new editor has nothing earlier to go back to.
+            entity.fields.extend(style);
+            changes.insert(id, json!(entity.changed_since(None)));
+            entities.push(json!(entity));
+        } else {
+            let written = !changes.contains_key(&id);
+            if written {
+                entities.push(json!(entity));
+            }
+            let recorded = entities
+                .iter_mut()
+                .find(|e| e["identity"]["id"] == id)
+                .expect("the reopened editor has an entity");
+            // An empty patch still says that the reader proposed nothing: recovery then does not
             // replay unchanged fields like a rounded fontSize.
-            entity.fields.extend(style.clone());
-            if held.is_none() {
-                changes.insert(id, json!(entity.changed_since(None)));
+            if entity.identity.pdf_ref.is_some() && (written || !style.is_empty()) {
+                recorded["identity"][DRAFT_STYLE] = json!(style);
             }
-            let mut value = json!(entity);
-            if entity.identity.pdf_ref.is_some() {
-                value["identity"][DRAFT_STYLE] = json!(style);
-            }
-            entities.push(value);
-        } else if !style.is_empty() {
-            // Keep the first edit intact for Cancel and Undo. N5 already
-            // rejected this pair for a newly created label, but requires
-            // exactly the old editor keys for a PDF-backed one. Every
-            // reader skips an identity key it does not know.
-            if entity.identity.pdf_ref.is_none() {
-                draft["style"] = json!(style);
-            } else if let Some(entity) = entities.iter_mut().find(|e| e["identity"]["id"] == id) {
-                entity["identity"][DRAFT_STYLE] = json!(style);
+            if !style.is_empty() {
+                let fields = changes
+                    .entry(id)
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                    .expect("changed fields are a list");
+                let mut named = Vec::new();
+                let mut committed = Map::new();
+                for (key, value) in &style {
+                    let earlier = std::mem::replace(&mut recorded[key.as_str()], value.clone());
+                    committed.insert(key.clone(), earlier);
+                    if !fields.iter().any(|name| name == key.as_str()) {
+                        fields.push(json!(key));
+                        named.push(key.clone());
+                    }
+                }
+                recorded["identity"][DRAFT_COMMITTED] =
+                    json!({"fields": committed, "changes": named});
+                // Earlier builds read the patch of a new label in its editor, and refuse any
+                // editor key beyond the old ones on a PDF-backed label.
+                if entity.identity.pdf_ref.is_none() {
+                    draft["style"] = json!(style);
+                }
             }
         }
         if let Some(placed) = note.grows
@@ -636,6 +681,10 @@ fn finite(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64).filter(|n| n.is_finite())
 }
 
+fn font_size(value: Option<&Value>) -> bool {
+    finite(value).is_some_and(|n| n > 0.)
+}
+
 fn rect(value: Option<&Value>) -> Option<Rect> {
     serde_json::from_value(value?.clone())
         .ok()
@@ -681,7 +730,7 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
             };
             let fits = |marker: Rect| marker.valid_label(page, rotation as u16);
             text("text").is_some()
-                && finite(fields.get("fontSize")).is_some_and(|n| n > 0.)
+                && font_size(fields.get("fontSize"))
                 && hex(fields.get("color"))
                 && super::kinds::bounds(entity).is_some_and(fits)
         }
@@ -997,24 +1046,27 @@ pub(crate) fn decode(
             // Only fields the reader actually changed join the style patch; older Next
             // drafts without `DRAFT_STYLE` still fall back to the entity's fields,
             // while Electron drafts never place style proposals there.
+            let saved = entity.identity.pdf_ref.is_some();
             let explicit = editing(DRAFT_STYLE).and_then(Value::as_object);
-            for (key, valid, fallback) in [
-                ("color", hex(entity.fields.get("color")), Value::Null),
+            for (key, usable, fallback) in [
+                ("color", hex as fn(Option<&Value>) -> bool, Value::Null),
                 (
                     "fontSize",
-                    finite(entity.fields.get("fontSize")).is_some_and(|n| n > 0.),
+                    font_size as fn(Option<&Value>) -> bool,
                     json!(14.),
                 ),
             ] {
+                let valid = usable(entity.fields.get(key));
+                if let Some(patch) = explicit {
+                    if let Some(value) = patch.get(key).filter(|&v| saved && usable(Some(v))) {
+                        style.insert(key.into(), value.clone());
+                    }
+                } else if saved && native && valid {
+                    style.insert(key.into(), entity.fields[key].clone());
+                    fallback_style_keys.insert(key.to_owned());
+                }
                 if !valid {
                     entity.fields.insert(key.into(), fallback);
-                } else if entity.identity.pdf_ref.is_some()
-                    && explicit.map_or(native, |patch| patch.contains_key(key))
-                {
-                    style.insert(key.into(), entity.fields[key].clone());
-                    if explicit.is_none() {
-                        fallback_style_keys.insert(key.to_owned());
-                    }
                 }
             }
         }
@@ -1082,7 +1134,7 @@ pub(crate) fn decode(
             if rgb(patch.get("color")).is_some() {
                 style.insert("color".into(), patch["color"].clone());
             }
-            if finite(patch.get("fontSize")).is_some_and(|n| n > 0.) {
+            if font_size(patch.get("fontSize")) {
                 style.insert("fontSize".into(), patch["fontSize"].clone());
             }
         }

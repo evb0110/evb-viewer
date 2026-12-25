@@ -119,9 +119,15 @@ describe('private legacy recovery', () => {
     it('keeps the unsaved work of the released app through a crash and a second start', async () => {
         const { runs } = await runRoundtrip({
             workDir: join(root, 'work'),
-            scenarios: ['draft-comment-crash', 'draft-saved-crash', 'draft-metadata-crash', 'draft-page-change-crash'],
+            scenarios: [
+                'draft-comment-crash',
+                'draft-saved-crash',
+                'draft-saved-label-crash',
+                'draft-metadata-crash',
+                'draft-page-change-crash',
+            ],
         });
-        expect(runs).toHaveLength(4);
+        expect(runs).toHaveLength(5);
         for (const run of runs) {
             expect(run).toMatchObject({ status: 'pass', reread: { documents: [{ dirty: true, work: { lostEditors: 0 } }] } });
         }

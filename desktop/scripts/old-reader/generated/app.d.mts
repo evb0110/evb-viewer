@@ -69,6 +69,7 @@ export declare class AnnotationStore {
     createPlacedImage(entity: IAnnotation): IAnnotation;
     createShape(entity: IAnnotation): IAnnotation;
     setNoteText(id: string, text: string): unknown;
+    updateTextBox(id: string, patch: { text?: string; fontSize?: number; color?: string }): unknown;
     delete(id: string): unknown;
     get(id: string): IAnnotation | null;
     list(): readonly IAnnotation[];
