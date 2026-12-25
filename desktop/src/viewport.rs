@@ -23,7 +23,6 @@ mod controls;
 mod editor;
 mod export;
 mod figures;
-#[cfg(test)]
 pub(crate) use figures::read_saved as read_saved_picture;
 mod find;
 mod health;
