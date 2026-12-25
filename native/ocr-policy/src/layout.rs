@@ -311,6 +311,13 @@ impl<'a> Layout<'a> {
                     (g.y_top as f64) * self.height < bottom && g.y_bottom as f64 * self.height > top
                 })
                 .map(|g| g.x as f64 * self.width)
+                // Beside a small table or a row of authors a gutter does not part the columns:
+                // elsewhere their text runs across it.
+                .filter(|x| {
+                    !columns.iter().any(|(b, block)| {
+                        block.lines.len() > 2 && b[0] < x - slack && b[2] > x + slack
+                    })
+                })
                 .collect();
             let column = |b: Rect| {
                 let passed = |&&x: &&f64| {
