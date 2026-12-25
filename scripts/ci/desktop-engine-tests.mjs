@@ -6,6 +6,8 @@
  *
  *   node scripts/ci/desktop-engine-tests.mjs --tests <test program> --engine <evb-engine> [--tessdata <folder>]
  *
+ * The scan fixtures need the `fixture-codec` example of evb-raster-io.
+ *
  * Every ignored test of the program runs, except the ones named below. A new
  * one therefore runs without an entry here, and must not need private files.
  */
@@ -26,6 +28,7 @@ const LETTER = Object.freeze({ width: 612, height: 792 });
 /** Ignored tests that are not tests of the app against the engine. */
 export const NOT_ENGINE_TESTS = Object.freeze({
     'application::instance::predecessor::': 'the child half of the live owner test',
+    'roundtrip::adapter': 'the child half of scripts/release/roundtrip',
     'store::tests::foreign::measure_a_large_save': 'a measurement by hand',
     'ocr::models::tests::pinned_models_download_from_evb_ocr_models': 'downloads every model',
     'ocr::models::tests::ocr_p10_repair_real_pinned_model_and_recognize_generated_pdf': 'needs a chosen engine, model and file',
@@ -100,7 +103,7 @@ export function writePdf(pages) {
             jpeg
                 ? stream(
                       `/Type /XObject /Subtype /Image /Width ${String(jpeg.width)} /Height ${String(jpeg.height)} ` +
-                          '/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode',
+                          '/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode',
                       jpeg.bytes,
                   )
                 : Buffer.from('null'),
@@ -133,7 +136,7 @@ async function scannedPage(folder, lines) {
     const typed = path.join(folder, 'typed.pdf');
     writeFileSync(typed, writePdf([{ ...LETTER, lines }]));
     // 612 by 792 points at 200 dots per inch.
-    await execFileAsync('pdftoppm', ['-r', '200', '-gray', '-jpeg', '-singlefile', typed, path.join(folder, 'typed')]);
+    await execFileAsync('pdftoppm', ['-r', '200', '-jpeg', '-singlefile', typed, path.join(folder, 'typed')]);
     const bytes = readFileSync(path.join(folder, 'typed.jpg'));
     return { ...LETTER, jpeg: { bytes, width: 1700, height: 2200 } };
 }
@@ -155,16 +158,20 @@ async function writeOcrFixtures(folder, tessdata) {
     }
     if (tessdata) {
         mkdirSync(path.join(folder, 'tessdata'));
-        copyFileSync(path.join(tessdata, 'eng.traineddata'), path.join(folder, 'tessdata/eng.traineddata'));
+        // The app would download the two that help English, so a test never needs the network.
+        for (const model of ['eng', 'fra', 'ita_old']) {
+            copyFileSync(path.join(tessdata, `${model}.traineddata`), path.join(folder, `tessdata/${model}.traineddata`));
+        }
     }
 }
 
 /** @param {string} folder */
-function writeScanFixtures(folder) {
+async function writeScanFixtures(folder) {
     mkdirSync(folder, { recursive: true });
     const scans = path.join(REPO_ROOT, 'tests/fixtures/electron/scans');
     copyFileSync(path.join(scans, 'reckendorf-1895-scan-1-page.pdf'), path.join(folder, 'one-page.pdf'));
     copyFileSync(path.join(scans, 'reckendorf-1895-scan-2-pages.pdf'), path.join(folder, 'two-pages.pdf'));
+    await execFileAsync(process.execPath, [path.join(REPO_ROOT, 'desktop/scripts/make-scan-witnesses.mjs'), folder]);
 }
 
 /** @param {{tests: string, engine: string, tessdata?: string}} options */
@@ -179,7 +186,7 @@ async function main(options) {
         chmodSync(path.join(root, 'bin/evb-engine'), 0o755);
         const fixtures = path.join(root, 'fixtures');
         await writeOcrFixtures(path.join(fixtures, 'ocr'), options.tessdata);
-        writeScanFixtures(path.join(fixtures, 'scan'));
+        await writeScanFixtures(path.join(fixtures, 'scan'));
 
         const listing = await execFileAsync(program, ['--ignored', '--list'], { maxBuffer: 16 * 1024 * 1024 });
         const queue = selectEngineTests(listing.stdout);
@@ -192,6 +199,7 @@ async function main(options) {
                 const work = path.join(root, `work-${String(number)}`);
                 cpSync(fixtures, work, { recursive: true });
                 mkdirSync(path.join(work, 'pages'));
+                mkdirSync(path.join(work, 'edits'));
                 mkdirSync(path.join(work, 'temporary'));
                 const started = Date.now();
                 const { output, error } = await execFileAsync(program, [test, '--exact', '--ignored', '--nocapture'], {
@@ -202,6 +210,7 @@ async function main(options) {
                     env: {
                         ...process.env,
                         EVB_PAGES_CHECK_DIR: path.join(work, 'pages'),
+                        PILOT_EDIT_DIR: path.join(work, 'edits'),
                         EVB_NEXT_STORE_DIR: path.join(work, 'store'),
                         EVB_OCR_CHECK_DIR: path.join(work, 'ocr'),
                         EVB_SCAN_CHECK_DIR: path.join(work, 'scan'),
