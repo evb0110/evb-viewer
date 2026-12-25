@@ -19,15 +19,15 @@ use super::shipped;
 use super::sys::{WindowsPlatform, is_running};
 use super::{
     AuthenticodeVerifier, InstallerExit, LAUNCHER_EXECUTABLE, NEXT_KEY, Platform, STABLE_KEY,
-    Timeouts, rights, setup_problem,
+    Scope, Timeouts, rights, setup_problem,
 };
-use crate::successor::{NEXT_CACHES, Native, NextApp, Place};
+use crate::successor::{NEXT_CACHES, Native, NextApp, Open, Place};
 use crate::{
     Blocked, Identity, Problem, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage,
 };
 
 /// `None` only if there is no such value.
-fn registry_value(root: HKEY, key: &str, value: &str) -> io::Result<Option<String>> {
+pub(super) fn registry_value(root: HKEY, key: &str, value: &str) -> io::Result<Option<String>> {
     let wide = |text: &str| -> Vec<u16> { OsStr::new(text).encode_wide().chain([0]).collect() };
     let (key, value) = (wide(key), wide(value));
     let mut buffer = vec![0u16; 4096];
@@ -56,15 +56,37 @@ fn registry_value(root: HKEY, key: &str, value: &str) -> io::Result<Option<Strin
         .map_err(io::Error::other)
 }
 
-pub(super) fn registry_text(root: HKEY, key: &str, value: &str) -> Option<String> {
+fn registry_text(root: HKEY, key: &str, value: &str) -> Option<String> {
     let text = registry_value(root, key, value).ok()??;
     (!text.is_empty()).then_some(text)
 }
 
-fn installed(root: HKEY, key: &str, identity: Identity) -> Option<PathBuf> {
-    let dir = registry_text(root, &format!(r"Software\{key}"), "InstallLocation")?;
-    let app = PathBuf::from(dir).join(identity.windows_executable());
-    (app.is_absolute() && app.is_file()).then_some(app)
+/// The EVB Viewer that the setup recorded in `root`, if it is still there.
+fn installed(root: HKEY) -> io::Result<Option<PathBuf>> {
+    let dir = registry_value(root, &format!(r"Software\{STABLE_KEY}"), "InstallLocation")?;
+    Ok(dir
+        .map(|dir| PathBuf::from(dir).join(Identity::Stable.windows_executable()))
+        .filter(|app| app.is_absolute() && app.is_file()))
+}
+
+/// The EVB Viewer that the setup is to replace. This user's own comes first,
+/// and a first installation is for this user too.
+fn scope() -> Result<Scope, Blocked> {
+    let there = |root| {
+        installed(root).map(|app| app.is_some()).map_err(|error| {
+            Blocked::new(
+                Problem::ByHand,
+                format!("reading where EVB Viewer is installed: {error}"),
+            )
+        })
+    };
+    Ok(
+        if !there(HKEY_CURRENT_USER)? && there(HKEY_LOCAL_MACHINE)? {
+            Scope::AllUsers
+        } else {
+            Scope::ThisUser
+        },
+    )
 }
 
 /// The setup records the version after it has replaced the files.
@@ -113,7 +135,7 @@ impl Place for Successor {
             .into_iter()
             .filter_map(|root| {
                 Some(Native {
-                    app: installed(root, STABLE_KEY, Identity::Stable)?,
+                    app: installed(root).ok()??,
                     version: version(root, STABLE_KEY),
                 })
             })
@@ -128,14 +150,34 @@ impl Place for Successor {
 
     /// The setup replaces an EVB Viewer for all users where it is.
     fn obstacle(&self) -> Option<Blocked> {
-        installed(HKEY_LOCAL_MACHINE, STABLE_KEY, Identity::Stable)?;
-        rights::refused()
+        match scope() {
+            Ok(Scope::ThisUser) => None,
+            Ok(Scope::AllUsers) => rights::refused(),
+            Err(blocked) => Some(blocked),
+        }
     }
 
-    fn install(&self, stage: &VerifiedStage, policy: &PublisherPolicy) -> Result<PathBuf, Blocked> {
+    /// The setup deletes the previous version itself, so nothing is kept here,
+    /// the same as in an update of EVB Viewer.
+    fn install(
+        &self,
+        stage: VerifiedStage,
+        _: Option<&str>,
+        policy: &PublisherPolicy,
+        proceed: &dyn Fn() -> bool,
+    ) -> Result<Open, Blocked> {
+        let scope = scope()?;
+        if !proceed() {
+            return Err("the move was cancelled".into());
+        }
         // Without a folder the setup takes the one EVB Viewer already has, or
         // its default.
-        let arguments = ["--updated".to_owned(), "/S".to_owned(), String::new()];
+        let arguments = [
+            "--updated".to_owned(),
+            scope.argument().to_owned(),
+            "/S".to_owned(),
+            String::new(),
+        ];
         let exit = WindowsPlatform
             .run_installer(
                 stage.artifact_path(),
@@ -159,19 +201,31 @@ impl Place for Successor {
         }
         let app = self
             .native()
-            .ok_or("the setup finished but EVB Viewer is not there")?
+            .filter(|native| native.version.as_ref().is_some_and(|v| v >= stage.tag()))
+            .ok_or_else(|| {
+                format!(
+                    "the setup finished but EVB Viewer {} is not there",
+                    stage.tag().version()
+                )
+            })?
             .app;
         if let PublisherPolicy::WindowsAuthenticode { publisher } = policy {
             WindowsPlatform.verify_publisher(&app, publisher)?;
         }
-        Ok(app)
+        Ok(Box::new(move || {
+            start(&app).map_err(|reason| Blocked::new(Problem::DidNotStart, reason))
+        }))
     }
 
     fn launch(&self, app: &Path) -> Result<(), String> {
-        WindowsPlatform
-            .launch_app(app)
-            .map_err(|error| error.to_string())
+        start(app)
     }
+}
+
+fn start(app: &Path) -> Result<(), String> {
+    WindowsPlatform
+        .launch_app(app)
+        .map_err(|error| error.to_string())
 }
 
 /// The uninstaller of every Next release deletes the program folder with all

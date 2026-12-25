@@ -79,12 +79,8 @@ impl Installer for Mac {
     }
 
     fn obstacle(&self, _: &ReleaseTag) -> Option<Blocked> {
-        // The own copy is only made with the update, and nothing is in its way
-        // that could be told before.
-        if self.own_copy.is_some() {
-            return None;
-        }
-        macos::obstacle(self.verifier.installed(), &self.dir)
+        let target = self.own_copy.as_deref();
+        macos::obstacle(target.unwrap_or(self.verifier.installed()), &self.dir)
     }
 
     fn for_this_user(&self) -> Option<Arc<dyn Installer>> {
@@ -117,7 +113,7 @@ impl Installer for Mac {
     }
 
     /// Both copies share the profile, so the other one starts after the quit.
-    fn start(&self, app: &Path) -> Result<Release, Blocked> {
+    fn start(&self, app: &Path, _: &Attempt) -> Result<Release, Blocked> {
         let app = app.to_owned();
         Ok(Box::new(move || {
             macos::open_after_exit(&app)
@@ -161,7 +157,7 @@ impl Installer for Mac {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-        _: &dyn Fn() -> bool,
+        _: &Attempt,
     ) -> Result<Release, Blocked> {
         let running = self.verifier.installed();
         let placed = self

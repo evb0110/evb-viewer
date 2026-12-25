@@ -5,7 +5,7 @@
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use evb_updater::health::{
     CandidateStatus, HealthError, HealthStore, INSTALL_HANDOFF_GRACE_MS, LaunchReport,
@@ -168,6 +168,77 @@ type Release = Box<dyn FnOnce() -> Result<(), Blocked> + Send>;
 /// mean that the replaced version is still kept.
 pub type Confirmation = Box<dyn Fn() -> Result<Option<PreviousHandoff>, String> + Send>;
 
+/// One attempt to install, as its worker sees it. Cancel and the first step that
+/// cannot be taken back exclude each other: whichever comes first wins. Most
+/// installers have no such step before [`Release`], which the owner calls.
+#[derive(Clone)]
+struct Attempt {
+    live: Weak<()>,
+    gate: Arc<Gate>,
+}
+
+#[derive(Default)]
+struct Gate {
+    state: Mutex<Passage>,
+    /// Cancel has just appeared or gone.
+    changed: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Passage {
+    #[default]
+    Open,
+    Passed,
+    Cancelled,
+}
+
+impl Gate {
+    fn state(&self) -> Passage {
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn turn(&self, from: Passage, to: Passage) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let turned = *state == from;
+        if turned {
+            *state = to;
+        }
+        turned
+    }
+
+    fn tell(&self) {
+        if let Some(changed) = self.changed.get() {
+            changed();
+        }
+    }
+}
+
+impl Attempt {
+    fn cancelled(&self) -> bool {
+        self.live.strong_count() == 0 || self.gate.state() == Passage::Cancelled
+    }
+
+    /// Asked before a step that cannot be taken back. After `true` there is no
+    /// Cancel, after `false` the step must not happen.
+    #[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+    fn proceed(&self) -> bool {
+        if self.live.strong_count() == 0 {
+            return false;
+        }
+        if self.gate.turn(Passage::Open, Passage::Passed) {
+            self.gate.tell();
+        }
+        self.gate.state() == Passage::Passed
+    }
+
+    /// That step came to nothing, and what follows can be cancelled again.
+    fn reopen(&self) {
+        if self.gate.turn(Passage::Passed, Passage::Open) {
+            self.gate.tell();
+        }
+    }
+}
+
 trait Installer: Send + Sync {
     fn dir(&self) -> &Path;
     fn verifier(&self) -> &dyn PublisherVerifier;
@@ -201,7 +272,7 @@ trait Installer: Send + Sync {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-        cancelled: &dyn Fn() -> bool,
+        attempt: &Attempt,
     ) -> Result<Release, Blocked>;
     /// An app that is installed already and no older than `tag`, so that nothing
     /// has to be downloaded.
@@ -209,7 +280,7 @@ trait Installer: Send + Sync {
         None
     }
     /// Starts such an app and waits until it really runs.
-    fn start(&self, _: &Path) -> Result<Release, Blocked> {
+    fn start(&self, _: &Path, _: &Attempt) -> Result<Release, Blocked> {
         Err("this app only starts itself".into())
     }
     /// Whether another app has to quit first.
@@ -243,10 +314,16 @@ impl Engine {
             Selection::Available(candidate) => self.installer.obstacle(&candidate.tag),
             _ => None,
         };
-        let own_copy = obstacle
-            .as_ref()
-            .is_some_and(|blocked| blocked.problem == Problem::NeedsAdministrator)
-            && self.installer.for_this_user().is_some();
+        let own_copy = match (&selection, &obstacle) {
+            (Selection::Available(candidate), Some(blocked))
+                if blocked.problem == Problem::NeedsAdministrator =>
+            {
+                self.installer
+                    .for_this_user()
+                    .is_some_and(|own| own.obstacle(&candidate.tag).is_none())
+            }
+            _ => false,
+        };
         Done::Checked(Box::new(selection), obstacle, own_copy)
     }
 }
@@ -298,6 +375,7 @@ pub struct Job {
     attempt: Weak<()>,
     /// Alive until this job has given up everything it holds in staging.
     staging: Option<Arc<()>>,
+    gate: Option<Arc<Gate>>,
     work: Box<dyn FnOnce() -> Result<Done, Refusal> + Send>,
 }
 
@@ -327,6 +405,14 @@ enum Done {
 }
 
 impl Job {
+    /// Calls `changed` on the worker each time [`Updates::can_cancel`] may
+    /// answer otherwise than before.
+    pub fn when_cancel_changes(&self, changed: impl Fn() + Send + Sync + 'static) {
+        if let Some(gate) = &self.gate {
+            let _ = gate.changed.set(Box::new(changed));
+        }
+    }
+
     pub fn run(self) -> Completion {
         let live = || self.attempt.strong_count() != 0;
         let mut result = if live() {
@@ -368,6 +454,8 @@ pub struct Updates {
     /// Tracks a download or recheck until it can no longer hold the staging
     /// lock. Cancelling closes its connections, but the worker ends later.
     staging: Weak<()>,
+    /// Of the running or last attempt to install.
+    gate: Arc<Gate>,
 }
 
 impl Updates {
@@ -420,8 +508,7 @@ impl Updates {
                 self.successor = Some(Engine {
                     updater: Arc::new(updater),
                     installer,
-                    // Whatever version it has, it is newer than this app.
-                    running: ReleaseTag::parse_tag("v0.0.0").expect("a valid tag"),
+                    running: evb_updater::successor::before_any(),
                     channel: Channel::Stable,
                     cohort: None,
                 });
@@ -473,6 +560,7 @@ impl Updates {
                 own_copy: OwnCopy::No,
                 attempt: Arc::new(()),
                 staging: Weak::new(),
+                gate: Arc::default(),
             }))
         };
         let running = match admission {
@@ -579,6 +667,7 @@ impl Updates {
             own_copy: OwnCopy::No,
             attempt: Arc::new(()),
             staging: Weak::new(),
+            gate: Arc::default(),
         }))
     }
 
@@ -685,7 +774,23 @@ impl Updates {
         Some(Job {
             attempt,
             staging: None,
+            gate: None,
             work: Box::new(move || {
+                // A power cut can have ended the move halfway. Until the EVB
+                // Viewer it left is settled there is nothing to offer.
+                let successor = successor.filter(|successor| {
+                    match successor.installer.recover(&successor.running) {
+                        Ok(None) => true,
+                        Ok(_) => {
+                            log::info!("the last move to EVB Viewer is not finished yet");
+                            false
+                        }
+                        Err(error) => {
+                            log::warn!("cannot settle the last move to EVB Viewer: {error}");
+                            false
+                        }
+                    }
+                });
                 if open {
                     let previous = if usable {
                         engine.installer.confirm(&engine.running)
@@ -769,6 +874,7 @@ impl Updates {
         Some(Job {
             attempt: attempt.clone(),
             staging,
+            gate: None,
             work: Box::new(move || {
                 // An earlier update of the own copy can have been interrupted,
                 // and the running app has not looked there.
@@ -990,13 +1096,28 @@ impl Updates {
         self.begin_install()
     }
 
+    /// Whether an install that has begun can still be cancelled.
+    pub fn can_cancel(&self) -> bool {
+        match self.state {
+            State::Preserving(_) | State::Held { .. } => true,
+            State::Rechecking(_) => self.gate.state() == Passage::Open,
+            _ => false,
+        }
+    }
+
+    /// `false` leaves everything as it is: there is nothing to cancel any more.
     pub fn cancel_install(&mut self) -> bool {
         match &self.state {
             State::Preserving(tag) | State::Held { tag, .. } => {
                 self.state = State::Ready(tag.clone())
             }
             // A recheck may have discarded the stage. A fresh check can reuse verified bytes.
-            State::Rechecking(_) => self.state = State::Idle,
+            State::Rechecking(_) => {
+                if !self.gate.turn(Passage::Open, Passage::Cancelled) {
+                    return false;
+                }
+                self.state = State::Idle;
+            }
             _ => return false,
         }
         self.new_attempt();
@@ -1023,11 +1144,17 @@ impl Updates {
             return InstallStep::Held;
         }
         self.state = State::Rechecking(tag.clone());
-        let attempt = ticket.0;
+        self.gate = Arc::default();
+        let gate = self.gate.clone();
+        let attempt = Attempt {
+            live: ticket.0,
+            gate: gate.clone(),
+        };
         let staging = self.enter_staging();
         InstallStep::Recheck(Job {
-            attempt: attempt.clone(),
+            attempt: attempt.live.clone(),
             staging,
+            gate: Some(gate),
             work: Box::new(move || {
                 match engine.installer.occupied() {
                     Ok(false) => {}
@@ -1036,10 +1163,14 @@ impl Updates {
                 }
                 let request = engine.request();
                 if let Some(native) = engine.installer.ready_made(&tag) {
-                    let blocked = match engine.installer.start(&native.app) {
+                    let blocked = match engine.installer.start(&native.app, &attempt) {
                         Ok(release) => return Ok(Done::Prepared(Ok(release))),
                         Err(blocked) => blocked,
                     };
+                    if attempt.cancelled() {
+                        return Ok(Done::Cancelled);
+                    }
+                    attempt.reopen();
                     // It is there and does not run. Install it again, but never an older one
                     // over it: its profile may be newer than that one can read.
                     if native.version != Some(tag.clone()) {
@@ -1062,7 +1193,7 @@ impl Updates {
                         engine.installer.dir(),
                         engine.installer.verifier(),
                         |_| {
-                            if attempt.strong_count() == 0 {
+                            if attempt.cancelled() {
                                 ControlFlow::Break(())
                             } else {
                                 ControlFlow::Continue(())
@@ -1072,6 +1203,10 @@ impl Updates {
                     if let Err(refusal) = staged.map(drop) {
                         return Ok(Done::Kept(refusal));
                     }
+                }
+                // The rights can have changed since the offer.
+                if let Some(blocked) = engine.installer.obstacle(&tag) {
+                    return Ok(Done::Prepared(Err(blocked)));
                 }
                 let stage = match engine.updater.recheck(
                     &request,
@@ -1095,15 +1230,13 @@ impl Updates {
                         "the staged release changed during preservation".into(),
                     ));
                 }
-                if attempt.strong_count() == 0 {
+                if attempt.cancelled() {
                     return Ok(Done::Cancelled);
                 }
                 let prepared =
                     engine
                         .installer
-                        .prepare(stage, request, engine.updater.policy(), &|| {
-                            attempt.strong_count() == 0
-                        });
+                        .prepare(stage, request, engine.updater.policy(), &attempt);
                 // The helper checks the release once more. If that is why it
                 // refused, a check now answers with another selection.
                 if prepared

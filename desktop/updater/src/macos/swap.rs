@@ -20,6 +20,7 @@ unsafe extern "C" {
         options: c_uint,
     ) -> c_int;
     fn access(path: *const c_char, mode: c_int) -> c_int;
+    fn geteuid() -> c_uint;
 }
 
 /// `struct attrlist` of <sys/attr.h>.
@@ -50,7 +51,9 @@ const ATTR_VOL_CAPABILITIES: u32 = 0x0002_0000;
 const VOL_CAPABILITIES_INTERFACES: usize = 1;
 const VOL_CAP_INT_RENAME_SWAP: u32 = 0x0004_0000;
 
+const X_OK: c_int = 1;
 const W_OK: c_int = 1 << 1;
+const R_OK: c_int = 1 << 2;
 
 const RENAME_SWAP: c_uint = 0x0000_0002;
 
@@ -131,9 +134,26 @@ pub(crate) fn sync_exchange(left: &Path, right: &Path) -> Result<(), Error> {
 /// rename, the directory itself for moving it to another parent). Checked
 /// before the app quits; the exchange reports the same errors.
 pub(crate) fn check_writable(path: &Path) -> io::Result<()> {
+    check_access(path, W_OK)
+}
+
+/// Whether this user may list `dir` and make and remove files in it.
+pub(crate) fn check_usable(dir: &Path) -> io::Result<()> {
+    if !fs::metadata(dir)?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    check_access(dir, R_OK | W_OK | X_OK)
+}
+
+pub(crate) fn this_user() -> u32 {
+    // SAFETY: it has no arguments and cannot fail.
+    unsafe { geteuid() }
+}
+
+fn check_access(path: &Path, mode: c_int) -> io::Result<()> {
     let path = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
     // SAFETY: a NUL-terminated string that outlives the call.
-    if unsafe { access(path.as_ptr(), W_OK) } == 0 {
+    if unsafe { access(path.as_ptr(), mode) } == 0 {
         Ok(())
     } else {
         Err(io::Error::last_os_error())

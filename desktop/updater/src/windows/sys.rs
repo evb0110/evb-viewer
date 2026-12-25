@@ -39,9 +39,10 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::{
-    APP_EXECUTABLE, AppExit, InstallerExit, Platform, Timeouts, image_missing, installation_image,
-    open_image,
+    APP_EXECUTABLE, AppExit, InstallerExit, Platform, Scope, Timeouts, image_missing,
+    installation_image, open_image,
 };
+use crate::Blocked;
 
 pub struct WindowsPlatform;
 
@@ -252,12 +253,13 @@ unsafe fn signer_common_name(state: HANDLE) -> Result<String, String> {
 // Original launch/wait path if creating the optional job fails.
 fn run_untracked(
     installer: &Path,
-    args: &[String; 3],
+    args: &[String; 4],
     timeout: Duration,
 ) -> io::Result<InstallerExit> {
-    let [updated, silent, directory] = args;
+    let [updated, scope, silent, directory] = args;
     let mut child = Command::new(installer)
         .arg(updated)
+        .arg(scope)
         .arg(silent)
         .raw_arg(directory)
         .creation_flags(CREATE_NO_WINDOW)
@@ -376,10 +378,14 @@ impl Platform for WindowsPlatform {
         verify_authenticode(&file, path, publisher)
     }
 
+    fn scope(&self, install_dir: &Path) -> Result<Scope, Blocked> {
+        super::rights::scope(install_dir)
+    }
+
     fn run_installer(
         &self,
         installer: &Path,
-        args: &[String; 3],
+        args: &[String; 4],
         install_dir: &Path,
         timeouts: Timeouts,
     ) -> io::Result<InstallerExit> {
@@ -391,11 +397,11 @@ impl Platform for WindowsPlatform {
             return run_untracked(installer, args, timeouts.installer);
         };
         let application: Vec<u16> = installer.as_os_str().encode_wide().chain([0]).collect();
-        let [updated, silent, directory] = args;
+        let [updated, scope, silent, directory] = args;
         // Same command line as before: /D= last and unquoted.
         let mut command: Vec<u16> = std::iter::once(b'"' as u16)
             .chain(installer.as_os_str().encode_wide())
-            .chain(format!("\" {updated} {silent} {directory}").encode_utf16())
+            .chain(format!("\" {updated} {scope} {silent} {directory}").encode_utf16())
             .chain([0])
             .collect();
         let startup = STARTUPINFOW {

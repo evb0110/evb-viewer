@@ -2406,6 +2406,8 @@ export default {
             'Only an administrator can change this app, but your current version keeps working: ask an administrator to install the update, or download the new version and install it only for yourself.',
         installMisplaced:
             'The app cannot update itself from the place where it is now, but your current version keeps working: quit it, move it to the Applications folder and open it from there.',
+        installUpdateFolder:
+            'EVB Viewer may not write to the folder where it keeps updates, but your current version keeps working: ask an administrator to give you access to that folder, or download the new version and install it yourself.',
         installStillRunning:
             'The app had not closed completely, so the update was not installed, but your current version keeps working: try again, and restart your computer if it happens again.',
         installUnverified:
