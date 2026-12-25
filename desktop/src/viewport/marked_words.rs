@@ -193,7 +193,7 @@ impl Viewer {
             let Some(page) = document.pages.get(mark.page - 1).copied() else {
                 continue;
             };
-            if let Some(text) = document.text.page_text(mark.page) {
+            if let Some(text) = document.text.resident(mark.page) {
                 let text = text.words_under(page, &mark.rects);
                 all.found.insert(mark.id, Some(text));
             } else {
@@ -263,7 +263,7 @@ impl Viewer {
             if old.is_some_and(|old| old.answers(&mark, &base)) {
                 continue;
             }
-            if let Some(text) = document.text.page_text(mark.page) {
+            if let Some(text) = document.text.resident(mark.page) {
                 let text = text.words_under(page, &mark.rects);
                 words.add(mark, base, Some(text));
             } else {

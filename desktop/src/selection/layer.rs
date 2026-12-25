@@ -699,14 +699,6 @@ impl Layer {
         }
     }
 
-    /// The text of a page on the screen, or of a selected page kept after it left the screen.
-    pub fn page_text(&self, number: usize) -> Option<&Inventory> {
-        match self.pages.get(&number).map(|page| &page.state) {
-            Some(State::Ready(text)) => Some(text),
-            _ => self.retained.get(&number).map(Arc::as_ref),
-        }
-    }
-
     /// Whether this page's text has arrived (or failed).
     pub fn settled(&self, number: usize) -> bool {
         self.pages
@@ -1024,7 +1016,7 @@ impl Layer {
     }
 
     /// The text of a page, while it is placed or the selection keeps it.
-    fn resident(&self, number: usize) -> Option<&Inventory> {
+    pub fn resident(&self, number: usize) -> Option<&Inventory> {
         match self.pages.get(&number).map(|p| &p.state) {
             Some(State::Ready(text)) => Some(text.as_ref()),
             _ => self.retained.get(&number).map(Arc::as_ref),

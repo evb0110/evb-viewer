@@ -8,7 +8,7 @@ use crate::{
     pilot_edit::geometry::Rect,
     shell::catalog::Strings,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::viewport) enum TakeOut {
@@ -159,8 +159,7 @@ impl Viewer {
         if list.is_empty() {
             return;
         }
-        let ids: HashSet<&str> = list.iter().map(|item| item.id.as_str()).collect();
-        let mut words = self.words_of(&ids);
+        let mut words = self.words_of(&list.iter().map(|item| item.id.as_str()).collect());
         let (Some(document), Some(shared)) = (self.document.as_ref(), self.shared()) else {
             return;
         };
