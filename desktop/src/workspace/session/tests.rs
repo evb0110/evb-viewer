@@ -2003,6 +2003,42 @@ fn a_tab_moves_to_a_new_window_without_a_checkpoint_store(cx: &mut gpui::TestApp
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A sleeping tab moves from its menu at the first try. The menu used to bring it to the front
+/// first, which began to open its file here, and the move was refused.
+#[gpui::test]
+fn a_sleeping_tab_moves_to_a_new_window_from_its_menu(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("tab-menu-sleeping");
+    let (handle, tabs) = three_tabs(&root, cx);
+    let hidden = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[1].3.clone());
+    assert!(hidden.update(cx, |viewer, cx| viewer.release_cold(cx)));
+    // The new window opens the file through this reader.
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let _reader = cx.update(|cx| {
+        let readers = &cx.global::<Session>().readers;
+        readers.inert_pdf(root.join("Two.pdf"), page)
+    });
+    handle
+        .update(cx, |w, window, cx| w.tab_menu(&tabs[1], None, window, cx))
+        .unwrap();
+    // Move Tab to New Window is the last row.
+    cx.simulate_keystrokes(handle.window(), "up enter");
+    cx.run_until_parked();
+    let notices = handle
+        .update(cx, |w, _, _| w.notice_texts_for_test())
+        .unwrap();
+    assert_eq!(notices, Vec::<String>::new());
+    let windows = cx.read(workspaces);
+    assert_eq!(windows.len(), 2, "the tab opened in a second window");
+    let destination = windows.into_iter().find(|w| *w != handle).unwrap();
+    assert_eq!(shown(destination, cx), (Some(tabs[1].clone()), 1));
+    assert_eq!(shown(handle, cx).1, 2);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// C4 second review: Save As is enabled on a clean PDF and prompts for a destination.
 #[gpui::test]
 fn clean_pdf_save_as_opens_new_path_prompt(cx: &mut gpui::TestAppContext) {
