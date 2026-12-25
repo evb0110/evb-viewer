@@ -418,7 +418,13 @@ impl Viewer {
             .strings
             .text("annotations.emptyNote");
         let label = SharedString::from(format_note_tooltip_text(contents, empty_label));
-        ui::note_tooltip_overlay(label, marker_bounds, window.viewport_size().width, cx)
+        ui::note_tooltip_overlay(
+            "note-marker-tooltip",
+            label,
+            marker_bounds,
+            window.viewport_size().width,
+            cx,
+        )
     }
 
     pub(in crate::viewport) fn delete_open_note(
