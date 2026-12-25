@@ -35,10 +35,48 @@ pub(crate) struct PagePerception {
     pub outside_mask: BinaryImage,
     /// Continuous-tone preservation mask (`true` = photo / halftone / manuscript plate).
     pub tone_mask: BinaryImage,
+    spread: SpreadFeatures,
+}
+
+/// What the gutter and spread heads read. Only a landscape sheet the classical
+/// split kept whole can become a spread, so the heads run when one asks.
+struct SpreadFeatures {
+    /// Column features of the finest decoder stage, `[c, 128]`.
+    columns: Vec<f32>,
+    /// Mean of each bottleneck channel.
+    bottleneck: Vec<f32>,
+    width: usize,
+    lb: LetterboxSpec,
+}
+
+pub(crate) struct SpreadPerception {
     /// Unletterboxed 1D column gutter probabilities (length `width`, in `[0, 1]`).
     pub gutter_profile: Vec<f32>,
     /// Spread probability in `[0, 1]`.
     pub is_spread_prob: f32,
+}
+
+impl PagePerception {
+    pub(crate) fn spread(&self) -> SpreadPerception {
+        let SpreadFeatures {
+            columns,
+            bottleneck,
+            width,
+            lb,
+        } = &self.spread;
+        let (gutter_128, is_spread_prob) = net().spread_heads(columns, bottleneck);
+        let sx_scale = lb.nw as f32 / *width as f32;
+        let gutter_profile = (0..*width)
+            .map(|x| {
+                let gx = (lb.x0 as f32 + (x as f32 + 0.5) * sx_scale) * 0.25;
+                sample_linear_128(&gutter_128, gx)
+            })
+            .collect();
+        SpreadPerception {
+            gutter_profile,
+            is_spread_prob,
+        }
+    }
 }
 
 struct LoadedNet {
@@ -95,8 +133,9 @@ impl LoadedNet {
     }
 
     /// Run raw forward pass on `[4, 512, 512]` CHW float32 tensor.
-    /// Returns `(sheet_prob_128, tone_prob_128, gutter_prob_128, is_spread_prob)`.
-    fn forward(&self, input: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32>, f32) {
+    /// Returns `(sheet_prob_128, tone_prob_128, columns, bottleneck)`; the last
+    /// two are what `spread_heads` reads.
+    fn forward(&self, input: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
         let s1 = conv2d_3x3_s2_relu(input, 4, 512, 512, &self.stem1); // [24, 256, 256]
         let s2_in = conv2d_3x3_s2_relu(&s1, 24, 256, 256, &self.stem2); // [48, 128, 128]
         drop(s1);
@@ -138,7 +177,7 @@ impl LoadedNet {
             *v = sigmoid(*v);
         }
 
-        // Head 3: 1D column gutter heatmap [128]
+        // Column features of heads 3 and 4 [c, 128]
         let c_d2 = self.dec2.ds.pw.c_out;
         let mut col_feat = vec![0.0f32; c_d2 * 128];
         for c in 0..c_d2 {
@@ -160,7 +199,23 @@ impl LoadedNet {
                 out_c[x] = 0.5 * (sums[x] * (1.0 / 128.0)) + 0.5 * maxs[x];
             }
         }
-        let g0 = conv1d_k5_relu(&col_feat, 128, &self.gutter0);
+
+        let c_b = self.bottleneck[1].pw.c_out;
+        let bottleneck = (0..c_b)
+            .map(|c| {
+                let plane = &b[c * 256..(c + 1) * 256];
+                let sum: f32 = plane.iter().copied().sum();
+                sum * (1.0 / 256.0)
+            })
+            .collect();
+
+        (sheet, tone, col_feat, bottleneck)
+    }
+
+    /// Returns `(gutter_prob_128, is_spread_prob)`.
+    fn spread_heads(&self, columns: &[f32], bottleneck: &[f32]) -> (Vec<f32>, f32) {
+        // Head 3: 1D column gutter heatmap [128]
+        let g0 = conv1d_k5_relu(columns, 128, &self.gutter0);
         let g1 = conv1d_k5_relu(&g0, 128, &self.gutter1);
         let mut gutter = conv1d_k1(&g1, 128, &self.gutter2);
         for v in &mut gutter {
@@ -168,23 +223,15 @@ impl LoadedNet {
         }
 
         // Head 4: spread classifier
-        let c_b = self.bottleneck[1].pw.c_out;
-        let mut fc_in = Vec::with_capacity(c_b + c_d2);
-        for c in 0..c_b {
-            let plane = &b[c * 256..(c + 1) * 256];
-            let sum: f32 = plane.iter().copied().sum();
-            fc_in.push(sum * (1.0 / 256.0));
-        }
-        for c in 0..c_d2 {
-            let row = &col_feat[c * 128..(c + 1) * 128];
-            let mx = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            fc_in.push(mx);
-        }
+        let mut fc_in = bottleneck.to_vec();
+        fc_in.extend(
+            columns
+                .chunks_exact(128)
+                .map(|row| row.iter().copied().fold(f32::NEG_INFINITY, f32::max)),
+        );
         let h0 = linear(&fc_in, &self.spread0, true);
         let sp = linear(&h0, &self.spread1, false);
-        let spread_prob = sigmoid(sp[0]);
-
-        (sheet, tone, gutter, spread_prob)
+        (gutter, sigmoid(sp[0]))
     }
 }
 
@@ -289,6 +336,11 @@ fn unletterbox_mask_128(
         let mut blended = [0.0f32; 128];
         for c in 0..128 {
             blended[c] = r0[c] * wy0 + r1[c] * wy;
+        }
+        // Interpolation between two columns stays within their values, give or
+        // take rounding, so a row that stays below the threshold is empty.
+        if blended.iter().copied().fold(f32::NEG_INFINITY, f32::max) < threshold - 1e-3 {
+            return;
         }
         let full_words = w / 32;
         for (wx_i, target) in dst_row.iter_mut().enumerate().take(full_words) {
@@ -502,46 +554,12 @@ pub(crate) fn run_page_perception(
     }
 
     let (input, lb) = letterbox_input(gray, color);
-    let (sheet_128, tone_128, gutter_128, is_spread_prob) = net().forward(&input);
+    let (sheet_128, tone_128, columns, bottleneck) = net().forward(&input);
 
     let white_canvas = detect_white_canvas_border(gray);
 
-    // Map sheet mask back to `(w, h)` and combine with exact white-canvas exclusion.
-    let raw_sheet = unletterbox_mask_128(&sheet_128, w, h, lb, 0.45).subtract(&white_canvas);
-
-    // Keep largest connected sheet component (if >= 20% of image), and fill interior holes
-    // so only border-connected outside regions become `outside_mask`.
-    // Fast path: when every pixel is inside the sheet, no connected-component pass is needed.
-    let sheet_mask = if raw_sheet.count_black() == w.saturating_mul(h) {
-        raw_sheet
-    } else {
-        let comps = ComponentMap::from_binary(&raw_sheet);
-        let best = comps.components().iter().max_by_key(|c| c.area);
-        if let Some(main_comp) = best.filter(|c| c.area * 5 >= w * h) {
-            let main_only = comps.retain(|c| c.label == main_comp.label);
-            // Only border-connected inverted regions are outside_sheet (never punch interior holes!)
-            let inv = main_only.invert();
-            let inv_comps = ComponentMap::from_binary(&inv);
-            let mut edge_out = vec![false; inv_comps.components().len() + 1];
-            for x in 0..w {
-                edge_out[inv_comps.label_at(x, 0) as usize] = true;
-                edge_out[inv_comps.label_at(x, h - 1) as usize] = true;
-            }
-            for y in 0..h {
-                edge_out[inv_comps.label_at(0, y) as usize] = true;
-                edge_out[inv_comps.label_at(w - 1, y) as usize] = true;
-            }
-            edge_out[0] = false;
-            inv_comps.retain(|c| edge_out[c.label as usize]).invert()
-        } else {
-            // Fallback: entire page is sheet minus exact white canvas
-            white_canvas.invert()
-        }
-    };
-
     // Slightly dilate outside_mask by 3px into non-edge transitions so the 255->233 canvas step
     // or dark scanner fringe never contaminates background or binarization.
-    let base_outside = sheet_mask.invert();
     let has_white_canvas = white_canvas.count_black() > 0;
     // When a page has an exact digital white PDF canvas surround (e.g. pure 255
     // framing around 233 scanned paper), trust that pixel-exact boundary directly
@@ -554,9 +572,10 @@ pub(crate) fn run_page_perception(
     // covering >= 4.5% of the page.
     let verified_outside = if has_white_canvas {
         white_canvas
-    } else if base_outside.count_black() == 0 {
-        base_outside
+    } else if !may_have_dark_bed(gray, color) {
+        BinaryImage::new(w, h)
     } else {
+        let base_outside = outside_main_sheet(&sheet_128, w, h, lb);
         let mut inner_hist = [0u32; 256];
         let mut inner_cnt = 0u64;
         for y in (0..h).step_by(2) {
@@ -628,20 +647,16 @@ pub(crate) fn run_page_perception(
     // Unletterbox tone mask
     let tone_mask = unletterbox_mask_128(&tone_128, w, h, lb, 0.45).and(&final_sheet);
 
-    // Unletterbox 1D gutter profile
-    let sx_scale = lb.nw as f32 / w as f32;
-    let mut gutter_profile = Vec::with_capacity(w);
-    for x in 0..w {
-        let gx = (lb.x0 as f32 + (x as f32 + 0.5) * sx_scale) * 0.25;
-        gutter_profile.push(sample_linear_128(&gutter_128, gx));
-    }
-
     Some(PagePerception {
         sheet_mask: final_sheet,
         outside_mask,
         tone_mask,
-        gutter_profile,
-        is_spread_prob,
+        spread: SpreadFeatures {
+            columns,
+            bottleneck,
+            width: w,
+            lb,
+        },
     })
 }
 
@@ -662,6 +677,16 @@ pub(crate) fn run_page_perception_outside_only(
     if white_canvas.count_black() > 0 {
         return Some(finalize_outside_mask(gray, white_canvas, true));
     }
+    if !may_have_dark_bed(gray, color) {
+        return None;
+    }
+    run_page_perception(gray, color).map(|p| p.outside_mask)
+}
+
+/// Whether a dark scanner bed can reach the area floor of `outside_mask`,
+/// decided from the page's own pixels, without the network's sheet mask.
+fn may_have_dark_bed(gray: &GrayImage, color: Option<&RgbImage>) -> bool {
+    let (w, h) = (gray.width(), gray.height());
     // Any non-white-canvas `outside_mask` is a subset of border-connected
     // achromatic pixels with `gray <= dark_bed_ceiling <= 110` covering >= 4.5%
     // of the page. Verify that necessary condition before invoking the CNN.
@@ -689,7 +714,7 @@ pub(crate) fn run_page_perception_outside_only(
         }
     }
     if !has_border_dark || dark_count < min_pixels {
-        return None;
+        return false;
     }
     let possible_dark = BinaryImage::from_fn_parallel(w, h, |x, y| {
         if gray.get(x, y) > 110 {
@@ -720,10 +745,37 @@ pub(crate) fn run_page_perception_outside_only(
         .filter(|c| edge_dark[c.label as usize])
         .map(|c| c.area as u64)
         .sum();
-    if (border_dark_cnt * 1000) < total_pixels * 45 {
-        return None;
+    (border_dark_cnt * 1000) >= total_pixels * 45
+}
+
+/// Pixels outside the main sheet of the network's `[128, 128]` sheet map.
+fn outside_main_sheet(sheet_128: &[f32], w: usize, h: usize, lb: LetterboxSpec) -> BinaryImage {
+    let raw_sheet = unletterbox_mask_128(sheet_128, w, h, lb, 0.45);
+    // Fast path: when every pixel is inside the sheet, no connected-component pass is needed.
+    if raw_sheet.count_black() == w.saturating_mul(h) {
+        return BinaryImage::new(w, h);
     }
-    run_page_perception(gray, color).map(|p| p.outside_mask)
+    // Keep the largest connected sheet component if it covers >= 20% of the image.
+    let comps = ComponentMap::from_binary(&raw_sheet);
+    let best = comps.components().iter().max_by_key(|c| c.area);
+    let Some(main_comp) = best.filter(|c| c.area * 5 >= w * h) else {
+        // Fallback: the entire page is sheet.
+        return BinaryImage::new(w, h);
+    };
+    let main_only = comps.retain(|c| c.label == main_comp.label);
+    // Only border-connected inverted regions are outside_sheet (never punch interior holes!)
+    let inv_comps = ComponentMap::from_binary(&main_only.invert());
+    let mut edge_out = vec![false; inv_comps.components().len() + 1];
+    for x in 0..w {
+        edge_out[inv_comps.label_at(x, 0) as usize] = true;
+        edge_out[inv_comps.label_at(x, h - 1) as usize] = true;
+    }
+    for y in 0..h {
+        edge_out[inv_comps.label_at(0, y) as usize] = true;
+        edge_out[inv_comps.label_at(w - 1, y) as usize] = true;
+    }
+    edge_out[0] = false;
+    inv_comps.retain(|c| edge_out[c.label as usize])
 }
 
 fn finalize_outside_mask(
@@ -930,12 +982,13 @@ mod tests {
             filled.get(4, 4) < 250,
             "outside canvas should be filled with interior paper"
         );
+        let spread = p.spread();
         assert!(
-            p.is_spread_prob > 0.5,
+            spread.is_spread_prob > 0.5,
             "expected spread prob > 0.5, got {}",
-            p.is_spread_prob
+            spread.is_spread_prob
         );
-        let peak_x = p
+        let peak_x = spread
             .gutter_profile
             .iter()
             .enumerate()
@@ -968,7 +1021,8 @@ mod tests {
             }
         }
         let t0 = std::time::Instant::now();
-        let (sheet, tone, gutter, spread) = net().forward(&inp);
+        let (sheet, tone, columns, bottleneck) = net().forward(&inp);
+        let (gutter, spread) = net().spread_heads(&columns, &bottleneck);
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let sheet_mean: f32 = sheet.iter().copied().sum::<f32>() / sheet.len() as f32;
         let tone_mean: f32 = tone.iter().copied().sum::<f32>() / tone.len() as f32;

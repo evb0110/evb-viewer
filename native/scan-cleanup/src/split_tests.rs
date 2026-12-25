@@ -2058,3 +2058,42 @@ fn keep_half_uses_detected_off_center_cut_on_spread_and_middle_on_single() {
     let unmeasured_left = detect_split(&single, 150.0, LayoutMode::KeepLeft, None);
     assert_eq!(unmeasured_left.cutter_x, Some(350.0));
 }
+
+/// The table holds, for every angle and column, the sum of the votes a row by
+/// row walk along that line meets.
+#[test]
+fn fold_votes_are_the_sum_of_every_row_along_every_line() {
+    let (width, height) = (83, 301);
+    let mut state = 7u32;
+    let mut gray = GrayImage::new(width, height, 200);
+    for y in 0..height {
+        for x in 0..width {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            // Rows 90 to 119 are flat and give no votes.
+            if !(90..120).contains(&y) {
+                gray.set(x, y, (state >> 16) as u8);
+            }
+        }
+    }
+    let votes = build_fold_votes(&gray);
+    let mut expected = vec![0u32; votes.slopes.len() * width];
+    for y in 1..height - 1 {
+        for x in 2..width - 2 {
+            let weight = gray
+                .get(x + 2, y)
+                .abs_diff(gray.get(x - 2, y))
+                .saturating_sub(gray.get(x, y + 1).abs_diff(gray.get(x, y - 1)));
+            if weight < 8 {
+                continue;
+            }
+            for (angle, slope) in votes.slopes.iter().enumerate() {
+                let bin = (x as f64 - slope * (y as f64 - height as f64 * 0.5)).round();
+                if (0.0..width as f64).contains(&bin) {
+                    expected[angle * width + bin as usize] += u32::from(weight);
+                }
+            }
+        }
+    }
+    assert!(expected.iter().any(|&sum| sum > 0));
+    assert!(votes.accumulator == expected);
+}

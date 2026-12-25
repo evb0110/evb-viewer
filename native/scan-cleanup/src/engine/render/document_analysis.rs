@@ -2003,44 +2003,44 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             matches!(options.layout, crate::LayoutMode::Auto) && !options.has_split_evidence();
         if auto_unpinned {
             if let Some(ref p) = perception {
-                let is_landscape = rotated.width() * 100 >= rotated.height() * 108;
-                let center_tone =
-                    crate::perception::center_band_tone_fraction(&p.tone_mask, &p.sheet_mask);
-                let g_lo = (p.gutter_profile.len() * 32) / 100;
-                let g_hi = (p.gutter_profile.len() * 68) / 100;
-                let gutter_peak = p.gutter_profile[g_lo..g_hi]
-                    .iter()
-                    .copied()
-                    .fold(0.0f32, f32::max);
                 // Promote classical SingleUncutPage misses on real physical landscape book
                 // spreads (e.g. dark-bed, colored-margin, or camera-photographed spreads
                 // where borders/shading confused classical splitting), while never splitting
                 // portrait 2-column dictionaries, born-digital pure-white 255 sheets, or
                 // AbstentionFallback sheets.
                 let physical_scanned_paper = crate::bw::paper_reference(&rotated) <= 245;
-                let can_promote = is_landscape
+                let can_promote = is_landscape_early
                     && physical_scanned_paper
                     && split.classification == LayoutClassification::SingleUncutPage
                     && split.decision_basis
                         != crate::split::LayoutDecisionBasis::AbstentionFallback
                     && !is_blank_scan_candidate(&rotated, analysis_rgb.as_ref());
-                if p.is_spread_prob >= 0.85
-                    && gutter_peak >= 0.80
-                    && can_promote
-                    && center_tone < 0.30
-                {
+                // The gutter and spread heads are read only for such a page.
+                let spread = can_promote.then(|| p.spread()).filter(|spread| {
+                    let g_lo = (spread.gutter_profile.len() * 32) / 100;
+                    let g_hi = (spread.gutter_profile.len() * 68) / 100;
+                    let gutter_peak = spread.gutter_profile[g_lo..g_hi]
+                        .iter()
+                        .copied()
+                        .fold(0.0f32, f32::max);
+                    spread.is_spread_prob >= 0.85
+                        && gutter_peak >= 0.80
+                        && crate::perception::center_band_tone_fraction(&p.tone_mask, &p.sheet_mask)
+                            < 0.30
+                });
+                if let Some(spread) = spread {
                     if let Some(threshold) = analysis_threshold {
                         if let Some(gx) = crate::perception::refine_gutter_from_profile(
                             layout_plane,
                             &p.sheet_mask,
-                            &p.gutter_profile,
+                            &spread.gutter_profile,
                             threshold,
                         ) {
                             split = crate::split::perception_spread_at(
                                 rotated.width(),
                                 rotated.height(),
                                 gx,
-                                f64::from(p.is_spread_prob),
+                                f64::from(spread.is_spread_prob),
                             );
                         }
                     }

@@ -792,7 +792,8 @@ impl AnalysisImage<'_> {
 }
 
 struct FoldVotes {
-    accumulator: Vec<u64>,
+    /// A row gives a bin at most one vote below 256, so `u32` cannot overflow.
+    accumulator: Vec<u32>,
     slopes: Vec<f64>,
 }
 
@@ -2881,7 +2882,7 @@ unsafe fn collect_fold_row_votes_avx2(
     row_up: &[u8],
     row_dn: &[u8],
     width: usize,
-    row_votes: &mut Vec<(usize, u64)>,
+    row_votes: &mut Vec<(usize, u32)>,
 ) -> usize {
     use core::arch::x86_64::{
         _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_max_epu8, _mm256_movemask_epi8,
@@ -2909,12 +2910,26 @@ unsafe fn collect_fold_row_votes_avx2(
             while mask != 0 {
                 let k = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
-                row_votes.push((x + k, u64::from(buf[k])));
+                row_votes.push((x + k, u32::from(buf[k])));
             }
         }
         x = x.wrapping_add(32);
     }
     x
+}
+
+/// Merges `columns`, moved by `shift`, into `row`; what leaves the row is dropped.
+fn merge_shifted(row: &mut [u32], columns: &[u32], shift: isize, merge: impl Fn(u32, u32) -> u32) {
+    let (to, from) = if shift >= 0 {
+        (shift.unsigned_abs(), 0)
+    } else {
+        (0, shift.unsigned_abs())
+    };
+    let row = row.get_mut(to..).unwrap_or_default();
+    let columns = columns.get(from..).unwrap_or_default();
+    for (slot, &sum) in row.iter_mut().zip(columns) {
+        *slot = merge(*slot, sum);
+    }
 }
 
 fn build_fold_votes(gray: &GrayImage) -> FoldVotes {
@@ -2937,9 +2952,14 @@ fn build_fold_votes(gray: &GrayImage) -> FoldVotes {
                 .tan()
         })
         .collect::<Vec<_>>();
-    let mut accumulator = vec![0u64; angle_steps * width];
+    let mut accumulator = vec![0u32; angle_steps * width];
     let center_y = height as f64 * 0.5;
-    let mut row_votes: Vec<(usize, u64)> = Vec::with_capacity(width);
+    // Even the steepest line moves one column only every eight rows. While an
+    // angle's shift holds, it needs just the sum of those rows: the difference
+    // between two states of one running sum per column.
+    let mut column_sums = vec![0u32; width];
+    let mut shifts: Vec<Option<isize>> = vec![None; angle_steps];
+    let mut row_votes: Vec<(usize, u32)> = Vec::with_capacity(width);
     #[cfg(target_arch = "x86_64")]
     let has_avx2 = std::arch::is_x86_feature_detected!("avx2");
     for y in 1..height - 1 {
@@ -2969,7 +2989,7 @@ fn build_fold_votes(gray: &GrayImage) -> FoldVotes {
                         vst1q_u8(buf.as_mut_ptr(), w);
                         for (k, &weight) in buf.iter().enumerate() {
                             if weight >= 8 {
-                                row_votes.push((x + k, u64::from(weight)));
+                                row_votes.push((x + k, u32::from(weight)));
                             }
                         }
                     }
@@ -2987,7 +3007,7 @@ fn build_fold_votes(gray: &GrayImage) -> FoldVotes {
                 .abs_diff(row[x - 2])
                 .saturating_sub(row_dn[x].abs_diff(row_up[x]));
             if weight >= 8 {
-                row_votes.push((x, u64::from(weight)));
+                row_votes.push((x, u32::from(weight)));
             }
             x = x.wrapping_add(1);
         }
@@ -2996,25 +3016,28 @@ fn build_fold_votes(gray: &GrayImage) -> FoldVotes {
         }
         let dy = y as f64 - center_y;
         for (angle_index, &slope) in slopes.iter().enumerate() {
-            let acc_row = &mut accumulator[angle_index * width..(angle_index + 1) * width];
             let offset = slope * dy;
             let floor = offset.floor();
             let frac = offset - floor;
             // When `offset` is well away from a half-integer, `(x as f64 - offset).round()`
             // is a constant integer shift `x + shift` for every integer `x` in the row.
-            if (frac - 0.5).abs() > 1e-6 {
-                let shift = -(if frac < 0.5 {
+            let shift = ((frac - 0.5).abs() > 1e-6).then(|| {
+                -(if frac < 0.5 {
                     floor as isize
                 } else {
                     floor as isize + 1
-                });
-                for &(vx, weight) in &row_votes {
-                    let bin = (vx as isize).wrapping_add(shift);
-                    if (bin as usize) < width {
-                        let slot = &mut acc_row[bin as usize];
-                        *slot = slot.wrapping_add(weight);
-                    }
-                }
+                })
+            });
+            let held = shifts[angle_index];
+            if shift.is_some() && shift == held {
+                continue;
+            }
+            let acc_row = &mut accumulator[angle_index * width..(angle_index + 1) * width];
+            if let Some(held) = held {
+                merge_shifted(acc_row, &column_sums, held, u32::wrapping_add);
+            }
+            if let Some(shift) = shift {
+                merge_shifted(acc_row, &column_sums, shift, u32::wrapping_sub);
             } else {
                 for &(vx, weight) in &row_votes {
                     let bin = (vx as f64 - offset).round() as isize;
@@ -3024,6 +3047,15 @@ fn build_fold_votes(gray: &GrayImage) -> FoldVotes {
                     }
                 }
             }
+            shifts[angle_index] = shift;
+        }
+        for &(x, weight) in &row_votes {
+            column_sums[x] = column_sums[x].wrapping_add(weight);
+        }
+    }
+    for (acc_row, held) in accumulator.chunks_exact_mut(width).zip(shifts) {
+        if let Some(held) = held {
+            merge_shifted(acc_row, &column_sums, held, u32::wrapping_add);
         }
     }
     FoldVotes {
@@ -3051,7 +3083,7 @@ fn fold_line_candidates_in_range(
     let mut responses = Vec::with_capacity(angle_steps * (search_right - search_left));
     for angle_index in 0..angle_steps {
         for x in search_left..search_right {
-            let score = accumulator[angle_index * gray.width() + x];
+            let score = u64::from(accumulator[angle_index * gray.width() + x]);
             total += score;
             bin_count += 1;
             responses.push((angle_index, x, score));
