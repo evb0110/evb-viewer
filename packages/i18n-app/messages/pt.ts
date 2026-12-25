@@ -2454,6 +2454,8 @@ export default {
             'Só um administrador pode alterar esta aplicação, mas a sua versão atual continua a funcionar: peça a um administrador para instalar a atualização, ou transfira a nova versão e instale-a apenas para si.',
         installMisplaced:
             'A aplicação não se consegue atualizar a partir do local onde está agora, mas a sua versão atual continua a funcionar: feche-a, mova-a para a pasta Aplicações e abra-a a partir daí.',
+        installUpdateFolder:
+            'O EVB Viewer não pode escrever na pasta onde guarda as atualizações, mas a sua versão atual continua a funcionar: peça a um administrador que lhe dê acesso a essa pasta, ou transfira a nova versão e instale-a manualmente.',
         installStillRunning:
             'A aplicação não tinha fechado por completo, por isso a atualização não foi instalada, mas a sua versão atual continua a funcionar: tente novamente e reinicie o computador se voltar a acontecer.',
         installUnverified:

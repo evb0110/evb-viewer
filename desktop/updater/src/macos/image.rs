@@ -12,7 +12,7 @@ use super::process::run_tool;
 use super::signature::MacVerifier;
 use super::successor::occupied;
 use super::{Error, install, open_after_exit};
-use crate::successor::{Native, Place};
+use crate::successor::{Native, Open, Place};
 use crate::{
     Blocked, Identity, Problem, PublisherPolicy, PublisherVerifier, ReleaseTag, Updater,
     VerifiedStage,
@@ -159,10 +159,19 @@ impl Place for Image {
         None
     }
 
-    fn install(&self, stage: &VerifiedStage, _: &PublisherPolicy) -> Result<PathBuf, Blocked> {
-        let image = stage.artifact_path();
-        quarantine(image)?;
-        Ok(image.to_owned())
+    fn install(
+        &self,
+        stage: VerifiedStage,
+        _: Option<&str>,
+        _: &PublisherPolicy,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Open, Blocked> {
+        quarantine(stage.artifact_path())?;
+        // The stage keeps the image as it was checked until it is opened.
+        Ok(Box::new(move || {
+            open_after_exit(stage.artifact_path())
+                .map_err(|error| Blocked::new(Problem::DidNotStart, error.to_string()))
+        }))
     }
 
     fn launch(&self, image: &Path) -> Result<(), String> {

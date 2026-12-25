@@ -23,6 +23,10 @@
 //!   version. That bundle has no helper and never acknowledges. The helper
 //!   counts it as started once one main process has kept running from it for
 //!   [`Timeouts::stays_up`], and keeps the previous bundle until then.
+//! - The move: EVB Viewer Next installs EVB Viewer with its own helper, in the
+//!   staging directory of EVB Viewer and by the same steps ([`MOVE_FLAG`]). So
+//!   the new EVB Viewer confirms its start like after any update, and the app
+//!   it replaced comes back if it does not get that far.
 //! - Without the rights for the app of all users, the user can have a copy in the
 //!   Applications folder of the home folder ([`place_copy`]). The update then
 //!   replaces that copy, and the app of all users stays as it is.
@@ -47,8 +51,8 @@ use std::{fmt, io};
 use crate::{Blocked, Problem};
 
 pub use handoff::{
-    HandoffChannel, HandoffManifest, HelperConfig, HelperHandle, prepare_helper, run_handoff,
-    spawn_helper, staging_dir,
+    HandoffChannel, HandoffManifest, HelperConfig, HelperHandle, MOVE_FLAG, prepare_helper,
+    run_handoff, spawn_helper, staging_dir,
 };
 pub use image::{discard_image, image_place, is_administrator};
 pub use install::{
@@ -95,6 +99,8 @@ pub enum Reason {
     NeedsAuthorization,
     /// The staged copy and the installed bundle are on different volumes.
     CrossVolume,
+    /// The user may not write to the staging directory.
+    Staging,
     /// The volume cannot exchange two directories atomically.
     SwapUnsupported,
     /// The app or another process from the bundle did not exit in time.
@@ -123,6 +129,7 @@ impl From<Reason> for Problem {
             Reason::Version => Self::Changed,
             Reason::ReadOnly | Reason::CrossVolume | Reason::SwapUnsupported => Self::Misplaced,
             Reason::NeedsAuthorization => Self::NeedsAdministrator,
+            Reason::Staging => Self::UpdateFolder,
             Reason::AppStillRunning => Self::StillRunning,
             Reason::ShipItActive | Reason::Busy => Self::Busy,
             Reason::Unavailable => Self::Network,

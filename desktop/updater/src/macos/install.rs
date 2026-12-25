@@ -15,6 +15,7 @@ use super::handoff::HandoffManifest;
 use super::journal::{Journal, Phase, SWAP_APP};
 use super::process::{processes_inside, run_tool, runs, shipit_install_running};
 use super::signature::{MacVerifier, Trust, code_hash};
+use super::successor::{check_new, exists};
 use super::swap::{classify, exchange, sync_exchange, write_durable};
 use super::{ACK_FILE, Error, LOCK_FILE, Reason, SCRATCH_DIR};
 use crate::{Blocked, Problem, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
@@ -38,6 +39,20 @@ pub struct Timeouts {
     pub poll: Duration,
     /// The slower pace after `launch_grace`, because `ack` is long.
     pub watch_poll: Duration,
+}
+
+impl Timeouts {
+    /// Next still runs beside the app that is replaced, and gives up on the new
+    /// one before the system's first look at it can take much longer. So nothing
+    /// may be exchanged long after that, and a slow start gets the same time.
+    pub fn of_a_move() -> Self {
+        Self {
+            app_exit: Duration::from_secs(5),
+            shipit: Duration::from_secs(5),
+            launch_grace: Duration::from_secs(60),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for Timeouts {
@@ -292,34 +307,74 @@ fn remove_ack(dir: &Path) -> Result<(), Error> {
     }
 }
 
-/// What will still be in the way of replacing `target` after the download, so
-/// that it is told with the offer. Whatever can pass by then is not told.
+/// What will still be in the way of replacing `target` after the download, or
+/// of putting it there for the first time, so that it is told with the offer.
+/// Whatever can pass by then is not told.
 pub fn obstacle(target: &Path, staging: &Path) -> Option<Blocked> {
-    lasting(staging, || check_target(target, staging))
+    lasting(staging, || {
+        if exists(target) {
+            check_target(target, staging)
+        } else {
+            check_new(target, staging)
+        }
+    })
 }
 
-/// The answer of `check` once it can look at `staging`, if it is about the
-/// place of the app or the rights of the user.
-pub(super) fn lasting(
-    staging: &Path,
-    check: impl FnOnce() -> Result<(), Error>,
-) -> Option<Blocked> {
-    fs::create_dir_all(staging)
-        .map_err(|error| {
-            Error::new(
-                classify(&error),
-                format!("cannot create {}: {error}", staging.display()),
-            )
-        })
-        .and_then(|()| check())
+/// The answer of `check`, then of the staging directory itself, if it is about
+/// the place of the app or the rights of the user. Creates nothing.
+fn lasting(staging: &Path, check: impl FnOnce() -> Result<(), Error>) -> Option<Blocked> {
+    check()
+        .and_then(|()| Room::of(staging)?.check_usable())
         .err()
         .map(Blocked::from)
         .filter(|blocked| {
             matches!(
                 blocked.problem,
-                Problem::Misplaced | Problem::NeedsAdministrator
+                Problem::Misplaced | Problem::NeedsAdministrator | Problem::UpdateFolder
             )
         })
+}
+
+/// A staging directory as it is, or as it would be if it were made now.
+pub(super) struct Room {
+    /// The directory itself, or the nearest one above it that exists.
+    dir: PathBuf,
+    pub(super) device: u64,
+    owner: u32,
+}
+
+impl Room {
+    pub(super) fn of(staging: &Path) -> Result<Self, Error> {
+        for dir in staging.ancestors() {
+            match fs::metadata(dir) {
+                Ok(metadata) => {
+                    return Ok(Self {
+                        device: metadata.dev(),
+                        owner: if dir == staging {
+                            metadata.uid()
+                        } else {
+                            super::swap::this_user()
+                        },
+                        dir: dir.to_owned(),
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(Self::closed(dir, &error)),
+            }
+        }
+        Err(Error::new(Reason::Invalid, "the staging path is relative"))
+    }
+
+    fn check_usable(&self) -> Result<(), Error> {
+        super::swap::check_usable(&self.dir).map_err(|error| Self::closed(&self.dir, &error))
+    }
+
+    fn closed(dir: &Path, error: &io::Error) -> Error {
+        Error::new(
+            Reason::Staging,
+            format!("cannot keep updates in {}: {error}", dir.display()),
+        )
+    }
 }
 
 /// Where the bundle may be replaced from, checked before the app quits.
@@ -352,15 +407,15 @@ pub(super) fn check_target(target: &Path, staging: &Path) -> Result<(), Error> {
     let metadata = |path: &Path| {
         fs::metadata(path).map_err(|error| Error::io("inspecting the installation", error))
     };
-    let (target_meta, parent_meta, staging_meta) =
-        (metadata(target)?, metadata(parent)?, metadata(staging)?);
-    if parent_meta.dev() != staging_meta.dev() || target_meta.dev() != staging_meta.dev() {
+    let (target_meta, parent_meta, room) =
+        (metadata(target)?, metadata(parent)?, Room::of(staging)?);
+    if parent_meta.dev() != room.device || target_meta.dev() != room.device {
         return Err(Error::new(
             Reason::CrossVolume,
             "the staging directory is on another volume",
         ));
     }
-    if target_meta.uid() != staging_meta.uid() {
+    if target_meta.uid() != room.owner {
         return Err(Error::new(
             Reason::NeedsAuthorization,
             "the app bundle belongs to another user",
@@ -396,6 +451,7 @@ impl Session {
         dir: &Path,
         helper: &Path,
         policy: &PublisherPolicy,
+        own: &PublisherPolicy,
         recheck: &dyn Recheck,
         make_verifier: fn(PathBuf) -> MacVerifier,
     ) -> Result<Self, Error> {
@@ -418,7 +474,7 @@ impl Session {
         check_target(&target, &dir)?;
         let verifier = make_verifier(target.clone());
         let trust = verifier.trust(policy)?;
-        verifier.verify_helper(helper, trust)?;
+        verifier.verify_helper(helper, verifier.trust(own)?)?;
         let installed_requirement = verifier.installed_requirement()?;
         let installed = verifier.verify_bundle(&target, trust, &installed_requirement)?;
         let old = ReleaseTag::parse_version(&installed.version).ok_or_else(|| {
@@ -429,7 +485,8 @@ impl Session {
         })?;
         let wanted = ReleaseTag::parse_version(&handoff.version)
             .ok_or_else(|| Error::new(Reason::Invalid, "the handoff version is not a release"))?;
-        if trust.assesses() && ReleaseTag::this_build().as_ref() != Some(&old) {
+        // The helper of Next replaces an app of any version.
+        if own == policy && trust.assesses() && ReleaseTag::this_build().as_ref() != Some(&old) {
             return Err(Error::new(
                 Reason::Version,
                 "helper does not match the installed version",
@@ -767,11 +824,24 @@ fn outcome_of(journal: &Journal) -> Outcome {
 /// Resolves an interrupted transaction from what is on disk. Takes the
 /// staging lock, so it never races a live helper. Never launches anything.
 pub fn recover(dir: &Path) -> Result<Recovery, Error> {
-    recover_with(dir, MacVerifier::new, || {
-        let target = crate::Target::this_build()
-            .ok_or_else(|| Error::new(Reason::Untrusted, "unknown build target"))?;
-        PublisherPolicy::for_this_build(target).map_err(|error| Error::from_refusal(&error))
-    })
+    recover_with(dir, MacVerifier::new, own_policy, false)
+}
+
+/// As [`recover`], from EVB Viewer Next in the staging directory of EVB Viewer.
+/// It has the helper that began the move, so it may put any version back.
+pub(super) fn recover_move(dir: &Path) -> Result<Recovery, Error> {
+    recover_with(
+        dir,
+        MacVerifier::new,
+        || Ok(own_policy()?.of_product(crate::Identity::Stable)),
+        true,
+    )
+}
+
+pub(super) fn own_policy() -> Result<PublisherPolicy, Error> {
+    let target = crate::Target::this_build()
+        .ok_or_else(|| Error::new(Reason::Untrusted, "unknown build target"))?;
+    PublisherPolicy::for_this_build(target).map_err(|error| Error::from_refusal(&error))
 }
 
 /// The complete check of the installed bundle, which must be `version`. The
@@ -859,6 +929,7 @@ fn recover_with(
     dir: &Path,
     make_verifier: fn(PathBuf) -> MacVerifier,
     policy: impl Fn() -> Result<PublisherPolicy, Error>,
+    of_next: bool,
 ) -> Result<Recovery, Error> {
     if !is_left(dir)? {
         return Ok(Recovery::Idle);
@@ -973,9 +1044,10 @@ fn recover_with(
             }
             check_target(&journal.target, dir)?;
             let policy = policy()?;
-            if make_verifier(journal.staged.clone())
-                .trust(&policy)?
-                .assesses()
+            if !of_next
+                && make_verifier(journal.staged.clone())
+                    .trust(&policy)?
+                    .assesses()
                 && ReleaseTag::this_build()
                     .is_none_or(|version| version.version() != journal.old_version)
             {
@@ -1125,7 +1197,7 @@ pub mod fixture {
     use std::{fs, io};
 
     use super::{Launcher, Recheck, Rechecked, Timeouts};
-    use crate::macos::{HandoffManifest, LOCK_FILE, SCRATCH_DIR};
+    use crate::macos::{HandoffManifest, LOCK_FILE, MacVerifier, SCRATCH_DIR, handoff};
     use crate::{PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
 
     /// Fixture bundles never use the production identifier, so nothing in
@@ -1234,7 +1306,22 @@ pub mod fixture {
     }
 
     pub fn recover(dir: &Path) -> Result<super::Recovery, super::Error> {
-        super::recover_with(dir, super::MacVerifier::fixture, || Ok(POLICY))
+        super::recover_with(dir, super::MacVerifier::fixture, || Ok(POLICY), false)
+    }
+
+    /// Prepares `next` to replace the app that `manifest` names.
+    pub fn prepare_move(
+        dir: &Path,
+        manifest: &HandoffManifest,
+        next: &Path,
+    ) -> Result<std::path::PathBuf, super::Error> {
+        let next = MacVerifier::fixture(next.to_owned());
+        handoff::place_helper(dir, manifest, &next, &NEXT_POLICY)
+    }
+
+    /// As the recovery that EVB Viewer Next runs.
+    pub fn recover_move(dir: &Path) -> Result<super::Recovery, super::Error> {
+        super::recover_with(dir, super::MacVerifier::fixture, || Ok(POLICY), true)
     }
 
     pub fn acknowledge_launch(

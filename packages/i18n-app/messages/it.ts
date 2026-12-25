@@ -2442,6 +2442,8 @@ export default {
             'Solo un amministratore può modificare questa app, ma la versione attuale continua a funzionare: chiedi a un amministratore di installare l’aggiornamento, oppure scarica la nuova versione e installala solo per te.',
         installMisplaced:
             'L’app non può aggiornarsi dalla posizione in cui si trova ora, ma la versione attuale continua a funzionare: chiudila, spostala nella cartella Applicazioni e aprila da lì.',
+        installUpdateFolder:
+            'EVB Viewer non può scrivere nella cartella in cui conserva gli aggiornamenti, ma la versione attuale continua a funzionare: chiedi a un amministratore di darti accesso a quella cartella, oppure scarica la nuova versione e installala manualmente.',
         installStillRunning:
             'L’app non si era chiusa del tutto, quindi l’aggiornamento non è stato installato, ma la versione attuale continua a funzionare: riprova, e riavvia il computer se succede di nuovo.',
         installUnverified:

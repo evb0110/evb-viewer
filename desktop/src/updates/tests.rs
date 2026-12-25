@@ -4,15 +4,15 @@ use super::*;
 use base64::Engine as _;
 use evb_updater::fixture::FixtureConfig;
 use evb_updater::health::{CandidateHealth, LEGACY_MARKER_FILE};
-use evb_updater::successor::{Native, Place};
+use evb_updater::successor::{Native, Open, Place};
 use evb_updater::windows::{
     HANDOFF_FILE, Handoff, HandoffChannel, LAUNCHER_EXECUTABLE, LOCK_FILE, RESULT_FILE,
 };
 use evb_updater::{Arch, Os, StageLock, Target};
 use sha2::{Digest, Sha256, Sha512};
 use std::fs::{self, File};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use tempfile::TempDir;
 
 #[path = "../../updater/tests/selector/server.rs"]
@@ -308,7 +308,7 @@ impl Installer for Probe {
         self.newer_copy()
             .filter(|copy| copy.version.as_ref().is_some_and(|version| version >= tag))
     }
-    fn start(&self, _: &Path) -> Result<Release, Blocked> {
+    fn start(&self, _: &Path, _: &Attempt) -> Result<Release, Blocked> {
         let releases = self.releases.clone();
         Ok(Box::new(move || {
             releases.fetch_add(1, Ordering::SeqCst);
@@ -336,7 +336,7 @@ impl Installer for Probe {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         _: &PublisherPolicy,
-        _: &dyn Fn() -> bool,
+        _: &Attempt,
     ) -> Result<Release, Blocked> {
         if let Some(problem) = self.blocked.lock().unwrap().take() {
             return Err(Blocked::new(problem, "the system refused"));
@@ -623,6 +623,29 @@ fn a_refused_password_keeps_the_download_for_another_try() {
 }
 
 #[test]
+fn rights_lost_after_the_download_stop_the_install_before_the_quit() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    ready(&mut app);
+    let obstacle = Blocked::new(Problem::NeedsAdministrator, "the policy changed");
+    *probe.obstacle.lock().unwrap() = Some(obstacle);
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(
+        app.finish(job.run()),
+        Event::InstallBlocked(Problem::NeedsAdministrator, "the policy changed".into())
+    );
+    assert_eq!(app.state(), &State::Ready(release(VERSION)));
+    assert!(app.accepts_mutations());
+    probe.uncharged();
+
+    *probe.obstacle.lock().unwrap() = None;
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(app.finish(job.run()), Event::Exit);
+}
+
+#[test]
 fn an_install_the_system_refused_after_the_app_quit_is_no_failed_version() {
     let (probe, server) = (Probe::new(), feed());
     let refused = Reply::Refused {
@@ -668,7 +691,7 @@ fn an_installation_that_cannot_take_the_update_offers_but_never_downloads() {
 fn without_the_rights_the_update_can_go_into_a_copy_for_this_user() {
     let (probe, own, server) = (Probe::new(), Probe::new(), feed());
     *probe.for_me.lock().unwrap() = Some(own.clone());
-    *probe.by_hand.lock().unwrap() = Some(Arc::new(Computer::at(&probe)));
+    *probe.by_hand.lock().unwrap() = Some(Computer::at(&probe));
     *probe.obstacle.lock().unwrap() = Some(Blocked::new(Problem::Misplaced, "translocated"));
     let mut app = offered(&probe, &server);
     assert_eq!(app.way(), Way::Itself, "the rights are not the cause");
@@ -679,6 +702,14 @@ fn without_the_rights_the_update_can_go_into_a_copy_for_this_user() {
         Problem::NeedsAdministrator,
         "Permission denied",
     ));
+    // Where the user cannot keep updates at all, that copy is no way out.
+    *own.obstacle.lock().unwrap() = Some(Blocked::new(Problem::UpdateFolder, "closed"));
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    assert_eq!(app.way(), Way::Itself);
+    app.dismiss_offer();
+    *own.obstacle.lock().unwrap() = None;
+
     let check = app.check().unwrap();
     assert_eq!(app.finish(check.run()), Event::Available);
     assert!(matches!(app.way(), Way::Offered { .. }));
@@ -722,7 +753,7 @@ fn a_newer_copy_of_this_user_is_opened_without_a_download() {
 
 /// The user has no rights, and an administrator is at hand.
 fn through_an_administrator(probe: &Arc<Probe>) -> Arc<Computer> {
-    let computer = Arc::new(Computer::at(probe));
+    let computer = Computer::at(probe);
     *probe.for_me.lock().unwrap() = Some(Probe::new());
     *probe.by_hand.lock().unwrap() = Some(computer.clone());
     let obstacle = Blocked::new(Problem::NeedsAdministrator, "Permission denied");
@@ -1808,15 +1839,23 @@ struct Computer {
     broken_setup: AtomicBool,
     obstacle: Mutex<Option<Blocked>>,
     starts: AtomicUsize,
+    /// Called when the setup begins to change the computer.
+    setting_up: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Called just before that.
+    preparing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// An earlier move was cut and is not settled.
+    unsettled: AtomicBool,
+    itself: Weak<Computer>,
 }
 
 impl Computer {
-    fn at(probe: &Probe) -> Self {
-        Self {
+    fn at(probe: &Probe) -> Arc<Self> {
+        Arc::new_cyclic(|itself| Self {
+            itself: itself.clone(),
             root: probe.root.path().join("successor"),
             profile: probe.root.path().join("EVB Viewer"),
             ..Self::default()
-        }
+        })
     }
 
     fn put(&self, version: &str, start: Start) {
@@ -1863,13 +1902,34 @@ impl Place for Computer {
     fn for_this_user(&self) -> Option<Arc<dyn Place>> {
         Some(self.others.lock().unwrap().as_ref()?[1].clone())
     }
-    fn install(&self, stage: &VerifiedStage, _: &PublisherPolicy) -> Result<PathBuf, Blocked> {
+    fn recover(&self) -> Result<bool, String> {
+        Ok(!self.unsettled.load(Ordering::SeqCst))
+    }
+    fn install(
+        &self,
+        stage: VerifiedStage,
+        _: Option<&str>,
+        _: &PublisherPolicy,
+        proceed: &dyn Fn() -> bool,
+    ) -> Result<Open, Blocked> {
         assert_eq!(fs::read(stage.artifact_path()).unwrap(), BYTES);
+        if let Some(meanwhile) = self.preparing.lock().unwrap().take() {
+            meanwhile();
+        }
+        if !proceed() {
+            return Err("the move was cancelled".into());
+        }
+        if let Some(meanwhile) = self.setting_up.lock().unwrap().take() {
+            meanwhile();
+        }
         if self.broken_setup.load(Ordering::SeqCst) {
             return Err("the disk is full".into());
         }
         self.put(stage.tag().version(), *self.setup.lock().unwrap());
-        Ok("EVB Viewer".into())
+        let computer = self.itself.clone();
+        Ok(Box::new(move || {
+            computer.upgrade().unwrap().launch(Path::new("EVB Viewer"))
+        }))
     }
     fn launch(&self, app: &Path) -> Result<(), String> {
         assert_eq!(app, Path::new("EVB Viewer"));
@@ -1901,7 +1961,7 @@ impl Moving {
     fn new(native: bool) -> Self {
         let (probe, server) = (Probe::new(), feed());
         publish_evb_viewer(&server, native);
-        let computer = Arc::new(Computer::at(&probe));
+        let computer = Computer::at(&probe);
         let mut app = probe.start(&server, VERSION);
         app.follow(
             updater_of(&server, Channel::Stable),
@@ -2108,8 +2168,8 @@ fn next_opens_the_image_of_evb_viewer_for_an_administrator() {
     let (probe, server) = (Probe::new(), Server::new());
     publish_mac(&server, VERSION, false);
     publish_mac(&server, SUCCESSOR, true);
-    let place = Arc::new(Computer::at(&probe));
-    let [image, own] = [0; 2].map(|_| Arc::new(Computer::at(&probe)));
+    let place = Computer::at(&probe);
+    let [image, own] = [0; 2].map(|_| Computer::at(&probe));
     *place.others.lock().unwrap() = Some([image.clone(), own]);
     let obstacle = Blocked::new(Problem::NeedsAdministrator, "Permission denied");
     *place.obstacle.lock().unwrap() = Some(obstacle);
@@ -2176,6 +2236,102 @@ fn a_move_that_fails_leaves_next_as_it_was() {
     assert_eq!(moving.install(), Event::Exit);
 }
 
+/// Runs the move on a thread and stops it where `at` says, so that `meanwhile`
+/// can act on the owner as the user would.
+fn paused(
+    moving: &mut Moving,
+    at: impl FnOnce(&Computer) -> &Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    meanwhile: impl FnOnce(&mut Moving),
+) -> (Event, usize) {
+    let (entered, reached) = std::sync::mpsc::channel();
+    let (go_on, paused) = std::sync::mpsc::channel::<()>();
+    *at(&moving.computer).lock().unwrap() = Some(Box::new(move || {
+        entered.send(()).unwrap();
+        paused.recv().unwrap();
+    }));
+    let ticket = moving.app.begin_install().unwrap();
+    let job = preserved(&mut moving.app, ticket);
+    let told = Arc::new(AtomicUsize::new(0));
+    let count = told.clone();
+    job.when_cancel_changes(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let worker = std::thread::spawn(move || job.run());
+    reached.recv().unwrap();
+    meanwhile(moving);
+    go_on.send(()).unwrap();
+    let event = moving.app.finish(worker.join().unwrap());
+    (event, told.load(Ordering::SeqCst))
+}
+
+#[test]
+fn cancel_before_the_setup_begins_leaves_the_computer_as_it_was() {
+    let mut moving = Moving::new(true);
+    moving.ready();
+    let (event, told) = paused(
+        &mut moving,
+        |computer| &computer.preparing,
+        |moving| {
+            assert!(moving.app.can_cancel());
+            assert!(moving.app.cancel_install());
+        },
+    );
+    assert_eq!((event, told), (Event::Stale, 0));
+    assert_eq!(moving.app.state(), &State::Idle);
+    assert!(moving.computer.native().is_none());
+    assert_eq!(moving.starts(), 0);
+    moving.stays();
+    moving.ready();
+    assert_eq!(moving.install(), Event::Exit);
+}
+
+/// The setup cannot be taken back, so from there on there is no Cancel.
+#[test]
+fn a_setup_that_has_begun_cannot_be_cancelled() {
+    let mut moving = Moving::new(true);
+    moving.ready();
+    let (event, told) = paused(
+        &mut moving,
+        |computer| &computer.setting_up,
+        |moving| {
+            assert!(!moving.app.can_cancel());
+            assert!(!moving.app.cancel_install());
+            assert_eq!(moving.app.state(), &State::Rechecking(release(SUCCESSOR)));
+        },
+    );
+    assert_eq!((event, told), (Event::Exit, 1));
+    assert!(moving.computer.native().is_some());
+    assert_eq!(moving.starts(), 1);
+}
+
+/// An installed EVB Viewer that does not start is installed again. That can be
+/// cancelled until its setup begins.
+#[test]
+fn cancel_comes_back_when_the_installed_evb_viewer_does_not_start() {
+    let mut moving = Moving::new(true);
+    moving.computer.put(SUCCESSOR, Start::Refused);
+    moving.ready();
+    let (event, told) = paused(
+        &mut moving,
+        |computer| &computer.preparing,
+        |moving| {
+            assert!(moving.app.can_cancel());
+            assert!(moving.app.cancel_install());
+        },
+    );
+    assert_eq!((event, told), (Event::Stale, 2));
+    moving.stays();
+}
+
+#[test]
+fn a_move_that_was_cut_is_settled_before_evb_viewer_is_offered_again() {
+    let mut moving = Moving::new(true);
+    moving.computer.unsettled.store(true, Ordering::SeqCst);
+    assert!(matches!(moving.check(), Event::UpToDate(_)));
+    moving.computer.unsettled.store(false, Ordering::SeqCst);
+    assert_eq!(moving.check(), Event::Available);
+}
+
 #[test]
 fn a_windows_result_says_why_and_counts_only_against_a_version_that_ran() {
     let (probe, server) = (Probe::new(), feed());
@@ -2203,10 +2359,27 @@ fn a_windows_result_says_why_and_counts_only_against_a_version_that_ran() {
             Some(Problem::Other),
             true,
         ),
+        // From a launcher of 0.1.637 or older, which names no problem.
+        (
+            r#"{"finished_at_unix":1766500000,"outcome":"replaced","reason":"the staged release was withdrawn","relaunched":true}"#,
+            Some(Problem::Changed),
+            false,
+        ),
         // The new version runs, so whatever stopped its first start is over.
         (
             r#"{"outcome":"installed-unverified","version":"0.1.630","problem":"other"}"#,
             None,
+            true,
+        ),
+        // A newer version than that one was installed by hand since.
+        (
+            r#"{"outcome":"installed-unverified","version":"0.1.629","problem":"other"}"#,
+            None,
+            true,
+        ),
+        (
+            r#"{"outcome":"installed-unverified","version":"0.1.631","problem":"other"}"#,
+            Some(Problem::Other),
             true,
         ),
     ] {
