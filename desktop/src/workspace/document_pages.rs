@@ -8,18 +8,27 @@ use super::{SharedDocument, session};
 use crate::{
     engine::Error,
     history::pages::PageMap,
+    jobs::Stop,
     layout::PageBox,
+    output::pdf_copy::PdfCopy,
     pilot_edit::{PageOp, Paged, PagesDone, StepDone, StepTicket},
+    scan::review::Carried,
+    workspace::close::{Job, JobKind},
 };
+use futures::future::{Either, select};
 use gpui::{Context, Task};
 use serde_json::json;
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
+    time::Duration,
 };
 
 /// How many page maps the document keeps for views that read its bytes later.
 const KEPT_MOVES: usize = 32;
+
+/// The longest that pages may take to be written into a file of their own.
+const EXTRACTION_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// The page maps from a generation to the current one are no longer all kept: where its pages went is
 /// unknown.
@@ -31,8 +40,11 @@ impl SharedDocument {
     pub(super) fn moved(&mut self, map: Option<Arc<PageMap>>, checkpoint: Option<u64>) {
         self.review.moved(map.as_deref(), checkpoint);
         if let Some(map) = map {
-            self.scan.moved(&map, checkpoint);
-            self.moves.push((self.generation, map));
+            // An emptied label does not stop a page operation, and its page may be gone now. Its view
+            // sends it again once it knows where the pages went.
+            self.notes.retain(|_, note| note.has_local_changes());
+            let carried = self.scan.moved(&map, checkpoint);
+            self.moves.push((self.generation, map, carried));
             if self.moves.len() > KEPT_MOVES {
                 self.forgotten = self.moves.remove(0).0;
             }
@@ -43,27 +55,43 @@ impl SharedDocument {
     /// in between moved a page. A change without a map (a Save, OCR) keeps every page where it is. A
     /// change whose map is no longer kept makes the answer unknown, never a partial map.
     pub fn moves_since(&self, from: u64) -> Result<Option<PageMap>, Forgotten> {
+        Ok(self
+            .changes_since(from)?
+            .fold(None, |composed: Option<PageMap>, (map, _)| {
+                Some(match composed {
+                    None => map.clone(),
+                    Some(composed) => composed.then(map),
+                })
+            }))
+    }
+
+    /// The changes that `moves_since` composes, in order.
+    pub(super) fn changes_since(
+        &self,
+        from: u64,
+    ) -> Result<impl Iterator<Item = (&PageMap, &Carried)>, Forgotten> {
         if from < self.forgotten {
             return Err(Forgotten);
         }
         Ok(self
             .moves
             .iter()
-            .filter(|(generation, _)| *generation > from && *generation <= self.generation)
-            .fold(None, |composed: Option<PageMap>, (_, map)| {
-                Some(match composed {
-                    None => (**map).clone(),
-                    Some(composed) => composed.then(map),
-                })
-            }))
+            .filter(move |(made, ..)| *made > from && *made <= self.generation)
+            .map(|(_, map, carried)| (&**map, carried)))
     }
 
     /// Another view's page operation, or its Undo or Redo, committed bytes whose pages `map` gives, as
     /// `finish_pages` and `set_edits` record one.
     #[cfg(test)]
     pub fn commit_moved(&mut self, map: PageMap, cx: &mut Context<Self>) {
-        self.advance_generation();
-        self.moved(Some(Arc::new(map)), None);
+        self.commit_step(map, None, cx);
+    }
+
+    /// `commit_moved` of an operation with this file checkpoint, or its Undo.
+    #[cfg(test)]
+    pub fn commit_step(&mut self, map: PageMap, checkpoint: Option<u64>, cx: &mut Context<Self>) {
+        self.advance_generation(Some(&map));
+        self.moved(Some(Arc::new(map)), checkpoint);
         cx.notify();
     }
 
@@ -77,7 +105,7 @@ impl SharedDocument {
         if let Some(edits) = &mut self.edits {
             edits.apply_pages_for_test(map.clone(), parsed);
         }
-        self.advance_generation();
+        self.advance_generation(Some(&map));
         self.moved(Some(Arc::new(map)), None);
         cx.notify();
     }
@@ -186,7 +214,7 @@ impl SharedDocument {
         .then(|| (edits.moved(), edits.moved_checkpoint()));
         self.adopt_projection(projection);
         if let Some((moved, checkpoint)) = movement {
-            self.advance_generation();
+            self.advance_generation(moved.as_deref());
             self.moved(moved, checkpoint);
         }
         session::log(
@@ -240,7 +268,8 @@ impl SharedDocument {
             let movement =
                 (!edits.same_page_order()).then(|| (edits.moved(), edits.moved_checkpoint()));
             self.adopt_projection(projection);
-            self.advance_generation();
+            let map = movement.as_ref().and_then(|(moved, _)| moved.as_deref());
+            self.advance_generation(map);
             if let Some((moved, checkpoint)) = movement {
                 self.moved(moved, checkpoint);
             }
@@ -252,13 +281,13 @@ impl SharedDocument {
     }
 
     /// Writes `pages` of the bytes the views show, chosen on the bytes of `generation`, with the unsaved
-    /// edits, into a new PDF at `destination`. The document is not changed. The task answers with the
+    /// edits, into the approved `copy`. The document is not changed. The task answers with the
     /// file written.
     pub fn extract(
         &self,
         pages: Vec<u32>,
         generation: u64,
-        destination: PathBuf,
+        copy: PdfCopy,
         source: crate::output::Source,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<PathBuf, Error>>, Error> {
@@ -266,16 +295,38 @@ impl SharedDocument {
         if let Some(key) = self.pages_blocked() {
             return Err(Error::new("busy", key));
         }
+        let name = source
+            .destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let strings = cx
             .global::<crate::shell::settings::Settings>()
             .active
             .strings
             .clone();
+        let stop = Stop::default();
+        let running = stop.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { source.extract(pages, destination, &strings) });
+            .spawn(async move { source.extract(pages, copy, &strings, &running) });
+        let limit = cx.background_executor().timer(EXTRACTION_LIMIT);
+        let job = Job {
+            document: self.key,
+            kind: JobKind::Export,
+            run: stop.run(),
+        };
+        session::extraction_started(job, name, stop.clone(), cx);
         Ok(cx.spawn(async move |this, cx| {
-            let written = task.await;
+            let written = match select(task, limit).await {
+                Either::Left((written, _)) => written,
+                // A read that hangs may never answer the stop. Nothing is published after it.
+                Either::Right(_) => {
+                    stop.stop();
+                    Err(Error::new("extract", "The extraction took too long"))
+                }
+            };
+            cx.update(|cx| session::extraction_ended(job, cx));
             let _ = this.update(cx, |_, cx| {
                 session::log(
                     json!({"event": "pages-extracted", "ok": written.is_ok()}),
@@ -306,7 +357,7 @@ mod draft_receipts {
 
     struct Receipt {
         permit: Weak<()>,
-        wanted: (u64, NoteDrafts),
+        wanted: super::super::Drafting,
         result: Result<Option<String>, Error>,
         projection: Option<DocumentProjection>,
     }
@@ -314,7 +365,7 @@ mod draft_receipts {
     struct QueuedDraft {
         edits: PilotEdit,
         revision: String,
-        wanted: (u64, NoteDrafts),
+        wanted: super::super::Drafting,
         permit: Weak<()>,
     }
 
@@ -325,7 +376,7 @@ mod draft_receipts {
                 assert!(!doc.drafts.writing);
                 doc.drafts.writing = true;
                 QueuedDraft {
-                    wanted: (edits.generation(), doc.notes.clone()),
+                    wanted: doc.drafting(&edits),
                     edits,
                     revision: doc.revision.clone(),
                     permit: Arc::downgrade(&doc.drafts.permit),
@@ -350,7 +401,7 @@ mod draft_receipts {
             } = self;
             // The actual draft writer runs to completion; only its app-thread reply is held.
             let (result, projection) =
-                edits.store_drafts_with_projection(&revision, &wanted.1, &permit);
+                edits.store_drafts_with_projection(&revision, &wanted.notes, &permit);
             Receipt {
                 permit,
                 wanted,
@@ -422,6 +473,26 @@ mod draft_receipts {
                     Paged::Done { .. }
                 ));
             })
+        });
+    }
+
+    /// An emptied label is kept for its style and stops no page operation. A record that names its
+    /// deleted page could not be opened after a crash, and all other work in it would be lost too.
+    #[gpui::test]
+    fn a_page_move_drops_the_emptied_label_whose_page_may_be_gone(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let rect =
+            crate::pilot_edit::geometry::Rect::from_pdf(PAGE, [30., 100., 130., 130.]).unwrap();
+        let mut label = NoteDraft::label(1, rect, 12., 0);
+        label.restyle_label("fontSize", json!(20.));
+        cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.set_note("other", Some(label), cx);
+                assert!(doc.notes.contains_key("other") && !doc.has_open_note());
+                doc.commit_moved(PageMap::delete(2, &[1]).unwrap(), cx);
+                assert!(doc.notes.is_empty());
+            });
         });
     }
 
@@ -777,7 +848,7 @@ mod draft_receipts {
             let doc = shared.read(cx);
             assert_eq!(doc.generation, generation);
             assert_eq!(doc.view_path(), before);
-            assert_eq!(doc.drafts.stored.as_ref().unwrap().0, wanted);
+            assert_eq!(doc.drafts.stored.as_ref().unwrap().generation, wanted);
             assert!(!doc.drafts.writing);
         });
     }
@@ -813,6 +884,13 @@ mod draft_receipts {
             // Windows temp folders are spelled `RUNNER~1`; the app gives the full name.
             let named = crate::store::fsio::resolve_destination(&target).unwrap();
             assert_eq!(doc.published_path(), Some(named.as_path()));
+            // Reading positions after this Save As belong to the file it wrote.
+            let written = crate::store::witness::path_fact(&named).unwrap().unwrap();
+            assert_eq!(
+                doc.version()
+                    .and_then(crate::store::witness::size_and_mtime),
+                crate::store::witness::size_and_mtime(&written)
+            );
             assert!(!doc.requires_save_as);
         });
         assert_eq!(

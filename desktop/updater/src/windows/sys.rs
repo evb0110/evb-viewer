@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION,
-    HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Cryptography::{
     CERT_NAME_ATTR_TYPE, CertGetNameStringW, szOID_COMMON_NAME,
@@ -31,6 +31,7 @@ use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
     JobObjectBasicAccountingInformation, QueryInformationJobObject,
 };
+use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, GetCurrentProcessId, GetExitCodeProcess,
     OpenProcess, PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -79,6 +80,48 @@ fn image_path(process: &OwnedHandle) -> io::Result<PathBuf> {
     Ok(PathBuf::from(std::ffi::OsString::from_wide(
         &buffer[..length as usize],
     )))
+}
+
+/// Id and executable name of every process but this one.
+fn processes() -> io::Result<Vec<(u32, String)>> {
+    // SAFETY: snapshot of all processes; INVALID_HANDLE_VALUE on failure.
+    let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })
+        .ok_or_else(io::Error::last_os_error)?;
+    // SAFETY: no arguments.
+    let own_pid = unsafe { GetCurrentProcessId() };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut found = Vec::new();
+    // SAFETY: `entry` is initialised with its size, as both calls require.
+    if unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    loop {
+        if entry.th32ProcessID != own_pid && entry.th32ProcessID != 0 {
+            let name = entry.szExeFile;
+            let length = name.iter().position(|unit| *unit == 0);
+            let name = String::from_utf16_lossy(&name[..length.unwrap_or(name.len())]);
+            found.push((entry.th32ProcessID, name));
+        }
+        // SAFETY: as above.
+        if unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } == 0 {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                Ok(found)
+            } else {
+                Err(error)
+            };
+        }
+    }
+}
+
+/// Whether a process with this executable name runs, from any folder.
+pub(super) fn is_running(executable: &str) -> io::Result<bool> {
+    Ok(processes()?
+        .iter()
+        .any(|(_, name)| name.eq_ignore_ascii_case(executable)))
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -210,13 +253,14 @@ unsafe fn signer_common_name(state: HANDLE) -> Result<String, String> {
 // Original launch/wait path if creating the optional job fails.
 fn run_untracked(
     installer: &Path,
-    args: &[String; 3],
+    args: &[String; 4],
     timeout: Duration,
 ) -> io::Result<InstallerExit> {
-    let [updated, silent, directory] = args;
+    let [updated, silent, scope, directory] = args;
     let mut child = Command::new(installer)
         .arg(updated)
         .arg(silent)
+        .arg(scope)
         .raw_arg(directory)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
@@ -299,56 +343,60 @@ impl Platform for WindowsPlatform {
         let dir = dir
             .to_str()
             .ok_or_else(|| io::Error::other("installation directory is not valid Unicode"))?;
-        // SAFETY: snapshot of all processes; INVALID_HANDLE_VALUE on failure.
-        let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })
-            .ok_or_else(io::Error::last_os_error)?;
-        // SAFETY: no arguments.
-        let own_pid = unsafe { GetCurrentProcessId() };
-        let mut entry = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
         let mut found = Vec::new();
-        // SAFETY: `entry` is initialised with its size, as both calls require.
-        if unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        loop {
-            if entry.th32ProcessID != own_pid && entry.th32ProcessID != 0 {
-                // SAFETY: query-only handle; null when the process is gone or protected.
-                let raw = unsafe {
-                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID)
-                };
-                if let Some(image) = owned(raw)
-                    .and_then(|process| image_path(&process).ok())
-                    .and_then(|image| installation_image(image, dir))
-                {
-                    found.push(image);
-                }
-            }
-            // SAFETY: as above.
-            if unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } == 0 {
-                let error = io::Error::last_os_error();
-                return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
-                    Ok(found)
-                } else {
-                    Err(error)
-                };
+        for (pid, _) in processes()? {
+            // SAFETY: query-only handle; null when the process is gone or protected.
+            let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if let Some(image) = owned(raw)
+                .and_then(|process| image_path(&process).ok())
+                .and_then(|image| installation_image(image, dir))
+            {
+                found.push(image);
             }
         }
+        Ok(found)
     }
 
     fn is_locked(&self, path: &Path) -> io::Result<bool> {
-        match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .share_mode(0)
-            .open(path)
-        {
+        let mut exclusive = OpenOptions::new();
+        exclusive.read(true).share_mode(0);
+        let opened = match exclusive.clone().write(true).open(path) {
+            // The launcher has no administrator rights, so it cannot write to
+            // an installation for all users. Reading alone still finds every
+            // open handle; setup asks for the rights it needs.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => exclusive.open(path),
+            opened => opened,
+        };
+        match opened {
             Ok(_) => Ok(false),
             Err(error) if sharing_violation(&error) => Ok(true),
             Err(error) => Err(error),
         }
+    }
+
+    fn installed_for_all_users(&self, dir: &Path) -> bool {
+        let key = wide(Path::new(crate::Identity::THIS_BUILD.windows_install_key()));
+        let name = wide(Path::new("InstallLocation"));
+        let mut folder = vec![0u16; 32_768];
+        let mut bytes = (folder.len() * size_of::<u16>()) as u32;
+        // SAFETY: both names are NUL-terminated; `bytes` is the size of `folder`.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                folder.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return false;
+        }
+        let length = folder.iter().position(|unit| *unit == 0).unwrap_or(0);
+        let folder = std::ffi::OsString::from_wide(&folder[..length]);
+        same_file(Path::new(&folder), dir)
     }
 
     fn verify_publisher(&self, path: &Path, publisher: &str) -> Result<(), String> {
@@ -362,7 +410,7 @@ impl Platform for WindowsPlatform {
     fn run_installer(
         &self,
         installer: &Path,
-        args: &[String; 3],
+        args: &[String; 4],
         install_dir: &Path,
         timeouts: Timeouts,
     ) -> io::Result<InstallerExit> {
@@ -374,11 +422,11 @@ impl Platform for WindowsPlatform {
             return run_untracked(installer, args, timeouts.installer);
         };
         let application: Vec<u16> = installer.as_os_str().encode_wide().chain([0]).collect();
-        let [updated, silent, directory] = args;
+        let [updated, silent, scope, directory] = args;
         // Same command line as before: /D= last and unquoted.
         let mut command: Vec<u16> = std::iter::once(b'"' as u16)
             .chain(installer.as_os_str().encode_wide())
-            .chain(format!("\" {updated} {silent} {directory}").encode_utf16())
+            .chain(format!("\" {updated} {silent} {scope} {directory}").encode_utf16())
             .chain([0])
             .collect();
         let startup = STARTUPINFOW {

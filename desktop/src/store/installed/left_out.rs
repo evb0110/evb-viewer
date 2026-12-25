@@ -2,14 +2,17 @@
 //! takes it, and the reader is told once.
 //!
 //! `left-out.json` names documents whose directory has no manifest, which stay where they are. A
-//! window record that cannot be read is moved into the folder, so it never stops another start.
+//! window record that cannot be read is moved into the folder, so it never stops another start. Of
+//! unsaved changes read only in part, a copy goes there before the next edit replaces them. Its notice
+//! counts as told when the reader closes it, and the first Save of the document names it once more. A
+//! second store of the same profile stays in its own place, and only its path is noted.
 //!
 //! A folder of the store that cannot be read is renamed beside its place, and its contents return at
 //! the first start that can read it. An unreadable store is renamed too. It returns as a whole while
 //! the new one holds no unsaved work, and the windows of the new one open beside its own. The new one
-//! is renamed and never deleted. Otherwise both stay, and every start names the place. The signed originals stay in place, because without them Save could replace a
-//! signed file. For a damaged record of one of those, the document gets a new record once the
-//! damaged one is safe in the folder.
+//! is renamed and never deleted. Otherwise both stay, and every start names the place. The signed
+//! originals stay in place, because without them Save could replace a signed file. For a damaged
+//! record of one of those, the document gets a new record once the damaged one is safe in the folder.
 //!
 //! Nothing here stops a start. What cannot be set aside stays in place, and this session leaves the
 //! documents it concerns alone.
@@ -28,6 +31,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 const DIR: &str = "left-out";
@@ -49,7 +53,10 @@ pub(super) enum Notice {
 struct LeftOut {
     documents: BTreeMap<String, Notice>,
     told_windows: BTreeSet<String>,
-    /// Unreadable folders, by their path from the folder that holds the store.
+    /// The copy of unsaved changes of each document that was not saved since, by its file name.
+    unsaved: BTreeMap<String, String>,
+    /// Unreadable folders, by their path from the folder that holds the store, and other stores of
+    /// this profile with work in them, by their whole path.
     folders: BTreeMap<String, Notice>,
     /// Damaged records of signed originals, by their file name in `left-out/signed-originals`.
     originals: BTreeMap<String, Notice>,
@@ -143,15 +150,24 @@ fn set_aside(folder: &Path, target: &Path) -> io::Result<()> {
 }
 
 /// Stores an earlier start could not read, beside `root`.
-fn stores_aside(root: &Path) -> Vec<PathBuf> {
+pub(super) fn stores_aside(root: &Path) -> io::Result<Vec<PathBuf>> {
     let name = root.file_name().unwrap_or_default().to_string_lossy();
     let prefix = format!("{name}{UNREAD}");
-    fsio::list(above(root))
-        .unwrap_or_default()
+    let mut names = fsio::list(above(root))?;
+    names.retain(|name| name.starts_with(&prefix));
+    Ok(names
         .into_iter()
-        .filter(|name| name.starts_with(&prefix))
         .map(|name| above(root).join(name))
-        .collect()
+        .collect())
+}
+
+/// The folders that hold the work of another store: what an earlier start moved aside, and the store.
+fn places(store: &Path) -> Vec<PathBuf> {
+    let mut places = stores_aside(store).unwrap_or_default();
+    if !matches!(super::work_inside(store), Ok(None)) {
+        places.push(store.to_owned());
+    }
+    places
 }
 
 /// The windows of a store without unsaved work, by the names of their records, or `None` when it holds
@@ -233,6 +249,7 @@ fn carry_windows(store: &Path, windows: Vec<(String, Stored)>) -> (Vec<PathBuf>,
 pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
     // Something in it can still be unreadable. Its own folders come back by themselves.
     let aside = stores_aside(root)
+        .unwrap_or_default()
         .into_iter()
         .filter(|store| fsio::assert_no_symlink(store).is_ok() && fsio::list(store).is_ok());
     let modified = |store: &PathBuf| store.metadata().and_then(|meta| meta.modified()).ok();
@@ -334,8 +351,8 @@ fn record(root: &Path, left: &mut LeftOut) -> io::Result<()> {
 }
 
 /// Records what was left out, sets unreadable folders and records aside, and returns every document
-/// this session must leave alone.
-pub(super) fn keep(root: &Path, mut checked: Checked) -> BTreeSet<String> {
+/// this session must leave alone. `store` is another store of this profile with work in it.
+pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> BTreeSet<String> {
     let mut refused = checked.refused;
     if checked.unread_folders.iter().any(|folder| folder == root) {
         // `untold` finds it by its name.
@@ -373,6 +390,14 @@ pub(super) fn keep(root: &Path, mut checked: Checked) -> BTreeSet<String> {
     let known = left.clone();
     for (id, notice) in checked.left_out {
         left.documents.entry(id).or_insert(notice);
+    }
+    for place in store.map(places).unwrap_or_default() {
+        let name = listed_name(root, &place);
+        if super::last_work(&place).is_err() {
+            left.folders.insert(name, Notice::Due);
+        } else {
+            left.folders.entry(name).or_insert(Notice::Due);
+        }
     }
     let mut folders = Vec::new();
     for folder in checked.unread_folders {
@@ -450,21 +475,130 @@ pub(super) fn keep(root: &Path, mut checked: Checked) -> BTreeSet<String> {
     refused
 }
 
+/// Stands between the document and the file name of a copy `keep_changes` made.
+const CHANGES: &str = ".drafts-";
+
+/// A Save, a start and a dismissed notice can change the list at once.
+static LIST: Mutex<()> = Mutex::new(());
+
+fn change<T>(root: &Path, change: impl FnOnce(&mut LeftOut) -> T) -> io::Result<T> {
+    let _held = LIST.lock().unwrap_or_else(PoisonError::into_inner);
+    let before = load(root)?;
+    let mut left = before.clone();
+    let done = change(&mut left);
+    if left != before {
+        save(root, &left)?;
+    }
+    Ok(done)
+}
+
+/// Whether `target` is a regular file with exactly `bytes`. If so, it is durable.
+fn holds(target: &Path, bytes: &[u8]) -> io::Result<bool> {
+    if !target.symlink_metadata()?.is_file() || std::fs::read(target)? != bytes {
+        return Ok(false);
+    }
+    // Windows flushes only through a handle that may write.
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(target)?;
+    fsio::sync_file(&file)?;
+    target.parent().map_or(Ok(()), fsio::sync_dir)?;
+    Ok(true)
+}
+
+/// Keeps a copy of the unsaved changes `drafts` of `document` and returns its place. By then the copy is
+/// durable and the list names it for the next Save. After an error `drafts` stays the only sure copy.
+pub(crate) fn keep_changes(
+    root: &Path,
+    document: &str,
+    name: &str,
+    drafts: &Path,
+) -> io::Result<PathBuf> {
+    let bytes = std::fs::read(drafts)?;
+    let dir = dir(root);
+    fsio::assert_no_symlink(&dir)?;
+    // A start that stopped before the next edit left the same copy. Whatever else has its name stays.
+    let usual = format!("{document}.{name}");
+    let earlier = load(root)?.unsaved.remove(document);
+    let kept = earlier
+        .into_iter()
+        .chain([usual.clone()])
+        .find(|name| holds(&dir.join(name), &bytes).unwrap_or(false));
+    let copy = match kept {
+        Some(copy) => copy,
+        None => {
+            let free = dir
+                .join(&usual)
+                .symlink_metadata()
+                .is_err_and(|error| fsio::is_missing(&error));
+            let copy = if free {
+                usual
+            } else {
+                let stem = usual.strip_suffix(".json").unwrap_or(&usual);
+                format!("{stem}-{}.json", fsio::random_hex(4))
+            };
+            fsio::write_atomic(&dir.join(&copy), &bytes)?;
+            copy
+        }
+    };
+    let place = dir.join(&copy);
+    change(root, |left| {
+        let documents = root.join(DOCUMENTS_DIR);
+        left.unsaved.retain(|id, _| documents.join(id).exists());
+        left.unsaved.insert(document.to_owned(), copy);
+    })?;
+    Ok(place)
+}
+
+/// After the first Save of a document that lacks some recovered changes: the place of their copy. From
+/// then on it is named until the reader closes the notice.
+pub(crate) fn name_again(root: &Path, document: &str) -> io::Result<Option<PathBuf>> {
+    change(root, |left| {
+        let name = left.unsaved.remove(document)?;
+        let copy = dir(root).join(&name);
+        left.told_windows.remove(&name);
+        copy.symlink_metadata().is_ok().then_some(copy)
+    })
+}
+
+/// The reader closed the notice of `copy`, a file of the folder.
+pub(crate) fn seen(copy: &Path) -> io::Result<()> {
+    let (Some(root), Some(name)) = (copy.parent().and_then(Path::parent), copy.file_name()) else {
+        return Ok(());
+    };
+    change(root, |left| {
+        left.told_windows
+            .insert(name.to_string_lossy().into_owned());
+    })
+}
+
+/// The text `key` with the place of what it names.
+pub(crate) fn notice(strings: &Strings, key: &'static str, place: &Path) -> String {
+    strings
+        .text(key)
+        .replace("{path}", &format!("\u{2068}{}\u{2069}", place.display()))
+}
+
 /// What the reader has not been told yet.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Untold {
     documents: Vec<String>,
-    windows: Vec<String>,
+    /// The files of the folder: window records and copies of unsaved changes.
+    files: Vec<String>,
     folders: Vec<String>,
     originals: Vec<String>,
 }
 
-/// The entries nobody was told about whose place exists. An interrupted start can name one that does
-/// not.
+/// The entries nobody was told about, without those whose place is missing. An interrupted start can
+/// name one.
 fn due(entries: BTreeMap<String, Notice>, place: impl Fn(&str) -> PathBuf) -> Vec<String> {
     entries
         .into_iter()
-        .filter(|(name, notice)| *notice == Notice::Due && place(name).symlink_metadata().is_ok())
+        .filter(|(name, notice)| {
+            let found = place(name).symlink_metadata();
+            *notice == Notice::Due && !found.is_err_and(|error| fsio::is_missing(&error))
+        })
         .map(|(name, _)| name)
         .collect()
 }
@@ -487,7 +621,7 @@ pub(crate) fn untold(root: &Path) -> Untold {
             ..Untold::default()
         }
     });
-    for store in stores_aside(root) {
+    for store in stores_aside(root).unwrap_or_default() {
         untold.folders.push(listed_name(root, &store));
     }
     untold
@@ -496,7 +630,7 @@ pub(crate) fn untold(root: &Path) -> Untold {
 fn listed(root: &Path) -> io::Result<Untold> {
     let left = load(root)?;
     Ok(Untold {
-        windows: fsio::list(&dir(root))?
+        files: fsio::list(&dir(root))?
             .into_iter()
             .filter(|name| {
                 name.ends_with(".json") && name != FILE_NAME && !left.told_windows.contains(name)
@@ -514,31 +648,41 @@ fn listed(root: &Path) -> io::Result<Untold> {
 }
 
 impl Untold {
+    /// Takes out the copies of unsaved changes, whose notice the reader has to close.
+    pub(crate) fn take_copies(&mut self, root: &Path) -> Vec<PathBuf> {
+        self.files
+            .extract_if(.., |name| name.contains(CHANGES))
+            .map(|name| dir(root).join(name))
+            .collect()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.documents.is_empty()
-            && self.windows.is_empty()
+            && self.files.is_empty()
             && self.folders.is_empty()
             && self.originals.is_empty()
     }
 
     pub(crate) fn notices(&self, root: &Path, strings: &Strings) -> Vec<String> {
-        let text = |key, path: PathBuf| {
-            strings
-                .text(key)
-                .replace("{path}", &format!("\u{2068}{}\u{2069}", path.display()))
-        };
+        let text = |key, path: PathBuf| notice(strings, key, &path);
         let documents = self.documents.iter().map(|id| {
             text(
                 "errors.workspace.documentLeftOut",
                 root.join(DOCUMENTS_DIR).join(id),
             )
         });
-        let windows = self
-            .windows
-            .iter()
-            .map(|name| text("errors.workspace.windowLeftOut", dir(root).join(name)));
+        let files = self.files.iter().map(|name| {
+            let key = if name.contains(CHANGES) {
+                "errors.workspace.changesLeftOut"
+            } else {
+                "errors.workspace.windowLeftOut"
+            };
+            text(key, dir(root).join(name))
+        });
         let folders = self.folders.iter().map(|name| {
-            let key = if name.contains(REPLACED) {
+            let key = if Path::new(name).is_absolute() {
+                "errors.workspace.storeLeftOut"
+            } else if name.contains(REPLACED) {
                 "errors.workspace.windowLeftOut"
             } else {
                 "errors.workspace.folderLeftOut"
@@ -553,24 +697,29 @@ impl Untold {
         });
         folders
             .chain(documents)
-            .chain(windows)
+            .chain(files)
             .chain(originals)
             .collect()
     }
 
     /// Called once the notices are on screen.
     pub(crate) fn told(self, root: &Path) -> io::Result<()> {
-        let mut left = load(root)?;
-        for id in self.documents {
-            left.documents.insert(id, Notice::Settled);
-        }
-        left.told_windows.extend(self.windows);
-        for name in self.folders {
-            left.folders.insert(name, Notice::Settled);
-        }
-        for name in self.originals {
-            left.originals.insert(name, Notice::Settled);
-        }
-        save(root, &left)
+        change(root, |left| {
+            for id in self.documents {
+                left.documents.insert(id, Notice::Settled);
+            }
+            left.told_windows.extend(self.files);
+            for name in self.folders {
+                // Another store that cannot be read is named at every start, and once more when it can.
+                let store = Path::new(&name);
+                if store.is_absolute() && super::last_work(store).is_err() {
+                    continue;
+                }
+                left.folders.insert(name, Notice::Settled);
+            }
+            for name in self.originals {
+                left.originals.insert(name, Notice::Settled);
+            }
+        })
     }
 }

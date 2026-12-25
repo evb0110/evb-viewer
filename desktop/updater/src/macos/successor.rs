@@ -1,0 +1,772 @@
+//! Puts `EVB Viewer.app` in place from EVB Viewer Next, and removes
+//! `EVB Viewer Next.app` from EVB Viewer. Both move whole bundles in one step
+//! on one volume, so an interruption leaves an app that works. An EVB Viewer
+//! that is replaced goes through the same helper as in any update, which keeps
+//! it until the new one has drawn a page.
+
+use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use serde::{Deserialize, Serialize};
+
+use super::bundle::{self, EXTRACTED_DIR};
+use super::handoff::{
+    HandoffChannel, HandoffManifest, HelperHandle, MOVE_FLAG, place_helper, spawn_with,
+    staging_beside, staging_name,
+};
+use super::install::{
+    LaunchServices, Launcher, Recovery, bundle_idle, check_target, own_policy, recover_move,
+};
+use super::journal::{Journal, Phase};
+use super::process::shipit_install_running;
+use super::signature::MacVerifier;
+use super::swap::{
+    check_writable, classify, exchange, rename_new, sync_dir, sync_exchange, write_durable,
+};
+use super::{Error, HANDOFF_SCHEMA, HELPER_EXECUTABLE, Reason, SCRATCH_DIR};
+use crate::successor::{Native, NextApp, Open, Place};
+use crate::{Identity, PublisherPolicy, PublisherVerifier, ReleaseTag, Updater, VerifiedStage};
+
+const APPLICATIONS: &str = "/Applications";
+/// How long the helper may take from the go-ahead to the start of the new app.
+/// It checks both bundles before the exchange and the new one after it.
+const EXCHANGE: Duration = Duration::from_secs(5 * 60);
+
+fn app_name(identity: Identity) -> String {
+    format!("{}.app", identity.product_name())
+}
+
+fn exists(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+pub(crate) struct Successor {
+    next: PathBuf,
+    target: PathBuf,
+    /// The one of EVB Viewer itself, where it looks for an update to confirm.
+    staging: PathBuf,
+    verifier: MacVerifier,
+}
+
+impl Successor {
+    /// An EVB Viewer beside Next, else one in Applications, else a new one
+    /// beside Next.
+    pub(crate) fn beside(next: &Path) -> Result<Self, Error> {
+        let parent = next
+            .parent()
+            .ok_or_else(|| Error::new(Reason::Invalid, "the app bundle has no parent"))?;
+        let name = app_name(Identity::Stable);
+        let sibling = parent.join(&name);
+        let shared = Path::new(APPLICATIONS).join(&name);
+        let target = if !exists(&sibling) && exists(&shared) {
+            shared
+        } else {
+            sibling
+        };
+        let staging = staging_beside(&target, &staging_name(Identity::Stable))
+            .map_err(|error| Error::io("finding a staging directory", error))?;
+        Ok(Self {
+            next: next.to_owned(),
+            verifier: MacVerifier::new(target.clone()),
+            target,
+            staging,
+        })
+    }
+
+    /// The helper of Next does it, from its own check of the staged release to
+    /// the exchange, and stays until the new app has drawn a page. Until it is
+    /// told to go on it changes nothing, and it stops when it is dropped.
+    fn replace(
+        &self,
+        stage: VerifiedStage,
+        cohort: Option<&str>,
+        proceed: &dyn Fn() -> bool,
+    ) -> Result<Open, Error> {
+        let manifest = HandoffManifest {
+            schema: HANDOFF_SCHEMA,
+            target: self.target.clone(),
+            version: stage.tag().version().to_owned(),
+            channel: HandoffChannel::Stable,
+            cohort: cohort.map(str::to_owned),
+        };
+        let next = MacVerifier::new(self.next.clone());
+        place_helper(&self.staging, &manifest, &next, &own_policy()?)?;
+        // The helper takes the lock on the directory.
+        drop(stage);
+        let mut helper = spawn_with(&self.staging, MOVE_FLAG)?;
+        if helper.wait_ready()? != manifest.version {
+            return Err(Error::new(
+                Reason::Version,
+                "the helper prepared a different release",
+            ));
+        }
+        if !proceed() {
+            let _ = helper.cancel();
+            return Err(cancelled());
+        }
+        let staging = self.staging.clone();
+        Ok(Box::new(move || {
+            helper.commit().map_err(|error| error.to_string())?;
+            wait_for_launch(&staging, &mut helper).map_err(|error| error.to_string())
+        }))
+    }
+}
+
+fn cancelled() -> Error {
+    Error::new(Reason::Cancelled, "the move was cancelled")
+}
+
+/// Returns once the helper has started the new app. Then only that app can say
+/// whether it runs.
+fn wait_for_launch(dir: &Path, helper: &mut HelperHandle) -> Result<(), Error> {
+    let start = Instant::now();
+    loop {
+        // Before the journal, so that the last word of a helper is not missed.
+        let ended = helper.ended();
+        if let Some(journal) = Journal::load(dir)? {
+            match journal.phase {
+                Phase::Launched | Phase::Installed => return Ok(()),
+                Phase::RolledBack | Phase::NotApplied => {
+                    return Err(Error::new(
+                        journal.reason.unwrap_or(Reason::Interrupted),
+                        journal.detail.unwrap_or_default(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if ended || start.elapsed() >= EXCHANGE {
+            return Err(Error::new(
+                Reason::Interrupted,
+                "the update helper did not finish",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+impl PublisherVerifier for Successor {
+    fn verify(
+        &self,
+        artifact: &Path,
+        scratch: &Path,
+        policy: &PublisherPolicy,
+    ) -> Result<String, String> {
+        self.verifier.verify_new(artifact, scratch, policy)
+    }
+}
+
+impl Place for Successor {
+    fn staging(&self) -> &Path {
+        &self.staging
+    }
+
+    fn native(&self) -> Option<Native> {
+        let helper = self.target.join("Contents/MacOS").join(HELPER_EXECUTABLE);
+        let info = bundle::info(&self.target).ok()?;
+        (helper.is_file() && info.identifier == Identity::Stable.bundle_id()).then(|| Native {
+            app: self.target.clone(),
+            version: ReleaseTag::parse_version(&info.version),
+        })
+    }
+
+    fn occupied(&self) -> Result<bool, String> {
+        if !exists(&self.target) {
+            return Ok(false);
+        }
+        let installing = shipit_install_running(Identity::Stable.bundle_id())
+            .map_err(|error| error.to_string())?;
+        Ok(installing || !bundle_idle(&self.target))
+    }
+
+    fn recover(&self) -> Result<bool, String> {
+        recover_move(&self.staging)
+            .map(|recovery| matches!(recovery, Recovery::Idle | Recovery::Resolved(_)))
+            .map_err(|error| error.to_string())
+    }
+
+    fn install(
+        &self,
+        stage: VerifiedStage,
+        cohort: Option<&str>,
+        _: &PublisherPolicy,
+        proceed: &dyn Fn() -> bool,
+    ) -> Result<Open, String> {
+        // What is there now decides, and only that folder may be replaced.
+        let there = Folder::at(&self.target).map_err(|error| error.to_string())?;
+        // The same version again is only a repair of an app that does not run.
+        let repairs = self
+            .native()
+            .is_some_and(|native| native.version.as_ref() == Some(stage.tag()));
+        if there.is_some() && !repairs {
+            return self
+                .replace(stage, cohort, proceed)
+                .map_err(|error| error.to_string());
+        }
+        // The recheck that sealed `stage` just extracted and verified this
+        // bundle, and `stage` still holds the lock on the directory.
+        let staging = stage.artifact_path().parent().ok_or("invalid stage")?;
+        if !proceed() {
+            return Err(cancelled().to_string());
+        }
+        bundle::single_app(&staging.join(SCRATCH_DIR).join(EXTRACTED_DIR))
+            .and_then(|staged| {
+                let id = Identity::Stable.bundle_id();
+                put_in_place(&staged, &self.target, there.as_ref(), staging, id)
+            })
+            .map_err(|error| error.to_string())?;
+        drop(stage);
+        let _ = Updater::discard(&self.staging);
+        let target = self.target.clone();
+        Ok(Box::new(move || start(&target)))
+    }
+
+    fn launch(&self, app: &Path) -> Result<(), String> {
+        start(app)
+    }
+}
+
+fn start(app: &Path) -> Result<(), String> {
+    LaunchServices
+        .launch(app)
+        .map_err(|error| error.to_string())
+}
+
+/// Moves `staged` to `target` if nothing was `there`. Otherwise exchanges it with
+/// that `bundle_id` app, which is the same version and does not run, so it is not
+/// kept. Anything else that has appeared at `target` since stays as it is.
+fn put_in_place(
+    staged: &Path,
+    target: &Path,
+    there: Option<&Folder>,
+    staging: &Path,
+    bundle_id: &str,
+) -> Result<(), Error> {
+    let Some(there) = there else {
+        return move_new(staged, target);
+    };
+    let (new, old) = (bundle::info(staged)?, bundle::info(target)?);
+    if old.identifier != bundle_id {
+        return Err(Error::new(
+            Reason::Invalid,
+            format!("{} is another application", target.display()),
+        ));
+    }
+    if old.version != new.version {
+        return Err(changed(target));
+    }
+    check_target(target, staging)?;
+    if !bundle_idle(target) {
+        return Err(Error::new(Reason::AppStillRunning, "EVB Viewer is running"));
+    }
+    if Folder::at(target).ok().flatten().as_ref() != Some(there) {
+        return Err(changed(target));
+    }
+    exchange(staged, target)?;
+    // The system cannot check the folder in the same step.
+    confirm_exchange(staged, target, there, staging)?;
+    // The new app is in place now, and the broken one is only a leftover.
+    let synced = sync_exchange(staged, target);
+    let _ = fs::remove_dir_all(staged);
+    synced
+}
+
+fn changed(target: &Path) -> Error {
+    Error::new(
+        Reason::Invalid,
+        format!("{} was changed in the meantime", target.display()),
+    )
+}
+
+/// Puts what came out to `staged` back, unless it is the folder `there`.
+fn confirm_exchange(
+    staged: &Path,
+    target: &Path,
+    there: &Folder,
+    staging: &Path,
+) -> Result<(), Error> {
+    if Folder::at(staged).ok().flatten().as_ref() == Some(there) {
+        return Ok(());
+    }
+    if exchange(staged, target).is_ok() || rename_new(staged, target).is_ok() {
+        return Err(changed(target));
+    }
+    // The scratch directory is emptied by the next check, this name is not.
+    let kept = staging.join("displaced.app");
+    let kept = match rename_new(staged, &kept) {
+        Ok(()) => kept,
+        Err(_) => staged.to_owned(),
+    };
+    Err(Error::new(
+        Reason::Invalid,
+        format!(
+            "{}; it is kept at {}",
+            changed(target).detail,
+            kept.display()
+        ),
+    ))
+}
+
+fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| Error::new(Reason::Invalid, "the target has no parent"))?;
+    if parent
+        .components()
+        .any(|component| component == Component::Normal("AppTranslocation".as_ref()))
+    {
+        return Err(Error::new(
+            Reason::ReadOnly,
+            "the app runs from a translocated copy; move it to Applications",
+        ));
+    }
+    let device = |path: &Path| {
+        fs::metadata(path)
+            .map(|metadata| metadata.dev())
+            .map_err(|error| Error::io("inspecting the installation", error))
+    };
+    if device(staged)? != device(parent)? {
+        return Err(Error::new(
+            Reason::CrossVolume,
+            "the staging directory is on another volume",
+        ));
+    }
+    let refused = |error: io::Error| {
+        Error::new(
+            classify(&error),
+            format!("cannot create {}: {error}", target.display()),
+        )
+    };
+    check_writable(parent).map_err(refused)?;
+    rename_new(staged, target).map_err(refused)?;
+    sync_dir(parent).map_err(|error| Error::io("syncing the installation", error))
+}
+
+pub(crate) fn remove_next(own: &Path, record: &Path) -> Result<NextApp, Error> {
+    let name = app_name(Identity::Next);
+    let mut left = NextApp::Gone;
+    for dir in own.parent().into_iter().chain([Path::new(APPLICATIONS)]) {
+        match remove_app(&dir.join(&name), Identity::Next, record)? {
+            NextApp::Gone => {}
+            other => left = other,
+        }
+    }
+    Ok(left)
+}
+
+/// The app that is being deleted. Written before it moves, so that it is known
+/// again by more than its path.
+#[derive(Serialize, Deserialize)]
+struct Removal {
+    aside: PathBuf,
+    folder: Folder,
+}
+
+/// Which folder it is, under any name. The device is left out because its
+/// number can change when the computer restarts.
+#[derive(PartialEq, Serialize, Deserialize)]
+struct Folder {
+    inode: u64,
+    created: SystemTime,
+}
+
+impl Folder {
+    /// `None` only if nothing has this name.
+    fn at(path: &Path) -> io::Result<Option<Self>> {
+        match path.symlink_metadata() {
+            Ok(metadata) => Ok(Some(Self {
+                inode: metadata.ino(),
+                created: metadata.created()?,
+            })),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// Takes the app out of sight first, so that a cut never leaves half an app
+/// under its name. `record` names it from before that until it is deleted, and
+/// nothing else is ever deleted.
+fn remove_app(app: &Path, identity: Identity, record: &Path) -> Result<NextApp, Error> {
+    let failed = |error| Error::io("removing EVB Viewer Next", error);
+    let hidden = format!(".{}.removed-", identity.bundle_id());
+    finish_removal(record, &hidden).map_err(failed)?;
+    let Some(folder) = Folder::at(app).map_err(failed)? else {
+        return Ok(NextApp::Gone);
+    };
+    let is_dir = app.symlink_metadata().map_err(failed)?.is_dir();
+    if !is_dir || bundle::info(app)?.identifier != identity.bundle_id() {
+        return Ok(NextApp::Gone);
+    }
+    if !bundle_idle(app) {
+        return Ok(NextApp::Later);
+    }
+    let parent = app.parent().expect("the app has a folder");
+    let aside = (0u32..)
+        .map(|number| parent.join(format!("{hidden}{number}")))
+        .find(|path| !exists(path))
+        .expect("some name is free");
+    let removal = Removal { aside, folder };
+    write_record(record, &removal).map_err(failed)?;
+    if let Err(error) = fs::rename(app, &removal.aside) {
+        let _ = fs::remove_file(record);
+        return Err(failed(error));
+    }
+    if Folder::at(&removal.aside).map_err(failed)?.as_ref() != Some(&removal.folder) {
+        // Another app took its place in between, so that one goes back.
+        fs::rename(&removal.aside, app).map_err(failed)?;
+        fs::remove_file(record).map_err(failed)?;
+        return Ok(NextApp::Later);
+    }
+    sync_dir(parent).map_err(failed)?;
+    finish_removal(record, &hidden).map_err(failed)?;
+    Ok(NextApp::Gone)
+}
+
+fn write_record(record: &Path, removal: &Removal) -> io::Result<()> {
+    if let Some(dir) = record.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    write_durable(record, &serde_json::to_vec(removal)?)
+}
+
+/// Deletes the app that `record` names, if the folder there is still that app.
+/// Any other folder stays. So does the record if the folder cannot be looked at.
+fn finish_removal(record: &Path, hidden: &str) -> io::Result<()> {
+    let bytes = match fs::read(record) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if let Ok(Removal { aside, folder }) = serde_json::from_slice(&bytes) {
+        let is_ours = aside.is_absolute()
+            && aside
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix(hidden))
+                .is_some_and(|number| number.parse::<u32>().is_ok());
+        if is_ours && Folder::at(&aside)? == Some(folder) {
+            fs::remove_dir_all(&aside)?;
+        }
+    }
+    fs::remove_file(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(path: &Path, identifier: &str, mark: &str) {
+        fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
+        fs::write(
+            path.join("Contents/Info.plist"),
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>{identifier}</string>
+<key>CFBundleExecutable</key><string>app</string>
+<key>CFBundleShortVersionString</key><string>0.1.700</string>
+</dict></plist>"#
+            ),
+        )
+        .unwrap();
+        fs::write(path.join("Contents/mark"), mark).unwrap();
+    }
+
+    fn mark(path: &Path) -> String {
+        fs::read_to_string(path.join("Contents/mark")).unwrap()
+    }
+
+    struct Case {
+        _root: tempfile::TempDir,
+        apps: PathBuf,
+        staging: PathBuf,
+        staged: PathBuf,
+    }
+
+    impl Case {
+        fn record(&self) -> PathBuf {
+            self.staging.join("profile/next-app-removed")
+        }
+
+        fn put_in_place(&self, target: &Path) -> Result<(), Error> {
+            let there = Folder::at(target).unwrap();
+            let id = "com.evb.viewer";
+            put_in_place(&self.staged, target, there.as_ref(), &self.staging, id)
+        }
+    }
+
+    fn case() -> Case {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let (apps, staging) = (base.join("Apps"), base.join("staging"));
+        let staged = staging.join("scratch/bundle/EVB Viewer.app");
+        fs::create_dir_all(&apps).unwrap();
+        app(&staged, "com.evb.viewer", "native");
+        Case {
+            _root: root,
+            apps,
+            staging,
+            staged,
+        }
+    }
+
+    #[test]
+    fn a_new_app_moves_in_and_a_broken_one_is_exchanged() {
+        for broken in [false, true] {
+            let case = case();
+            let target = case.apps.join("EVB Viewer.app");
+            if broken {
+                app(&target, "com.evb.viewer", "broken");
+            }
+            case.put_in_place(&target).unwrap();
+            assert_eq!(mark(&target), "native");
+            assert!(!case.staged.exists());
+        }
+    }
+
+    /// The user copies an EVB Viewer into Applications after the choice.
+    #[test]
+    fn an_app_that_appears_before_the_last_step_is_never_replaced() {
+        for repairs in [false, true] {
+            let case = case();
+            let target = case.apps.join("EVB Viewer.app");
+            if repairs {
+                app(&target, "com.evb.viewer", "broken");
+            }
+            let there = Folder::at(&target).unwrap();
+            assert_eq!(there.is_some(), repairs);
+            // Kept, so that the new folder cannot get its number.
+            let _ = fs::rename(&target, case.apps.join("Older.app"));
+            app(&target, "com.evb.viewer", "copied");
+            let refused = put_in_place(
+                &case.staged,
+                &target,
+                there.as_ref(),
+                &case.staging,
+                "com.evb.viewer",
+            );
+            assert!(refused.is_err(), "{repairs}");
+            assert_eq!(mark(&target), "copied");
+            assert_eq!(mark(&case.staged), "native");
+        }
+    }
+
+    /// It appeared between the last look and the exchange.
+    #[test]
+    fn another_app_that_came_out_goes_back() {
+        for target_is_gone in [false, true] {
+            let case = case();
+            let target = case.apps.join("EVB Viewer.app");
+            let older = case.apps.join("Older.app");
+            app(&older, "com.evb.viewer", "broken");
+            let there = Folder::at(&older).unwrap().unwrap();
+            app(&target, "com.evb.viewer", "copied");
+            exchange(&case.staged, &target).unwrap();
+            if target_is_gone {
+                fs::remove_dir_all(&target).unwrap();
+            }
+            assert!(confirm_exchange(&case.staged, &target, &there, &case.staging).is_err());
+            assert_eq!(mark(&target), "copied");
+            assert_eq!(case.staged.exists(), !target_is_gone);
+        }
+    }
+
+    /// The same folder can get another version, for one from a copy over it.
+    #[test]
+    fn a_repair_never_replaces_another_version() {
+        let case = case();
+        let target = case.apps.join("EVB Viewer.app");
+        app(&target, "com.evb.viewer", "newer");
+        let plist = target.join("Contents/Info.plist");
+        let newer = fs::read_to_string(&plist).unwrap();
+        fs::write(&plist, newer.replace("0.1.700", "0.1.701")).unwrap();
+        assert!(case.put_in_place(&target).is_err());
+        assert_eq!(mark(&target), "newer");
+        assert_eq!(mark(&case.staged), "native");
+    }
+
+    #[test]
+    fn another_app_with_the_name_is_left_alone() {
+        let case = case();
+        let target = case.apps.join("EVB Viewer.app");
+        app(&target, "org.example.other", "other");
+        assert!(case.put_in_place(&target).is_err());
+        assert_eq!(mark(&target), "other");
+        assert_eq!(mark(&case.staged), "native");
+    }
+
+    #[test]
+    fn an_app_that_runs_is_not_exchanged() {
+        let case = case();
+        let target = case.apps.join("EVB Viewer.app");
+        app(&target, "com.evb.viewer", "electron");
+        let executable = target.join("Contents/MacOS/app");
+        fs::copy("/bin/sleep", &executable).unwrap();
+        let mut child = std::process::Command::new(&executable)
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let refused = case.put_in_place(&target);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(refused.unwrap_err().reason, Reason::AppStillRunning);
+        assert_eq!(mark(&target), "electron");
+    }
+
+    #[test]
+    fn a_next_that_runs_is_still_there() {
+        let case = case();
+        let next = case.apps.join("EVB Viewer Next.app");
+        app(&next, "com.evb.viewer.next", "next");
+        let executable = next.join("Contents/MacOS/app");
+        fs::copy("/bin/sleep", &executable).unwrap();
+        let mut child = std::process::Command::new(&executable)
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let gone = remove_app(&next, Identity::Next, &case.record());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(gone.unwrap(), NextApp::Later);
+        assert_eq!(mark(&next), "next");
+    }
+
+    #[test]
+    fn next_is_removed_only_under_its_own_identifier() {
+        let case = case();
+        let next = case.apps.join("EVB Viewer Next.app");
+        app(&next, "org.example.other", "other");
+        assert_eq!(
+            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            NextApp::Gone
+        );
+        assert_eq!(mark(&next), "other");
+        fs::remove_dir_all(&next).unwrap();
+        app(&next, "com.evb.viewer.next", "next");
+        assert_eq!(
+            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            NextApp::Gone
+        );
+        assert_eq!(fs::read_dir(&case.apps).unwrap().count(), 0);
+        assert_eq!(
+            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            NextApp::Gone
+        );
+    }
+
+    #[test]
+    fn only_a_folder_that_was_recorded_is_deleted() {
+        let case = case();
+        let next = case.apps.join("EVB Viewer Next.app");
+        let hidden = |end: &str| case.apps.join(format!(".com.evb.viewer.next.removed{end}"));
+        for end in ["", "-0", "-mine"] {
+            app(&hidden(end), "org.example.other", "other");
+        }
+        app(&next, "com.evb.viewer.next", "next");
+        assert_eq!(
+            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            NextApp::Gone
+        );
+        assert!(!exists(&next) && !exists(&hidden("-1")) && !case.record().exists());
+
+        // A cut after the app moved aside, with half of it deleted.
+        fs::create_dir_all(hidden("-1").join("Contents")).unwrap();
+        write_record(&case.record(), &removal(&hidden("-1"), &hidden("-1"))).unwrap();
+        assert_eq!(
+            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            NextApp::Gone
+        );
+        assert!(!exists(&hidden("-1")) && !case.record().exists());
+
+        // A record that does not name an app we hid.
+        for path in [case.apps.clone(), hidden(""), hidden("-"), hidden("-mine")] {
+            app(&next, "com.evb.viewer.next", "next");
+            write_record(&case.record(), &removal(&path, &case.apps)).unwrap();
+            assert_eq!(
+                remove_app(&next, Identity::Next, &case.record()).unwrap(),
+                NextApp::Gone
+            );
+            assert!(!exists(&next) && !case.record().exists());
+        }
+        for end in ["", "-0", "-mine"] {
+            assert_eq!(mark(&hidden(end)), "other");
+        }
+    }
+
+    fn removal(aside: &Path, folder: &Path) -> Removal {
+        Removal {
+            aside: aside.to_owned(),
+            folder: Folder::at(folder).unwrap().unwrap(),
+        }
+    }
+
+    #[test]
+    fn another_folder_at_the_recorded_path_stays() {
+        let case = case();
+        let next = case.apps.join("EVB Viewer Next.app");
+        let aside = case.apps.join(".com.evb.viewer.next.removed-0");
+        // The app was gone, and something else has its name now. The first
+        // folder still exists, so the second cannot have its number.
+        app(&next, "com.evb.viewer.next", "next");
+        write_record(&case.record(), &removal(&aside, &next)).unwrap();
+        app(&aside, "com.evb.viewer.next", "mine");
+        finish_removal(&case.record(), ".com.evb.viewer.next.removed-").unwrap();
+        assert_eq!(mark(&aside), "mine");
+        assert_eq!(mark(&next), "next");
+        assert!(!case.record().exists());
+
+        // A record that says less than that names nothing.
+        for bytes in [aside.as_os_str().as_encoded_bytes(), b"", b"{\"aside\":"] {
+            fs::write(case.record(), bytes).unwrap();
+            finish_removal(&case.record(), ".com.evb.viewer.next.removed-").unwrap();
+            assert_eq!(mark(&aside), "mine");
+            assert!(!case.record().exists());
+        }
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_looked_at_is_neither_deleted_nor_forgotten() {
+        use std::os::unix::fs::PermissionsExt;
+        let case = case();
+        let closed = case.apps.join("closed");
+        let aside = closed.join(".com.evb.viewer.next.removed-0");
+        app(&aside, "com.evb.viewer.next", "next");
+        write_record(&case.record(), &removal(&aside, &aside)).unwrap();
+        let next = closed.join("EVB Viewer Next.app");
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = remove_app(&next, Identity::Next, &case.record());
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.is_err());
+        assert_eq!(mark(&aside), "next");
+        assert_eq!(
+            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            NextApp::Gone
+        );
+        assert!(!exists(&aside) && !case.record().exists());
+    }
+
+    #[test]
+    fn an_app_beside_next_is_found_first() {
+        let case = case();
+        let next = case.apps.join("EVB Viewer Next.app");
+        app(&next, "com.evb.viewer.next", "next");
+        let target = case.apps.join("EVB Viewer.app");
+        app(&target, "com.evb.viewer", "electron");
+        let place = Successor::beside(&next).unwrap();
+        assert_eq!(place.target, target);
+        assert_eq!(place.native(), None);
+        fs::write(target.join("Contents/MacOS").join(HELPER_EXECUTABLE), "").unwrap();
+        let version = ReleaseTag::parse_version("0.1.700");
+        assert_eq!(
+            place.native(),
+            Some(Native {
+                app: target,
+                version
+            })
+        );
+    }
+}

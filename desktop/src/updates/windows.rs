@@ -98,7 +98,7 @@ impl Installer for Windows {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-        _: &dyn Fn() -> bool,
+        _: &Attempt,
     ) -> Result<Release, Unprepared> {
         if self.running() {
             return Err("another launcher is active".into());
@@ -119,7 +119,7 @@ impl Installer for Windows {
             let _ = fs::remove_file(&launcher);
             let mut output = File::create_new(&launcher)?;
             io::copy(&mut input, &mut output)?;
-            output.sync_all()?;
+            evb_updater::sync_file(&output)?;
             drop(output);
             let mut options = File::options();
             options.read(true);
@@ -144,7 +144,7 @@ impl Installer for Windows {
         let _ = fs::remove_file(&pending.handoff);
         let mut file = File::create_new(&pending.handoff).map_err(|e| e.to_string())?;
         file.write_all(manifest.to_string().as_bytes())
-            .and_then(|()| file.sync_all())
+            .and_then(|()| evb_updater::sync_file(&file))
             .map_err(|e| e.to_string())?;
         Ok(Box::new(move || pending.start()))
     }

@@ -16,6 +16,17 @@
 //!   relaunches through LaunchServices and swaps back if the new version never
 //!   acknowledges its launch. Every step is journaled, so an interruption is
 //!   resolved by [`acknowledge_launch`] or [`recover`].
+//! - The new version acknowledges at its first drawn page or Start page. The
+//!   previous bundle goes only after the installed one, which left that
+//!   receipt, has passed the complete check again.
+//! - The way back: EVB Viewer also accepts its Electron edition at a higher
+//!   version. That bundle has no helper and never acknowledges. The helper
+//!   counts it as started once one main process has kept running from it for
+//!   [`Timeouts::stays_up`], and keeps the previous bundle until then.
+//! - The move: EVB Viewer Next installs EVB Viewer with its own helper, in the
+//!   staging directory of EVB Viewer and by the same steps ([`MOVE_FLAG`]). So
+//!   the new EVB Viewer confirms its start like after any update, and the app
+//!   it replaced comes back if it does not get that far.
 //!
 //! Nothing here asks for elevation, strips quarantine, terminates a process
 //! or bypasses LaunchServices. A bundle the user cannot replace is left in place.
@@ -26,14 +37,15 @@ mod install;
 mod journal;
 mod process;
 mod signature;
+pub(crate) mod successor;
 mod swap;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub use handoff::{
-    HandoffChannel, HandoffManifest, HelperConfig, HelperHandle, prepare_helper, run_handoff,
-    spawn_helper, staging_dir,
+    HandoffChannel, HandoffManifest, HelperConfig, HelperHandle, MOVE_FLAG, prepare_helper,
+    run_handoff, spawn_helper, staging_dir,
 };
 pub use install::{
     LaunchServices, Launcher, Outcome, Recheck, Rechecked, Recovery, Timeouts, acknowledge_launch,
@@ -42,6 +54,7 @@ pub use install::{
 pub use journal::{Journal, Phase};
 pub use process::shipit_install_running;
 pub use signature::MacVerifier;
+pub use swap::can_swap;
 
 #[cfg(feature = "fixture")]
 pub use install::fixture;
@@ -54,7 +67,7 @@ pub const HELPER_IDENTIFIER: &str = crate::Identity::THIS_BUILD.helper_id();
 pub const HANDOFF_FILE: &str = "handoff.json";
 pub const HANDOFF_SCHEMA: u32 = 1;
 pub const JOURNAL_FILE: &str = "journal.json";
-/// Written by the new version when it starts ([`acknowledge_launch`]).
+/// Written by the new version once it is usable ([`acknowledge_launch`]).
 pub const ACK_FILE: &str = "launch-ack.json";
 /// The selector's staging lock, shared with the helper.
 pub use crate::STAGE_LOCK_FILE as LOCK_FILE;

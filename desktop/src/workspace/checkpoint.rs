@@ -9,9 +9,14 @@
 //! process that owns every window: all checkpoints belong to the session that
 //! ended, so each comes back as a window, oldest first. Two native rules join it:
 //! - A transfer writes the destination's copy of the tab, marked with its
-//!   source, before the source drops it. A marked copy whose tab another
-//!   checkpoint still holds is dropped: the move never committed. Otherwise
-//!   it is the tab. Either way exactly one copy comes back.
+//!   source, before the source drops it. A marked copy whose tab its source
+//!   still holds is dropped: the move never committed. Otherwise it is the
+//!   tab. Every window that takes a tab counts one more holder, so a file its
+//!   window could not rewrite or delete loses the tab to the newer holder.
+//!   Either way exactly one copy comes back.
+//! - A tab whose working copy a start could not open shows its file from disk
+//!   and names that directory as `lostDirectory`. Only that name brings the
+//!   work back into the tab; the same path proves nothing.
 //! - A claimed checkpoint is rewritten marked `restoring` until its documents
 //!   opened. Found marked, the last start ended while it was restoring: its
 //!   clean shown documents are not reopened (`closeRestoreDocuments`), so a
@@ -19,10 +24,12 @@
 use super::layout::Node;
 use crate::{
     layout::Anchor,
+    scan::completed::Waiting,
     store::{
         Store,
         directory::DocumentDirectory,
         fsio,
+        installed::next,
         kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
     },
@@ -73,9 +80,19 @@ pub struct TabState {
     /// Native: the window this tab is moving from, until the move commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer_from: Option<String>,
+    /// Native: how many windows took this tab from another one. The highest count holds it now.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub holders: u64,
+    /// Native: the directory of this tab's unsaved work, which the last start could not open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_directory: Option<String>,
     /// `reader` or `scan-cleanup`: the workspace the tab shows (M21, `workspaceCheckpoint.ts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_mode: Option<String>,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 impl TabState {
@@ -138,6 +155,10 @@ pub struct Stored {
 }
 
 impl Stored {
+    pub fn has_document(&self) -> bool {
+        !self.directories.is_empty() || self.workspace.tabs.iter().any(TabState::has_document)
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let tabs: serde_json::Map<String, Value> = self
             .directories
@@ -183,10 +204,30 @@ impl Stored {
 /// One checkpoint file read back: `Err` when it cannot be read, `Ok(None)` when it holds no window.
 pub type Found = (String, Result<Option<Stored>, String>);
 
+/// Every window's checkpoint in a store. A crashed write's temporary file is no checkpoint.
+pub fn read_all(root: &Path) -> io::Result<Vec<Found>> {
+    let dir = root.join(WORKSPACES_DIR);
+    let mut found = Vec::new();
+    for name in fsio::list(&dir)? {
+        let Some(window) = name
+            .strip_suffix(SUFFIX)
+            .filter(|id| manifest::is_store_id(id))
+        else {
+            continue;
+        };
+        let read = fs::read(dir.join(&name))
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| Stored::decode(&bytes));
+        found.push((window.to_owned(), read));
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(found)
+}
+
 /// A store root's `workspaces/` folder.
 #[derive(Clone)]
 pub struct Checkpoints {
-    pub(super) store: Store,
+    pub(crate) store: Store,
 }
 
 /// Whether a document directory holds work its destination lacks (`holdsUnsavedWork`). A manifest that
@@ -196,7 +237,11 @@ pub fn holds_unsaved_work(root: &Path, directory: &str) -> bool {
     match fs::read(&path) {
         // An open's own decrypted or repaired copy the reader did not edit is not restored (M18).
         Ok(bytes) => manifest::decode_bytes(&bytes).map_or(true, |manifest| {
-            manifest.is_dirty() && !manifest.is_unedited_prepared_open()
+            // The copy of a takeover that was under way can be the only one.
+            let copied = manifest
+                .taken_file()
+                .is_some_and(|file| path.with_file_name(file).try_exists().unwrap_or(true));
+            copied || manifest.is_dirty() && !manifest.is_unedited_prepared_open()
         }),
         Err(error) => !fsio::is_missing(&error),
     }
@@ -236,37 +281,52 @@ impl Checkpoints {
         fsio::write_atomic(&self.path(window)?, &stored.encode())
     }
 
+    /// The user closed this window.
     pub fn remove(&self, window: &str) -> io::Result<()> {
-        match fs::remove_file(self.path(window)?) {
+        let path = self.path(window)?;
+        next::let_go(
+            self.store.root(),
+            WORKSPACES_DIR,
+            &format!("{window}{SUFFIX}"),
+        );
+        Self::delete(&path)
+    }
+
+    /// The windows `heirs`, whose checkpoints are on disk, hold the tabs of this one now.
+    pub fn hand_over(&self, window: &str, heirs: &[String]) -> io::Result<()> {
+        let path = self.path(window)?;
+        let heirs: Vec<_> = heirs.iter().map(|id| format!("{id}{SUFFIX}")).collect();
+        next::hand_over(self.store.root(), &format!("{window}{SUFFIX}"), &heirs);
+        Self::delete(&path)
+    }
+
+    /// Removes a checkpoint that a start could not use, without saying what became of its window.
+    pub fn discard(&self, window: &str) -> io::Result<()> {
+        Self::delete(&self.path(window)?)
+    }
+
+    fn delete(path: &Path) -> io::Result<()> {
+        crate::store::drill::point("workspace-remove")?;
+        match fs::remove_file(path) {
             Err(error) if !fsio::is_missing(&error) => Err(error),
             _ => Ok(()),
         }
     }
 
-    /// Every window's checkpoint. A crashed write's temporary file is no checkpoint.
     pub fn read_all(&self) -> io::Result<Vec<Found>> {
-        let dir = self.store.root().join(WORKSPACES_DIR);
-        let mut found = Vec::new();
-        for name in fsio::list(&dir)? {
-            let Some(window) = name
-                .strip_suffix(SUFFIX)
-                .filter(|id| manifest::is_store_id(id))
-            else {
-                continue;
-            };
-            let read = fs::read(dir.join(&name))
-                .map_err(|error| error.to_string())
-                .and_then(|bytes| Stored::decode(&bytes));
-            found.push((window.to_owned(), read));
-        }
-        found.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(found)
+        read_all(self.store.root())
     }
 
+    #[cfg(test)]
     pub(super) fn plan_claim(&self) -> io::Result<Claim> {
+        self.plan_claim_with(&Waiting::default())
+    }
+
+    pub(super) fn plan_claim_with(&self, waiting: &Waiting) -> io::Result<Claim> {
         let root = self.store.root();
         let mut kept_originals = Vec::new();
         let mut found = self.read_all()?;
+        let uncopied = self.keep_waiting(&mut found, waiting);
         // A checkpoint may predate a Save As or the move of an open file.
         // Its explicitly named directory, not its stored suggestion, owns that decision.
         for (_, stored) in &mut found {
@@ -278,6 +338,9 @@ impl Checkpoints {
                 let Some(id) = stored.directories.get(&tab.tab_id) else {
                     continue;
                 };
+                if uncopied.contains(id) || waiting.copies.contains(id) {
+                    continue;
+                }
                 let path = root.join(DOCUMENTS_DIR).join(id).join(MANIFEST_NAME);
                 let Ok(bytes) = fs::read(path) else { continue };
                 let Ok(manifest) = manifest::decode_bytes(&bytes) else {
@@ -305,21 +368,93 @@ impl Checkpoints {
                 tab.source_ref = manifest.destination;
             }
         }
-        let mut claim = plan(found, &|dir| holds_unsaved_work(root, dir), |shown| {
-            let (recovered, kept) = self.unshown_settled(shown);
+        let unsaved = |dir: &str| uncopied.contains(dir) || waiting.unsaved(root, dir);
+        let mut claim = plan(found, &unsaved, |shown| {
+            let (recovered, kept) = self.unshown_settled(shown, waiting);
             kept_originals = kept;
             recovered
         });
         claim.kept_originals = kept_originals;
+        claim.uncopied = uncopied;
         Ok(claim)
+    }
+
+    /// Gives each tab with a result that waits for its copy the document that holds it: one of the store,
+    /// or else one of the old file, under a new id that the store has nothing under. Returns those ids.
+    /// The tab keeps the file and its Save As state, so the next checkpoint names the result again.
+    fn keep_waiting(&self, found: &mut [Found], waiting: &Waiting) -> BTreeSet<String> {
+        let root = self.store.root();
+        let mut holders = waiting.results.clone();
+        let mut uncopied = BTreeSet::new();
+        for (_, stored) in found {
+            let Ok(Some(stored)) = stored else { continue };
+            let workspace = &mut stored.workspace;
+            let mut left_out = workspace.not_reopened.take().unwrap_or_default();
+            left_out.retain(|entry| {
+                let Some(path) = waiting.result(entry.source_ref.as_deref()) else {
+                    return true;
+                };
+                // A document of the store comes back in a tab of its own.
+                if holders[&path].is_none()
+                    && let Some(pane) = workspace.panes.first_mut()
+                {
+                    let tab = super::model::new_id("tab");
+                    pane.tab_ids.push(tab.clone());
+                    pane.active_tab_id.get_or_insert(tab.clone());
+                    workspace.tabs.push(TabState {
+                        file_name: entry.file_name.clone(),
+                        source_ref: entry.source_ref.clone(),
+                        ..TabState::blank(tab, Some(pane.pane_id.clone()))
+                    });
+                    return false;
+                }
+                holders[&path].is_none()
+            });
+            workspace.not_reopened = Some(left_out).filter(|entries| !entries.is_empty());
+            for tab in &mut workspace.tabs {
+                let own = stored.directories.get(&tab.tab_id);
+                // Its own copy goes on, also when the old file is gone.
+                if own.is_some_and(|id| waiting.copies.contains(id)) {
+                    tab.requires_save_as_on_first_save = Some(true);
+                    continue;
+                }
+                let Some(path) = waiting.result(tab.source_ref.as_deref()) else {
+                    continue;
+                };
+                if let Some(id) = own.filter(|id| !waiting.broken.contains(*id))
+                    && root
+                        .join(DOCUMENTS_DIR)
+                        .join(id)
+                        .join(MANIFEST_NAME)
+                        .exists()
+                {
+                    continue;
+                }
+                let holder = holders.get_mut(&path).unwrap().get_or_insert_with(|| {
+                    let id = super::model::new_id("scan-cleanup");
+                    uncopied.insert(id.clone());
+                    id
+                });
+                tab.requires_save_as_on_first_save = Some(true);
+                stored
+                    .directories
+                    .insert(tab.tab_id.clone(), holder.clone());
+            }
+        }
+        uncopied
+    }
+
+    #[cfg(test)]
+    pub fn remove_leftovers(&self) {
+        self.remove_leftovers_but(&Waiting::default());
     }
 
     /// The document directories a crash left behind that hold nothing to restore: private copies whose
     /// edits were saved or undone, and M18's own decrypted or repaired copies nobody edited, which must
     /// not outlive their session. They go before a start restores anything, while no view holds a
     /// document. A directory without a manifest goes only when every checkpoint was read and none names
-    /// it, as in the old app.
-    pub fn remove_leftovers(&self) {
+    /// it, as in the old app. Nothing that waits for a place of its own goes.
+    pub fn remove_leftovers_but(&self, waiting: &Waiting) {
         let root = self.store.root();
         let found = self.read_all().ok();
         // Keep a Save As receipt until every checkpoint has actually replaced the old
@@ -346,7 +481,7 @@ impl Checkpoints {
             Some(named)
         });
         for id in fsio::list(&root.join(DOCUMENTS_DIR)).unwrap_or_default() {
-            if !manifest::is_store_id(&id) || holds_unsaved_work(root, &id) {
+            if !manifest::is_store_id(&id) || waiting.unsaved(root, &id) {
                 continue;
             }
             let path = root.join(DOCUMENTS_DIR).join(&id).join(MANIFEST_NAME);
@@ -373,10 +508,14 @@ impl Checkpoints {
     /// (`findUnshownUnsavedDirectories`). Only PDFs, as the old app offers them.
     #[cfg(test)]
     pub fn unshown(&self, named: &BTreeSet<String>) -> Vec<Recovered> {
-        self.unshown_settled(named).0
+        self.unshown_settled(named, &Waiting::default()).0
     }
 
-    fn unshown_settled(&self, named: &BTreeSet<String>) -> (Vec<Recovered>, Vec<KeptOriginal>) {
+    fn unshown_settled(
+        &self,
+        named: &BTreeSet<String>,
+        waiting: &Waiting,
+    ) -> (Vec<Recovered>, Vec<KeptOriginal>) {
         let mut found = Vec::new();
         let mut kept_originals = Vec::new();
         let dir = self.store.root().join(DOCUMENTS_DIR);
@@ -400,8 +539,9 @@ impl Checkpoints {
                     continue;
                 }
             };
-            // M18: an open's own copy nobody edited is not offered; `remove_leftovers` takes it.
-            if !manifest.is_dirty() || manifest.is_unedited_prepared_open() {
+            let waits = waiting.copies.contains(&id);
+            // M18: an open's own copy nobody edited is not offered; `remove_leftovers_but` takes it.
+            if !waits && (!manifest.is_dirty() || manifest.is_unedited_prepared_open()) {
                 continue;
             }
             // Settle an unshown publish receipt (for example an unadopted Save As whose tab was
@@ -412,8 +552,8 @@ impl Checkpoints {
                     Ok(mut document) => {
                         kept_originals.extend(document.take_kept_originals());
                         let state = document.state();
-                        if !state.damaged && !state.dirty {
-                            let _ = document.remove();
+                        if !waits && !state.damaged && !state.dirty {
+                            let _ = document.clean_up();
                             continue;
                         }
                         document.snapshot().clone()
@@ -423,7 +563,8 @@ impl Checkpoints {
             } else {
                 manifest
             };
-            if !manifest.is_dirty() || manifest.is_unedited_prepared_open() || manifest.ext != "pdf"
+            if !waits && (!manifest.is_dirty() || manifest.is_unedited_prepared_open())
+                || manifest.ext != "pdf"
             {
                 continue;
             }
@@ -435,7 +576,7 @@ impl Checkpoints {
                 .exists();
             found.push(Recovered {
                 file_name: recovered_name(&manifest, None),
-                requires_save_as: manifest.destination.is_none() || protected,
+                requires_save_as: manifest.destination.is_none() || protected || waits,
                 source_ref: manifest.destination,
                 directory: id,
             });
@@ -480,10 +621,14 @@ pub struct Claim {
     pub windows: Vec<Stored>,
     /// Checkpoints the claim consumed; removed once the new ones are written.
     pub taken: Vec<String>,
+    /// For each of those that held a window, the places in `windows` of the ones its tabs are in now.
+    pub heirs: BTreeMap<String, Vec<usize>>,
     /// Checkpoints kept as they are because they cannot be read.
     pub unreadable: Vec<String>,
     /// Kept-original copies produced while settling pending publish receipts for unshown directories.
     pub kept_originals: Vec<KeptOriginal>,
+    /// Documents of a scan cleanup result that the store has no copy of yet: their tabs name the file.
+    pub uncopied: BTreeSet<String>,
 }
 
 impl Claim {
@@ -527,9 +672,12 @@ fn plan(
 ) -> Claim {
     let mut claim = Claim::default();
     let mut windows = Vec::new();
+    let mut held = BTreeMap::<String, BTreeSet<String>>::new();
     for (owner, read) in found {
         match read {
             Ok(Some(stored)) => {
+                let tabs = stored.workspace.tabs.iter();
+                held.insert(owner.clone(), tabs.map(|tab| tab.tab_id.clone()).collect());
                 windows.push(stored);
                 claim.taken.push(owner);
             }
@@ -538,13 +686,36 @@ fn plan(
         }
     }
     windows.sort_by_key(|stored| stored.workspace.captured_at);
-    // A tab that some window holds without a pending move.
-    let settled: BTreeSet<String> = windows
-        .iter()
-        .flat_map(|stored| &stored.workspace.tabs)
-        .filter(|tab| tab.transfer_from.is_none() && tab.has_document())
-        .map(|tab| tab.tab_id.clone())
-        .collect();
+    // The newest holder of each tab, among the windows that hold it without a pending move.
+    let mut newest = BTreeMap::<String, u64>::new();
+    let mut with_document = BTreeMap::<String, u64>::new();
+    for tab in windows.iter().flat_map(|stored| &stored.workspace.tabs) {
+        if tab.transfer_from.is_some() {
+            continue;
+        }
+        for (holders, counts) in [
+            (&mut newest, true),
+            (&mut with_document, tab.has_document()),
+        ] {
+            if counts {
+                let count = holders.entry(tab.tab_id.clone()).or_default();
+                *count = tab.holders.max(*count);
+            }
+        }
+    }
+    // While the window a tab moves from still holds it, the move did not happen. Without that window the
+    // tab is the destination's, and any older holder is a file that stayed behind.
+    let stays = |tab: &TabState| {
+        with_document
+            .get(&tab.tab_id)
+            .is_some_and(|holders| holders + 1 >= tab.holders)
+    };
+    for tab in windows.iter().flat_map(|stored| &stored.workspace.tabs) {
+        if tab.transfer_from.is_some() && !stays(tab) {
+            let count = newest.entry(tab.tab_id.clone()).or_default();
+            *count = tab.holders.max(*count);
+        }
+    }
     let mut seen = BTreeSet::new();
     for stored in &mut windows {
         let restoring = std::mem::take(&mut stored.workspace.restoring);
@@ -560,7 +731,8 @@ fn plan(
         let tabs = std::mem::take(&mut stored.workspace.tabs);
         for mut tab in tabs {
             let directory = directories.get(&tab.tab_id);
-            if tab.transfer_from.take().is_some() && settled.contains(&tab.tab_id) {
+            let returns = tab.transfer_from.take().is_some() && stays(&tab);
+            if returns || newest[&tab.tab_id] > tab.holders {
                 dropped.insert(tab.tab_id.clone());
                 continue;
             }
@@ -610,21 +782,22 @@ fn plan(
         .flat_map(|stored| stored.directories.values().cloned())
         .collect();
     let mut unshown = unshown(&shown);
-    // A tab whose working copy a start could not find opened its file as last saved, and the next
-    // checkpoint no longer named the directory. The work comes back in that file's tabs (one, or the
-    // linked views of one document), not beside them.
+    // Work a tab lost comes back in the tab that names its directory (one, or the linked views of one
+    // document). Anything else is offered in a tab of its own: a tab that shows the same file may have
+    // been opened from disk on purpose.
     unshown.retain(|recovered| {
-        let Some(source) = &recovered.source_ref else {
-            return true;
-        };
         let mut owned = false;
         for stored in &mut windows {
             for tab in &mut stored.workspace.tabs {
-                if tab.source_ref.as_ref() != Some(source)
+                if tab.lost_directory.as_ref() != Some(&recovered.directory)
                     || stored.directories.contains_key(&tab.tab_id)
                 {
                     continue;
                 }
+                if recovered.source_ref.is_some() {
+                    tab.source_ref = recovered.source_ref.clone();
+                }
+                tab.file_name = Some(recovered.file_name.clone());
                 if recovered.requires_save_as {
                     tab.requires_save_as_on_first_save = Some(true);
                 }
@@ -688,6 +861,18 @@ fn plan(
             });
         }
     }
+    claim.heirs = held
+        .into_iter()
+        .map(|(owner, held)| {
+            let has_one = |stored: &Stored| {
+                let mut tabs = stored.workspace.tabs.iter();
+                tabs.any(|tab| held.contains(&tab.tab_id))
+            };
+            let places = windows.iter().enumerate();
+            let heirs = places.filter(|(_, stored)| has_one(stored));
+            (owner, heirs.map(|(place, _)| place).collect())
+        })
+        .collect();
     claim.windows = windows;
     claim
 }
@@ -834,6 +1019,8 @@ mod tests {
             "the destination held only the uncommitted copy"
         );
         assert_eq!(claim.taken, ["w-source", "w-dest"]);
+        assert_eq!(claim.heirs["w-source"], [0]);
+        assert_eq!(claim.heirs["w-dest"], [0]);
         // Crash after the source dropped it, before the destination cleared the mark.
         let committed = window(1, &[("tab-s", None, None)]);
         let claim = plan(
@@ -894,13 +1081,14 @@ mod tests {
     }
 
     /// E023/E136: a start that lost a tab's working copy opened its file as last saved and wrote a
-    /// checkpoint without the directory. The start that finds it again restores it in that file's tabs only.
+    /// checkpoint that names the directory as lost. The start that finds it again restores it there only.
     #[test]
     fn a_lost_working_copy_found_again_comes_back_in_its_own_tab() {
         let mut stored = window(
             1,
             &[("tab-lost", None, None), ("tab-other", Some("doc-o"), None)],
         );
+        stored.workspace.tabs[0].lost_directory = Some("doc-l".into());
         // A linked view of the same document.
         let mut view = stored.workspace.tabs[0].clone();
         view.tab_id = "tab-view".into();
@@ -937,6 +1125,69 @@ mod tests {
         assert_eq!(tabs.len(), 4, "{tabs:?}");
         assert_eq!(tabs[3].as_deref(), Some("/books/new.pdf"));
         assert_eq!(window.workspace.panes[0].tab_ids.len(), 4);
+    }
+
+    /// A08.01: a tab that shows the same file from disk is no evidence that it owns the orphaned edits.
+    #[test]
+    fn an_orphan_never_takes_over_a_tab_that_only_shows_the_same_file() {
+        for hint in [None, Some("doc-other")] {
+            let mut stored = window(1, &[("tab-disk", None, None)]);
+            stored.workspace.tabs[0].lost_directory = hint.map(str::to_owned);
+            let claim = plan(vec![("w1".into(), Ok(Some(stored)))], &|_| true, |_| {
+                vec![Recovered {
+                    directory: "doc-orphan".into(),
+                    file_name: "tab-disk.pdf".into(),
+                    source_ref: Some("/books/tab-disk.pdf".into()),
+                    requires_save_as: false,
+                }]
+            });
+            let window = &claim.windows[0];
+            assert!(!window.directories.contains_key("tab-disk"));
+            assert_eq!(window.workspace.tabs.len(), 2, "the edits are offered too");
+            assert_eq!(
+                window.directories[&window.workspace.tabs[1].tab_id],
+                "doc-orphan"
+            );
+        }
+    }
+
+    /// A08.02: a source whose file could not be rewritten or deleted still names the moved tab.
+    #[test]
+    fn the_window_that_took_a_tab_last_keeps_it_whatever_files_stay_behind() {
+        let held = |at, window_tabs: &[(&str, Option<&str>, Option<&str>)], holders| {
+            let mut stored = window(at, window_tabs);
+            stored.workspace.tabs[0].holders = holders;
+            stored
+        };
+        let first = held(
+            1,
+            &[("tab-m", Some("doc-m"), None), ("tab-s", None, None)],
+            0,
+        );
+        let second = held(2, &[("tab-m", Some("doc-m"), None)], 1);
+        let third = held(3, &[("tab-m", Some("doc-m"), Some("w2"))], 2);
+        let place = |files: &[&Stored]| {
+            let found = files
+                .iter()
+                .enumerate()
+                .map(|(i, stored)| (format!("w{i}"), Ok(Some((*stored).clone()))))
+                .collect();
+            let claim = plan(found, &|_| true, |shown| {
+                assert!(shown.contains("doc-m"));
+                Vec::new()
+            });
+            let places: Vec<_> = claim
+                .windows
+                .iter()
+                .filter(|w| w.workspace.tabs.iter().any(|tab| tab.tab_id == "tab-m"))
+                .map(|w| w.workspace.captured_at)
+                .collect();
+            assert_eq!(places.len(), 1, "exactly one copy");
+            places[0]
+        };
+        assert_eq!(place(&[&first, &second]), 2, "the move committed");
+        assert_eq!(place(&[&first, &second, &third]), 2, "the next one did not");
+        assert_eq!(place(&[&first, &third]), 3, "the next one did");
     }
 
     #[test]

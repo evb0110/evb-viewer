@@ -969,11 +969,7 @@ impl Viewer {
         cx: &Context<Self>,
     ) -> AnyElement {
         let pad = |v: f32| px(v * scale);
-        let palette = if cx.global::<Settings>().active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
         let subtle_hover: gpui::Hsla = rgba(palette.chrome_subtle_hover).into();
         let name = SharedString::from(format!("{label} {value}"));
         let Some((_, select)) = ocr.choices.iter().find(|(choice, _)| *choice == act) else {
@@ -1180,11 +1176,7 @@ impl Viewer {
         let scale = active.scale();
         let pad = |v: f32| px(v * scale);
         let theme = Theme::new(active.dark);
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let session = &document.ocr;
         let form = ocr.draft.as_ref().unwrap_or(&session.settings);
         let failed = session.failed_models();
@@ -1310,6 +1302,16 @@ impl Viewer {
                     .child(progress_caption),
                 );
                 if matches!(session.status, Status::Running(_)) {
+                    body = body.child(
+                        div()
+                            .id("ocr-keep-reading")
+                            .debug_selector(|| "ocr-keep-reading".into())
+                            .text_size(pad(tokens::TEXT_SIZE_KICKER))
+                            .text_color(theme.muted)
+                            .text_center()
+                            .whitespace_normal()
+                            .child(t("ocr.keepReading")),
+                    );
                     footer_buttons.push(
                         FooterAction::new(Act::Stop, ButtonKind::Ghost, t("ocr.cancel"))
                             .icon("ph:x")
@@ -1628,6 +1630,11 @@ impl Viewer {
                             &downloads.to_string(),
                             &strings.format_uint(downloads as u64),
                         );
+                    let packs = format!(
+                        "{packs} ({} {})",
+                        session::megabytes(form.download_bytes(&state), &strings),
+                        strings.text("common.unitMegabyte"),
+                    );
                     footer_leading = Some(
                         div()
                             .id("ocr-download-status")
@@ -2246,6 +2253,27 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_running_ocr_says_that_reading_goes_on(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-keep-reading", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ocr-keep-reading").is_none());
+        cx.update(|_, cx| {
+            let document = view.read(cx).ocr_document().unwrap();
+            document.update(cx, |document, cx| {
+                document.ocr.status = Status::Running(Phase::Processing { done: 2, total: 9 });
+                cx.notify();
+            });
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ocr-keep-reading").is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
