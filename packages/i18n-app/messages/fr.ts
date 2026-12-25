@@ -2435,6 +2435,8 @@ export default {
             'La mise à jour n’a pas été installée, car le mot de passe n’a pas été accepté ou sa fenêtre a été fermée. Votre version actuelle continue de fonctionner : réessayez, ou téléchargez la version et installez-la vous-même.',
         noPasswordDialog:
             'Ce système n’a aucune fenêtre pour demander le mot de passe administrateur, mais votre version actuelle continue de fonctionner : téléchargez la nouvelle version et installez-la vous-même.',
+        stillInstalling:
+            'La dernière mise à jour n’est pas terminée : votre système est encore en train de l’installer. Attendez quelques minutes, puis rouvrez l’application. Si cela ne se termine pas, redémarrez l’ordinateur.',
         packagesBusy:
             'Un autre programme installe des logiciels en ce moment, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes, ou téléchargez la version et installez-la vous-même.',
         dependenciesMissing:
@@ -2442,7 +2444,13 @@ export default {
         installNeedsAdministrator:
             'Seul un administrateur peut modifier l’application dans ce dossier, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et placez-la dans le dossier Applications de votre dossier personnel, où elle peut se mettre à jour elle-même.',
         installForMeDescription:
-            'Seul un administrateur peut modifier l’application dans ce dossier, mais votre version actuelle continue de fonctionner. Vous pouvez installer la mise à jour seulement pour vous, sans mot de passe : elle va dans le dossier Applications de votre dossier personnel et s’y met à jour elle-même. L’icône du Dock et l’application par défaut pour les fichiers PDF peuvent encore ouvrir l’ancienne copie. Avec le nom et le mot de passe d’un administrateur, vous pouvez aussi remplacer l’application pour tout le monde.',
+            'Seul un administrateur peut modifier l’application dans ce dossier, mais votre version actuelle continue de fonctionner. Vous pouvez installer la mise à jour seulement pour vous, sans mot de passe : elle va dans le dossier Applications de votre dossier personnel et s’y met à jour elle-même. L’icône du Dock et l’application par défaut pour les fichiers PDF peuvent encore ouvrir l’ancienne copie.',
+        installForEveryoneDescription:
+            'Avec le nom et le mot de passe d’un administrateur, vous pouvez aussi remplacer l’application pour tout le monde.',
+        installInFolderDescription:
+            'Pour mettre à jour l’application pour tout le monde, un administrateur doit placer la nouvelle version dans ce dossier : {folder}',
+        imageNotOpened:
+            'L’image disque de la nouvelle version ne s’est pas ouverte. Rien n’a été installé et votre version actuelle continue de fonctionner : recherchez les mises à jour et réessayez. Si cela ne suffit pas, ouvrez l’image vous-même. Les détails indiquent où elle se trouve.',
         installForMeAction: 'Installer seulement pour moi',
         installWithAdministratorAction: 'Installer avec un administrateur',
         administratorReadyDescription:

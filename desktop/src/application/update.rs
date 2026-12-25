@@ -10,7 +10,8 @@ use crate::shell::{
 };
 use crate::workspace::session;
 use evb_desktop::updates::{
-    self, Disabled, Event, InstallStep, Job, Launch, PreviousHandoff, State, Updates, Way,
+    self, Administrator, Disabled, Event, InstallStep, Job, Launch, PreviousHandoff, State,
+    Updates, Way,
 };
 use evb_updater::linux::Reply;
 use evb_updater::{
@@ -373,11 +374,11 @@ impl Owner {
         }
     }
 
-    fn way(&self) -> Way {
+    fn way(&self) -> &Way {
         match &self.source {
             Source::Live(updates) => updates.way(),
             #[cfg(test)]
-            Source::Mock(mock) => mock.way,
+            Source::Mock(mock) => &mock.way,
         }
     }
 
@@ -436,6 +437,11 @@ pub(super) fn start(profile: Option<PathBuf>, preferences: &Settings) -> Option<
         profile_dir,
         channel,
         cohort: preferences.cohort().map(str::to_owned),
+        still_installing: preferences
+            .active
+            .strings
+            .text("updates.stillInstalling")
+            .to_owned(),
     }))
 }
 
@@ -493,6 +499,7 @@ fn blocked_install(problem: Problem) -> (&'static str, Command) {
         Problem::RestartComputer => ("updates.installRestartComputer", Command::Check),
         Problem::NotAuthorized => ("updates.installNotAuthorized", Command::Install),
         Problem::NoPasswordDialog => ("updates.noPasswordDialog", Command::DownloadPage),
+        Problem::NotOpened => ("updates.imageNotOpened", Command::Install),
         Problem::Busy => ("updates.packagesBusy", Command::Install),
         Problem::Dependencies => ("updates.dependenciesMissing", Command::DownloadPage),
         Problem::NoSpace => ("updates.downloadStorageFailed", Command::Install),
@@ -502,6 +509,18 @@ fn blocked_install(problem: Problem) -> (&'static str, Command) {
 }
 
 fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKind> {
+    if report.previous_handoff == Some(PreviousHandoff::StillInstalling) {
+        let reason = "the system still installs the previous update".to_owned();
+        crate::app_log::error(&format!("update startup install failed: {reason}"));
+        return Some(UpdateToastKind::Error {
+            key: "updates.stillInstalling",
+            version: None,
+            reason,
+            step: UpdateStep::Install,
+            occurred_at: local_time_now(),
+            retry: Some(Command::Check),
+        });
+    }
     if let Some(PreviousHandoff::Unsettled(error)) = &report.previous_handoff {
         let reason = format!("the previous update is not finished: {error}");
         crate::app_log::error(&format!("update startup install failed: {reason}"));
@@ -611,12 +630,15 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
 /// technical details.
 fn handoff_detail(previous: &PreviousHandoff) -> Option<String> {
     match previous {
-        PreviousHandoff::Finalizing | PreviousHandoff::Unsettled(_) => None,
+        PreviousHandoff::Finalizing
+        | PreviousHandoff::StillInstalling
+        | PreviousHandoff::Unsettled(_) => None,
         PreviousHandoff::Windows { raw, .. } => Some(raw.clone()),
         #[cfg(target_os = "macos")]
         PreviousHandoff::Mac(outcome) => Some(format!("{outcome:?}")),
         PreviousHandoff::Linux(Reply::Refused { detail, .. }) => Some(detail.clone()),
         PreviousHandoff::Linux(reply) => Some(format!("{reply:?}")),
+        PreviousHandoff::NotOpened(detail) => Some(detail.clone()),
     }
 }
 
@@ -806,6 +828,9 @@ fn confirm_start(cx: &mut App) {
                     Ok(Some(PreviousHandoff::Finalizing)) => crate::app_log::info(
                         "the update is not confirmed yet, so the previous version is kept",
                     ),
+                    Ok(Some(PreviousHandoff::StillInstalling)) => {
+                        crate::app_log::info("the system still installs the previous update");
+                    }
                     Ok(Some(PreviousHandoff::Unsettled(error))) | Err(error) => {
                         crate::app_log::error(&format!("cannot confirm the update: {error}"));
                     }
@@ -877,7 +902,7 @@ struct Ready {
     action: &'static str,
 }
 
-fn ready_texts(way: Way) -> Ready {
+fn ready_texts(way: &Way) -> Ready {
     match way {
         Way::NewerCopy => Ready {
             title: "updates.newerCopyTitle",
@@ -907,7 +932,7 @@ fn other_ready<'a>(owner: &Owner, state: &'a StateSummary) -> Option<(Ready, &'a
 }
 
 fn ready(cx: &App) -> Ready {
-    ready_texts(cx.try_global::<Owner>().map_or(Way::Itself, Owner::way))
+    ready_texts(cx.try_global::<Owner>().map_or(&Way::Itself, Owner::way))
 }
 
 pub(crate) fn ready_title(cx: &App) -> &'static str {
@@ -925,12 +950,24 @@ fn blocked_offer(owner: &Owner, state: &StateSummary, strings: &Strings) -> Opti
         return None;
     };
     let problem = owner.obstacle()?.problem;
-    let key = if matches!(owner.way(), Way::Offered { .. }) {
-        "updates.installForMeDescription"
+    let text = if let Way::Offered { administrator } = owner.way() {
+        let everyone = match administrator {
+            Administrator::Guided { .. } => strings
+                .text("updates.installForEveryoneDescription")
+                .to_owned(),
+            Administrator::InFolder(folder) => strings
+                .text("updates.installInFolderDescription")
+                .replace("{folder}", &folder.to_string_lossy()),
+        };
+        format!(
+            "{} {everyone}",
+            strings.text("updates.installForMeDescription")
+        )
     } else {
-        blocked_install(problem).0
+        strings
+            .text(blocked_install(problem).0)
+            .replace("{version}", version)
     };
-    let text = strings.text(key).replace("{version}", version);
     if problem == Problem::ByHand {
         return Some(text);
     }
@@ -947,7 +984,13 @@ pub(crate) fn offer(cx: &App) -> Command {
 
 fn taking(owner: &Owner) -> Command {
     match (owner.obstacle(), owner.way()) {
-        (Some(_), Way::Offered { administrator }) => both_ways(administrator)[0],
+        (
+            Some(_),
+            Way::Offered {
+                administrator: Administrator::Guided { first: true },
+            },
+        ) => Command::DownloadForAdministrator,
+        (Some(_), Way::Offered { .. }) => Command::DownloadForMe,
         (Some(_), _) => Command::DownloadPage,
         (None, _) => Command::Download,
     }
@@ -960,18 +1003,15 @@ pub(crate) fn second_offer(cx: &App) -> Option<Command> {
 
 fn second_way(owner: &Owner) -> Option<Command> {
     match owner.way() {
-        Way::Offered { administrator } => Some(both_ways(administrator)[1]),
+        Way::Offered {
+            administrator: Administrator::Guided { first },
+        } => Some(if *first {
+            Command::DownloadForMe
+        } else {
+            Command::DownloadForAdministrator
+        }),
         _ => None,
     }
-}
-
-/// The ways to install without the rights, the likelier one first.
-fn both_ways(administrator: bool) -> [Command; 2] {
-    let mut ways = [Command::DownloadForMe, Command::DownloadForAdministrator];
-    if administrator {
-        ways.reverse();
-    }
-    ways
 }
 
 pub(crate) fn offer_description(version: &str, cx: &App) -> String {
@@ -2074,7 +2114,9 @@ impl Command {
         cx.try_global::<Owner>().is_some_and(|owner| {
             !owner.changing
                 && !(self == Self::Download && owner.obstacle().is_some())
-                && (self.way().is_none() || matches!(owner.way(), Way::Offered { .. }))
+                && (self.way().is_none()
+                    || taking(owner) == self
+                    || second_way(owner) == Some(self))
                 && (self.admitted_summary(&owner.summary())
                     || self == Self::Check && owner.checking_quietly())
         })
@@ -2552,7 +2594,7 @@ fn run(job: Job, cx: &mut App) {
                 let step = match &event {
                     Event::Available if !(origin == Origin::Auto && skipped) => "offered",
                     Event::Ready
-                        if cx.global::<Owner>().way() == Way::NewerCopy =>
+                        if cx.global::<Owner>().way() == &Way::NewerCopy =>
                     {
                         "found in the user's own copy"
                     }
@@ -2802,6 +2844,20 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn an_installation_that_still_runs_is_told() {
+        let mut report = startup_marker_report("0.1.626", 1.0);
+        report.previous_handoff = Some(PreviousHandoff::StillInstalling);
+        assert!(matches!(
+            startup_report_toast(&report),
+            Some(UpdateToastKind::Error {
+                key: "updates.stillInstalling",
+                retry: Some(Command::Check),
+                ..
+            })
+        ));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn cancelled_macos_quit_is_not_install_failure() {
@@ -2844,6 +2900,7 @@ mod tests {
             Problem::DidNotStart,
             Problem::Interrupted,
             Problem::RestartComputer,
+            Problem::NotOpened,
         ] {
             let left = if problem.keeps_download() {
                 StateSummary::Ready {
@@ -2949,7 +3006,7 @@ mod tests {
             assert!(!Command::DownloadForMe.enabled(cx));
             test_support::set_way(
                 Way::Offered {
-                    administrator: false,
+                    administrator: Administrator::Guided { first: false },
                 },
                 cx,
             );
@@ -2962,8 +3019,10 @@ mod tests {
             assert!(
                 dialog
                     .description
-                    .ends_with(&text("updates.installForMeDescription"))
+                    .contains(&text("updates.installForMeDescription"))
             );
+            let everyone = text("updates.installForEveryoneDescription");
+            assert!(dialog.description.ends_with(&everyone));
             assert_eq!(offer_description("0.1.631", cx), dialog.description);
             let actions = |cx: &App| {
                 let actions = dialog_presentation(cx).actions.into_iter();
@@ -2984,7 +3043,7 @@ mod tests {
             );
             test_support::set_way(
                 Way::Offered {
-                    administrator: true,
+                    administrator: Administrator::Guided { first: true },
                 },
                 cx,
             );
@@ -2994,6 +3053,20 @@ mod tests {
                 actions(cx),
                 ways(Command::DownloadForMe, Command::DownloadForAdministrator)
             );
+
+            // The image would put the app elsewhere, so only its folder is named.
+            test_support::set_way(
+                Way::Offered {
+                    administrator: Administrator::InFolder("/Applications/Utilities".into()),
+                },
+                cx,
+            );
+            assert_eq!(offer(cx), Command::DownloadForMe);
+            assert_eq!(second_offer(cx), None);
+            assert!(!Command::DownloadForAdministrator.enabled(cx));
+            let description = dialog_presentation(cx).description;
+            assert!(description.contains("/Applications/Utilities"));
+            assert!(!description.contains(&everyone) && !description.contains("{folder}"));
             perform(Command::DownloadForMe, cx);
             assert_eq!(test_support::performed(cx), [Command::DownloadForMe]);
         });
@@ -3321,6 +3394,9 @@ mod tests {
                 "updates.installNeedsAdministrator",
                 "updates.installNeedsAdministratorWindows",
                 "updates.installForMeDescription",
+                "updates.installForEveryoneDescription",
+                "updates.installInFolderDescription",
+                "updates.imageNotOpened",
                 "updates.installForMeAction",
                 "updates.installWithAdministratorAction",
                 "updates.administratorReadyDescription",
@@ -3350,6 +3426,7 @@ mod tests {
                     !text
                         .replace("{version}", APP_VERSION)
                         .replace("{percent}", "50")
+                        .replace("{folder}", "/Applications/Utilities")
                         .contains('{'),
                     "{code} {key}"
                 );

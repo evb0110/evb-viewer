@@ -2421,6 +2421,8 @@ export default {
             'L’aggiornamento non è stato installato perché la password non è stata accettata o la sua finestra è stata chiusa. La versione attuale continua a funzionare: riprova, oppure scarica la versione e installala manualmente.',
         noPasswordDialog:
             'Questo sistema non ha una finestra che possa chiedere la password di amministratore, ma la versione attuale continua a funzionare: scarica la nuova versione e installala manualmente.',
+        stillInstalling:
+            'L’ultimo aggiornamento non è terminato: il sistema lo sta ancora installando. Attendi qualche minuto, poi riapri l’app. Se non termina, riavvia il computer.',
         packagesBusy:
             'Un altro programma sta installando software in questo momento, ma la versione attuale continua a funzionare: riprova tra qualche minuto, oppure scarica la versione e installala manualmente.',
         dependenciesMissing:
@@ -2428,7 +2430,13 @@ export default {
         installNeedsAdministrator:
             'Solo un amministratore può modificare l’app in questa cartella, ma la versione attuale continua a funzionare: chiedi a un amministratore di installare l’aggiornamento, oppure scarica la nuova versione e mettila nella cartella Applicazioni all’interno della tua cartella Inizio, dove può aggiornarsi da sola.',
         installForMeDescription:
-            'Solo un amministratore può modificare l’app in questa cartella, ma la versione attuale continua a funzionare. Puoi installare l’aggiornamento solo per te, senza password: va nella cartella Applicazioni all’interno della tua cartella Inizio e lì si aggiorna da solo. L’icona nel Dock e l’app predefinita per i file PDF potrebbero aprire ancora la vecchia copia. Con il nome e la password di un amministratore puoi invece sostituire l’app per tutti.',
+            'Solo un amministratore può modificare l’app in questa cartella, ma la versione attuale continua a funzionare. Puoi installare l’aggiornamento solo per te, senza password: va nella cartella Applicazioni all’interno della tua cartella Inizio e lì si aggiorna da solo. L’icona nel Dock e l’app predefinita per i file PDF potrebbero aprire ancora la vecchia copia.',
+        installForEveryoneDescription:
+            'Con il nome e la password di un amministratore puoi invece sostituire l’app per tutti.',
+        installInFolderDescription:
+            'Per aggiornare l’app per tutti, un amministratore deve mettere la nuova versione in questa cartella: {folder}',
+        imageNotOpened:
+            'L’immagine disco con la nuova versione non si è aperta, quindi non è stato installato nulla e la versione attuale continua a funzionare: cerca gli aggiornamenti e riprova. Se non basta, apri tu l’immagine. I dettagli indicano dove si trova.',
         installForMeAction: 'Installa solo per me',
         installWithAdministratorAction: 'Installa con un amministratore',
         administratorReadyDescription:

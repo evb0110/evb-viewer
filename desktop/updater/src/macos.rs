@@ -29,7 +29,8 @@
 //!   it replaced comes back if it does not get that far.
 //! - Without the rights for the app of all users, the user can have a copy in the
 //!   Applications folder of the home folder ([`place_copy`]). The update then
-//!   replaces that copy, and the app of all users stays as it is.
+//!   replaces that copy by the same steps, and the app of all users stays as it
+//!   is. If the new version does not stay, the app that asked opens again.
 //!
 //! Nothing here asks for elevation, strips quarantine, terminates a process
 //! or bypasses LaunchServices. A bundle the user cannot replace is left in place.
@@ -54,7 +55,7 @@ pub use handoff::{
     HandoffChannel, HandoffManifest, HelperConfig, HelperHandle, MOVE_FLAG, prepare_helper,
     run_handoff, spawn_helper, staging_dir,
 };
-pub use image::{discard_image, image_place, is_administrator};
+pub use image::{image_place, is_administrator, recover_image};
 pub use install::{
     LaunchServices, Launcher, Outcome, Recheck, Rechecked, Recovery, Timeouts, acknowledge_launch,
     obstacle, recover,

@@ -20,7 +20,9 @@
 //! [`HANDOFF_LOCK_FILE`] and the room for the result, and the app commits only
 //! then. It reads the installer's answers, so its own `committed` tells the app
 //! that both processes are there, and only that lets the app exit. It waits for
-//! the result, keeps it for the next start and opens the app again.
+//! the result, keeps it for the next start and opens the app again. An
+//! installation that does not end in time is told to the user instead, and the
+//! app stays closed, because its files may still be replaced.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -36,7 +38,7 @@ use crate::{
 #[cfg(target_os = "linux")]
 mod system;
 #[cfg(target_os = "linux")]
-pub use system::{install, relaunch};
+pub use system::{PATIENCE, install, installing, relaunch};
 
 pub const HELPER_EXECUTABLE: &str = "evb-update-helper";
 pub const HANDOFF_SCHEMA: u32 = 1;
@@ -337,6 +339,11 @@ fn answer(output: &mut dyn Write, reply: &Reply) -> bool {
 #[serde(deny_unknown_fields)]
 struct Attempted {
     tag: String,
+}
+
+/// Whether a waiter has left a result.
+pub fn has_result(staging: &Path) -> bool {
+    staging.join(RESULT_FILE).exists()
 }
 
 /// What the last handoff left in the app's staging directory, and the release it

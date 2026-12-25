@@ -6,8 +6,10 @@ use std::io::{self, Read, Seek as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
-use std::time::Duration;
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::{
     Attempted, Fields, HANDOFF_LOCK_FILE, Installed, Packages, RESULT_FILE, Reply, Site, answer,
@@ -28,6 +30,13 @@ const ENVIRONMENT: [(&str, &str); 5] = [
     ("DEBIAN_FRONTEND", "noninteractive"),
     ("NEEDRESTART_SUSPEND", "1"),
 ];
+/// How long an installation may take before the waiter says so and ends. An
+/// installation that hangs would otherwise leave the user with nothing.
+pub const PATIENCE: Duration = Duration::from_secs(15 * 60);
+/// How long a tool may take that only asks or tells something.
+const ANSWER: Duration = Duration::from_secs(5);
+/// For an app that did not hand the message over in the user's language.
+const STILL_INSTALLING: &str = "The last update is not finished: your system is still installing it. Wait a few minutes, then open the app again. If this does not end, restart the computer.";
 /// dpkg's journal. It holds numbered files only while dpkg works, or after it
 /// was killed.
 const DPKG_JOURNAL: &str = "/var/lib/dpkg/updates";
@@ -59,9 +68,15 @@ pub fn install() -> ExitCode {
 /// `--relaunch`, as the user. Standard input is the installer's output. The app
 /// commits the install only after `ready` on standard output and exits only
 /// after `committed`, because from then on nobody else keeps the result or
-/// opens the app again. `tag` is the release the installer works on. An app from
-/// before this package can have started this without it.
-pub fn relaunch(staging: &Path, tag: Option<&str>) -> ExitCode {
+/// opens the app again. `tag` is the release the installer works on, and `notice`
+/// is shown if that does not end within `patience`. An app from before this
+/// package can have started this without them.
+pub fn relaunch(
+    staging: &Path,
+    tag: Option<&str>,
+    notice: Option<&str>,
+    patience: Duration,
+) -> ExitCode {
     // The package replaces this file, so find the app beside it first.
     let app = std::env::current_exe()
         .map(|helper| helper.with_file_name(Identity::THIS_BUILD.package_name()));
@@ -86,7 +101,9 @@ pub fn relaunch(staging: &Path, tag: Option<&str>) -> ExitCode {
         // Nothing was installed and the app was not asked to close.
         return ExitCode::FAILURE;
     }
+    drop(input);
     answer(&mut output, &Reply::Committed);
+    let deadline = Instant::now() + patience;
     let mut result = Vec::new();
     if let Some(tag) = tag {
         let attempted = Attempted { tag: tag.into() };
@@ -95,16 +112,27 @@ pub fn relaunch(staging: &Path, tag: Option<&str>) -> ExitCode {
     }
     let room = RESULT_BYTES.saturating_sub(result.len()) as u64;
     // What a broken pipe leaves is judged by its last whole answer.
-    let _ = input.take(room).read_to_end(&mut result);
+    let answers = within(patience, move || {
+        let mut answers = Vec::new();
+        let _ = io::stdin().lock().take(room).read_to_end(&mut answers);
+        answers
+    });
     // apt outlives a helper that was killed, and the app on the disk is the old
     // one until it is done.
-    while installing(Identity::THIS_BUILD.package_name()) {
-        std::thread::sleep(Duration::from_millis(500));
-    }
+    let done =
+        answers.is_some() && ended(deadline, || installing(Identity::THIS_BUILD.package_name()));
+    result.extend(answers.unwrap_or_default());
     if let Err(error) = keep_result(staging, partial, &result) {
         eprintln!("evb-update-helper: {error}");
     }
     drop(lock);
+    if !done {
+        // The package may still be replacing the app. The result has no answer,
+        // and the next start by hand looks at the installation again.
+        eprintln!("evb-update-helper: the installation did not end");
+        tell(notice.unwrap_or(STILL_INSTALLING));
+        return ExitCode::FAILURE;
+    }
     let error = Command::new(&app)
         .stdin(Stdio::null())
         // Its reader was the app that has closed.
@@ -113,6 +141,61 @@ pub fn relaunch(staging: &Path, tag: Option<&str>) -> ExitCode {
         .exec();
     eprintln!("evb-update-helper: {}: {error}", app.display());
     ExitCode::FAILURE
+}
+
+/// What `work` returns, unless it takes longer than `limit`.
+fn within<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (finished, result) = mpsc::channel();
+    thread::spawn(move || finished.send(work()));
+    result.recv_timeout(limit).ok()
+}
+
+/// Whether `works` turns false before `deadline`.
+fn ended(deadline: Instant, mut works: impl FnMut() -> bool) -> bool {
+    while works() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(
+            Duration::from_millis(500).min(deadline.saturating_duration_since(Instant::now())),
+        );
+    }
+    true
+}
+
+/// In the user's session, whose environment this process has from the app.
+fn tell(notice: &str) {
+    let name = Identity::THIS_BUILD.product_name();
+    let mut command = Command::new("notify-send");
+    command
+        .args(["--urgency=critical", "--app-name", name, name, notice])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    if let Err(error) = status_within(&mut command, ANSWER) {
+        eprintln!("evb-update-helper: notify-send: {error}");
+    }
+}
+
+/// Ends a tool that takes longer than `limit`.
+fn status_within(command: &mut Command, limit: Duration) -> io::Result<ExitStatus> {
+    let deadline = Instant::now() + limit;
+    let mut child = command.spawn()?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            // It is gone at once unless the kernel holds it, and then nobody
+            // may wait for it either.
+            thread::spawn(move || child.wait());
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// The lock, and the file for the result with its room on the disk.
@@ -309,14 +392,21 @@ fn systemd() -> bool {
 }
 
 /// Whether apt or dpkg still works for an update, with or without the helper
-/// that started it. Everybody may ask that.
-fn installing(package: &str) -> bool {
+/// that started it. Everybody may ask that. Without an answer it counts as
+/// working, because nothing may start into a package that is being replaced.
+pub fn installing(package: &str) -> bool {
     systemd()
-        && tool("systemctl")
-            .args(["is-active", "--quiet"])
-            .args([unit(package, "apt-get"), unit(package, "dpkg")])
-            .status()
-            .is_ok_and(|status| status.success())
+        && active(
+            tool("systemctl")
+                .args(["is-active", "--quiet"])
+                .args([unit(package, "apt-get"), unit(package, "dpkg")]),
+            ANSWER,
+        )
+}
+
+fn active(systemctl: &mut Command, limit: Duration) -> bool {
+    // An inactive unit, and one that systemd does not know (any more).
+    !status_within(systemctl, limit).is_ok_and(|status| matches!(status.code(), Some(3 | 4)))
 }
 
 fn unit(package: &str, program: &str) -> String {
@@ -432,6 +522,30 @@ mod tests {
         let (pid, session) = text.trim().split_once(' ').unwrap();
         assert_eq!(pid, session);
         assert_eq!(output.status.code(), Some(3));
+    }
+
+    #[test]
+    fn only_a_clear_no_ends_the_wait_for_the_package() {
+        let says = |script: &str| active(tool("sh").args(["-c", script]), Duration::from_secs(60));
+        assert!(says("exit 0"));
+        assert!(!says("exit 3"));
+        assert!(!says("exit 4"));
+        // No connection to systemd, and no answer from it.
+        assert!(says("exit 1"));
+        let start = Instant::now();
+        assert!(active(
+            tool("sh").args(["-c", "exec sleep 60"]),
+            Duration::from_millis(100)
+        ));
+        assert!(start.elapsed() < Duration::from_secs(30));
+
+        let soon = || Instant::now() + Duration::from_millis(100);
+        assert!(!ended(soon(), || true));
+        let mut looks = 0;
+        assert!(ended(Instant::now() + Duration::from_secs(60), || {
+            looks += 1;
+            looks < 2
+        }));
     }
 
     #[test]

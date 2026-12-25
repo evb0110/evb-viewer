@@ -2425,6 +2425,8 @@ export default {
             'De update is niet geïnstalleerd omdat het wachtwoord niet is geaccepteerd of het venster ervan is gesloten. Uw huidige versie blijft werken: probeer het opnieuw, of download de versie en installeer deze zelf.',
         noPasswordDialog:
             'Dit systeem heeft geen venster dat om het beheerderswachtwoord kan vragen, maar uw huidige versie blijft werken: download de nieuwe versie en installeer deze zelf.',
+        stillInstalling:
+            'De laatste update is niet voltooid: uw systeem is deze nog aan het installeren. Wacht een paar minuten en open de app dan opnieuw. Als dit niet eindigt, start u de computer opnieuw op.',
         packagesBusy:
             'Een ander programma is op dit moment software aan het installeren, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw, of download de versie en installeer deze zelf.',
         dependenciesMissing:
@@ -2432,7 +2434,13 @@ export default {
         installNeedsAdministrator:
             'Alleen een beheerder kan de app in deze map wijzigen, maar uw huidige versie blijft werken: vraag een beheerder de update te installeren, of download de nieuwe versie en zet deze in de map Apps in uw thuismap, waar de app zichzelf kan bijwerken.',
         installForMeDescription:
-            'Alleen een beheerder kan de app in deze map wijzigen, maar uw huidige versie blijft werken. U kunt de update zonder wachtwoord alleen voor uzelf installeren: deze komt in de map Apps in uw thuismap en werkt zichzelf daar bij. Het symbool in het Dock en de standaardapp voor pdf-bestanden openen mogelijk nog de oude kopie. Met de naam en het wachtwoord van een beheerder kunt u in plaats daarvan de app voor iedereen vervangen.',
+            'Alleen een beheerder kan de app in deze map wijzigen, maar uw huidige versie blijft werken. U kunt de update zonder wachtwoord alleen voor uzelf installeren: deze komt in de map Apps in uw thuismap en werkt zichzelf daar bij. Het symbool in het Dock en de standaardapp voor pdf-bestanden openen mogelijk nog de oude kopie.',
+        installForEveryoneDescription:
+            'Met de naam en het wachtwoord van een beheerder kunt u in plaats daarvan de app voor iedereen vervangen.',
+        installInFolderDescription:
+            'Om de app voor iedereen bij te werken, moet een beheerder de nieuwe versie in deze map zetten: {folder}',
+        imageNotOpened:
+            'De schijfkopie met de nieuwe versie is niet geopend. Er is niets geïnstalleerd en uw huidige versie blijft werken: zoek naar updates en probeer het opnieuw. Helpt dat niet, open de schijfkopie dan zelf. In de details staat waar die is.',
         installForMeAction: 'Alleen voor mij installeren',
         installWithAdministratorAction: 'Installeren met een beheerder',
         administratorReadyDescription:

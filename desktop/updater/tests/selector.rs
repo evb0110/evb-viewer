@@ -1196,9 +1196,15 @@ fn the_image_of_a_release_passes_the_same_checks_as_its_update_file() {
         );
 
         staged(&updater, &request, dir, "TEST000001").unwrap();
-        Updater::discard_installed(dir, &running).unwrap();
+        assert!(Updater::discard_installed(dir, &running).unwrap());
         assert!(dir.join(&image).exists());
-        Updater::discard_installed(dir, &tag(version)).unwrap();
+        let other = match tag(version).channel() {
+            Channel::Stable => "v9.0.0-nightly.20990101.1",
+            Channel::Nightly => "v9.0.0",
+        };
+        assert!(Updater::discard_installed(dir, &tag(other)).unwrap());
+        assert!(dir.join(&image).exists(), "another app says nothing");
+        assert!(!Updater::discard_installed(dir, &tag(version)).unwrap());
         assert!(!dir.join(&image).exists() && !dir.join("stage.json").exists());
 
         // Another publisher, and other bytes.

@@ -2389,6 +2389,8 @@ export default {
             'The update was not installed because the password was not accepted or its dialog was closed. Your current version keeps working: try again, or download the version and install it yourself.',
         noPasswordDialog:
             'This system has no dialog that could ask for the administrator password, but your current version keeps working: download the new version and install it yourself.',
+        stillInstalling:
+            'The last update is not finished: your system is still installing it. Wait a few minutes, then open the app again. If this does not end, restart the computer.',
         packagesBusy:
             'Another program is installing software right now, but your current version keeps working: try again in a few minutes, or download the version and install it yourself.',
         dependenciesMissing:
@@ -2396,7 +2398,13 @@ export default {
         installNeedsAdministrator:
             'Only an administrator can change the app in this folder, but your current version keeps working: ask an administrator to install the update, or download the new version and put it in the Applications folder inside your home folder, where it can update itself.',
         installForMeDescription:
-            'The app in this folder can only be changed by an administrator, but your current version keeps working. You can install the update only for yourself, without a password: it goes to the Applications folder inside your home folder and updates itself there. The Dock icon and the default app for PDF files may still open the old copy. With the name and password of an administrator you can replace the app for everyone instead.',
+            'The app in this folder can only be changed by an administrator, but your current version keeps working. You can install the update only for yourself, without a password: it goes to the Applications folder inside your home folder and updates itself there. The Dock icon and the default app for PDF files may still open the old copy.',
+        installForEveryoneDescription:
+            'With the name and password of an administrator you can replace the app for everyone instead.',
+        installInFolderDescription:
+            'To update the app for everyone, an administrator has to put the new version into this folder: {folder}',
+        imageNotOpened:
+            'The disk image with the new version did not open, so nothing was installed and your current version keeps working: check for updates and try again. If that does not help, open the image yourself. The details say where it is.',
         installForMeAction: 'Install only for me',
         installWithAdministratorAction: 'Install with an administrator',
         administratorReadyDescription:

@@ -66,6 +66,8 @@ pub struct Settings {
     pub profile_dir: PathBuf,
     pub channel: Channel,
     pub cohort: Option<String>,
+    /// Shown by the Linux helper if the system does not finish an installation.
+    pub still_installing: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -80,6 +82,8 @@ pub struct StartupReport {
 #[derive(Debug, PartialEq)]
 pub enum PreviousHandoff {
     Finalizing,
+    /// Linux still replaces the package, long after the app closed for it.
+    StillInstalling,
     /// Looking at it failed, which can pass. Until then it counts as open.
     Unsettled(String),
     Windows {
@@ -92,23 +96,29 @@ pub enum PreviousHandoff {
     #[cfg(target_os = "macos")]
     Mac(evb_updater::macos::Outcome),
     Linux(Reply),
+    /// The disk image for an administrator did not open after the quit.
+    NotOpened(String),
 }
 
 impl PreviousHandoff {
     /// Asked again in this session, and nothing may be staged or discarded.
     fn is_open(&self) -> bool {
-        matches!(self, Self::Finalizing | Self::Unsettled(_))
+        matches!(
+            self,
+            Self::Finalizing | Self::StillInstalling | Self::Unsettled(_)
+        )
     }
 
     /// Why the version that was asked for is not in place.
     pub fn problem(&self) -> Option<Problem> {
         match self {
-            Self::Finalizing | Self::Unsettled(_) => None,
+            Self::Finalizing | Self::StillInstalling | Self::Unsettled(_) => None,
             Self::Windows { problem, .. } => *problem,
             #[cfg(target_os = "macos")]
             Self::Mac(outcome) => outcome.problem(),
             Self::Linux(Reply::Refused { problem, .. }) => Some(*problem),
             Self::Linux(_) => None,
+            Self::NotOpened(_) => Some(Problem::NotOpened),
         }
     }
 }
@@ -259,6 +269,11 @@ trait Installer: Send + Sync {
     fn for_this_user(&self) -> Option<Arc<dyn Installer>> {
         None
     }
+    /// The folder of the app for everyone, where an administrator would have to
+    /// put the new version by hand. `None` where the system has another way.
+    fn folder(&self) -> Option<PathBuf> {
+        None
+    }
     /// The same installation through an administrator, who does it by hand.
     /// `None` where that is not offered.
     fn with_administrator(&self) -> Option<Arc<dyn Installer>> {
@@ -328,48 +343,66 @@ impl Engine {
         };
         let way = match (&selection, &obstacle) {
             (Selection::Available(candidate), Some(blocked))
-                if blocked.problem == Problem::NeedsAdministrator
-                    && self.installer.with_administrator().is_some() =>
+                if blocked.problem == Problem::NeedsAdministrator =>
             {
                 self.installer
                     .for_this_user()
                     .filter(|own| own.obstacle(&candidate.tag).is_none())
-                    .map(|_| Way::Offered {
-                        administrator: is_administrator(),
-                    })
+                    .and_then(|_| self.administrator())
+                    .map(|administrator| Way::Offered { administrator })
             }
             _ => None,
         };
         Done::Checked(Box::new(selection), obstacle, way)
+    }
+
+    fn administrator(&self) -> Option<Administrator> {
+        if self.installer.with_administrator().is_some() {
+            return Some(Administrator::Guided {
+                first: is_administrator(),
+            });
+        }
+        self.installer.folder().map(Administrator::InFolder)
     }
 }
 
 /// Nothing may be staged over an earlier handoff that is still open.
 fn settled(previous: Result<Option<PreviousHandoff>, String>) -> Result<(), Refusal> {
     match previous.map_err(Refusal::Storage)? {
-        Some(PreviousHandoff::Finalizing) => Err(Refusal::Busy),
+        Some(PreviousHandoff::Finalizing | PreviousHandoff::StillInstalling) => Err(Refusal::Busy),
         Some(PreviousHandoff::Unsettled(error)) => Err(Refusal::Storage(error)),
         _ => Ok(()),
     }
 }
 
 /// How the offered version gets to this user.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Way {
     /// The app replaces itself.
     #[default]
     Itself,
-    /// It may not. The user can choose one of the next two ways.
-    Offered {
-        /// The user is an administrator, so that way comes first.
-        administrator: bool,
-    },
+    /// It may not. The user can choose the way for them alone, or the one that
+    /// an administrator has.
+    Offered { administrator: Administrator },
     /// Into the copy that this user has alone.
     ForMe,
     /// An administrator installs the disk image that this app opens.
     Administrator,
     /// The own copy is the newer version, so it only has to be opened.
     NewerCopy,
+}
+
+/// What an administrator can do for the app for everyone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Administrator {
+    /// [`Way::Administrator`].
+    Guided {
+        /// The user is one, so this way comes first.
+        first: bool,
+    },
+    /// The app is not where its disk image would put it, so they have to put the
+    /// new version into this folder without the help of the app.
+    InFolder(PathBuf),
 }
 
 fn is_administrator() -> bool {
@@ -498,11 +531,12 @@ impl Updates {
     /// and trust policy are all build inputs. Call once before the first window.
     pub fn start(settings: Settings) -> Launch {
         let profile = settings.profile_dir.clone();
+        let still_installing = settings.still_installing.clone();
         let mut launch = Self::assemble(
             compiled_admission(),
             settings,
             Updater::for_this_build,
-            || platform_installer(profile.clone()),
+            || platform_installer(profile.clone(), still_installing),
         );
         // On Linux the package manager replaces Next.
         if let Launch::Run(updates) = &mut launch
@@ -741,8 +775,8 @@ impl Updates {
             .is_some_and(|engine| engine.installer.has_own_copy())
     }
 
-    pub fn way(&self) -> Way {
-        self.way
+    pub fn way(&self) -> &Way {
+        &self.way
     }
 
     /// Where the offered release can be downloaded by hand.
@@ -900,7 +934,10 @@ impl Updates {
         let State::Available(_, obstacle) = &mut self.state else {
             return None;
         };
-        if !matches!(self.way, Way::Offered { .. }) {
+        let Way::Offered { administrator } = &self.way else {
+            return None;
+        };
+        if way == Way::Administrator && matches!(administrator, Administrator::InFolder(_)) {
             return None;
         }
         *obstacle = None;
@@ -921,7 +958,7 @@ impl Updates {
             .suppressed_version(self.engine.as_ref()?.running.version());
         let attempt = self.new_attempt();
         let engine = self.engine_for(&candidate.tag)?;
-        let way = self.way;
+        let way = self.way.clone();
         let staging = self.enter_staging();
         self.state = State::Downloading {
             tag: candidate.tag.clone(),
@@ -935,7 +972,8 @@ impl Updates {
                 // An earlier update of the own copy can have been interrupted,
                 // and the running app has not looked there.
                 if way == Way::ForMe {
-                    settled(engine.installer.recover(&engine.running))?;
+                    let receipt = engine.installer.recover(&engine.running);
+                    settled(receipt.map(|receipt| receipt.map(|(previous, _)| previous)))?;
                 }
                 if engine.installer.ready_made(&candidate.tag).is_some() {
                     return Ok(Done::Staged(candidate));
@@ -1390,20 +1428,25 @@ fn remove_electron_updater(caches: &Path, profile: &Path, settled: bool) {
     let _ = std::fs::remove_file(profile.join(".updaterId"));
 }
 
-fn platform_installer(profile: PathBuf) -> Result<Arc<dyn Installer>, String> {
+fn platform_installer(
+    profile: PathBuf,
+    still_installing: String,
+) -> Result<Arc<dyn Installer>, String> {
     #[cfg(windows)]
     {
         windows::for_this_process(profile)
     }
     #[cfg(not(windows))]
     let _ = profile;
+    #[cfg(not(target_os = "linux"))]
+    let _ = still_installing;
     #[cfg(target_os = "macos")]
     {
         macos::for_this_process()
     }
     #[cfg(target_os = "linux")]
     {
-        linux::for_this_process()
+        linux::for_this_process(still_installing)
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {

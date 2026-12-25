@@ -48,6 +48,11 @@ pub trait Place: PublisherVerifier + Send + Sync {
     fn for_this_user(&self) -> Option<Arc<dyn Place>> {
         None
     }
+    /// The folder of the EVB Viewer for everyone, if only its administrator can
+    /// change it by hand. `None` where the system has another way.
+    fn folder(&self) -> Option<&Path> {
+        None
+    }
     /// The way to change this place through an administrator, who does it by
     /// hand. No code of the app runs with their rights. `None` where that is
     /// not offered.

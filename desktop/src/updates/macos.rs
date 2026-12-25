@@ -96,6 +96,10 @@ impl Installer for Mac {
         }))
     }
 
+    fn folder(&self) -> Option<PathBuf> {
+        Some(self.verifier.installed().parent()?.to_owned())
+    }
+
     fn with_administrator(&self) -> Option<Arc<dyn Installer>> {
         let place = macos::image_place(self.verifier.installed())?;
         Some(Arc::new(successor::ByHand(place)))
@@ -131,7 +135,7 @@ impl Installer for Mac {
     }
 
     fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
-        macos::discard_image(self.verifier.installed(), running);
+        let not_opened = macos::recover_image(self.verifier.installed(), running);
         let mut settled = self.settled();
         // A bundle or a file that cannot be read now may be readable later.
         let previous = macos::recover(&self.dir).map_or_else(
@@ -139,6 +143,10 @@ impl Installer for Mac {
             previous,
         );
         *settled = !previous.as_ref().is_some_and(PreviousHandoff::is_open);
+        // The person asked for the image after whatever else is settled here.
+        if *settled && let Some(failed) = not_opened {
+            return Ok(Some((PreviousHandoff::NotOpened(failed), None)));
+        }
         // It stays until the directory is discarded.
         let attempted = Journal::load(&self.dir)
             .ok()
@@ -175,8 +183,9 @@ impl Installer for Mac {
             .own_copy
             .as_deref()
             .map(|copy| macos::place_copy(running, copy, &self.dir))
-            .transpose()?;
-        let target = placed.as_ref().map_or(running, Placed::app);
+            .transpose()?
+            .flatten();
+        let target = self.own_copy.as_deref().unwrap_or(running);
         let manifest = HandoffManifest {
             schema: macos::HANDOFF_SCHEMA,
             target: target.to_owned(),
@@ -186,10 +195,9 @@ impl Installer for Mac {
                 Channel::Nightly => HandoffChannel::Nightly,
             },
             cohort: request.cohort.map(str::to_owned),
-            app: placed.as_ref().map(|_| std::process::id()),
+            app: self.own_copy.as_ref().map(|_| std::process::id()),
         };
-        let verifier = MacVerifier::new(target.to_owned());
-        macos::prepare_helper(&self.dir, &manifest, &verifier, policy)?;
+        macos::prepare_helper(&self.dir, &manifest, &self.verifier, policy)?;
         // The helper takes the selector lock and independently rechecks.
         drop(stage);
         let mut helper = macos::spawn_helper(&self.dir)?;

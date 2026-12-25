@@ -214,6 +214,8 @@ struct Probe {
     newer_copy: Mutex<Option<&'static str>>,
     /// Where an administrator installs the image by hand.
     by_hand: Mutex<Option<Arc<Computer>>>,
+    /// Where they do it without the image, which would put it elsewhere.
+    folder: Mutex<Option<PathBuf>>,
 }
 
 impl Probe {
@@ -235,6 +237,7 @@ impl Probe {
             for_me: Mutex::default(),
             newer_copy: Mutex::default(),
             by_hand: Mutex::default(),
+            folder: Mutex::default(),
         })
     }
 
@@ -243,6 +246,7 @@ impl Probe {
             profile_dir: self.root.path().to_owned(),
             channel: Channel::Nightly,
             cohort: None,
+            still_installing: String::new(),
         }
     }
 
@@ -299,6 +303,9 @@ impl Installer for Probe {
     fn with_administrator(&self) -> Option<Arc<dyn Installer>> {
         let computer = self.by_hand.lock().unwrap().clone()?;
         Some(Arc::new(successor::ByHand(computer)))
+    }
+    fn folder(&self) -> Option<PathBuf> {
+        self.folder.lock().unwrap().clone()
     }
     fn newer_copy(&self) -> Option<Native> {
         let version = (*self.newer_copy.lock().unwrap())?;
@@ -700,7 +707,7 @@ fn without_the_rights_the_update_can_go_into_a_copy_for_this_user() {
     *probe.by_hand.lock().unwrap() = Some(Computer::at(&probe));
     *probe.obstacle.lock().unwrap() = Some(Blocked::new(Problem::Misplaced, "translocated"));
     let mut app = offered(&probe, &server);
-    assert_eq!(app.way(), Way::Itself, "the rights are not the cause");
+    assert_eq!(app.way(), &Way::Itself, "the rights are not the cause");
     assert!(app.download_by(Way::ForMe, |_| {}).is_none());
     app.dismiss_offer();
 
@@ -712,7 +719,7 @@ fn without_the_rights_the_update_can_go_into_a_copy_for_this_user() {
     *own.obstacle.lock().unwrap() = Some(Blocked::new(Problem::UpdateFolder, "closed"));
     let check = app.check().unwrap();
     assert_eq!(app.finish(check.run()), Event::Available);
-    assert_eq!(app.way(), Way::Itself);
+    assert_eq!(app.way(), &Way::Itself);
     app.dismiss_offer();
     *own.obstacle.lock().unwrap() = None;
 
@@ -731,10 +738,10 @@ fn without_the_rights_the_update_can_go_into_a_copy_for_this_user() {
     assert!(!own.dir.exists());
 
     let check = app.check().unwrap();
-    assert_eq!(app.way(), Way::Itself);
+    assert_eq!(app.way(), &Way::Itself);
     assert_eq!(app.finish(check.run()), Event::Available);
     let download = app.download_by(Way::ForMe, |_| {}).unwrap();
-    assert_eq!(app.way(), Way::ForMe);
+    assert_eq!(app.way(), &Way::ForMe);
     assert_eq!(app.finish(download.run()), Event::Ready);
     assert!(own.dir.exists() && !probe.dir.exists());
 }
@@ -746,7 +753,7 @@ fn a_newer_copy_of_this_user_is_opened_without_a_download() {
     let mut app = probe.start(&server, "0.1.630");
     let check = app.check().unwrap();
     assert_eq!(app.finish(check.run()), Event::Ready);
-    assert_eq!(app.way(), Way::NewerCopy);
+    assert_eq!(app.way(), &Way::NewerCopy);
     assert_eq!(app.state(), &State::Ready(release(VERSION)));
     assert!(server.requests().is_empty());
 
@@ -754,7 +761,7 @@ fn a_newer_copy_of_this_user_is_opened_without_a_download() {
     app.dismiss_offer();
     *probe.newer_copy.lock().unwrap() = None;
     ready(&mut app);
-    assert_eq!(app.way(), Way::Itself);
+    assert_eq!(app.way(), &Way::Itself);
 }
 
 /// The user has no rights, and an administrator is at hand.
@@ -779,7 +786,7 @@ fn an_administrator_gets_the_image_of_the_release_after_the_quit() {
     assert!(matches!(app.way(), Way::Offered { .. }));
     let download = app.download_by(Way::Administrator, |_| {}).unwrap();
     assert_eq!(app.finish(download.run()), Event::Ready);
-    assert_eq!(app.way(), Way::Administrator);
+    assert_eq!(app.way(), &Way::Administrator);
     assert_eq!(requests_of(&server, ".dmg"), 1);
     assert_eq!(requests_of(&server, ".zip"), 0);
     assert!(!probe.dir.exists());
@@ -808,6 +815,42 @@ fn an_administrator_gets_the_image_of_the_release_after_the_quit() {
     assert!(report.legacy.is_none() && report.previous_handoff.is_none());
     let check = app.check().unwrap();
     assert!(matches!(app.finish(check.run()), Event::UpToDate(_)));
+}
+
+/// The image would put the app into Applications, beside the one that runs.
+#[test]
+fn an_app_elsewhere_gets_the_update_only_for_this_user() {
+    let (probe, server) = (Probe::new(), feed());
+    through_an_administrator(&probe);
+    *probe.by_hand.lock().unwrap() = None;
+    let folder = PathBuf::from("/Applications/Utilities");
+    *probe.folder.lock().unwrap() = Some(folder.clone());
+    let mut app = offered(&probe, &server);
+    let administrator = Administrator::InFolder(folder);
+    assert_eq!(app.way(), &Way::Offered { administrator });
+    assert!(app.download_by(Way::Administrator, |_| {}).is_none());
+    assert!(matches!(app.state(), State::Available(_, Some(_))));
+    let download = app.download_by(Way::ForMe, |_| {}).unwrap();
+    assert_eq!(app.finish(download.run()), Event::Ready);
+}
+
+#[test]
+fn an_image_that_did_not_open_is_told_and_offered_again() {
+    let (probe, server) = (Probe::new(), Server::new());
+    publish_mac(&server, VERSION, false);
+    through_an_administrator(&probe);
+    *probe.attempted.lock().unwrap() = None;
+    let failed = PreviousHandoff::NotOpened("the image: not mounted".into());
+    *probe.previous.lock().unwrap() = Some(failed);
+    let mut app = probe.start_with(mac_updater(&server, Channel::Nightly), "0.1.630");
+    let report = app.startup_report().unwrap();
+    let previous = report.previous_handoff.as_ref().unwrap();
+    assert_eq!(previous.problem(), Some(Problem::NotOpened));
+    *probe.previous.lock().unwrap() = None;
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    let download = app.download_by(Way::Administrator, |_| {}).unwrap();
+    assert_eq!(app.finish(download.run()), Event::Ready);
 }
 
 #[test]

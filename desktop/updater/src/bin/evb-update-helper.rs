@@ -85,10 +85,18 @@ fn main() -> ExitCode {
         (Some(flag), None) if flag == "--install" => evb_updater::linux::install(),
         #[cfg(target_os = "linux")]
         (Some(flag), Some(staging)) if flag == "--relaunch" => {
-            let tag = args.next();
+            let (tag, notice) = (args.next(), args.next());
+            let patience = evb_updater::linux::PATIENCE;
+            #[cfg(feature = "fixture")]
+            let patience = std::env::var("EVB_UPDATE_HELPER_PATIENCE_MS")
+                .ok()
+                .and_then(|time| time.parse().ok())
+                .map_or(patience, std::time::Duration::from_millis);
             evb_updater::linux::relaunch(
                 staging.as_ref(),
                 tag.as_ref().and_then(|tag| tag.to_str()),
+                notice.as_ref().and_then(|notice| notice.to_str()),
+                patience,
             )
         }
         (Some(flag), None) if flag == "--handoff" => run(Mode::Handoff),

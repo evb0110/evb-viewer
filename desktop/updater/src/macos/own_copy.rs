@@ -11,10 +11,10 @@ use std::process::{Command, Stdio};
 
 use super::install::bundle_idle;
 use super::signature::MacVerifier;
-use super::successor::{Folder, exists, place_over};
+use super::successor::{exists, move_new};
 use super::{Error, Reason, SCRATCH_DIR, bundle};
 use crate::successor::Native;
-use crate::{Identity, PublisherPolicy, ReleaseTag, Target};
+use crate::{PublisherPolicy, ReleaseTag, Target};
 
 /// Where the copy of the app `bundle` belongs, unless it is that copy.
 pub fn own_copy(bundle: &Path) -> Option<PathBuf> {
@@ -68,43 +68,34 @@ fn newer_than(
     }))
 }
 
-/// The copy an update is about to replace. If the update does not go on, a copy
-/// that was not there before goes again.
+/// A first copy that an update is about to replace. It goes again if the update
+/// does not go on.
 pub struct Placed {
     app: PathBuf,
-    new: bool,
+    kept: bool,
 }
 
 impl Placed {
-    pub fn app(&self) -> &Path {
-        &self.app
-    }
-
     pub fn keep(mut self) {
-        self.new = false;
+        self.kept = true;
     }
 }
 
 impl Drop for Placed {
     fn drop(&mut self) {
-        if self.new && bundle_idle(&self.app) {
+        if !self.kept && bundle_idle(&self.app) {
             let _ = fs::remove_dir_all(&self.app);
         }
     }
 }
 
-/// Copies the running app `bundle` to `target`. `staging` is on the volume of
-/// `target`. The update helper checks the copy before it does anything with it.
-pub fn place_copy(bundle: &Path, target: &Path, staging: &Path) -> Result<Placed, Error> {
-    place(bundle, target, staging, Identity::THIS_BUILD.bundle_id())
-}
-
-pub(super) fn place(
-    bundle: &Path,
-    target: &Path,
-    staging: &Path,
-    id: &str,
-) -> Result<Placed, Error> {
+/// Copies the running app `bundle` to `target`, on whose volume `staging` is.
+/// Whatever is there already stays, and the update replaces it like any other
+/// installation. The update helper checks the copy before it does anything with it.
+pub fn place_copy(bundle: &Path, target: &Path, staging: &Path) -> Result<Option<Placed>, Error> {
+    if exists(target) {
+        return Ok(None);
+    }
     let failed = |error| Error::io("preparing the app folder of the user", error);
     let folder = target
         .parent()
@@ -118,12 +109,11 @@ pub(super) fn place(
         _ => {}
     }
     bundle::copy(bundle, &copy)?;
-    let there = Folder::at(target).map_err(failed)?;
-    place_over(&copy, target, there.as_ref(), staging, id)?;
-    Ok(Placed {
+    move_new(&copy, target)?;
+    Ok(Some(Placed {
         app: target.to_owned(),
-        new: there.is_none(),
-    })
+        kept: false,
+    }))
 }
 
 /// Opens `app` once this process has ended, because both copies of the app
@@ -189,22 +179,26 @@ mod tests {
         app(&shared, "test.viewer", "running");
         let mark = || fs::read_to_string(target.join("Contents/mark")).ok();
 
-        let placed = place(&shared, &target, &staging, "test.viewer").unwrap();
-        assert_eq!(placed.app(), target);
+        let placed = place_copy(&shared, &target, &staging).unwrap();
+        assert!(placed.is_some());
         assert_eq!(mark().as_deref(), Some("running"));
         drop(placed);
         assert_eq!(mark(), None);
 
-        place(&shared, &target, &staging, "test.viewer")
-            .unwrap()
-            .keep();
-        fs::write(target.join("Contents/mark"), "older").unwrap();
-        drop(place(&shared, &target, &staging, "test.viewer").unwrap());
+        let placed = place_copy(&shared, &target, &staging).unwrap();
+        placed.unwrap().keep();
         assert_eq!(mark().as_deref(), Some("running"));
+    }
 
-        fs::remove_dir_all(&target).unwrap();
-        app(&target, "test.other", "other");
-        assert!(place(&shared, &target, &staging, "test.viewer").is_err());
-        assert_eq!(mark().as_deref(), Some("other"));
+    #[test]
+    fn an_older_copy_stays_when_the_update_does_not_go_on() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let (shared, target) = (root.join("Shared/Viewer.app"), root.join("home/Viewer.app"));
+        app(&shared, "test.viewer", "running");
+        app(&target, "test.viewer", "older");
+        drop(place_copy(&shared, &target, &root.join("staging")).unwrap());
+        let mark = fs::read_to_string(target.join("Contents/mark")).unwrap();
+        assert_eq!(mark, "older");
     }
 }

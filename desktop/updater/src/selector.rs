@@ -609,16 +609,20 @@ impl Updater {
         clear_stage(dir)
     }
 
-    /// Removes what is staged in `dir` unless it is newer than `running`, for a
-    /// release that a person installs, so that nothing else reports the end.
-    pub fn discard_installed(dir: &Path, running: &ReleaseTag) -> Result<(), Refusal> {
+    /// Removes what is staged in `dir` once `running` is no older, for a release
+    /// that a person installs, so that nothing else reports the end. The version
+    /// of another app says nothing about that. Whether something is left.
+    pub fn discard_installed(dir: &Path, running: &ReleaseTag) -> Result<bool, Refusal> {
         let _lock = StageLock::acquire(dir)?;
-        let newer = read_receipt(dir)
+        let open = read_receipt(dir)
             .ok()
             .flatten()
             .and_then(|receipt| ReleaseTag::parse_tag(&receipt.tag))
-            .is_some_and(|staged| staged > *running);
-        if newer { Ok(()) } else { clear_stage(dir) }
+            .is_some_and(|staged| staged.channel() != running.channel() || staged > *running);
+        if !open {
+            clear_stage(dir)?;
+        }
+        Ok(open)
     }
 
     /// Each product line follows its own releases only. Next must never take a

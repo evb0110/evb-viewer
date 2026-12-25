@@ -2433,6 +2433,8 @@ export default {
             'A atualização não foi instalada porque a palavra-passe não foi aceite ou a respetiva janela foi fechada. A sua versão atual continua a funcionar: tente novamente ou transfira a versão e instale-a manualmente.',
         noPasswordDialog:
             'Este sistema não tem uma janela que possa pedir a palavra-passe de administrador, mas a sua versão atual continua a funcionar: transfira a nova versão e instale-a manualmente.',
+        stillInstalling:
+            'A última atualização não terminou: o seu sistema ainda a está a instalar. Aguarde alguns minutos e abra novamente a aplicação. Se não terminar, reinicie o computador.',
         packagesBusy:
             'Outro programa está a instalar software neste momento, mas a sua versão atual continua a funcionar: tente novamente dentro de alguns minutos ou transfira a versão e instale-a manualmente.',
         dependenciesMissing:
@@ -2440,7 +2442,13 @@ export default {
         installNeedsAdministrator:
             'Só um administrador pode alterar a aplicação nesta pasta, mas a sua versão atual continua a funcionar: peça a um administrador para instalar a atualização, ou transfira a nova versão e coloque-a na pasta Aplicações dentro da sua pasta pessoal, onde se pode atualizar sozinha.',
         installForMeDescription:
-            'Só um administrador pode alterar a aplicação nesta pasta, mas a sua versão atual continua a funcionar. Pode instalar a atualização apenas para si, sem palavra-passe: fica na pasta Aplicações dentro da sua pasta pessoal e atualiza-se aí sozinha. O ícone na Dock e a aplicação predefinida para ficheiros PDF podem continuar a abrir a cópia antiga. Com o nome e a palavra-passe de um administrador, pode antes substituir a aplicação para todos.',
+            'Só um administrador pode alterar a aplicação nesta pasta, mas a sua versão atual continua a funcionar. Pode instalar a atualização apenas para si, sem palavra-passe: fica na pasta Aplicações dentro da sua pasta pessoal e atualiza-se aí sozinha. O ícone na Dock e a aplicação predefinida para ficheiros PDF podem continuar a abrir a cópia antiga.',
+        installForEveryoneDescription:
+            'Com o nome e a palavra-passe de um administrador, pode antes substituir a aplicação para todos.',
+        installInFolderDescription:
+            'Para atualizar a aplicação para todos, um administrador tem de colocar a nova versão nesta pasta: {folder}',
+        imageNotOpened:
+            'A imagem de disco com a nova versão não abriu, por isso nada foi instalado e a sua versão atual continua a funcionar: procure atualizações e tente novamente. Se não resultar, abra a imagem manualmente. Os detalhes indicam onde está.',
         installForMeAction: 'Instalar só para mim',
         installWithAdministratorAction: 'Instalar com um administrador',
         administratorReadyDescription:

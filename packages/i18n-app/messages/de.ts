@@ -2444,6 +2444,8 @@ export default {
             'Das Update wurde nicht installiert, weil das Passwort nicht akzeptiert oder der Dialog geschlossen wurde. Ihre aktuelle Version funktioniert weiter: Versuchen Sie es erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         noPasswordDialog:
             'Dieses System hat keinen Dialog, der nach dem Administratorpasswort fragen kann, Ihre aktuelle Version funktioniert aber weiter: Laden Sie die neue Version herunter und installieren Sie sie selbst.',
+        stillInstalling:
+            'Das letzte Update ist nicht abgeschlossen: Ihr System installiert es noch. Warten Sie einige Minuten und öffnen Sie die App dann erneut. Wenn das nicht endet, starten Sie den Computer neu.',
         packagesBusy:
             'Ein anderes Programm installiert gerade Software, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         dependenciesMissing:
@@ -2451,7 +2453,13 @@ export default {
         installNeedsAdministrator:
             'Nur ein Administrator kann die App in diesem Ordner ändern, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator, das Update zu installieren, oder laden Sie die neue Version herunter und legen Sie sie in den Ordner „Programme“ in Ihrem Benutzerordner. Dort kann sie sich selbst aktualisieren.',
         installForMeDescription:
-            'Die App in diesem Ordner kann nur ein Administrator ändern, Ihre aktuelle Version funktioniert aber weiter. Sie können das Update ohne Passwort nur für sich installieren: Es kommt in den Ordner „Programme“ in Ihrem Benutzerordner und aktualisiert sich dort selbst. Das Symbol im Dock und die Standard-App für PDF-Dateien öffnen eventuell noch die alte Kopie. Mit Name und Passwort eines Administrators können Sie stattdessen die App für alle ersetzen.',
+            'Die App in diesem Ordner kann nur ein Administrator ändern, Ihre aktuelle Version funktioniert aber weiter. Sie können das Update ohne Passwort nur für sich installieren: Es kommt in den Ordner „Programme“ in Ihrem Benutzerordner und aktualisiert sich dort selbst. Das Symbol im Dock und die Standard-App für PDF-Dateien öffnen eventuell noch die alte Kopie.',
+        installForEveryoneDescription:
+            'Mit Name und Passwort eines Administrators können Sie stattdessen die App für alle ersetzen.',
+        installInFolderDescription:
+            'Um die App für alle zu aktualisieren, muss ein Administrator die neue Version in diesen Ordner legen: {folder}',
+        imageNotOpened:
+            'Das Image mit der neuen Version wurde nicht geöffnet. Es wurde nichts installiert, und Ihre aktuelle Version funktioniert weiter: Suchen Sie nach Updates und versuchen Sie es erneut. Hilft das nicht, öffnen Sie das Image selbst. Wo es liegt, steht in den Details.',
         installForMeAction: 'Nur für mich installieren',
         installWithAdministratorAction: 'Mit Administrator installieren',
         administratorReadyDescription:

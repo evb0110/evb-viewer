@@ -2414,6 +2414,8 @@ export default {
             'La actualización no se instaló porque no se aceptó la contraseña o se cerró su ventana. Tu versión actual sigue funcionando: inténtalo de nuevo o descarga la versión e instálala manualmente.',
         noPasswordDialog:
             'Este sistema no tiene ninguna ventana que pueda pedir la contraseña de administrador, pero tu versión actual sigue funcionando: descarga la nueva versión e instálala manualmente.',
+        stillInstalling:
+            'La última actualización no ha terminado: tu sistema todavía la está instalando. Espera unos minutos y vuelve a abrir la aplicación. Si no termina, reinicia el ordenador.',
         packagesBusy:
             'Otro programa está instalando software en este momento, pero tu versión actual sigue funcionando: inténtalo de nuevo en unos minutos o descarga la versión e instálala manualmente.',
         dependenciesMissing:
@@ -2421,7 +2423,13 @@ export default {
         installNeedsAdministrator:
             'Solo un administrador puede cambiar la aplicación en esta carpeta, pero tu versión actual sigue funcionando: pide a un administrador que instale la actualización, o descarga la nueva versión y ponla en la carpeta Aplicaciones dentro de tu carpeta de usuario, donde puede actualizarse sola.',
         installForMeDescription:
-            'Solo un administrador puede cambiar la aplicación en esta carpeta, pero tu versión actual sigue funcionando. Puedes instalar la actualización solo para ti, sin contraseña: va a la carpeta Aplicaciones dentro de tu carpeta de usuario y allí se actualiza sola. El icono del Dock y la aplicación predeterminada para archivos PDF pueden seguir abriendo la copia anterior. Con el nombre y la contraseña de un administrador puedes, en cambio, reemplazar la aplicación para todos.',
+            'Solo un administrador puede cambiar la aplicación en esta carpeta, pero tu versión actual sigue funcionando. Puedes instalar la actualización solo para ti, sin contraseña: va a la carpeta Aplicaciones dentro de tu carpeta de usuario y allí se actualiza sola. El icono del Dock y la aplicación predeterminada para archivos PDF pueden seguir abriendo la copia anterior.',
+        installForEveryoneDescription:
+            'Con el nombre y la contraseña de un administrador puedes, en cambio, reemplazar la aplicación para todos.',
+        installInFolderDescription:
+            'Para actualizar la aplicación para todos, un administrador tiene que poner la nueva versión en esta carpeta: {folder}',
+        imageNotOpened:
+            'La imagen de disco con la nueva versión no se abrió, así que no se instaló nada y tu versión actual sigue funcionando: busca actualizaciones e inténtalo de nuevo. Si no ayuda, abre la imagen tú mismo. Los detalles indican dónde está.',
         installForMeAction: 'Instalar solo para mí',
         installWithAdministratorAction: 'Instalar con un administrador',
         administratorReadyDescription:

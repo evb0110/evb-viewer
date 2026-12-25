@@ -139,6 +139,10 @@ impl Installer for Successor {
         }))
     }
 
+    fn folder(&self) -> Option<PathBuf> {
+        self.place.folder().map(Path::to_owned)
+    }
+
     fn with_administrator(&self) -> Option<Arc<dyn Installer>> {
         Some(Arc::new(ByHand(self.place.with_administrator()?)))
     }
