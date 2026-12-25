@@ -745,7 +745,14 @@ test('setup ends only an MCP proxy of its own app, and only when nothing else ru
             'MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION',
             '"$(appCannotBeClosed)$\\r$\\n$\\r$\\n$(evbElsewhere)" IDRETRY evb_check_app_running',
         ]);
-        inOrder(macros.evbSayNotUpdated, ['${ifNot} ${Silent}', 'WM_SETTEXT', '$(evbNotUpdated)', '$(evbElsewhere)']);
+        inOrder(macros.evbSayNotUpdated, [
+            '${ifNot} ${Silent}',
+            'IntOp $R2 $R2 & 0xFFFFFFE0',
+            'SetWindowLong(p R1, i -16, i R2)',
+            'WM_SETTEXT',
+            '$(evbNotUpdated)',
+            '$(evbElsewhere)',
+        ]);
     }
 });
 
