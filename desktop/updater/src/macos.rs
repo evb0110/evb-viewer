@@ -56,7 +56,7 @@ pub use handoff::{
 };
 pub use install::{
     LaunchServices, Launcher, Outcome, Recheck, Rechecked, Recovery, Timeouts, acknowledge_launch,
-    obstacle, recover,
+    forget, obstacle, recover,
 };
 pub use journal::{Journal, Phase};
 pub use own_copy::{Placed, newer_copy, open_after_exit, own_copy, place_copy};

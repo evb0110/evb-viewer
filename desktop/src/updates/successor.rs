@@ -106,6 +106,10 @@ impl Installer for Successor {
         false
     }
 
+    fn kept(&self) -> Result<Option<PathBuf>, String> {
+        self.place.kept()
+    }
+
     fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
         Ok((!self.place.recover()?).then_some((PreviousHandoff::Finalizing, None)))
     }
@@ -126,9 +130,13 @@ impl Installer for Successor {
                 "a newer EVB Viewer is installed already",
             ));
         }
-        let open = self
-            .place
-            .install(stage, request.cohort, policy, &|| attempt.proceed())?;
+        let open = self.place.install(
+            stage,
+            request.cohort,
+            policy,
+            &|| attempt.proceed(),
+            &|| attempt.cancelled(),
+        )?;
         self.hand_over(open)
     }
 

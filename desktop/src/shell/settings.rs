@@ -1189,9 +1189,13 @@ impl Settings {
     }
 
     pub fn skipped(&self, tag: &ReleaseTag) -> bool {
+        self.skipped_version() == Some(tag.version())
+    }
+
+    pub fn skipped_version(&self) -> Option<&str> {
         self.data["skippedUpdateVersion"]
             .as_str()
-            .is_some_and(|value| evb_updater::health::normalize_version(value) == tag.version())
+            .map(evb_updater::health::normalize_version)
     }
 
     pub fn cohort(&self) -> Option<&str> {

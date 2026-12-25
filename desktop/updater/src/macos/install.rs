@@ -1,7 +1,7 @@
 //! The helper's side: one install transaction per staging directory.
 
 use std::any::Any;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -16,8 +16,8 @@ use super::journal::{Journal, Phase, SWAP_APP};
 use super::process::{image, processes_inside, run_tool, shipit_install_running};
 use super::signature::{MacVerifier, Trust, code_hash};
 use super::successor::{check_new, exists};
-use super::swap::{classify, exchange, sync_exchange, write_durable};
-use super::{ACK_FILE, Error, LOCK_FILE, Reason, SCRATCH_DIR};
+use super::swap::{classify, exchange, sync_dir, sync_exchange, write_durable};
+use super::{ACK_FILE, Error, JOURNAL_FILE, LOCK_FILE, Reason, SCRATCH_DIR};
 use crate::{Blocked, Problem, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
 
 #[derive(Clone, Copy, Debug)]
@@ -434,7 +434,7 @@ pub(super) fn check_target(target: &Path, staging: &Path) -> Result<(), Error> {
 
 pub(super) struct Session {
     dir: PathBuf,
-    _stage: Box<dyn Any>,
+    stage: Box<dyn Any>,
     verifier: MacVerifier,
     trust: Trust,
     installed_requirement: String,
@@ -550,7 +550,7 @@ impl Session {
             .map_err(|error| Error::io("reserving the swap copy", error))?;
         Ok(Self {
             dir,
-            _stage: rechecked.guard,
+            stage: rechecked.guard,
             verifier,
             trust,
             installed_requirement,
@@ -603,9 +603,17 @@ impl Session {
         if let Some(launcher) = relaunch
             && self.can_replace()
         {
-            let _ = launcher.launch(&self.previous);
+            self.relaunch(launcher);
         }
         Outcome::NotApplied { reason, detail }
+    }
+
+    /// Opens the previous version. At its start it asks whether an installer
+    /// still works here and ends itself if so, so the lock goes first. The
+    /// journal is terminal by now and nothing else needs it.
+    fn relaunch(&mut self, launcher: &dyn Launcher) {
+        self.stage = Box::new(());
+        let _ = launcher.launch(&self.previous);
     }
 
     /// A copy that stays here is dealt with, and named, by the next recovery.
@@ -805,7 +813,7 @@ impl Session {
             };
         }
         self.clean_up();
-        let _ = launcher.launch(&self.previous);
+        self.relaunch(launcher);
         Outcome::RolledBack { reason, detail }
     }
 }
@@ -850,6 +858,22 @@ pub(super) fn recover_move(dir: &Path) -> Result<Recovery, Error> {
         || Ok(own_policy()?.of_product(crate::Identity::Stable)),
         true,
     )
+}
+
+/// Drops the result of a finished transaction, so that it is reported once. It
+/// stays while a copy is left that only the journal can name.
+pub fn forget(dir: &Path) -> Result<(), Error> {
+    let lock = File::open(dir.join(LOCK_FILE))
+        .map_err(|error| Error::io("opening the staging lock", error))?;
+    let _lock = crate::StageLock::try_lock(lock)
+        .map_err(|_| Error::new(Reason::Busy, "the staging directory is in use"))?;
+    let finished = Journal::load(dir)?.is_some_and(|journal| journal.phase.is_terminal());
+    if !finished || is_left(&dir.join(SWAP_APP))? {
+        return Ok(());
+    }
+    fs::remove_file(dir.join(JOURNAL_FILE))
+        .and_then(|()| sync_dir(dir))
+        .map_err(|error| Error::io("removing the update journal", error))
 }
 
 pub(super) fn own_policy() -> Result<PublisherPolicy, Error> {
@@ -1208,6 +1232,7 @@ pub mod fixture {
     //! Test doubles for ad-hoc signed bundles in temporary directories. Never
     //! LaunchServices, never a window: fixture bundles hold command-line tools.
 
+    use std::io::Write as _;
     use std::path::Path;
     use std::process::{Command, Stdio};
     use std::time::Duration;
@@ -1236,6 +1261,8 @@ pub mod fixture {
     /// Set on a helper process to launch the bundle's main executable, which
     /// has to be this crate's helper, for so many milliseconds.
     pub const RUN_ENV: &str = "EVB_UPDATE_HELPER_FIXTURE_RUN_MS";
+    /// A file for one line per started app: whether the staging lock was free.
+    pub const LAUNCHES_ENV: &str = "EVB_UPDATE_HELPER_FIXTURE_LAUNCHES";
     pub const RUN_FLAG: &str = "--fixture-run";
 
     pub fn artifact_name(version: &str) -> String {
@@ -1290,6 +1317,13 @@ pub mod fixture {
 
     impl Launcher for FixtureLaunch {
         fn launch(&self, bundle: &Path) -> io::Result<()> {
+            if let Some(log) = std::env::var_os(LAUNCHES_ENV) {
+                let dir = std::env::current_exe()?;
+                let lock = fs::File::open(dir.with_file_name(LOCK_FILE))?;
+                let free = crate::StageLock::try_lock(lock).is_ok();
+                let mut log = fs::OpenOptions::new().create(true).append(true).open(log)?;
+                writeln!(log, "{}", if free { "free" } else { "held" })?;
+            }
             if let Some(time) = std::env::var_os(RUN_ENV) {
                 let _ = Command::new(bundle.join("Contents/MacOS/fixture"))
                     .arg(RUN_FLAG)
