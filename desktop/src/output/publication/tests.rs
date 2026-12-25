@@ -662,7 +662,7 @@ impl Cut {
         let [notice] = notices else {
             panic!("{notices:?}")
         };
-        assert!(notice.contains("old.tif") && !notice.contains("new.tif"));
+        assert!(notice.contains("old.tif → .") && !notice.contains("new.tif"));
         let folder = self.folder.canonicalize().unwrap();
         let folder = fsio::resolve_destination(&folder.join("old.tif")).unwrap();
         let folder = folder.parent().unwrap().display().to_string();
@@ -1026,6 +1026,53 @@ fn a_record_whose_folder_was_deleted_waits_in_silence() {
         recovered.told();
         assert!(Cut::record(&b.store).is_some());
     }
+}
+
+/// An export of new files only, whose files show other times: nothing proves the drive. The record waits, but
+/// no earlier file does, so only the log says it. A record that cannot be read could name one.
+#[test]
+fn a_waiting_export_of_new_files_only_is_not_told() {
+    let strings = crate::shell::catalog::Strings::default();
+    let b = Batch::new();
+    let journal = OwnedScratch::create(&b.store.join("export-recovery")).unwrap();
+    let mut input = File::open(&b.output).unwrap();
+    let mut files = Vec::new();
+    for (name, size) in [("one.png", 5), ("two.png", 6)] {
+        let mut entry = Entry::reserve(b.select(name)).unwrap();
+        entry
+            .stage(&mut input, size, &mut [0; 3], &|| Ok(()))
+            .unwrap();
+        entry.install().unwrap();
+        files.push(entry);
+    }
+    record(journal.path(), &files).unwrap();
+    let abandoned = journal.path().with_file_name("evb-job-abandoned");
+    fs::create_dir(&abandoned).unwrap();
+    File::create_new(abandoned.join(scratch::OWNER_FILE)).unwrap();
+    fs::copy(journal.path().join(PLAN), abandoned.join(PLAN)).unwrap();
+    drop(journal);
+    for file in &files {
+        let file = OpenOptions::new().write(true).open(&file.target).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        file.set_modified(modified + std::time::Duration::from_secs(3600))
+            .unwrap();
+    }
+    for _ in 0..2 {
+        let recovered = recover([b.store.as_path()]);
+        assert_eq!(recovered.problems.len(), 1);
+        assert!(recovered.notices(&strings).is_empty());
+        recovered.told();
+        assert!(abandoned.join(PLAN).is_file() && !abandoned.join(TOLD).exists());
+        assert_eq!(fs::read(b.path("one.png")).unwrap(), b"first");
+        assert_eq!(fs::read(b.path("two.png")).unwrap(), b"second");
+    }
+    let mut unread = serde_json::to_value(&files).unwrap();
+    unread[1]["later"] = serde_json::json!("a field of a later version");
+    fs::write(abandoned.join(PLAN), serde_json::to_vec(&unread).unwrap()).unwrap();
+    assert_eq!(
+        recover([b.store.as_path()]).notices(&strings),
+        [strings.text("errors.export.restoredOnNextStart")]
+    );
 }
 
 /// The drive goes away while the export is made, and another one can have its name at once.

@@ -2629,7 +2629,7 @@ export default {
             restoredOnNextStart:
                 'Sommige bestanden die de export verving, konden nog niet worden teruggezet. EVB Viewer zet ze terug bij de volgende start.',
             stillHidden:
-                'Een onderbroken export heeft eerdere versies van uw bestanden onder verborgen namen achtergelaten in {folder}: {files}. EVB Viewer probeert ze bij elke start terug te zetten.',
+                'Een onderbroken export heeft eerdere versies van uw bestanden onder verborgen namen achtergelaten in {folder}: {files}. EVB Viewer probeert het bij elke start opnieuw. U kunt ze ook zelf hun oude naam teruggeven.',
             settledOnStart: 'Een onderbroken export is nu afgehandeld. U hoeft niets te doen.',
         },
         browser: {

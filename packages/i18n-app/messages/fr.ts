@@ -2648,7 +2648,7 @@ export default {
             restoredOnNextStart:
                 'Certains fichiers remplacés par l’export n’ont pas encore pu être restaurés. EVB Viewer les restaurera au prochain démarrage.',
             stillHidden:
-                'Un export interrompu a laissé des versions précédentes de vos fichiers sous des noms cachés dans {folder} : {files}. EVB Viewer essaie de les restaurer à chaque démarrage.',
+                'Un export interrompu a laissé des versions précédentes de vos fichiers sous des noms cachés dans {folder} : {files}. EVB Viewer réessaie à chaque démarrage. Vous pouvez aussi leur rendre leur nom vous-même.',
             settledOnStart: 'Un export interrompu a maintenant été traité. Vous n’avez rien à faire.',
         },
         browser: {

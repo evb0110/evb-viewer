@@ -626,7 +626,7 @@ pub(crate) struct Problem {
     pub error: io::Error,
     /// The folder of the record. `None` when none could be read.
     pub record: Option<PathBuf>,
-    /// The reader knows it already.
+    /// The reader knows it already, or has nothing to know: every file of the export was a new one.
     is_told: bool,
     /// The replaced files that are still under a hidden name, each with the name it had.
     pub hidden: Vec<(PathBuf, PathBuf)>,
@@ -642,7 +642,7 @@ impl Problem {
             .hidden
             .iter()
             .take(NAMED)
-            .map(|(target, hidden)| format!("{} ({})", name(target), name(hidden)))
+            .map(|(target, hidden)| format!("{} → {}", name(target), name(hidden)))
             .collect();
         if self.hidden.len() > NAMED {
             files.push("…".to_owned());
@@ -757,7 +757,8 @@ fn recover_root(store: &Path, recovered: &mut Recovered) -> io::Result<()> {
                     told.is_some() && !folder.try_exists()? && recovered.kept.len() == kept;
             }
             Err(problem) => recovered.problems.push(Problem {
-                is_told: told.is_some_and(|told| told == problem.error.to_string().as_bytes()),
+                is_told: problem.is_told
+                    || told.is_some_and(|told| told == problem.error.to_string().as_bytes()),
                 record: Some(folder),
                 ..problem
             }),
@@ -828,6 +829,7 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<(), 
         Err(error) => return Err(error.into()),
     };
     let waits = |error: io::Error| Problem {
+        is_told: files.iter().all(|file| file.before.is_none()),
         hidden: files.iter().filter_map(Entry::hidden_original).collect(),
         ..error.into()
     };
