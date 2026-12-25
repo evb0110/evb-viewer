@@ -3253,8 +3253,12 @@ fn annotation_parity_tooltip_description_and_one_active_button_after_a_click(
             assert!(state["selected"].is_null());
         }
         let annotate = control("mobile.annotate");
-        assert_eq!(annotate["toggled"], "False");
-        assert!(annotate["selected"].is_null());
+        // It opens a menu; it is no toggle. A command that only runs has no state either.
+        assert_eq!(annotate["expanded"], false);
+        for plain in [annotate, control("toolbar.openFile")] {
+            assert!(plain["toggled"].is_null(), "{plain}");
+            assert!(plain["selected"].is_null(), "{plain}");
+        }
     });
     let _ = std::fs::remove_dir_all(dir);
 }

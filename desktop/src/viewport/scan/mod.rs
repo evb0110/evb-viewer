@@ -21,7 +21,10 @@ use crate::{
             PictureZoneLayer, Rect,
         },
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl as _, Theme},
+    },
     ui::{self, Kept, TooltipExt as _, tokens},
 };
 use gpui::{
@@ -1112,6 +1115,7 @@ impl Viewer {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text)
                     .map(crate::ui::navigation_cursor)
+                    .keyboard_control(*theme)
                     .hover(move |st| st.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
@@ -1507,6 +1511,7 @@ impl Viewer {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.strong)
                     .whitespace_nowrap()
+                    .keyboard_control(*theme)
                     .hover(move |st| st.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
@@ -1539,7 +1544,8 @@ impl Viewer {
                     .text_color(primary_fg)
                     .whitespace_nowrap()
                     .when(can_run, |el| {
-                        el.hover(move |st| st.bg(primary_hover))
+                        el.keyboard_control(*theme)
+                            .hover(move |st| st.bg(primary_hover))
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()
                             })

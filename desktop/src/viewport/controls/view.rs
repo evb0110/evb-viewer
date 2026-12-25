@@ -463,8 +463,8 @@ impl Viewer {
         ) {
             button = button.navigates();
         }
-        if action == Action::Reader(Command::ContinuousScroll) {
-            button = button.pressed(selected);
+        if state.toggles {
+            button = button.pressed(state.selected);
         }
         if action == Action::Reader(Command::QuickNote) {
             let hint = if state.selected {
@@ -1580,11 +1580,7 @@ impl Viewer {
             .id(trigger.id)
             .role(Role::Button)
             .aria_label(label.clone())
-            .aria_toggled(if active_state {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
-            })
+            .aria_expanded(self.menu_opened_by(trigger.id, cx))
             .flex_none()
             .flex()
             .items_center()

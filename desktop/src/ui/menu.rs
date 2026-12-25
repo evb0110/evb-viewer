@@ -1377,7 +1377,10 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     .gap(s(font_size * 0.08))
                     .children(label.chars().map(|ch| div().child(ch.to_string())))
             } else {
-                heading.child(label.clone())
+                heading
+                    .role(Role::Heading)
+                    .aria_label(label.clone())
+                    .child(label.clone())
             }
         };
 

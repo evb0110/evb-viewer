@@ -11,7 +11,10 @@ use crate::{
         review::PageRunState,
         settings::{Options, OutputMode, PageLayout, PageOverride},
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl as _, Theme},
+    },
     tiles::{self, TileKey},
     ui::{self, TooltipExt as _, tokens},
 };
@@ -817,21 +820,23 @@ impl Viewer {
                 .text_color(nr_fg)
                 .cursor_default()
                 .when(!busy, |el| {
-                    el.when(!filtered, |el| {
-                        el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
-                    })
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                        viewer.scan.rail.needs_review_only = !viewer.scan.rail.needs_review_only;
-                        viewer.scan.rail.followed_page = 0;
-                        viewer.record(json!({
-                            "event": "scan-rail-filter",
-                            "needsReviewOnly": viewer.scan.rail.needs_review_only
-                        }));
-                        cx.notify();
-                    }))
+                    el.keyboard_control(*theme)
+                        .when(!filtered, |el| {
+                            el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+                        })
+                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                            window.prevent_default()
+                        })
+                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                            viewer.scan.rail.needs_review_only =
+                                !viewer.scan.rail.needs_review_only;
+                            viewer.scan.rail.followed_page = 0;
+                            viewer.record(json!({
+                                "event": "scan-rail-filter",
+                                "needsReviewOnly": viewer.scan.rail.needs_review_only
+                            }));
+                            cx.notify();
+                        }))
                 })
                 .when(busy, |el| el.opacity(tokens::OPACITY_DISABLED))
                 .child(div().min_w_0().truncate().child(nr_lead));
@@ -1215,6 +1220,7 @@ impl Viewer {
                                             .border_color(theme.error)
                                             .text_xs()
                                             .text_color(theme.error)
+                                            .keyboard_control(theme_copy)
                                             .cursor_default()
                                             .on_mouse_down(
                                                 MouseButton::Left,

@@ -441,6 +441,7 @@ impl RenderOnce for Dialog {
                         div()
                             .id("dialog-title")
                             .role(Role::Heading)
+                            .aria_label(self.title.clone())
                             .font_family(super::display_font(cx))
                             .text_size(pad(if compact_header {
                                 tokens::COMPACT_TITLE_SIZE
@@ -457,6 +458,10 @@ impl RenderOnce for Dialog {
                         |column, description| {
                             column.child(
                                 div()
+                                    .id("dialog-description")
+                                    .role(Role::Label)
+                                    .aria_label(description.clone())
+                                    .aria_value(description.clone())
                                     .text_size(pad(description_size))
                                     .text_color(theme.muted)
                                     .whitespace_normal()
@@ -538,6 +543,10 @@ impl RenderOnce for Dialog {
                 |body, description| {
                     body.child(
                         div()
+                            .id("dialog-description")
+                            .role(Role::Label)
+                            .aria_label(description.clone())
+                            .aria_value(description.clone())
                             .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
                             .text_color(theme.muted)
                             .whitespace_normal()
@@ -724,6 +733,7 @@ impl RenderOnce for Dialog {
             .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label(self.title.clone())
+            .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
             .when_some(self.description, |s, description| {
                 s.aria_description(description)
             })
