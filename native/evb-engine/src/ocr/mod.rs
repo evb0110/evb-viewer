@@ -970,6 +970,7 @@ fn expand_selection(
                     page_number,
                     languages: languages.clone(),
                     painted_text_boxes: Vec::new(),
+                    partly_readable: false,
                 })
                 .collect())
         }
@@ -993,6 +994,7 @@ fn expand_selection(
                     page_number,
                     languages: languages.clone(),
                     painted_text_boxes: Vec::new(),
+                    partly_readable: false,
                 })
                 .collect())
         }
@@ -1032,6 +1034,7 @@ fn expand_selection(
                         page_number,
                         languages: languages.clone(),
                         painted_text_boxes: Vec::new(),
+                        partly_readable: false,
                     });
                 }
             }
@@ -1068,6 +1071,7 @@ fn expand_selection(
                     page_number: page.page_number,
                     languages: page.languages,
                     painted_text_boxes: Vec::new(),
+                    partly_readable: false,
                 });
             }
             Ok(out)

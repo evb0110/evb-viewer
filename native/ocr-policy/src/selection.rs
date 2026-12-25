@@ -179,6 +179,9 @@ pub struct Request {
     pub languages: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub painted_text_boxes: Vec<Rect>,
+    /// The boxes can cover single letters of words nobody can read whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partly_readable: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -245,7 +248,8 @@ pub fn select(mut input: SelectionInput) -> Selection {
                     }
                     Some(b) => {
                         if !b.is_empty() {
-                            page.painted_text_boxes = b
+                            page.painted_text_boxes = b;
+                            page.partly_readable = unreadable.is_some();
                         }
                         out.pages.push(page);
                         continue;

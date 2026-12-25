@@ -356,7 +356,7 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
     }
 
     /// Extracts whole-page OCR classification text (`TextBox::Media`,
-    /// annotation text, `/ActualText`). Text that can be read only in part is
+    /// `/ActualText`, without annotations). Text that can be read only in part is
     /// returned as such. Pages whose probe fails, returns `null`, or reports
     /// unsupported `/ActualText` are omitted (distinct from an empty page).
     pub fn probe_page_texts(&mut self, page_numbers: &[u32]) -> Result<HashMap<u32, ExistingText>> {
