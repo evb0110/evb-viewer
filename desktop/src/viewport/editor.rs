@@ -16,7 +16,7 @@ use crate::{
         theme::Theme,
     },
     store::witness::{approval, file_witness, is_approved},
-    workspace::document::FailedSave,
+    workspace::{close::Job, document::FailedSave},
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
 use label::Label;
@@ -709,6 +709,16 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
+        self.history_stopping_ocr(redo, None, cx);
+    }
+
+    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`.
+    pub(super) fn history_stopping_ocr(
+        &mut self,
+        redo: bool,
+        stops: Option<Job>,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.busy() {
             return;
         }
@@ -733,7 +743,11 @@ impl Viewer {
                 self.stepped(redo, cx);
             }
             Ok(Step::Done(false)) => self.editor.feedback_key(""),
-            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, cx),
+            // Nothing ran yet: the answer asks for the step again.
+            Ok(Step::File(ticket)) if self.ocr_reading(cx) && self.ocr_now(cx) != stops => {
+                self.ask_after_ocr(AfterOcr::Step { redo, ticket }, cx);
+            }
+            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, stops, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {
                 self.editor.feedback_key("errors.annotation.finishPicture");
             }
@@ -744,7 +758,13 @@ impl Viewer {
 
     /// A step that changes the bytes reads whole files: the shared document runs it on a worker, and
     /// every view follows when it is done.
-    fn run_step(&mut self, ticket: StepTicket, redo: bool, cx: &mut Context<Self>) {
+    fn run_step(
+        &mut self,
+        ticket: StepTicket,
+        redo: bool,
+        stops: Option<Job>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(shared) = self.shared().cloned() else {
             return self.step_failed(&StepTicket::busy());
         };
@@ -754,6 +774,14 @@ impl Viewer {
         };
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            // Only now: a step that was refused or failed leaves OCR and its result alone.
+            if result.is_ok() && stops.is_some() {
+                shared.update(cx, |shared, cx| {
+                    if shared.ocr_job() == stops {
+                        shared.cancel_ocr(cx);
+                    }
+                });
+            }
             let _ = this.update(cx, |viewer, cx| {
                 if viewer.shared() != Some(&shared) {
                     return;
