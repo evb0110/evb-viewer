@@ -1,0 +1,9 @@
+desktop/src/store/reach.rs
+  ai_agent 765
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "aa66d87ce046e605afdd1bc4f09d6c6a5af1224b",
+  "prompts": {}
+}
