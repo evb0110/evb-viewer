@@ -1899,13 +1899,7 @@ impl Viewer {
             update_rows.push(status_row.into_any_element());
             if let Some(detail) = status_detail {
                 update_rows.push(
-                    div()
-                        .id("settings-updates-detail")
-                        .font_family(crate::ui::mono_font(cx))
-                        .text_size(px(tokens::FONT_SIZE_XS * scale))
-                        .text_color(theme.muted)
-                        .whitespace_normal()
-                        .child(detail)
+                    super::view::update_details("settings-updates-details", detail, cx)
                         .into_any_element(),
                 );
             }

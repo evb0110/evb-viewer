@@ -2341,11 +2341,16 @@ export default {
         noNewerVersionWithLatestDescription: 'Es ist keine neuere Version verfügbar. Neueste veröffentlichte Version: {version}.',
         errorTitle: 'Update-Prüfung fehlgeschlagen',
         errorDescription: 'Updates konnten nicht geprüft werden: {message}',
-        checkFailed: 'Die Suche nach Updates ist fehlgeschlagen. Versuchen Sie es später erneut.',
+        checkFailed:
+            'Die Suche nach Updates ist fehlgeschlagen, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut.',
         checkTimedOut: 'Die Suche nach Updates hat das Zeitlimit überschritten. Versuchen Sie es später erneut.',
-        networkUnavailable: 'Der Update-Dienst ist nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es erneut.',
+        networkUnavailable:
+            'Der Update-Dienst ist nicht erreichbar, Ihre aktuelle Version funktioniert aber weiter: Prüfen Sie Ihre Internetverbindung und versuchen Sie es erneut.',
         feedUnavailable: 'Für Version {version} gibt es keinen Update-Feed. Laden Sie diese Version manuell herunter.',
-        downloadFailed: 'Der Download des Updates ist fehlgeschlagen. Versuchen Sie den Download erneut.',
+        downloadFailed:
+            'Das Update konnte nicht heruntergeladen werden, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut.',
+        downloadStorageFailed:
+            'Das Update konnte nicht gespeichert werden, Ihre aktuelle Version funktioniert aber weiter: Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
         installFailed: 'Das Update konnte nicht installiert werden. Laden Sie die Version manuell herunter.',
         installPermissionDenied:
             'Sie haben keine Berechtigung, diese App zu aktualisieren. Bitten Sie Ihren Administrator, das Update zu installieren, oder verwenden Sie eine Kopie in Ihrem eigenen Programme-Ordner.',

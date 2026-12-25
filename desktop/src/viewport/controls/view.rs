@@ -31,6 +31,30 @@ fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
+/// The technical reason of a failed update, closed until the user asks.
+pub(super) fn update_details(id: &'static str, detail: String, cx: &App) -> crate::ui::Disclosure {
+    let active = &cx.global::<Settings>().active;
+    let theme = Theme::new(active.dark);
+    let scale = active.scale();
+    crate::ui::Disclosure::new(
+        id,
+        text(cx, "errors.runtime.details"),
+        update::details_open(cx),
+        |_, _, cx| update::toggle_details(cx),
+    )
+    .full_width(false)
+    .child(
+        div()
+            .debug_selector(move || format!("{id}-text"))
+            .font_family(crate::ui::mono_font(cx))
+            .text_size(px(tokens::FONT_SIZE_XS * scale))
+            .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
+            .text_color(theme.muted)
+            .whitespace_normal()
+            .child(detail),
+    )
+}
+
 fn recent_name(entry: &Entry, cx: &App) -> String {
     if entry.unavailable {
         format!(
@@ -2615,7 +2639,7 @@ impl Viewer {
                 reason,
                 step,
                 occurred_at,
-                retry_download,
+                retry,
             } => {
                 let description = update::format_error_text(key, version.as_deref(), strings);
                 let details =
@@ -2626,11 +2650,11 @@ impl Viewer {
                     Some(description),
                     Some(details),
                 );
-                if retry_download {
+                if let Some(command) = retry {
                     err = err.action(ToastAction::new(
-                        "retry-update-download",
+                        "retry-update",
                         strings.text("common.retry").to_owned(),
-                        |_, cx| update::perform(update::Command::Download, cx),
+                        move |_, cx| update::perform(command, cx),
                     ));
                 }
                 err
@@ -3446,16 +3470,9 @@ impl Viewer {
                             .child(presentation.description.clone()),
                     );
                 if let Some(detail) = presentation.detail.clone() {
+                    let selected = matches!(selected, Some(update::DialogAction::Details));
                     body = body.child(
-                        div()
-                            .id("update-dialog-detail")
-                            .debug_selector(|| "update-dialog-detail".into())
-                            .font_family(crate::ui::mono_font(cx))
-                            .text_size(px(tokens::FONT_SIZE_XS * scale))
-                            .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
-                            .text_color(theme.muted)
-                            .whitespace_normal()
-                            .child(detail),
+                        update_details("update-dialog-details", detail, cx).selected(selected),
                     );
                 }
                 if let Some(progress) = presentation.progress {
@@ -3485,6 +3502,7 @@ impl Viewer {
                         }
                     };
                     let button = match item.role {
+                        update::DialogButtonRole::Disclosure => continue,
                         update::DialogButtonRole::Primary => {
                             crate::ui::DialogButton::primary(item.label, on_press)
                         }
@@ -5031,7 +5049,7 @@ mod tests {
                 }
             );
 
-            // 6. Errors: Failure lifetime, real reason in details + copy, Retry ONLY when retry_download is true.
+            // 6. Errors: Failure lifetime, real reason in details + copy, Try again runs the failed step.
             test_support::emit_toast(
                 UpdateToastKind::Error {
                     key: "updates.checkFailed",
@@ -5039,7 +5057,7 @@ mod tests {
                     reason: "release metadata refused: bad checksum".into(),
                     step: crate::application::update::UpdateStep::Check,
                     occurred_at: "2026-12-23 11:05:00".into(),
-                    retry_download: false,
+                    retry: Some(crate::application::update::Command::Check),
                 },
                 cx,
             );
@@ -5058,7 +5076,7 @@ mod tests {
             );
             let check_copy = check_err.copy_text.as_deref().expect("check error copy");
             assert!(check_copy.contains("release metadata refused: bad checksum"));
-            assert!(check_err.actions.is_empty());
+            assert_eq!(check_err.actions.len(), 1);
 
             test_support::set_state(
                 StateSummary::Available {
@@ -5088,7 +5106,7 @@ mod tests {
             let dl_copy = dl_err.copy_text.as_deref().expect("download error copy");
             assert!(dl_copy.contains("update service unavailable: drop"));
             assert_eq!(dl_err.actions.len(), 1);
-            assert_eq!(dl_err.actions[0].id.as_ref(), "retry-update-download");
+            assert_eq!(dl_err.actions[0].id.as_ref(), "retry-update");
             assert!(!dl_err.actions[0].is_primary());
             // Updates dialog and Settings show the same refusal reason.
             let dialog_pres = crate::application::update::dialog_presentation(cx);

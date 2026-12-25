@@ -2324,11 +2324,15 @@ export default {
         noNewerVersionWithLatestDescription: 'Er is geen nieuwere versie beschikbaar. Nieuwste gepubliceerde versie: {version}.',
         errorTitle: 'Controleren op updates mislukt',
         errorDescription: 'Kan updates niet controleren: {message}',
-        checkFailed: 'Het zoeken naar updates is mislukt. Probeer het later opnieuw.',
+        checkFailed: 'Het zoeken naar updates is mislukt, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
         checkTimedOut: 'Het zoeken naar updates duurde te lang. Probeer het later opnieuw.',
-        networkUnavailable: 'De updateservice is niet bereikbaar. Controleer uw internetverbinding en probeer het opnieuw.',
+        networkUnavailable:
+            'De updateservice is niet bereikbaar, maar uw huidige versie blijft werken: controleer uw internetverbinding en probeer het opnieuw.',
         feedUnavailable: 'Versie {version} heeft geen updatefeed. Download deze versie handmatig.',
-        downloadFailed: 'Het downloaden van de update is mislukt. Probeer de update opnieuw te downloaden.',
+        downloadFailed:
+            'De update kon niet worden gedownload, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
+        downloadStorageFailed:
+            'De update kon niet worden opgeslagen, maar uw huidige versie blijft werken: maak schijfruimte vrij en probeer het opnieuw.',
         installFailed: 'De update kon niet worden geïnstalleerd. Download de versie handmatig.',
         installPermissionDenied:
             'U hebt geen toestemming om deze app bij te werken. Vraag uw beheerder de update te installeren of gebruik een kopie in uw eigen map Apps.',

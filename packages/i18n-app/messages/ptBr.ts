@@ -2328,11 +2328,15 @@ export default {
         noNewerVersionWithLatestDescription: 'Não há nenhuma versão mais recente disponível. Última versão publicada: {version}.',
         errorTitle: 'Falha na verificação de atualizações',
         errorDescription: 'Não foi possível verificar atualizações: {message}',
-        checkFailed: 'A busca por atualizações falhou. Tente novamente mais tarde.',
+        checkFailed: 'A busca por atualizações falhou, mas sua versão atual continua funcionando: tente novamente em alguns minutos.',
         checkTimedOut: 'O tempo de espera da busca por atualizações acabou. Tente novamente mais tarde.',
-        networkUnavailable: 'Não foi possível acessar o serviço de atualizações. Verifique sua conexão com a Internet e tente novamente.',
+        networkUnavailable:
+            'Não foi possível acessar o serviço de atualizações, mas sua versão atual continua funcionando: verifique sua conexão com a Internet e tente novamente.',
         feedUnavailable: 'A versão {version} não tem um canal de atualização. Baixe esta versão manualmente.',
-        downloadFailed: 'O download da atualização falhou. Tente baixá-la novamente.',
+        downloadFailed:
+            'Não foi possível baixar a atualização, mas sua versão atual continua funcionando: tente novamente em alguns minutos.',
+        downloadStorageFailed:
+            'Não foi possível salvar a atualização, mas sua versão atual continua funcionando: libere espaço em disco e tente novamente.',
         installFailed: 'Não foi possível instalar a atualização. Baixe a versão manualmente.',
         installPermissionDenied:
             'Você não tem permissão para atualizar este aplicativo. Peça ao administrador para instalar a atualização ou use uma cópia na sua pasta Aplicativos.',

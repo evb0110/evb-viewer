@@ -241,6 +241,9 @@ pub enum Outcome {
     RebootRequired { version: String, code: i64 },
     /// Nothing was installed; the working version is intact. Try again later.
     Deferred { reason: String, relaunched: bool },
+    /// The staged release was superseded or withdrawn meanwhile. Nothing was
+    /// installed and nothing failed; the app offers what is current.
+    Replaced { reason: String, relaunched: bool },
     /// The handoff or the staged package failed verification. Nothing was
     /// installed. `discarded` says the selector removed the staged files.
     Rejected {
@@ -275,6 +278,7 @@ impl Outcome {
             Self::Rejected { .. } => 11,
             Self::InstallerFailed { .. } | Self::RecoveryRequired { .. } => 12,
             Self::RebootRequired { .. } => 13,
+            Self::Replaced { .. } => 14,
             Self::Busy => 15,
             Self::InstallerStillRunning => 16,
             Self::InstalledUnverified { .. } => 17,
@@ -417,6 +421,7 @@ impl Outcome {
                 }
             }
             Self::Deferred { relaunched, .. }
+            | Self::Replaced { relaunched, .. }
             | Self::Rejected { relaunched, .. }
             | Self::InstallerFailed { relaunched, .. } => *relaunched = false,
             _ => {}
@@ -573,6 +578,9 @@ impl Launcher<'_> {
                 Outcome::Deferred {
                     relaunched: true,
                     ..
+                } | Outcome::Replaced {
+                    relaunched: true,
+                    ..
                 } | Outcome::Rejected {
                     relaunched: true,
                     ..
@@ -657,6 +665,12 @@ impl Launcher<'_> {
         let stage = match self.selector.recheck(&self.staging, handoff, &verifier) {
             Ok(stage) => stage,
             Err(Refusal::Busy) => return Outcome::Busy,
+            Err(refusal) if refusal.replaced() => {
+                return Outcome::Replaced {
+                    reason: refusal.to_string(),
+                    relaunched: true,
+                };
+            }
             Err(refusal) => {
                 return match refusal.disposition() {
                     Disposition::Retry => Outcome::Deferred {
