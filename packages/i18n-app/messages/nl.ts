@@ -2427,7 +2427,8 @@ export default {
             'De update kon niet worden gedownload, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
         downloadStorageFailed:
             'De update kon niet worden opgeslagen, maar uw huidige versie blijft werken: maak schijfruimte vrij en probeer het opnieuw.',
-        installFailed: 'De update kon niet worden geïnstalleerd. Download de versie handmatig.',
+        installFailed:
+            'De update kon niet worden geïnstalleerd, maar uw huidige versie blijft werken. Zoek naar updates en probeer het opnieuw. Lukt het weer niet, installeer de versie dan zelf vanaf de website.',
         installNotConfirmed:
             'Na het aanvragen van de update is een andere versie gestart. De installatie is niet bevestigd. Probeer opnieuw bij te werken of download de versie handmatig.',
         installPermissionDenied:
@@ -2437,6 +2438,10 @@ export default {
             'De update is niet geïnstalleerd omdat het wachtwoord niet is geaccepteerd of het venster ervan is gesloten. Uw huidige versie blijft werken: probeer het opnieuw, of download de versie en installeer deze zelf.',
         noPasswordDialog:
             'Dit systeem heeft geen venster dat om het beheerderswachtwoord kan vragen, maar uw huidige versie blijft werken: download de nieuwe versie en installeer deze zelf.',
+        stillInstalling:
+            'De laatste update is niet voltooid: uw systeem is deze nog aan het installeren. Wacht een paar minuten en open de app dan opnieuw. Als dit niet eindigt, start u de computer opnieuw op.',
+        installIncomplete:
+            'De update is halverwege gestopt, dus de app gaat misschien niet meer open. Maak ruimte vrij als de schijf vol is. Open daarna een terminal en voer “sudo dpkg --configure -a” uit. Gaat de app nog steeds niet open, installeer deze dan opnieuw vanaf de website.',
         packagesBusy:
             'Een ander programma is op dit moment software aan het installeren, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw, of download de versie en installeer deze zelf.',
         dependenciesMissing:
