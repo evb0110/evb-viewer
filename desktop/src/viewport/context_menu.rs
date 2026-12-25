@@ -1087,10 +1087,11 @@ mod tests {
                 viewer.canvas_context_menu(at, window, cx);
                 let names = viewer.controls.choices(cx);
                 assert_eq!(
-                    names[..3],
+                    names[..4],
                     [
                         "copy-selection",
                         "copy-selection-paragraphs",
+                        "copy-selection-with-page",
                         "search-selection"
                     ]
                 );
