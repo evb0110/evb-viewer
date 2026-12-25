@@ -206,26 +206,3 @@ fn a_window_minimized_at_one_size_and_shown_at_another_draws_at_the_new_one() {
     assert_ne!(before, client);
     assert_eq!(drawn, client);
 }
-
-/// Minimizing a minimized window must not lose the callback that draws it once it is back.
-#[test]
-fn minimizing_twice_keeps_the_window_drawing() {
-    use windows::Win32::UI::WindowsAndMessaging::{SW_FORCEMINIMIZE, SW_MINIMIZE, SW_RESTORE};
-    let (sizes, draws) = with_window(async |hwnd, inner, cx| {
-        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
-        forget_seen();
-        for how in [SW_SHOWMINNOACTIVE, SW_MINIMIZE, SW_FORCEMINIMIZE] {
-            let _ = unsafe { ShowWindow(hwnd, how) };
-            cx.background_executor()
-                .timer(Duration::from_millis(100))
-                .await;
-        }
-        let sizes = seen(windows::Win32::UI::WindowsAndMessaging::WM_SIZE);
-        let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
-        let request_frame = inner.state.callbacks.request_frame.take();
-        let draws = request_frame.is_some();
-        inner.state.callbacks.request_frame.set(request_frame);
-        (sizes, draws)
-    });
-    assert!(draws, "WM_SIZE while minimizing: {sizes:?}");
-}

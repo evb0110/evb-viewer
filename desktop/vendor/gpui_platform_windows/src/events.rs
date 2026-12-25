@@ -430,9 +430,9 @@ impl WindowsWindowInner {
         // A minimized window draws no frames and keeps its swap chain. The frame callback waits
         // here until the next size, which need not be the one it was minimized with.
         if wparam.0 == SIZE_MINIMIZED as usize {
-            if let Some(request_frame) = self.state.callbacks.request_frame.take() {
-                self.state.restore_from_minimized.set(Some(request_frame));
-            }
+            self.state
+                .restore_from_minimized
+                .set(self.state.callbacks.request_frame.take());
             return Some(0);
         }
 
