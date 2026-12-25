@@ -2,10 +2,10 @@ import { sanitizeAssistantProviderText } from '@electron/features/agent/assistan
 import type { IAgentAssistantAccount, IAgentAssistantImageAttachment, IAgentAssistantModelOption } from '@contracts/agent';
 import { isRecord } from '@contracts/runtimeGuards';
 import { CodexAppServerClient, type ICodexAppServerNotification } from '@electron/features/agent/codexAppServerClient';
+import { ASSISTANT_ROLE_PROMPT } from '@contracts/mcp/assistantRolePrompt';
 import {
     ASSISTANT_IMAGE_ONLY_PROMPT,
     ASSISTANT_MCP_TOKEN_ENV,
-    ASSISTANT_ROLE_PROMPT,
     codexCustomEndpoint,
     createCodexIsolationArgs,
     readCodexMcpStatusPage,

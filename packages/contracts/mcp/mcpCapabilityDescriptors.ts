@@ -9,9 +9,9 @@ import type { TTabId } from '@contracts/windowTabs';
 import { toJsonSchema, type ConversionConfig } from '@valibot/to-json-schema';
 import { AGENT_CAPABILITY_DOMAINS } from '@contracts/agent';
 import { isOneOf } from '@contracts/runtimeGuards';
-import { AGENT_CAPABILITY_TEMPLATES } from '@electron/features/agent/mcp/agentCapabilityTemplates';
-import type { IAgentCapabilityTemplate } from '@electron/features/agent/mcp/mcpDefinitionTypes';
-import { getOptionalTabId, getOptionalWindowId, getParamsObject } from '@electron/features/agent/mcp/mcpRequestParams';
+import { AGENT_CAPABILITY_TEMPLATES } from '@contracts/mcp/agentCapabilityTemplates';
+import type { IAgentCapabilityTemplate } from '@contracts/mcp/mcpDefinitionTypes';
+import { getOptionalTabId, getOptionalWindowId, getParamsObject } from '@contracts/mcp/mcpRequestParams';
 
 /**
  * How an agent input schema is advertised: a check is a runtime rule whose
