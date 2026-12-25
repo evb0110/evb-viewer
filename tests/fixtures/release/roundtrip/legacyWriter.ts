@@ -7,8 +7,16 @@ import { requireDocumentRef } from '@contracts/documentRef';
 import { RESULT_PREFIX } from '@scripts/release/roundtrip/contract';
 import { bytesOf, DRAFT } from '@scripts/release/roundtrip/payloads';
 import { childSandbox } from '@scripts/release/roundtrip/sandbox';
-import { scenarioSchema, type TScenario } from '@scripts/release/roundtrip/scenarios';
-import { checkpoints, recentFiles as recent, settings, store } from '../../../../desktop/scripts/old-reader/generated/app.mjs';
+import { isWorkScenario, scenarioSchema, type TScenario } from '@scripts/release/roundtrip/scenarios';
+import { SAVED, SAVED_LABEL, workOf, type TWorkScenario } from '@scripts/release/roundtrip/work';
+import {
+    AnnotationStore,
+    captureCanonicalAnnotationRecovery,
+    checkpoints,
+    recentFiles as recent,
+    settings,
+    store,
+} from '../../../../desktop/scripts/old-reader/generated/app.mjs';
 
 const { values } = parseArgs({ options: { scenario: { type: 'string' } } });
 const sandbox = childSandbox();
@@ -23,6 +31,87 @@ function crash(): Promise<never> {
     return new Promise(() => {
         setTimeout(() => process.exit(1), 35_000);
     });
+}
+
+/** Work as the released app records it while the user is still in the document. */
+function recordWork(name: TWorkScenario, revision: string) {
+    const { added, editing, saved, label, metadata } = workOf(name);
+    const annotations = new AnnotationStore();
+    annotations.replaceFromDocument(SAVED, [], undefined, [], [], false, revision);
+    saved?.forEach((contents, index) => {
+        const { id } = SAVED[index]!.identity;
+        if (contents === null) {
+            annotations.delete(id);
+        } else {
+            annotations.setNoteText(id, contents);
+        }
+    });
+    const drafts: Parameters<typeof captureCanonicalAnnotationRecovery>[1][number][] = [];
+    added.forEach((annotation, index) => {
+        const id = `added-${index}`;
+        const typed = editing && index === added.length - 1;
+        const field = annotation.kind === 'text-box' ? 'text' : 'contents';
+        const entity = {
+            ...annotation,
+            ...(typed ? { [field]: '' } : {}),
+            identity: { id },
+            revision: 0,
+            persistedRevision: -1,
+            deleted: false,
+            createdAt: 1,
+            modifiedAt: 1,
+        };
+        switch (annotation.kind) {
+            case 'shape':
+                annotations.createShape(entity);
+                break;
+            case 'placed-image':
+                annotations.createPlacedImage(entity);
+                break;
+            case 'note':
+                annotations.createStickyNote(entity);
+                break;
+            case 'text-markup':
+                annotations.createTextMarkup(entity);
+                break;
+            case 'text-box':
+                annotations.createTextBox(entity);
+                break;
+            default:
+                assertNever(annotation.kind);
+        }
+        if (typed) {
+            drafts.push({
+                annotationId: id,
+                // The released app has no other name for a comment, also for one on a highlight.
+                kind: annotation.kind === 'text-box' ? 'text-box' : 'note',
+                canonicalRevision: 0,
+                text: v.parse(v.string(), annotation[field]),
+                generation: 1,
+            });
+        }
+    });
+    if (label) {
+        const { id } = SAVED_LABEL.identity;
+        const { accepted, text, ...style } = label;
+        if (accepted !== undefined) {
+            annotations.updateTextBox(id, { text: accepted });
+        }
+        // The released app commits a colour or a size at once, also while the editor is open.
+        annotations.updateTextBox(id, style);
+        drafts.push({ annotationId: id, kind: 'text-box', canonicalRevision: annotations.get(id)!.revision, text, generation: 1 });
+    }
+    const part = { revision: 1, dirty: true };
+    return {
+        ...captureCanonicalAnnotationRecovery(annotations, drafts),
+        metadata: metadata
+            ? {
+                  bookmarks: { ...part, items: metadata.bookmarks },
+                  pageLabels: { ...part, ranges: metadata.pageLabels },
+                  openingPage: { ...part, page: metadata.openingPage },
+              }
+            : {},
+    };
 }
 
 async function write(name: TScenario) {
@@ -53,6 +142,28 @@ async function write(name: TScenario) {
     };
     const rewrite = (payload: 'edited' | 'editedAgain') =>
         store.rewriteOpenDocument(entry, (out) => writeFile(out, bytesOf(payload)), 'write');
+    if (isWorkScenario(name)) {
+        // After a page change or a finished recognition the released app binds the work to the rewritten bytes.
+        if (workOf(name).rewrite) {
+            await rewrite('edited');
+        }
+        const payload = recordWork(name, token());
+        const stored = await checkpoints.setWorkspaceDocumentDrafts(
+            {
+                artifactId: 'document-drafts',
+                documentInstanceId: 'instance-1',
+                workingCopyRef: requireDocumentRef(entry.ref),
+                workingByteRevision: token(),
+                annotationMutationGeneration: payload.annotationMutationGeneration,
+                payload,
+            },
+            owner,
+        );
+        if (!stored) {
+            throw new Error('Draft rejected');
+        }
+        return crash();
+    }
     const { port, publication } = store.getDocumentStore();
     const interruptManifest = (skip: number) => {
         const atomic = port.writeAtomic.bind(port);

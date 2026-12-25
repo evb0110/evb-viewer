@@ -5,7 +5,7 @@ mod label;
 mod note;
 #[cfg(test)]
 mod save_tests;
-use super::{Document, Error, PageBox, PilotEdit, Viewer};
+use super::{Document, Error, PageBox, PilotEdit, Viewer, controls::AfterOcr};
 use crate::{
     field::Field,
     pilot_edit::{AnnotationEdit, NoteDraft, StepTicket},
@@ -268,6 +268,9 @@ pub(super) struct Editor {
     busy: Option<BusyKind>,
     notice: Option<NoticeText>,
     notice_warning: bool,
+    /// The last Save from this view left out recovered metadata. Its notice stands beside `notice`,
+    /// which tells how that Save went otherwise.
+    pub(super) recovered_left: bool,
     /// Technical reason for the current error notice, shown in toast Details.
     detail: Option<String>,
     /// In selection order. The last member is focused for Enter and the sidebar.
@@ -1633,7 +1636,10 @@ impl Viewer {
         self.optimize_saved(published, cx);
         if let Some((scope, changes)) = self.controls.closing.take() {
             cx.emit(if published {
-                super::TabEvent::Discarded { scope, changes }
+                super::TabEvent::Discarded {
+                    scope,
+                    changes: Box::new(changes),
+                }
             } else {
                 super::TabEvent::Cancelled(scope)
             });
@@ -1861,6 +1867,10 @@ impl Viewer {
             cx.notify();
             return;
         }
+        // OCR can have begun in another pane while the reader chose the destination.
+        if self.save_stops_unnamed_ocr(cx) {
+            return self.ask_after_ocr(AfterOcr::Publish(intent, receipt), cx);
+        }
         let (revision, pages): (&str, std::sync::Arc<[PageBox]>) = match &self.document {
             Some(doc) => (&doc.revision, doc.pages.as_slice().into()),
             // The generated working revision is complete. There are no page edits to
@@ -1911,11 +1921,18 @@ impl Viewer {
         let work = cx.background_executor().spawn(async move { ticket.run() });
         cx.spawn(async move |this, cx| {
             let done = work.await;
-            let result = shared.update(cx, |shared, cx| shared.finish_save(done, cx));
+            let (result, partial) = shared.update(cx, |shared, cx| {
+                let result = shared.finish_save(done, cx);
+                (result, shared.saved_without_waiting())
+            });
             if result.is_ok()
                 && let Some(receipt) = receipt.take()
             {
-                receipt.finish(Ok(json!({})));
+                receipt.finish(Ok(if partial {
+                    super::agent::saved_in_part(json!({}))
+                } else {
+                    json!({})
+                }));
             }
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
@@ -1934,6 +1951,7 @@ impl Viewer {
                             "page": page,
                             "kept": matches!(&saved, Saved::KeptOriginal(_)),
                             "repair": repair,
+                            "partial": partial,
                         }));
                         match saved {
                             Saved::Done if viewer.retained_output() => viewer.editor.reset_tools(),
@@ -1961,6 +1979,7 @@ impl Viewer {
                                 viewer.editor.feedback_key("errors.save.savedUnadopted")
                             }
                         }
+                        viewer.editor.recovered_left = partial;
                         viewer.settle_close(true, cx);
                     }
                     Err(error)

@@ -593,6 +593,7 @@ mod tests {
                 NoticeText::Key("errors.save.savedUnacknowledged"),
                 NoticeText::Key("errors.save.savedUnadopted"),
                 NoticeText::Key("errors.save.savedLostRights"),
+                NoticeText::Key("errors.save.savedWithoutRecovered"),
                 NoticeText::Key("errors.file.renderFailedDescription"),
                 NoticeText::Key("errors.file.renderEngineSilent"),
                 NoticeText::Key("errors.file.renderIncomplete"),

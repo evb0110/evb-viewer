@@ -12,21 +12,27 @@ use gpui::{App, AppContext, Entity};
 use std::path::{Path, PathBuf};
 
 /// Both a fresh open and recovery take the protection status from the working copy.
+/// The file can have been opened elsewhere while the engine made this copy (a second password
+/// question, a second repair): a document of the same version, or of the one a Save put there since,
+/// wins and this copy goes. A copy of a newer version is a document of its own.
 pub fn prepared(path: PathBuf, edits: PilotEdit, cx: &mut App) -> Entity<SharedDocument> {
+    let version = edits.projection().version;
+    let open = find_prepared(&path, cx).or_else(|| {
+        session::documents(cx).find(|document| document.read(cx).opened(&path, version.as_deref()))
+    });
+    if let Some(open) = open {
+        let _ = edits.retire(true);
+        return open;
+    }
     let entity = cx.new(|cx| SharedDocument::new(path, String::new(), Some(edits), cx));
     session::register(&entity, cx);
     entity
 }
 
-/// The open document whose destination is `path`: another view of the file joins it instead of
+/// The open document of the file now at `path`: another view of the file joins it instead of
 /// preparing it again.
 pub fn find_prepared(path: &Path, cx: &App) -> Option<Entity<SharedDocument>> {
-    session::documents(cx).find(|document| {
-        document
-            .read(cx)
-            .published_path()
-            .is_some_and(|source| fsio::same_file(source, path))
-    })
+    session::documents(cx).find(|document| document.read(cx).holds_file(path))
 }
 
 /// The first free "name (copy).pdf" beside `source`, then "(copy 2)" and on. `None`: the name has no room.
@@ -48,12 +54,32 @@ pub fn copy_name(source: &Path) -> Option<String> {
 }
 
 impl SharedDocument {
+    fn names(&self, path: &Path) -> bool {
+        self.published_path()
+            .is_some_and(|source| fsio::same_file(source, path))
+    }
+
+    /// Whether the file at `path` is this document's and still the version it was opened from or
+    /// saved as: another program can have replaced it. Only exactly the same version is shared: at worst
+    /// a file its volume renumbered gets a second document, but a new file never shows the old one.
+    pub fn holds_file(&self, path: &Path) -> bool {
+        self.names(path)
+            && self.version.as_deref().is_none_or(|version| {
+                matches!(witness::path_fact(path), Ok(fact) if witness::same(fact.as_deref(), Some(version)))
+            })
+    }
+
+    /// Whether this document was opened from `version` of the file at `path`.
+    fn opened(&self, path: &Path, version: Option<&str>) -> bool {
+        self.names(path) && witness::same(self.version.as_deref(), version)
+    }
+
     /// Whether the file picked at `path`, `fact` as the reader approved it, is this document's own: under
     /// any spelling of its name, or moved since it was opened. The Save writes over exactly that `fact`.
     pub fn is_own_file(&self, path: &Path, fact: Option<&str>) -> bool {
         // Nothing is there to lose.
         fact.is_some()
-            && (witness::may_be_one_file(self.baseline.as_deref(), fact)
+            && (witness::may_be_one_file(self.version.as_deref(), fact)
                 || self
                     .published_path()
                     .is_some_and(|own| signed::is_same(path, &signed::capture(own))))

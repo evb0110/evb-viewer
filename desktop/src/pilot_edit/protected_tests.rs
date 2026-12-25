@@ -79,7 +79,7 @@ fn recovery_knows_the_original_that_was_moved_while_the_app_was_away() {
     let recovered = recover(&store, &source, &id);
     assert!(recovered.opened_decrypted());
     assert!(may_be_one_file(
-        recovered.projection().baseline.as_deref(),
+        recovered.projection().version.as_deref(),
         approval(&moved).unwrap().as_deref()
     ));
     drop(recovered);
