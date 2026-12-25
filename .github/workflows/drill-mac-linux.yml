@@ -51,7 +51,10 @@ jobs:
           sudo nohup "$(command -v node)" drill/feed.mjs "$D/new" "$D/latest.json" "$D/tls/leaf.pem" "$D/tls/leaf.key" "$D/out/feed.log" "$D/out/control.json" 443 > "$D/out/feed.err" 2>&1 &
           sleep 2
           echo '127.0.0.1 evb-viewer.com github.com vps-420c0bae.vps.ovh.net' | sudo tee -a /etc/hosts
-          curl -s --cacert "$D/tls/ca.pem" https://github.com/evb0110/evb-viewer/releases/download/v0.1.638/latest-mac.yml
+          dscacheutil -flushcache; cat "$D/out/feed.err"
+          security verify-cert -c "$D/tls/leaf.pem" -p ssl -s evb-viewer.com
+          curl -sS --cacert "$D/tls/ca.pem" https://evb-viewer.com/api/releases/latest | head -c 200
+          curl -sS https://github.com/evb0110/evb-viewer/releases/download/v0.1.638/latest-mac.yml
           launchctl setenv EVB_USAGE_PING_DISABLED 1
       - name: Drill
         run: |
