@@ -11325,9 +11325,12 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
     std::fs::write(directory.join("manifest.json"), manifest.to_string()).unwrap();
 
     let mut restore = claim(&Checkpoints::new(store)).unwrap();
-    let recovered = restore.recovered.remove("board").unwrap().ok().unwrap();
+    let mut recovered = restore.recovered.remove("board").unwrap().ok().unwrap();
     let working = recovered.edits.working().unwrap();
     assert_eq!(std::fs::read(&working.path).unwrap(), edited, "{known}");
+    // The test's reader reads no annotations, and Save As waits for them.
+    let revision = crate::engine::file_revision(&working.path).unwrap();
+    recovered.edits.import(vec![], &revision).unwrap();
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         let doc = document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
@@ -11369,16 +11372,7 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
             "ctrl-shift-s"
         };
         cx.simulate_keystrokes(handle.window(), save_as);
-        let state = handle.update(cx, |w, window, cx| {
-            let viewer = viewer.read(cx);
-            (
-                w.agent_tabs().1.len(),
-                viewer.dialog_kind(),
-                window.focused(cx).is_some(),
-                window.is_window_active(),
-            )
-        });
-        assert!(cx.did_prompt_for_new_path(), "{state:?}");
+        assert!(cx.did_prompt_for_new_path());
         cx.simulate_new_path_selection(|_| Some(path.clone()));
         cx.run_until_parked();
         assert_eq!(std::fs::read(&path).unwrap(), edited);
