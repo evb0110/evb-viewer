@@ -6,9 +6,9 @@ import { buildPdfWithUnsupportedText, EXPECTED_VISIBLE_PDF_TEXT } from '@tests/h
 import { PDFDocument, StandardFonts, beginText, degrees, endText, setFontAndSize, setTextMatrix, showText } from 'pdf-lib';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import type { OcrSupersessionPolicy } from '@contracts/engine.generated';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
-import { readNativeTextPages, extractPdfDocumentText, type TExtractPdfPageTextPurpose } from '@electron/features/search/pdfTextExtraction';
-import { buildNonEmbeddedCjkSearchFixtureBytes, NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY } from '@tests/e2e/electron/helpers/fixtures';
+import { runEngine } from '@scripts/lib/runEngine';
+import { readNativeTextPages, extractPdfDocumentText, type TPdfTextPurpose } from '@tests/helpers/enginePdf';
+import { buildNonEmbeddedCjkSearchFixtureBytes, NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY } from '@tests/helpers/nonEmbeddedCjkSearchFixture';
 import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
 import {
     readPdfPageText,
@@ -58,7 +58,6 @@ afterEach(async () => {
 });
 
 afterAll(async () => {
-    await shutdownDesktopEngine();
 });
 
 /**
@@ -79,7 +78,7 @@ async function loadReferencePdfjs() {
 
 async function readReferencePdfjsPageTexts(
     pdfSource: string | Uint8Array,
-    purpose: TExtractPdfPageTextPurpose | 'ocr-probe',
+    purpose: TPdfTextPurpose | 'ocr-probe',
 ): Promise<Array<{ pageNumber: number; text: string }>> {
     const { getDocument } = await loadReferencePdfjs();
     const loadingTask = getDocument({
@@ -146,7 +145,7 @@ async function readNativePageGeometry(
     increment: Uint8Array = new Uint8Array(0),
 ): Promise<Map<number, IPageGeometrySnapshot>> {
     const geometryByPage = new Map<number, IPageGeometrySnapshot>();
-    for await (const page of readNativeTextPages(pdfPath, 'appended-boxes', pageNumbers, undefined, increment)) {
+    for (const page of await readNativeTextPages(pdfPath, 'appended-boxes', pageNumbers, increment)) {
         const viewport = page.getViewport({ scale: 1 });
         const content = await page.getTextContent();
         geometryByPage.set(page.pageNumber, {
@@ -220,14 +219,14 @@ function expectGeometryClose(actual: IPageGeometrySnapshot | undefined, expected
 
 async function readNativeOcrProbeTexts(pdfPath: string, pageNumbers: readonly number[]): Promise<Array<[number, TPdfPageTextResult]>> {
     const entries: Array<[number, TPdfPageTextResult]> = [];
-    for await (const page of readNativeTextPages(pdfPath, 'ocr-probe', pageNumbers)) {
+    for (const page of await readNativeTextPages(pdfPath, 'ocr-probe', pageNumbers)) {
         entries.push([page.pageNumber, await readPdfPageText(page, { purpose: 'ocr-probe' })]);
     }
     return entries;
 }
 
 async function selectOcrPages(pdfPath: string, pageNumbers: readonly number[], supersessionPolicy: OcrSupersessionPolicy = 'missing-only') {
-    const { report } = await runDesktopEngine(
+    const { report } = await runEngine(
         {
             kind: 'ocr',
             options: {
@@ -358,7 +357,7 @@ describe('Native desktop PDF reader', () => {
         ];
         for (const relativePath of annotationFixtures) {
             const pdfPath = resolve(relativePath);
-            const pages = await Array.fromAsync(readNativeTextPages(pdfPath, 'visible-search', [1]));
+            const pages = await readNativeTextPages(pdfPath, 'visible-search', [1]);
             expect(pages[0]?.hasAnnotations, relativePath).toBe(true);
             // Visible-search (`includeAnnotationText: false`) succeeds and matches reference PDF.js.
             const rustVisible = await extractPdfDocumentText(pdfPath, {}, { purpose: 'visible-search' });

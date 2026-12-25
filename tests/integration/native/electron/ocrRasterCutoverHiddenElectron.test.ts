@@ -18,7 +18,7 @@ import {
     sanitizeElectronLaunchEnv,
 } from '@scripts/electron-run/electronRunLaunchConfig';
 
-const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
+const REPO_ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const OCR_CUTOVER_FONT_FAMILY = 'EvbOcrCutoverSans';
 GlobalFonts.registerFromPath(
     join(REPO_ROOT, 'scripts', 'fixtures', 'ocr-language-fonts', 'NotoSans-Regular.ttf'),

@@ -9,7 +9,7 @@ import { decodePng } from '@scripts/lib/raster-io-codec.mjs';
 import { PDFDocument, PDFName, PDFNumber, PDFRawStream } from 'pdf-lib';
 import * as v from 'valibot';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
+import { runEngine } from '@scripts/lib/runEngine';
 import { scalePdfSourceDpiForUserUnit } from '@pdf-core/popplerPageGeometry';
 import { resolveExternalPdfOracle } from '../../helpers/externalPdfOracle';
 
@@ -171,7 +171,6 @@ afterEach(async () => {
 });
 
 afterAll(async () => {
-    await shutdownDesktopEngine();
 });
 
 function sha256Hex(bytes: Uint8Array) {
@@ -366,7 +365,7 @@ function packGray8MaskPixels(grayPixels: Uint8Array, width: number, height: numb
 }
 
 async function inspectPdfViaEngine(pdfPath: string, pages?: number[]) {
-    const { report } = await runDesktopEngine(
+    const { report } = await runEngine(
         {
             kind: 'pdf-operation',
             options: {
@@ -636,7 +635,7 @@ describe('evb-engine pdfimages oracle parity', () => {
         const maskOut = join(scratch, 'engine-mask.jb2e');
 
         const [bgRes, fgRes, maskRes] = await Promise.all([
-            runDesktopEngine(
+            runEngine(
                 {
                     kind: 'pdf-operation',
                     options: {
@@ -657,7 +656,7 @@ describe('evb-engine pdfimages oracle parity', () => {
                 [pdfPath],
                 { outputPath: bgOut },
             ),
-            runDesktopEngine(
+            runEngine(
                 {
                     kind: 'pdf-operation',
                     options: {
@@ -678,7 +677,7 @@ describe('evb-engine pdfimages oracle parity', () => {
                 [pdfPath],
                 { outputPath: fgOut },
             ),
-            runDesktopEngine(
+            runEngine(
                 {
                     kind: 'pdf-operation',
                     options: {
@@ -721,7 +720,7 @@ describe('evb-engine pdfimages oracle parity', () => {
         const page2Mask = inspected.pages[1]!.rasterUses[2]!;
         const page2Fg = inspected.pages[1]!.rasterUses[1]!;
         const p2Out = join(scratch, 'p2-mask.jb2e');
-        const p2Res = await runDesktopEngine(
+        const p2Res = await runEngine(
             {
                 kind: 'pdf-operation',
                 options: {
@@ -750,7 +749,7 @@ describe('evb-engine pdfimages oracle parity', () => {
         const page3Fg = inspected.pages[2]!.rasterUses[1]!;
         const p3Out = join(scratch, 'p3-fg.jp2');
         await expect(
-            runDesktopEngine(
+            runEngine(
                 {
                     kind: 'pdf-operation',
                     options: {
@@ -805,7 +804,7 @@ describe('evb-engine pdfimages oracle parity', () => {
             const maskOut = join(scratch, `i3-${variant.name}-mask.png`);
 
             const [bgRes, fgRes, maskRes] = await Promise.all([
-                runDesktopEngine(
+                runEngine(
                     {
                         kind: 'pdf-operation',
                         options: {
@@ -816,7 +815,7 @@ describe('evb-engine pdfimages oracle parity', () => {
                     [pdfPath],
                     { outputPath: bgOut },
                 ),
-                runDesktopEngine(
+                runEngine(
                     {
                         kind: 'pdf-operation',
                         options: {
@@ -827,7 +826,7 @@ describe('evb-engine pdfimages oracle parity', () => {
                     [pdfPath],
                     { outputPath: fgOut },
                 ),
-                runDesktopEngine(
+                runEngine(
                     {
                         kind: 'pdf-operation',
                         options: {
@@ -888,7 +887,7 @@ describe('evb-engine pdfimages oracle parity', () => {
         const globalsPdfPath = join(scratch, 'shared-jbig2-globals.pdf');
         await writeFile(globalsPdfPath, globalsPdfBytes);
         const globalsMaskOut = join(scratch, 'globals-mask.png');
-        const globalsRes = await runDesktopEngine(
+        const globalsRes = await runEngine(
             {
                 kind: 'pdf-operation',
                 options: {

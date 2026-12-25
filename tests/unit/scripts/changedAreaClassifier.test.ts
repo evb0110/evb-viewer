@@ -627,7 +627,7 @@ describe('changed-area classifier', () => {
 
     it('keeps the real Windows witnesses when edited by themselves', () => {
         const processWitness = 'tests/unit/electron/utils/nativeChildProcess.test.ts';
-        const sharingWitness = 'tests/integration/native/windowsAtomicPdfReplacement.test.ts';
+        const sharingWitness = 'tests/integration/native/electron/windowsAtomicPdfReplacement.test.ts';
         expect(classifyChangedFiles([BOOKMARK_CONTINUATION_SPEC, processWitness], COMPLETE_PR).selected).toContain(
             'windows_atomic_pdf_replacement',
         );

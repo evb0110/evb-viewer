@@ -17,7 +17,7 @@ import {
     sanitizeElectronLaunchEnv,
 } from '@scripts/electron-run/electronRunLaunchConfig';
 
-const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
+const REPO_ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const HARNESS_ENTRY = join(REPO_ROOT, 'tests', 'integration', 'native', 'printRasterFallbackHarness.ts');
 
 interface IRgbColor {
