@@ -1051,7 +1051,7 @@ impl Viewer {
         let strings = cx.global::<Settings>().active.strings.clone();
         let stop = Stop::default();
         let count = request.pages.len() as u32;
-        let chosen = request.pages.clone();
+        let pages = request.pages.clone();
         let format = request.format;
         let readers = cx
             .global::<crate::workspace::session::Session>()
@@ -1100,7 +1100,7 @@ impl Viewer {
                 }
                 if let Some(opened) = opened {
                     match opened {
-                        Ok(pdf) => viewer.open_converted(pdf, &chosen, cx),
+                        Ok(pdf) => viewer.open_converted(pdf, &pages, cx),
                         Err(path) => viewer.open_error("errors.file.open", Some(path), cx),
                     }
                 }
