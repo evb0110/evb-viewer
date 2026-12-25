@@ -321,6 +321,7 @@ fn browser_page_label_rewrites_preserve_text_encoding_and_pdf_alphabetic_sequenc
     source.trailer.set("Root", catalog);
 
     let mut source_bytes = Vec::new();
+    source.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
     source.save_to(&mut source_bytes).unwrap();
     let selected_pages = [1, 26, 27, 28, 52, 53, 55, 80, 81, 82, 106, 107, 108];
     let result = extract_browser_pdf_pages(&source_bytes, &selected_pages).unwrap();
@@ -1903,6 +1904,7 @@ fn page_structure_output_verification_catches_writer_faults() {
         .unwrap()
         .set("Contents", content);
     let mut input = Vec::new();
+    document.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
     document.save_to(&mut input).unwrap();
     let sources = [SourcePdf::open(input.as_slice(), input.len() as u64).unwrap()];
     let subset = edit_page_structure(PageStructureEdit::Extract(&[1]), &sources).unwrap();
@@ -1957,6 +1959,174 @@ fn page_structure_output_verification_catches_writer_faults() {
     for (fault, bytes) in faults {
         assert!(verify(&bytes).is_err(), "{fault} was not caught");
     }
+}
+
+/// A document of `pages` pages that share a font, saved with its objects
+/// packed into object streams.
+fn packed_document(pages: u32) -> Vec<u8> {
+    let mut document = Document::with_version("1.5");
+    let tree = document.new_object_id();
+    let font = document.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+    });
+    let kids = (0..pages)
+        .map(|number| {
+            let mut content = Stream::new(
+                dictionary! {},
+                format!("BT /F1 12 Tf 20 50 Td (Page {number}) Tj ET").into_bytes(),
+            );
+            content.compress().unwrap();
+            let content = document.add_object(content);
+            let links = (0..8)
+                .map(|link| {
+                    document
+                        .add_object(dictionary! {
+                            "Type" => "Annot", "Subtype" => "Link", "Border" => vec![0.into(); 3],
+                            "Rect" => vec![Object::Real(72.125), (link * 20).into(), 300.into(), (link * 20 + 12).into()],
+                            "A" => dictionary! {
+                                "S" => "URI",
+                                "URI" => Object::string_literal(format!("https://example.org/{number}/{link}")),
+                            },
+                        })
+                        .into()
+                })
+                .collect::<Vec<Object>>();
+            document
+                .add_object(dictionary! {
+                    "Type" => "Page", "Parent" => tree, "Contents" => content, "Annots" => links,
+                    "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                    "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+                })
+                .into()
+        })
+        .collect::<Vec<Object>>();
+    document.set_object(
+        tree,
+        dictionary! { "Type" => "Pages", "Count" => i64::from(pages), "Kids" => kids },
+    );
+    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
+    document.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    document.save_modern(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn page_edits_of_a_packed_file_stay_packed() {
+    let input = packed_document(200);
+    let every_page = (1..=200).collect::<Vec<_>>();
+    let split = serde_json::json!({
+        "pages": (0..200).map(|index| serde_json::json!({
+            "sourcePageIndex": index,
+            "rotationQuarterTurns": 0,
+            "wholePage": true,
+            "outputs": [{ "cropRect": { "x": 0, "y": 0, "width": 612, "height": 792 } }],
+        })).collect::<Vec<_>>(),
+    });
+    for (name, output) in [
+        ("extract", extract_browser_pdf_pages(&input, &every_page).unwrap().data),
+        ("reorder", reorder_browser_pdf_pages(&input, &every_page).unwrap().data),
+        ("delete", delete_browser_pdf_pages(&input, &[200]).unwrap().data),
+        ("split", split_pages_bytes(&input, split.to_string().as_bytes()).unwrap().data),
+    ] {
+        assert!(
+            output.len() < input.len() * 5 / 4,
+            "{name}: {} of {} bytes",
+            output.len(),
+            input.len()
+        );
+        let before = Document::load_mem(&input).unwrap();
+        let after = Document::load_mem(&output).unwrap();
+        for (number, page) in after.get_pages() {
+            let source = before.get_pages()[&number];
+            assert_eq!(
+                after.get_page_content(page),
+                before.get_page_content(source),
+                "{name}"
+            );
+            assert_eq!(
+                after.get_page_annotations(page).unwrap(),
+                before.get_page_annotations(source).unwrap(),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn page_edits_of_a_classic_file_keep_its_table() {
+    let (mut document, _) = create_test_document();
+    let mut input = Vec::new();
+    document.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+    document.save_to(&mut input).unwrap();
+    let output = extract_browser_pdf_pages(&input, &[1]).unwrap().data;
+    assert!(output.windows(6).any(|window| window == b"\nxref\n"));
+    assert!(!output.windows(7).any(|window| window == b"/ObjStm"));
+}
+
+#[test]
+fn packed_page_edit_verification_catches_writer_faults() {
+    let input = packed_document(3);
+    let sources = [SourcePdf::open(input.as_slice(), input.len() as u64).unwrap()];
+    let subset = edit_page_structure(PageStructureEdit::Extract(&[1, 3]), &sources).unwrap();
+    let verify = |bytes: &[u8]| subset.verify(&sources, &bytes, bytes.len() as u64);
+    let good = subset.write(&sources, Vec::new()).unwrap();
+    verify(&good).unwrap();
+
+    let write = |document: &Document, shift: u64| {
+        write_like_sources(
+            document,
+            true,
+            |id| {
+                subset
+                    .raw(&sources, id)
+                    .map(|(source, offset, len)| (source, offset + shift, len))
+            },
+            |_, _, _| None,
+            Vec::new(),
+        )
+        .unwrap()
+    };
+    let without = |stream: bool| {
+        let mut document = subset.document.clone();
+        let id = *document
+            .objects
+            .iter()
+            .find(|(_, object)| match object {
+                Object::Stream(_) => stream,
+                Object::Dictionary(dictionary) => !stream && dictionary.has(b"Border"),
+                _ => false,
+            })
+            .unwrap()
+            .0;
+        document.objects.remove(&id);
+        write(&document, 0)
+    };
+    for (fault, bytes) in [
+        ("a stream copied from a range shifted by one byte", write(&subset.document, 1)),
+        ("a stream left out", without(true)),
+        ("a packed object left out", without(false)),
+        ("a file cut before %%EOF", good[..good.len() - 2].to_vec()),
+        ("a file cut in half", good[..good.len() / 2].to_vec()),
+    ] {
+        assert!(verify(&bytes).is_err(), "{fault} was not caught");
+    }
+}
+
+/// The text of every object stream of `pdf`.
+fn unpacked_objects(pdf: &[u8]) -> Vec<u8> {
+    let position = |bytes: &[u8], name: &[u8]| bytes.windows(name.len()).position(|w| w == name);
+    let mut text = Vec::new();
+    let mut rest = pdf;
+    while let Some(at) = position(rest, b"/ObjStm") {
+        rest = &rest[at..];
+        let start = position(rest, b"stream\n").unwrap() + 7;
+        let end = position(rest, b"\nendstream").unwrap();
+        let stream = Stream::new(dictionary! { "Filter" => "FlateDecode" }, rest[start..end].to_vec());
+        text.extend(stream.decompressed_content().unwrap());
+        rest = &rest[end..];
+    }
+    text
 }
 
 /// The real tokens of `bytes` that an `f32` does not print back exactly.
@@ -2063,7 +2233,7 @@ fn page_structure_edits_keep_compressed_and_inherited_reals_as_spelled() {
     let output = extract_browser_pdf_pages(&input, &[1]).unwrap();
     assert_eq!(output.page_count, 1);
     assert_eq!(
-        long_reals(&output.data),
+        long_reals(&unpacked_objects(&output.data)),
         ["10.123456789", "40.987654321", "660.0762001524", "792.123456789", "860.09906019812"]
     );
 }
