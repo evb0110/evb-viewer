@@ -2245,7 +2245,8 @@ impl Viewer {
                 Axis::Horizontal,
                 width,
                 ui::SashPanel::Before,
-                [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Panel],
+                // No panel has a control in these 8 px; the scrollbar of the page list ends before them.
+                [ui::SashAdjacent::Panel, ui::SashAdjacent::Panel],
                 width,
                 min_px..=max_px,
                 default_px,
