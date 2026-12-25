@@ -1,0 +1,58 @@
+packages/i18n-app/messages/ru.ts
+  s_17c7cf8b692bf7::t_8db6c8fada69db 2947
+packages/i18n-app/messages/es.ts
+  s_17c7cf8b692bf7::t_8db6c8fada69db 2884
+packages/i18n-app/messages/en.ts
+  s_17c7cf8b692bf7::t_8db6c8fada69db 2846
+desktop/src/store/installed/next.rs
+  s_17c7cf8b692bf7::t_8db6c8fada69db 643-645,681-686
+  s_17c7cf8b692bf7::t_5486602dc2849e 668
+  s_17c7cf8b692bf7::t_cc218829cd7068 9-10,43-60,63,65-66,100-103,116-119,127,134,139,144,154-155,165,264-270,274,279-282,297,439-491,632,637,639,646-650,652-660,662-667,669,672-680,688,693-736,813-820,833,861-866,868,889
+  s_17c7cf8b692bf7::t_b3efc0194bcce8 337,340-365,372,379-380,385
+packages/i18n-app/messages/pt.ts
+  s_17c7cf8b692bf7::t_8db6c8fada69db 2904
+desktop/src/store/installed/next_tests.rs
+  s_17c7cf8b692bf7::t_48ad15a8bb78ba 2-14,18,90,92-93,96,328-329,406-432,436-446,448-449,452-677,772-775,845,850,859
+desktop/src/assistant/models.rs
+  s_17c7cf8b692bf7::t_0c82e7c5f856da 134-159
+packages/i18n-app/messages/it.ts
+  s_17c7cf8b692bf7::t_8db6c8fada69db 2899
+packages/i18n-app/messages/nl.ts
+  s_17c7cf8b692bf7::t_8db6c8fada69db 2900
+desktop/src/stable_import.rs
+  s_17c7cf8b692bf7::t_0c82e7c5f856da 231-232,452,500,502-503,506,509,511-528,530-532,534-538,540-542,544,548-590,600-619,713,726-727,733,736,744,748,752,1205-1206,1212,1215,1218,1221,1238,1242,1246,1254,1323-1324,1330,1333,1361,1365,1369,1553-1554,1560,1563,1579,1583,1590
+  s_17c7cf8b692bf7::t_cc218829cd7068 510
+  s_17c7cf8b692bf7::t_b3efc0194bcce8 529,533,591-599
+desktop/src/workspace/session/tests.rs
+  ai_agent 7382-7386,7398-7400
+packages/i18n-app/messages/fr.ts
+  s_17c7cf8b692bf7::t_8db6c8fada69db 2919
+desktop/src/workspace/window.rs
+  s_17c7cf8b692bf7::t_8db6c8fada69db 1804-1812,1815,1819
+desktop/src/workspace/recent.rs
+  s_17c7cf8b692bf7::t_0c82e7c5f856da 26-27,227-258,389-397,413
+  s_17c7cf8b692bf7::t_b3efc0194bcce8 222-226
+desktop/src/assistant/secrets/mod.rs
+  s_17c7cf8b692bf7::t_0c82e7c5f856da 138-141,147-150
+  s_17c7cf8b692bf7::t_5486602dc2849e 142-146
+packages/i18n-app/messages/de.ts
+  s_17c7cf8b692bf7::t_8db6c8fada69db 2936
+packages/i18n-app/messages/ptBr.ts
+  s_17c7cf8b692bf7::t_8db6c8fada69db 2899
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e2454c4a3313a7b76eb2ba57231a53cb1ee5fc27",
+  "prompts": {},
+  "sessions": {
+    "s_17c7cf8b692bf7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f822754f-c9a3-4e12-b2cc-72f634feecbf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
