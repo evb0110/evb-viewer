@@ -1197,7 +1197,7 @@ pub(crate) fn present_in(
 ) {
     let grant = opened.grant().clone();
     identity::settle(grant, false, target.clone(), cx, move |settled, cx| {
-        let path = opened.path.clone();
+        let path = opened.grant().path.clone();
         match settled {
             Settled::Known => present_settled(opened, new_tab, target, cx),
             Settled::Rewritten => crate::application::submit_again(path, target, new_tab, cx),
