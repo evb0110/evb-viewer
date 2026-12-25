@@ -472,8 +472,9 @@ fn an_interrupted_create_or_a_changed_source_does_not_stop_the_start() {
     let created = copy.root.join("documents/created");
     fs::create_dir(&created).unwrap();
     fs::write(created.join("r1.pdf"), b"new bytes").unwrap();
-    copy.open().unwrap();
-    assert!(created.join("r1.pdf").exists());
+    // Nothing tells it from work whose manifest is not there yet, so it stays.
+    copy.refuses_only("created");
+    fs::remove_dir_all(&created).unwrap();
     // Drafts on a PDF another program has rewritten since.
     let source = copy.base.join("source.pdf");
     fs::write(&source, b"%PDF-1.4\n").unwrap();
