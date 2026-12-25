@@ -1,0 +1,47 @@
+desktop/src/application/shutdown.rs
+  ai_agent 19-20,34,93-94,140,196,206-220,508-514,585-590,593-594,598,618-620,698,712,754-763,766,1085-1156
+desktop/updater/tests/macos_handoff.rs
+  s_9eb1d76fcc09cc::t_c1c6ef1b79e3bf 7,417-432
+desktop/updater/src/macos/install.rs
+  s_9eb1d76fcc09cc::t_c1c6ef1b79e3bf 696-698,707,1171-1189,1212,1214
+desktop/src/workspace/session/tests.rs
+  s_9eb1d76fcc09cc::t_c1c6ef1b79e3bf 4601-4602,4618-4705
+desktop/src/engine.rs
+  s_9eb1d76fcc09cc::t_c1c6ef1b79e3bf 611-639,648-650,652-654,1205-1207,1828-1843
+desktop/ARCHITECTURE.md
+  ai_agent 99
+desktop/src/updates/macos.rs
+  s_9eb1d76fcc09cc::t_c1c6ef1b79e3bf 105-110
+desktop/src/updates/tests.rs
+  s_9eb1d76fcc09cc::t_c1c6ef1b79e3bf 146,169,247-252,1031-1049
+desktop/src/application/update.rs
+  s_9eb1d76fcc09cc::t_c1c6ef1b79e3bf 348-349,351-355,359-362,674-675,684-685,775,777-790,801-802,804-839,843-845,2613-2614
+desktop/src/workspace/session/tests/recovery.rs
+  ai_agent 579-585
+desktop/src/updates.rs
+  s_9eb1d76fcc09cc::t_c1c6ef1b79e3bf 290-294,1327-1332
+desktop/src/viewport/controls/combine.rs
+  s_9eb1d76fcc09cc::t_c1c6ef1b79e3bf 413
+desktop/src/application/shutdown/quit_event.rs
+  s_9eb1d76fcc09cc::t_c1c6ef1b79e3bf 1-85
+desktop/updater/src/macos.rs
+  s_9eb1d76fcc09cc::t_c1c6ef1b79e3bf 54
+desktop/src/workspace/window.rs
+  s_9eb1d76fcc09cc::t_c1c6ef1b79e3bf 5588,5592
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "23dba65a36f17ec9f686fb3abacdc23f4bcee94b",
+  "prompts": {},
+  "sessions": {
+    "s_9eb1d76fcc09cc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ae3129e9-1cb4-4e41-bcdc-1e2360e0bc02",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
