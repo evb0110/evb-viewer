@@ -4,14 +4,11 @@ import { parseArgs } from 'node:util';
 import * as v from 'valibot';
 import { assertNever } from '@contracts/assertNever';
 import { requireDocumentRef } from '@contracts/documentRef';
-import * as checkpoints from '@electron/workspaceCheckpointStore';
-import * as store from '@electron/file-access/documentStore';
-import * as settings from '@electron/settings';
-import * as recent from '@electron/recentFiles';
 import { RESULT_PREFIX } from '@scripts/release/roundtrip/contract';
 import { bytesOf, DRAFT } from '@scripts/release/roundtrip/payloads';
 import { childSandbox } from '@scripts/release/roundtrip/sandbox';
 import { scenarioSchema, type TScenario } from '@scripts/release/roundtrip/scenarios';
+import { checkpoints, recentFiles as recent, settings, store } from '../../../../desktop/scripts/old-reader/generated/app.mjs';
 
 const { values } = parseArgs({ options: { scenario: { type: 'string' } } });
 const sandbox = childSandbox();
