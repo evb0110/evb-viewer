@@ -4436,6 +4436,82 @@ fn pdf_1_7_note_append_is_byte_identical_and_omits_ap() {
 }
 
 #[test]
+fn a_recoloured_note_gets_a_picture_in_its_new_colour() {
+    for version in ["1.7", "2.0"] {
+        let (mut doc, page_id) = create_versioned_note_test_doc(version, None);
+        let picture = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 16.into(), 16.into()],
+            },
+            b"q 1 0.82 0 rg 0 0 16 16 re f Q\n".to_vec(),
+        ));
+        let note_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Name" => "Comment",
+            "F" => 4,
+            "Rect" => vec![20.into(), 120.into(), 40.into(), 140.into()],
+            "C" => vec![1.into(), Object::Real(0.8196), 0.into()],
+            "Contents" => text_object("From another program"),
+            "NM" => text_object("foreign-note"),
+            "AP" => dictionary! { "N" => picture },
+            "P" => page_id,
+        });
+        doc.get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(note_id)]);
+        let bytes = saved_bytes(&mut doc);
+        // The picture's object and its drawing after the note is moved in `color`.
+        let moved = |color: &str| {
+            let update = NativeMutationsFile {
+                geometry_updates: vec![NoteGeometryUpdate {
+                    object_number: note_id.0,
+                    generation_number: note_id.1,
+                    page_index: 0,
+                    marker_rect: MarkerRect {
+                        left: 0.4,
+                        top: 0.3,
+                        width: 0.08,
+                        height: 0.1,
+                    },
+                    color: Some(Some(color.to_string())),
+                    open: Some(false),
+                }],
+                ..NativeMutationsFile::default()
+            };
+            let saved =
+                append_native_mutations_to_bytes(&bytes, &update, "D:20261225000000Z").unwrap();
+            let saved = Document::load_mem(&saved.data).unwrap();
+            let shown = saved
+                .get_dictionary(note_id)
+                .unwrap()
+                .get(b"AP")
+                .and_then(Object::as_dict)
+                .and_then(|states| states.get(b"N"))
+                .and_then(Object::as_reference)
+                .unwrap();
+            let drawing = &saved
+                .get_object(shown)
+                .unwrap()
+                .as_stream()
+                .unwrap()
+                .content;
+            (shown, String::from_utf8_lossy(drawing).into_owned())
+        };
+        assert_eq!(
+            moved("#ffd100").0,
+            picture,
+            "PDF {version}: the same colour"
+        );
+        let (shown, drawing) = moved("#00ff00");
+        assert_ne!(shown, picture, "PDF {version}: another colour");
+        assert!(drawing.contains("0 1 0 rg"), "{drawing}");
+    }
+}
+
+#[test]
 fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
     let modified = "D:20261202000000Z";
     let (mut doc, page_id) = create_versioned_note_test_doc("2.0", None);
@@ -4533,7 +4609,7 @@ fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
                 width: 0.08,
                 height: 0.1,
             },
-            color: Some(Some("#00ff00".to_string())),
+            color: Some(None),
             open: Some(true),
         }],
         ..NativeMutationsFile::default()
