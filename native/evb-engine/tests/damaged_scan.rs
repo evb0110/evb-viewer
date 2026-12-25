@@ -245,7 +245,9 @@ fn refuses_a_partial_scan(name: &str, kinds: &[(Kind, &str)], job: &Value) {
         let cut = Scan::new(&format!("{name}-{label}"), kind, kind.side / 10 * 9);
         let event = check(label, &whole, &cut);
         let message = event["message"].as_str().unwrap_or_default();
-        assert!(REFUSALS.contains(&message), "{name} {label}: {event}");
+        // Scan Cleanup also names the page.
+        let reason = message.strip_prefix("Page 1: ").unwrap_or(message);
+        assert!(REFUSALS.contains(&reason), "{name} {label}: {event}");
     }
     for codec in &CODECS {
         let whole = Scan::codec(name, codec, 1.);
