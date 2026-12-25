@@ -2638,7 +2638,7 @@ export default {
             noteDraftRetained: 'Votre brouillon de note est conservé. {reason}',
         },
         djvu: {
-            open: 'Échec de la conversion DjVu',
+            open: 'Impossible d’ouvrir le document DjVu',
             convert: 'Échec de la conversion',
         },
         workspace: {
