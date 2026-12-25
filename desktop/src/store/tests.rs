@@ -1456,9 +1456,28 @@ fn exchange_supported() -> bool {
     let (left, right) = (dir.join("left"), dir.join("right"));
     fs::write(&left, b"l").unwrap();
     fs::write(&right, b"r").unwrap();
-    let supported = replace::exchange(&left, &right);
+    let supported = replace::exchange(&left, &right) == replace::Exchange::Swapped;
     fs::remove_dir_all(&dir).unwrap();
     supported
+}
+
+/// The new bytes are in place, so the Save is done, and it names no copy, as there is none.
+#[cfg(unix)]
+#[test]
+fn a_save_whose_swap_lost_the_replaced_file_is_done() {
+    let fixture = Fixture::new("lost-by-swap");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::swap_renames_over(&book);
+    let result = save(&mut doc);
+    hooks::clear();
+    let SaveResult::Saved { kept_original, .. } = result else {
+        panic!("the Save was refused: {result:?}");
+    };
+    assert_eq!(kept_original, None);
+    assert!(!doc.state().dirty);
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
 }
 
 /// macOS 15 answers a swap on FAT32 with success, but renames over the file and loses it.

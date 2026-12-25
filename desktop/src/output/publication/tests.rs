@@ -519,3 +519,27 @@ fn interrupted_batch() {
         }
     }
 }
+
+/// The volume answers a swap with success, but renames over the replaced file. A batch that fails later then
+/// leaves this export where it is: without it the reader has neither version.
+#[cfg(unix)]
+#[test]
+fn an_export_whose_swap_lost_the_replaced_file_stays() {
+    for fails in [false, true] {
+        let b = Batch::new();
+        let path = b.path("book.docx");
+        fs::write(&path, b"approved").unwrap();
+        testing::swap_renames_over(&path);
+        if fails {
+            testing::on("export-installed", || Err(io::Error::other("full")));
+        }
+        let result = b
+            .select("book.docx")
+            .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+        testing::clear();
+        assert_eq!(result.is_err(), fails);
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        // The file, the store and the spool.
+        assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 3);
+    }
+}

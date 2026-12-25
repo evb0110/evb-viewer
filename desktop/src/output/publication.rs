@@ -327,8 +327,10 @@ impl Entry {
             fsio::move_to_missing(&self.temp, &self.target, false)?;
             fsio::sync_parent(&self.target);
         }
+        // A volume that lost the replaced file left no backup. The export is all there is.
+        let backup = witness::path_fact(&self.backup)?;
         if witness::path_fact(&self.target)? != self.staged
-            || witness::path_fact(&self.backup)? != self.before
+            || (backup.is_some() && backup != self.before)
         {
             return Err(replace::changed());
         }
@@ -358,7 +360,9 @@ impl Entry {
             return Ok(());
         }
         let installed = witness::path_fact(&self.target)? == self.staged;
-        if !committed && installed {
+        // Without the replaced file there is nothing to go back to: the export stays.
+        let can_undo = self.before.is_none() || self.backup.try_exists()?;
+        if !committed && installed && can_undo {
             // Verify again after taking the name away, so even a replacement racing this
             // rollback survives. An intervening writer keeps the destination.
             fsio::move_to_missing(&self.target, &self.temp, false)?;
