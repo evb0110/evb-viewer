@@ -3569,7 +3569,7 @@ impl WorkspaceWindow {
                 let viewer = viewer.read(cx);
                 !viewer.waiting_for_password()
                     && (scope == Scope::UpdateRestart
-                        || viewer.owner().is_some() && !session::ends_app(scope, cx))
+                        || viewer.owner().is_some())
             })
         })
     }

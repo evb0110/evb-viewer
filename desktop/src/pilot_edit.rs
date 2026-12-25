@@ -350,10 +350,7 @@ impl Slot {
     fn shown(&self) -> Shown {
         match self.directory.try_lock() {
             Ok(directory) => self.look(&directory),
-            Err(std::sync::TryLockError::WouldBlock) => match &*self.shown.lock().unwrap() {
-                Some(shown) => shown.again(),
-                None => self.look(&None),
-            },
+            Err(std::sync::TryLockError::WouldBlock) => panic!("the window waits for the worker"),
             Err(std::sync::TryLockError::Poisoned(_)) => {
                 panic!("a worker failed with the document's directory")
             }
@@ -3013,7 +3010,7 @@ impl PilotEdit {
                 return Ok((document.remove().map_err(store_error)?, None));
             }
             let document = document.discard().map_err(store_error)?;
-            return Ok((Vec::new(), Some(Unsettled(document))));
+            return Ok((Unsettled(document).settle()?, None));
         }
         Ok((Vec::new(), None))
     }

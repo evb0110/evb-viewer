@@ -203,7 +203,7 @@ pub(crate) fn within<T: Send + 'static>(
         Ok(done) => Some(done.unwrap_or_else(|panic| panic::resume_unwind(panic))),
         Err(_) => {
             let_go(&worker);
-            None
+            panic!("the draft waits for the drive")
         }
     }
 }
