@@ -562,6 +562,8 @@ pub struct DocumentWrite {
     pub file: FileId,
     /// The file's SHA-256, when it is known already.
     pub sha256: Option<String>,
+    /// The content witness of the file as it opened, when that was read.
+    pub content: Option<String>,
     /// The choices, by the pages of the file.
     pub options: Options,
     /// The choices as they were last read or written: only what changed since is written, because
@@ -570,14 +572,17 @@ pub struct DocumentWrite {
 }
 
 /// The file at `path` and its SHA-256, or `None` when it no longer has the content that was opened, or
-/// published, as `file`. `known` is that content's hash. It answers at once for an untouched file, and
-/// decides for one whose size and time are the same but which something changed: perhaps only its access
-/// rights. A published file is never taken for untouched, because its witness cannot tell. Where the system
-/// does not tell the last change, the content decides too, and before it is known the file is accepted.
+/// published, as `file`. `known` is that content's hash, `opened` its content witness. It answers at once
+/// for an untouched file, and decides for one whose size and time are the same but which something changed:
+/// perhaps only its access rights, or the date of its last use, which macOS writes just after it handed the
+/// file to the app. A published file is never taken for untouched, because its witness cannot tell. Where
+/// the system does not tell the last change, the content decides too, and before it is known the file is
+/// accepted.
 pub fn hash_unchanged(
     path: &Path,
     file: &FileId,
     known: Option<&String>,
+    opened: Option<&String>,
 ) -> Option<(FileId, String)> {
     let now = FileId::of(path)?;
     if !file.is_same_file(&now) {
@@ -593,7 +598,10 @@ pub fn hash_unchanged(
         return Some((now, known.clone()));
     }
     if !same_version && known.is_none() {
-        return None;
+        let length = std::fs::metadata(path).ok()?.len();
+        if witness::content_of_path(path, length).ok()? != *opened? {
+            return None;
+        }
     }
     let sha256 = crate::preview_cache::hash_file(path).ok()?;
     let is_opened = FileId::of(path)? == now && known.is_none_or(|known| *known == sha256);
@@ -853,7 +861,12 @@ pub fn write_document(
     now_ms: f64,
 ) -> std::io::Result<Result<(FileId, String), NotStored>> {
     // Hashing can take long. Other documents may write meanwhile.
-    let found = hash_unchanged(&document.path, &document.file, document.sha256.as_ref());
+    let found = hash_unchanged(
+        &document.path,
+        &document.file,
+        document.sha256.as_ref(),
+        document.content.as_ref(),
+    );
     let Some((file, sha256)) = found else {
         return Ok(Err(NotStored::FileChanged));
     };
@@ -1272,6 +1285,7 @@ mod tests {
             file: FileId::of(&file).unwrap(),
             path: file.clone(),
             sha256: None,
+            content: None,
             options: options.clone(),
             base: Some(Options::default()),
         };
@@ -1364,12 +1378,12 @@ mod tests {
         let file = dir.join("book.pdf");
         std::fs::write(&file, b"book").unwrap();
         let opened = FileId::of(&file).unwrap();
-        let (_, sha256) = hash_unchanged(&file, &opened, None).unwrap();
+        let (_, sha256) = hash_unchanged(&file, &opened, None, None).unwrap();
         let published = FileId {
             version: witness::path_fact(&file).unwrap(),
             ..opened.clone()
         };
-        assert_eq!(hash_unchanged(&file, &published, None), None);
+        assert_eq!(hash_unchanged(&file, &published, None, None), None);
         // Systems stamp a change with a clock that ticks every few milliseconds.
         let tick = || std::thread::sleep(std::time::Duration::from_millis(50));
 
@@ -1382,10 +1396,10 @@ mod tests {
         };
         put_time_back();
         assert_ne!(FileId::of(&file).unwrap(), opened);
-        assert_eq!(hash_unchanged(&file, &opened, None), None);
+        assert_eq!(hash_unchanged(&file, &opened, None, None), None);
         for file_id in [&opened, &published] {
             assert_eq!(
-                hash_unchanged(&file, file_id, Some(&sha256)),
+                hash_unchanged(&file, file_id, Some(&sha256), None),
                 Some((FileId::of(&file).unwrap(), sha256.clone()))
             );
         }
@@ -1397,16 +1411,25 @@ mod tests {
             crate::engine::file_revision(&file).unwrap(),
             opened.revision
         );
-        assert_eq!(hash_unchanged(&file, &opened, None), None);
-        assert_eq!(hash_unchanged(&file, &opened, Some(&sha256)), None);
-        assert_eq!(hash_unchanged(&file, &published, Some(&sha256)), None);
+        assert_eq!(hash_unchanged(&file, &opened, None, None), None);
+        assert_eq!(hash_unchanged(&file, &opened, Some(&sha256), None), None);
+        assert_eq!(hash_unchanged(&file, &published, Some(&sha256), None), None);
+
+        // What was read at open tells a touched file, whose hash is not known yet, from this one.
+        let content = |bytes: &[u8]| {
+            std::fs::write(dir.join("other"), bytes).unwrap();
+            witness::content_of_path(&dir.join("other"), bytes.len() as u64).unwrap()
+        };
+        let (book, look) = (content(b"book"), content(b"look"));
+        assert_eq!(hash_unchanged(&file, &opened, None, Some(&book)), None);
+        assert!(hash_unchanged(&file, &opened, None, Some(&look)).is_some());
 
         // A document that never learned what it opened trusts no file.
         let unknown = FileId {
             version: None,
             ..FileId::of(&file).unwrap()
         };
-        assert_eq!(hash_unchanged(&file, &unknown, Some(&sha256)), None);
+        assert_eq!(hash_unchanged(&file, &unknown, Some(&sha256), None), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1418,9 +1441,10 @@ mod tests {
         std::fs::write(&file, b"book").unwrap();
         hooks::on("change-time", || Err(std::io::Error::other("not told")));
         let opened = FileId::of(&file).unwrap();
-        let (_, sha256) = hash_unchanged(&file, &opened, None).expect("choices can be stored here");
+        let (_, sha256) =
+            hash_unchanged(&file, &opened, None, None).expect("choices can be stored here");
         assert_eq!(
-            hash_unchanged(&file, &opened, Some(&sha256)),
+            hash_unchanged(&file, &opened, Some(&sha256), None),
             Some((opened.clone(), sha256.clone()))
         );
         let time = std::fs::metadata(&file).unwrap().modified().unwrap();
@@ -1433,7 +1457,7 @@ mod tests {
             opened,
             "nothing tells the change"
         );
-        assert_eq!(hash_unchanged(&file, &opened, Some(&sha256)), None);
+        assert_eq!(hash_unchanged(&file, &opened, Some(&sha256), None), None);
         hooks::clear();
         std::fs::remove_dir_all(&dir).unwrap();
     }

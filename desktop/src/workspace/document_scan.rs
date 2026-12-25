@@ -554,6 +554,9 @@ impl SharedDocument {
         let file = self.destination();
         // A tab of the same file that just closed may still be storing its choices.
         let storing = session::scan_writes(Some(&file), cx);
+        let content = on_disk
+            .as_ref()
+            .and_then(|on_disk| self.opened_content(on_disk));
         let bytes = self.view_path();
         // The lease keeps the bytes until they are hashed.
         let lease = self.lease();
@@ -567,13 +570,18 @@ impl SharedDocument {
                 .transpose()?;
             let found = saved
                 .as_ref()
-                .filter(|saved| saved.has_documents())
+                // A file too large to be read at open is read here, while it still shows no change.
+                .filter(|saved| saved.has_documents() || (on_disk.is_some() && content.is_none()))
                 .and_then(|saved| {
                     let (file, sha256) = match &on_disk {
                         Some(known) => {
                             let sha256 = known.sha256.as_ref();
-                            let (file, sha256) =
-                                preferences::hash_unchanged(&file, &known.file, sha256)?;
+                            let (file, sha256) = preferences::hash_unchanged(
+                                &file,
+                                &known.file,
+                                sha256,
+                                content.as_ref(),
+                            )?;
                             (Some(file), sha256)
                         }
                         None => (None, crate::preview_cache::hash_file(&bytes).ok()?),
@@ -676,6 +684,12 @@ impl SharedDocument {
         }
     }
 
+    /// What was read of the file at open, while `on_disk` is that file.
+    fn opened_content(&self, on_disk: &OnDisk) -> Option<String> {
+        let version = on_disk.file.version.as_deref()?;
+        self.edits.as_ref()?.opened_content(version)
+    }
+
     /// This document's own choices, if they changed, by the pages of its file: unsaved page changes
     /// may still be discarded.
     fn take_document_write(&mut self) -> Option<preferences::DocumentWrite> {
@@ -707,6 +721,7 @@ impl SharedDocument {
             on_disk.restored = false;
         }
         Some(preferences::DocumentWrite {
+            content: self.opened_content(&on_disk),
             path: self.destination(),
             file: on_disk.file,
             sha256: on_disk.sha256,
@@ -876,6 +891,7 @@ impl SharedDocument {
                 .on_disk
                 .as_ref()
                 .and_then(|saved| saved.sha256.clone()),
+            content: None,
             options: Options::default(),
             base: None,
         };

@@ -1383,6 +1383,14 @@ impl PilotEdit {
         }
     }
 
+    /// The content witness of the file as it opened, if that was `version` and has been read.
+    pub fn opened_content(&self, version: &str) -> Option<String> {
+        // The metadata fact leads each kind of version.
+        let slot = &self.document;
+        (slot.fact.as_deref()? == version.split(' ').next()?)
+            .then(|| slot.content.get().cloned())?
+    }
+
     /// Reads the SHA-256 of the file as it opened, if that was the version `revision`, also after a Save
     /// put another one in its place. Reads the whole file: call it on a worker.
     pub fn opened_sha256(&self) -> impl Fn(&str) -> Option<String> + Send + use<> {
