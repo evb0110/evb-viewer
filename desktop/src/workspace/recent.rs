@@ -188,34 +188,44 @@ fn decode_entries(data: &Value) -> Vec<Entry> {
         .collect()
 }
 
-/// Puts the older entries behind the ones of `path`. A list that shares no file with the one they were
-/// written after was cleared since, in Electron, and the older entries with it.
-fn join_older(path: &Path, entries: &mut Vec<Entry>) {
-    let older = match read(&path.with_file_name(OLDER_FILE)) {
-        Ok(older) => older,
-        Err(error) => {
-            if !fsio::is_missing(&error) {
-                stderr_line!("evb-viewer-next: cannot read older recent files: {error}");
-            }
-            return;
-        }
+/// One of the two lists, or none when there is no file, and whether a save may write that file. A damaged
+/// one counts as missing once it is moved aside, which only `set_aside` allows; any other one that cannot be
+/// read stays, and nothing is saved over it (W09/W10).
+fn read_list(path: &Path, set_aside: bool) -> (Option<Value>, bool) {
+    let error = match read(path) {
+        Ok(list) => return (Some(list), true),
+        Err(error) if fsio::is_missing(&error) => return (None, true),
+        Err(error) => error,
     };
-    let continues = older["after"].as_array().is_some_and(|after| {
-        after
+    stderr_line!("evb-viewer-next: cannot read recent files list: {error}");
+    // Only the content can be damaged. An error of the system, whatever its kind, says nothing about it.
+    let aside = set_aside
+        && error.raw_os_error().is_none()
+        && error.kind() == io::ErrorKind::InvalidInput
+        && crate::shell::settings::quarantine_corrupt_file(path)
+            .inspect_err(|error| stderr_line!("evb-viewer-next: cannot set it aside: {error}"))
+            .is_ok();
+    (None, aside)
+}
+
+/// Whether `entries`, read from the shared list, go on from the ones `older` was written with. Every open
+/// has its own time, so an entry of that time is still there unless the list was cleared since, in Electron.
+/// Ten later opens look the same, and then the older entries go too: a cleared history never comes back.
+/// The first builds with this file wrote paths in place of times. The next save writes the times.
+fn continues(entries: &[Entry], older: &Value) -> bool {
+    let kept = |mark: &Value| {
+        entries
             .iter()
-            .any(|path| entries.iter().any(|entry| *path == entry.original_path))
-    });
-    if !continues {
-        return;
-    }
-    for entry in decode_entries(&older) {
-        if entries.len() < RETAIN_LIMIT
-            && !entries
-                .iter()
-                .any(|known| known.original_path == entry.original_path)
-        {
-            entries.push(entry);
-        }
+            .any(|entry| *mark == entry.timestamp || *mark == entry.original_path)
+    };
+    let listed = |field: &str| older[field].as_array().into_iter().flatten();
+    listed("after").any(kept) || listed("files").any(|file| kept(&file["timestamp"]))
+}
+
+fn remove_list(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if !fsio::is_missing(&error) => Err(error),
+        _ => Ok(()),
     }
 }
 
@@ -261,6 +271,8 @@ pub struct Recent {
     entries: Vec<Entry>,
     /// The file's other fields, kept as they were.
     data: Value,
+    /// What `recentFiles.older.json` holds.
+    older: Vec<Entry>,
     /// False when the existing file could not be read (other than missing), so a later open does
     /// not overwrite the user's history with a fresh single-item list (W09/W10).
     writable: bool,
@@ -270,41 +282,61 @@ pub struct Recent {
 
 impl Recent {
     /// Bad entries are left out one by one, as Electron does. In an installed profile a damaged list
-    /// is moved aside and an empty one starts, as Electron does.
+    /// is moved aside, as Electron does, and the older entries stay.
     /// Any other error than a missing file keeps the store read-only so the next open never
     /// overwrites the existing history (W09/W10).
     pub fn load(profile: Option<&Path>, installed: bool) -> io::Result<Self> {
-        let path = profile.map(|dir| dir.join(FILE));
-        let empty = || serde_json::json!({"version": 1, "files": []});
-        let (data, writable) = match path.as_deref().map(read).transpose() {
-            Ok(value) => (value.unwrap_or_else(empty), true),
-            Err(error) if fsio::is_missing(&error) => (empty(), true),
-            Err(error) => {
-                stderr_line!("evb-viewer-next: cannot read recent files list: {error}");
-                let aside = path
-                    .as_deref()
-                    .filter(|_| installed && error.kind() == io::ErrorKind::InvalidInput)
-                    .is_some_and(|path| {
-                        crate::shell::settings::quarantine_corrupt_file(path)
-                            .inspect_err(|error| {
-                                stderr_line!("evb-viewer-next: cannot set it aside: {error}")
-                            })
-                            .is_ok()
-                    });
-                (empty(), aside)
-            }
-        };
-        let mut entries = decode_entries(&data);
-        if let Some(path) = path.as_deref().filter(|_| writable) {
-            join_older(path, &mut entries);
-        }
-        Ok(Self {
-            path,
-            entries,
-            data,
-            writable,
+        let mut recent = Self {
+            path: profile.map(|dir| dir.join(FILE)),
+            entries: Vec::new(),
+            data: serde_json::json!({"version": 1, "files": []}),
+            older: Vec::new(),
+            writable: true,
             removed: Vec::new(),
-        })
+        };
+        let Some(path) = recent.path.clone() else {
+            return Ok(recent);
+        };
+        let (list, writable) = read_list(&path, installed);
+        recent.writable = writable;
+        if !writable {
+            return Ok(recent);
+        }
+        // Both apps clear the list by writing an empty one, so a missing one was not cleared.
+        let missing = list.is_none();
+        if let Some(list) = list {
+            recent.entries = decode_entries(&list);
+            recent.data = list;
+        }
+        let older_path = path.with_file_name(OLDER_FILE);
+        // Electron does not know this file, so a damaged one is moved aside in every profile.
+        let (older, writable) = read_list(&older_path, true);
+        recent.writable = writable;
+        let Some(older) = older else {
+            return Ok(recent);
+        };
+        if !missing && !continues(&recent.entries, &older) {
+            if let Err(error) = remove_list(&older_path) {
+                stderr_line!("evb-viewer-next: cannot remove cleared recent files: {error}");
+            }
+            return Ok(recent);
+        }
+        recent.older = decode_entries(&older);
+        for entry in &recent.older {
+            if recent.entries.len() < RETAIN_LIMIT
+                && !recent
+                    .entries
+                    .iter()
+                    .any(|known| known.original_path == entry.original_path)
+            {
+                recent.entries.push(entry.clone());
+            }
+        }
+        // Electron starts an empty list when it finds none, which would read as cleared.
+        if missing && let Err(error) = recent.save() {
+            stderr_line!("evb-viewer-next: cannot restore recent files list: {error}");
+        }
+        Ok(recent)
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -427,25 +459,46 @@ impl Recent {
                 "recent files cannot be saved after a load error",
             ));
         }
-        let Some(path) = &self.path else {
+        let Some(path) = self.path.clone() else {
             return Ok(());
         };
-        self.data["version"] = self.data["version"].as_u64().unwrap_or(1).into();
         let (shared, older) = self.entries.split_at(self.entries.len().min(SHARED_LIMIT));
-        self.data["files"] = serde_json::to_value(shared)?;
-        // First: between the two writes an entry stands in both files, never in neither.
-        let older_path = path.with_file_name(OLDER_FILE);
-        if older.is_empty() {
-            match fs::remove_file(&older_path) {
-                Err(error) if !fsio::is_missing(&error) => return Err(error),
-                _ => {}
-            }
-        } else {
-            let after: Vec<_> = shared.iter().map(|entry| &entry.original_path).collect();
-            let list = serde_json::json!({"version": 1, "after": after, "files": older});
-            fsio::write_atomic(&older_path, &serde_json::to_vec_pretty(&list)?)?;
+        let (shared, older) = (shared.to_vec(), older.to_vec());
+        let holds = |list: &[Entry], entry: &Entry| {
+            list.iter()
+                .any(|other| other.original_path == entry.original_path)
+        };
+        // Each entry is written where it goes before it leaves where it was, so a crash or a full disk
+        // between two writes leaves it in both files, never in neither.
+        let leaves_shared = older.iter().any(|entry| !holds(&self.older, entry));
+        let mut both: Vec<_> = self.older.clone();
+        both.retain(|entry| holds(&shared, entry));
+        let leaves_older = !both.is_empty();
+        if leaves_shared {
+            both.extend_from_slice(&older);
+            self.write_older(&path, &shared, both)?;
         }
-        fsio::write_atomic(path, &serde_json::to_vec_pretty(&self.data)?)
+        self.data["version"] = self.data["version"].as_u64().unwrap_or(1).into();
+        self.data["files"] = serde_json::to_value(&shared)?;
+        fsio::write_atomic(&path, &serde_json::to_vec_pretty(&self.data)?)?;
+        if leaves_older || !leaves_shared {
+            self.write_older(&path, &shared, older)?;
+        }
+        Ok(())
+    }
+
+    /// Writes the entries Electron never sees, with the times of the ones that stand before them.
+    fn write_older(&mut self, path: &Path, shared: &[Entry], older: Vec<Entry>) -> io::Result<()> {
+        let path = path.with_file_name(OLDER_FILE);
+        if older.is_empty() {
+            remove_list(&path)?;
+        } else {
+            let after: Vec<_> = shared.iter().map(|entry| entry.timestamp).collect();
+            let list = serde_json::json!({"version": 1, "after": after, "files": &older});
+            fsio::write_atomic(&path, &serde_json::to_vec_pretty(&list)?)?;
+        }
+        self.older = older;
+        Ok(())
     }
 
     /// An open moves the file to the front, keeping its stored view (`addRecentFile`).
@@ -982,6 +1035,247 @@ pub(super) mod tests {
         fs::write(&list, br#"{"version":1,"files":[]}"#).unwrap();
         assert!(Recent::load(Some(&dir), true).unwrap().entries().is_empty());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A list of `count` entries, "old 0.pdf" the newest, as this app leaves it in `dir`.
+    fn stored(dir: &Path, count: i64) -> Recent {
+        let files: Vec<Value> = (0..count)
+            .map(|i| {
+                serde_json::json!({"originalPath": dir.join(format!("old {i}.pdf")),
+                    "fileName": format!("old {i}.pdf"), "timestamp": 1000 - i, "fileSize": 1})
+            })
+            .collect();
+        let list = serde_json::json!({"version": 1, "files": files});
+        remove_list(&dir.join(OLDER_FILE)).unwrap();
+        fs::write(dir.join(FILE), list.to_string()).unwrap();
+        let mut recent = Recent::load(Some(dir), true).unwrap();
+        recent.save().unwrap();
+        recent
+    }
+
+    fn names(recent: &Recent) -> Vec<&str> {
+        let entries = recent.entries().iter();
+        entries.map(|entry| entry.file_name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_history_cleared_in_electron_stays_cleared_when_one_of_its_files_is_opened_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let recent = stored(dir.path(), 14);
+        assert!(dir.path().join(OLDER_FILE).exists());
+        // Electron clears, then opens the third file again: the same path, opened now.
+        let mut again = serde_json::to_value(&recent.entries()[2]).unwrap();
+        again["timestamp"] = now_ms().into();
+        let list = serde_json::json!({"version": 1, "files": [again]});
+        fs::write(dir.path().join(FILE), list.to_string()).unwrap();
+        for _ in 0..2 {
+            let back = Recent::load(Some(dir.path()), true).unwrap();
+            assert_eq!(names(&back), ["old 2.pdf"]);
+        }
+        assert!(!dir.path().join(OLDER_FILE).exists());
+    }
+
+    /// The body of `Recent::save` at 0d64dd46a6, whose builds wrote paths in `after`.
+    fn save_with_paths(path: &Path, data: &mut Value, entries: &[Entry]) {
+        data["version"] = data["version"].as_u64().unwrap_or(1).into();
+        let (shared, older) = entries.split_at(entries.len().min(SHARED_LIMIT));
+        data["files"] = serde_json::to_value(shared).unwrap();
+        let older_path = path.with_file_name(OLDER_FILE);
+        let after: Vec<_> = shared.iter().map(|entry| &entry.original_path).collect();
+        let list = serde_json::json!({"version": 1, "after": after, "files": older});
+        fsio::write_atomic(&older_path, &serde_json::to_vec_pretty(&list).unwrap()).unwrap();
+        fsio::write_atomic(path, &serde_json::to_vec_pretty(data).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_older_entries_a_build_wrote_after_paths_are_carried_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join(FILE);
+        let older = dir.path().join(OLDER_FILE);
+        let mut recent = stored(dir.path(), 60);
+        let expected: Vec<_> = (0..60).map(|i| format!("old {i}.pdf")).collect();
+        save_with_paths(&list, &mut recent.data, &recent.entries);
+        let written: Value = serde_json::from_slice(&fs::read(&older).unwrap()).unwrap();
+        assert!(written["after"][0].is_string());
+        let mut back = Recent::load(Some(dir.path()), true).unwrap();
+        assert_eq!(names(&back), expected);
+        back.save().unwrap();
+        let written: Value = serde_json::from_slice(&fs::read(&older).unwrap()).unwrap();
+        assert!(written["after"][0].is_i64());
+        let back = Recent::load(Some(dir.path()), true).unwrap();
+        assert_eq!(names(&back), expected);
+        // A history cleared since stays cleared.
+        save_with_paths(&list, &mut recent.data, &recent.entries);
+        fs::write(&list, br#"{"version":1,"files":[]}"#).unwrap();
+        let back = Recent::load(Some(dir.path()), true).unwrap();
+        assert!(back.entries().is_empty());
+        assert!(!older.exists());
+    }
+
+    #[test]
+    fn removing_files_in_electron_keeps_the_older_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        stored(dir.path(), 14);
+        let list = dir.path().join(FILE);
+        let mut data: Value = serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+        data["files"].as_array_mut().unwrap().drain(..9);
+        fs::write(&list, data.to_string()).unwrap();
+        let back = Recent::load(Some(dir.path()), true).unwrap();
+        assert_eq!(
+            names(&back),
+            [
+                "old 9.pdf",
+                "old 10.pdf",
+                "old 11.pdf",
+                "old 12.pdf",
+                "old 13.pdf"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_damaged_list_leaves_the_older_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        stored(dir.path(), 12);
+        fs::write(dir.path().join(FILE), b"{ broken json").unwrap();
+        let blocked = Recent::load(Some(dir.path()), false).unwrap();
+        assert!(blocked.load_failed());
+        assert!(dir.path().join(OLDER_FILE).exists());
+        for _ in 0..2 {
+            let back = Recent::load(Some(dir.path()), true).unwrap();
+            assert!(!back.load_failed());
+            assert_eq!(names(&back), ["old 10.pdf", "old 11.pdf"]);
+        }
+    }
+
+    #[test]
+    fn a_damaged_older_list_is_set_aside_and_the_shared_one_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        stored(dir.path(), 12);
+        fs::write(dir.path().join(OLDER_FILE), b"{ broken json").unwrap();
+        let back = Recent::load(Some(dir.path()), false).unwrap();
+        assert!(!back.load_failed());
+        assert_eq!(back.entries().len(), SHARED_LIMIT);
+        assert!(fs::read_dir(dir.path()).unwrap().any(|entry| {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            name.starts_with(OLDER_FILE) && name.ends_with(".corrupt")
+        }));
+    }
+
+    /// The disk takes no new version of one of the two files, as when it fills up or the app dies there.
+    #[test]
+    fn a_save_that_stops_between_its_files_loses_no_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let reopened = dir.path().join("old 10.pdf");
+        fs::write(&reopened, b"bytes").unwrap();
+        let removed = dir.path().join("old 3.pdf");
+        type Change = fn(&mut Recent, &Path) -> io::Result<bool>;
+        for (count, change, path) in [
+            (11, Recent::remove as Change, &removed),
+            (12, Recent::remove as Change, &removed),
+            (11, Recent::opened as Change, &reopened),
+            (14, Recent::opened as Change, &reopened),
+        ] {
+            for blocked in [FILE, OLDER_FILE] {
+                let mut recent = stored(dir.path(), count);
+                // A folder in its place: neither replaced by a file nor removed as one.
+                let file = dir.path().join(blocked);
+                let away = dir.path().join("away.json");
+                fs::rename(&file, &away).unwrap();
+                fs::create_dir(&file).unwrap();
+                fs::write(file.join("inside"), b"").unwrap();
+                assert!(change(&mut recent, path).is_err());
+                fs::remove_dir_all(&file).unwrap();
+                fs::rename(&away, &file).unwrap();
+                let back = Recent::load(Some(dir.path()), true).unwrap();
+                let back = names(&back);
+                for i in (0..count).filter(|i| *i != 3) {
+                    assert!(
+                        back.contains(&format!("old {i}.pdf").as_str()),
+                        "{count} {blocked}: lost {i} of {back:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_while_an_older_file_is_opened_keeps_every_entry_and_its_position() {
+        for index in SHARED_LIMIT..20 {
+            for blocked in [FILE, OLDER_FILE] {
+                let dir = tempfile::tempdir().unwrap();
+                let name = format!("old {index}.pdf");
+                let book = dir.path().join(&name);
+                fs::write(&book, b"bytes").unwrap();
+                let mut recent = stored(dir.path(), 20);
+                assert!(recent.remember(&book, view(index)).unwrap());
+                let file = dir.path().join(blocked);
+                let away = dir.path().join("away.json");
+                fs::rename(&file, &away).unwrap();
+                fs::create_dir(&file).unwrap();
+                fs::write(file.join("inside"), b"").unwrap();
+                assert!(recent.opened(&book).is_err());
+                fs::remove_dir_all(&file).unwrap();
+                fs::rename(&away, &file).unwrap();
+                let mut back = Recent::load(Some(dir.path()), true).unwrap();
+                for opened in [false, true] {
+                    if opened {
+                        back.opened(&book).unwrap();
+                        assert_eq!(names(&back)[0], name);
+                        back = Recent::load(Some(dir.path()), true).unwrap();
+                    }
+                    assert_eq!(back.entries().len(), 20, "{index} {blocked}");
+                    let left = Recent::view(back.entries(), &book).unwrap();
+                    assert_eq!(left.current_page, index, "{index} {blocked}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_older_list_that_cannot_be_read_is_never_replaced_or_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        stored(dir.path(), 14);
+        let older = dir.path().join(OLDER_FILE);
+        let shared = dir.path().join(FILE);
+        let before = [fs::read(&older).unwrap(), fs::read(&shared).unwrap()];
+        let book = dir.path().join("book.pdf");
+        fs::write(&book, b"bytes").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&older, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::read(&older).is_ok() {
+                return; // Root reads it all the same.
+            }
+        }
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            let mut options = fs::OpenOptions::new();
+            options.read(true).share_mode(0).open(&older).unwrap()
+        };
+        let mut blocked = Recent::load(Some(dir.path()), true).unwrap();
+        assert!(blocked.load_failed());
+        assert!(blocked.opened(&book).is_err());
+        assert!(blocked.clear().is_err());
+        assert!(blocked.reload().is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&older, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        #[cfg(windows)]
+        drop(held);
+        assert_eq!(
+            [fs::read(&older).unwrap(), fs::read(&shared).unwrap()],
+            before
+        );
+        blocked.reload().unwrap();
+        assert_eq!(blocked.entries().len(), 14);
+        assert!(blocked.opened(&book).unwrap());
+        let back = Recent::load(Some(dir.path()), true).unwrap();
+        assert_eq!(back.entries().len(), 15);
     }
 
     #[test]

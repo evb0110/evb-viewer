@@ -154,7 +154,8 @@ fn private(namespace: &Path) -> io::Result<()> {
 }
 
 /// The store format is already shared. Do not copy back, rename or run
-/// recovery on anything until the entire candidate has been inspected.
+/// recovery on anything until the entire candidate has been inspected. Only
+/// what an earlier start could not read returns to its place before that.
 /// A crash can leave a pending receipt, never authority to skip inspection.
 fn prepare_in(
     profile: &Path,
@@ -192,7 +193,11 @@ fn prepare_in(
         Err(error) if fsio::is_missing(&error) => None,
         Err(error) => return Err(error),
     };
-    let checked = inspection::inspect(&root)?;
+    let returned = left_out::take_back(&root);
+    let mut checked = inspection::inspect(&root);
+    if returned {
+        checked.settle_unclaimed();
+    }
     let free_bytes = free(profile)?.min(free(namespace)?);
     // Reserve room for a second set of the claimed checkpoints and
     // the two small atomic receipts. No document copies are required.
@@ -228,12 +233,7 @@ fn prepare_in(
         .is_none()
         .then_some(Activation { path, receipt });
     // The intent is on disk and everything was inspected, so records may move now.
-    let mut refused = checked.refused;
-    refused.extend(left_out::keep(
-        &root,
-        &checked.left_out,
-        &checked.unread_windows,
-    )?);
+    let refused = left_out::keep(&root, checked);
     Ok((root, refused, activation))
 }
 
