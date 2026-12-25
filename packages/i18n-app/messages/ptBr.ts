@@ -456,6 +456,7 @@ export default {
             noSource: 'Abra um PDF de origem antes de iniciar a limpeza.',
             allBlank: 'Não restam páginas. Desative “Pular páginas em branco”.',
             noIncludedPages: 'Inclua pelo menos uma página antes de iniciar a limpeza.',
+            loadingChoices: 'Carregando opções…',
             invalidMargins: 'As margens devem estar entre 0 e 25 mm.',
             unavailable: 'A limpeza de digitalização não está disponível neste sistema.',
             otherDocumentRunning: 'Outro documento está sendo limpo. Inicie este quando terminar.',

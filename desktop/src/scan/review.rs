@@ -655,6 +655,12 @@ impl Review {
         self.ran = None;
     }
 
+    /// Whether choices saved for this document may still arrive. A cleanup started now would not
+    /// know them. A failed load ends the wait.
+    pub fn loading(&self) -> bool {
+        self.load_state == LoadState::Loading || self.choices_due
+    }
+
     pub fn has_queued_run(&self) -> bool {
         self.queued_run.is_some()
     }

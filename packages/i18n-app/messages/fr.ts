@@ -452,6 +452,7 @@ export default {
             noSource: 'Ouvrez un PDF source avant de lancer le nettoyage.',
             allBlank: 'Il ne reste aucune page. Décochez « Ignorer les pages blanches ».',
             noIncludedPages: 'Incluez au moins une page avant de lancer le nettoyage.',
+            loadingChoices: 'Lecture des réglages…',
             invalidMargins: 'Les marges doivent être comprises entre 0 et 25 mm.',
             unavailable: 'Le nettoyage des scans n’est pas disponible sur ce système.',
             otherDocumentRunning: 'Un autre document est en cours de nettoyage. Lancez celui-ci une fois terminé.',

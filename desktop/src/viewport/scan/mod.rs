@@ -667,6 +667,12 @@ impl Viewer {
         self.pages().len().max(1) as u32
     }
 
+    /// Cleanup waits for the choices saved for this document.
+    fn scan_loading(&self, cx: &App) -> bool {
+        self.shared()
+            .is_some_and(|shared| shared.read(cx).scan.loading())
+    }
+
     fn scan_has_included_page(&self, cx: &App) -> bool {
         self.shared().is_some_and(|shared| {
             let options = &shared.read(cx).scan.options;
@@ -1086,7 +1092,8 @@ impl Viewer {
             .unwrap_or((None, None, false, None, None));
 
         let is_running = running.is_some() || queued;
-        let can_run = self.scan_has_included_page(cx);
+        let loading = self.scan_loading(cx);
+        let can_run = !loading && self.scan_has_included_page(cx);
         let back_label = strings.text("common.back").to_owned();
         let title_text = strings.text("scanCleanup.workspaceTitle").to_owned();
         let hover_bg = theme.hover;
@@ -1410,6 +1417,8 @@ impl Viewer {
                 .then(|| strings.text("scanCleanup.detectAll.failed").to_owned());
             let estimate = if can_run {
                 self.scan_output_estimate(cx)
+            } else if loading {
+                None
             } else {
                 Some(
                     strings
@@ -1531,7 +1540,13 @@ impl Viewer {
                     }))
                     .child(cancel_label)
             } else {
-                let run_label = strings.text("scanCleanup.cleanUp").to_owned();
+                let run_label = strings
+                    .text(if loading {
+                        "scanCleanup.runDisabled.loadingChoices"
+                    } else {
+                        "scanCleanup.cleanUp"
+                    })
+                    .to_owned();
                 let primary_hover = theme.primary.opacity(0.90);
                 div()
                     .id("scan-run-button")
@@ -2489,6 +2504,51 @@ mod tests {
                 assert!(viewer.scan_has_included_page(cx));
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn cleanup_buttons_wait_for_the_saved_choices_and_say_so(cx: &mut gpui::TestAppContext) {
+        use crate::scan::review::LoadState;
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-loading", cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.simulate_resize(size(px(1280.), px(2400.)));
+        cx.simulate_accessibility_activation();
+        for tab in [SettingsTab::Document, SettingsTab::Page] {
+            for (state, held) in [
+                (LoadState::Loading, true),
+                (LoadState::Loaded, false),
+                (LoadState::Loading, true),
+                (LoadState::Failed, false),
+            ] {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.scan.settings_tab = tab;
+                        viewer.scan.refused = None;
+                        viewer
+                            .shared()
+                            .unwrap()
+                            .clone()
+                            .update(cx, |document, _| document.scan.load_state = state);
+                        cx.notify();
+                    });
+                });
+                cx.refresh().unwrap();
+                cx.run_until_parked();
+                let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+                assert_eq!(tree.contains("Loading settings"), held, "{state:?}");
+                let id = if tab == SettingsTab::Document {
+                    "scan-cleanup"
+                } else {
+                    "scan-cleanuppage"
+                };
+                let button = cx.debug_bounds(id).unwrap();
+                cx.simulate_click(button.center(), gpui::Modifiers::none());
+                // The sample cannot be cleaned, so a press that gets through is refused.
+                let pressed = cx.read(|cx| view.read(cx).scan.refused.is_some());
+                assert_eq!(pressed, !held, "{id} {state:?}");
+            }
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
