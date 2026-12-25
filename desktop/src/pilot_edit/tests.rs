@@ -449,7 +449,7 @@ fn saved_changes_hide_their_object_and_new_ones_paint_over_it() {
     assert_eq!(edits.displays(None, &|_| true).count(), 0);
     let icons = |edits: &PilotEdit| {
         edits
-            .note_icons()
+            .note_icons_on(0)
             .map(|e| e.identity.id.clone())
             .collect::<Vec<_>>()
     };

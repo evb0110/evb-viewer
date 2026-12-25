@@ -40,16 +40,38 @@ impl Document {
             .retain(|(entity, saved)| entity.page_index + 1 != page || *saved > generation);
     }
 
-    /// The annotations the view draws itself, each once: the live history's, and those of a Save the
-    /// picture does not show yet.
-    pub(in crate::viewport) fn painted_annotations(&self) -> impl Iterator<Item = &Entity> {
-        self.edits.iter().flat_map(|edits| {
-            let kept = self.settling.kept.iter().map(|(entity, _)| entity);
+    /// The annotations of zero-based `page_index` the view draws itself, each once: the live history's,
+    /// and those of a Save the picture does not show yet.
+    pub(in crate::viewport) fn painted_on(&self, page_index: u32) -> impl Iterator<Item = &Entity> {
+        self.edits.iter().flat_map(move |edits| {
             edits
-                .note_icons()
-                .chain(kept.filter(|entity| unchanged(edits, entity)))
-                .chain(edits.overlays())
+                .note_icons_on(page_index)
+                .chain(
+                    self.kept(edits)
+                        .filter(move |entity| entity.page_index == page_index),
+                )
+                .chain(edits.overlays_on(page_index))
         })
+    }
+
+    /// The pictures the view draws itself, on every page: their pixels stay while the reader is elsewhere.
+    pub(in crate::viewport) fn painted_pictures(&self) -> impl Iterator<Item = &Entity> {
+        self.edits.iter().flat_map(|edits| {
+            self.kept(edits)
+                .filter(|entity| entity.kind == Kind::PlacedImage)
+                .chain(edits.changed_pictures())
+        })
+    }
+
+    /// The annotations of a Save the pages do not show yet, as far as nothing changed them since.
+    fn kept<'a>(&'a self, edits: &'a PilotEdit) -> impl Iterator<Item = &'a Entity> {
+        let kept = self.settling.kept.iter().map(|(entity, _)| entity);
+        kept.filter(|entity| unchanged(edits, entity))
+    }
+
+    #[cfg(test)]
+    pub(in crate::viewport) fn painted_annotations(&self) -> impl Iterator<Item = &Entity> {
+        (0..self.pages.len() as u32).flat_map(|page| self.painted_on(page))
     }
 }
 
@@ -182,6 +204,35 @@ mod tests {
             });
             (opened, gate)
         })
+    }
+
+    /// A book can hold thousands of annotations on the pages out of view.
+    #[gpui::test]
+    fn a_frame_and_a_pointer_move_read_only_their_pages(cx: &mut gpui::TestAppContext) {
+        use crate::pilot_edit::LIVE_WALKS;
+        let (dir, view, cx) = editable_tab("settling-pages", cx);
+        edit(&view, cx, |edits| {
+            edits
+                .ink(0, &[vec![[0.1, 0.1], [0.4, 0.2]]], "#ff0000", 3., 1.)
+                .unwrap();
+            edits
+                .ink(3, &[vec![[0.1, 0.1], [0.4, 0.2]]], "#ff0000", 3., 1.)
+                .unwrap();
+        });
+        draw(&view, cx);
+        LIVE_WALKS.set(0);
+        view.update(cx, |_, cx| cx.notify());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.read_with(cx, |viewer, _| {
+            let doc = viewer.document.as_ref().unwrap();
+            assert_eq!(viewer.painted_annotation_pages, [1]);
+            let on = |page| doc.painted_on(page).count();
+            assert_eq!([on(0), on(1), on(3)], [1, 0, 1]);
+            let page = doc.text.placement(1).unwrap().bounds;
+            assert!(doc.entity_at(page.origin + point(px(1.), px(1.))).is_none());
+        });
+        assert_eq!(LIVE_WALKS.get(), 0, "no walk over the whole book");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

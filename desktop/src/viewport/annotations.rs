@@ -248,8 +248,8 @@ impl Document {
         let (page_index, _) = self.marker_at(position)?;
         let pin_radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5;
         edits
-            .live()
-            .filter(|entity| entity.page_index == page_index && entity.kind == Kind::Note)
+            .on_page(page_index)
+            .filter(|entity| entity.kind == Kind::Note)
             .filter(|entity| {
                 self.note_pin_center(entity)
                     .is_some_and(|center| distance(position, center) <= pin_radius)
@@ -280,8 +280,7 @@ impl Document {
         let slop = self.annotation_slop(page_index as usize + 1);
         let pin_radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5;
         edits
-            .live()
-            .filter(|entity| entity.page_index == page_index)
+            .on_page(page_index)
             .filter(|entity| match entity.kind {
                 Kind::Note => self
                     .note_pin_center(entity)
@@ -1070,7 +1069,8 @@ impl Viewer {
             .as_ref()
             .map_or(&[][..], |s| s.ids.as_slice());
         let mut painted = Vec::new();
-        for entity in doc.painted_annotations() {
+        let shown = places.iter().map(|place| place.number);
+        for entity in shown.flat_map(|number| doc.painted_on(number as u32 - 1)) {
             if self.editor.editing_label() == Some(entity.identity.id.as_str())
                 || erasing.contains(&entity.identity.id)
             {
@@ -1106,7 +1106,8 @@ impl Viewer {
             .as_ref()
             .map_or(&[][..], |s| s.ids.as_slice());
         let mut painted = Vec::new();
-        for entity in doc.painted_annotations() {
+        let shown = doc.text.placed_pages();
+        for entity in shown.flat_map(|number| doc.painted_on(number as u32 - 1)) {
             if self.editor.editing_label() == Some(entity.identity.id.as_str())
                 || erasing.contains(&entity.identity.id)
                 || (carry.is_some() && self.editor.selected.contains(&entity.identity.id))

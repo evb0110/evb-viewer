@@ -40,13 +40,14 @@ fn compare(kind: &str, name: &str, steps: &[Value], actual: Vec<Value>, traces: 
     }
 }
 
+#[derive(Clone)]
 struct Named {
     name: String,
     undo: RefCell<VecDeque<Value>>,
     redo: RefCell<VecDeque<Value>>,
 }
 
-fn ledger_state<C>(ledger: &Ledger<C>) -> Map<String, Value> {
+fn ledger_state<C: Clone>(ledger: &Ledger<C>) -> Map<String, Value> {
     let mut state = Map::new();
     state.insert("canUndo".into(), ledger.can_undo().into());
     state.insert("canRedo".into(), ledger.can_redo().into());
@@ -295,6 +296,88 @@ fn indexed_import_preserves_parse_order_and_rolls_back_a_duplicate() {
         store.get("a").unwrap().identity.pdf_ref.as_deref(),
         Some("10 0 R")
     );
+}
+
+/// Each view holds a copy of the history, so an edit copies the store: only the annotation it changes may
+/// be made again, in a book that holds thousands.
+#[test]
+fn an_edit_shares_the_annotations_it_leaves_alone_with_the_copies_views_hold() {
+    let mut history = DocumentHistory::default();
+    let entities = (0..4).map(|index| on_page(&format!("a{index}"), index));
+    history
+        .read(entities.collect(), false, None, &[], false)
+        .unwrap();
+    let view = history.clone();
+    let patch = Map::from_iter([("contents".into(), json!("edited"))]);
+    history.update("a1", patch, 1).unwrap();
+    let shared = |id: &str| {
+        let (live, seen) = (history.annotations().get(id), view.annotations().get(id));
+        std::ptr::eq(live.unwrap(), seen.unwrap())
+    };
+    assert_eq!(
+        ["a0", "a1", "a2", "a3"].map(shared),
+        [true, false, true, true]
+    );
+    assert_eq!(contents_of(&view, "a1"), "a1");
+    assert_eq!(contents_of(&history, "a1"), "edited");
+}
+
+/// The annotations by page say what a walk over all of them says, after every kind of change.
+#[test]
+fn annotations_by_page_follow_every_change() {
+    fn check(history: &DocumentHistory, step: &str) {
+        let store = history.annotations();
+        let live = || store.list().filter(|entity| !entity.deleted);
+        for page in 0..4 {
+            let walked: Vec<&Entity> = live().filter(|entity| entity.page_index == page).collect();
+            assert_eq!(store.on_page(page).collect::<Vec<_>>(), walked, "{step}");
+        }
+        let walked: Vec<&Entity> = live()
+            .filter(|entity| entity.kind == Kind::PlacedImage)
+            .collect();
+        assert_eq!(store.pictures().collect::<Vec<_>>(), walked, "{step}");
+    }
+    let picture = |id: &str, page_index| Entity {
+        kind: Kind::PlacedImage,
+        ..on_page(id, page_index)
+    };
+    let mut history = DocumentHistory::default();
+    check(&history, "empty");
+    let read = vec![
+        on_page("a", 0),
+        picture("p", 2),
+        on_page("b", 0),
+        on_page("c", 1),
+    ];
+    history.read(read, false, None, &[], false).unwrap();
+    check(&history, "read");
+    let patch = Map::from_iter([("contents".into(), json!("edited"))]);
+    history.update("a", patch, 1).unwrap();
+    check(&history, "update");
+    history.delete("p", 2).unwrap();
+    assert_eq!(history.annotations().pictures().count(), 0);
+    check(&history, "delete");
+    history
+        .create(note(&json!({"id": "d", "contents": "new"}), false))
+        .unwrap();
+    assert_eq!(history.annotations().on_page(0).count(), 3);
+    check(&history, "create");
+    for step in ["undo create", "undo delete", "undo update"] {
+        assert!(history.undo());
+        check(&history, step);
+    }
+    assert!(history.redo() && history.redo());
+    check(&history, "redo");
+    let map = super::pages::PageMap::delete(3, &[0]).unwrap();
+    let after = vec![on_page("c", 0)];
+    history
+        .record_pages(2, map, after, Default::default(), None, &[])
+        .unwrap();
+    assert_eq!(history.annotations().on_page(0).count(), 1);
+    check(&history, "pages");
+    assert!(history.undo());
+    assert_eq!(history.annotations().on_page(0).count(), 2);
+    check(&history, "undo pages");
 }
 
 #[test]

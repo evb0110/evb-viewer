@@ -380,7 +380,7 @@ impl Viewer {
             return;
         };
         let painted = || {
-            doc.painted_annotations()
+            doc.painted_pictures()
                 .chain(
                     self.editor
                         .selected
@@ -388,11 +388,10 @@ impl Viewer {
                         .filter_map(|id| edits.get(id))
                         .filter(|entity| {
                             let page = entity.page_index as usize + 1;
-                            doc.text.placement(page).is_some()
+                            entity.kind == Kind::PlacedImage && doc.text.placement(page).is_some()
                         }),
                 )
                 .chain(&self.editor.image)
-                .filter(|entity| entity.kind == Kind::PlacedImage)
         };
         let mut pictures = doc.pictures.borrow_mut();
         self.retired_stand_ins.extend(pictures.retain(painted()));

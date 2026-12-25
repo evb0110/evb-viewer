@@ -268,17 +268,29 @@ struct PersistenceIdentity {
     pdf_ref: Option<String>,
 }
 
+/// The live annotations by page, in store order. A view asks for those of its pages in every frame and at
+/// every pointer move, and a book can hold thousands on the others.
+#[derive(Default)]
+struct LiveIndex {
+    pages: HashMap<u32, Vec<Arc<Entity>>>,
+    pictures: Vec<Arc<Entity>>,
+}
+
+/// Each view holds a copy of the store it paints, so the next edit copies the whole store: what an edit
+/// leaves alone is shared, not copied.
 #[derive(Clone, Default)]
 pub struct AnnotationStore {
     /// Store order: replacing an entity keeps its place, removing and adding it again moves it last.
-    order: Vec<String>,
-    entities: HashMap<String, Entity>,
-    saved: HashMap<String, SavedEntry>,
+    order: Arc<Vec<String>>,
+    entities: HashMap<String, Arc<Entity>>,
+    /// Made when first asked for, and dropped by every change of the live entities.
+    index: OnceLock<Arc<LiveIndex>>,
+    saved: Arc<HashMap<String, SavedEntry>>,
     /// Semantic comparison can serialize every entity. It is stable until
     /// either the live entities or the published baseline changes.
     changed: OnceLock<bool>,
     /// What the working bytes hold: a refused publication can put edits there that the saved file lacks.
-    working: HashMap<String, SavedEntry>,
+    working: Arc<HashMap<String, SavedEntry>>,
     frontiers: HashMap<u64, HashMap<String, SavedEntry>>,
     next_frontier: u64,
     /// Identities of entities a replay removed, so a redo of a saved creation restores the saved object.
@@ -296,9 +308,9 @@ pub struct AnnotationStore {
 /// what history retains are the document's, not a side's, and stay.
 #[derive(Clone, Default)]
 pub struct PageState {
-    order: Vec<String>,
-    entities: HashMap<String, Entity>,
-    working: HashMap<String, SavedEntry>,
+    order: Arc<Vec<String>>,
+    entities: HashMap<String, Arc<Entity>>,
+    working: Arc<HashMap<String, SavedEntry>>,
     removed: HashMap<String, PersistenceIdentity>,
     read_revision: Option<String>,
 }
@@ -487,11 +499,40 @@ fn differs(entity: Option<&Entity>, saved: Option<&SavedEntry>) -> bool {
 impl AnnotationStore {
     /// Every entity in store order, tombstones included.
     pub fn list(&self) -> impl Iterator<Item = &Entity> {
-        self.order.iter().map(|id| &self.entities[id])
+        self.order.iter().map(|id| &*self.entities[id])
     }
 
     pub fn get(&self, id: &str) -> Option<&Entity> {
-        self.entities.get(id)
+        self.entities.get(id).map(Arc::as_ref)
+    }
+
+    fn index(&self) -> &LiveIndex {
+        self.index.get_or_init(|| {
+            let mut index = LiveIndex::default();
+            for id in self.order.iter() {
+                let entity = &self.entities[id];
+                if entity.deleted {
+                    continue;
+                }
+                if entity.kind == Kind::PlacedImage {
+                    index.pictures.push(entity.clone());
+                }
+                let page = index.pages.entry(entity.page_index).or_default();
+                page.push(entity.clone());
+            }
+            Arc::new(index)
+        })
+    }
+
+    /// The live entities of zero-based `page_index`, in store order.
+    pub fn on_page(&self, page_index: u32) -> impl Iterator<Item = &Entity> {
+        let page = self.index().pages.get(&page_index);
+        page.into_iter().flatten().map(Arc::as_ref)
+    }
+
+    /// Every live picture, in store order.
+    pub fn pictures(&self) -> impl Iterator<Item = &Entity> {
+        self.index().pictures.iter().map(Arc::as_ref)
     }
 
     /// The entities whose revision the working bytes do not hold.
@@ -526,9 +567,15 @@ impl AnnotationStore {
     /// Whether the live annotations differ from what the saved file holds; tombstones hold nothing.
     pub fn has_changes_since_saved_baseline(&self) -> bool {
         *self.changed.get_or_init(|| {
-            self.entities
-                .iter()
-                .any(|(id, entity)| differs(Some(entity), self.saved.get(id)))
+            // After an edit an unsaved entity gives the answer, so those are compared first.
+            let differ = |unsaved: bool| {
+                self.entities
+                    .iter()
+                    .filter(|(_, entity)| entity.is_dirty() == unsaved)
+                    .any(|(id, entity)| differs(Some(entity), self.saved.get(id)))
+            };
+            differ(true)
+                || differ(false)
                 || self.saved.iter().any(|(id, saved)| {
                     !self.entities.contains_key(id) && differs(None, Some(saved))
                 })
@@ -537,16 +584,18 @@ impl AnnotationStore {
 
     fn set(&mut self, entity: Entity) {
         self.changed.take();
+        self.index.take();
         let id = entity.identity.id.clone();
-        if self.entities.insert(id.clone(), entity).is_none() {
-            self.order.push(id);
+        if self.entities.insert(id.clone(), Arc::new(entity)).is_none() {
+            Arc::make_mut(&mut self.order).push(id);
         }
     }
 
     fn remove(&mut self, id: &str) -> bool {
         if self.entities.remove(id).is_some() {
             self.changed.take();
-            self.order.retain(|other| other != id);
+            self.index.take();
+            Arc::make_mut(&mut self.order).retain(|other| other != id);
             true
         } else {
             false
@@ -555,9 +604,10 @@ impl AnnotationStore {
 
     fn set_saved(&mut self, id: &str, entry: Option<SavedEntry>) {
         self.changed.take();
+        let saved = Arc::make_mut(&mut self.saved);
         match entry {
-            Some(entry) => self.saved.insert(id.to_owned(), entry),
-            None => self.saved.remove(id),
+            Some(entry) => saved.insert(id.to_owned(), entry),
+            None => saved.remove(id),
         };
     }
 
@@ -594,7 +644,7 @@ impl AnnotationStore {
         let id = entity.id().to_owned();
         self.set(entity);
         if update_saved {
-            self.working.insert(id.clone(), entry.clone());
+            Arc::make_mut(&mut self.working).insert(id.clone(), entry.clone());
             if was_clean {
                 self.set_saved(&id, Some(entry));
                 self.adopt_current_as_saved();
@@ -613,12 +663,12 @@ impl AnnotationStore {
             self.set_saved(&id, Some(entry));
         }
         self.changed.take();
-        self.saved.retain(|id, _| self.entities.contains_key(id));
+        Arc::make_mut(&mut self.saved).retain(|id, _| self.entities.contains_key(id));
     }
 
     /// A deleted annotation still waiting for its Save comes back under its id, bound to its object.
     pub fn create(&mut self, mut entity: Entity) -> Result<AnnotationCommand, Error> {
-        let deleted = self.entities.get(entity.id()).cloned();
+        let deleted = self.get(entity.id()).cloned();
         if deleted.as_ref().is_some_and(|live| !live.deleted) {
             return Err(Error::Duplicate(entity.id().to_owned()));
         }
@@ -661,10 +711,7 @@ impl AnnotationStore {
     ) -> Result<AnnotationCommand, Error> {
         let mut changes = Vec::with_capacity(edits.len());
         for (id, patch, delete) in edits {
-            let before = self
-                .entities
-                .get(&id)
-                .ok_or_else(|| Error::Unknown(id.clone()))?;
+            let before = self.get(&id).ok_or_else(|| Error::Unknown(id.clone()))?;
             if before.deleted {
                 return Err(Error::Deleted(id));
             }
@@ -688,10 +735,7 @@ impl AnnotationStore {
         now: i64,
         edit: impl FnOnce(&mut Entity),
     ) -> Result<AnnotationCommand, Error> {
-        let before = self
-            .entities
-            .get(id)
-            .ok_or_else(|| Error::Unknown(id.to_owned()))?;
+        let before = self.get(id).ok_or_else(|| Error::Unknown(id.to_owned()))?;
         if before.deleted {
             return Err(Error::Deleted(id.to_owned()));
         }
@@ -711,7 +755,7 @@ impl AnnotationStore {
             .iter()
             .map(|change| Change {
                 id: change.id.clone(),
-                before: self.entities.get(&change.id).cloned(),
+                before: self.get(&change.id).cloned(),
                 after: change.after.clone(),
             })
             .collect();
@@ -735,7 +779,7 @@ impl AnnotationStore {
         let changes = ordered
             .into_iter()
             .map(|change| {
-                let live = self.entities.get(&change.id);
+                let live = self.get(&change.id);
                 Change {
                     id: change.id.clone(),
                     before: live.cloned(),
@@ -807,7 +851,7 @@ impl AnnotationStore {
         changes
             .into_iter()
             .map(|change| {
-                let live = self.entities.get(&change.id).cloned();
+                let live = self.get(&change.id).cloned();
                 let after = self.rebase(change.after, live.as_ref());
                 match &after {
                     Some(_) => {
@@ -901,8 +945,8 @@ impl AnnotationStore {
                 continue;
             }
             self.remove(&id);
-            self.saved.remove(&id);
-            self.working.remove(&id);
+            Arc::make_mut(&mut self.saved).remove(&id);
+            Arc::make_mut(&mut self.working).remove(&id);
             self.removed.remove(&id);
         }
     }
@@ -988,7 +1032,7 @@ impl AnnotationStore {
         let saved = self.frontiers.remove(&frontier.key).unwrap();
         let mut updates = Vec::new();
         for (id, revision) in &frontier.revisions {
-            let Some(entity) = self.entities.get(id) else {
+            let Some(entity) = self.get(id) else {
                 continue;
             };
             let pdf_ref = if saved.get(id).is_some_and(SavedEntry::deleted) {
@@ -999,25 +1043,25 @@ impl AnnotationStore {
                     .cloned()
                     .or_else(|| entity.identity.pdf_ref.clone())
             };
-            let after = Entity {
+            if entity.persisted_revision == *revision && entity.identity.pdf_ref == pdf_ref {
+                continue;
+            }
+            updates.push(Entity {
                 persisted_revision: *revision,
                 ..entity.clone().with_pdf_ref(pdf_ref)
-            };
-            updates.push(Change {
-                id: id.clone(),
-                before: Some(entity.clone()),
-                after: Some(after),
             });
         }
-        self.replace(updates);
+        for entity in updates {
+            self.set(entity);
+        }
         for (id, entry) in &saved {
-            self.working.insert(id.clone(), entry.clone());
+            Arc::make_mut(&mut self.working).insert(id.clone(), entry.clone());
         }
         if !preserve_saved_baseline {
             // The published file holds exactly this frontier. An entry for anything else, such as an
             // annotation a page operation's read replaced or dropped, describes bytes that are gone.
             self.changed.take();
-            self.saved.retain(|id, _| saved.contains_key(id));
+            Arc::make_mut(&mut self.saved).retain(|id, _| saved.contains_key(id));
             for (id, entry) in saved {
                 self.set_saved(&id, Some(entry));
             }
@@ -1061,11 +1105,11 @@ impl AnnotationStore {
                 deleted: false,
                 ..entity
             };
-            next.working.insert(id.clone(), entity.entry());
-            if next.entities.insert(id.clone(), entity).is_some() {
+            Arc::make_mut(&mut next.working).insert(id.clone(), entity.entry());
+            if next.entities.insert(id.clone(), Arc::new(entity)).is_some() {
                 return Err(Error::DuplicateParse(id));
             }
-            next.order.push(id);
+            Arc::make_mut(&mut next.order).push(id);
         }
         self.exchange(&mut next);
         self.read_whole_document = true;
@@ -1086,6 +1130,7 @@ impl AnnotationStore {
     /// Swaps the live state with `other`: one side of a file entry for the other.
     pub fn exchange(&mut self, other: &mut PageState) {
         self.changed.take();
+        self.index.take();
         std::mem::swap(&mut self.order, &mut other.order);
         std::mem::swap(&mut self.entities, &mut other.entities);
         std::mem::swap(&mut self.working, &mut other.working);
@@ -1129,7 +1174,7 @@ impl AnnotationStore {
         } else {
             HashMap::new()
         };
-        let scoped: Vec<String> = self.order.clone();
+        let scoped = self.order.clone();
         // Keep the parse order for insertion and use the index only for lookups.
         let mut indices = HashMap::with_capacity(parsed.len());
         let mut reconcile_buckets: Option<
@@ -1157,7 +1202,7 @@ impl AnnotationStore {
                     let buckets = reconcile_buckets.get_or_insert_with(|| {
                         let mut buckets: HashMap<super::semantic::ReconcileKey, BTreeSet<String>> =
                             HashMap::new();
-                        for id in &scoped {
+                        for id in scoped.iter() {
                             let current = &self.entities[id];
                             // A shape drawn while opening belongs to its own
                             // command, even if the PDF has the same geometry.
@@ -1216,7 +1261,7 @@ impl AnnotationStore {
             .map(|id| (id.clone(), None))
             .collect();
         let mut forgotten = BTreeSet::new();
-        for id in &scoped {
+        for id in scoped.iter() {
             let current = &self.entities[id];
             let parsed = parsed_of(id);
             let saved = self.saved.get(id).cloned();
@@ -1418,7 +1463,7 @@ impl AnnotationStore {
         for (id, entry) in next_saved {
             self.set_saved(&id, entry);
         }
-        self.working = working;
+        self.working = Arc::new(working);
         if preserve_saved_baseline {
             self.removed.clear();
         }

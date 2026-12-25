@@ -746,6 +746,11 @@ impl Layer {
         self.pages.get(&number).map(|page| page.placement)
     }
 
+    /// The one-based pages laid out now, in order.
+    pub fn placed_pages(&self) -> impl Iterator<Item = usize> {
+        self.pages.keys().copied()
+    }
+
     /// A window position in the PDF space of page `number`, even off the page.
     pub fn pdf_point_on(&self, number: usize, position: Point<Pixels>) -> Option<[f64; 2]> {
         Some(self.pages.get(&number)?.placement.pdf_point(position))

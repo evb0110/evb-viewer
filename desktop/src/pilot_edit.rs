@@ -94,7 +94,7 @@ fn modified_at() -> String {
 #[cfg(test)]
 thread_local! {
     /// Walks over the live annotations on this thread.
-    static LIVE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LIVE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn entity(kind: Kind, page_index: u32, author: Option<String>, fields: Value) -> Entity {
@@ -1825,9 +1825,22 @@ impl PilotEdit {
 
     /// Saved sticky notes the bytes hold unchanged. A note's writer gives it no appearance, and the view
     /// engine draws none for it, so the view draws its icon (pdf.js does in the predecessor).
-    pub fn note_icons(&self) -> impl Iterator<Item = &Entity> {
-        self.live()
+    pub fn note_icons_on(&self, page_index: u32) -> impl Iterator<Item = &Entity> {
+        self.on_page(page_index)
             .filter(|entity| entity.kind == Kind::Note && !entity.is_dirty())
+    }
+
+    /// The live annotations of zero-based `page_index`, in history order.
+    pub fn on_page(&self, page_index: u32) -> impl Iterator<Item = &Entity> {
+        self.history.annotations().on_page(page_index)
+    }
+
+    /// The live pictures the bytes do not hold as they are now: the view paints them itself.
+    pub fn changed_pictures(&self) -> impl Iterator<Item = &Entity> {
+        self.history
+            .annotations()
+            .pictures()
+            .filter(|entity| entity.is_dirty())
     }
 
     /// The live annotations the bytes hold.
@@ -1871,8 +1884,17 @@ impl PilotEdit {
     /// The pending annotations the view paints itself: every changed annotation but a FreeText note whose
     /// engine preview shows it. The engine's slice hides what they replace.
     pub fn overlays(&self) -> impl Iterator<Item = &Entity> {
-        self.pending()
-            .filter(|entity| entity.kind != Kind::TextBox || self.preview(entity).is_none())
+        self.live().filter(|entity| self.overlaid(entity))
+    }
+
+    /// The `overlays` of zero-based `page_index`.
+    pub fn overlays_on(&self, page_index: u32) -> impl Iterator<Item = &Entity> {
+        self.on_page(page_index)
+            .filter(|entity| self.overlaid(entity))
+    }
+
+    fn overlaid(&self, entity: &Entity) -> bool {
+        entity.is_dirty() && (entity.kind != Kind::TextBox || self.preview(entity).is_none())
     }
 
     /// Captures the source for this committed field value. Run the returned shaper on a worker.
