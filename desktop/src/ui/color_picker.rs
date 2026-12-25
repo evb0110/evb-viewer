@@ -1010,6 +1010,8 @@ mod tests {
     #[gpui::test]
     fn a_swatch_the_pointer_only_passes_is_not_chosen(cx: &mut TestAppContext) {
         let (host, cx, seen) = setup(Some("#3b82f6"), cx);
+        // The new window takes its size first, which forgets the pointer.
+        cx.run_until_parked();
         redraw(cx);
         let picker = cx.read(|cx| host.read(cx).picker.clone());
         let swatch = cx
