@@ -18,6 +18,7 @@ import Vue from '@vitejs/plugin-vue';
 import { vitestResolveAlias } from './scripts/vitestResolveAlias.ts';
 import { listNightlyElectronE2ELanes, listRequiredElectronE2ELanes } from './scripts/electron-e2e-lanes.mjs';
 import { resolveHostResourceBudget } from './scripts/lib/host-resource-budget.mjs';
+import { STAGED_WASM_TESTS, WITHOUT_STAGED_WASM_ENV } from './scripts/ci/staged-wasm-tests.mjs';
 import { selectUnitAppShardFiles, UNIT_APP_TEST_PATTERN } from './scripts/lib/unit-app-shards.mjs';
 
 const hostResourceBudget = resolveHostResourceBudget();
@@ -459,7 +460,11 @@ function createUnitTestProject(
         ? selectiveIsolationThreadsPool
         : (pool ?? (name.startsWith('unit-') ? ('threads' as const) : undefined));
     const effectiveIsolate = useSelectiveIsolation ? false : isolate;
-    const resolvedExclude = [...electronBundleStaticIntegrityTestFiles, ...exclude];
+    const resolvedExclude = [
+        ...electronBundleStaticIntegrityTestFiles,
+        ...(process.env[WITHOUT_STAGED_WASM_ENV] === '1' ? STAGED_WASM_TESTS : []),
+        ...exclude,
+    ];
     return {
         plugins: [...(vueComponents ? [Vue()] : []), ...(autoImport ? [createUnitAutoImportPlugin()] : [])],
         resolve: vitestResolveConfig,
