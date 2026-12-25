@@ -888,7 +888,8 @@ impl Viewer {
     ) {
         match written {
             Ok(path) => {
-                self.extracted_pages_saved(path, cx);
+                self.extracted_pages_saved(path.clone(), cx);
+                cx.emit(super::TabEvent::PagesExtracted(path));
                 if let Some((answer, payload)) = agent {
                     answer.send(Ok(payload));
                 }

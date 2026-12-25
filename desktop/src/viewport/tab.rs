@@ -328,6 +328,8 @@ pub enum TabEvent {
         path: Option<PathBuf>,
         view: Box<ViewState>,
     },
+    /// The PDF that Extract to New PDF wrote here opens in a new tab beside this one.
+    PagesExtracted(PathBuf),
     /// A recent file opens in a new tab and this one stays.
     OpenInNewTab(PathBuf),
     /// What became of files dropped on the page list, when not all of them went in.
