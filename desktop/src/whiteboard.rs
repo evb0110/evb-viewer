@@ -7,6 +7,7 @@
 //! current tab when empty), arms the draw tool, and auto-saves on close without
 //! prompting. A copy saved elsewhere (`Save As`) is an ordinary PDF.
 
+use crate::store::{fsio, replace};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -123,7 +124,30 @@ fn create_whiteboard_file_at(root: &Path, unix_secs: i64) -> io::Result<PathBuf>
     let directory = root.join(WHITEBOARD_DIRECTORY_NAME);
     fs::create_dir_all(&directory)?;
     let base_name = whiteboard_base_name_at(unix_secs);
-    let bytes = build_blank_pdf(1);
+    // A full disk or a crash must not leave half a PDF that looks like a board of the reader.
+    let staged = replace::sibling_temp(&directory.join("board"));
+    let created = write_blank(&staged)
+        .and_then(|()| publish_under_free_name(&staged, &directory, &base_name));
+    if created.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    created
+}
+
+fn write_blank(staged: &Path) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(staged)?;
+    file.write_all(&build_blank_pdf(1))?;
+    fsio::sync_file(&file)
+}
+
+fn publish_under_free_name(
+    staged: &Path,
+    directory: &Path,
+    base_name: &str,
+) -> io::Result<PathBuf> {
     for attempt in 1..=MAX_NAME_ATTEMPTS {
         let file_name = if attempt == 1 {
             format!("{base_name}.pdf")
@@ -131,10 +155,9 @@ fn create_whiteboard_file_at(root: &Path, unix_secs: i64) -> io::Result<PathBuf>
             format!("{base_name} ({attempt}).pdf")
         };
         let path = directory.join(file_name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                file.write_all(&bytes)?;
-                crate::store::fsio::sync_file(&file)?;
+        match fsio::move_to_missing(staged, &path, true) {
+            Ok(()) => {
+                fsio::sync_parent(&path);
                 return Ok(path);
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
