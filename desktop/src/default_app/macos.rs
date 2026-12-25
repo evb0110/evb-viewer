@@ -1,7 +1,8 @@
 //! macOS default-app queries, registration via NSWorkspace / UniformTypeIdentifiers,
 //! and LaunchServices cleanup of stale copies of the app.
 
-use super::{MakeDefaultOutcome, Status, run_command_with_timeout};
+use super::{MakeDefaultOutcome, Status};
+use crate::bounded_command;
 use crate::version::{Identity, product_name};
 use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
@@ -276,7 +277,7 @@ pub(super) fn unregister_other_copies() {
             }
             let mut cmd = Command::new(LSREGISTER);
             cmd.arg("-u").arg(&other);
-            match run_command_with_timeout(&mut cmd, LSREGISTER_TIMEOUT) {
+            match bounded_command::output(&mut cmd, LSREGISTER_TIMEOUT) {
                 Ok(out) if out.status.success() => {
                     crate::app_log::info(&format!(
                         "unregistered another copy of {}: {}",
