@@ -2179,6 +2179,11 @@ mod tests {
                     cx,
                 );
                 assert!(matches!(save, Some(Err(error)) if error.code == "busy"));
+                assert!(
+                    doc.importing_annotations(),
+                    "a Save starts the read it waits for"
+                );
+                doc.cancel_import(cx);
             });
         });
         cx.run_until_parked();

@@ -3185,6 +3185,8 @@ pub(super) mod tests {
                 doc.begin_save(crate::workspace::document::FailedSave::Save, &revision, Arc::from([PAGE]), cx),
                 Some(Err(error)) if error.code == "busy"
             ));
+            // The Save reads again. This test stays with a cancelled read.
+            doc.cancel_import(cx);
         });
         cx.run_until_parked();
         drop(shared);

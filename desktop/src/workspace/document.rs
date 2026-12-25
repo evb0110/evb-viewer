@@ -1105,13 +1105,17 @@ impl SharedDocument {
                 "Saving removes this PDF's password protection.",
             )));
         }
-        if self.importing.is_some()
-            || (self.inventory.is_some()
-                && self
-                    .edits
-                    .as_ref()
-                    .is_some_and(PilotEdit::needs_import_for_save))
-        {
+        let unread = self.importing.is_none()
+            && self.inventory.is_some()
+            && self
+                .edits
+                .as_ref()
+                .is_some_and(PilotEdit::needs_import_for_save);
+        if unread {
+            // The last read failed or was cancelled. Without a new one the answer below would stay for good.
+            self.import(cx);
+        }
+        if unread || self.importing.is_some() {
             return Some(Err(Error::new(
                 "busy",
                 "Finish reading the annotations before saving.",
