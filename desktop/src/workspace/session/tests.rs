@@ -7931,6 +7931,26 @@ fn a_start_that_took_over_next_says_so_once(cx: &mut gpui::TestAppContext) {
     assert!(cx.read(|cx| cx.global::<Session>().next_import.is_none()));
 }
 
+/// The same words as for an export of this app.
+#[gpui::test]
+fn a_start_says_what_became_of_the_exports_of_next(cx: &mut gpui::TestAppContext) {
+    let mut exports = crate::output::Recovered::default();
+    exports
+        .problems
+        .push(std::io::Error::other("no drive").into());
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        set_next_exports(exports, cx);
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("could not be put back yet"));
+}
+
 #[gpui::test]
 fn stable_import_startup_shows_single_toast_and_open_settings_button_opens_settings(
     cx: &mut gpui::TestAppContext,
