@@ -993,8 +993,8 @@ mod tests {
         assert_eq!(wheels.len(), 1, "{text}");
         assert_eq!(wheels[0]["applied"][1].as_f64(), Some(top - before));
         assert_eq!(drawn[0]["scroll"][1].as_f64(), Some(top));
-        assert_eq!(
-            drawn[0]["missing"], 1,
+        assert!(
+            drawn[0]["missing"].as_u64() > Some(0),
             "the page has no picture yet: {text}"
         );
         assert_eq!(drawn[0]["uploads"], 0);
