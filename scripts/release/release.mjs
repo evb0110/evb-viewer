@@ -18,7 +18,7 @@ import { assertNightlyAncestry } from './nightly-releases.mjs';
 
 /** @type {Set<'patch'|'minor'|'major'>} */
 const LEVELS = new Set(['patch', 'minor', 'major']);
-const USAGE = 'Usage: pnpm release -- [patch|minor|major] [--level patch|minor|major] [--skip-web] [--from-nightly] [--native] [--dry-run]';
+const USAGE = 'Usage: pnpm release -- [patch|minor|major] [--level patch|minor|major] [--skip-web] [--from-nightly] [--dry-run]';
 const RELEASE_WORKTREE_KEEP_CONTENT = [
     'owner: pnpm release',
     'reason: persistent release worktree with warm caches and secret symlinks (.env.yandex.local, .vercel)',
@@ -64,7 +64,6 @@ export function runInherited(command, args, options = {}) {
  *   skipWeb: boolean,
  *   fromNightly: boolean,
  *   dryRun: boolean,
- *   native?: true,
  * }}
  */
 export function parseReleaseArgs(argv) {
@@ -74,7 +73,6 @@ export function parseReleaseArgs(argv) {
     let skipWeb = false;
     let fromNightly = false;
     let dryRun = false;
-    let native = false;
 
     for (let index = 0; index < args.length; index += 1) {
         const arg = args[index];
@@ -87,10 +85,6 @@ export function parseReleaseArgs(argv) {
         }
         if (arg === '--from-nightly') {
             fromNightly = true;
-            continue;
-        }
-        if (arg === '--native') {
-            native = true;
             continue;
         }
         if (arg === '--dry-run') {
@@ -142,7 +136,6 @@ export function parseReleaseArgs(argv) {
         skipWeb,
         fromNightly,
         dryRun,
-        ...(native ? { native } : {}),
     };
 }
 
@@ -394,7 +387,6 @@ export async function runRelease(
             candidateSha: plan.candidateSha,
             version: plan.nextVersion,
             channel: 'stable',
-            ...(options.native ? { desktop: /** @type {const} */ ('native') } : {}),
         },
         { runCommand },
     );
