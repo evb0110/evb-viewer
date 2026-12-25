@@ -1471,6 +1471,7 @@ describe('changed-area classifier', () => {
                 SHARD_EXCLUDE: '${{ toJSON(matrix.exclude) }}',
                 SHARD_TARGETS: '${{ matrix.targets }}',
                 SHARD_CACHE_KEY: '${{ matrix.cache_key }}',
+                EVB_REQUIRE_OCR_MODELS: "${{ matrix.shard == 'engine' && '1' || '' }}",
             });
             expect(clippyStep.run).toContain('pkg_args+=(-p "$crate")');
             expect(testStep.run).toContain('pkg_args+=(-p "$crate")');

@@ -1460,7 +1460,7 @@ jobs:
           env-vars: EVB_WRAPPER_FILES_HASH EVB_CARGO_RUSTFLAGS EVB_CARGO_APPLE_RUSTFLAGS EVB_CARGO_WASM_RUSTFLAGS
           cache-all-crates: 'true'
           cache-directories: .tmp/cargo-wrapper-flags
-          save-if: 'false'
+          save-if: ${{ github.ref == 'refs/heads/main' && needs.changed_areas.outputs.desktop_focus != 'true' }}
 
       # Checks the receipt of a restored engine, and builds a missing one.
       - name: Verify or build the native tools
