@@ -20,7 +20,6 @@ const NOTE_MIN_WIDTH: f32 = 260.0;
 const NOTE_MIN_HEIGHT: f32 = 240.0;
 const NOTE_HEADER_ACTION_SIZE: f32 = 23.0;
 const NOTE_TEXTAREA_FONT_SIZE: f32 = 16.32;
-const NOTE_TEXTAREA_LINE_HEIGHT: f32 = 1.35 * NOTE_TEXTAREA_FONT_SIZE;
 
 #[derive(Clone, Copy)]
 struct ResizeGrab {
@@ -522,19 +521,22 @@ impl Viewer {
         let note_notice = note_notice_key.map(|key| active.strings.text(key).to_owned());
 
         let field_w = (frame.size.width - px(48.)).max(px(1.));
-        let header_est = 60.0;
-        let notice_est = if note_notice.is_some() { 22.0 } else { 0.0 };
-        let raw_field_h = (f32::from(frame.size.height) - header_est - notice_est - 16.)
-            .max(NOTE_TEXTAREA_LINE_HEIGHT);
-        let snapped_lines = (raw_field_h / NOTE_TEXTAREA_LINE_HEIGHT).floor().max(1.0);
-        let field_h = snapped_lines * NOTE_TEXTAREA_LINE_HEIGHT;
+        let scale = active.scale();
+        let font_size = NOTE_TEXTAREA_FONT_SIZE * scale;
+        let line_height = 1.35 * font_size;
+        let header_est = 60.0 * scale;
+        let notice_est = if note_notice.is_some() {
+            22.0 * scale
+        } else {
+            0.0
+        };
+        let raw_field_h =
+            (f32::from(frame.size.height) - header_est - notice_est - 16.).max(line_height);
+        let snapped_lines = (raw_field_h / line_height).floor().max(1.0);
+        let field_h = snapped_lines * line_height;
         draft.field.update(cx, |field, _| {
             field.set_note_width(frame.size.width);
-            field.set_label_layout(
-                size(field_w, px(field_h)),
-                NOTE_TEXTAREA_FONT_SIZE,
-                note_theme.text,
-            );
+            field.set_label_layout(size(field_w, px(field_h)), font_size, note_theme.text);
         });
         let field_focus = draft.field.focus_handle(cx);
 
@@ -1001,6 +1003,35 @@ mod tests {
                 card.right()
             );
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_text_of_an_open_note_follows_the_interface_size(cx: &mut gpui::TestAppContext) {
+        use crate::shell::settings::PreferenceEdit;
+        let (dir, view, cx) = editable_tab("note-text-size", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let page = viewer.document.as_ref().unwrap().pages[0];
+                let draft = NoteDraft::sticky(0, page, [120., 620.], "#f59e0b");
+                viewer.open_draft(draft, window, cx);
+            });
+        });
+        let mut line_height = |step: usize| {
+            cx.update(|window, cx| {
+                Settings::set_preference(PreferenceEdit::UiScale(step), cx);
+                window.refresh();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let draft = view.read(cx).editor.draft.as_ref().unwrap();
+                draft.field.read(cx).paragraph_line_height()
+            })
+        };
+        let (normal, large) = (line_height(2), line_height(4));
+        assert!((large / normal - 1.25).abs() < 0.01, "{normal} {large}");
         let _ = fs::remove_dir_all(dir);
     }
 
