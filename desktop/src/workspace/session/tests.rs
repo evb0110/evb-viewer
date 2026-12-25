@@ -12267,7 +12267,7 @@ fn a_moved_tab_keeps_the_file_it_could_not_open(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     let named = (Some(path.to_string_lossy().into_owned()), Some(7));
     let away = cx.read(|cx| workspaces(cx).into_iter().find(|w| *w != handle).unwrap());
-    assert_eq!(named_files(away, cx), [named.clone()]);
+    assert_eq!(named_files(away, cx), std::slice::from_ref(&named));
     let merge = |from: WorkspaceHandle, into: WorkspaceHandle, cx: &mut gpui::TestAppContext| {
         let window = into.window_id().as_u64();
         from.update(cx, |_, view, cx| {
