@@ -1,0 +1,33 @@
+desktop/src/default_app/mod.rs
+  s_7f1d0918a3dc49::t_2d54098e44ab93 2-3,211-214
+desktop/src/default_app/windows.rs
+  s_7f1d0918a3dc49::t_285b599c2aa52f 132
+  s_7f1d0918a3dc49::t_2d54098e44ab93 16,94-95,97-103,134,139-151,153-169,171-179,286,288,387-453,456,458,461-464,467-468,470
+  s_7f1d0918a3dc49::t_9fd3d8a04eef2b 117-131,133,135,214,244,248,260,287,289-385
+desktop/ARCHITECTURE.md
+  s_fb7e263c258a8e::t_bdd095babd9e8d 93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "1d1687d9cb570eb11f82307fa8a44a65bdac5aca",
+  "prompts": {},
+  "sessions": {
+    "s_7f1d0918a3dc49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "741de09b-8c9d-495a-bf12-20a4f696be5e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
