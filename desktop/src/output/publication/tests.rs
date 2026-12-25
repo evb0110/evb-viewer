@@ -1012,7 +1012,7 @@ fn a_hidden_file_that_the_reader_took_back_is_named_no_more() {
 #[test]
 fn a_hidden_file_that_was_changed_is_named_at_every_start() {
     let strings = crate::shell::catalog::Strings::default();
-    for bytes in [b"other's! ".as_slice(), b"another length"] {
+    for bytes in [b"third party".as_slice(), b"another length"] {
         for is_older in [false, true] {
             let (batch, files, folder) = abandoned();
             let file = &files[0];
