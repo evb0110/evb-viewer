@@ -1049,7 +1049,7 @@ impl Viewer {
             Tool::Note => doc.note_entity_at(position).is_some(),
             _ => doc
                 .entity_at_with_selection(position, &[])
-                .is_some_and(|entity| entity.kind == Kind::TextBox),
+                .is_some_and(|entity| entity.kind == crate::history::annotations::Kind::TextBox),
         }) {
             return false;
         }
