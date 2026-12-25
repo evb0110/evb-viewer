@@ -33,6 +33,13 @@ pub fn is_missing(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || is_name_refused(error)
 }
 
+/// What stands at `path` itself, a link not followed.
+pub fn entry(path: &Path) -> io::Result<fs::Metadata> {
+    #[cfg(test)]
+    super::drill::testing::takes_name(path)?;
+    fs::symlink_metadata(path)
+}
+
 /// The volume takes no such name (`ENAMETOOLONG`, or `ERROR_INVALID_NAME` for a long one on Windows).
 pub fn is_name_refused(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::InvalidFilename
@@ -254,6 +261,8 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
 /// rename, checks the target immediately before: it is what moved a replaced file aside, so a Save that got
 /// that far can finish or be undone.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
+    #[cfg(test)]
+    super::drill::testing::takes_name(target)?;
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {

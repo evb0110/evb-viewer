@@ -1235,6 +1235,67 @@ mod tests {
         serde_json::from_str(include_str!("kinds.parse.json")).unwrap()
     }
 
+    /// The writer takes a shape's numbers from 0 to 1 only, and a refused shape fails the whole Save.
+    #[test]
+    fn a_shape_pulled_or_moved_to_the_page_edge_is_written_on_the_page() {
+        let on_page = |value: &Value| (0. ..=1.).contains(&value.as_f64().unwrap());
+        let check = |entity: &Entity| {
+            let record = shape(entity).unwrap();
+            for key in ["x", "y"] {
+                assert!(on_page(&record[key]), "{record}");
+            }
+            for (start, size) in [("x", "width"), ("y", "height")] {
+                let (start, size) = (record[start].as_f64().unwrap(), record[size].as_f64());
+                // The writer's parser can miss each number by its last digit.
+                let end = start.next_up() + size.unwrap().next_up();
+                assert!(record["type"] == "line" || end <= 1., "{record}");
+            }
+            for key in ["x2", "y2"] {
+                assert!(record.get(key).is_none_or(on_page), "{record}");
+            }
+            let points = record.get("points").and_then(Value::as_array);
+            for point in points.into_iter().flatten() {
+                assert!(on_page(&point["x"]) && on_page(&point["y"]), "{record}");
+            }
+        };
+        let square = parsed()
+            .into_iter()
+            .find(|entry| entry["pdfSubtype"] == "Square")
+            .unwrap();
+        for line in [false, true] {
+            for step in 0..200 {
+                let (x, y) = (f64::from(step) * 0.0037, f64::from(step) * 0.0041);
+                let mut entry = square.clone();
+                for (key, value) in [("x", x), ("y", y), ("width", 0.13), ("height", 0.07)] {
+                    entry[key] = value.into();
+                }
+                if line {
+                    entry["type"] = "line".into();
+                    entry["pdfSubtype"] = "Line".into();
+                    entry["x2"] = (x + 0.13).into();
+                    entry["y2"] = (y + 0.07).into();
+                }
+                let mut entity = from_parse(&entry).unwrap();
+                entity.identity.pdf_ref = None;
+                for (handle, delta) in [([1., 1.], (1.1, 1.2)), ([-1., -1.], (-1.1, -1.2))] {
+                    let to = handles::Frame::of(&entity, page())
+                        .unwrap()
+                        .resize(handle, delta, false);
+                    let mut pulled = entity.clone();
+                    pulled.fields.extend(resized(&entity, to).unwrap());
+                    check(&pulled);
+                }
+                for delta in [(2., 2.), (-2., -2.)] {
+                    let mut at_edge = entity.clone();
+                    if let Some(patch) = moved(&entity, delta.0, delta.1) {
+                        at_edge.fields.extend(patch);
+                    }
+                    check(&at_edge);
+                }
+            }
+        }
+    }
+
     #[test]
     fn ink_batches_count_both_point_lists_and_keep_whole_strokes() {
         let mut ink = from_parse(&parsed()[3]).unwrap();

@@ -296,7 +296,7 @@ pub fn displaced_path(destination: &Path) -> PathBuf {
         .unwrap_or_default()
         .to_string_lossy();
     let displaced = destination.with_file_name(format!(".{name}.evb-replaced"));
-    if !fs::symlink_metadata(&displaced).is_err_and(|error| fsio::is_name_refused(&error)) {
+    if !fsio::entry(&displaced).is_err_and(|error| fsio::is_name_refused(&error)) {
         return displaced;
     }
     let digest = witness::hex(&Sha256::digest(name.as_bytes())[..8]);
@@ -337,7 +337,7 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
             format!(" (original {copy})")
         };
         let kept = target.with_file_name(name_with_suffix(&name, &suffix)?);
-        let taken = fs::symlink_metadata(&kept).is_ok();
+        let taken = fsio::entry(&kept).is_ok();
         if !taken || fsio::same_file(&kept, source) {
             if taken {
                 fsio::remove(source)?;

@@ -87,6 +87,7 @@ pub mod testing {
         static CLOCK_STANDS: Cell<bool> = const { Cell::new(false) };
         static READ: Cell<u64> = const { Cell::new(0) };
         static HAS_NO_IDS: Cell<bool> = const { Cell::new(false) };
+        static NAME_LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
         static LATER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     }
 
@@ -133,6 +134,19 @@ pub mod testing {
         HAS_NO_IDS.set(true);
     }
 
+    /// The volume takes no name of more bytes, as an encrypted home folder, until `clear`.
+    pub fn names_up_to(bytes: usize) {
+        NAME_LIMIT.set(bytes);
+    }
+
+    pub fn takes_name(path: &std::path::Path) -> io::Result<()> {
+        let name = path.file_name().unwrap_or_default();
+        if name.len() > NAME_LIMIT.get() {
+            return Err(io::ErrorKind::InvalidFilename.into());
+        }
+        Ok(())
+    }
+
     pub fn file_id(told: u64) -> u64 {
         if HAS_NO_IDS.get() { 0 } else { told }
     }
@@ -168,6 +182,7 @@ pub mod testing {
     pub fn clear() {
         CLOCK_STANDS.set(false);
         HAS_NO_IDS.set(false);
+        NAME_LIMIT.set(usize::MAX);
         LATER.set(Duration::ZERO);
         HOOKS.with(|hooks| hooks.borrow_mut().clear());
         SEEN.with(|seen| seen.borrow_mut().clear());

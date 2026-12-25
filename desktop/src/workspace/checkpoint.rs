@@ -1455,6 +1455,85 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// The drive went away in the middle of a Save, and the reader closed the document and discarded the
+    /// changes. Its record waits for the drive, to put the original back, but the work stays discarded.
+    #[test]
+    fn discarded_work_is_not_offered_while_or_after_the_drive_is_away() {
+        use crate::store::{
+            directory::{Change, DraftGuard, Init, Mutation, Name, SaveOptions},
+            drill::{Forced, testing as hooks},
+        };
+
+        let original = b"%PDF-1.7 original\n%%EOF\n";
+        for (drafted, comes_back) in [(false, true), (true, true), (true, false)] {
+            let root = crate::store::testing::scratch("discarded-away");
+            let store = Store::open(&root.join("store")).unwrap();
+            let checkpoints = Checkpoints::new(store.clone());
+            let drive = root.join("drive");
+            fs::create_dir_all(&drive).unwrap();
+            let book = drive.join("Book.pdf");
+            fs::write(&book, original).unwrap();
+            let mut doc = DocumentDirectory::create(
+                &store,
+                Name::File("Book.pdf"),
+                None,
+                Init::Destination(&book),
+            )
+            .unwrap();
+            let id = doc.id().to_owned();
+            doc.mutate(None, Mutation::new(Change::Append(b"\n% edit\n%%EOF\n")))
+                .unwrap();
+            for point in [
+                "s4-exchange",
+                "move-hard-link",
+                "move-exclusive-rename",
+                "move-plain-rename",
+            ] {
+                hooks::on(point, || Err(io::Error::other(Forced)));
+            }
+            let state = doc.state();
+            let saved = doc.save(SaveOptions {
+                expected: state.current.as_ref().map(|current| current.id),
+                byte_revision: Some(state.byte_revision),
+                ..SaveOptions::default()
+            });
+            hooks::clear();
+            assert!(saved.is_err());
+            assert!(!book.exists());
+            if drafted {
+                let expected = doc.state().current.map(|current| current.id);
+                doc.set_drafts(expected, Some(json!({"version": 1})), DraftGuard::default())
+                    .unwrap();
+            }
+            let away = root.join("away");
+            fs::rename(&drive, &away).unwrap();
+            assert!(doc.remove().is_err());
+
+            // Each start while the drive is away.
+            for _ in 0..2 {
+                assert_eq!(checkpoints.unshown(&BTreeSet::new()), []);
+                checkpoints.remove_leftovers();
+                assert!(root.join("store").join(DOCUMENTS_DIR).join(&id).exists());
+            }
+            if comes_back {
+                fs::rename(&away, &drive).unwrap();
+                assert_eq!(checkpoints.unshown(&BTreeSet::new()), []);
+                assert_eq!(fs::read(&book).unwrap(), original);
+                assert_eq!(fsio::list(&drive).unwrap(), ["Book.pdf"]);
+                assert!(!root.join("store").join(DOCUMENTS_DIR).join(&id).exists());
+            } else {
+                // Work made after all, by a version that does not know the mark, is offered.
+                let mut doc = DocumentDirectory::open(&store, &id).unwrap();
+                let expected = doc.state().current.map(|current| current.id);
+                doc.set_drafts(expected, Some(json!({"version": 1})), DraftGuard::default())
+                    .unwrap();
+                drop(doc);
+                assert_eq!(checkpoints.unshown(&BTreeSet::new()).len(), 1);
+            }
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     #[test]
     fn unadopted_save_as_then_clean_close_settles_without_reopening_tab() {
         use crate::store::{
