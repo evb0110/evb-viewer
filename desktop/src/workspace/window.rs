@@ -3510,11 +3510,16 @@ impl WorkspaceWindow {
         }
     }
 
-    fn restore_blocks_close(&self, cx: &App) -> bool {
+    /// Whether a restored tab that is still opening holds the close. A tab that only waits for its
+    /// file has nothing to lose, and that file may never answer. One with recovered work waits, as
+    /// does an update restart, which brings every tab back.
+    fn restore_blocks_close(&self, scope: Scope, cx: &App) -> bool {
         self.restoring.iter().any(|tab| {
-            self.tabs
-                .get(tab)
-                .is_some_and(|viewer| !viewer.read(cx).waiting_for_password())
+            self.tabs.get(tab).is_some_and(|viewer| {
+                let viewer = viewer.read(cx);
+                !viewer.waiting_for_password()
+                    && (scope == Scope::UpdateRestart || viewer.owner().is_some())
+            })
         })
     }
 
@@ -3568,7 +3573,10 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn restart_state(&self, cx: &App) -> crate::viewport::RestartState {
-        if self.restore_blocks_close(cx) || !self.incoming.is_empty() || !self.outgoing.is_empty() {
+        if self.restore_blocks_close(Scope::UpdateRestart, cx)
+            || !self.incoming.is_empty()
+            || !self.outgoing.is_empty()
+        {
             return crate::viewport::RestartState::Busy;
         }
         self.tabs
@@ -3733,7 +3741,10 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Decision {
-        if !self.outgoing.is_empty() || !self.incoming.is_empty() || self.restore_blocks_close(cx) {
+        if !self.outgoing.is_empty()
+            || !self.incoming.is_empty()
+            || self.restore_blocks_close(scope, cx)
+        {
             return Decision::Blocked;
         }
         let mut here: HashMap<u64, usize> = HashMap::new();
@@ -3769,6 +3780,10 @@ impl WorkspaceWindow {
 
     pub(super) fn finish_close(&mut self, cx: &mut Context<Self>) {
         self.subscriptions.clear();
+        // A tab still opening goes with its window. The start must not wait for it.
+        for tab in std::mem::take(&mut self.restoring) {
+            session::restored_tab(&tab, false, cx);
+        }
         for (_, viewer) in self.tabs.drain() {
             viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
         }
@@ -5859,6 +5874,38 @@ mod tests {
                 workspace.restart_state(cx),
                 crate::viewport::RestartState::Busy
             );
+            // Its file may never answer, and the tab has nothing to lose.
+            for (scope, decision) in [
+                (Scope::Window, Decision::Ready),
+                (Scope::Quit, Decision::Ready),
+                (Scope::UpdateRestart, Decision::Blocked),
+            ] {
+                assert_eq!(
+                    workspace.prepare_close(scope, &Confirmations::default(), window, cx),
+                    decision
+                );
+            }
+
+            // Recovered work has not reached its view yet, so the view cannot ask about it.
+            let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+            edits.set_unplaced();
+            let recovered =
+                super::super::document::recovered(path.clone(), edits, Default::default(), cx);
+            assert!(recovered.read(cx).dirty());
+            let seed = Seed::of(TabSeed {
+                path: Some(path.clone()),
+                shared: Some(recovered),
+                ..TabSeed::default()
+            });
+            let unsaved = workspace.add(seed, false, window, cx);
+            workspace.restoring.insert(unsaved.clone());
+            for scope in [Scope::Window, Scope::Quit, Scope::UpdateRestart] {
+                assert_eq!(
+                    workspace.prepare_close(scope, &Confirmations::default(), window, cx),
+                    Decision::Blocked
+                );
+            }
+            workspace.remove_tab(&unsaved, window, cx);
 
             workspace.close_tab("opening", window, cx);
             assert_eq!(

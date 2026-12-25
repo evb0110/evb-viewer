@@ -2329,7 +2329,7 @@ fn page_tree_pdf(count: usize, kids: &[&str], pages: &[(u32, &str)]) -> Vec<u8> 
 /// which pages it has.
 fn open_widths(name: &str, input: &[u8]) -> Vec<f64> {
     use crate::structure::{execute, Operation};
-    let table = |pdf: &[u8]| crate::read_page_geometry_table(pdf, pdf.len() as u64);
+    let table = |pdf: &[u8]| crate::read_page_geometry_table(pdf, pdf.len() as u64, false);
     let table = table(input).unwrap_or_else(|error| {
         let code = error.downcast_ref::<NativeError>().map(|error| error.code);
         assert_eq!(code, Some(NativeErrorCode::CorruptXref), "{name}: {error}");

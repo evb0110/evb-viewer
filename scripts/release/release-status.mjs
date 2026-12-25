@@ -6,28 +6,13 @@ import path from 'node:path';
 import { listWorkflowRuns } from './github-workflow-run.mjs';
 import { run } from './shared.mjs';
 import { androidAssetNames } from './androidReleaseArtifacts.mjs';
+import { builtDesktopApp, requiredDesktopFiles } from './desktopReleaseFiles.mjs';
 import { isReleaseTagForChannel } from './releaseTag.mjs';
 import { verifyMirrorObjects } from './verifyReleaseMirror.mjs';
 
 // The release workflow reads these public pins from repository variables; a local
 // status check fetches the same values so its mirror verdict matches CI's.
 const MIRROR_REPOSITORY_VARIABLES = ['EVB_ANDROID_TRUSTED_OTA_KEYS', 'EVB_ANDROID_SIGNING_CERT_SHA256'];
-
-/** @param {string} version */
-const REQUIRED_ASSETS = (version) => [
-    `EVB-Viewer-${version}-arm64.dmg`,
-    `EVB-Viewer-${version}-arm64.zip`,
-    'latest-mac.yml',
-    `EVB-Viewer-${version}-x64-setup.exe`,
-    `EVB-Viewer-${version}-arm64-setup.exe`,
-    'latest-win-x64.yml',
-    'latest-win-arm64.yml',
-    `EVB-Viewer-${version}-amd64.deb`,
-    `EVB-Viewer-${version}-arm64.deb`,
-    `EVB-Viewer-${version}-win-x64-provenance.json`,
-    `EVB-Viewer-${version}-win-arm64-provenance.json`,
-    'SHA256SUMS',
-];
 
 /** @typedef {(command: string, args: string[], options?: object) => string} TCommandRunner */
 /** @param {string} tag @param {{runCommand?: TCommandRunner, listWorkflowRunsFn?: typeof listWorkflowRuns, env?: NodeJS.ProcessEnv, verifyMirrorObjectsFn?: typeof verifyMirrorObjects}} [deps] */
@@ -47,7 +32,7 @@ export async function summarizeReleaseStatus(
     const assets = assetNames.filter((name) => typeof name === 'string').sort();
     const androidAssets = assets.filter((name) => /^EVB-Viewer-.+-android-/u.test(name));
     const requireAndroid = channel === 'nightly' || androidAssets.length > 0;
-    const required = REQUIRED_ASSETS(version);
+    const required = [...requiredDesktopFiles(version, builtDesktopApp(version, assets)), 'SHA256SUMS'];
     if (requireAndroid) {
         required.push(...Object.values(androidAssetNames(tag)));
     }
