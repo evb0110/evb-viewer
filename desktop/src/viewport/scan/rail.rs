@@ -11,7 +11,10 @@ use crate::{
         review::PageRunState,
         settings::{Options, OutputMode, PageLayout, PageOverride},
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl as _, Theme},
+    },
     tiles::{self, TileKey},
     ui::{self, TooltipExt as _, tokens},
 };
@@ -31,7 +34,7 @@ pub(super) const NARROW_PAGE_LIST: f32 = 128.;
 const SCAN_RAIL_INSET: f32 = 26.0;
 const SCAN_RAIL_TOP: f32 = 25.0;
 pub(super) const SCAN_RAIL_GAP: f32 = 14.0;
-pub(super) const SCAN_RAIL_LABEL_HEIGHT: f32 = 42.0;
+const SCAN_RAIL_LABEL_HEIGHT: f32 = 42.0;
 pub(super) const SCAN_RAIL_SCROLLBAR: f32 = 8.0;
 
 /// One mounted virtualized row in the scan-cleanup thumbnail rail (PR-S14).
@@ -90,6 +93,8 @@ pub(in crate::viewport) struct ScanRail {
     pub(super) followed_page: u32,
     pub(super) needs_review_only: bool,
     pub(super) origin: Point<Pixels>,
+    /// Room under a thumbnail for its number and status, at the interface size of the last layout.
+    pub(super) label_height: f32,
     pub(super) shown: Option<Bounds<Pixels>>,
     pub(in crate::viewport) items: Vec<ScanRailItem>,
     pub(super) wanted_visible: Vec<TileKey>,
@@ -109,14 +114,18 @@ pub(in crate::viewport) struct ScanRail {
 }
 
 impl ScanRail {
-    pub(super) fn row_total_height(thumb_height: f64) -> f64 {
-        thumb_height + f64::from(SCAN_RAIL_LABEL_HEIGHT)
+    pub(super) fn label_height_at(scale: f32) -> f32 {
+        (SCAN_RAIL_LABEL_HEIGHT * scale.max(1.0)).ceil()
+    }
+
+    pub(super) fn row_total_height(&self, thumb_height: f64) -> f64 {
+        thumb_height + f64::from(self.label_height)
     }
 
     pub(super) fn range_for_band(&self, min_y: f64, max_y: f64) -> std::ops::Range<usize> {
         let start = self
             .tops
-            .partition_point(|&(_, top, height)| top + Self::row_total_height(height) < min_y);
+            .partition_point(|&(_, top, height)| top + self.row_total_height(height) < min_y);
         let end = self.tops.partition_point(|&(_, top, _)| top <= max_y);
         start..end.max(start)
     }
@@ -367,6 +376,8 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> bool {
         self.scan.rail.shown = Some(bounds);
+        self.scan.rail.label_height =
+            ScanRail::label_height_at(cx.global::<Settings>().active.scale());
         let inner = f64::from(f32::from(bounds.size.width) - 2.0 * SCAN_RAIL_INSET).max(1.0);
         let options = self.scan_options(cx);
         let (displayed, flagged) = self.scan_rail_displayed(cx);
@@ -395,7 +406,7 @@ impl Viewer {
                     .iter()
                     .find(|&&(p, _, _)| p == self.scan.page)
                 {
-                    let row_h = ScanRail::row_total_height(thumb_h);
+                    let row_h = self.scan.rail.row_total_height(thumb_h);
                     let rel_top = top - scroll;
                     if rel_top < visible && rel_top + row_h > 0.0 {
                         return Some((page, rel_top, row_h));
@@ -405,10 +416,12 @@ impl Viewer {
                     .rail
                     .tops
                     .iter()
-                    .find(|&&(_, top, thumb_h)| top + ScanRail::row_total_height(thumb_h) > scroll)
+                    .find(|&&(_, top, thumb_h)| {
+                        top + self.scan.rail.row_total_height(thumb_h) > scroll
+                    })
                     .or_else(|| self.scan.rail.tops.last())
                     .map(|&(page, top, thumb_h)| {
-                        (page, top - scroll, ScanRail::row_total_height(thumb_h))
+                        (page, top - scroll, self.scan.rail.row_total_height(thumb_h))
                     })
             })
             .flatten();
@@ -430,10 +443,10 @@ impl Viewer {
                 })
                 .unwrap_or(inner);
             tops.push((page, y, thumb_h));
-            y += ScanRail::row_total_height(thumb_h) + f64::from(SCAN_RAIL_GAP);
+            y += self.scan.rail.row_total_height(thumb_h) + f64::from(SCAN_RAIL_GAP);
         }
         self.scan.rail.content_height = tops.last().map_or(0.0, |&(_, top, height)| {
-            top + ScanRail::row_total_height(height) + f64::from(SCAN_RAIL_TOP)
+            top + self.scan.rail.row_total_height(height) + f64::from(SCAN_RAIL_TOP)
         });
         let prev_quarter_px = self.scan.rail.inner_quarter_px;
         let max_w = thumbnails::MAX_THUMBNAIL_RASTER_PX.max(self.options.tile);
@@ -462,7 +475,7 @@ impl Viewer {
                 .iter()
                 .find(|&&(p, _, _)| p == anchor_page)
         {
-            let new_row_h = ScanRail::row_total_height(new_thumb_h);
+            let new_row_h = self.scan.rail.row_total_height(new_thumb_h);
             let adjusted_top =
                 thumbnails::adjust_resize_anchor_top(rel_top, old_row_h, new_row_h, visible);
             self.scan.rail.scroll = (new_top - adjusted_top) as f32;
@@ -481,7 +494,7 @@ impl Viewer {
                     visible,
                     content,
                     top,
-                    ScanRail::row_total_height(height),
+                    self.scan.rail.row_total_height(height),
                 )
             {
                 self.scan.rail.scroll = next_scroll as f32;
@@ -512,7 +525,7 @@ impl Viewer {
 
         for position in virtual_range {
             let (page, top, height) = self.scan.rail.tops[position];
-            let total_h = ScanRail::row_total_height(height);
+            let total_h = self.scan.rail.row_total_height(height);
             let is_visible = top + total_h >= scroll && top <= scroll + visible;
             let in_render_band = render_range.contains(&position);
             let extra_rot = options.page(page).rotation_degrees;
@@ -686,11 +699,7 @@ impl Viewer {
         let settings = &cx.global::<Settings>().active;
         let strings = settings.strings.clone();
         let scale = settings.scale();
-        let palette = if settings.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(settings.dark);
         let s = move |v: f32| px(v * scale);
 
         let (records, options, size_warnings, detecting, running) = self
@@ -746,6 +755,7 @@ impl Viewer {
             .justify_end()
             .min_w_0()
             .max_w_full()
+            .when(!show_needs_review, |el| el.flex_none())
             .gap(s(tokens::SPACE_SM));
         if show_needs_review {
             let (nr_bg, nr_fg) = needs_review_button_colors(theme, filtered);
@@ -777,21 +787,23 @@ impl Viewer {
                 .text_color(nr_fg)
                 .cursor_default()
                 .when(!busy, |el| {
-                    el.when(!filtered, |el| {
-                        el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
-                    })
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                        viewer.scan.rail.needs_review_only = !viewer.scan.rail.needs_review_only;
-                        viewer.scan.rail.followed_page = 0;
-                        viewer.record(json!({
-                            "event": "scan-rail-filter",
-                            "needsReviewOnly": viewer.scan.rail.needs_review_only
-                        }));
-                        cx.notify();
-                    }))
+                    el.keyboard_control(*theme)
+                        .when(!filtered, |el| {
+                            el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+                        })
+                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                            window.prevent_default()
+                        })
+                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                            viewer.scan.rail.needs_review_only =
+                                !viewer.scan.rail.needs_review_only;
+                            viewer.scan.rail.followed_page = 0;
+                            viewer.record(json!({
+                                "event": "scan-rail-filter",
+                                "needsReviewOnly": viewer.scan.rail.needs_review_only
+                            }));
+                            cx.notify();
+                        }))
                 })
                 .when(busy, |el| el.opacity(tokens::OPACITY_DISABLED))
                 .child(div().min_w_0().truncate().child(nr_lead));
@@ -826,7 +838,7 @@ impl Viewer {
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
+                    .when(show_needs_review, |row| row.flex_wrap())
                     .items_center()
                     .justify_between()
                     .gap_x(s(tokens::SPACE_SM))
@@ -838,14 +850,21 @@ impl Viewer {
                             .message(Voice::Quiet, count_aria)
                             .flex()
                             .items_center()
-                            .flex_none()
+                            .map(|row| {
+                                if show_needs_review {
+                                    row.flex_none()
+                                } else {
+                                    row.min_w_0()
+                                }
+                            })
                             .gap(s(tokens::SPACE_SM))
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(s(tokens::TEXT_SIZE_KICKER))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(theme.strong)
-                                    .whitespace_nowrap()
                                     .child(strings.text("sidebar.pages").to_owned()),
                             )
                             .child(
@@ -879,6 +898,7 @@ impl Viewer {
         // Built once the list has its bounds, so the rows are in the frame it changes in.
         let rows = move |viewer: &Viewer, cx: &mut Context<Viewer>| -> Vec<AnyElement> {
             let (theme, entity) = (&theme_copy, &row_entity);
+            let label_height = px(viewer.scan.rail.label_height);
             viewer
                 .scan
                 .rail
@@ -1141,7 +1161,7 @@ impl Viewer {
                         .left(at.x)
                         .top(at.y)
                         .w(item.bounds.size.width)
-                        .h(item.bounds.size.height + px(SCAN_RAIL_LABEL_HEIGHT))
+                        .h(item.bounds.size.height + label_height)
                         .flex()
                         .flex_col()
                         .map(crate::ui::navigation_cursor)
@@ -1175,6 +1195,7 @@ impl Viewer {
                                             .border_color(theme.error)
                                             .text_xs()
                                             .text_color(theme.error)
+                                            .keyboard_control(theme_copy)
                                             .cursor_default()
                                             .on_mouse_down(
                                                 MouseButton::Left,
@@ -1198,7 +1219,8 @@ impl Viewer {
                         .child(
                             div()
                                 .w_full()
-                                .h(px(SCAN_RAIL_LABEL_HEIGHT))
+                                .h(label_height)
+                                .debug_selector(move || format!("scan-row-label-{page}"))
                                 .pt_1()
                                 .flex()
                                 .flex_col()
@@ -1349,7 +1371,7 @@ impl Viewer {
                                             size(
                                                 item.bounds.size.width + px(12.0),
                                                 item.bounds.size.height
-                                                    + px(SCAN_RAIL_LABEL_HEIGHT + 8.0),
+                                                    + px(viewer.scan.rail.label_height + 8.0),
                                             ),
                                         );
                                         window.paint_quad(gpui::PaintQuad {

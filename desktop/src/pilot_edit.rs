@@ -9,15 +9,16 @@ use self::kinds::Target;
 use crate::{
     engine::{self, Error, Scratch},
     history::{
-        annotations::{Binding, Entity, Identity as EntityIdentity, Kind},
+        annotations::{Binding, Entity, Identity as EntityIdentity, Kind, MAX_KEPT_PICTURES},
         document::{DocumentHistory, PendingSave, Settled},
     },
+    jobs::Stop,
     layout::PageBox,
     store::{
         self, Store, StoreError,
         directory::{
-            Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, Name, SaveOptions,
-            SaveResult, Source,
+            Change, DocumentDirectory, DraftGuard, DraftResult, DraftsAfter, Init, Mutation, Name,
+            SaveOptions, SaveResult, Source,
         },
         kept_notices::{KeptCause, KeptOriginal},
         publication::{Destination, Expected},
@@ -36,13 +37,15 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub mod combine;
+pub mod combine_progress;
 mod generated;
 pub(crate) mod geometry;
 pub(crate) mod kinds;
+mod late_edits;
 mod ocr;
 pub mod optimize;
 mod original_labels;
@@ -143,6 +146,8 @@ pub struct Note {
 pub(crate) struct NoteEdits {
     pub added: Vec<Note>,
     pub removed: Vec<(usize, String)>,
+    /// The annotations that are no text boxes, which the view names in its language.
+    pub remarks: Vec<crate::selection::layer::Remark>,
 }
 
 /// The compact reference the view engine's edit slices name (`12R`, `12R1`).
@@ -192,11 +197,25 @@ struct Slot {
     on_earlier_version: bool,
     /// The destination does not hold the version the edits were made on: the views show the store's copy.
     replaced: AtomicBool,
+    /// The destination's bytes were compared and are another version's, or could not be read after a crash.
+    /// That it has the baseline's size, time and id then proves nothing until a comparison agrees.
+    disproved: AtomicBool,
     /// Whether a private copy was tried since the directory was made; one try is enough.
     copied: AtomicBool,
+    /// The file is a result in the old app's own folder that the store could not take over. The reader
+    /// never chose that place, so it is unsaved and only Save As writes it.
+    unplaced: AtomicBool,
 }
 
 impl Slot {
+    /// Keeps a copy of the stored draft, of which not everything came back, before an edit replaces it.
+    fn keep_draft_copy(&self) -> Result<(), String> {
+        let (Some(store), Some(directory)) = (&self.store, &*self.directory.lock().unwrap()) else {
+            return Ok(());
+        };
+        keep_draft_copy(store, directory)
+    }
+
     fn projection(&self, source: &Path) -> DocumentProjection {
         let slot = self.directory.lock().unwrap();
         self.projection_locked(source, &slot)
@@ -207,14 +226,16 @@ impl Slot {
         source: &Path,
         slot: &Option<DocumentDirectory>,
     ) -> DocumentProjection {
+        let unplaced = self.unplaced.load(Ordering::Relaxed);
         let Some(document) = slot.as_ref() else {
             return DocumentProjection {
                 destination: source.to_owned(),
                 published_destination: true,
-                version: self.fact.clone(),
                 directory: None,
-                requires_save_as: false,
+                requires_save_as: unplaced,
+                pages_missing: false,
                 working: None,
+                version: self.fact.clone(),
             };
         };
         let state = document.state();
@@ -225,16 +246,20 @@ impl Slot {
                 .destination
                 .map_or_else(|| source.to_owned(), PathBuf::from),
             published_destination,
-            version: state.baseline,
             directory: Some(state.id),
-            requires_save_as: !published_destination || state.protected_original.is_some(),
+            requires_save_as: unplaced
+                || !published_destination
+                || state.protected_original.is_some(),
+            pages_missing: document.snapshot().pages_missing(),
             working,
+            version: state.baseline,
         }
     }
 
     fn working_lease(&self, document: &DocumentDirectory) -> Option<store::lease::ReadLease> {
         (document.snapshot().destination.is_none()
             || document.snapshot().needs_publication()
+            || self.unplaced.load(Ordering::Relaxed)
             || self.replaced.load(Ordering::Relaxed))
         .then(|| document.lease_current())
         .flatten()
@@ -289,7 +314,7 @@ impl Slot {
 
     /// As `destination`, but the same size, date and file id do not settle it: the bytes are compared
     /// with the store's copy of that version, or with what is known of the opened ones. Without either
-    /// the metadata decides. Reads whole files: only for a worker.
+    /// the metadata decides, unless the bytes were found to differ before. Reads whole files: only for a worker.
     fn destination_by_content(
         &self,
         directory: &mut DocumentDirectory,
@@ -313,30 +338,42 @@ impl Slot {
                 revision.as_file().is_none()
                     && store::witness::same(revision.witness(), Some(&baseline))
             });
+        // Some systems do not even show the numbers of a file that cannot be read: it is not held.
+        let now = store::witness::path_fact(&path).ok().flatten();
         let held = holds(&path, &baseline);
         // The same bytes copied to a new file, or a volume that renumbers: the store refuses to replace a
         // file with another id, so the contents settle it now and the baseline follows.
-        let renumbered = held
-            && !store::witness::same(
-                store::witness::path_fact(&path)?.as_deref(),
-                Some(&baseline),
-            );
-        let by_content = by_content || renumbered;
-        let found = if held && (!by_content || self.changed_since_crash) {
+        let renumbered = held && !store::witness::same(now.as_deref(), Some(&baseline));
+        let differs = held && self.disproved.load(Ordering::Relaxed);
+        let found = if self.changed_since_crash {
+            if held {
+                Some(baseline)
+            } else {
+                store::witness::path_fact(&path)?
+            }
+        } else if differs && !by_content {
+            None
+        } else if held && !by_content && !renumbered {
             Some(baseline)
-        } else if self.changed_since_crash {
-            store::witness::path_fact(&path)?
         } else {
+            let by_content = by_content || renumbered;
             let same = match directory.baseline_copy() {
                 Some(copy) => holds_copy(&path, &copy),
                 None => match self.opened_content(directory).filter(|_| as_opened) {
                     Some(opened) if by_content => holds_content(&path, &opened),
+                    _ if differs => None,
                     _ if held && !(renumbered && as_opened) => Some(baseline.clone()),
                     _ => as_opened.then(|| self.unchanged(&path)).flatten(),
                 },
             };
             if let Some(fact) = same.as_ref().filter(|fact| **fact != baseline) {
                 directory.rebaseline(fact.clone()).map_err(store_error)?;
+            }
+            // A file that cannot be read now is not judged, and what was found before stays.
+            if same.is_some() || File::open(&path).is_ok() {
+                // Equal numbers and other bytes.
+                let disproved = same.is_none() && held && (differs || !renumbered);
+                self.disproved.store(disproved, Ordering::Relaxed);
             }
             same
         };
@@ -493,11 +530,11 @@ fn copy_version(
         target.write_all(&buffer[..read])?;
         unsynced += read;
         if unsynced >= SYNC_BYTES {
-            target.sync_data()?;
+            store::fsio::sync_file(&target)?;
             unsynced = 0;
         }
     }
-    target.sync_data()?;
+    store::fsio::sync_file(&target)?;
     Ok(same(&source))
 }
 
@@ -590,6 +627,7 @@ fn edits_fit(
                 .values()
                 .map(|note| note.annotation().page_index),
         )
+        .chain(recovered.late.iter().map(late_edits::LateEdit::page_index))
         .collect();
     // Bookmarks, labels and the opening page name pages of the whole document.
     if !recovered.metadata.is_empty() {
@@ -721,11 +759,13 @@ impl Shaped {
 pub(crate) struct DocumentProjection {
     pub destination: PathBuf,
     pub published_destination: bool,
-    /// The witness of the destination's bytes this document was opened from or last wrote.
-    pub version: Option<String>,
     pub directory: Option<String>,
     pub requires_save_as: bool,
+    /// The bytes come from a damaged destination and may lack pages it still holds.
+    pub pages_missing: bool,
     pub working: Option<store::lease::ReadLease>,
+    /// The version of the destination's file these edits were made on.
+    pub(crate) version: Option<String>,
 }
 
 #[derive(Clone)]
@@ -755,6 +795,8 @@ pub struct PilotEdit {
     paging: bool,
     /// How the change that made `bytes` current affected page order.
     moved: Option<(u64, PageChange)>,
+    /// Recovered work that waits for the read of the bytes.
+    late: Vec<late_edits::LateEdit>,
     /// The title a bookmark without one is written with, in the reader's language (M18).
     untitled: Arc<str>,
     /// Author name stamped on newly created annotations (`authorName`, W25).
@@ -800,9 +842,13 @@ pub struct SaveTicket {
     save_as_expected: Expected,
     pending: PendingSave,
     deletes: Vec<Removal>,
+    /// The saved pictures among them, which Undo can bring back.
+    pictures: Vec<SavedPicture>,
     written: Vec<Entity>,
     /// The metadata parts the working bytes lack (M18).
     metadata: serde_json::Map<String, Value>,
+    /// Recovered metadata this Save cannot write, and the edits' generation: the commit keeps it.
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: Arc<[PageBox]>,
     /// Repair PDF and Save (M18): the bytes are rebuilt and validated before they publish.
     repair: bool,
@@ -819,8 +865,24 @@ struct Removal {
     pdf_ref: Option<String>,
 }
 
+/// What a publication itself knows of the file it wrote. Another program can write the file right
+/// after it, so nothing here is read from the destination again.
+#[derive(Clone, Debug, Default)]
+pub struct Receipt {
+    /// The store's witness; empty where it gave none, which no file matches.
+    pub witness: String,
+    /// The SHA-256 of the published bytes.
+    pub sha256: Option<String>,
+}
+
+/// A picture only the file holds.
+struct SavedPicture {
+    id: String,
+    object: (u64, u64),
+}
+
 enum Outcome {
-    Published(Vec<Binding>),
+    Published(Vec<Binding>, Receipt),
     Working(Vec<Binding>),
     Unwritten,
 }
@@ -831,9 +893,38 @@ pub struct SaveDone {
     history_revision: Option<u64>,
     outcome: Outcome,
     result: Result<Saved, Error>,
+    /// The pixels of the deleted pictures, for Undo.
+    kept_pictures: Vec<(String, Arc<str>)>,
     /// What this save, or settling a prior interrupted publish, kept beside a destination, so the UI
     /// can persist and display kept-original notices (ED-24).
     pub kept_originals: Vec<KeptOriginal>,
+    /// The copy of changes that never came back, on the first Save since.
+    pub left_out: Option<PathBuf>,
+}
+
+/// Also marks the document, so that its next Save names the copy.
+fn keep_draft_copy(store: &Store, directory: &DocumentDirectory) -> Result<(), String> {
+    let Some(name) = directory.snapshot().drafts.as_deref() else {
+        return Ok(());
+    };
+    store::installed::left_out::keep_changes(
+        store.root(),
+        directory.id(),
+        name,
+        &directory.path(name),
+    )
+    .map(drop)
+    .map_err(|error| format!("the unsaved changes cannot be kept: {error}"))
+}
+
+impl SaveDone {
+    /// The receipt of the file this save published, if it published one.
+    pub fn take_receipt(&mut self) -> Option<Receipt> {
+        match &mut self.outcome {
+            Outcome::Published(_, receipt) => Some(std::mem::take(receipt)),
+            Outcome::Working(_) | Outcome::Unwritten => None,
+        }
+    }
 }
 
 /// A note being written that has not been added yet, kept with the drafts for a crash (P11).
@@ -1249,7 +1340,9 @@ impl PilotEdit {
                 changed_since_crash: false,
                 on_earlier_version: false,
                 replaced: Default::default(),
+                disproved: Default::default(),
                 copied: Default::default(),
+                unplaced: Default::default(),
                 opened: opened.map(Mutex::new),
                 originals: Default::default(),
                 store,
@@ -1265,6 +1358,7 @@ impl PilotEdit {
             bytes: 0,
             paging: false,
             moved: None,
+            late: Vec::new(),
             untitled: Arc::from("Untitled Bookmark"),
             author: None,
             #[cfg(test)]
@@ -1374,10 +1468,11 @@ impl PilotEdit {
         self.baseline == Baseline::Ready
     }
 
-    /// A generated document already holds its complete working bytes. It can
-    /// still be published if the reader failed, until we have edits to apply.
+    /// A generated document already holds its complete working bytes, and so does a result that waits for a
+    /// place. Each can still be published if the reader failed, until we have edits to apply.
     pub fn needs_import_for_save(&self) -> bool {
-        !self.ready() && (!self.unpublished || self.recovering_drafts() || self.history.pending())
+        let whole = self.unpublished || self.unplaced();
+        !self.ready() && (!whole || self.recovering_drafts() || self.history.pending())
     }
 
     pub fn recovering_drafts(&self) -> bool {
@@ -1418,6 +1513,7 @@ impl PilotEdit {
             .map_err(|error| Error::new("history", error))?;
         self.baseline = Baseline::Ready;
         self.content_kept();
+        self.apply_late_edits();
         Ok(())
     }
 
@@ -1468,9 +1564,14 @@ impl PilotEdit {
                         .inspect_err(|error| log::warn!("Could not name a touched file: {error}"))
                         .is_ok()
             }
+            Ok(Destination::Other) => {
+                *slot.disproved.get_mut() = true;
+                false
+            }
             Ok(_) => false,
             Err(error) => {
                 log::warn!("Could not compare a recovered document's file: {error}");
+                *slot.disproved.get_mut() = true;
                 false
             }
         };
@@ -1502,19 +1603,13 @@ impl PilotEdit {
         let mut notes = NoteDrafts::new();
         if let Some(drafts) = directory.drafts().map_err(|error| error.to_string())? {
             edits.baseline = Baseline::Recovering;
-            let recovered = if crate::version::product_name() == crate::version::NEXT_NAME
-                && drafts["annotationRecovery"]["payload"]["native"] == 1
-            {
-                recovery::legacy(&drafts, tab, &page)?
-            } else {
-                recovery::decode(
-                    &drafts,
-                    &directory.path(""),
-                    directory.snapshot(),
-                    tab,
-                    &page,
-                )?
-            };
+            let recovered = recovery::decode(
+                &drafts,
+                &directory.path(""),
+                directory.snapshot(),
+                tab,
+                &page,
+            )?;
             if edits.document.changed_since_crash
                 && !edits_fit(
                     directory.snapshot(),
@@ -1530,6 +1625,11 @@ impl PilotEdit {
             Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
             notes = recovered.notes;
+            edits.late = recovered.late;
+            // The next edit replaces the stored draft.
+            if recovered.unread {
+                keep_draft_copy(store, &directory)?;
+            }
         }
         Arc::make_mut(&mut edits.history).set_revision(history_revision(&directory));
         *edits.document.directory.lock().unwrap() = Some(directory);
@@ -1619,15 +1719,7 @@ impl PilotEdit {
     /// Whether a plain Save must ask for a new name: a protected signed original, or no destination.
     #[cfg(test)]
     pub fn needs_save_as(&self) -> bool {
-        self.document
-            .directory
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|document| {
-                let state = document.state();
-                state.destination.is_none() || state.protected_original.is_some()
-            })
+        self.projection().requires_save_as
     }
 
     pub fn generation(&self) -> u64 {
@@ -2142,11 +2234,11 @@ impl PilotEdit {
         prepared: PreparedImage,
         at: Option<[f64; 2]>,
     ) -> Entity {
-        let PreparedImage { raster, rotation } = prepared;
-        let (w, h) = (
-            raster["width"].as_f64().unwrap(),
-            raster["height"].as_f64().unwrap(),
-        );
+        let PreparedImage {
+            raster,
+            rotation,
+            size: [w, h],
+        } = prepared;
         let (_, pw, ph) =
             crate::layout::page_transform(page.view_box, page.user_unit, 1., page.rotation);
         // Points at 96 pixels to the inch. Fit the half-page limit to the turned
@@ -2305,7 +2397,17 @@ impl PilotEdit {
     }
 
     pub fn dirty(&self) -> bool {
-        self.unpublished || self.history.dirty()
+        self.unpublished || !self.late.is_empty() || self.unplaced() || self.history.dirty()
+    }
+
+    /// Whether the document waits in the old app's own folder for a place of its own.
+    pub fn unplaced(&self) -> bool {
+        self.document.unplaced.load(Ordering::Relaxed)
+    }
+
+    /// Keeps a result of the old app unsaved while the store has no copy of it.
+    pub fn set_unplaced(&self) {
+        self.document.unplaced.store(true, Ordering::Relaxed);
     }
 
     /// Live annotations the working bytes do not hold yet.
@@ -2352,7 +2454,11 @@ impl PilotEdit {
                 })
             })
             .collect();
-        NoteEdits { added, removed }
+        NoteEdits {
+            added,
+            removed,
+            remarks: Vec::new(),
+        }
     }
 
     /// Only the page that owns an annotation may receive its edit slice.
@@ -2604,8 +2710,8 @@ impl PilotEdit {
 
     /// Removes the document's directory when its last view closes: always after the reader discarded the
     /// unsaved work, otherwise only when the store holds nothing unsettled (an unacknowledged publish stays
-    /// for the next start to settle).
-    pub fn retire(&self, discarded: bool) -> Result<(), Error> {
+    /// for the next start to settle). Answers the versions an unfinished Save left beside their files.
+    pub fn retire(&self, discarded: bool) -> Result<Vec<KeptOriginal>, Error> {
         let mut slot = self.document.directory.lock().unwrap();
         if slot.as_ref().is_some_and(|document| {
             let manifest = document.snapshot();
@@ -2614,9 +2720,9 @@ impl PilotEdit {
         }) && let Some(document) = slot.take()
         {
             self.document.copied.store(false, Ordering::Relaxed);
-            document.remove().map_err(store_error)?;
+            return document.remove().map_err(store_error);
         }
-        Ok(())
+        Ok(Vec::new())
     }
 
     /// S1 for Save, or Save As to `save_as`, against the byte revision `revision` the view read, whose
@@ -2648,6 +2754,12 @@ impl PilotEdit {
                 "There are no pending edits to save",
             ));
         }
+        if save_as.is_none() && self.unplaced() {
+            return Err(Error::new(
+                "save-as",
+                "Choose a new file name to save a copy.",
+            ));
+        }
         let token = match self.document.directory.lock().unwrap().as_ref() {
             Some(document) => {
                 let state = document.state();
@@ -2667,6 +2779,16 @@ impl PilotEdit {
             .iter()
             .cloned()
             .partition(|entity| entity.deleted);
+        let pictures = deleted
+            .iter()
+            .filter(|entity| entity.image_data.is_none())
+            .filter_map(|entity| {
+                Some(SavedPicture {
+                    id: entity.identity.id.clone(),
+                    object: entity.saved_object()?,
+                })
+            })
+            .collect();
         let deletes = deleted
             .into_iter()
             .map(|entity| Removal {
@@ -2689,8 +2811,14 @@ impl PilotEdit {
             save_as_expected,
             pending,
             deletes,
+            pictures,
             written,
             metadata,
+            waiting: self
+                .history
+                .metadata()
+                .waiting()
+                .map(|parts| (parts.clone(), self.generation)),
             pages,
             repair,
             optimize_lossless,
@@ -2707,7 +2835,7 @@ impl PilotEdit {
     /// S5: records what the store did, on the history the document holds now.
     pub fn finish_save(&mut self, done: SaveDone) -> Result<Saved, Error> {
         let settled = match &done.outcome {
-            Outcome::Published(bindings) => Settled::Published(bindings),
+            Outcome::Published(bindings, _) => Settled::Published(bindings),
             Outcome::Working(bindings) => Settled::Working(bindings),
             Outcome::Unwritten => Settled::Unwritten,
         };
@@ -2718,8 +2846,14 @@ impl PilotEdit {
         if let Some(revision) = done.history_revision {
             history.set_revision(revision);
         }
+        if !matches!(done.outcome, Outcome::Unwritten) {
+            history.keep_pictures(done.kept_pictures);
+        }
         match done.outcome {
-            Outcome::Published(_) => self.unpublished = false,
+            Outcome::Published(..) => {
+                self.unpublished = false;
+                self.document.unplaced.store(false, Ordering::Relaxed);
+            }
             Outcome::Working(_) => self.unpublished = true,
             Outcome::Unwritten => {}
         }
@@ -2875,8 +3009,10 @@ impl SaveTicket {
             save_as_expected,
             pending,
             deletes,
+            pictures,
             written,
             metadata,
+            waiting,
             pages,
             repair,
             optimize_lossless,
@@ -2885,12 +3021,22 @@ impl SaveTicket {
         } = self;
         #[cfg(test)]
         if let Some(saved) = fake_publish {
+            let file = save_as.as_ref().unwrap_or(&source);
+            let receipt = Receipt {
+                witness: store::witness::path_fact(file)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                sha256: crate::preview_cache::hash_file(file).ok(),
+            };
             return SaveDone {
                 pending,
                 history_revision: None,
-                outcome: Outcome::Published(Vec::new()),
+                outcome: Outcome::Published(Vec::new(), receipt),
                 result: Ok(saved()),
+                kept_pictures: Vec::new(),
                 kept_originals: Vec::new(),
+                left_out: None,
             };
         }
         if let Some(path) = &save_as
@@ -2901,11 +3047,14 @@ impl SaveTicket {
                 history_revision: None,
                 outcome: Outcome::Unwritten,
                 result: Err(store_error(error)),
+                kept_pictures: Vec::new(),
                 kept_originals: Vec::new(),
+                left_out: None,
             };
         }
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
+        let mut kept_pictures = Vec::new();
         let (outcome, result, kept_originals) =
             match ensure_directory(&mut slot, &document, &source, &revision) {
                 Ok(directory) => publish(
@@ -2914,8 +3063,10 @@ impl SaveTicket {
                     save_as.as_deref(),
                     save_as_expected,
                     &deletes,
+                    (&pictures, &mut kept_pictures),
                     &written,
                     &metadata,
+                    waiting,
                     &pages,
                     repair,
                     optimize_lossless,
@@ -2936,17 +3087,97 @@ impl SaveTicket {
             }
         });
         let history_revision = match outcome {
-            Outcome::Published(_) | Outcome::Working(_) => slot.as_ref().map(history_revision),
+            Outcome::Published(..) | Outcome::Working(_) => slot.as_ref().map(history_revision),
             Outcome::Unwritten => None,
+        };
+        let left_out = match (&document.store, &*slot) {
+            (Some(store), Some(directory)) if result.is_ok() => {
+                store::installed::left_out::name_again(store.root(), directory.id()).unwrap_or_else(
+                    |error| {
+                        log::warn!("Cannot name the copy of unsaved changes: {error}");
+                        None
+                    },
+                )
+            }
+            _ => None,
         };
         SaveDone {
             pending,
             history_revision,
             outcome,
             result,
+            kept_pictures,
             kept_originals,
+            left_out,
         }
     }
+}
+
+/// How long one Save reads the pictures it deletes.
+const MAX_KEEPING: Duration = Duration::from_secs(10);
+
+/// Reads the pictures a Save is about to delete from `input`, each whole or not at all: Undo may have to
+/// write the copy in its place. One that cannot be read does not stop the Save: Undo restores it from
+/// its image object, and a Save into a file without that object names it (`lost_picture`).
+fn keep_pictures(input: &Path, pictures: &[SavedPicture]) -> Vec<(String, Arc<str>)> {
+    if pictures.is_empty() {
+        return Vec::new();
+    }
+    let started = Instant::now();
+    let mut kept: Vec<(String, Arc<str>)> = Vec::new();
+    let read = |picture: &SavedPicture| -> Result<Arc<str>, Error> {
+        let (object, generation) = picture.object;
+        let job = json!({"kind": "pdf-operation", "options": {"operation": "placedImageSource",
+            "payload": {"objectNumber": object, "generationNumber": generation}}});
+        let scratch = Scratch::create()?;
+        let source = engine::run(&[input], &scratch, job)?
+            .output
+            .ok_or_else(|| Error::new("protocol", "No picture was produced"))?;
+        let bytes = std::fs::read(source)?;
+        // Read back now: a copy a later Save would refuse is not kept.
+        stored_raster(&bytes)?;
+        Ok(base64::engine::general_purpose::STANDARD
+            .encode(bytes)
+            .into())
+    };
+    for picture in pictures {
+        if started.elapsed() > MAX_KEEPING
+            || kept.iter().map(|(_, copy)| copy.len()).sum::<usize>() > MAX_KEPT_PICTURES
+        {
+            log::warn!(
+                "Undo keeps {} of {} deleted pictures",
+                kept.len(),
+                pictures.len()
+            );
+            break;
+        }
+        match read(picture) {
+            Ok(copy) => kept.push((picture.id.clone(), copy)),
+            Err(error) => log::warn!(
+                "deleted picture not kept: [{}] {}",
+                error.code,
+                error.message
+            ),
+        }
+    }
+    kept
+}
+
+/// The record of a picture that was in the file, from its bytes. A PDF does not heed the EXIF
+/// orientation of a JPEG, so this does not either.
+fn stored_raster(bytes: &[u8]) -> Result<Value, Error> {
+    let refuse = |error: image::ImageError| Error::new("image", error);
+    let format = image::guess_format(bytes).map_err(refuse)?;
+    let (width, height) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .map_err(refuse)?;
+    if bytes.len() > MAX_RASTER {
+        return Err(Error::new(
+            "image",
+            "The picture is too large to place again",
+        ));
+    }
+    Ok(raster_record(bytes, format.to_mime_type(), width, height))
 }
 
 /// Default minimum PDF byte size for automatic Save As lossless optimization
@@ -3043,6 +3274,26 @@ fn try_optimize_save_as(
     Some((scratch, candidate))
 }
 
+/// The repaired bytes of a Save may lack pages the destination still holds: from now on it stays as it
+/// is. A plain Save ends here; the store refuses a Save As that names the same file.
+fn keep_incomplete_original(
+    document: &mut DocumentDirectory,
+    save_as: Option<&Path>,
+) -> Result<(), Error> {
+    if let Some(destination) = document.state().destination {
+        document
+            .protect_incomplete_original(Path::new(&destination))
+            .map_err(store_error)?;
+    }
+    if save_as.is_none() {
+        return Err(Error::new(
+            "save-as",
+            "Choose a new file name to save a copy.",
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
@@ -3050,8 +3301,10 @@ fn publish(
     save_as: Option<&Path>,
     save_as_expected: Expected,
     deletes: &[Removal],
+    (pictures, kept_pictures): (&[SavedPicture], &mut Vec<(String, Arc<str>)>),
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: &[PageBox],
     repair: bool,
     optimize_lossless: bool,
@@ -3071,13 +3324,15 @@ fn publish(
     let state = document.state();
     let expected = state.current.as_ref().map(|current| current.id);
     let input = base.path.clone();
+    // Before the bytes lose them.
+    *kept_pictures = keep_pictures(&input, pictures);
     // After a refused publication the working revision already holds every edit: publish it as it is.
     let mut rebuilt = None;
     let output = if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         // The store would read the destination, which no longer holds the opened bytes.
         matches!(base.kept, Kept::Opened(_)).then(|| (None, input.clone(), Vec::new()))
     } else {
-        match write(&input, deletes, written, metadata, pages, Some(slot)) {
+        match write(&input, deletes, written, metadata, pages, Some(slot), None) {
             Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
             // Bytes that open but take no appended revision (a terminal startxref past where a strict
             // reader looks, `normalizePdfAppendBase`): the edits go on the repaired copy, as the open of a
@@ -3103,7 +3358,20 @@ fn publish(
                     Ok(repaired) => repaired,
                     Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
                 };
-                let written = write(&repaired.1, deletes, written, metadata, pages, Some(slot));
+                if repaired.pages_missing
+                    && let Err(error) = keep_incomplete_original(document, save_as)
+                {
+                    return (Outcome::Unwritten, Err(error), Vec::new());
+                }
+                let written = write(
+                    &repaired.path,
+                    deletes,
+                    written,
+                    metadata,
+                    pages,
+                    Some(slot),
+                    None,
+                );
                 rebuilt = Some(repaired);
                 match written {
                     Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
@@ -3125,7 +3393,14 @@ fn publish(
             Some(pages.len()),
             &|| false,
         ) {
-            Ok((scratch, repaired)) => (Some(scratch), Some(repaired)),
+            Ok(repaired) => {
+                if repaired.pages_missing
+                    && let Err(error) = keep_incomplete_original(document, save_as)
+                {
+                    return (Outcome::Unwritten, Err(error), Vec::new());
+                }
+                (Some(repaired.scratch), Some(repaired.path))
+            }
             Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
         }
     } else {
@@ -3152,11 +3427,21 @@ fn publish(
     let target_destination = save_as
         .map(Path::to_path_buf)
         .or_else(|| state.destination.as_ref().map(PathBuf::from));
+    let next = document.snapshot().next;
+    let drafts = waiting.map_or(DraftsAfter::Clear, |(parts, generation)| {
+        DraftsAfter::Replace(recovery::encode_waiting(
+            parts,
+            generation,
+            document.id(),
+            next,
+        ))
+    });
     let saved = document.save(SaveOptions {
         expected,
         byte_revision: Some(state.byte_revision),
-        commit: output.as_deref().map(|output| {
-            Mutation::new(Change::Rewrite {
+        commit: output.as_deref().map(|output| Mutation {
+            drafts,
+            ..Mutation::new(Change::Rewrite {
                 source: Source::Path(output),
                 imported: false,
                 open_only: false,
@@ -3179,6 +3464,8 @@ fn publish(
     };
     match saved {
         Ok(SaveResult::Saved {
+            revision,
+            sha256,
             kept_original,
             lost_rights,
             acknowledgment_error,
@@ -3193,7 +3480,15 @@ fn publish(
                 ));
             }
             (
-                Outcome::Published(bindings),
+                Outcome::Published(
+                    bindings,
+                    Receipt {
+                        witness: revision
+                            .and_then(|revision| revision.witness)
+                            .unwrap_or_default(),
+                        sha256,
+                    },
+                ),
                 // The window also shows `kept_originals`, so that notice is not lost.
                 Ok(match (kept_original, acknowledgment_error) {
                     _ if lost_rights => Saved::LostRights,
@@ -3245,7 +3540,7 @@ fn publish(
         ),
         Err(StoreError::Publication(failure)) if failure.external_write_committed == Some(true) => {
             (
-                Outcome::Published(bindings),
+                Outcome::Published(bindings, Receipt::default()),
                 Ok(if save_as.is_some() {
                     Saved::Unadopted
                 } else {
@@ -3266,7 +3561,22 @@ fn publish(
     }
 }
 
-/// The engine writes the frozen edits onto `input`; the result lives in the returned scratch.
+/// Runs one engine job of a write. A copy for output can be stopped, a Save cannot.
+fn run_engine(
+    inputs: &[&Path],
+    scratch: &Scratch,
+    job: Value,
+    stop: Option<&Stop>,
+) -> Result<engine::Outcome, Error> {
+    match stop {
+        Some(stop) => engine::run_cancellable(inputs, scratch, job, &|| stop.stopped(), |_, _| ()),
+        None => engine::run(inputs, scratch, job),
+    }
+}
+
+/// The engine writes the frozen edits onto `input`; the result lives in the returned scratch. A picture
+/// Undo brought back goes to its image object in the file, which an optimized or repaired file has lost:
+/// then its own copy is written. Without a copy the refusal names the picture.
 fn write(
     input: &Path,
     deletes: &[Removal],
@@ -3274,8 +3584,114 @@ fn write(
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
     slot: Option<&Slot>,
+    stop: Option<&Stop>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
-    let targets = resolve_targets(input, deletes)?;
+    let stopped = || stop.is_some_and(Stop::stopped);
+    write_all(input, deletes, written, metadata, pages, slot, stop).or_else(|error| {
+        // A stopped copy says nothing about its pictures.
+        if stopped() {
+            return Err(error);
+        }
+        let error = match with_own_pictures(written) {
+            Some(copies) => match write_all(input, deletes, &copies, metadata, pages, slot, stop) {
+                Ok(saved) => return Ok(saved),
+                Err(cancelled) if stopped() => return Err(cancelled),
+                Err(_) => error,
+            },
+            None => error,
+        };
+        Err(lost_picture(input, written, pages, &error, stop).unwrap_or(error))
+    })
+}
+
+/// Whether Undo brought this picture back after a Save had deleted it.
+fn is_restored_picture(entity: &Entity) -> bool {
+    entity.kind == Kind::PlacedImage
+        && entity.identity.pdf_ref.is_none()
+        && entity.saved_object().is_some()
+}
+
+/// The first restored picture that is neither in the file nor kept. The engine's refusal does not say
+/// which one it means, and a full disk refuses too: the file must take another picture in its place.
+fn lost_picture(
+    input: &Path,
+    written: &[Entity],
+    pages: &[PageBox],
+    refusal: &Error,
+    stop: Option<&Stop>,
+) -> Option<Error> {
+    let takes = |picture: &Entity| {
+        let alone = std::slice::from_ref(picture);
+        let metadata = serde_json::Map::new();
+        write_all(input, &[], alone, &metadata, pages, None, stop).is_ok()
+    };
+    let lost = written.iter().find(|entity| {
+        if !is_restored_picture(entity) || entity.image_data.is_some() || takes(entity) {
+            return false;
+        }
+        let mut pixel = std::io::Cursor::new(Vec::new());
+        let drawn = image::RgbaImage::new(1, 1).write_to(&mut pixel, image::ImageFormat::Png);
+        let mut other = (*entity).clone();
+        other.fields.insert(
+            "image".into(),
+            raster_record(pixel.get_ref(), "image/png", 1, 1),
+        );
+        other.detach_image_data();
+        drawn.is_ok() && takes(&other)
+    })?;
+    let page = lost.page_index as usize + 1;
+    Some(
+        Error::new(
+            "image",
+            format!(
+                "The restored picture on page {page} is not in the file any more: {}",
+                refusal.message
+            ),
+        )
+        .with_reason(crate::engine::UserReason::PictureLost(page)),
+    )
+}
+
+/// A restored picture as a new one of its kept copy; `None` for any other annotation.
+fn own_picture(entity: &Entity) -> Option<Entity> {
+    if !is_restored_picture(entity) {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(entity.image_data_base64()?)
+        .ok()?;
+    let mut copy = entity.clone();
+    copy.fields
+        .insert("image".into(), stored_raster(&bytes).ok()?);
+    copy.detach_image_data();
+    Some(copy)
+}
+
+/// `written` with every restored picture as a new one of its kept copy; `None` without such a picture.
+fn with_own_pictures(written: &[Entity]) -> Option<Vec<Entity>> {
+    let own: Vec<Option<Entity>> = written.iter().map(own_picture).collect();
+    own.iter().any(Option::is_some).then(|| {
+        own.into_iter()
+            .zip(written)
+            .map(|(own, entity)| own.unwrap_or_else(|| entity.clone()))
+            .collect()
+    })
+}
+
+fn write_all(
+    input: &Path,
+    deletes: &[Removal],
+    written: &[Entity],
+    metadata: &serde_json::Map<String, Value>,
+    pages: &[PageBox],
+    slot: Option<&Slot>,
+    stop: Option<&Stop>,
+) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
+    let named = |error: Error, written: &[Entity]| match stop {
+        Some(stop) if stop.stopped() => error,
+        _ => unwritable_picture(written).unwrap_or(error),
+    };
+    let targets = resolve_targets(input, deletes, stop)?;
     let mut batches = kinds::batches(written, &targets, metadata).into_iter();
     let first = batches
         .next()
@@ -3285,7 +3701,8 @@ fn write(
         map.extend(first.metadata);
     }
     let (mut scratch, mut output, mut bindings) =
-        write_batch(input, first.written, payload, pages, slot)?;
+        write_batch(input, first.written, payload, pages, slot, stop)
+            .map_err(|error| named(error, first.written))?;
     // Each append reads its predecessor's private PDF. Only the last one reaches
     // the store, after every batch has returned its new object references.
     for batch in batches {
@@ -3293,12 +3710,46 @@ fn write(
         if let Value::Object(map) = &mut payload {
             map.extend(batch.metadata);
         }
-        let (next, path, created) = write_batch(&output, batch.written, payload, pages, slot)?;
+        let (next, path, created) = write_batch(&output, batch.written, payload, pages, slot, stop)
+            .map_err(|error| named(error, batch.written))?;
         scratch = next;
         output = path;
         bindings.extend(created);
     }
     Ok((scratch, output, bindings))
+}
+
+/// Drafts can hold pictures that earlier versions placed without `save_writes`. The engine's refusal
+/// does not say which one it means.
+fn unwritable_picture(written: &[Entity]) -> Option<Error> {
+    let picture = written.iter().find(|entity| {
+        entity.kind == Kind::PlacedImage
+            && entity.identity.pdf_ref.is_none()
+            && entity.image_data_base64().is_some_and(|data| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .map_or(true, |bytes| {
+                        !save_writes(&bytes, entity.fields["image"]["mimeType"] == "image/jpeg")
+                    })
+            })
+    })?;
+    let side = |name: &str| picture.fields["image"][name].as_u64().unwrap_or(0) as usize;
+    let (page, width, height) = (
+        picture.page_index as usize + 1,
+        side("width"),
+        side("height"),
+    );
+    Some(
+        Error::new(
+            "image",
+            format!("The picture on page {page} ({width} x {height} pixels) cannot be saved."),
+        )
+        .with_reason(crate::engine::UserReason::PictureUnwritable {
+            page,
+            width,
+            height,
+        }),
+    )
 }
 
 fn write_batch(
@@ -3307,6 +3758,7 @@ fn write_batch(
     mut payload: Value,
     pages: &[PageBox],
     slot: Option<&Slot>,
+    stop: Option<&Stop>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let scratch = Scratch::create()?;
     let source = match (
@@ -3328,7 +3780,7 @@ fn write_batch(
     let job = json!({"kind": "pdf-operation", "options": {
         "operation": "saveMutations", "payload": payload
     }});
-    let result = engine::run(&inputs, &scratch, job)?;
+    let result = run_engine(&inputs, &scratch, job, stop)?;
     let output = result
         .output
         .ok_or_else(|| Error::new("save", "No edited PDF was produced"))?;
@@ -3428,6 +3880,10 @@ fn store_error(error: StoreError) -> Error {
             "signed-original",
             "That file is a signed original. Choose another name; your edits are still open.",
         ),
+        StoreError::IncompleteOriginal => Error::new(
+            "incomplete-original",
+            "The damaged original may hold more pages. Choose another name; your edits are still open.",
+        ),
         StoreError::ReservedTarget(_) => Error::new(
             "reserved-target",
             "The file cannot be saved there. Choose another folder; your edits are still open.",
@@ -3458,7 +3914,11 @@ fn store_error(error: StoreError) -> Error {
 
 // Find each deletion by durable /NM on the actual latest copy; an annotation without a usable /NM by the
 // object its identity is bound to, which must still be an annotation of its page there.
-fn resolve_targets(source: &Path, removals: &[Removal]) -> Result<Vec<Target>, Error> {
+fn resolve_targets(
+    source: &Path,
+    removals: &[Removal],
+    stop: Option<&Stop>,
+) -> Result<Vec<Target>, Error> {
     if removals.is_empty() {
         return Ok(Vec::new());
     }
@@ -3476,7 +3936,7 @@ fn resolve_targets(source: &Path, removals: &[Removal]) -> Result<Vec<Target>, E
     }
     let job = json!({"kind": "pdf-operation", "options": {"operation": "annotationNameIndex"}});
     let scratch = Scratch::create()?;
-    let result = engine::run(&[source], &scratch, job)?;
+    let result = run_engine(&[source], &scratch, job, stop)?;
     let index = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation index"))?;
@@ -3530,7 +3990,7 @@ fn resolve_targets(source: &Path, removals: &[Removal]) -> Result<Vec<Target>, E
         .collect())
 }
 
-const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, or BMP image.";
+const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, BMP, ICO or SVG image.";
 /// The largest image a placement takes (Electron's `ANNOTATION_RASTER_MAX_BYTES`).
 const MAX_RASTER: usize = kinds::limits::PLACED_IMAGE_BYTES;
 /// The largest image file read. A TIFF or BMP often holds bare pixels: as a PNG it is far smaller.
@@ -3545,6 +4005,8 @@ const MAX_IMAGE_PIXELS: u64 = 80_000_000;
 pub(crate) struct PreparedImage {
     pub raster: Value,
     pub rotation: u16,
+    /// The picture's own width and height: the raster's, except for a drawn SVG.
+    pub size: [f64; 2],
 }
 
 fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
@@ -3557,13 +4019,14 @@ fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
         "byteLength": bytes.len(), "sha256": sha256, "width": width, "height": height})
 }
 
-/// File name endings of the formats `places_image` takes, for the picker.
-pub(crate) const IMAGE_EXTENSIONS: [&str; 8] =
-    ["png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp"];
+/// File name endings of the formats `places_image` and `svg` take, for the picker.
+pub(crate) const IMAGE_EXTENSIONS: [&str; 11] = [
+    "png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp", "ico", "svg", "svgz",
+];
 
 pub(crate) fn places_image(format: image::ImageFormat) -> bool {
     use image::ImageFormat::*;
-    matches!(format, Png | Jpeg | WebP | Tiff | Gif | Bmp)
+    matches!(format, Png | Jpeg | WebP | Tiff | Gif | Bmp | Ico)
 }
 
 /// Whether a GIF block follows the header and its colour table. Any bytes after the signature read as
@@ -3574,6 +4037,85 @@ fn gif_has_block(bytes: &[u8]) -> bool {
         _ => 0,
     };
     matches!(bytes.get(13 + table), Some(0x21 | 0x2C | 0x3B))
+}
+
+/// Whether Save writes a PNG or JPEG as it is (`build_placed_raster_streams` in `pdf-page-ops`). It
+/// refuses the whole document for one it does not.
+fn save_writes(bytes: &[u8], jpeg: bool) -> bool {
+    if jpeg {
+        return jpeg_components(bytes).is_some_and(|count| matches!(count, 1 | 3));
+    }
+    let whole = || -> Result<(), png::DecodingError> {
+        let mut decoder = png::Decoder::new_with_limits(
+            std::io::Cursor::new(bytes),
+            png::Limits { bytes: MAX_RASTER },
+        );
+        decoder.set_ignore_text_chunk(true);
+        decoder.set_ignore_iccp_chunk(true);
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+        let mut reader = decoder.read_info()?;
+        while reader.next_row()?.is_some() {}
+        reader.finish()
+    };
+    whole().is_ok()
+}
+
+/// The colour components of a JPEG with 8 bits each, from its frame header.
+fn jpeg_components(bytes: &[u8]) -> Option<u8> {
+    let mut at = 2;
+    loop {
+        at += bytes.get(at..)?.iter().position(|byte| *byte == 0xFF)?;
+        at += bytes[at..].iter().position(|byte| *byte != 0xFF)?;
+        let marker = bytes[at];
+        at += 1;
+        match marker {
+            0xD9 => return None,
+            0x01 | 0xD0..=0xD8 => continue,
+            _ => {}
+        }
+        let length = usize::from(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]));
+        let segment = bytes.get(at + 2..at + length.max(2))?;
+        // Every start of a frame, but not the three tables among them.
+        if matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            return (*segment.first()? == 8).then(|| segment.get(5).copied())?;
+        }
+        at += length.max(2);
+    }
+}
+
+enum IconPicture<'a> {
+    Png(&'a [u8]),
+    /// The icon with this picture as its only one.
+    Alone(Vec<u8>),
+}
+
+/// The largest picture of an icon with several, of equal ones the one with the most colours, as Windows
+/// and browsers choose it. The decoder would take the most colours first, so a small picture before a
+/// large one. `None` when there is nothing to choose or the entry is damaged.
+fn largest_icon(bytes: &[u8]) -> Option<IconPicture<'_>> {
+    const HEADER: usize = 6;
+    const ENTRY: usize = 16;
+    let count = usize::from(u16::from_le_bytes([*bytes.get(4)?, *bytes.get(5)?]));
+    let entries = bytes.get(HEADER..HEADER + count * ENTRY)?;
+    let side = |byte: u8| if byte == 0 { 256 } else { u32::from(byte) };
+    let entry = entries.as_chunks::<ENTRY>().0.iter().max_by_key(|entry| {
+        (
+            side(entry[0]) * side(entry[1]),
+            u16::from_le_bytes([entry[6], entry[7]]),
+        )
+    })?;
+    let number = |at: usize| u32::from_le_bytes(entry[at..at + 4].try_into().unwrap()) as usize;
+    let (length, start) = (number(8), number(12));
+    let picture = bytes.get(start..start.checked_add(length)?)?;
+    if image::guess_format(picture).ok() == Some(image::ImageFormat::Png) {
+        return Some(IconPicture::Png(picture));
+    }
+    (count > 1).then(|| {
+        let mut icon = bytes.to_vec();
+        icon[4..HEADER].copy_from_slice(&1_u16.to_le_bytes());
+        icon[HEADER..HEADER + ENTRY].copy_from_slice(entry);
+        IconPicture::Alone(icon)
+    })
 }
 
 /// Reads the picture formats `ACCEPTED_IMAGES` names and resolves EXIF orientation; those a PDF does
@@ -3590,9 +4132,34 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     if bytes.len() > MAX_IMAGE_FILE {
         return Err(too_large());
     }
+    if crate::svg::is_svg(bytes) {
+        use crate::svg::{Drawn, Refused, drawn};
+        let Drawn { png, size } = drawn(bytes)?.map_err(|refused| match refused {
+            Refused::Unreadable => refuse(),
+            Refused::TooLarge => too_large(),
+            Refused::Html => Error::new(
+                "image",
+                "This SVG contains HTML text that cannot be placed. Export it as a PNG image.",
+            )
+            .with_reason(crate::engine::UserReason::ImageHtml),
+        })?;
+        return Ok(PreparedImage {
+            size: size.map(f64::from),
+            ..prepare_image(&png)?
+        });
+    }
     let format = image::guess_format(bytes).map_err(|_| refuse())?;
     if !places_image(format) || (format == image::ImageFormat::Gif && !gif_has_block(bytes)) {
         return Err(refuse());
+    }
+    if format == image::ImageFormat::Ico
+        && let Some(picture) = largest_icon(bytes)
+    {
+        // A PNG in an icon is a whole file of its own.
+        return match picture {
+            IconPicture::Png(png) => prepare_image(png),
+            IconPicture::Alone(icon) => prepare_image(&icon),
+        };
     }
     let direct_mime = match format {
         image::ImageFormat::Png => Some("image/png"),
@@ -3615,36 +4182,44 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
         return Err(too_large());
     }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    if let Some(mime) = direct_mime {
+    // The others become a PNG, or are damaged.
+    if let Some(mime) = direct_mime.filter(|mime| save_writes(bytes, *mime == "image/jpeg")) {
         match orientation {
             Orientation::NoTransforms => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 0,
+                    size: [width, height].map(f64::from),
                 });
             }
             Orientation::Rotate90 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 90,
+                    size: [width, height].map(f64::from),
                 });
             }
             Orientation::Rotate180 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 180,
+                    size: [width, height].map(f64::from),
                 });
             }
             Orientation::Rotate270 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 270,
+                    size: [width, height].map(f64::from),
                 });
             }
             _ => {}
         }
     }
-    let mut decoded = image::DynamicImage::from_decoder(decoder).map_err(|_| refuse())?;
+    let mut decoded = image::DynamicImage::from_decoder(decoder).map_err(|_| {
+        Error::new("image", "This image file is damaged and cannot be placed.")
+            .with_reason(crate::engine::UserReason::ImageDamaged)
+    })?;
     decoded.apply_orientation(orientation);
     let (out_w, out_h) = (decoded.width(), decoded.height());
     if out_w == 0 || out_h == 0 || out_w > 32_768 || out_h > 32_768 {
@@ -3660,6 +4235,7 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     Ok(PreparedImage {
         raster: raster_record(&png, "image/png", out_w, out_h),
         rotation: 0,
+        size: [out_w, out_h].map(f64::from),
     })
 }
 

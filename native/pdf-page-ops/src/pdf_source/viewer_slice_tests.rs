@@ -2619,6 +2619,7 @@ fn flatten_viewer_appearances_isolates_unbalanced_page_graphics_state() {
                 TileBackground::OpaqueWhite,
                 [1.0, 0.0, 0.0, -1.0, 0.0, 200.0],
             )
+            .and_then(evb_pdf_tile::Rendered::complete)
             .unwrap();
         let px = |x: usize, y: usize| -> [u8; 3] {
             let i = (y * 200 + x) * 4;

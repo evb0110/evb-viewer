@@ -1,7 +1,11 @@
 use super::*;
 use crate::{
+    history::annotations::Identity,
     pilot_edit::{Binding, Settled, kinds},
-    store::{Store, directory::DocumentDirectory, manifest::Revision, testing::scratch},
+    store::{
+        Store, directory::DocumentDirectory, installed::left_out, manifest::Revision,
+        testing::scratch,
+    },
 };
 use std::{fs, sync::Arc};
 
@@ -76,12 +80,14 @@ fn a_markup_and_its_open_comment_are_recovered_separately() {
     assert_eq!(payload["entities"][0]["contents"], "draft comment");
     payload["entities"][0]["identity"][DRAFT_EDITOR]["draft"]["geometry"] =
         json!({"left": 0.1, "top": 0.1, "width": 0.3, "height": 0.2});
-    assert!(
-        decode(&output, &directory(), &manifest(), "claimed", |_| Some(
-            page(0)
-        ))
-        .is_err()
-    );
+    // An editor out of its schema still gives its text.
+    let read = decode(&output, &directory(), &manifest(), "claimed", |_| {
+        Some(page(0))
+    })
+    .unwrap();
+    assert!(read.unread);
+    assert_eq!(read.entities, [edits.live().next().unwrap().clone()]);
+    assert_eq!(read.notes["tab"].text, "draft comment");
 }
 
 /// The predecessor's `useAnnotationNoteWindows` names every open comment a note.
@@ -113,6 +119,28 @@ fn a_markup_comment_open_in_the_predecessor_is_recovered() {
     assert!(read.notes["tab"].markup_comment());
 }
 
+/// What the predecessor stores after it took over a record of this app: its own working copy, no revision
+/// raised, and every changed entity at least one revision above its saved one.
+fn rewritten_by_the_predecessor(record: &Value) -> Value {
+    let mut record = record.clone();
+    let recovery = &mut record["annotationRecovery"];
+    recovery["workingCopyRef"] = json!(directory().join("document.pdf"));
+    let changed = recovery["payload"]["changedFields"].clone();
+    for entity in recovery["payload"]["entities"].as_array_mut().unwrap() {
+        if changed
+            .get(entity["identity"]["id"].as_str().unwrap())
+            .is_some()
+        {
+            let revision = entity["revision"].as_i64().unwrap();
+            let persisted = entity["persistedRevision"].as_i64().unwrap();
+            entity["persistedRevision"] = json!(persisted.min(revision - 1));
+        }
+        let identity = entity["identity"].as_object_mut().unwrap();
+        identity.retain(|key, _| key == "id" || key == "pdfRef");
+    }
+    record
+}
+
 /// A saved highlight without another change: the predecessor sees its new comment as a change of
 /// `contents`, this app an open editor over the saved one.
 #[test]
@@ -140,8 +168,25 @@ fn an_open_comment_on_a_saved_markup_reads_as_its_change_in_the_predecessor() {
     .unwrap();
     assert!(read.changed_fields.is_empty());
     assert_eq!(read.entities[0].fields["contents"], json!(committed));
+    assert!(!read.entities[0].is_dirty());
     assert_eq!(read.notes["tab"].text, "Typed over it");
     assert!(read.notes["tab"].has_local_changes());
+    // The predecessor took the comment as accepted, and this app takes it back as such.
+    let back = decode(
+        &rewritten_by_the_predecessor(&record),
+        &directory(),
+        &manifest(),
+        "tab",
+        |_| Some(square_page()),
+    )
+    .unwrap();
+    assert!(back.notes.is_empty());
+    assert_eq!(back.entities[0].fields["contents"], "Typed over it");
+    assert!(back.entities[0].is_dirty());
+    assert_eq!(
+        back.changed_fields["anno_u1"],
+        BTreeSet::from(["contents".to_owned()])
+    );
 }
 
 #[test]
@@ -347,7 +392,7 @@ fn an_undone_saved_highlight_reopens_as_one_deletion() {
 }
 
 #[test]
-fn reject_the_entire_plan_when_one_record_cannot_be_replayed() {
+fn a_draft_of_another_document_revision_or_version_is_refused() {
     for (pointer, replacement) in [
         ("/workingByteRevision", json!("1")),
         ("/workingCopyRef", json!(directory().join("wrong.pdf"))),
@@ -355,57 +400,481 @@ fn reject_the_entire_plan_when_one_record_cannot_be_replayed() {
         ("/documentInstanceId", json!("")),
         ("/annotationMutationGeneration", json!(0)),
         ("/payload/version", json!(4)),
-        (
-            "/payload/entities/0/text",
-            json!("existing text that Cancel must preserve"),
-        ),
-        ("/payload/annotationReadRevision", json!("99")),
-        ("/payload/metadata", json!({"bookmarks":[]})),
-        ("/payload/changedFields/new-label", json!(["text"])),
-        (
-            "/payload/heldFields",
-            json!({"new-mark":{"color":"unknown"}}),
-        ),
-        ("/payload/entities/1/identity/id", json!("new-label")),
-        ("/payload/entities/1/kind", json!("placed-image")),
-        ("/payload/entities/1/quadPoints/0/width", json!(-0.1)),
-        ("/payload/entities/1/color", json!("#foo123")),
-        ("/payload/entities/1/subtype", json!("Bold")),
-        (
-            "/payload/entities/1/identity",
-            json!({"id": "new-mark", "pdfRef": "12 0 R"}),
-        ),
-        ("/payload/entities/0/rect/width", json!(0)),
-        ("/payload/entities/1/pageIndex", json!(1)),
-        ("/payload/drafts/0/geometry/top", json!(1.2)),
-        ("/payload/drafts/0/annotationId", json!("detached")),
-        ("/payload/drafts/0/canonicalRevision", json!(1)),
-        ("/payload/drafts/0/generation", json!(MAX_SAFE + 1)),
+        ("/payload/entities", json!({})),
     ] {
         let mut record = electron();
         *record["annotationRecovery"].pointer_mut(pointer).unwrap() = replacement;
         assert!(
-            decode(&record, &directory(), &manifest(), "tab", |n| (n == 0)
-                .then(|| page(0)))
-            .is_err(),
+            decode(&record, &directory(), &manifest(), "tab", |_| Some(page(0))).is_err(),
             "{pointer}"
         );
     }
 }
 
+/// The highlight and the label being typed are independent: a fault in one never costs the other.
 #[test]
-fn only_the_next_reader_upgrades_the_old_native_envelope() {
+fn an_entry_that_cannot_be_read_leaves_the_others() {
+    let typed = "Untouched ܫܠܳܡܳܐ հայերեն";
+    for (pointer, replacement, entities, note, unread) in [
+        (
+            "/payload/metadata",
+            json!({"bookmarks":[]}),
+            vec!["new-mark"],
+            true,
+            true,
+        ),
+        (
+            "/payload/changedFields/new-label",
+            json!(["text"]),
+            vec!["new-mark"],
+            true,
+            true,
+        ),
+        // The predecessor compares these digests only between its own reads.
+        (
+            "/payload/heldFields",
+            json!({"new-mark":{"color":"unknown"}}),
+            vec!["new-mark"],
+            true,
+            false,
+        ),
+        (
+            "/payload/entities/1/identity/id",
+            json!("new-label"),
+            vec![],
+            true,
+            true,
+        ),
+        (
+            "/payload/entities/1/kind",
+            json!("placed-image"),
+            vec![],
+            true,
+            true,
+        ),
+        (
+            "/payload/entities/1/quadPoints/0/width",
+            json!(-0.1),
+            vec![],
+            true,
+            true,
+        ),
+        (
+            "/payload/entities/1/color",
+            json!("#foo123"),
+            vec![],
+            true,
+            true,
+        ),
+        (
+            "/payload/entities/1/subtype",
+            json!("Bold"),
+            vec![],
+            true,
+            true,
+        ),
+        (
+            "/payload/entities/1/pageIndex",
+            json!(1),
+            vec![],
+            true,
+            true,
+        ),
+        (
+            "/payload/entities/0/rect/width",
+            json!(0),
+            vec!["new-mark"],
+            false,
+            true,
+        ),
+        (
+            "/payload/drafts/0/geometry/top",
+            json!(1.2),
+            vec!["new-mark"],
+            true,
+            true,
+        ),
+        (
+            "/payload/drafts/0/canonicalRevision",
+            json!(1),
+            vec!["new-mark"],
+            true,
+            true,
+        ),
+        (
+            "/payload/drafts/0/generation",
+            json!(MAX_SAFE + 1),
+            vec!["new-mark"],
+            true,
+            true,
+        ),
+    ] {
+        let mut record = electron();
+        *record["annotationRecovery"].pointer_mut(pointer).unwrap() = replacement;
+        let read = decode(&record, &directory(), &manifest(), "tab", |n| {
+            (n == 0).then(|| page(0))
+        })
+        .unwrap();
+        let ids: Vec<&str> = read
+            .entities
+            .iter()
+            .map(|entity| entity.identity.id.as_str())
+            .collect();
+        assert_eq!(ids, entities, "{pointer}");
+        assert_eq!(
+            read.notes.get("tab").map(|note| note.text.as_str()),
+            note.then_some(typed),
+            "{pointer}"
+        );
+        assert_eq!(read.unread, unread, "{pointer}");
+        assert!(read.late.is_empty(), "{pointer}");
+    }
+}
+
+/// Records of the released app whose shape this app used to refuse as a whole.
+#[test]
+fn a_new_label_opened_again_keeps_its_accepted_and_its_typed_text() {
+    let mut record = electron();
+    let payload = &mut record["annotationRecovery"]["payload"];
+    payload["entities"][0]["text"] = json!("Accepted");
+    payload["entities"][0]["revision"] = json!(1);
+    payload["drafts"][0]["canonicalRevision"] = json!(1);
+    let check = |record: &Value| {
+        let read = decode(record, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+        assert!(!read.unread);
+        let mut entities = read.entities.iter();
+        let label = entities
+            .find(|entity| entity.kind == Kind::TextBox)
+            .unwrap();
+        assert_eq!(label.identity.id, "new-label");
+        assert_eq!(label.fields["text"], "Accepted");
+        assert_eq!(read.entities.len(), 2);
+        assert_eq!(read.notes["tab"].id(), "new-label");
+        assert_eq!(read.notes["tab"].text, "Untouched ܫܠܳܡܳܐ հայերեն");
+        read
+    };
+    let read = check(&record);
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    Arc::make_mut(&mut edits.history).recover(read.entities, read.changed_fields);
+    let output = encode(&edits, &read.notes, "book", 2).unwrap().unwrap();
+    check(&output);
+    check(&rewritten_by_the_predecessor(&output));
+}
+
+/// A change made while a Save was under way: the predecessor's next read sets its saved revision to -1.
+#[test]
+fn a_change_that_raced_with_a_save_binds_to_the_read_of_the_bytes() {
+    let mut record = electron_m17();
+    let entities = &mut record["annotationRecovery"]["payload"]["entities"];
+    for entity in entities.as_array_mut().unwrap() {
+        entity["persistedRevision"] = json!(-1);
+    }
+    let read = decode(&record, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    assert!(!read.unread);
+    assert_eq!(read.entities.len(), 8);
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    Arc::make_mut(&mut edits.history).recover(read.entities, read.changed_fields);
+    edits.import(read_of_the_same_bytes(), "2").unwrap();
+    let note = edits.get("anno_n1").unwrap();
+    assert_eq!(note.fields["contents"], "ܫܠܡܐ edited");
+    assert_eq!(note.identity.pdf_ref.as_deref(), Some("5 0 R"));
+    assert_eq!(
+        edits.removed().collect::<Vec<_>>(),
+        vec![(0, "17R".to_owned())]
+    );
+    let output = encode(&edits, &NoteDrafts::new(), "book", 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        output["annotationRecovery"]["payload"]["changedFields"],
+        record["annotationRecovery"]["payload"]["changedFields"]
+    );
+}
+
+/// The predecessor lets several notes be typed in at once and names no tab for them.
+#[test]
+fn every_note_open_in_the_predecessor_comes_back() {
+    let edits = PilotEdit::new("unused.pdf".into(), None);
+    let notes: NoteDrafts = ["One", "Two", "Three"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, text)| {
+            let at = [30. + 40. * index as f64, 150.];
+            let mut note = NoteDraft::sticky(0, square_page(), at, "#ffc400").unwrap();
+            note.text = text.into();
+            (format!("tab-{index}"), note)
+        })
+        .collect();
+    let mut record =
+        rewritten_by_the_predecessor(&encode(&edits, &notes, "book", 2).unwrap().unwrap());
+    for draft in record["annotationRecovery"]["payload"]["drafts"]
+        .as_array_mut()
+        .unwrap()
+    {
+        draft.as_object_mut().unwrap().remove("ownerTabId");
+    }
+    let read = decode(&record, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    assert!(!read.unread);
+    assert_eq!(read.notes.len(), 1);
+    let mut texts = vec![read.notes["tab"].text.clone()];
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.late = read.late;
+    assert!(edits.dirty());
+    edits.import(Vec::new(), "2").unwrap();
+    let shown = |edits: &PilotEdit| -> Vec<String> {
+        edits
+            .live()
+            .map(|note| note.fields["contents"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(shown(&edits).len(), 2);
+    texts.extend(shown(&edits));
+    texts.sort();
+    assert_eq!(texts, ["One", "Three", "Two"]);
+    assert!(edits.undo());
+    assert_eq!(shown(&edits).len(), 1);
+}
+
+#[test]
+fn an_editor_whose_tab_is_gone_opens_here_and_the_others_become_edits() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    let note = |text: &str| {
+        let mut note = NoteDraft::sticky(0, square_page(), [38., 150.], "#ffc400").unwrap();
+        note.text = text.into();
+        note
+    };
+    let mut notes = NoteDrafts::from([
+        ("gone".into(), note("First")),
+        ("lost".into(), note("Second")),
+    ]);
+    edits.seat_notes(&mut notes, "tab", &[&"tab".to_owned()]);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes["tab"].text, "First");
+    edits.import(Vec::new(), "2").unwrap();
+    assert_eq!(edits.live().next().unwrap().fields["contents"], "Second");
+
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    let mut notes = NoteDrafts::from([
+        ("other".into(), note("Its own")),
+        ("gone".into(), note("First")),
+    ]);
+    edits.seat_notes(&mut notes, "tab", &[&"tab".to_owned(), &"other".to_owned()]);
+    assert_eq!(notes.keys().collect::<Vec<_>>(), ["other"]);
+    assert!(edits.dirty());
+}
+
+const NEW: [&str; 4] = ["new-squiggly", "new-note", "new-arrow", "new-ink"];
+
+/// The real draft, captured over an earlier read than `bytes`, on them.
+fn on_a_later_read(mut record: Value, bytes: Vec<Entity>) -> PilotEdit {
+    record["annotationRecovery"]["payload"]["annotationReadRevision"] = json!("1");
+    let read = decode(&record, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    assert!(read.unread, "a place may be of another page order");
+    assert!(read.entities.is_empty() && read.notes.is_empty());
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.late = read.late;
+    edits.import(bytes, "2").unwrap();
+    edits
+}
+
+/// Captured over an earlier read than the working bytes, for example before a page change finished.
+#[test]
+fn a_draft_of_an_earlier_read_goes_onto_the_annotations_it_was_made_on() {
+    for page in [0, 3] {
+        let mut bytes = read_of_the_same_bytes();
+        for held in &mut bytes {
+            held.page_index = page;
+        }
+        let edits = on_a_later_read(electron_m17(), bytes);
+        let note = edits.get("anno_n1").unwrap();
+        assert_eq!(note.fields["contents"], "ܫܠܡܐ edited");
+        // The record does not tell whether the page was turned: moves and new annotations stay out.
+        for (id, field) in [("anno_n1", "position"), ("evb-shape:anno_s1", "rect")] {
+            let bytes = read_of_the_same_bytes();
+            let held = bytes.iter().find(|held| held.identity.id == id).unwrap();
+            assert_eq!(edits.get(id).unwrap().fields[field], held.fields[field]);
+        }
+        assert!(NEW.iter().all(|id| edits.get(id).is_none()));
+        assert_eq!(edits.get("anno_u1").unwrap().fields["color"], "#aa0000");
+        assert_eq!(
+            edits.removed().collect::<Vec<_>>(),
+            vec![(page, "17R".to_owned())]
+        );
+    }
+}
+
+/// The note keeps its moment of creation, which is no proof: many programs write whole seconds.
+#[test]
+fn a_draft_changes_nothing_that_stands_elsewhere_now() {
+    let mut bytes = read_of_the_same_bytes();
+    for held in &mut bytes {
+        for key in ["position", "rect"] {
+            if let Some(place) = held.fields.get_mut(key) {
+                place["left"] = json!(0.05);
+            }
+        }
+        if let Some(quads) = held.fields.get_mut("quadPoints") {
+            quads[0]["left"] = json!(0.05);
+        }
+    }
+    let edits = on_a_later_read(electron_m17(), bytes);
+    assert!(!edits.dirty());
+    assert!(NEW.iter().all(|id| edits.get(id).is_none()));
+}
+
+#[test]
+fn a_draft_of_an_earlier_read_without_proof_changes_nothing() {
+    let mut record = electron_m17();
+    let payload = &mut record["annotationRecovery"]["payload"];
+    payload.as_object_mut().unwrap().remove("heldFields");
+    // The deletion of the ink needs no digest, as the draft holds the whole drawing.
+    payload["entities"].as_array_mut().unwrap().remove(2);
+    payload["changedFields"]
+        .as_object_mut()
+        .unwrap()
+        .remove("evb-shape:anno_ink");
+    let edits = on_a_later_read(record, read_of_the_same_bytes());
+    assert!(!edits.dirty());
+    assert_eq!(edits.live().count(), read_of_the_same_bytes().len());
+}
+
+/// Without `/NM` an annotation is named by its object, and a page operation gives objects new numbers.
+#[test]
+fn a_draft_never_reaches_the_twin_that_took_its_number() {
+    let bytes = read_of_the_same_bytes();
+    let underline = bytes.iter().find(|held| held.identity.id == "anno_u1");
+    let twin = |object: u32, page: u32, left: f64, created: u64| {
+        let mut twin = underline.unwrap().clone();
+        twin.identity.id = format!("pdf:{object}:0");
+        twin.identity.pdf_ref = Some(format!("{object} 0 R"));
+        twin.page_index = page;
+        twin.fields.insert("createdAt".into(), json!(created));
+        twin.fields["quadPoints"][0]["left"] = json!(left);
+        twin
+    };
+    // The second twin by its page, its place and the moment both were created.
+    for (page, left, created) in [(0, 0.6, 0), (1, 0.1, 0), (0, 0.6, 1_780_000_000_000)] {
+        for deleted in [false, true] {
+            let case = format!("page {page}, left {left}, created {created}, deleted {deleted}");
+            let mut record = electron_m17();
+            let payload = &mut record["annotationRecovery"]["payload"];
+            let mut draft = payload["entities"][3].clone();
+            draft["identity"] = json!({"id": "pdf:19:0", "pdfRef": "19 0 R"});
+            draft["createdAt"] = json!(created);
+            if deleted {
+                draft["deleted"] = json!(true);
+                draft["color"] = json!("#00aa00");
+            }
+            let changed = if deleted { "deleted" } else { "color" };
+            payload["entities"] = json!([draft, payload["entities"][5]]);
+            payload["changedFields"] = json!({
+                "pdf:19:0": [changed],
+                "new-note": payload["changedFields"]["new-note"],
+            });
+            payload["heldFields"] = json!({"pdf:19:0": payload["heldFields"]["anno_u1"]});
+            let swapped = vec![twin(19, page, left, created), twin(20, 0, 0.1, created)];
+            let edits = on_a_later_read(record.clone(), swapped);
+            assert!(!edits.dirty(), "{case}");
+            assert_eq!(edits.live().count(), 2, "{case}");
+            if page == 0 {
+                // The twin alone is not taken for the one that is gone.
+                let alone = vec![twin(19, page, left, created)];
+                assert!(!on_a_later_read(record.clone(), alone).dirty(), "{case}");
+                // Where the numbers stayed, the same draft arrives.
+                let kept = vec![twin(19, 0, 0.1, created), twin(20, page, left, created)];
+                let edits = on_a_later_read(record, kept);
+                assert!(edits.dirty(), "{case}");
+                assert_eq!(edits.live().count(), if deleted { 1 } else { 2 }, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_digests_of_the_predecessor_are_those_of_the_bytes() {
+    let record = electron_m17();
+    let digests = &record["annotationRecovery"]["payload"]["heldFields"];
+    let bytes = read_of_the_same_bytes();
+    for (id, field) in [
+        ("anno_n1", "contents"),
+        ("anno_n1", "position"),
+        ("evb-shape:anno_s1", "rect"),
+        ("anno_u1", "color"),
+    ] {
+        let entity = bytes.iter().find(|held| held.identity.id == id).unwrap();
+        let digest = held::digest(&held::canonical(entity, field));
+        assert_eq!(digests[id][field], digest, "{id} {field}");
+    }
+}
+
+/// A record this app refuses as a whole costs nothing: the stored draft stays as it was.
+#[test]
+fn a_record_refused_as_a_whole_keeps_its_source() {
+    let root = scratch("refused-drafts");
+    let source = root.join("book.pdf");
+    fs::write(&source, b"%PDF-1.7\n% fixture\n%%EOF\n").unwrap();
+    let store = Store::open(&root.join("profile-copy/document-store")).unwrap();
+    let mut document = DocumentDirectory::create(
+        &store,
+        crate::store::directory::Name::File("book.pdf"),
+        Some("book".into()),
+        crate::store::directory::Init::Destination(&source),
+    )
+    .unwrap();
+    for (pointer, value) in [
+        ("/annotationRecovery/payload/version", json!(99)),
+        ("/annotationRecovery/workingByteRevision", json!("77")),
+        ("/annotationRecovery/payload/entities", json!("none")),
+    ] {
+        let mut record = electron_m17();
+        record["annotationRecovery"]["workingCopyRef"] = Value::Null;
+        record["annotationRecovery"]["documentInstanceId"] = json!("book");
+        record["annotationRecovery"]["workingByteRevision"] = json!("1");
+        record["annotationRecovery"]["payload"]["annotationReadRevision"] = json!("1");
+        *record.pointer_mut(pointer).unwrap() = value;
+        let expected = document.snapshot().current.as_ref().map(|c| c.id);
+        document
+            .set_drafts(
+                expected,
+                Some(record),
+                crate::store::directory::DraftGuard::default(),
+            )
+            .unwrap();
+        let path = document.path(document.snapshot().drafts.as_deref().unwrap());
+        let held = fs::read(&path).unwrap();
+        drop(document);
+        let reopened = DocumentDirectory::open(&store, "book").unwrap();
+        let refused = PilotEdit::recover(source.clone(), &store, reopened, "tab", |_| {
+            Some(square_page())
+        });
+        assert!(refused.is_err(), "{pointer}");
+        document = DocumentDirectory::open(&store, "book").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), held, "{pointer}");
+        assert!(document.snapshot().drafts.is_some(), "{pointer}");
+    }
+    drop(document);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_old_native_envelope_is_read_in_every_product() {
     let legacy_record = json!({"annotationRecovery":{
         "workingByteRevision":"native", "documentInstanceId":"",
         "payload":{"native":1,"entities":[],"noteDraft":{"page":1,"rect":[30.,90.,110.,100.],"text":"legacy"}}
     }});
-    assert!(
-        decode(&legacy_record, &directory(), &manifest(), "tab", |_| Some(
-            page(0)
-        ))
-        .is_err()
-    );
-    let recovered = legacy(&legacy_record, "tab", |_| Some(page(0))).unwrap();
+    let recovered = decode(&legacy_record, &directory(), &manifest(), "tab", |_| {
+        Some(page(0))
+    })
+    .unwrap();
     let edits = PilotEdit::new("unused.pdf".into(), None);
     let output = encode(&edits, &recovered.notes, "book", 2)
         .unwrap()
@@ -501,7 +970,7 @@ fn electron_m17_capture_replays_every_kind_onto_the_read_of_its_bytes() {
 }
 
 #[test]
-fn a_draft_with_a_later_stage_type_is_refused_and_left_as_it_was() {
+fn a_draft_with_a_later_stage_type_opens_without_it_and_a_copy_is_kept() {
     let root = scratch("unsupported-drafts");
     let source = root.join("book.pdf");
     fs::write(&source, b"%PDF-1.7\n% fixture\n%%EOF\n").unwrap();
@@ -590,19 +1059,33 @@ fn a_draft_with_a_later_stage_type_is_refused_and_left_as_it_was() {
         let held = document.drafts().unwrap().unwrap();
         drop(document);
         let reopened = DocumentDirectory::open(&store, "book").unwrap();
-        let refused = PilotEdit::recover(source.clone(), &store, reopened, "tab", |_| {
+        let (edits, _) = PilotEdit::recover(source.clone(), &store, reopened, "tab", |_| {
             Some(square_page())
-        });
-        assert!(refused.is_err(), "{pointer}");
+        })
+        .unwrap();
+        assert!(edits.get("new-note").is_some(), "{pointer}");
+        drop(edits);
         document = DocumentDirectory::open(&store, "book").unwrap();
         assert_eq!(document.drafts().unwrap().unwrap(), held, "{pointer}");
+        // The next edit replaces the draft; the copy stays, and the reader is told of it once.
+        let name = document.snapshot().drafts.clone().unwrap();
+        let copy = store.root().join("left-out").join(format!("book.{name}"));
+        let kept: Value = serde_json::from_slice(&fs::read(&copy).unwrap()).unwrap();
+        assert_eq!(kept, held, "{pointer}");
+        let untold = left_out::untold(store.root());
+        let strings = crate::shell::catalog::Strings::new(0);
+        let notices = untold.notices(store.root(), &strings);
+        assert_eq!(notices.len(), 1, "{pointer}");
+        assert!(notices[0].contains(&*copy.to_string_lossy()), "{pointer}");
+        untold.told(store.root()).unwrap();
+        assert!(left_out::untold(store.root()).is_empty(), "{pointer}");
     }
     drop(document);
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn a_new_image_without_its_bytes_or_on_a_missing_page_is_refused() {
+fn a_new_image_without_its_bytes_or_on_a_missing_page_stays_behind_alone() {
     let raster = crate::pilot_edit::raster(&tiny_png()).unwrap();
     let image = |image: Value, page_index: u32| {
         let mut record = electron_m17();
@@ -627,27 +1110,60 @@ fn a_new_image_without_its_bytes_or_on_a_missing_page_is_refused() {
         decode(&record, &directory(), &manifest(), "tab", |n| {
             (n == 0).then(square_page)
         })
+        .unwrap()
     };
-    assert!(image(raster.clone(), 0).is_ok());
-    // A stored image's reference alone cannot create a new annotation: its bytes are unresolved.
+    let left_behind = |image: Recovered| image.unread && image.entities.len() == 7;
+    let whole = |image: Recovered| !image.unread && image.entities.len() == 8;
+    assert!(whole(image(raster.clone(), 0)));
+    // A saved picture whose saved deletion was undone has only its reference. The engine finds that
+    // image in the file and refuses one with another length or digest.
     let stored = json!({"objectNumber": 12, "generationNumber": 0, "byteLength": 8, "sha256": "a".repeat(64)});
-    assert!(image(stored, 0).is_err());
+    assert!(whole(image(stored.clone(), 0)));
+    let mut no_object = stored;
+    no_object["objectNumber"] = json!(0);
+    assert!(left_behind(image(no_object, 0)));
     let mut without_bytes = raster.clone();
     without_bytes.as_object_mut().unwrap().remove("dataBase64");
-    assert!(image(without_bytes, 0).is_err());
+    assert!(left_behind(image(without_bytes, 0)));
     let mut bad_digest = raster.clone();
     bad_digest["sha256"] = json!("a".repeat(64));
     assert!(
-        image(bad_digest, 0).is_err(),
+        left_behind(image(bad_digest, 0)),
         "bytes that are not the named image"
     );
     let mut short = raster.clone();
     short["byteLength"] = json!(raster["byteLength"].as_u64().unwrap() + 1);
-    assert!(image(short, 0).is_err());
+    assert!(left_behind(image(short, 0)));
     assert!(
-        image(raster, 3).is_err(),
+        left_behind(image(raster, 3)),
         "a page the document does not have"
     );
+}
+
+/// The predecessor skips a copy beside a reference, and refuses the whole Save when the file has lost
+/// the image. A restored picture with its own copy goes into the draft as a new picture instead.
+#[test]
+fn a_restored_picture_goes_into_the_draft_as_a_picture_of_its_own() {
+    let raster = crate::pilot_edit::raster(&tiny_png()).unwrap();
+    let restored = Entity {
+        kind: Kind::PlacedImage,
+        identity: Identity {
+            id: "restored".into(),
+            pdf_ref: None,
+        },
+        page_index: 0,
+        revision: 3,
+        persisted_revision: -1,
+        deleted: false,
+        author: None,
+        materialized: false,
+        image_data: raster["dataBase64"].as_str().map(Arc::from),
+        fields: Map::from_iter([(
+            "image".to_owned(),
+            json!({"objectNumber": 12, "generationNumber": 0, "byteLength": 8, "sha256": "a".repeat(64)}),
+        )]),
+    };
+    assert_eq!(portable(restored).fields["image"], raster);
 }
 
 /// The real capture with open editors on a saved note and a saved label (no changed fields), and a new
@@ -657,13 +1173,22 @@ fn electron_editors_on_saved_annotations_reopen_with_their_text() {
     let mut record: Value =
         serde_json::from_str(include_str!("electron-m17-editors.json")).unwrap();
     record["annotationRecovery"]["workingCopyRef"] = json!(directory().join("document.pdf"));
+    // The predecessor names no tab: the label opens in the claiming one, and the note becomes an edit.
     let unowned = decode(&record, &directory(), &manifest(), "tab", |_| {
         Some(square_page())
-    });
-    assert!(
-        unowned.is_err(),
-        "two editors cannot both be the claiming tab's"
-    );
+    })
+    .unwrap();
+    assert!(!unowned.unread);
+    assert_eq!(unowned.notes.len(), 1);
+    assert_eq!(unowned.notes["tab"].text, "box edited");
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    Arc::make_mut(&mut edits.history).recover(unowned.entities, unowned.changed_fields);
+    edits.late = unowned.late;
+    edits.import(read_of_the_same_bytes(), "2").unwrap();
+    let contents = |edits: &PilotEdit| edits.get("anno_n1").unwrap().fields["contents"].clone();
+    assert_eq!(contents(&edits), "typing ܫܠܡܐ");
+    assert!(edits.undo());
+    assert_eq!(contents(&edits), "hello note");
     let drafts = &mut record["annotationRecovery"]["payload"]["drafts"];
     drafts[0]["ownerTabId"] = json!("left");
     drafts[1]["ownerTabId"] = json!("right");
@@ -788,9 +1313,19 @@ fn an_open_label_keeps_its_style_in_v3_and_bad_paint_cannot_lose_text() {
     assert_eq!(draft.label_field("color"), Some(&json!("#a1b2c3")));
     assert!(draft.style_changed(edits.get("anno_t1").unwrap()));
     assert!(!edits.dirty());
+    // Versions up to 25 December 2026 left the proposal unnamed on the entity.
+    let mut older = record.clone();
+    let payload = &mut older["annotationRecovery"]["payload"];
+    payload["changedFields"] = json!({});
+    payload["entities"][0]["identity"]
+        .as_object_mut()
+        .unwrap()
+        .remove(DRAFT_COMMITTED);
+    assert_eq!(read(&older).style, draft.style);
     let entity = &mut record["annotationRecovery"]["payload"]["entities"][0];
     entity["fontSize"] = json!(-1);
     entity["color"] = json!("invalid");
+    entity["identity"][DRAFT_STYLE] = json!({"fontSize": -1, "color": "invalid"});
     assert!(read(&record).style.is_empty());
 }
 
@@ -877,6 +1412,11 @@ fn metadata_drafts_replay_their_parts_and_the_encoder_writes_them_back() {
     );
     let replayed = decode(&output, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
     assert_eq!(replayed.metadata, recovered.metadata);
+    // What a Save leaves of parts it could not write, for the revision it commits.
+    let left = encode_waiting(recovered.metadata.clone(), 7, "book", 2);
+    let replayed = decode(&left, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+    assert_eq!(replayed.metadata, recovered.metadata);
+    assert!(replayed.entities.is_empty() && replayed.notes.is_empty());
     // Native versions up to 25 December 2026 wrote it beside the envelope.
     let mut beside = output;
     beside["metadata"] = beside["annotationRecovery"]["payload"]["metadata"].take();
@@ -886,7 +1426,48 @@ fn metadata_drafts_replay_their_parts_and_the_encoder_writes_them_back() {
 }
 
 #[test]
-fn a_metadata_part_out_of_its_schema_refuses_the_whole_record() {
+fn a_draft_leaves_out_the_metadata_nobody_changed_and_keeps_what_was_removed() {
+    use crate::history::metadata::{Metadata, Opening, normalize};
+    let read = Metadata {
+        labels: Some(normalize(&[], 4)),
+        bookmarks: Some(vec![
+            json!({"title": "Chapter", "pageIndex": 2, "items": []}),
+        ]),
+        opening: Some(Opening(Some(1))),
+    };
+    let parts = |edits: &PilotEdit| {
+        encode(edits, &NoteDrafts::new(), "book", 2)
+            .unwrap()
+            .map(|draft| draft["annotationRecovery"]["payload"]["metadata"].clone())
+    };
+    // After a restart on bytes a page change rewrote, nothing says what the saved file held.
+    let mut edits = PilotEdit::new("book.pdf".into(), None);
+    edits.unpublished = true;
+    edits.import(Vec::new(), "2").unwrap();
+    edits.import_metadata(read.clone());
+    assert_eq!(parts(&edits), None);
+    let without_bookmarks = Metadata {
+        bookmarks: Some(Vec::new()),
+        ..read.clone()
+    };
+    assert!(edits.set_metadata(without_bookmarks).unwrap());
+    let kept = parts(&edits).unwrap();
+    assert_eq!(kept.as_object().unwrap().len(), 1);
+    assert_eq!(kept["bookmarks"]["items"], json!([]));
+    let without_opening_page = Metadata {
+        opening: Some(Opening(None)),
+        ..read.clone()
+    };
+    assert!(edits.set_metadata(without_opening_page).unwrap());
+    let kept = parts(&edits).unwrap();
+    assert_eq!(kept.as_object().unwrap().len(), 1);
+    assert_eq!(kept["openingPage"]["page"], Value::Null);
+    assert!(edits.set_metadata(read).unwrap());
+    assert_eq!(parts(&edits), None);
+}
+
+#[test]
+fn a_metadata_part_out_of_its_schema_leaves_the_others() {
     for (pointer, value) in [
         (
             "/annotationRecovery/payload/metadata/pageLabels/ranges/0/style",
@@ -916,10 +1497,16 @@ fn a_metadata_part_out_of_its_schema_refuses_the_whole_record() {
             Some(slot) => *slot = value,
             None => record["annotationRecovery"]["payload"]["metadata"]["outline"] = value,
         }
-        assert!(
-            decode(&record, &directory(), &manifest(), "tab", |_| Some(page(0))).is_err(),
-            "{pointer}"
-        );
+        let read = decode(&record, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+        assert!(read.unread, "{pointer}");
+        assert_eq!(read.entities.len(), 1, "{pointer}");
+        for (part, found) in [
+            ("bookmarks", read.metadata.bookmarks.is_some()),
+            ("pageLabels", read.metadata.labels.is_some()),
+            ("openingPage", read.metadata.opening.is_some()),
+        ] {
+            assert_eq!(found, !pointer.contains(part), "{pointer}");
+        }
     }
 }
 
@@ -996,12 +1583,13 @@ fn a_turned_label_recovers_if_its_painted_frame_is_on_the_page() {
     .unwrap();
     assert_eq!(read.notes, notes);
     output["annotationRecovery"]["payload"]["drafts"][0]["geometry"]["left"] = (-1.).into();
-    assert!(
-        decode(&output, &directory(), &manifest(), "claimed", |_| Some(
-            page
-        ))
-        .is_err()
-    );
+    let read = decode(&output, &directory(), &manifest(), "claimed", |_| {
+        Some(page)
+    })
+    .unwrap();
+    assert!(read.unread);
+    assert_eq!(read.notes["tab"].text, "Turned");
+    assert_eq!(read.notes["tab"].marker(), notes["tab"].marker());
 }
 
 /// A second edit can be open before the first was ever written to PDF.
@@ -1102,6 +1690,59 @@ fn reopened_unsaved_notes_restore_the_commit_and_the_field_in_their_own_views() 
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Save gets the file's own bytes, before and after a restart: the engine writes the still picture of
+/// an animated PNG (`an_animated_png_is_saved_as_its_still_picture` in `pdf-page-ops`).
+#[test]
+fn an_unsaved_animated_png_reopens_with_the_bytes_save_writes() {
+    use base64::Engine as _;
+    let control = [b"acTL".as_slice(), &[0, 0, 0, 1, 0, 0, 0, 0]].concat();
+    let mut sum = flate2::Crc::new();
+    sum.update(&control);
+    let chunk = [
+        &8_u32.to_be_bytes(),
+        control.as_slice(),
+        &sum.sum().to_be_bytes(),
+    ]
+    .concat();
+    let mut animated = tiny_png();
+    // After the signature and the header.
+    animated.splice(33..33, chunk);
+
+    let root = scratch("open-animated-png");
+    let source = crate::whiteboard::create_whiteboard_file(&root).unwrap();
+    let store = Store::open(&root.join("document-store")).unwrap();
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    let prepared = crate::pilot_edit::prepare_image(&animated).unwrap();
+    let draft = PilotEdit::image_draft_from_prepared(0, square_page(), prepared, None);
+    let id = edits.accept_image(draft).unwrap();
+    let sent = |edits: &PilotEdit| {
+        let picture = edits.get(&id).unwrap().clone();
+        let payload = kinds::payload(&[picture], &[], &[square_page()]).unwrap();
+        base64::engine::general_purpose::STANDARD
+            .decode(payload["placedImages"][0]["bytesBase64"].as_str().unwrap())
+            .unwrap()
+    };
+    assert_eq!(sent(&edits), animated);
+    let permit = Arc::new(());
+    edits
+        .clone()
+        .store_drafts(&revision, &NoteDrafts::new(), &Arc::downgrade(&permit))
+        .unwrap();
+    let directory = edits.directory_id().unwrap();
+    drop(edits);
+    let directory = DocumentDirectory::open(&store, &directory).unwrap();
+    let (mut restored, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    restored.import(vec![], &revision).unwrap();
+    assert_eq!(sent(&restored), animated);
+    drop(restored);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn reopened_unsaved_bad_editor_keeps_the_committed_text_and_other_edits() {
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
@@ -1128,7 +1769,11 @@ fn reopened_unsaved_bad_editor_keeps_the_committed_text_and_other_edits() {
         data["annotationRecovery"]["payload"]["drafts"][0][key] = bad;
         let read = decode(&data, &directory(), &manifest(), "left", |_| Some(page)).unwrap();
         assert_eq!(read.entities, [edits.get(note.id()).unwrap().clone()]);
-        assert_eq!(read.notes.len(), 1);
+        assert_eq!(
+            read.notes.get("left").map(|note| note.text.as_str()),
+            (key != "text").then_some("Typing"),
+            "{key}"
+        );
         assert_eq!(read.notes["right"].id(), notes["right"].id());
     }
 }
@@ -1158,6 +1803,9 @@ fn reopened_unsaved_label_keeps_its_first_style_when_the_draft_paint_is_invalid(
         draft
     };
     assert_eq!(read(&data).label_field("fontSize"), Some(&json!(19.)));
+    let recorded = &data["annotationRecovery"]["payload"]["entities"][0];
+    assert_eq!(recorded["fontSize"], 19.);
+    assert_eq!(recorded["color"], "#123456");
     let style = &mut data["annotationRecovery"]["payload"]["drafts"][0]["style"];
     style["fontSize"] = json!(-1);
     assert_eq!(read(&data).label_field("fontSize"), Some(&json!(14.)));
@@ -1218,7 +1866,23 @@ fn a_changed_saved_label_recovers_the_open_editors_colour_and_size() {
     // Cancel returns to the first edit, without the proposal.
     for key in ["text", "fontSize", "color"] {
         assert_eq!(read.entities[0].fields[key], first.fields[key]);
+        assert_eq!(note.base.fields[key], first.fields[key]);
     }
+    assert_eq!(
+        read.changed_fields["anno_t1"],
+        BTreeSet::from(["text".to_owned()])
+    );
+    // The predecessor reads the pending colour and size on the entity, as its own commits.
+    let payload = &data["annotationRecovery"]["payload"];
+    assert_eq!(payload["entities"][0]["text"], "First");
+    assert_eq!(payload["entities"][0]["fontSize"], 19.);
+    assert_eq!(payload["entities"][0]["color"], "#123456");
+    let named: Vec<String> =
+        serde_json::from_value(payload["changedFields"]["anno_t1"].clone()).unwrap();
+    assert_eq!(
+        BTreeSet::from_iter(named),
+        BTreeSet::from(["text".to_owned(), "fontSize".into(), "color".into()])
+    );
     // Older builds refuse the whole record over an editor key they do not know.
     let editor = data["annotationRecovery"]["payload"]["drafts"][0]
         .as_object()
@@ -1236,6 +1900,79 @@ fn a_changed_saved_label_recovers_the_open_editors_colour_and_size() {
             "text",
         ])
     );
+}
+
+/// Only the colour of a saved label is new: the predecessor writes on Save what the draft names as changed.
+#[test]
+fn a_style_only_change_of_a_saved_label_is_named_and_cancels_to_the_file() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(read_of_the_same_bytes(), "2").unwrap();
+    let saved = edits.get("anno_t1").unwrap().clone();
+    let mut draft = NoteDraft::editing(&saved).unwrap();
+    draft.restyle_label("color", json!("#123456"));
+    let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2)
+        .unwrap()
+        .unwrap();
+    let payload = &data["annotationRecovery"]["payload"];
+    assert_eq!(payload["changedFields"], json!({"anno_t1": ["color"]}));
+    assert_eq!(payload["entities"][0]["color"], "#123456");
+    // The predecessor lowers the saved revision of a changed entity below its own.
+    let shown = saved.persisted_revision + 1;
+    assert_eq!(payload["entities"][0]["revision"], shown);
+    assert_eq!(
+        payload["entities"][0]["persistedRevision"],
+        saved.persisted_revision
+    );
+    assert_eq!(payload["drafts"][0]["canonicalRevision"], shown);
+    let back = decode(
+        &rewritten_by_the_predecessor(&data),
+        &directory(),
+        &manifest(),
+        "tab",
+        |_| Some(square_page()),
+    )
+    .unwrap();
+    assert_eq!(back.entities[0].fields["color"], "#123456");
+    assert_eq!(back.notes["tab"].text, saved.fields["text"]);
+    assert_eq!(
+        back.notes["tab"].label_field("color"),
+        Some(&json!("#123456"))
+    );
+    let read = decode(&data, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    assert!(read.entities.is_empty() && read.changed_fields.is_empty());
+    assert_eq!(read.notes["tab"].base.revision, saved.revision);
+    let note = &read.notes["tab"];
+    assert_eq!(
+        note.style,
+        Map::from_iter([("color".into(), json!("#123456"))])
+    );
+    assert_eq!(note.base.fields["color"], saved.fields["color"]);
+    // Without a readable earlier style the label comes back as the predecessor shows it, and a copy is kept.
+    for (key, damaged) in [
+        (
+            DRAFT_COMMITTED,
+            json!({"fields": {"text": "x"}, "changes": []}),
+        ),
+        (DRAFT_COMMITTED, json!({"fields": {}, "changes": [1]})),
+        (DRAFT_COMMITTED, json!("no")),
+        (DRAFT_REVISION, json!(shown)),
+        (DRAFT_REVISION, json!(-1)),
+        (DRAFT_REVISION, json!("0")),
+        (DRAFT_REVISION, Value::Null),
+    ] {
+        let mut data = data.clone();
+        data["annotationRecovery"]["payload"]["entities"][0]["identity"][key] = damaged;
+        let read = decode(&data, &directory(), &manifest(), "tab", |_| {
+            Some(square_page())
+        })
+        .unwrap();
+        assert!(read.unread);
+        assert_eq!(read.entities[0].fields["color"], "#123456");
+        assert_eq!(read.notes["tab"].text, saved.fields["text"]);
+    }
 }
 
 #[test]

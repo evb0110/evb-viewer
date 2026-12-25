@@ -5,7 +5,10 @@
 //! annotation ID, link target, or bookmark path) when opened so scrolling
 //! while the menu is open never redirects an action, and closes cleanly when
 //! the document's page set changes.
-use super::{Source, Viewer, controls::Choice};
+use super::{
+    Source, Viewer,
+    controls::{Choice, CopyForm},
+};
 use crate::{
     application::update,
     history::annotations::{Entity, Kind},
@@ -54,7 +57,11 @@ pub(super) enum CanvasChoice {
         id: String,
         generation: u64,
     },
-    CopyAnnotationText(String),
+    CopyAnnotationText {
+        text: String,
+        /// Words may be missing.
+        partial: bool,
+    },
     SetAnnotationColor {
         id: String,
         color: &'static str,
@@ -66,6 +73,7 @@ pub(super) enum CanvasChoice {
     },
     CopySelection,
     CopySelectionParagraphs,
+    CopySelectionWithPage,
     MarkupSelection(Action),
     AddNoteHere {
         page: usize,
@@ -93,11 +101,12 @@ impl CanvasChoice {
             Self::OpenLink(_) => "open-link",
             Self::CopyLink(_) => "copy-link",
             Self::OpenAnnotationNote { .. } => "open-popup-note",
-            Self::CopyAnnotationText(_) => "copy-annotation-text",
+            Self::CopyAnnotationText { .. } => "copy-annotation-text",
             Self::SetAnnotationColor { .. } => "set-annotation-color",
             Self::DeleteAnnotation { .. } => "delete-annotation",
             Self::CopySelection => "copy-selection",
             Self::CopySelectionParagraphs => "copy-selection-paragraphs",
+            Self::CopySelectionWithPage => "copy-selection-with-page",
             Self::MarkupSelection(action) => action.descriptor().0,
             Self::AddNoteHere { .. } => "add-note-here",
             Self::AddNoteToSelection { .. } => "add-note-to-selection",
@@ -176,20 +185,6 @@ fn annotation_delete_key(entity: &Entity) -> &'static str {
     }
 }
 
-fn annotation_copy_text(entity: &Entity) -> String {
-    let key = match entity.kind {
-        Kind::TextBox => "text",
-        _ => "contents",
-    };
-    entity
-        .fields
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
-}
-
 fn annotation_color(entity: &Entity) -> Option<String> {
     let raw = if entity.kind == Kind::Shape {
         entity
@@ -225,6 +220,23 @@ fn link_label(target: &LinkTarget, strings: &Strings) -> String {
 }
 
 impl Viewer {
+    /// The note of an annotation, or the words that a mark without a note stands on. The flag says
+    /// that words may be missing.
+    pub(super) fn annotation_copy_text(&self, entity: &Entity) -> (String, bool) {
+        let key = match entity.kind {
+            Kind::TextBox => "text",
+            _ => "contents",
+        };
+        let text = entity.fields.get(key).and_then(Value::as_str);
+        let text = text.unwrap_or_default().trim();
+        if !text.is_empty() {
+            return (text.to_owned(), false);
+        }
+        let words = self.words_of(&[entity.identity.id.as_str()].into()).found;
+        let words = words.into_values().flatten().next().unwrap_or_default();
+        (words.text, !words.complete)
+    }
+
     /// Right-click on the document canvas at `position` (C3, handoff 7).
     ///
     /// Samples `point_hit(position)` once, captures every target (`page`,
@@ -321,11 +333,11 @@ impl Viewer {
                 );
             }
             if !is_image {
-                let copy_text = annotation_copy_text(&entity);
-                let disabled = copy_text.is_empty();
+                let (text, partial) = self.annotation_copy_text(&entity);
+                let disabled = text.is_empty();
                 entries.push(
                     ui::MenuItem::new(
-                        Choice::Canvas(CanvasChoice::CopyAnnotationText(copy_text)),
+                        Choice::Canvas(CanvasChoice::CopyAnnotationText { text, partial }),
                         strings.text("contextMenu.copyTextToClipboard"),
                     )
                     .disabled(disabled)
@@ -379,23 +391,34 @@ impl Viewer {
         // 3. Text selection & markup section (`PdfAnnotationContextMenu.vue`).
         if has_selection {
             push_separator(&mut entries);
-            entries.push(ui::MenuEntry::Label(
-                strings
-                    .text("contextMenu.markupSelection")
-                    .to_uppercase()
-                    .into(),
-            ));
+            if is_pdf {
+                entries.push(ui::MenuEntry::Label(
+                    strings
+                        .text("contextMenu.markupSelection")
+                        .to_uppercase()
+                        .into(),
+                ));
+            }
             entries.push(
                 ui::MenuItem::new(
                     Choice::Canvas(CanvasChoice::CopySelection),
                     strings.text("contextMenu.copyTextToClipboard"),
                 )
+                .shortcut(Action::Copy.hint())
                 .into(),
             );
             entries.push(
                 ui::MenuItem::new(
                     Choice::Canvas(CanvasChoice::CopySelectionParagraphs),
                     strings.text("textReview.paragraphs"),
+                )
+                .shortcut(Action::CopyAsParagraphs.hint())
+                .into(),
+            );
+            entries.push(
+                ui::MenuItem::new(
+                    Choice::Canvas(CanvasChoice::CopySelectionWithPage),
+                    strings.text("contextMenu.copyWithPageNumber"),
                 )
                 .into(),
             );
@@ -576,9 +599,10 @@ impl Viewer {
             match &choice {
                 CanvasChoice::OpenLink(_)
                 | CanvasChoice::CopyLink(_)
-                | CanvasChoice::CopyAnnotationText(_)
+                | CanvasChoice::CopyAnnotationText { .. }
                 | CanvasChoice::CopySelection
-                | CanvasChoice::CopySelectionParagraphs => {}
+                | CanvasChoice::CopySelectionParagraphs
+                | CanvasChoice::CopySelectionWithPage => {}
                 CanvasChoice::OpenAnnotationNote { id, .. }
                     if open_id.as_deref() == Some(id.as_str()) =>
                 {
@@ -628,9 +652,11 @@ impl Viewer {
                 self.editor.select(Some(id));
                 self.edit_selected(window, cx);
             }
-            CanvasChoice::CopyAnnotationText(text) => {
+            CanvasChoice::CopyAnnotationText { text, partial } => {
                 if !text.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.controls.say_marked_words_copied(partial);
+                    cx.notify();
                 }
             }
             CanvasChoice::SetAnnotationColor {
@@ -652,7 +678,11 @@ impl Viewer {
                 self.dispatch(Action::Copy, Origin::Menu, target, window, cx);
             }
             CanvasChoice::CopySelectionParagraphs => {
-                self.copy_selection(true, cx);
+                let target = self.document.as_ref().map(|doc| doc.id);
+                self.dispatch(Action::CopyAsParagraphs, Origin::Menu, target, window, cx);
+            }
+            CanvasChoice::CopySelectionWithPage => {
+                self.copy_selection(CopyForm::WithPage, cx);
             }
             CanvasChoice::MarkupSelection(action) => {
                 self.mark_selection(action, cx);
@@ -931,6 +961,9 @@ mod tests {
             "contextMenu.addNoteHere",
             "contextMenu.addNoteToSelection",
             "contextMenu.copyTextToClipboard",
+            "contextMenu.copyWithPageNumber",
+            "contextMenu.citedPage",
+            "contextMenu.citedPages",
             "contextMenu.openPopUpNote",
             "contextMenu.insertImage",
             "contextMenu.insertImageFromFile",

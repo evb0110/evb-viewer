@@ -925,7 +925,11 @@ impl Viewer {
         }
         let zoom_pct = self.zoom_percent();
         if zoom_pct > 0 {
-            parts.push(format!("{zoom_pct}%"));
+            parts.push(
+                strings
+                    .text("scanCleanup.preview.zoomValue")
+                    .replace("{zoom}", &zoom_pct.to_string()),
+            );
         }
         let details = (!parts.is_empty()).then(|| parts.join(" · "));
         (Some(title), details)
@@ -1033,7 +1037,7 @@ impl Viewer {
                     window,
                     cx,
                 );
-                self.select_first_menu_row(window, cx);
+                self.select_first_menu_row(cx);
                 cx.notify();
             }
             RowTarget::Submenu(submenu_index) => {
@@ -1250,7 +1254,7 @@ impl Viewer {
             .into_any_element()
         };
         let compact = f32::from(ui::content_size(window).width) <= COMPACT_WIDTH;
-        let modal = ui::Dialog::new(&dialog.focus, title)
+        let modal = ui::Dialog::new(&dialog.focus, title.clone())
             .width(SHEET_WIDTH)
             .fullscreen(compact)
             .flush_body()
@@ -1426,6 +1430,7 @@ impl Viewer {
             .id("more-tools-list")
             .debug_selector(|| "more-tools-list".into())
             .role(Role::Menu)
+            .aria_label(title)
             .flex()
             .flex_col()
             .flex_1()
@@ -1633,6 +1638,9 @@ mod tests {
                 assert_eq!(viewer.zoom_label(), "113%");
                 let (_, details) = viewer.more_tools_document_summary(cx);
                 assert!(details.unwrap().ends_with("113%"));
+                let german =
+                    crate::shell::catalog::Strings::new(crate::shell::catalog::language("de"));
+                assert_eq!(viewer.zoom_text(&german), "113\u{a0}%");
                 viewer.open_zoom_popover(window, cx);
                 let field = viewer.controls.zoom_popover_field().unwrap();
                 assert_eq!(field.read(cx).text(), "113");

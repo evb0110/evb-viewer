@@ -1118,6 +1118,7 @@ jobs:
             /.github/actions/setup-desktop-cargo-cache/
             /.github/actions/save-desktop-cargo-cache/
             /desktop/
+            /build/shipped-names.nsh
             /public/fonts/annotation/
             /packages/i18n-app/
             /packages/i18n-core/
@@ -1289,12 +1290,14 @@ jobs:
           while IFS= read -r crate; do
             [ -n "$crate" ] && crates+=("$crate")
           done < <(jq -er '.[]' <<< "${DESKTOP_CRATES:-[]}" 2>/dev/null | tr -d '\r' || true)
+          # Every command runs, so one red test hides no other; the step still ends red.
+          failed=0
           needs_desktop_integration="$(node scripts/needs-integration-tests.mjs . "${RUNNER_OS:-}")"
           if [ "$needs_desktop_integration" = "false" ]; then
             if ((${#crates[@]} == 0)); then
               cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
-              cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins
-              cargo test --locked --offline --target "$TARGET" --workspace --exclude evb-desktop
+              cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins --no-fail-fast || failed=1
+              cargo test --locked --offline --target "$TARGET" --workspace --exclude evb-desktop --no-fail-fast || failed=1
             else
               run_desktop=false
               other_pkg_args=()
@@ -1307,10 +1310,10 @@ jobs:
               done
               if [ "$run_desktop" = "true" ]; then
                 cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
-                cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins
+                cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins --no-fail-fast || failed=1
               fi
               if ((${#other_pkg_args[@]} > 0)); then
-                cargo test --locked --offline --target "$TARGET" "${other_pkg_args[@]}"
+                cargo test --locked --offline --target "$TARGET" "${other_pkg_args[@]}" --no-fail-fast || failed=1
               fi
             fi
           else
@@ -1321,11 +1324,12 @@ jobs:
             if ((${#pkg_args[@]} == 0)); then
               pkg_args=(--workspace)
             fi
-            cargo test --locked --offline --target "$TARGET" "${pkg_args[@]}"
+            cargo test --locked --offline --target "$TARGET" "${pkg_args[@]}" --no-fail-fast || failed=1
           fi
           if [ "${RUNNER_OS:-}" = "Windows" ]; then
-            EVB_APP_VERSION=0.1.699 cargo test --locked --offline --target "$TARGET" -p evb-updater --features fixture --test windows_handoff -- real_selector_rechecks_the_build_version_and_independent_rest_digest
+            EVB_APP_VERSION=0.1.699 cargo test --locked --offline --target "$TARGET" -p evb-updater --features fixture --no-fail-fast --test windows_handoff -- real_selector_rechecks_the_build_version_and_independent_rest_digest || failed=1
           fi
+          exit "$failed"
 
       - name: D09 dependency tree report
         if: ${{ matrix.mode == 'clippy' || (matrix.mode == 'full' && matrix.target != 'x86_64-pc-windows-msvc') }}
@@ -1341,6 +1345,45 @@ jobs:
           save-registry: ${{ steps.desktop_cache.outputs.registry-hit != 'true' }}
           target: ${{ matrix.target }}
           profile: debug
+
+      # The released Electron app and this one read each other's interrupted work.
+      # The harness needs the repository's own scripts and packages; the build stays.
+      - name: Check out the release round trip
+        if: ${{ matrix.mode == 'tests' || matrix.mode == 'full' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          clean: false
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Install the round trip's dependencies
+        if: ${{ matrix.mode == 'tests' || matrix.mode == 'full' }}
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+
+      - name: Exchange unsaved work with the released Electron app
+        if: ${{ matrix.mode == 'tests' || matrix.mode == 'full' }}
+        run: |
+          binary="$(cargo test --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "evb-viewer-next" and .profile.test) | .executable // empty' | tr -d '\r')"
+          cd ..
+          node --import tsx scripts/release/roundtrip/roundtrip.ts --work .devkit/roundtrip --native-store-tests "$binary"
+
+      - name: Upload the round trip report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: roundtrip-${{ env.TARGET }}
+          path: .devkit/roundtrip/report.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 3
 
   # Runs in parallel with desktop_native in the complete set, so Windows D25
   # behaviour checks on bgk-win11 keep the CI-built exe artifact without putting
@@ -1374,6 +1417,7 @@ jobs:
             /.github/actions/setup-desktop-cargo-cache/
             /.github/actions/save-desktop-cargo-cache/
             /desktop/
+            /build/shipped-names.nsh
             /public/fonts/annotation/
             /packages/i18n-app/
             /packages/i18n-core/

@@ -9,6 +9,16 @@ use gpui::AppContext;
 mod ahead;
 mod pictures;
 mod recovery;
+mod scan_results;
+
+/// Deletes the folder of a session whose windows are still open. The checkpoint thread would
+/// otherwise write into it while it goes.
+fn delete_profile(root: &Path, cx: &mut gpui::TestAppContext) {
+    let written = cx.update(|cx| checkpoints_written(cx));
+    // Whether the writes succeeded does not matter: one test makes them fail.
+    futures::executor::block_on(written).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
 
 pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
     crate::field::install(cx);
@@ -351,6 +361,30 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
     assert_eq!(eligible.get(), Some(true));
 }
 
+/// A diagnostic run can have the store of the real profile, but does not own it. The records of
+/// interrupted exports wait for the app that does.
+#[gpui::test]
+fn only_a_session_with_a_profile_settles_interrupted_exports(cx: &mut gpui::TestAppContext) {
+    let in_store = crate::output::Interrupted::new();
+    let in_profile = crate::output::Interrupted::new();
+    for owner in [false, true] {
+        let app = cx.new_app();
+        let options = app.update(|cx| {
+            let options = test_session(cx);
+            let session = cx.global_mut::<Session>();
+            session.store = Some(Store::open(&in_store.root).unwrap());
+            session.profile = owner.then(|| in_profile.root.clone());
+            options
+        });
+        app.spawn(async move |mut cx| start(options, None, &mut cx).await)
+            .detach();
+        app.run_until_parked();
+        assert_eq!(app.read(|cx| workspaces(cx).len()), 1);
+        assert_eq!(in_store.settled(), owner);
+        assert_eq!(in_profile.settled(), owner);
+    }
+}
+
 #[gpui::test]
 fn settings_load_failure_toast_has_a_title_and_storage_detail(cx: &mut gpui::TestAppContext) {
     let profile = tempfile::tempdir().unwrap();
@@ -399,6 +433,158 @@ fn a_failed_image_conversion_at_launch_shows_one_window_with_no_document_to_rest
         assert!(!viewer.checkpoint_tab(id, pane, cx).has_document());
         assert!(recent_files(cx).is_empty());
     });
+}
+
+#[gpui::test]
+fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::TestAppContext) {
+    let (reporter, events) = combine_progress::reports(cx.executor());
+    let stop = Stop::default();
+    cx.update(|cx| {
+        test_session(cx);
+        follow_image(PathBuf::from("scan.tif"), None, stop.clone(), events, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.read(workspaces).is_empty(),
+        "a quick image needs no notice"
+    );
+    let tick = |cx: &mut gpui::TestAppContext| {
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+    };
+    tick(cx);
+    let window = cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 1);
+        windows[0]
+    });
+    let notice = |cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            let toasts = toasts_of(window, cx).unwrap();
+            let host = toasts.read(cx);
+            let id = host
+                .ids()
+                .into_iter()
+                .find(|id| id.starts_with("open-image-"))?;
+            let item = host.item_for_test(&id)?;
+            assert_eq!(item.title, "Opening scan.tif...");
+            Some((
+                item.description.clone().unwrap().to_string(),
+                item.progress_percent,
+                item.actions[0].on_click.clone(),
+            ))
+        })
+    };
+    let (line, percent, _) = notice(cx).unwrap();
+    assert_eq!((line.as_str(), percent), ("Reading pages…", None));
+
+    let mut counter = combine_progress::Counter::new(1);
+    let mut say = |phase: &str, page: Option<u32>, pages: Option<u32>| {
+        let event = crate::engine::Progress {
+            completed: 0,
+            total: 1,
+            phase: Some(phase.into()),
+            page,
+            input: Some(0),
+            pages,
+        };
+        reporter.progress(counter.engine(&event, Instant::now()));
+    };
+    say("reading-pages", None, Some(2280));
+    say("pages", Some(570), None);
+    tick(cx);
+    let (line, percent, _) = notice(cx).unwrap();
+    assert_eq!((line.as_str(), percent), ("Page 570 of 2,280", Some(25)));
+    say("pages", Some(1140), None);
+    tick(cx);
+    let (line, percent, cancel) = notice(cx).unwrap();
+    assert_eq!((line.as_str(), percent), ("Page 1,140 of 2,280", Some(50)));
+
+    window
+        .update(cx, |_, window, cx| cancel(window, cx))
+        .unwrap();
+    assert!(stop.stopped() && notice(cx).is_none(), "gone at once");
+    say("pages", Some(1141), None);
+    tick(cx);
+    assert!(notice(cx).is_none(), "late progress does not bring it back");
+    reporter.done(Err(None));
+    tick(cx);
+    cx.read(|cx| {
+        let tabs = window.read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        assert!(!tabs[0].3.read(cx).opened_ok());
+    });
+}
+
+/// The reader opens another window while a picture is converted: the picture stays in the window
+/// that was opened for it.
+#[gpui::test]
+fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("picture-window");
+    let (reporter, events) = combine_progress::reports(cx.executor());
+    let stop = Stop::default();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        follow_image(PathBuf::from("scan.tif"), None, stop.clone(), events, cx);
+        options
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let with_notice = |cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            workspaces(cx)
+                .into_iter()
+                .filter(|window| {
+                    let toasts = toasts_of(*window, cx).unwrap();
+                    let ids = toasts.read(cx).ids();
+                    ids.iter().any(|id| id.starts_with("open-image-"))
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let shown = with_notice(cx);
+    assert_eq!(shown.len(), 1);
+    let picture = shown[0];
+    let other = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .find(|window| *window != picture)
+            .unwrap()
+    });
+    other
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+
+    let made = root.join("made.pdf");
+    std::fs::write(&made, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let store = Store::open(&root).unwrap();
+    let name = PathBuf::from("scan.pdf");
+    let edits = PilotEdit::generated_in(&store, name.clone(), &made).unwrap();
+    // A live reader answers from its own thread, which the test scheduler refuses.
+    let _reader = cx.read(|cx| {
+        let page = crate::layout::PageBox {
+            view_box: [0.0, 0.0, 595.0, 842.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let readers = &cx.global::<Session>().readers;
+        readers.inert_pdf(edits.working().unwrap().path.clone(), page)
+    });
+    reporter.done(Ok((edits, name)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        for window in workspaces(cx) {
+            let tabs = window.read(cx).unwrap().agent_tabs().1;
+            assert_eq!(tabs.len(), 1, "the empty tab gave way");
+            let opened = tabs[0].3.read(cx).shared().is_some();
+            assert_eq!(opened, window == picture);
+        }
+    });
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[gpui::test]
@@ -1025,12 +1211,47 @@ fn held_combined_pdf_keeps_its_name_save_as_and_close_prompt(cx: &mut gpui::Test
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn a_file_that_appears_or_changes_after_the_choice_is_not_replaced_by_the_log(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::drill::testing;
+    let root = crate::store::testing::scratch("save-log-late")
+        .canonicalize()
+        .unwrap();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&root.join("store")).unwrap());
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let path = root.join("log.txt");
+    let save = |cx: &mut gpui::TestAppContext| {
+        cx.update(save_log);
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        std::fs::read_to_string(&path).unwrap()
+    };
+    // First the file appears, then the file there changes.
+    for late in ["appeared", "changed by another app"] {
+        let file = path.clone();
+        testing::on("export:chosen", move || std::fs::write(&file, late));
+        assert_eq!(save(cx), late);
+        testing::clear();
+    }
+    // The reader chose this file as it is.
+    assert!(save(cx).contains("This log may contain document names."));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Plays the checkpoint writer on the test thread: the test scheduler admits no other thread.
 fn write_queued(writes: &mpsc::Receiver<Job>, checkpoints: &Checkpoints) {
     for job in writes.try_iter() {
         match job {
             Job::Write { window, stored, .. } => checkpoints.write(&window, &stored).unwrap(),
-            Job::Remove { window, .. } => checkpoints.remove(&window).unwrap(),
+            Job::Remove { window, heir, .. } => checkpoints.hand_over(&window, &[heir]).unwrap(),
             Job::Barrier(done) => {
                 let _ = done.send(true);
             }
@@ -1302,7 +1523,109 @@ fn unreadable_checkpoint_surfaces_session_restore_notice(cx: &mut gpui::TestAppC
         notices.contains(&expected),
         "expected session restore notice in {notices:?}"
     );
-    std::fs::remove_dir_all(root).unwrap();
+    delete_profile(&root, cx);
+}
+
+/// A draft that is there but cannot be read is not lost, and the reader learns where it is.
+#[gpui::test]
+fn an_unreadable_draft_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("unreadable-draft");
+    let store_dir = root.join("document-store");
+    let draft = store_dir.join("documents").join("draft");
+    std::fs::create_dir_all(&draft).unwrap();
+    let manifest = draft.join(crate::store::manifest::MANIFEST_NAME);
+    std::fs::write(&manifest, b"{ not json").unwrap();
+
+    // A second one belongs to a tab with a file.
+    let named = store_dir.join("documents").join("named");
+    std::fs::create_dir_all(&named).unwrap();
+    std::fs::write(
+        named.join(crate::store::manifest::MANIFEST_NAME),
+        b"{ not json",
+    )
+    .unwrap();
+
+    let store = Store::open(&store_dir).unwrap();
+    let tab = checkpoint::TabState {
+        tab_id: "tab".into(),
+        pane_id: Some("pane".into()),
+        file_name: Some("report.pdf".into()),
+        source_ref: Some(root.join("report.pdf").to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let window = Stored {
+        directories: [("tab".to_owned(), "named".to_owned())].into(),
+        workspace: checkpoint::Workspace {
+            native_placement: None,
+            version: 1,
+            captured_at: 1,
+            active_pane_id: Some("pane".into()),
+            active_tab_id: Some("tab".into()),
+            layout: Some(
+                serde_json::from_value(json!({"type": "leaf", "paneId": "pane"})).unwrap(),
+            ),
+            panes: vec![checkpoint::PaneState {
+                pane_id: "pane".into(),
+                tab_ids: vec!["tab".into()],
+                active_tab_id: Some("tab".into()),
+            }],
+            tabs: vec![tab],
+            not_reopened: None,
+            restoring: false,
+        },
+    };
+    Checkpoints::new(store.clone())
+        .write("window-one", &window)
+        .unwrap();
+    let options = cx.update(|cx| {
+        cx.set_global(Settings::load(Some(&root)));
+        crate::application::install_test_workspace(cx);
+        crate::assistant::runtime::install_with(None, true, vec![], cx);
+        let options = Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: std::time::Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        install(
+            Some(root.clone()),
+            Some(store),
+            Recent::load(Some(&root), false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    let notices = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .flat_map(|handle| handle.read(cx).unwrap().notice_texts())
+            .collect::<Vec<_>>()
+    });
+    for (folder, name, saved) in [
+        (&draft, "Recovered document.pdf", false),
+        (&named, "report.pdf", true),
+    ] {
+        let folder = folder.display().to_string();
+        let text = notices
+            .iter()
+            .find(|text| text.contains(&folder))
+            .unwrap_or_else(|| panic!("no notice names {folder}: {notices:?}"));
+        assert!(text.contains(name), "{text}");
+        assert_eq!(text.contains("as last saved"), saved, "{text}");
+    }
+    assert_eq!(std::fs::read(manifest).unwrap(), b"{ not json");
+    delete_profile(&root, cx);
 }
 
 /// W08: a failed session claim (e.g., unreadable workspaces path) is reported at startup instead
@@ -1362,7 +1685,7 @@ fn failed_session_claim_surfaces_session_restore_notice(cx: &mut gpui::TestAppCo
         notices.contains(&expected),
         "expected session restore notice in {notices:?}"
     );
-    std::fs::remove_dir_all(root).unwrap();
+    delete_profile(&root, cx);
 }
 
 /// ED-24: a persisted kept-original notice reappears when the document opens and is forgotten on
@@ -1433,6 +1756,26 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
             .unwrap();
     });
     assert_eq!(crate::store::kept_notices::find(&root, &pdf), [failed]);
+
+    // The copy of recovered changes a Save did not write is named until its notice is closed.
+    let store = root.join("document-store");
+    let drafts = root.join("drafts-1.json");
+    std::fs::create_dir_all(store.join("documents/book")).unwrap();
+    std::fs::write(&drafts, b"{}").unwrap();
+    left_out::keep_changes(&store, "book", "drafts-1.json", &drafts).unwrap();
+    let copy = left_out::name_again(&store, "book").unwrap().unwrap();
+    let place = copy.to_string_lossy().into_owned();
+    cx.update(|cx| add_unsaved_copy_notice(copy.clone(), cx));
+    cx.run_until_parked();
+    let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+    let index = notices.iter().position(|n| n.contains(&place)).unwrap();
+    assert!(!left_out::untold(&store).is_empty());
+    cx.update(|cx| {
+        workspaces(cx)[0]
+            .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
+            .unwrap();
+    });
+    assert!(left_out::untold(&store).is_empty());
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -2117,7 +2460,13 @@ fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::Tes
             .global::<Session>()
             .readers
             .inert_pdf_pages(path, vec![page; 4]);
-        let seeds = window::seeds(&stored, &BTreeMap::new(), &BTreeMap::new(), cx);
+        let seeds = window::seeds(
+            &stored,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Path::new(""),
+            cx,
+        );
         let _mapped = window::open_restored(options, "window".into(), stored, seeds, cx);
         reader
     });
@@ -3353,7 +3702,7 @@ fn left_app_menu_edit_paste_undo_redo_targets_focused_field(cx: &mut gpui::TestA
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("needle".into()));
     });
 
-    // Open the left application menu (PopupMenu steals focus) and choose Edit > Paste.
+    // Open the left application menu (the menu takes the focus) and choose Edit > Paste.
     let paste_shortcut = handle
         .update(cx, |workspace, window, cx| {
             let viewer = workspace.active_viewer().unwrap().clone();
@@ -4561,6 +4910,35 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
     let root = crate::store::testing::scratch("r02-3-whiteboard-quit");
     let (shared, viewer) = open_unsaved_board(&root, cx);
     cx.update(|cx| cx.global_mut::<Session>().profile = Some(root.clone()));
+
+    // A running OCR ends with the document, so the whiteboard asks like any other one.
+    use crate::ocr::{run::Phase, session::Status};
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let read_text = |status, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.ocr.status = status;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+    };
+    let reading = Phase::Processing { done: 1, total: 5 };
+    read_text(Status::Running(reading), &mut view);
+    view.update(|_, cx| quit(cx));
+    view.run_until_parked();
+    assert_eq!(
+        view.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close"),
+        "a whiteboard with a running job must ask"
+    );
+    assert!(!view.read(|cx| shared.read(cx).saving));
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert!(!view.read(is_quitting));
+    assert!(view.read(|cx| shared.read(cx).dirty()));
+    read_text(Status::Idle, &mut view);
 
     // Start Quit while the whiteboard has unsaved edits: must auto-save without
     // showing ConfirmClose and keep Session.quitting armed until save settles.
@@ -6092,6 +6470,8 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
     let pages: std::sync::Arc<[crate::layout::PageBox]> = std::sync::Arc::from([page]);
     cx.update(|cx| {
         shared.update(cx, |doc, cx| {
+            let mut clean = doc.edits.as_ref().unwrap().clone();
+            clean.undo();
             let first = doc.begin_save(document::FailedSave::Save, &revision, pages.clone(), cx);
             assert!(
                 matches!(first, Some(Ok(_))),
@@ -6102,8 +6482,6 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
                     .is_none(),
                 "second view cannot start a concurrent Save on the same SharedDocument"
             );
-            let mut clean = doc.edits.as_ref().unwrap().clone();
-            clean.undo();
             assert!(!clean.dirty());
             doc.set_edits("tab-1", clean, cx);
         });
@@ -6287,6 +6665,159 @@ fn closing_the_window_or_quitting_asks_about_one_tab_at_a_time(cx: &mut gpui::Te
         view.run_until_parked();
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+/// Pages of a document whose tab is closed are being extracted, until the test ends it.
+fn extracts_from_closed(cx: &mut App) -> (close::Job, crate::jobs::Stop) {
+    let stop = crate::jobs::Stop::default();
+    let job = close::Job {
+        document: 99,
+        kind: close::JobKind::Export,
+        run: stop.run(),
+    };
+    extraction_started(job, "closed.pdf".into(), stop.clone(), cx);
+    (job, stop)
+}
+
+/// The tab the pages came from is closed: any other view asks, once, and names their document.
+#[gpui::test]
+fn quitting_asks_about_pages_still_being_extracted(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("quit-extract", &["a.pdf", "b.pdf"], cx);
+    let (job, _) = view.update(|_, cx| extracts_from_closed(cx));
+    view.update(|_, cx| quit(cx));
+    view.run_until_parked();
+    let asks = |view: &mut gpui::VisualTestContext| {
+        let tabs = questions(handle, view);
+        tabs.iter().filter(|(_, asks)| *asks).count()
+    };
+    assert_eq!(asks(&mut view), 1);
+    assert_eq!(
+        view.read(|cx| extracted_from(&job, cx)).as_deref(),
+        Some("closed.pdf")
+    );
+    // Enter keeps it running and the app open.
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert_eq!(asks(&mut view), 0);
+    assert!(view.read(|cx| cx.global::<Session>().quitting.is_none()));
+    // Without a window nobody can answer: the quit waits for the extraction.
+    handle
+        .update(&mut view, |_, window, _| window.remove_window())
+        .unwrap();
+    view.run_until_parked();
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(cx.read(|cx| cx.global::<Session>().quitting.is_some()));
+    cx.update(|cx| extraction_ended(job, cx));
+    cx.run_until_parked();
+    assert!(cx.read(quit_ended));
+    // The Dock is clicked while the app shuts down: a new window would close with it.
+    cx.update(reopen);
+    cx.run_until_parked();
+    assert!(cx.read(quit_ended));
+    assert!(cx.read(workspaces).is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Without a window nobody can end a hung extraction, so the quit ends it, and does not wait for ever
+/// for one that does not answer.
+#[gpui::test]
+fn a_quit_without_windows_ends_an_extraction_that_hangs(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("quit-hung", &["a.pdf"], cx);
+    let (_, stop) = view.update(|_, cx| extracts_from_closed(cx));
+    handle
+        .update(&mut view, |_, window, _| window.remove_window())
+        .unwrap();
+    view.run_until_parked();
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(!stop.stopped(), "it gets time to end by itself");
+    // Another Quit changes nothing.
+    cx.update(quit);
+    cx.executor().advance_clock(EXTRACTION_GRACE);
+    cx.run_until_parked();
+    assert!(stop.stopped());
+    assert!(cx.read(|cx| cx.global::<Session>().quitting.is_some()));
+    cx.executor().advance_clock(EXTRACTION_STOP);
+    cx.run_until_parked();
+    assert!(cx.read(quit_ended));
+    assert!(cx.read(|cx| cx.global::<Session>().extracting.is_empty()));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A window opened from the Dock while the quit waits calls it off, whether the extraction ends after
+/// or just before it. The next close and the next Quit work.
+#[gpui::test]
+fn a_window_that_opens_calls_off_a_quit_that_waited_without_one(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("quit-reopened", &["a.pdf"], cx);
+    handle
+        .update(&mut view, |_, window, _| window.remove_window())
+        .unwrap();
+    view.run_until_parked();
+    for window_first in [true, false] {
+        let (job, stop) = cx.update(extracts_from_closed);
+        cx.update(quit);
+        cx.run_until_parked();
+        assert!(cx.read(is_quitting));
+        cx.update(|cx| {
+            if window_first {
+                reopen(cx);
+            } else {
+                extraction_ended(job, cx);
+                reopen(cx);
+            }
+        });
+        cx.run_until_parked();
+        assert!(!cx.read(is_quitting), "window first: {window_first}");
+        // The time that quit gave the extraction is over too.
+        cx.executor()
+            .advance_clock(EXTRACTION_GRACE + EXTRACTION_STOP);
+        cx.run_until_parked();
+        assert!(!stop.stopped());
+        cx.update(|cx| extraction_ended(job, cx));
+        cx.run_until_parked();
+        assert!(!cx.read(is_quitting));
+        let open = cx.read(workspaces);
+        assert_eq!(open.len(), 1, "window first: {window_first}");
+        if window_first {
+            let mut view = gpui::VisualTestContext::from_window(open[0].window(), cx);
+            assert!(view.simulate_close(), "the new window closes");
+            open[0]
+                .update(&mut view, |_, window, _| window.remove_window())
+                .unwrap();
+            view.run_until_parked();
+        } else {
+            cx.update(quit);
+            cx.run_until_parked();
+        }
+        assert!(cx.read(workspaces).is_empty());
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Each window says twice that it opens: when it is asked for and when the system made it, as a Quit
+/// can come in between. A quit that has a window to ask in goes on.
+#[gpui::test]
+fn an_opening_window_calls_off_only_a_quit_without_windows(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("quit-opening", &["a.pdf"], cx);
+    handle
+        .update(&mut view, |_, window, _| window.remove_window())
+        .unwrap();
+    view.run_until_parked();
+    let (job, _) = cx.update(extracts_from_closed);
+    cx.update(quit);
+    cx.run_until_parked();
+    cx.update(window_opens);
+    assert!(!cx.read(is_quitting));
+    cx.update(reopen);
+    cx.run_until_parked();
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(cx.read(is_quitting), "it asks about the extraction");
+    cx.update(window_opens);
+    assert!(cx.read(is_quitting));
+    cx.update(|cx| extraction_ended(job, cx));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[gpui::test]
@@ -7412,6 +7943,30 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
 }
 
 #[gpui::test]
+fn a_start_that_took_over_next_says_so_once(cx: &mut gpui::TestAppContext) {
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        let kept = std::path::PathBuf::from("/kept/EVB Viewer Next moved 1");
+        set_next_import(crate::store::installed::next::Notice::Moved(vec![kept]), cx);
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    cx.read(|cx| {
+        let host = handle.read(cx).unwrap().toasts().read(cx);
+        assert_eq!(host.ids().len(), 1);
+        let item = host.item_for_test("next-import-notice").unwrap();
+        assert_eq!(item.title.as_ref(), "EVB Viewer Next is now EVB Viewer");
+        // What did not move is named, so the reader can find it.
+        let description = item.description.as_ref().unwrap();
+        assert!(description.contains("EVB Viewer Next moved 1"));
+    });
+    assert!(cx.read(|cx| cx.global::<Session>().next_import.is_none()));
+}
+
+#[gpui::test]
 fn stable_import_startup_shows_single_toast_and_open_settings_button_opens_settings(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -7491,7 +8046,7 @@ fn stable_import_startup_shows_single_toast_and_open_settings_button_opens_setti
         assert_eq!(item.title.as_ref(), "Copied from EVB Viewer");
         assert_eq!(
             item.description.as_deref(),
-            Some("Imported settings, recent files.")
+            Some("Copied: settings, recent files.")
         );
         assert_eq!(item.actions.len(), 1);
         assert_eq!(item.actions[0].label.as_ref(), "Open Settings");
@@ -7714,6 +8269,215 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
         let toasts = handle.read(cx).unwrap().toasts();
         assert!(!toasts.read(cx).contains(crate::default_app::OFFER_TOAST_ID));
     });
+}
+
+#[gpui::test]
+fn a_crash_is_asked_about_once_and_the_answer_is_kept(cx: &mut gpui::TestAppContext) {
+    use crate::crash_report::{self, Consent};
+    let dir = tempfile::tempdir().unwrap();
+    let reports = dir.path().join("crash-reports");
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.set_global(Settings::load(Some(dir.path())));
+        cx.global_mut::<Session>().profile = Some(dir.path().to_path_buf());
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+
+    // Nothing crashed: no question.
+    let (wake, woken) = futures::channel::mpsc::unbounded();
+    cx.update(|cx| crash_report::watch((reports.clone(), woken), cx));
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| toasts.read(cx).contains(crash_report::QUESTION)));
+
+    crash_report::tests::crash_in(&reports);
+    wake.unbounded_send(()).unwrap();
+    cx.run_until_parked();
+    let refuse = cx.read(|cx| {
+        let host = toasts.read(cx);
+        let item = host
+            .item_for_test(crash_report::QUESTION)
+            .expect("the question");
+        assert_eq!(item.actions.len(), 2);
+        assert!(item.actions[0].is_primary());
+        assert!(!item.dismissible);
+        item.actions[1].on_click.clone()
+    });
+    assert!(reports.exists(), "a report waits for the answer");
+
+    handle
+        .window()
+        .update(cx, |_, window, cx| refuse(window, cx))
+        .unwrap();
+    wake.unbounded_send(()).unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            cx.global::<Settings>().active.error_reports,
+            Consent::Denied
+        );
+        assert!(!toasts.read(cx).contains(crash_report::QUESTION));
+    });
+    assert!(!reports.exists(), "a refusal deletes the report");
+}
+
+#[gpui::test]
+fn pictures_from_explorer_join_one_combine_list(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let pictures: Vec<_> = ["10.png", "2.jpg", "1.tif"]
+        .iter()
+        .map(|name| dir.path().join(name))
+        .collect();
+    for picture in &pictures {
+        std::fs::write(picture, b"picture").unwrap();
+    }
+    let options = cx.update(test_session);
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    for picture in &pictures {
+        cx.update(|cx| combine(vec![picture.clone()], cx));
+        cx.run_until_parked();
+    }
+    cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 1);
+        let lists: Vec<_> = windows[0]
+            .read(cx)
+            .unwrap()
+            .agent_tabs()
+            .1
+            .into_iter()
+            .map(|(_, _, _, viewer)| viewer.read(cx).combine_names_for_test())
+            .collect();
+        assert_eq!(lists, [["1.tif", "2.jpg", "10.png"]]);
+    });
+}
+
+#[gpui::test]
+fn a_selection_from_explorer_stays_in_one_list_when_the_focus_changes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let picture = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, b"picture").unwrap();
+        path
+    };
+    let options = cx.update(test_session);
+    cx.update(|cx| window::open(options.clone(), vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let first = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let second = cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 2);
+        windows
+            .into_iter()
+            .find(|window| window.window_id() != first.window_id())
+            .unwrap()
+    });
+    let focus = |window: WorkspaceHandle, cx: &mut gpui::TestAppContext| {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let send = |name: &str, cx: &mut gpui::TestAppContext| {
+        let path = picture(name);
+        cx.update(|cx| combine(vec![path], cx));
+        cx.run_until_parked();
+    };
+    let lists = |window: WorkspaceHandle, cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            let tabs = window.read(cx).unwrap().agent_tabs().1;
+            tabs.into_iter()
+                .map(|(_, _, _, viewer)| viewer.read(cx).combine_names_for_test())
+                .filter(|names| !names.is_empty())
+                .collect::<Vec<_>>()
+        })
+    };
+
+    focus(first, cx);
+    send("10.png", cx);
+    // The user goes to the other window while the rest of the selection arrives.
+    focus(second, cx);
+    send("2.png", cx);
+    cx.read(|cx| {
+        let active = cx.active_window().unwrap();
+        assert_eq!(
+            active.window_id(),
+            second.window_id(),
+            "the user stays there"
+        );
+    });
+    // Several files at once are no part of that selection and do not end it.
+    let batch = ["a.png", "b.png"].map(picture).to_vec();
+    cx.update(|cx| combine(batch, cx));
+    cx.run_until_parked();
+    assert_eq!(lists(second, cx), [["a.png", "b.png"]]);
+    cx.executor().advance_clock(COMBINE_PAUSE / 2);
+    send("1.png", cx);
+    assert_eq!(lists(first, cx), [["1.png", "2.png", "10.png"]]);
+    assert_eq!(lists(second, cx), [["a.png", "b.png"]]);
+
+    // A later selection goes to the window in front.
+    cx.executor().advance_clock(COMBINE_PAUSE);
+    cx.run_until_parked();
+    send("later.png", cx);
+    assert_eq!(lists(first, cx), [["1.png", "2.png", "10.png"]]);
+    assert_eq!(lists(second, cx), [["a.png", "b.png", "later.png"]]);
+}
+
+#[gpui::test]
+fn pictures_from_outside_go_to_the_combine_list_in_view(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let send = |names: &[&str], cx: &mut gpui::TestAppContext| {
+        let paths = names
+            .iter()
+            .map(|name| {
+                let path = dir.path().join(name);
+                std::fs::write(&path, b"picture").unwrap();
+                path
+            })
+            .collect();
+        cx.update(|cx| combine(paths, cx));
+        cx.run_until_parked();
+    };
+    let options = cx.update(test_session);
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    send(&["a.png", "b.png"], cx);
+    // A second list, as one opens while the first is making its PDF.
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::NewTab), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |workspace, window, cx| {
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            assert!(!viewer.read(cx).is_combine_page());
+            viewer.update(cx, |viewer, cx| viewer.open_combine_page(window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    send(&["c.png", "d.png"], cx);
+    let lists: Vec<_> = cx.read(|cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        tabs.into_iter()
+            .map(|(_, _, _, viewer)| viewer.read(cx).combine_names_for_test())
+            .collect()
+    });
+    assert_eq!(lists, [["a.png", "b.png"], ["c.png", "d.png"]]);
 }
 
 type SplitPane = (String, String, Entity<crate::viewport::Viewer>);
@@ -8864,6 +9628,51 @@ fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestA
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn reopen_closed_tab_looks_for_the_file_away_from_the_ui(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("reopen-slow-drive", &["alpha.pdf", "beta.pdf"], cx);
+    let beta = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[1].0.clone())
+        .unwrap();
+    handle
+        .update(&mut view, |w, window, cx| w.close_tab(&beta, window, cx))
+        .unwrap();
+    view.run_until_parked();
+    std::fs::remove_file(root.join("beta.pdf")).unwrap();
+    let told = |w: &window::WorkspaceWindow| {
+        w.notice_texts_for_test()
+            .iter()
+            .any(|n| n.contains("beta.pdf"))
+    };
+    let told_at_once = handle
+        .update(&mut view, |w, window, cx| {
+            w.reopen_closed_tab(window, cx);
+            told(w)
+        })
+        .unwrap();
+    assert!(!told_at_once, "the UI thread waited for the drive");
+    view.run_until_parked();
+    assert!(handle.update(&mut view, |w, _, _| told(w)).unwrap());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn a_file_dialog_that_fails_for_a_split_pane_says_so(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("split-dialog-fails", &["alpha.pdf"], cx);
+    let mut notices = |picked| {
+        handle
+            .update(&mut view, |w, window, cx| {
+                let pane = w.agent_tabs().1[0].1.clone();
+                w.open_picked_in_split(&pane, picked, handle, window, cx);
+                w.notice_texts_for_test()
+            })
+            .unwrap()
+    };
+    assert!(notices(Ok(None)).is_empty(), "a cancelled dialog is silent");
+    assert_eq!(notices(Err(anyhow::anyhow!("no portal"))).len(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(unix)]
 #[gpui::test]
 fn reopen_closed_tab_keeps_a_temporarily_unavailable_path(cx: &mut gpui::TestAppContext) {
@@ -9789,6 +10598,7 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
         answers: Confirmations::default(),
         allow_unpreserved,
         preserving: true,
+        windowless: false,
         ended: false,
     };
 
@@ -9814,7 +10624,7 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
         let doc = shared.read(cx);
         crate::workspace::close::Changes {
             document: Some((doc.key, doc.edits.as_ref().unwrap().generation())),
-            note: None,
+            ..Default::default()
         }
     });
     cx.update(|cx| {
@@ -10432,6 +11242,32 @@ fn crash_after_combine_before_first_checkpoint_restores_the_pdf_for_save_as() {
     assert!(!name.exists(), "recovery must not publish the document");
 }
 
+#[test]
+fn a_scan_cleanup_result_the_old_app_never_opened_is_restored_for_save_as() {
+    use crate::scan::completed::{self, testing};
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let bytes = crate::whiteboard::build_blank_pdf(2);
+    let uuid = "0b7c2d1e-1111-4222-8333-444455556666";
+    let entry = testing::finished(root.path(), uuid, "Book-clean.pdf", &bytes);
+    std::fs::write(testing::journal(root.path()), json!([entry]).to_string()).unwrap();
+    completed::bring_in(root.path(), &checkpoints);
+
+    let restored = claim(&checkpoints).unwrap();
+    assert_eq!(restored.claim.documents(), 1);
+    let tab = &restored.claim.windows[0].workspace.tabs[0];
+    assert!(tab.source_ref.is_none());
+    assert_eq!(tab.file_name.as_deref(), Some("Book-clean.pdf"));
+    let (_, recovered) = restored.recovered.into_iter().next().unwrap();
+    let recovered = recovered.expect("the result must reopen");
+    assert!(recovered.edits.needs_save_as());
+    assert_eq!(
+        std::fs::read(&recovered.edits.working().unwrap().path).unwrap(),
+        bytes
+    );
+}
+
 /// The name the app gives a file: Windows temp folders are spelled `RUNNER~1`.
 fn full_name(path: &Path) -> PathBuf {
     crate::store::fsio::resolve_destination(path).unwrap()
@@ -10520,6 +11356,111 @@ fn signed_published_document_keeps_its_disk_grant(cx: &mut gpui::TestAppContext)
         assert_eq!(doc.published_path(), Some(full_name(&source).as_path()));
         assert!(doc.shows(&Grant::acquire(source).unwrap()));
     });
+}
+
+/// A repaired copy that may lack pages, brought back after a crash: its window says so once, Save leaves
+/// the damaged file as it is, and Save As proposes another name.
+#[gpui::test]
+fn a_recovered_incomplete_copy_says_so_and_never_replaces_its_file(cx: &mut gpui::TestAppContext) {
+    use crate::store::directory::{Change, Init, Mutation, Name, Source};
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let source = root.path().join("Cut.pdf");
+    std::fs::write(&source, b"%PDF-1.4 cut off").unwrap();
+    let id = {
+        let mut dir = DocumentDirectory::create(
+            &store,
+            Name::File("Cut.pdf"),
+            None,
+            Init::Prepared(&source, crate::store::manifest::PreparedOpen::Incomplete),
+        )
+        .unwrap();
+        dir.mutate(
+            None,
+            Mutation::new(Change::Rewrite {
+                source: Source::Bytes(b"%PDF-1.4 repaired"),
+                imported: false,
+                open_only: true,
+                destination: None,
+            }),
+        )
+        .unwrap();
+        dir.protect_incomplete_original(&source).unwrap();
+        let expected = dir.state().current.map(|revision| revision.id);
+        dir.mutate(expected, Mutation::new(Change::Append(b"\n% edit\n")))
+            .unwrap();
+        dir.id().to_owned()
+    };
+    let dir = DocumentDirectory::open(&store, &id).unwrap();
+    let (edits, notes) = PilotEdit::recover(source.clone(), &store, dir, "tab", |_| None).unwrap();
+    let shared = cx.update(|cx| {
+        test_session(cx);
+        document::recovered(source.clone(), edits, notes, cx)
+    });
+    cx.update(|cx| {
+        assert!(shared.read(cx).requires_save_as);
+        assert_eq!(
+            shared.read(cx).save_as_name().as_deref(),
+            Some("Cut-repaired.pdf")
+        );
+    });
+    for (intent, code) in [
+        (document::FailedSave::Save, "save-as"),
+        (
+            document::FailedSave::SaveAs {
+                path: source.clone(),
+                fact: crate::store::witness::approval(&source).unwrap(),
+            },
+            "incomplete-original",
+        ),
+    ] {
+        let ticket = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.begin_save(intent, "", std::sync::Arc::from([]), cx)
+                    .unwrap()
+                    .unwrap()
+            })
+        });
+        let done = ticket.run();
+        cx.update(|cx| {
+            let refused = shared.update(cx, |doc, cx| doc.finish_save(done, cx));
+            assert_eq!(refused.unwrap_err().code, code);
+            assert!(shared.read(cx).pages_missing);
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&source).unwrap(), b"%PDF-1.4 cut off");
+    }
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = cx.global::<Session>().options.clone();
+        let working = shared.read(cx).view_path();
+        let opened = cx.global::<Session>().readers.inert_pdf(working, page);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let expected = cx.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        strings
+            .text("errors.workspace.pagesMissingDescription")
+            .replace("{fileName}", "Cut.pdf")
+    });
+    let notices =
+        |cx: &mut gpui::TestAppContext| handle.update(cx, |w, _, _| w.notice_texts()).unwrap();
+    assert_eq!(notices(cx), [expected]);
+    handle
+        .update(cx, |w, _, cx| w.dismiss_notice(0, cx))
+        .unwrap();
+
+    shared.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(notices(cx).is_empty(), "a dismissed notice stays away");
 }
 
 /// A first Save As can commit before the previous generated-tab checkpoint is rewritten.
@@ -10823,4 +11764,489 @@ fn moved_file_draft_settlement_releases_the_old_disk_name(cx: &mut gpui::TestApp
         assert_eq!(std::fs::read(doc.view_path()).unwrap(), original);
     });
     assert_eq!(std::fs::read(path).unwrap(), replacement);
+}
+
+/// Moves the shown tab through the Move Tab to New Window command.
+fn move_shown_tab(handle: WorkspaceHandle, cx: &mut gpui::TestAppContext) {
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::MoveTabToNewWindow), cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// Two tabs with a password question each for the `locked.pdf` of `root`.
+fn two_password_questions(
+    root: &std::path::Path,
+    handle: WorkspaceHandle,
+    view: &mut gpui::VisualTestContext,
+) -> Vec<gpui::Entity<crate::viewport::Viewer>> {
+    view.dispatch_action(crate::shell::commands::NewTab);
+    view.run_until_parked();
+    let viewers: Vec<_> = gpui::TestAppContext::read(view, |cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        tabs.into_iter().map(|tab| tab.3.clone()).collect()
+    });
+    assert_eq!(viewers.len(), 2);
+    view.update(|window, cx| {
+        for viewer in &viewers {
+            viewer.update(cx, |viewer, cx| {
+                viewer.show_password_for_test(root.join("locked.pdf"), true, window, cx)
+            });
+        }
+    });
+    viewers
+}
+
+/// The answer in `viewer`: the engine decrypted the file that is at `path` now.
+fn answer_password(
+    viewer: &gpui::Entity<crate::viewport::Viewer>,
+    path: &std::path::Path,
+    view: &mut gpui::VisualTestContext,
+) -> gpui::Entity<document::SharedDocument> {
+    view.update(|window, cx| {
+        viewer.update(cx, |viewer, cx| {
+            let edits = PilotEdit::new(path.to_owned(), None);
+            viewer.unlock_for_test(path.to_owned(), edits, window, cx);
+            viewer.owner().unwrap().clone()
+        })
+    })
+}
+
+/// Two tabs ask for the password of one PDF, and the reader answers both. The second answer
+/// joins the document of the first: two working copies of one file would take different edits.
+#[gpui::test]
+fn two_password_answers_for_one_file_share_its_document(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("one-file-two-passwords", &[], cx);
+    let path = root.join("locked.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let viewers = two_password_questions(&root, handle, &mut view);
+    let first = answer_password(&viewers[0], &path, &mut view);
+    let second = answer_password(&viewers[1], &path, &mut view);
+    assert_eq!(first, second, "one file has one working document");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Another program replaces the PDF between the two answers: the second shows the new file, not
+/// the version the first opened, even where only the file itself differs: not its size, not its time.
+#[gpui::test]
+fn a_password_answer_after_a_replacement_opens_the_new_file(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("replaced-between-passwords", &[], cx);
+    let path = root.join("locked.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let viewers = two_password_questions(&root, handle, &mut view);
+    let first = answer_password(&viewers[0], &path, &mut view);
+    let replacement = root.join("replacement.pdf");
+    std::fs::write(&replacement, b"%PDF-1.5\n").unwrap();
+    let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let file = std::fs::File::options().write(true).open(&replacement);
+    file.unwrap().set_modified(time).unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    view.update(|_, cx| assert_eq!(document::find_prepared(&path, cx), None));
+    let second = answer_password(&viewers[1], &path, &mut view);
+    assert_ne!(first, second, "the new file has a document of its own");
+    view.update(|_, cx| assert_eq!(document::find_prepared(&path, cx), Some(second)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A tab whose password question is open takes the password from the keyboard as soon as it is
+/// shown again, and when its window comes back to the front.
+#[gpui::test]
+fn a_shown_password_question_takes_the_keyboard(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("password-keyboard", &["one.pdf"], cx);
+    view.dispatch_action(crate::shell::commands::NewTab);
+    view.run_until_parked();
+    let (tabs, viewer) = gpui::TestAppContext::read(&view, |cx| {
+        let window = handle.read(cx).unwrap();
+        let tabs: Vec<_> = window
+            .agent_tabs()
+            .1
+            .iter()
+            .map(|tab| tab.0.clone())
+            .collect();
+        (tabs, window.active_viewer().unwrap().clone())
+    });
+    assert_eq!(tabs.len(), 2);
+    view.update(|window, cx| {
+        viewer.update(cx, |viewer, cx| {
+            viewer.show_password_for_test(root.join("locked.pdf"), false, window, cx)
+        });
+    });
+    for (tab, shown) in [(&tabs[0], false), (&tabs[1], true)] {
+        let found = handle.update(&mut *view, |w, window, cx| {
+            assert!(w.activate_tab(tab, window, cx));
+            w.active_viewer() == Some(&viewer)
+        });
+        assert_eq!(found.unwrap(), shown);
+        view.run_until_parked();
+    }
+    view.simulate_input("abc");
+    let typed = |view: &gpui::VisualTestContext| {
+        gpui::TestAppContext::read(view, |cx| viewer.read(cx).password_rows(cx)[0].clone())
+    };
+    assert_eq!(typed(&view), "field:3");
+    view.deactivate_window();
+    view.run_until_parked();
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.simulate_input("de");
+    assert_eq!(typed(&view), "field:5");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A Combine page moves with the files the reader chose.
+#[gpui::test]
+fn a_moved_combine_tab_keeps_its_files(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("move-combine", &["one.pdf", "two.pdf"], cx);
+    view.dispatch_action(crate::shell::commands::CombineFiles);
+    view.run_until_parked();
+    handle
+        .update(cx, |w, _, cx| {
+            let viewer = w.active_viewer().unwrap().clone();
+            viewer.update(cx, |viewer, cx| {
+                viewer.queue_combine_for_test(vec![root.join("one.pdf"), root.join("two.pdf")], cx)
+            });
+        })
+        .unwrap();
+    move_shown_tab(handle, cx);
+    cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 2);
+        let moved = windows.into_iter().find(|w| *w != handle).unwrap();
+        let viewer = moved.read(cx).unwrap().active_viewer().unwrap().read(cx);
+        assert_eq!(viewer.combine_names_for_test(), ["one.pdf", "two.pdf"]);
+        assert_eq!(handle.read(cx).unwrap().agent_tabs().1.len(), 2);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Explorer sends its files while the tab with their list moves. The move gets no answer, fails,
+/// then succeeds: each time every file is in the one list that stays.
+#[gpui::test]
+fn files_that_come_while_their_combine_tab_moves_are_kept(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("move-combine-arrivals");
+    let (sender, writes) = mpsc::channel();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            ledger: Ledger::new(Checkpoints::new(Store::open(&root).unwrap())),
+        });
+        window::open(options, vec![Seed::blank(), Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let source = cx.read(|cx| workspaces(cx)[0]);
+    let send = |names: &[&str], cx: &mut gpui::TestAppContext| {
+        let paths = names
+            .iter()
+            .map(|name| {
+                let path = root.join(name);
+                std::fs::write(&path, b"picture").unwrap();
+                path
+            })
+            .collect();
+        cx.update(|cx| combine(paths, cx));
+        cx.run_until_parked();
+    };
+    let lists = |cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            let mut lists = Vec::new();
+            for handle in workspaces(cx) {
+                for (.., viewer) in handle.read(cx).unwrap().agent_tabs().1 {
+                    let names = viewer.read(cx).combine_names_for_test();
+                    if !names.is_empty() {
+                        lists.push((handle, names));
+                    }
+                }
+            }
+            lists
+        })
+    };
+
+    let mut sent = Vec::new();
+    for (answer, first, [one, two, three]) in [
+        (None, "10.png", ["11.png", "12.png", "13.png"]),
+        (Some(false), "20.png", ["21.png", "22.png", "23.png"]),
+        (Some(true), "30.png", ["31.png", "32.png", "33.png"]),
+    ] {
+        send(&[first], cx);
+        source
+            .update(cx, |workspace, window, cx| {
+                let tab = workspace.agent_tabs().0.unwrap().clone();
+                workspace.transfer(&tab, window::Target::NewWindow, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let receipt = writes
+            .try_iter()
+            .find_map(|job| match job {
+                Job::Write { written, .. } => written,
+                Job::Remove { .. } | Job::Barrier(_) => None,
+            })
+            .expect("destination checkpoint");
+        send(&[one], cx);
+        send(&[two, three], cx);
+        match answer {
+            Some(success) => receipt.send(success).unwrap(),
+            None => cx
+                .executor()
+                .advance_clock(std::time::Duration::from_secs(13)),
+        }
+        cx.run_until_parked();
+        sent.extend([first, one, two, three].map(str::to_owned));
+        let found = lists(cx);
+        assert_eq!(found.len(), 1, "{answer:?}: {found:?}");
+        assert_eq!(found[0].1, sent, "{answer:?}");
+        assert_eq!(found[0].0 == source, answer != Some(true), "{answer:?}");
+    }
+
+    // The rest of the selection follows the tab, though the user is back in the first window.
+    source
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    send(&["34.png"], cx);
+    sent.push("34.png".into());
+    let found = lists(cx);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].1, sent);
+    assert!(found[0].0 != source);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn moved_settings_and_task_manager_tabs_stay_what_they_are(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("move-tool-pages", &["one.pdf"], cx);
+    view.dispatch_action(crate::shell::commands::Preferences);
+    view.run_until_parked();
+    move_shown_tab(handle, cx);
+    view.dispatch_action(crate::shell::commands::TaskManager);
+    view.run_until_parked();
+    move_shown_tab(handle, cx);
+    cx.read(|cx| {
+        let moved: Vec<_> = workspaces(cx)
+            .into_iter()
+            .filter(|w| *w != handle)
+            .collect();
+        assert_eq!(moved.len(), 2);
+        let shows = |page: fn(&crate::viewport::Viewer) -> bool| {
+            moved
+                .iter()
+                .filter(|w| page(w.read(cx).unwrap().active_viewer().unwrap().read(cx)))
+                .count()
+        };
+        assert_eq!(shows(|viewer| viewer.is_settings_page()), 1, "Settings");
+        assert_eq!(
+            shows(|viewer| viewer.is_task_manager_page()),
+            1,
+            "Task Manager"
+        );
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The running job reports to the view that started it, so a move would end it unasked.
+#[gpui::test]
+fn a_tab_with_a_running_combine_is_not_moved(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("move-combining", &["one.pdf"], cx);
+    view.dispatch_action(crate::shell::commands::CombineFiles);
+    view.run_until_parked();
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().unwrap().clone());
+    let stop = crate::jobs::Stop::default();
+    viewer.update(cx, |viewer, _| viewer.run_combine_for_test(stop.clone()));
+    move_shown_tab(handle, cx);
+    assert!(!stop.stopped(), "the move stopped the combine");
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// macOS keeps running without windows: a file from Finder that does not open must say so.
+#[gpui::test]
+fn a_failed_open_without_windows_shows_one_with_the_error(cx: &mut gpui::TestAppContext) {
+    let (root, handle, _) = window_of("failed-open-no-window", &[], cx);
+    handle
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| workspaces(cx).is_empty()));
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        crate::application::present_for_test(cx);
+        crate::application::submit(vec![root.join("missing.pdf")], cx);
+    });
+    // The probe runs on its own thread.
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if cx.read(crate::application::pending) == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(cx.read(crate::application::pending), 0);
+    cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 1);
+        let toasts = windows[0].read(cx).unwrap().toasts();
+        assert_eq!(toasts.read(cx).dismissible_count(), 1);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Merge Windows moves the tabs one by one. Closing one that still waits leaves the others moving.
+#[gpui::test]
+fn closing_a_waiting_tab_does_not_end_a_merge(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("merge-close-waiting");
+    let (handle, tabs) = three_tabs(&root, cx);
+    cx.update(|cx| {
+        let options = cx.global::<Session>().options.clone();
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let target = cx.read(|cx| workspaces(cx).into_iter().find(|w| *w != handle).unwrap());
+    let into = target.window_id().as_u64();
+    // In one turn the first tab starts to move and the second, still waiting, closes.
+    cx.update(|cx| {
+        cx.update_window(handle.window(), |_, window, cx| {
+            window.dispatch_action(
+                Box::new(crate::workspace::actions::MergeWindowInto { window: into }),
+                cx,
+            )
+        })
+        .unwrap();
+        cx.defer(move |cx| {
+            handle
+                .update(cx, |w, window, cx| w.close_tab(&tabs[1], window, cx))
+                .unwrap();
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(workspaces(cx), [target], "the merged window is gone");
+        let names: Vec<_> = target
+            .read(cx)
+            .unwrap()
+            .agent_tabs()
+            .1
+            .into_iter()
+            .map(|tab| tab.3.read(cx).title(cx))
+            .collect();
+        assert_eq!(names, ["One.pdf", "Three.pdf"]);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A volume that gives its files other numbers after a crash. The unsaved whiteboard always comes back.
+/// Where its bytes are known a close saves it as ever, without a word; where nothing is known the close
+/// stays open and says so once, and Save As writes the same file.
+#[gpui::test]
+fn a_restored_whiteboard_on_a_renumbered_volume_is_saved_where_its_bytes_are_known(
+    cx: &mut gpui::TestAppContext,
+) {
+    restored_on_a_renumbered_volume(true, cx);
+}
+
+#[gpui::test]
+fn a_restored_whiteboard_on_a_renumbered_volume_asks_once_where_nothing_is_known(
+    cx: &mut gpui::TestAppContext,
+) {
+    restored_on_a_renumbered_volume(false, cx);
+}
+
+fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().canonicalize().unwrap();
+    let store = Store::open(&root.join("store")).unwrap();
+    let path = crate::whiteboard::create_whiteboard_file(&root).unwrap();
+    let opened = std::fs::read(&path).unwrap();
+    let edited = crate::whiteboard::build_blank_pdf(3);
+    let fact = crate::store::witness::path_fact(&path).unwrap().unwrap();
+    let elsewhere = {
+        let parts: Vec<_> = fact.split(':').collect();
+        [parts[0], parts[1], parts[2], "1", "2"].join(":")
+    };
+    let named = crate::store::witness::file_witness(&path, true).unwrap();
+    let baseline = if known {
+        named.unwrap().replace(&fact, &elsewhere)
+    } else {
+        elsewhere
+    };
+    let directory = store.root().join("documents/board");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("r2.pdf"), &edited).unwrap();
+    let manifest = json!({
+        "version": 1, "ext": "pdf", "next": 3, "destination": path, "baseline": baseline,
+        "history": [{"id": 1, "witness": baseline}],
+        "current": {"id": 2, "file": "r2.pdf", "length": edited.len()},
+    });
+    std::fs::write(directory.join("manifest.json"), manifest.to_string()).unwrap();
+
+    let mut restore = claim(&Checkpoints::new(store)).unwrap();
+    let mut recovered = restore.recovered.remove("board").unwrap().ok().unwrap();
+    let working = recovered.edits.working().unwrap();
+    assert_eq!(std::fs::read(&working.path).unwrap(), edited, "{known}");
+    // The test's reader reads no annotations, and Save As waits for them.
+    let revision = crate::engine::file_revision(&working.path).unwrap();
+    recovered.edits.import(vec![], &revision).unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().profile = Some(root.clone());
+        let doc = document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
+        let working = doc.read(cx).view_path();
+        let opened = cx.global::<Session>().readers.inert_pdf(working, page);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(doc.clone());
+        window::open(options, vec![seed], None, cx);
+        doc
+    });
+    cx.run_until_parked();
+    assert!(cx.read(|cx| shared.read(cx).dirty()), "{known}");
+    let handle = cx.read(|cx| *workspaces(cx).last().unwrap());
+    let (tab, viewer) = handle
+        .update(cx, |w, _, _| {
+            let (_, tabs) = w.agent_tabs();
+            (tabs[0].0.clone(), tabs[0].3.clone())
+        })
+        .unwrap();
+    handle
+        .update(cx, |w, window, cx| w.close_tab(&tab, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path(), "{known}");
+    assert_eq!(cx.read(|cx| viewer.read(cx).dialog_kind()), None, "{known}");
+    if known {
+        assert_eq!(std::fs::read(&path).unwrap(), edited);
+        assert!(!cx.read(|cx| shared.read(cx).dirty()));
+    } else {
+        assert_eq!(std::fs::read(&path).unwrap(), opened);
+        assert!(cx.read(|cx| shared.read(cx).dirty()));
+        assert!(
+            cx.read(|cx| viewer.read(cx).has_editor_feedback_for_test()),
+            "the tab stays and says why"
+        );
+        let save_as = if cfg!(target_os = "macos") {
+            "cmd-shift-s"
+        } else {
+            "ctrl-shift-s"
+        };
+        cx.simulate_keystrokes(handle.window(), save_as);
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), edited);
+        cx.read(|cx| {
+            let shared = shared.read(cx);
+            assert!(!shared.dirty() && !shared.save_failed());
+            // The app keeps the path without Windows' verbatim prefix.
+            let saved = crate::store::fsio::resolve_destination(&path).unwrap();
+            assert_eq!(shared.saved_path(), Some(saved.as_path()));
+        });
+    }
+    let _ = handle.update(cx, |_, window, _| window.remove_window());
+    cx.run_until_parked();
 }

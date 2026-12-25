@@ -1,4 +1,5 @@
 use super::{Action, Command, FailedSave, NoteDraft, PilotEdit, Tool};
+use crate::pilot_edit::Saved;
 use crate::shell::commands::Origin;
 use crate::viewport::tab::tests::{PAGE, editable_tab, linked};
 use std::fs;
@@ -33,6 +34,57 @@ fn an_open_note_blocks_file_undo_but_allows_annotation_undo(cx: &mut gpui::TestA
             assert!(viewer.edit_snapshot().unwrap().1.can_undo());
         });
         assert_eq!(b.read(cx).note_draft(cx), Some(note));
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// No draft is written while a Save runs, so a crash would lose an Undo done meanwhile: every view waits.
+#[gpui::test]
+fn undo_waits_in_every_view_while_a_save_runs(cx: &mut gpui::TestAppContext) {
+    use crate::history::ledger::Direction;
+    let (views, cx) = linked(cx, "history-during-save");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let revision = crate::engine::file_revision(&dir.join("pages.pdf")).unwrap();
+    let ticket = cx.update(|_, cx| {
+        a.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.set_fake_publish_for_test();
+            edits
+                .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+        });
+        shared.update(cx, |doc, cx| {
+            doc.begin_save(FailedSave::Save, &revision, [PAGE; 4].into(), cx)
+                .unwrap()
+                .unwrap()
+        })
+    });
+    cx.update(|_, cx| {
+        for view in [&a, &b] {
+            view.update(cx, |viewer, cx| {
+                viewer.history(false, cx);
+                assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 1);
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.annotation.historyBusy")
+                );
+            });
+        }
+        shared.update(cx, |doc, cx| {
+            doc.finish_save(ticket.run(), cx).unwrap();
+            let edits = doc.edits.as_mut().unwrap();
+            assert!(edits.step(Direction::Undo, false).unwrap());
+            assert_eq!(edits.live().count(), 0);
+        });
     });
     fs::remove_dir_all(dir).unwrap();
 }
@@ -399,7 +451,7 @@ fn retry_after_failed_save_as_prompts_again_after_an_unseen_change(cx: &mut gpui
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Some volumes cannot tell when a file last changed, and on some that time moves by itself. The reader is
+/// Some volumes cannot tell when a file last changed, and a sync program can keep moving that time. The reader is
 /// asked again at most once.
 #[gpui::test]
 fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::TestAppContext) {
@@ -446,6 +498,9 @@ fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::Tes
         hooks::on("change-time", move || {
             if !moves {
                 return Err(io::Error::other(Forced));
+            }
+            if fs::read(&target)? != b"approved" {
+                return Ok(());
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
             let file = fs::File::options().write(true).open(&target)?;
@@ -515,6 +570,130 @@ fn a_save_that_lost_the_files_own_rights_says_so(cx: &mut gpui::TestAppContext) 
         .collect();
     assert_eq!(texts.len(), LANGUAGES.len());
     assert!(!texts.contains(key));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Bookmarks recovered after a crash, on a PDF whose own cannot be read: Save says that they are not in the
+/// file, and a close that follows leaves them stored without asking again.
+#[gpui::test]
+fn a_close_after_a_save_keeps_recovered_bookmarks_it_could_not_write(
+    cx: &mut gpui::TestAppContext,
+) {
+    close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered", false, || Saved::Done);
+}
+
+/// With newer work the close asks, and the answer counts for the bookmarks too.
+#[gpui::test]
+fn newer_work_after_such_a_save_is_asked_about(cx: &mut gpui::TestAppContext) {
+    close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered-newer", true, || Saved::Done);
+}
+
+/// What else the Save has to say does not hide it: the close asks nothing here either.
+#[gpui::test]
+fn a_save_with_another_notice_still_tells_of_the_bookmarks(cx: &mut gpui::TestAppContext) {
+    close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered-rights", false, || {
+        Saved::LostRights
+    });
+}
+
+fn close_after_a_save_that_left_bookmarks(
+    cx: &mut gpui::TestAppContext,
+    name: &str,
+    newer: bool,
+    outcome: fn() -> Saved,
+) {
+    use crate::{
+        history::metadata::Recovered,
+        workspace::{
+            checkpoint::holds_unsaved_work,
+            close::{Confirmations, Decision, Scope},
+        },
+    };
+    let (views, cx) = linked(cx, name);
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let source = dir.join("pages.pdf");
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    let mut edits = PilotEdit::new(source, Some(store.clone()));
+    edits.import(Vec::new(), &revision).unwrap();
+    edits.recover_metadata_for_test(Recovered {
+        bookmarks: Some(vec![serde_json::json!({"title": "Mine", "items": []})]),
+        ..Recovered::default()
+    });
+    edits.import_metadata(Default::default());
+    edits.fake_publish_as_for_test(outcome);
+    let permit = std::sync::Arc::new(());
+    let id = edits
+        .clone()
+        .store_drafts(
+            &revision,
+            &Default::default(),
+            &std::sync::Arc::downgrade(&permit),
+        )
+        .unwrap()
+        .unwrap();
+    cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.commit_edits(edits, cx)));
+    cx.run_until_parked();
+
+    let ask = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let answers = Confirmations::default();
+                let decision = viewer.may_close(Scope::Tab, false, &answers, window, cx);
+                viewer.dismiss(window, cx);
+                decision
+            })
+        })
+    };
+    // Before any Save the reader is asked.
+    assert_eq!(ask(cx), Decision::Prompted);
+    let before = cx.read(|cx| a.read(cx).agent_tab(cx));
+    assert!(
+        cx.read(|cx| a.read(cx).agent_repaired(&before, cx))
+            .is_err()
+    );
+    cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.save(cx)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        let told = viewer.editor.feedback_state().map(|n| n.key());
+        let other = (outcome() == Saved::LostRights).then_some("errors.save.savedLostRights");
+        assert_eq!(told, other);
+        let toasts = viewer.collect_toasts("tab-1", &a, cx);
+        let shown = |id: &str| toasts.iter().any(|toast| toast.id.as_ref() == id);
+        assert!(shown("viewer-recovered-tab-1"));
+        assert_eq!(shown("viewer-editor-tab-1"), other.is_some());
+        // An assistant that waits for a repair Save learns the same.
+        assert!(viewer.agent_tab(cx).dirty);
+        let answer = viewer.agent_repaired(&before, cx).unwrap();
+        assert_eq!(answer["recoveredChangesNotWritten"], true);
+    });
+    assert_eq!(ask(cx), Decision::Ready);
+    if newer {
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                let edits = doc.edits.as_mut().unwrap();
+                edits.accept_sticky(sticky("Newer")).unwrap();
+            });
+        });
+        assert_eq!(ask(cx), Decision::Prompted);
+    }
+    cx.update(|_, cx| {
+        for view in [&a, &b] {
+            view.update(cx, |viewer, cx| viewer.close_confirmed(cx));
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| shared.read(cx).views()), 0);
+    assert_eq!(holds_unsaved_work(store.root(), &id), !newer);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -764,7 +943,6 @@ fn draft_commands_save_from_a_sibling_keeps_the_focused_label_on_the_new_revisio
 }
 
 #[gpui::test]
-#[ignore = "requires evb-engine beside the test executable"]
 fn draft_commands_do_not_run_after_a_history_change_or_close(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "pending-draft-command");
     let (a, b, dir) = cx.read(|cx| {
@@ -836,6 +1014,66 @@ fn draft_commands_cancel_a_close_if_submission_is_already_busy(cx: &mut gpui::Te
     });
     cx.run_until_parked();
     assert!(cancelled.get(), "a pending close still waits for a Save");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A label being shaped loses its draft, then a later close begins: the old worker ends neither it
+/// nor the work under way.
+#[gpui::test]
+fn a_dropped_label_commit_never_cancels_a_later_close(cx: &mut gpui::TestAppContext) {
+    use crate::viewport::TabEvent;
+    use crate::workspace::close::{Changes, Scope};
+
+    let (dir, view, cx) = editable_tab("stale-label-close", cx);
+    let cancelled = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observed = cancelled.clone();
+    let _events = cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &TabEvent, _| {
+            if let TabEvent::Cancelled(scope) = event {
+                observed.borrow_mut().push(*scope);
+            }
+        })
+    });
+    for way in ["removed", "taken by another view", "document closed"] {
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let mut label = NoteDraft::new(0, PAGE, [45., 200., 320., 260.], 22.).unwrap();
+                label.text = "In progress".into();
+                viewer.edit_draft(label.clone(), window, cx);
+                viewer.save_and_close(Scope::Tab, Changes::default(), window, cx);
+                assert!(viewer.editor.busy(), "the label is being shaped");
+                assert!(viewer.controls.closing.is_some());
+                match way {
+                    "removed" => viewer.close_draft_silently(cx),
+                    "document closed" => viewer.close(cx),
+                    _ => {
+                        let shared = viewer.shared().unwrap().clone();
+                        shared.update(cx, |doc, cx| doc.edit_note("another", label, cx));
+                    }
+                }
+            })
+        });
+        // The worker has not returned yet.
+        view.update_in(cx, |viewer, _, _| {
+            assert!(viewer.editor.draft.is_none(), "{way}");
+            viewer.controls.closing = Some((Scope::Window, Changes::default()));
+            viewer.editor.set_busy_for_test(true);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, _, _| {
+            let later = viewer.controls.closing.take();
+            assert!(
+                matches!(later, Some((Scope::Window, _))),
+                "{way}: the later close still waits"
+            );
+            assert!(viewer.editor.busy(), "{way}: the later work still runs");
+            viewer.editor.set_busy_for_test(false);
+        });
+        assert!(
+            matches!(cancelled.take()[..], [Scope::Tab]),
+            "{way}: only the close that waited on the label is cancelled"
+        );
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1989,6 +2227,60 @@ fn note_follow_typed_text_survives_linked_undo_and_does_not_coalesce_undone_step
         });
     });
 
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// The label goes in the other view while this one still shapes its text: the tab must not stay busy.
+#[gpui::test]
+fn a_label_removed_elsewhere_during_its_commit_leaves_the_tab_usable(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (views, cx) = linked(cx, "label-removed-during-commit");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let id = "removed-during-commit";
+    let seed = saved_label_entity(id, 3, "Label");
+    cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            let edits = doc.edits.as_mut().unwrap();
+            edits.import(vec![seed.clone()], &revision).unwrap();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            let draft = NoteDraft::editing(&seed).unwrap();
+            viewer.edit_draft(draft, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.commit_note(window, cx);
+            assert!(viewer.editor.busy(), "the worker shapes the text");
+        });
+        b.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.remove(id).unwrap();
+            viewer.commit_edits(edits, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        assert!(!viewer.editor.composing(), "the label is gone");
+        assert!(!viewer.editor.busy(), "nothing is under way any more");
+    });
     let _ = fs::remove_dir_all(dir);
 }
 

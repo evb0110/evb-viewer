@@ -76,7 +76,7 @@ impl Disk {
 
     /// Starts from the files, with readers that need no engine thread.
     fn restore(&self, cx: &mut TestAppContext) {
-        let restore = claim_reading(&self.ledger.checkpoints, |_| {
+        let restore = claim_reading(&self.ledger.checkpoints, &Waiting::default(), |_| {
             Box::new(|index| (index == 0).then_some(PAGE))
         })
         .unwrap();
@@ -334,10 +334,8 @@ fn a_file_changed_while_away_names_what_became_of_the_edits(cx: &mut TestAppCont
                 let text = cx.global::<Settings>().active.strings.text(key).to_owned();
                 (
                     workspaces(cx)[0].read(cx).unwrap().notice_texts(),
-                    text.replace("{fileName}", "Book.pdf").replace(
-                        "{path}",
-                        &checkpoint::kept_work(disk.store.root(), &id).to_string_lossy(),
-                    ),
+                    text.replace("{fileName}", "Book.pdf")
+                        .replace("{path}", &place.to_string_lossy()),
                 )
             });
             assert_eq!(notices, [expected]);

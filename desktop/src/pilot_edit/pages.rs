@@ -24,6 +24,7 @@ use crate::{
         annotations::Entity,
         pages::{PageMap, Slot as PageSlot},
     },
+    jobs::Stop,
     layout::PageBox,
     store::directory::{Change, DraftsAfter, Mutation, MutationResult, Source},
 };
@@ -161,7 +162,7 @@ pub struct Committed {
     pages: Vec<PageBox>,
     metadata: crate::history::metadata::Metadata,
     equalized: Option<EqualizeOutcome>,
-    source_text_not_preserved: bool,
+    text_lost: Vec<super::combine::LostText>,
 }
 
 pub struct PagesDone {
@@ -174,7 +175,7 @@ pub struct PagesDone {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Paged {
     Done {
-        source_text_not_preserved: bool,
+        text_lost: Vec<super::combine::LostText>,
     },
     /// The engine found nothing to change (a crop removal on uncropped pages).
     Unchanged,
@@ -245,6 +246,13 @@ impl PilotEdit {
                 "The document's annotations are still being read",
             ));
         }
+        // They name the pages as they are now, and the operation would write without them.
+        if self.metadata_waits() {
+            return Err(failed(
+                &op,
+                "Recovered bookmarks, page labels or the opening page wait until this PDF's own can be read",
+            ));
+        }
         let plan = self.history.pending_plan();
         let (deleted, written): (Vec<Entity>, Vec<Entity>) =
             plan.expected.into_iter().partition(|entity| entity.deleted);
@@ -289,7 +297,7 @@ impl PilotEdit {
             pages,
             metadata,
             equalized,
-            source_text_not_preserved,
+            text_lost,
         } = committed;
         let map = Arc::new(map);
         let history = Arc::make_mut(&mut self.history);
@@ -313,9 +321,7 @@ impl PilotEdit {
                 changed: true,
                 outcome,
             },
-            None => Paged::Done {
-                source_text_not_preserved,
-            },
+            None => Paged::Done { text_lost },
         })
     }
 
@@ -384,7 +390,7 @@ impl PilotEdit {
 }
 
 impl OutputEdits {
-    pub fn apply(&self, input: &Path) -> Result<(Option<Scratch>, PathBuf), Error> {
+    pub fn apply(&self, input: &Path, stop: &Stop) -> Result<(Option<Scratch>, PathBuf), Error> {
         with_edits(
             &self.document,
             input,
@@ -392,6 +398,7 @@ impl OutputEdits {
             &self.written,
             &self.metadata,
             &self.pages,
+            Some(stop),
         )
     }
 }
@@ -405,11 +412,12 @@ fn with_edits(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
+    stop: Option<&Stop>,
 ) -> Result<(Option<Scratch>, PathBuf), Error> {
     if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         return Ok((None, input.to_owned()));
     }
-    let (scratch, output, _) = write(input, deletes, written, metadata, pages, Some(slot))?;
+    let (scratch, output, _) = write(input, deletes, written, metadata, pages, Some(slot), stop)?;
     Ok((Some(scratch), output))
 }
 
@@ -627,6 +635,7 @@ impl PageTicket {
             &written,
             &metadata,
             &pages,
+            None,
         )?;
         if page_count(&base)? != count {
             return Err(Error::new(
@@ -641,7 +650,10 @@ impl PageTicket {
             }
             _ => None,
         };
-        let source_text_not_preserved = insertion.as_ref().is_some_and(|(_, _, omitted)| *omitted);
+        let text_lost = insertion
+            .as_ref()
+            .map(|(_, _, lost)| lost.clone())
+            .unwrap_or_default();
         let (batched_jobs, extra, map) = jobs(
             &op,
             count,
@@ -703,6 +715,7 @@ impl PageTicket {
         let output = current;
         // The result must reopen with the pages the operation predicts.
         let predicted = map.next_count();
+        // One read after the other: each is its own engine process with the whole worker budget.
         let next_pages = page_boxes(&output)?;
         if last_report["pageCount"].as_u64() != Some(u64::from(predicted))
             || next_pages.len() as u32 != predicted
@@ -741,7 +754,7 @@ impl PageTicket {
                         pages: next_pages,
                         metadata: read_metadata,
                         equalized,
-                        source_text_not_preserved,
+                        text_lost,
                     }),
                     equalized,
                 ))

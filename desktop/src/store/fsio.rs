@@ -61,12 +61,21 @@ pub fn retry_windows<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Res
     }
 }
 
+/// Brings the bytes of an open file or folder to the disk. Use it for every such write: `File::sync_all` alone
+/// fails on some network shares under macOS.
+pub fn sync_file(file: &File) -> io::Result<()> {
+    evb_updater::sync_file_with(file, |file| {
+        super::drill::point("full-sync")?;
+        file.sync_all()
+    })
+}
+
 /// Makes `dir`'s entries durable. Windows cannot open a directory for flushing; NTFS journals entries.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     if cfg!(windows) {
         return Ok(());
     }
-    File::open(dir)?.sync_all()
+    sync_file(&File::open(dir)?)
 }
 
 pub fn sync_parent(path: &Path) {
@@ -108,7 +117,7 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
             .create_new(true)
             .open(&temp)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        sync_file(&file)?;
         drop(file);
         super::drill::point("manifest-temp-written")?;
         retry_windows(|| fs::rename(&temp, target))
@@ -341,6 +350,35 @@ pub fn list(dir: &Path) -> io::Result<Vec<String>> {
     }
 }
 
+/// An error together with the folder the user has to look at.
+#[derive(Debug)]
+struct Located {
+    folder: PathBuf,
+    error: io::Error,
+}
+
+impl std::fmt::Display for Located {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for Located {}
+
+/// Keeps the first folder: the place closest to the failure knows best.
+pub(crate) fn at(folder: &Path, error: io::Error) -> io::Error {
+    if folder_of(&error).is_some() {
+        return error;
+    }
+    let folder = folder.to_owned();
+    io::Error::new(error.kind(), Located { folder, error })
+}
+
+pub(crate) fn folder_of(error: &io::Error) -> Option<&Path> {
+    let located = error.get_ref()?.downcast_ref::<Located>()?;
+    Some(&located.folder)
+}
+
 pub fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
@@ -356,22 +394,10 @@ fn is_allowed_system_link(segment: &Path) -> bool {
     })
 }
 
-#[cfg(windows)]
-fn is_link(meta: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(unix)]
-fn is_link(meta: &fs::Metadata) -> bool {
-    meta.file_type().is_symlink()
-}
-
 /// `assertNoSymlinkPathSegments`: refuses a path any existing segment of which, the file itself included,
-/// is a symbolic link (on Windows also a junction), apart from the two macOS system links. Missing segments
-/// are skipped. A destination enters the store resolved (`resolve_destination`), so this refuses only a
-/// link swapped in after that.
+/// is a symbolic link (on Windows also a junction, but not the other reparse points, such as a OneDrive
+/// folder), apart from the two macOS system links. Missing segments are skipped. A destination enters the
+/// store resolved (`resolve_destination`), so this refuses only a link swapped in after that.
 pub fn assert_no_symlink(path: &Path) -> io::Result<()> {
     let path = std::path::absolute(path)?;
     if let Some(segment) = link_segment(&path)? {
@@ -389,7 +415,7 @@ fn link_segment(path: &Path) -> io::Result<Option<&Path>> {
         .filter(|segment| segment.parent().is_some())
     {
         match fs::symlink_metadata(segment) {
-            Ok(meta) if is_link(&meta) && !is_allowed_system_link(segment) => {
+            Ok(meta) if meta.file_type().is_symlink() && !is_allowed_system_link(segment) => {
                 return Ok(Some(segment));
             }
             Ok(_) => {}

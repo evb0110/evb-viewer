@@ -320,14 +320,15 @@ fn collect_sampling_inputs(
                 jobs::Phase::Running | jobs::Phase::Ended => match job.progress {
                     Some((done, total)) if total > 0 => {
                         let pct = ((u64::from(done) * 100) / u64::from(total)).min(100);
-                        fill_placeholders(
+                        let steps = fill_placeholders(
                             strings.text("taskManager.jobProgress"),
                             &[
                                 ("completed", done.to_string()),
                                 ("total", total.to_string()),
                                 ("percent", pct.to_string()),
                             ],
-                        )
+                        );
+                        jobs::eta::with_time(steps, job.left, strings)
                     }
                     _ => strings.text("taskManager.jobRunning").to_owned(),
                 },
@@ -404,9 +405,9 @@ fn collect_sampling_inputs(
     for (id, server, label, subtitle) in servers {
         let Some(server) = server else { continue };
         let activity = if server.active_requests > 0 {
-            fill_placeholders(
-                strings.text("taskManager.assistantServerHandling"),
-                &[("count", server.active_requests.to_string())],
+            strings.count(
+                "taskManager.assistantServerHandling",
+                server.active_requests,
             )
         } else {
             fill_placeholders(
@@ -444,7 +445,7 @@ fn collect_sampling_inputs(
         gpu_peak_bytes: pool.gpu_peak_bytes,
         host_total_memory_bytes: host_memory(),
         host_available_memory_bytes: host_available_memory(),
-        performance_mode: settings.performance_mode,
+        performance_mode: crate::ledger::resources::start_mode(),
         memory_tier: pool.tier,
         logical_cpus,
     };
@@ -753,7 +754,7 @@ impl Viewer {
         // Header: display title + Free memory + Copy report (two buttons only; no subtitle).
         let free_label = text(cx, "taskManager.freeMemory");
         let copy_label = text(cx, "taskManager.copyReport");
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
         let primary_hover: gpui::Hsla = rgba(palette.primary_hover).into();
 
@@ -989,6 +990,8 @@ impl Viewer {
         // Table rows.
         let mut rows_el = div()
             .id("tm-table-body")
+            .role(Role::List)
+            .aria_label(text(cx, "taskManager.sectionTasks"))
             .w_full()
             .flex()
             .flex_col()
@@ -1105,6 +1108,17 @@ impl Viewer {
 
                 let row_view = div()
                     .id(row_el_id)
+                    .role(Role::ListItem)
+                    .aria_label(format!(
+                        "{}, {}: {mem_text}, {}: {cpu_text}",
+                        row.descriptor.title(),
+                        strings.text("taskManager.columnMemory"),
+                        strings.text("taskManager.columnProcessor"),
+                    ))
+                    .aria_description(subtitle_line.clone())
+                    .aria_selected(is_selected)
+                    // Up and Down move the mark while the page keeps the keyboard.
+                    .when(is_selected, |el| el.aria_active_descendant())
                     .w_full()
                     .flex()
                     .items_center()
@@ -1725,6 +1739,11 @@ mod tests {
                 crate::shell::settings::PreferenceEdit::Dark(true),
                 cx,
             );
+            // Counts from the next start, so this run's report must not name it.
+            crate::shell::settings::Settings::set_preference(
+                crate::shell::settings::PreferenceEdit::PerformanceMode(PerformanceMode::High),
+                cx,
+            );
             viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
         });
         cx.run_until_parked();
@@ -1757,6 +1776,11 @@ mod tests {
         assert!(copied.contains("Document names omitted for privacy."));
         assert!(copied.contains("Total | Memory:"));
         assert!(copied.contains("Caches & Graphics Memory:"));
+        let mode = crate::ledger::resources::start_mode().as_str();
+        assert!(
+            copied.contains(&format!("Performance mode: {mode} ")),
+            "{copied}"
+        );
 
         // Verify Help menu and More tools entries include Task Manager.
         let has_help_entry = cx.update(|window, cx| {

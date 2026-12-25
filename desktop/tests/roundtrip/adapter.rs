@@ -8,6 +8,8 @@ use std::path::{Component, Path, PathBuf};
 
 #[path = "reader.rs"]
 mod reader;
+#[path = "work.rs"]
+mod work;
 #[path = "writer.rs"]
 mod writer;
 

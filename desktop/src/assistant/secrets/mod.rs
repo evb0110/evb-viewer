@@ -22,6 +22,7 @@ use crate::store::fsio;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fmt, io,
     path::{Path, PathBuf},
 };
@@ -113,6 +114,9 @@ struct File {
     version: u32,
     profile: String,
     entries: Vec<Entry>,
+    /// Instances whose reader was told to enter the values again.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    told: BTreeSet<String>,
 }
 
 /// What the provider can do with one field.
@@ -133,6 +137,19 @@ pub struct Store {
     profile: String,
     service: String,
     credentials: Box<dyn Credentials>,
+}
+
+/// Whether `profile` refers to a key that the user has not deleted. The key itself is in the
+/// credential service, under that profile's name.
+pub(crate) fn holds_keys(profile: &Path) -> bool {
+    match std::fs::read(profile.join("assistant").join(FILE)) {
+        Ok(bytes) => serde_json::from_slice::<File>(&bytes).map_or(true, |file| {
+            file.entries
+                .iter()
+                .any(|entry| entry.state == State::Active)
+        }),
+        Err(error) => !fsio::is_missing(&error),
+    }
 }
 
 fn profile_id(profile: &Path) -> String {
@@ -167,6 +184,7 @@ impl Store {
                         version: VERSION,
                         profile: self.profile.clone(),
                         entries: Vec::new(),
+                        told: BTreeSet::new(),
                     });
                 }
                 Ok(file)
@@ -175,6 +193,7 @@ impl Store {
                 version: VERSION,
                 profile: self.profile.clone(),
                 entries: Vec::new(),
+                told: BTreeSet::new(),
             }),
             Err(error) => Err(error),
         }
@@ -219,6 +238,23 @@ impl Store {
             None if legacy_blob => Secret::NeedsReauthorization,
             None => Secret::NotConfigured,
         }
+    }
+
+    /// Whether one of these fields has neither a value nor a tombstone here, and the reader of
+    /// `instance` was not told so. Reads the references only.
+    pub fn awaits_values(&self, instance: &str, fields: &[String]) -> io::Result<bool> {
+        let file = self.load()?;
+        let known = |field: &String| {
+            let mut entries = file.entries.iter();
+            entries.any(|e| e.instance == instance && e.field == *field)
+        };
+        Ok(!file.told.contains(instance) && !fields.iter().all(known))
+    }
+
+    pub fn told(&self, instances: Vec<String>) -> io::Result<()> {
+        let mut file = self.load()?;
+        file.told.extend(instances);
+        self.save(&file)
     }
 
     /// Stores a new value: explicit consent to (re)authorize the field.

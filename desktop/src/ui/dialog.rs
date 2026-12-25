@@ -10,7 +10,7 @@
 //! A caller that already routes these keys turns `keyboard` off and passes
 //! its own `selected`.
 
-use super::{tokens, tooltip::TooltipExt as _};
+use super::{Heading as _, tokens, tooltip::TooltipExt as _};
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, ElementId, FocusHandle, Hsla,
@@ -399,7 +399,7 @@ impl RenderOnce for Dialog {
         let active = &cx.global::<Settings>().active;
         let (dark, scale) = (active.dark, active.scale());
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let color = |value: u32| -> Hsla { rgba(value).into() };
         let viewport = window.viewport_size();
         let gutter = tokens::OVERLAY_VIEWPORT_GUTTER;
@@ -473,7 +473,8 @@ impl RenderOnce for Dialog {
                     .child(
                         div()
                             .id("dialog-title")
-                            .role(Role::Heading)
+                            .heading(2)
+                            .aria_label(self.title.clone())
                             .font_family(super::display_font(cx))
                             .text_size(pad(if compact_header {
                                 tokens::COMPACT_TITLE_SIZE
@@ -490,6 +491,10 @@ impl RenderOnce for Dialog {
                         |column, description| {
                             column.child(
                                 div()
+                                    .id("dialog-description")
+                                    .role(Role::Label)
+                                    .aria_label(description.clone())
+                                    .aria_value(description.clone())
                                     .text_size(pad(description_size))
                                     .text_color(theme.muted)
                                     .whitespace_normal()
@@ -569,6 +574,10 @@ impl RenderOnce for Dialog {
                 |body, description| {
                     body.child(
                         div()
+                            .id("dialog-description")
+                            .role(Role::Label)
+                            .aria_label(description.clone())
+                            .aria_value(description.clone())
                             .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
                             .text_color(theme.muted)
                             .whitespace_normal()
@@ -578,6 +587,16 @@ impl RenderOnce for Dialog {
             )
             .children(self.body);
         let mut body_scroll = self.body_scroll;
+        // The keys can select a button that is below the fold of a short window.
+        let show_buttons = whole_scroll.then(|| {
+            let scroll = body_scroll.get_or_insert_with(|| {
+                window
+                    .use_keyed_state("dialog-scroll", cx, |_, _| ScrollHandle::new())
+                    .read(cx)
+                    .clone()
+            });
+            (scroll.clone(), 1 + usize::from(has_body))
+        });
         let body = if self.flush_body {
             body.flex_1().min_h_0().into_any_element()
         } else if whole_scroll {
@@ -598,7 +617,7 @@ impl RenderOnce for Dialog {
                 ),
                 ButtonKind::Danger => (
                     theme.error,
-                    color(palette.primary_fg),
+                    color(palette.text_inverted),
                     theme.error,
                     theme.error.opacity(0.9),
                 ),
@@ -741,6 +760,7 @@ impl RenderOnce for Dialog {
             .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label(self.title.clone())
+            .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
             .when_some(self.description, |s, description| {
                 s.aria_description(description)
             })
@@ -797,6 +817,9 @@ impl RenderOnce for Dialog {
                         if let (Some(next), Some(select)) =
                             (step(&buttons, selected, back), &select)
                         {
+                            if let Some((scroll, footer)) = &show_buttons {
+                                scroll.scroll_to_item(*footer);
+                            }
                             select(next, window, cx);
                         }
                     }
@@ -995,6 +1018,24 @@ mod tests {
             assert!(actions.contains(&"Click".into()), "{node}");
             assert_eq!(tree["active_descendant_focus"], save.as_str());
         });
+    }
+
+    #[gpui::test]
+    fn the_dialog_its_title_and_its_description_are_readable(cx: &mut TestAppContext) {
+        let (_, cx) = setup(cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let nodes = cx.update(|window, _| crate::ui::a11y_nodes(window));
+        let title = "Close window with unsaved changes?";
+        let text = "There are unsaved changes.";
+        for (role, label) in [("Dialog", title), ("Heading", title), ("Label", text)] {
+            assert!(
+                nodes
+                    .values()
+                    .any(|node| { node["aria"]["role"] == role && node["aria"]["label"] == label }),
+                "no {role} {label}: {nodes:#?}"
+            );
+        }
     }
 
     #[gpui::test]
@@ -1381,6 +1422,30 @@ mod tests {
                 cx,
             );
         });
+    }
+
+    #[gpui::test]
+    fn tab_brings_the_selected_button_into_a_short_window(cx: &mut TestAppContext) {
+        let (host, cx) = setup(cx);
+        cx.update(|_, cx| {
+            crate::shell::settings::Settings::set_preference(
+                crate::shell::settings::PreferenceEdit::UiScale(4),
+                cx,
+            );
+        });
+        cx.simulate_resize(gpui::size(px(480.), px(200.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let below = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("dialog-button-0").unwrap().bottom() > px(200.)
+        };
+        assert!(below(cx), "the window must be too short for this test");
+        press(cx, "tab");
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(cx.read(|cx| host.read(cx).selected), Some(0));
+        assert!(!below(cx), "the selected button is out of sight");
     }
 
     #[gpui::test]

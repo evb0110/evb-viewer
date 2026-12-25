@@ -3,17 +3,21 @@
 //! makes one PDF of PDFs, DjVu documents and images in the order given; the result becomes a new unsaved
 //! document (`generated_in`) that opens in a tab of its own, as BASE opens it. Inserting images as pages
 //! converts them the same way first (`prepareInsertionSourcePdf`).
-use super::{Error, PilotEdit, store_error};
+use super::{
+    Error, PilotEdit,
+    combine_progress::{Counter, Progress},
+    store_error,
+};
 use crate::{
     engine::{self, Scratch},
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
-    store::{
-        Store,
-        directory::{DocumentDirectory, Init, Name, Source},
-    },
+    store::{Store, directory::DocumentDirectory},
 };
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 /// Each image page 210 mm wide when the reader asks for equal widths (`PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS`).
 pub const MATCHED_IMAGE_PAGE_WIDTH_POINTS: f64 = 595.276;
@@ -72,16 +76,22 @@ fn job(inputs: &[PathBuf], match_widths: bool) -> serde_json::Value {
 }
 
 /// The result must reopen with the pages the engine reports.
-fn checked(output: &Path, report: &serde_json::Value) -> Result<(), Error> {
+fn checked(
+    output: &Path,
+    report: &serde_json::Value,
+    stopped: &dyn Fn() -> bool,
+) -> Result<u64, Error> {
     let reported = report["pageCount"].as_u64();
-    let read = engine::read_page_sizes(output)?.pages.len() as u64;
+    let read = engine::read_page_sizes_cancellable(output, stopped)?
+        .pages
+        .len() as u64;
     if read == 0 || reported != Some(read) {
         return Err(Error::new(
             "protocol",
             "The combined PDF did not reopen as reported",
         ));
     }
-    Ok(())
+    Ok(read)
 }
 
 /// An indirect DjVu input is a document of several files: the engine converts it with its components
@@ -145,7 +155,56 @@ fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
 
 pub struct Combined {
     pub output: jobs::Output,
-    pub source_text_not_preserved: bool,
+    pub pages: u64,
+    pub text_lost: Vec<LostText>,
+}
+
+/// A DjVu whose text the PDF does not hold in full.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LostText {
+    pub file: String,
+    /// The DjVu's own page numbers.
+    pub pages: Vec<u32>,
+}
+
+/// The files that lost text, in the order of `inputs`: the DjVu documents of several files, which
+/// were converted before (`converted`), and those the engine's `report` names by their place.
+fn text_lost(
+    inputs: &[PathBuf],
+    converted: Vec<(PathBuf, Vec<u32>)>,
+    report: &serde_json::Value,
+) -> Vec<LostText> {
+    // A file given twice has the place of the first.
+    let place = |path: &PathBuf| inputs.iter().position(|input| input == path);
+    let mut found: Vec<(usize, Vec<u32>)> = converted
+        .into_iter()
+        .filter_map(|(path, pages)| Some((place(&path)?, pages)))
+        .collect();
+    for lost in report["sourceTextLost"].as_array().into_iter().flatten() {
+        let input = lost["input"]
+            .as_u64()
+            .and_then(|at| inputs.get(at as usize));
+        if let Some(input) = input.and_then(place) {
+            found.push((input, lost_pages(&lost["pages"])));
+        }
+    }
+    found.retain(|(_, pages)| !pages.is_empty());
+    found.sort();
+    found.dedup();
+    found
+        .into_iter()
+        .filter_map(|(input, pages)| {
+            let file = inputs.get(input)?.file_name()?;
+            Some(LostText {
+                file: file.to_string_lossy().into_owned(),
+                pages,
+            })
+        })
+        .collect()
+}
+
+fn lost_pages(pages: &serde_json::Value) -> Vec<u32> {
+    serde_json::from_value(pages.clone()).unwrap_or_default()
 }
 
 /// Combine: `inputs` into one PDF through the job supervisor, which `stop` cancels at any point.
@@ -157,16 +216,17 @@ pub fn combine(
     inputs: &[PathBuf],
     match_widths: bool,
     stop: &Stop,
-    progress: &mut dyn FnMut(u32, u32),
+    progress: &mut dyn FnMut(Progress),
 ) -> Result<Combined, Option<Error>> {
     if inputs.is_empty() || !inputs.iter().all(|input| combinable(input)) {
         return Err(Some(Error::new("invalid-request", "Unsupported input")));
     }
     // Each conversion is a job of its own, which `stop` kills and whose output the next start
     // removes if this process dies.
-    let mut source_text_not_preserved = false;
+    let mut converted_lost = Vec::new();
     let (effective, _converted) =
         expand_indirect(inputs, &|| stop.stopped(), &mut |files, job| {
+            let source = files[0].clone();
             let spec = Spec {
                 owner,
                 job,
@@ -174,7 +234,7 @@ pub fn combine(
                 resumable: false,
             };
             let (output, report) = supervisor.run(spec, stop, &mut |_, _| {})?;
-            source_text_not_preserved |= report["sourceTextNotPreserved"].as_bool() == Some(true);
+            converted_lost.push((source, lost_pages(&report["sourceTextLostPages"])));
             let output = output.ok_or_else(no_pdf)?;
             Ok((output.path.clone(), output))
         })?;
@@ -189,52 +249,72 @@ pub fn combine(
         resumable: false,
     };
     let mut done = 0;
-    let ran = supervisor.run(spec, stop, &mut |d, t| {
-        done = d;
-        progress(d, t)
+    let mut place = Counter::new(inputs.len());
+    let ran = supervisor.run_with_progress(spec, stop, &mut |event| {
+        done = event.completed;
+        progress(place.engine(&event, Instant::now()))
     });
     let (output, report) = ran.map_err(|error| error.map(|error| named(error, inputs, done)))?;
     let output = output.ok_or_else(no_pdf)?;
-    checked(&output.path, &report).map_err(Some)?;
-    source_text_not_preserved |= report["sourceTextNotPreserved"].as_bool() == Some(true);
+    progress(place.opening());
+    let pages = checked(&output.path, &report, &|| stop.stopped())
+        .map_err(|error| (!stop.stopped()).then_some(error))?;
     Ok(Combined {
         output,
-        source_text_not_preserved,
+        pages,
+        text_lost: text_lost(inputs, converted_lost, &report),
     })
 }
 
 /// `sources` as one PDF, for an insertion or an image opened as a document: a single PDF as it is,
 /// anything else converted first into scratch that lives as long as the returned holder. On a worker.
-pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf, bool), Error> {
+pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf, Vec<LostText>), Error> {
+    one_pdf_reporting(sources, &Stop::default(), &mut |_| {})
+        .map_err(|error| error.unwrap_or_else(no_pdf))
+}
+
+/// The same, telling where it is. `None` when `stop` ended it, within a moment and leaving nothing.
+pub fn one_pdf_reporting(
+    sources: &[PathBuf],
+    stop: &Stop,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(Option<Scratch>, PathBuf, Vec<LostText>), Option<Error>> {
+    let stopped = || stop.stopped();
+    let ended = |error: Error| (!stop.stopped()).then_some(error);
     match sources {
-        [] => Err(Error::new("invalid-request", "Nothing to insert")),
-        [only] if extension(only) == "pdf" => Ok((None, only.clone(), false)),
+        [] => Err(Some(Error::new("invalid-request", "Nothing to insert"))),
+        [only] if extension(only) == "pdf" => Ok((None, only.clone(), Vec::new())),
         _ if !sources.iter().all(|source| combinable(source)) => {
-            Err(Error::new("invalid-request", "Unsupported input"))
+            Err(Some(Error::new("invalid-request", "Unsupported input")))
         }
         _ => {
-            let mut source_text_not_preserved = false;
-            let (effective, _converted) = expand_indirect(sources, &|| false, &mut |files, job| {
+            let mut converted_lost = Vec::new();
+            let (effective, _converted) = expand_indirect(sources, &stopped, &mut |files, job| {
+                let source = files[0].clone();
                 let scratch = Scratch::swept().map_err(Error::from)?;
                 let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-                let result = engine::run(&files, &scratch, job)?;
-                source_text_not_preserved |=
-                    result.report["sourceTextNotPreserved"].as_bool() == Some(true);
+                let result = engine::run_cancellable(&files, &scratch, job, &stopped, |_, _| {})
+                    .map_err(ended)?;
+                let pages = lost_pages(&result.report["sourceTextLostPages"]);
+                converted_lost.push((source, pages));
                 let output = result.output.ok_or_else(no_pdf)?;
                 Ok((output, scratch))
-            })
-            .map_err(|error| error.unwrap_or_else(no_pdf))?;
-            let scratch = Scratch::swept()?;
-            let result = engine::run(
+            })?;
+            let scratch = Scratch::swept().map_err(Error::from)?;
+            let mut place = Counter::new(sources.len());
+            let result = engine::run_reporting(
                 &effective.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
                 &scratch,
                 job(&effective, false),
-            )?;
+                &stopped,
+                |event| progress(place.engine(&event, Instant::now())),
+            )
+            .map_err(ended)?;
+            progress(place.opening());
             let output = result.output.ok_or_else(no_pdf)?;
-            checked(&output, &result.report)?;
-            source_text_not_preserved |=
-                result.report["sourceTextNotPreserved"].as_bool() == Some(true);
-            Ok((Some(scratch), output, source_text_not_preserved))
+            checked(&output, &result.report, &stopped).map_err(ended)?;
+            let lost = text_lost(sources, converted_lost, &result.report);
+            Ok((Some(scratch), output, lost))
         }
     }
 }
@@ -246,18 +326,8 @@ impl PilotEdit {
             .file_name()
             .map(|file| file.to_string_lossy().into_owned())
             .ok_or_else(|| Error::new("name", "The document has no file name"))?;
-        let directory = DocumentDirectory::create(
-            store,
-            Name::File(&file),
-            None,
-            Init::Source {
-                source: Source::Path(bytes),
-                imported: false,
-                open_only: false,
-                destination: None,
-            },
-        )
-        .map_err(store_error)?;
+        let directory =
+            DocumentDirectory::generated(store, &file, None, bytes).map_err(store_error)?;
         let mut edits = PilotEdit::with_opened(name, Some(store.clone()), None);
         edits.unpublished = directory.snapshot().needs_publication();
         *edits.document.directory.lock().unwrap() = Some(directory);
@@ -278,9 +348,30 @@ mod tests {
             "insert conversion job must ask the engine to report DjVu source-text loss"
         );
         let single_pdf = PathBuf::from("/tmp/passthrough.pdf");
-        let (scratch, path, omitted) = one_pdf(std::slice::from_ref(&single_pdf)).unwrap();
+        let (scratch, path, lost) = one_pdf(std::slice::from_ref(&single_pdf)).unwrap();
         assert!(scratch.is_none());
         assert_eq!(path, single_pdf);
-        assert!(!omitted);
+        assert!(lost.is_empty());
+    }
+
+    #[test]
+    fn lost_text_names_each_file_once_in_the_order_given() {
+        let inputs = ["a/several.djvu", "a/photo.png", "b/one.djvu", "b/one.djvu"];
+        let inputs = inputs.map(PathBuf::from);
+        let report = json!({"sourceTextLost": [
+            {"input": 2, "pages": [3, 4]},
+            {"input": 3, "pages": [3, 4]},
+        ]});
+        let converted = vec![(inputs[0].clone(), vec![12])];
+        let lost = |file: &str, pages: &[u32]| LostText {
+            file: file.into(),
+            pages: pages.to_vec(),
+        };
+        assert_eq!(
+            text_lost(&inputs, converted, &report),
+            [lost("several.djvu", &[12]), lost("one.djvu", &[3, 4])]
+        );
+        let kept = vec![(inputs[0].clone(), Vec::new())];
+        assert!(text_lost(&inputs, kept, &json!({"pageCount": 4})).is_empty());
     }
 }

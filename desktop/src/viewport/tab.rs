@@ -11,7 +11,7 @@ use crate::{
     field::{self, Field},
     layout::{Anchor, ViewMode},
     ledger::Tier,
-    pilot_edit::NoteDraft,
+    pilot_edit::{NoteDraft, combine::LostText},
     shell::{
         commands::{Action, Origin},
         settings::{PreferenceEdit, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings},
@@ -92,6 +92,8 @@ pub struct TabSeed {
     /// How many windows took this tab from another one (`TabState::holders`).
     pub holders: u64,
     pub lost_work: Option<LostWork>,
+    /// The Settings, Combine or Task Manager page of a moved tab.
+    pub tool: Option<super::controls::ToolPage>,
 }
 
 /// Unsaved work of this tab that the last start could not open. A later start brings it back into the
@@ -288,7 +290,7 @@ pub enum TabEvent {
     /// One affirmative answer. Keep every draft intact until the last answer.
     Discarded {
         scope: Scope,
-        changes: Changes,
+        changes: Box<Changes>,
     },
     Cancelled(Scope),
     /// The view's document opened, or failed to.
@@ -305,13 +307,15 @@ pub enum TabEvent {
     Chosen(usize),
     /// The protected PDF at this path needs the window for its password question (M18).
     Unlock(PathBuf),
+    /// A page change needs the window for the question whether to stop OCR.
+    StopOcr,
     /// An explicit command such as Combine opens its result in front.
     OpenDocument {
         document: Entity<SharedDocument>,
-        source_text_not_preserved: bool,
+        text_lost: Vec<LostText>,
     },
-    /// A committed Insert converted a DjVu whose embedded text was not carried over.
-    DjvuSourceTextOmitted,
+    /// A committed Insert converted a DjVu whose text was not kept in full.
+    DjvuTextLost(Vec<LostText>),
     /// Another view of this tab's document opens beside it, at `view`'s place.
     OpenView {
         document: Option<Entity<SharedDocument>>,
@@ -348,6 +352,8 @@ pub(super) struct Sidebar {
     /// The Annotations tab's filter and prepared list.
     pub notes_query: Option<Entity<crate::ui::SearchField>>,
     pub notes: Option<super::comments::NoteList>,
+    /// The words under the text marks that list shows.
+    pub marked_words: super::marked_words::MarkedWords,
     /// Scroll state for the outer Annotations panel container when short windows overflow.
     pub annotations_scroll: gpui::ScrollHandle,
     pub query: Option<Entity<Field>>,
@@ -373,6 +379,7 @@ impl Sidebar {
             panel: Panel::Pages,
             notes_query: None,
             notes: None,
+            marked_words: Default::default(),
             annotations_scroll: gpui::ScrollHandle::new(),
             query: None,
             text,
@@ -528,6 +535,7 @@ impl Viewer {
             export_outcome,
             holders,
             lost_work,
+            tool,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         viewer.export.outcome = export_outcome;
@@ -654,14 +662,18 @@ impl Viewer {
             }
             viewer.start_open(path, cx);
         } else {
+            if let Some(tool) = tool {
+                viewer.open_tool_page(tool, window, cx);
+            }
             viewer.tab.settled = true;
         }
         viewer
     }
 
+    /// What takes the keyboard when this tab is shown.
     pub fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
-        self.editor
-            .draft_focus(cx)
+        self.password_focus(cx)
+            .or_else(|| self.editor.draft_focus(cx))
             .unwrap_or_else(|| self.focus.clone())
     }
 
@@ -943,9 +955,10 @@ impl Viewer {
     }
 
     fn movable(&self) -> bool {
-        // The view owns a running export, which ends when this window lets the view go.
+        // The view owns a running export or combine, which ends when this window lets the view go.
         self.accepts_input()
             && !self.exporting()
+            && !self.combine_busy()
             && !matches!(self.status, Status::Opening)
             && !self.tab.reopening
     }
@@ -980,6 +993,7 @@ impl Viewer {
             export_outcome: self.export.outcome.clone(),
             holders: self.tab.holders,
             lost_work: self.tab.lost_work.clone(),
+            tool: self.tool_page(),
             ..TabSeed::default()
         })
     }
@@ -1185,7 +1199,7 @@ impl Viewer {
             let history = std::mem::take(&mut self.tab.history);
             self.detach(false, cx);
             self.tab.history = history;
-            self.editor = Default::default();
+            self.reset_editor(cx);
             self.rail.selection = Default::default();
         }
         let Some(document) = &self.document else {
@@ -1367,6 +1381,7 @@ impl Viewer {
             };
             (edits, shared.generation, shared.view_path(), moved)
         };
+        self.end_dropped_commit(cx);
         self.invalidate_optimize(cx);
         let was_editable = self.editable();
         if let Some(document) = &mut self.document {
@@ -1648,7 +1663,7 @@ impl Viewer {
     /// Drops an open note composition whose discard the user already confirmed.
     pub(crate) fn discard_open_note(&mut self, cx: &mut Context<Self>) {
         if self.editor.composing() {
-            self.editor = super::editor::Editor::default();
+            self.reset_editor(cx);
             self.sync_note(cx);
         }
     }
@@ -1677,8 +1692,16 @@ impl Viewer {
         if self.geometry.is_none() || !session::persists(cx) {
             return;
         }
-        let opened = || Some(document.grant.version());
-        let (path, version) = match self.shared().map(|shared| shared.read(cx)) {
+        let opened = || Some(document.grant.fact());
+        let shared = self.shared().map(|shared| shared.read(cx));
+        // The version is the document's own, and this view still shows its pages in an older order.
+        if shared.is_some_and(|shared| {
+            shared.generation != self.tab.generation
+                && !matches!(shared.moves_since(self.tab.generation), Ok(None))
+        }) {
+            return;
+        }
+        let (path, version) = match shared {
             Some(shared) => (
                 shared.published_path(),
                 shared.version().map(str::to_owned).or_else(opened),
@@ -2129,6 +2152,11 @@ impl Viewer {
                                             div()
                                                 .id("sidebar-opening-page-reset")
                                                 .role(Role::Button)
+                                                .aria_label(
+                                                    strings
+                                                        .text("pageNumbering.resetOpeningPage")
+                                                        .to_owned(),
+                                                )
                                                 .keyboard_control(theme)
                                                 .text_xs()
                                                 .text_color(theme.primary)
@@ -2684,7 +2712,7 @@ pub(super) mod tests {
         view.update_in(cx, |viewer, _, cx| {
             session::remember_view(
                 &source,
-                &Grant::acquire(source.clone()).unwrap().version(),
+                &Grant::acquire(source.clone()).unwrap().fact(),
                 ReadingView {
                     current_page: 3,
                     page_count: 4,
@@ -4996,6 +5024,44 @@ pub(super) mod tests {
         drop(file);
         let kept = cx.update(|_, cx| session::reading_view(&path, cx)).unwrap();
         assert_eq!(kept.view_mode, "facing-first-single");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The document's pages moved and this view has not read them again: its page number is not theirs.
+    #[gpui::test]
+    fn a_position_among_the_old_pages_is_not_remembered_for_the_new_ones(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, path, viewer, cx) = open_remembering("moved-position", cx);
+        let remember = |mode: ViewMode, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                viewer.update(cx, |v, cx| {
+                    v.view_mode = mode;
+                    v.remember(cx);
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| session::reading_view(&path, cx))
+                .unwrap()
+                .view_mode
+        };
+        assert_eq!(
+            remember(ViewMode::FacingFirstSingle, cx),
+            "facing-first-single"
+        );
+        let shared = cx.update(|_, cx| viewer.read(cx).shared().cloned().unwrap());
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, _| v.begin_reopen_for_test());
+            let moved = crate::history::pages::PageMap::move_pages(6, &[0], 6).unwrap();
+            shared.update(cx, |shared, cx| shared.commit_moved(moved, cx));
+        });
+        assert_eq!(remember(ViewMode::Single, cx), "facing-first-single");
+        // Once it shows them, it is remembered again.
+        cx.update(|_, cx| {
+            let generation = shared.read(cx).generation;
+            viewer.update(cx, |v, _| v.finish_reopen_for_test(generation));
+        });
+        assert_eq!(remember(ViewMode::Single, cx), "single");
         let _ = fs::remove_dir_all(&dir);
     }
 

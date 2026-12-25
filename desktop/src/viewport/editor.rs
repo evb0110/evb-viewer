@@ -5,7 +5,7 @@ mod label;
 mod note;
 #[cfg(test)]
 mod save_tests;
-use super::{Document, Error, PageBox, PilotEdit, Viewer};
+use super::{Document, Error, PageBox, PilotEdit, Viewer, controls::AfterOcr};
 use crate::{
     field::Field,
     pilot_edit::{AnnotationEdit, NoteDraft, StepTicket},
@@ -15,8 +15,8 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::Theme,
     },
-    store::witness::{approval, file_witness, is_approved},
-    workspace::document::FailedSave,
+    store::witness::{self, file_witness, is_approved},
+    workspace::{close::Job, document::FailedSave},
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
 use label::Label;
@@ -268,6 +268,9 @@ pub(super) struct Editor {
     busy: Option<BusyKind>,
     notice: Option<NoticeText>,
     notice_warning: bool,
+    /// The last Save from this view left out recovered metadata. Its notice stands beside `notice`,
+    /// which tells how that Save went otherwise.
+    pub(super) recovered_left: bool,
     /// Technical reason for the current error notice, shown in toast Details.
     detail: Option<String>,
     /// In selection order. The last member is focused for Enter and the sidebar.
@@ -313,7 +316,6 @@ impl Editor {
             && owner != tab
         {
             self.draft = None;
-            self.busy = None;
             self.feedback_key("");
         }
     }
@@ -383,8 +385,10 @@ impl Editor {
             error.user_reason.as_ref(),
             Some(
                 crate::engine::UserReason::PictureKept
+                    | crate::engine::UserReason::PictureUnwritable { .. }
                     | crate::engine::UserReason::TextBoxMoved
                     | crate::engine::UserReason::FreeTextDraftKept
+                    | crate::engine::UserReason::PictureLost(_)
             )
         );
         self.feedback_notice(
@@ -706,6 +710,16 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
+        self.history_stopping_ocr(redo, None, cx);
+    }
+
+    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`.
+    pub(super) fn history_stopping_ocr(
+        &mut self,
+        redo: bool,
+        stops: Option<Job>,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.busy() {
             return;
         }
@@ -730,7 +744,11 @@ impl Viewer {
                 self.stepped(redo, cx);
             }
             Ok(Step::Done(false)) => self.editor.feedback_key(""),
-            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, cx),
+            // Nothing ran yet: the answer asks for the step again.
+            Ok(Step::File(ticket)) if self.ocr_reading(cx) && self.ocr_now(cx) != stops => {
+                self.ask_after_ocr(AfterOcr::Step { redo, ticket }, cx);
+            }
+            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, stops, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {
                 self.editor.feedback_key("errors.annotation.finishPicture");
             }
@@ -741,7 +759,13 @@ impl Viewer {
 
     /// A step that changes the bytes reads whole files: the shared document runs it on a worker, and
     /// every view follows when it is done.
-    fn run_step(&mut self, ticket: StepTicket, redo: bool, cx: &mut Context<Self>) {
+    fn run_step(
+        &mut self,
+        ticket: StepTicket,
+        redo: bool,
+        stops: Option<Job>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(shared) = self.shared().cloned() else {
             return self.step_failed(&StepTicket::busy());
         };
@@ -751,6 +775,14 @@ impl Viewer {
         };
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            // Only now: a step that was refused or failed leaves OCR and its result alone.
+            if result.is_ok() && stops.is_some() {
+                shared.update(cx, |shared, cx| {
+                    if shared.ocr_job() == stops {
+                        shared.cancel_ocr(cx);
+                    }
+                });
+            }
             let _ = this.update(cx, |viewer, cx| {
                 if viewer.shared() != Some(&shared) {
                     return;
@@ -1124,8 +1156,26 @@ impl Viewer {
         }
     }
 
+    /// Ends the commit of a draft that is gone, with the close or Optimize that waited on it. Its
+    /// worker still runs, but ends nothing itself: by then another command may be under way.
+    pub(super) fn end_dropped_commit(&mut self, cx: &mut Context<Self>) {
+        if self.editor.draft.is_none() && self.editor.busy == Some(BusyKind::Other) {
+            self.editor.busy = None;
+            self.sync_loading_delays(cx);
+            self.settle_close(false, cx);
+        }
+    }
+
+    /// A new editor, for another document or after a confirmed discard.
+    pub(super) fn reset_editor(&mut self, cx: &mut Context<Self>) {
+        self.editor.draft = None;
+        self.end_dropped_commit(cx);
+        self.editor = Editor::default();
+    }
+
     fn close_draft_silently(&mut self, cx: &mut Context<Self>) {
         if let Some(draft) = self.editor.draft.take() {
+            self.end_dropped_commit(cx);
             let closed_id = draft.note.id().to_owned();
             if self.editor.selected() == Some(closed_id.as_str()) {
                 self.editor.select(None);
@@ -1583,9 +1633,8 @@ impl Viewer {
         cx.spawn_in(window, async move |this, cx| {
             let result = worker.await;
             let _ = this.update_in(cx, |viewer, window, cx| {
-                // Another view can take this draft while the engine shapes it.
+                // This draft went while the engine shaped it: `end_dropped_commit` ended its command.
                 if viewer.editor.draft.as_ref().map(|d| d.field.entity_id()) != Some(field_id) {
-                    viewer.settle_close(false, cx);
                     return;
                 }
                 viewer.editor.busy = None;
@@ -1630,7 +1679,10 @@ impl Viewer {
         self.optimize_saved(published, cx);
         if let Some((scope, changes)) = self.controls.closing.take() {
             cx.emit(if published {
-                super::TabEvent::Discarded { scope, changes }
+                super::TabEvent::Discarded {
+                    scope,
+                    changes: Box::new(changes),
+                }
             } else {
                 super::TabEvent::Cancelled(scope)
             });
@@ -1655,9 +1707,14 @@ impl Viewer {
             self.save_as(cx);
             return;
         }
-        let failed = self
-            .shared()
-            .and_then(|shared| shared.read(cx).failed_save.clone());
+        let (failed, unplaced) = self.shared().map_or((None, false), |shared| {
+            let shared = shared.read(cx);
+            let edits = shared.edits.as_ref();
+            (
+                shared.failed_save.clone(),
+                edits.is_some_and(PilotEdit::unplaced),
+            )
+        });
         match failed {
             Some(intent @ FailedSave::SaveAs { .. }) => {
                 if let FailedSave::SaveAs { path, fact } = &intent
@@ -1669,6 +1726,8 @@ impl Viewer {
                 }
             }
             Some(FailedSave::PickSaveAs) => self.save_as(cx),
+            // It has no place of its own that a Save could write to.
+            _ if unplaced => self.save_as(cx),
             Some(FailedSave::Repair) => self.publish(FailedSave::Repair, cx),
             Some(FailedSave::Save) | None => self.publish(FailedSave::Save, cx),
         }
@@ -1715,6 +1774,7 @@ impl Viewer {
                 "errors.save.nativeFailure"
             }
             "signed-original" => "errors.save.signedOriginal",
+            "incomplete-original" => "errors.save.incompleteOriginal",
             "reserved-target" => "errors.save.reservedTarget",
             "save-as" => "errors.save.chooseName",
             "unchanged" => "errors.save.noPendingEdits",
@@ -1725,7 +1785,8 @@ impl Viewer {
         self.editor.feedback_error(key, &error);
     }
 
-    /// The `save-as` command: a destination from the picker, which proposes the current name.
+    /// The `save-as` command: a destination from the picker, which proposes the current name, or another
+    /// one beside a damaged original that must stay.
     pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
         self.save_as_with_receipt(None, cx);
     }
@@ -1760,9 +1821,7 @@ impl Viewer {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."))
             .to_owned();
-        let name = source
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned());
+        let name = shared.read(cx).save_as_name();
         let destination = cx.prompt_for_new_path(&directory, name.as_deref());
         self.editor.busy = Some(BusyKind::Picker);
         self.editor.feedback_key("");
@@ -1772,13 +1831,21 @@ impl Viewer {
                 .await
                 .map_err(|e| Error::new("dialog", e))
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
-            let content = match (&choice, changed) {
-                (Ok(Some(path)), Some(changed)) if *path == changed => Some(
+            let choice = match choice {
+                Ok(Some(path)) => Ok(Some(
                     cx.background_executor()
-                        .spawn(async move { file_witness(&changed, true) })
+                        .spawn(async move {
+                            let version = if changed.as_ref() == Some(&path) {
+                                file_witness(&path, true)
+                            } else {
+                                witness::choice(&path)
+                            };
+                            (path, version)
+                        })
                         .await,
-                ),
-                _ => None,
+                )),
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
             };
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
@@ -1789,7 +1856,7 @@ impl Viewer {
                     return;
                 }
                 match choice {
-                    Ok(Some(path)) => match content.unwrap_or_else(|| approval(&path)) {
+                    Ok(Some((path, version))) => match version {
                         Ok(fact) => viewer.publish_with_receipt(
                             FailedSave::SaveAs { path, fact },
                             receipt.take(),
@@ -1827,11 +1894,11 @@ impl Viewer {
     /// Saves on a worker through the shared document: the edits are frozen here, and the Save settles
     /// against the history as it is when it ends. Every view of the document then reopens the bytes that
     /// hold the edits, at the place it shows.
-    fn publish(&mut self, intent: FailedSave, cx: &mut Context<Self>) {
+    pub(super) fn publish(&mut self, intent: FailedSave, cx: &mut Context<Self>) {
         self.publish_with_receipt(intent, None, cx);
     }
 
-    fn publish_with_receipt(
+    pub(super) fn publish_with_receipt(
         &mut self,
         intent: FailedSave,
         mut receipt: Option<SaveAsReceipt>,
@@ -1858,6 +1925,10 @@ impl Viewer {
             self.settle_close(true, cx);
             cx.notify();
             return;
+        }
+        // OCR can have begun in another pane while the reader chose the destination.
+        if self.save_stops_unnamed_ocr(cx) {
+            return self.ask_after_ocr(AfterOcr::Publish(intent, receipt), cx);
         }
         let (revision, pages): (&str, std::sync::Arc<[PageBox]>) = match &self.document {
             Some(doc) => (&doc.revision, doc.pages.as_slice().into()),
@@ -1903,11 +1974,18 @@ impl Viewer {
         let work = cx.background_executor().spawn(async move { ticket.run() });
         cx.spawn(async move |this, cx| {
             let done = work.await;
-            let result = shared.update(cx, |shared, cx| shared.finish_save(done, cx));
+            let (result, partial) = shared.update(cx, |shared, cx| {
+                let result = shared.finish_save(done, cx);
+                (result, shared.saved_without_waiting())
+            });
             if result.is_ok()
                 && let Some(receipt) = receipt.take()
             {
-                receipt.finish(Ok(json!({})));
+                receipt.finish(Ok(if partial {
+                    super::agent::saved_in_part(json!({}))
+                } else {
+                    json!({})
+                }));
             }
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
@@ -1926,6 +2004,7 @@ impl Viewer {
                             "page": page,
                             "kept": matches!(&saved, Saved::KeptOriginal(_)),
                             "repair": repair,
+                            "partial": partial,
                         }));
                         match saved {
                             Saved::Done if viewer.retained_output() => viewer.editor.reset_tools(),
@@ -1953,6 +2032,18 @@ impl Viewer {
                                 viewer.editor.feedback_key("errors.save.savedUnadopted")
                             }
                         }
+                        viewer.editor.recovered_left = partial;
+                        if partial && viewer.controls.closing.is_some() {
+                            // The tab goes with its own notice.
+                            let file = shared.read(cx).destination();
+                            let file = file.file_name().unwrap_or_default().to_string_lossy();
+                            let strings = &cx.global::<Settings>().active.strings;
+                            let left = strings.text("errors.save.savedWithoutRecovered");
+                            let notice = format!("\u{2068}{file}\u{2069} · {left}");
+                            cx.defer(|cx| {
+                                crate::workspace::session::add_lasting_notice(notice, cx)
+                            });
+                        }
                         viewer.settle_close(true, cx);
                     }
                     Err(error)
@@ -1964,7 +2055,7 @@ impl Viewer {
                         viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx);
                         viewer.pick_save_as(Some(changed), receipt.take(), cx);
                     }
-                    Err(error) if error.code == "save-as" && !save_as && !repair => {
+                    Err(error) if error.code == "save-as" && !save_as => {
                         shared.update(cx, |shared, cx| {
                             shared.failed_save = None;
                             cx.notify();

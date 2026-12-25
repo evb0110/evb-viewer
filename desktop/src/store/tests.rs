@@ -1005,25 +1005,28 @@ fn a_save_reported_as_failed_keeps_the_version_it_replaced() {
     }
 }
 
-/// A Save As replaced another file and then failed. A Save to the document's own file goes on from there and
-/// must not take the other file's old version with it.
+/// A Save As replaced another file and then failed. Neither a start nor a Save to the document's own file may take
+/// the other file's old version with it.
 #[test]
-fn a_save_after_a_failed_save_as_keeps_the_other_files_version() {
-    for (hidden, marked) in [(false, true), (true, true), (true, false)] {
-        save_after_a_failed_save_as(hidden, marked);
+fn what_a_failed_save_as_replaced_is_never_removed() {
+    for hidden in [false, true] {
+        for crash in [false, true] {
+            failed_save_as_then(hidden, crash);
+        }
     }
 }
 
-/// `hidden`: the old version could not get a name of its own. `marked`: the record could say that the Save failed.
-fn save_after_a_failed_save_as(hidden: bool, marked: bool) {
-    let case = format!("hidden: {hidden}, marked: {marked}");
+/// `hidden`: the old version could not get a name of its own, and the store could not write anything down. All a
+/// start then finds is the record made before the replacement, which is also all an earlier build leaves.
+fn failed_save_as_then(hidden: bool, crash: bool) {
+    let case = format!("hidden: {hidden}, crash: {crash}");
     let fixture = Fixture::new("failed-save-as");
     let book = fixture.file("Book.pdf", ORIGINAL);
     let other = fixture.file("Other.pdf", EXTERNAL);
     let mut doc = fixture.open_from(&book);
     append(&mut doc, EDIT_A);
     if hidden {
-        fail_and_leave_hidden(marked);
+        fail_and_leave_hidden();
     } else {
         hooks::on("s4-replaced", || Err(io::Error::other(drill::Forced)));
     }
@@ -1042,7 +1045,21 @@ fn save_after_a_failed_save_as(hidden: bool, marked: bool) {
     );
     let mut told = doc.take_kept_originals();
     assert_eq!(told.is_empty(), hidden, "{case}");
-    assert_saved(&save(&mut doc));
+    if hidden {
+        let record = doc.snapshot().pending_publish.clone().unwrap();
+        assert!(record.extra.is_empty(), "{case}");
+    }
+    if crash {
+        drop(doc);
+        doc = fixture.reopen();
+    } else {
+        assert_saved(&save(&mut doc));
+        assert_eq!(
+            fs::read(&book).unwrap(),
+            concat(&[ORIGINAL, EDIT_A]),
+            "{case}"
+        );
+    }
     told.extend(doc.take_kept_originals());
     drop(doc);
     told.extend(fixture.reopen().take_kept_originals());
@@ -1050,7 +1067,11 @@ fn save_after_a_failed_save_as(hidden: bool, marked: bool) {
     assert_eq!(told[0].original, PathBuf::from(resolved(&other)), "{case}");
     assert_eq!(told[0].cause, KeptCause::FailedSave, "{case}");
     assert_eq!(fs::read(&told[0].kept).unwrap(), EXTERNAL, "{case}");
-    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(
+        fs::read(&other).unwrap(),
+        concat(&[ORIGINAL, EDIT_A]),
+        "{case}"
+    );
 }
 
 /// A Save fails and the replaced version cannot get a name of its own either: it stays at its hidden name, or at
@@ -1063,7 +1084,7 @@ fn a_version_a_failed_save_left_hidden_is_never_removed() {
         let book = fixture.file("Book.pdf", ORIGINAL);
         let mut doc = fixture.open_from(&book);
         append(&mut doc, EDIT_A);
-        fail_and_leave_hidden(true);
+        fail_and_leave_hidden();
         assert!(save_fails(&mut doc), "{case}");
         hooks::clear();
         assert!(doc.take_kept_originals().is_empty(), "{case}");
@@ -1093,13 +1114,10 @@ fn a_version_a_failed_save_left_hidden_is_never_removed() {
     }
 }
 
-/// The next Save fails after it replaced the file, and nothing can be moved from then on. Without `marked` the
-/// record of that Save cannot be written either.
-fn fail_and_leave_hidden(marked: bool) {
-    hooks::on("s4-replaced", move || {
-        if !marked {
-            hooks::on("commit", || Err(io::Error::other(drill::Forced)));
-        }
+/// The next Save fails after it replaced the file, and from then on nothing can be moved and the store cannot write.
+fn fail_and_leave_hidden() {
+    hooks::on("s4-replaced", || {
+        hooks::on("commit", || Err(io::Error::other(drill::Forced)));
         for step in [
             "move-hard-link",
             "move-exclusive-rename",
@@ -1127,7 +1145,7 @@ fn a_save_never_removes_what_another_documents_failed_save_left() {
     .unwrap();
     append(&mut first, EDIT_A);
     append(&mut second, EDIT_B);
-    fail_and_leave_hidden(true);
+    fail_and_leave_hidden();
     assert!(save_fails(&mut first));
     hooks::clear();
     assert!(first.take_kept_originals().is_empty());
@@ -1390,11 +1408,30 @@ fn a_lost_acknowledgement_is_settled_without_a_second_publish() {
         );
         assert!(!doc.state().dirty, "{scenario} {point}");
         assert!(doc.snapshot().pending_publish.is_none());
-        assert_eq!(
-            kept_beside(&fixture),
-            [".0123456789abcdef.tmp", "Book.pdf", "Other.pdf"],
-            "{scenario} {point}"
-        );
+        // Until the Save removed the version it replaced, nobody was told that it is done: that version stays.
+        let told = doc.take_kept_originals();
+        if point == "s5-before-acknowledge" {
+            assert!(told.is_empty(), "{scenario} {point}");
+            assert_eq!(
+                kept_beside(&fixture),
+                [".0123456789abcdef.tmp", "Book.pdf", "Other.pdf"],
+                "{scenario} {point}"
+            );
+        } else {
+            assert_eq!(told.len(), 1, "{scenario} {point}");
+            assert_eq!(told[0].cause, KeptCause::FailedSave);
+            assert_eq!(fs::read(&told[0].kept).unwrap(), ORIGINAL);
+            assert_eq!(
+                kept_beside(&fixture),
+                [
+                    ".0123456789abcdef.tmp",
+                    "Book (original).pdf",
+                    "Book.pdf",
+                    "Other.pdf"
+                ],
+                "{scenario} {point}"
+            );
+        }
         let fact = witness::path_fact(&book).unwrap();
         assert_saved(&save(&mut doc));
         assert_eq!(
@@ -1456,9 +1493,134 @@ fn exchange_supported() -> bool {
     let (left, right) = (dir.join("left"), dir.join("right"));
     fs::write(&left, b"l").unwrap();
     fs::write(&right, b"r").unwrap();
-    let supported = replace::exchange(&left, &right);
+    let supported = replace::exchange(&left, &right) == replace::Exchange::Swapped;
     fs::remove_dir_all(&dir).unwrap();
     supported
+}
+
+/// The new bytes are in place, so the Save is done, and it names no copy, as there is none.
+#[cfg(unix)]
+#[test]
+fn a_save_whose_swap_lost_the_replaced_file_is_done() {
+    let fixture = Fixture::new("lost-by-swap");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::swap_renames_over(&book);
+    let result = save(&mut doc);
+    hooks::clear();
+    let SaveResult::Saved { kept_original, .. } = result else {
+        panic!("the Save was refused: {result:?}");
+    };
+    assert_eq!(kept_original, None);
+    assert!(!doc.state().dirty);
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+/// macOS 15 answers a swap on FAT32 with success, but renames over the file and loses it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_replacement_on_a_fat_volume_keeps_the_replaced_file() {
+    let run = |arguments: &[&std::ffi::OsStr]| {
+        let done = std::process::Command::new("/usr/bin/hdiutil")
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    let folder = testing::scratch("fat-volume");
+    let (image, volume) = (folder.join("fat.dmg"), folder.join("volume"));
+    fs::create_dir(&volume).unwrap();
+    let create = "create -quiet -size 40m -fs FAT32 -volname EVBTEST";
+    let mut create: Vec<_> = create.split(' ').map(std::ffi::OsStr::new).collect();
+    create.push(image.as_os_str());
+    run(&create);
+    let attach = "attach -quiet -nobrowse -mountpoint";
+    let mut attach: Vec<_> = attach.split(' ').map(std::ffi::OsStr::new).collect();
+    attach.extend([volume.as_os_str(), image.as_os_str()]);
+    run(&attach);
+
+    let (temp, book) = (volume.join("staged.tmp"), volume.join("Book.pdf"));
+    let backup = volume.join("backup.tmp");
+    fs::write(&temp, b"new").unwrap();
+    fs::write(&book, b"old").unwrap();
+    let target = replace::Target::BackUp(&backup);
+    let replaced = replace::atomic_replace(&temp, &book, target, &mut || Ok(()));
+    let found = (fs::read(&book), fs::read(&backup), temp.exists());
+
+    run(&["detach", "-quiet", "-force"]
+        .map(std::ffi::OsStr::new)
+        .into_iter()
+        .chain([volume.as_os_str()])
+        .collect::<Vec<_>>());
+    fs::remove_dir_all(&folder).unwrap();
+    replaced.unwrap();
+    assert_eq!(found.0.unwrap(), b"new");
+    assert_eq!(found.1.unwrap(), b"old");
+    assert!(!found.2);
+}
+
+/// OneDrive marks each folder it syncs with a reparse point that leads nowhere else. Those tags are its own,
+/// so this folder carries another harmless one. A junction does lead elsewhere and stays refused.
+#[cfg(windows)]
+#[test]
+fn a_synced_folder_is_not_a_link() {
+    use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::{
+        Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT},
+        System::IO::DeviceIoControl,
+    };
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    let mark = |folder: &Path, reparse: &[u8]| {
+        fs::create_dir(folder).unwrap();
+        let folder = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(folder)
+            .unwrap();
+        let mut returned = 0;
+        let marked = unsafe {
+            DeviceIoControl(
+                folder.as_raw_handle(),
+                FSCTL_SET_REPARSE_POINT,
+                reparse.as_ptr().cast(),
+                reparse.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(marked, 0, "{}", std::io::Error::last_os_error());
+    };
+    let fixture = Fixture::new("synced");
+
+    // REPARSE_GUID_DATA_BUFFER: a tag, the data's length, two reserved bytes, a GUID and the data. Bit 28
+    // lets a folder that is a reparse point hold files, as OneDrive's do.
+    let synced = fixture.files.join("synced");
+    let mut reparse = 0x1000_0055_u32.to_le_bytes().to_vec();
+    reparse.extend([4, 0, 0, 0]);
+    reparse.extend([0x5A; 16]);
+    reparse.extend([0; 4]);
+    mark(&synced, &reparse);
+    super::fsio::assert_no_symlink(&synced.join("Book.pdf")).unwrap();
+
+    // REPARSE_DATA_BUFFER of a junction: offsets and lengths of the target and of the name to show.
+    let junction = fixture.files.join("junction");
+    let target: Vec<u8> = std::ffi::OsString::from(format!(r"\??\{}", fixture.base.display()))
+        .encode_wide()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let length = target.len() as u16;
+    let mut reparse = 0xA000_0003_u32.to_le_bytes().to_vec();
+    for field in [length + 12, 0, 0, length, length + 2, 0] {
+        reparse.extend(field.to_le_bytes());
+    }
+    reparse.extend(target);
+    reparse.extend([0; 4]);
+    mark(&junction, &reparse);
+    let refused = super::fsio::assert_no_symlink(&junction.join("Book.pdf")).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
 }
 
 // ---- NTFS sharing (D25): another process holds the file open without delete sharing.
@@ -1711,6 +1873,10 @@ fn sha256(bytes: &[u8]) -> String {
 
 fn expectation(case: &str, fixture: &Fixture, doc: &DocumentDirectory) -> Value {
     let state = doc.state();
+    let original_now = ["Renamed.pdf", "Signed.pdf"]
+        .map(|name| fixture.files.join(name))
+        .into_iter()
+        .find(|path| path.exists());
     json!({
         "case": case,
         "base": fixture.base,
@@ -1724,6 +1890,7 @@ fn expectation(case: &str, fixture: &Fixture, doc: &DocumentDirectory) -> Value 
         "historyIds": state.history.iter().map(|revision| revision.id()).collect::<Vec<_>>(),
         "pendingPublish": doc.snapshot().pending_publish.is_some(),
         "protectedOriginal": state.protected_original.as_ref().map(|protected| &protected.raw_path),
+        "originalNow": original_now,
     })
 }
 
@@ -1788,12 +1955,40 @@ fn writes_copies_for_the_old_reader() {
         assert!(doc.snapshot().pending_publish.is_some());
         doc
     });
+    // A scan cleanup result of the old app: after the takeover only Save As can write it.
+    case("left-destination", &|fixture| {
+        let mut doc = fixture.open_from(&fixture.file("Book-clean.pdf", ORIGINAL));
+        let drafts = Some(json!({"notes": ["kept"]}));
+        doc.set_drafts(None, drafts, DraftGuard::default()).unwrap();
+        doc.leave_destination().unwrap();
+        assert!(doc.state().dirty && doc.state().destination.is_none());
+        doc
+    });
     case("signed-original", &|fixture| {
         let signed_pdf = fixture.file("Signed.pdf", ORIGINAL);
         let mut doc = fixture.open_from(&signed_pdf);
         doc.protect_signed_original(&signed_pdf).unwrap();
         append(&mut doc, EDIT_A);
         doc
+    });
+    case("repaired-original-renamed", &|fixture| {
+        let damaged = fixture.file("Damaged.pdf", ORIGINAL);
+        let mut doc = DocumentDirectory::create(
+            &fixture.store,
+            Name::File("Damaged.pdf"),
+            Some("doc".into()),
+            Init::Prepared(&damaged, manifest::PreparedOpen::Repaired),
+        )
+        .unwrap();
+        append(&mut doc, EDIT_A);
+        drop(doc);
+        // As a version without the record of completeness left it, and the person renamed the file.
+        let path = fixture.doc_dir().join(manifest::MANIFEST_NAME);
+        let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        stored.as_object_mut().unwrap().remove("evbPagesComplete");
+        fs::write(&path, stored.to_string()).unwrap();
+        fs::rename(&damaged, fixture.files.join("Renamed.pdf")).unwrap();
+        fixture.reopen()
     });
     fs::write(
         out.join("expect.json"),
@@ -1995,4 +2190,52 @@ fn cr2_drafts_roundtrip_sixty_four_levels() {
     );
     drop(doc);
     assert_eq!(fixture.reopen().drafts().unwrap(), Some(drafts));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_share_without_a_full_sync_takes_a_save_and_a_disk_error_stops_it() {
+    let fixture = Fixture::new("full-sync");
+    let path = fixture.file("book.pdf", ORIGINAL);
+    let copy = fixture.files.join("copy.pdf");
+    let mut doc = fixture.open_from(&path);
+    append(&mut doc, EDIT_A);
+
+    hooks::full_sync_answers(hooks::EIO);
+    let state = doc.state();
+    let failed = doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        ..SaveOptions::default()
+    });
+    assert!(
+        !matches!(failed, Ok(SaveResult::Saved { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), ORIGINAL);
+    hooks::clear();
+    drop(doc);
+
+    let mut doc = fixture.reopen();
+    hooks::full_sync_answers(hooks::EIO);
+    let failed = save_as(&mut doc, &copy);
+    assert!(
+        !matches!(failed, Ok(SaveResult::Saved { .. })),
+        "{failed:?}"
+    );
+    assert!(!copy.exists());
+    hooks::clear();
+    drop(doc);
+
+    let mut doc = fixture.reopen();
+    hooks::full_sync_answers(hooks::ENOTSUP);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&path).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    append(&mut doc, EDIT_B);
+    assert_saved(&save_as(&mut doc, &copy).unwrap());
+    assert_eq!(
+        fs::read(&copy).unwrap(),
+        concat(&[ORIGINAL, EDIT_A, EDIT_B])
+    );
+    hooks::clear();
 }

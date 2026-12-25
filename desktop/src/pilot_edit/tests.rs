@@ -248,6 +248,20 @@ fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
     );
 }
 
+/// A Quit gives a hung export little time, so its stop must reach the copy with the edits too.
+#[test]
+fn a_stopped_output_does_not_write_the_edits_into_its_copy() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let quad = [[30., 100., 110., 100., 30., 90., 110., 90.]];
+    edits.highlight(0, page(), &quad).unwrap();
+    let output = edits.output_edits([page()].into());
+    let stop = crate::jobs::Stop::default();
+    stop.stop();
+    let error = output.apply(Path::new("source.pdf"), &stop).err().unwrap();
+    assert_eq!(error.code, "cancelled");
+    assert!(edits.dirty());
+}
+
 #[test]
 fn every_kind_lives_many_times_and_undoes_one_command_at_a_time() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
@@ -542,6 +556,72 @@ fn recovered_working_bytes_are_publishable_without_replaying_annotations() {
     assert_eq!(recovered.save(None, "", &[]).unwrap_err().code, "unchanged");
     recovered.retire(false).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A page move wrote a change into the working bytes; set back to the saved value, it is only in the drafts.
+#[test]
+fn metadata_set_back_after_a_page_move_comes_back_after_a_crash() {
+    use crate::history::{
+        metadata::{Metadata, Opening, normalize},
+        pages::PageMap,
+    };
+    let bookmarks = |title: &str| {
+        Some(vec![
+            json!({"title": title, "pageIndex": 2, "namedDest": null, "bold": false,
+            "italic": false, "color": null, "items": []}),
+        ])
+    };
+    let saved = Metadata {
+        labels: Some(normalize(&[], 3)),
+        bookmarks: bookmarks("Chapter"),
+        opening: Some(Opening(Some(2))),
+    };
+    let mut labels = saved.clone();
+    labels.labels.as_mut().unwrap()[0].prefix = "A-".into();
+    for changed in [
+        labels,
+        Metadata {
+            bookmarks: bookmarks("Renamed"),
+            ..saved.clone()
+        },
+        Metadata {
+            opening: Some(Opening(None)),
+            ..saved.clone()
+        },
+    ] {
+        let (root, mut edits) = recovered_working_copy();
+        // The saved file as it was read before the move.
+        edits.unpublished = false;
+        edits.import(Vec::new(), "read").unwrap();
+        edits.import_metadata(saved.clone());
+        let history = Arc::make_mut(&mut edits.history);
+        let moved = history.revision();
+        history.set_revision(moved - 1);
+        let map = PageMap::move_pages(3, &[1], 0).unwrap();
+        history
+            .record_pages(moved, map, Vec::new(), changed.clone(), None, &[])
+            .unwrap();
+        edits.unpublished = true;
+        assert!(edits.set_metadata(saved.clone()).unwrap());
+        assert!(!edits.history.dirty() && edits.history.pending());
+
+        let permit = Arc::new(());
+        edits
+            .clone()
+            .store_drafts("read", &NoteDrafts::new(), &Arc::downgrade(&permit))
+            .unwrap();
+        let store = edits.document.store.clone().unwrap();
+        drop(edits);
+        let directory = DocumentDirectory::open(&store, "work").unwrap();
+        let (mut back, _) =
+            PilotEdit::recover(root.join("source.pdf"), &store, directory, "tab", |_| None)
+                .unwrap();
+        back.import(Vec::new(), "read").unwrap();
+        back.import_metadata(changed);
+        assert_eq!(*back.metadata(), saved);
+        drop(back);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 /// Saves into the failure `prepare` injects, then discards. Answers the files with their bytes after each
@@ -1286,6 +1366,196 @@ fn prepare_image_converts_webp_to_png_and_draft_clamps_clicked_point_inside_page
     );
 }
 
+/// A PNG too varied to pack: its cut end is missing pixels.
+pub(super) fn noise_png() -> Vec<u8> {
+    let mut png = Vec::new();
+    image::RgbaImage::from_fn(64, 48, |x, y| {
+        let n = (x * 7919 + y * 104_729).wrapping_mul(2_654_435_761);
+        image::Rgba([(n >> 24) as u8, (n >> 16) as u8, (n >> 8) as u8, 255])
+    })
+    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    .unwrap();
+    png
+}
+
+/// Save refuses these pictures, and with them every other change of the document.
+#[test]
+fn a_picture_save_cannot_write_is_refused_or_written_anew_when_it_is_placed() {
+    use base64::Engine as _;
+    let whole = noise_png();
+    let placed = |bytes: &[u8]| {
+        super::prepare_image(bytes).map(|prepared| {
+            let raster = prepared.raster;
+            assert_eq!(raster["mimeType"], "image/png");
+            base64::engine::general_purpose::STANDARD
+                .decode(raster["dataBase64"].as_str().unwrap())
+                .unwrap()
+        })
+    };
+    assert_eq!(placed(&whole).unwrap(), whole, "a whole PNG stays as it is");
+
+    let cut = placed(&whole[..whole.len() / 2]);
+    assert!(cut.is_err(), "a PNG without its lower half was placed");
+    let mut changed = whole.clone();
+    changed[whole.len() / 2] ^= 0x55;
+    assert!(
+        placed(&changed).is_err(),
+        "a PNG with changed bytes was placed"
+    );
+
+    assert!(
+        placed(&whole[..whole.len() - 12]).is_err(),
+        "a PNG without the mark of its end was placed"
+    );
+
+    // Save writes grey and RGB JPEGs only. Print work often has CMYK ones.
+    let picture = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/images/cmyk.jpg"
+    ))
+    .unwrap();
+    let cmyk = super::prepare_image(&picture).unwrap();
+    assert_eq!(cmyk.raster["mimeType"], "image/png");
+    let [r, g, b, _] = image::load_from_memory(
+        &base64::engine::general_purpose::STANDARD
+            .decode(cmyk.raster["dataBase64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap()
+    .to_rgba8()
+    .get_pixel(8, 4)
+    .0;
+    assert!(r > 180 && g < 80 && b < 80, "red became {r} {g} {b}");
+}
+
+#[test]
+fn an_icon_is_placed_as_its_largest_picture() {
+    use base64::Engine as _;
+    let pictures = [16_u32, 48].map(|side| {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(side, side, image::Rgba([10, 4 * side as u8, 30, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        (side as u8, png)
+    });
+    let mut icon = vec![0, 0, 1, 0, pictures.len() as u8, 0];
+    let mut at = icon.len() + 16 * pictures.len();
+    for (side, png) in &pictures {
+        icon.extend([*side, *side, 0, 0, 1, 0, 32, 0]);
+        icon.extend((png.len() as u32).to_le_bytes());
+        icon.extend((at as u32).to_le_bytes());
+        at += png.len();
+    }
+    icon.extend(pictures.iter().flat_map(|(_, png)| png));
+
+    let prepared = super::prepare_image(&icon);
+    assert!(prepared.is_ok(), "{:?}", prepared.err());
+    let raster = prepared.unwrap().raster;
+    assert_eq!(raster["mimeType"], "image/png");
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(raster["dataBase64"].as_str().unwrap())
+        .unwrap();
+    let shown = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!(shown.dimensions(), (48, 48));
+    assert_eq!(shown.get_pixel(20, 20).0, [10, 192, 30, 255]);
+}
+
+/// The largest picture counts, not the one with the most colours. A depth of 0 is unknown.
+#[test]
+fn an_icon_is_placed_as_its_largest_picture_at_any_colour_depth() {
+    use base64::Engine as _;
+    // A picture without its file header: rows of palette indexes or BGRA, then the transparency mask.
+    let bitmap = |side: u32, bits: u16| {
+        let mut out = Vec::new();
+        out.extend(40_u32.to_le_bytes());
+        out.extend(side.to_le_bytes());
+        out.extend((2 * side).to_le_bytes());
+        out.extend(1_u16.to_le_bytes());
+        out.extend(bits.to_le_bytes());
+        out.extend([0; 24]);
+        if bits == 8 {
+            out.extend([30, 192, 10, 0].repeat(256));
+            out.extend(vec![0; (side * side) as usize]);
+        } else {
+            out.extend([255, 0, 0, 255].repeat((side * side) as usize));
+        }
+        out.extend(vec![0; (side.div_ceil(32) * 4 * side) as usize]);
+        out
+    };
+    let png = |side: u32| {
+        let mut out = Vec::new();
+        image::RgbImage::from_pixel(side, side, image::Rgb([10, 192, 30]))
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    };
+    for (case, large, entry_depth, data) in [
+        ("48 px with 8 bits", 48, 8, bitmap(48, 8)),
+        ("256 px of unknown depth", 256, 0, png(256)),
+    ] {
+        let pictures = [(large, entry_depth, data), (16, 32, bitmap(16, 32))];
+        let mut icon = vec![0, 0, 1, 0, pictures.len() as u8, 0];
+        let mut at = icon.len() + 16 * pictures.len();
+        for (side, depth, data) in &pictures {
+            // 256 does not fit a byte: it is written as 0.
+            icon.extend([*side as u8, *side as u8, 0, 0, 1, 0, *depth, 0]);
+            icon.extend((data.len() as u32).to_le_bytes());
+            icon.extend((at as u32).to_le_bytes());
+            at += data.len();
+        }
+        icon.extend(pictures.iter().flat_map(|(.., data)| data));
+
+        let prepared = super::prepare_image(&icon);
+        assert!(prepared.is_ok(), "{case}: {:?}", prepared.err());
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(prepared.unwrap().raster["dataBase64"].as_str().unwrap())
+            .unwrap();
+        let shown = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(shown.dimensions(), (large, large), "{case}");
+        assert_eq!(shown.get_pixel(5, 5).0, [10, 192, 30, 255], "{case}");
+    }
+}
+
+#[test]
+fn an_svg_is_placed_at_its_own_size_with_the_pixels_to_enlarge_it() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#0a0"/></svg>"##;
+    let p = page();
+    let draft = PilotEdit::image_draft(0, p, svg).unwrap();
+    assert_eq!(draft.fields["image"]["mimeType"], "image/png");
+    assert_eq!(draft.fields["image"]["width"], 2048);
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgba8(40, 20)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let same_size = PilotEdit::image_draft(0, p, &png).unwrap();
+    for side in ["width", "height"] {
+        let of = |draft: &Entity| draft.fields["rect"][side].as_f64().unwrap();
+        assert!((of(&draft) - of(&same_size)).abs() < 1e-6, "{side}");
+    }
+    let error = super::prepare_image(b"<svg xmlns='http://www.w3.org/2000/svg'><g>")
+        .err()
+        .unwrap();
+    assert_eq!(error.message, super::ACCEPTED_IMAGES);
+    let labelled = b"<svg xmlns='http://www.w3.org/2000/svg'><foreignObject width='9' height='9'><p>A</p></foreignObject></svg>";
+    let error = super::prepare_image(labelled).err().unwrap();
+    assert_eq!(
+        error.user_reason,
+        Some(crate::engine::UserReason::ImageHtml)
+    );
+}
+
+#[test]
+fn a_long_thin_svg_keeps_its_proportions() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="8000" height="1"><rect width="8000" height="1"/></svg>"##;
+    let page = page();
+    let (_, pw, ph) =
+        crate::layout::page_transform(page.view_box, page.user_unit, 1., page.rotation);
+    let draft = PilotEdit::image_draft(0, page, svg).unwrap();
+    let side = |name: &str| draft.fields["rect"][name].as_f64().unwrap();
+    let ratio = side("width") * pw / (side("height") * ph);
+    assert!((ratio - 8000.).abs() < 1., "{ratio}");
+}
+
 #[test]
 fn prepare_image_refuses_the_pixel_count_that_save_refuses() {
     // Only the header says how large the picture is, so nothing of that size is decoded here.
@@ -1821,6 +2091,49 @@ fn a_reordered_book_of_equal_pages_does_not_take_the_recovered_edits() {
     assert_eq!(recover(), Ok(true));
 }
 
+/// A draft of an earlier read has only edits that wait for the bytes. On a file whose pages nobody knows they
+/// stay stored like any other, and come back with the opened file.
+#[test]
+fn edits_that_wait_for_the_bytes_do_not_show_on_unknown_pages() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    let stored = || {
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let name = directory.snapshot().drafts.clone().unwrap();
+        std::fs::read(directory.path(&name)).unwrap()
+    };
+    let mut record: Value = serde_json::from_slice(&stored()).unwrap();
+    record["annotationRecovery"]["payload"]["annotationReadRevision"] = json!("0");
+    let record = serde_json::to_vec(&record).unwrap();
+    {
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let name = directory.snapshot().drafts.clone().unwrap();
+        std::fs::write(directory.path(&name), &record).unwrap();
+    }
+    let recover = || {
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        PilotEdit::recover(source.clone(), &store, directory, "tab", |index| {
+            (index < 3).then(page)
+        })
+        .map(|(edits, _)| (edits.late.len(), edits.dirty()))
+    };
+    let opened = std::fs::read(&source).unwrap();
+    let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
+    std::fs::write(&source, [&opened[..], b"more"].concat()).unwrap();
+    // The second start must not know more than the first one.
+    for _ in 0..2 {
+        assert_eq!(recover(), Err(Unrecovered::OtherPages));
+        assert_eq!(stored(), record);
+    }
+    std::fs::write(&source, &opened).unwrap();
+    let file = File::options().write(true).open(&source).unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    assert_eq!(recover(), Ok((1, true)));
+}
+
 /// Nothing was recorded about the opened content. A file of another size or time does not take the edits:
 /// they stay stored, and come back when a file of the opened size and time is there.
 #[test]
@@ -1899,6 +2212,8 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
         (Known::Baseline, false, false),
         // Not even another file: its bytes written over, and the time put back.
         (Known::Baseline, false, true),
+        (Known::Content, false, true),
+        (Known::Copy, false, true),
         (Known::Copy, true, false),
         (Known::Copy, false, false),
     ] {
@@ -1975,6 +2290,11 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
             );
             let mut slot = edits.document.directory.lock().unwrap();
             let directory = slot.as_mut().unwrap();
+            assert_eq!(
+                edits.document.working_lease(directory).is_some(),
+                known == Known::Copy && !same,
+                "the pages on screen: {case}"
+            );
             let _ = edits.document.destination(directory);
             let _ = edits.document.destination_by_content(directory);
             let baseline = directory.snapshot().baseline.clone().unwrap();
@@ -1988,10 +2308,182 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
             if proven || start == 1 {
                 continue;
             }
-            save_is_refused(directory, &case);
+            let saved = directory
+                .save(SaveOptions {
+                    expected: directory.state().current.map(|current| current.id),
+                    commit: Some(Mutation::new(Change::Append(b"an edit\n"))),
+                    ..SaveOptions::default()
+                })
+                .unwrap();
+            if known == Known::Copy && in_place {
+                // The store compares only the numbers here, and keeps the bytes it replaced.
+                let SaveResult::Saved {
+                    kept_original: Some(kept),
+                    ..
+                } = saved
+                else {
+                    panic!("{case}: {saved:?}");
+                };
+                assert_eq!(std::fs::read(kept).unwrap(), bytes, "{case}");
+                continue;
+            }
+            assert!(matches!(saved, SaveResult::Conflict { .. }), "{case}");
             assert_eq!(std::fs::read(&source).unwrap(), bytes, "{case}");
         }
     }
+}
+
+/// Another program writes over the open file and puts the time back. Once the bytes were compared, its size,
+/// time and id must not bring the other pages back on screen.
+#[test]
+fn a_file_found_to_hold_other_bytes_stays_out_of_view() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, _store, edits) = with_stored_note(root.path(), Copy::Background);
+    let opened = std::fs::read(&source).unwrap();
+    let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
+    let write = |bytes: &[u8]| {
+        std::fs::write(&source, bytes).unwrap();
+        let file = File::options().write(true).open(&source).unwrap();
+        file.set_modified(modified).unwrap();
+    };
+    let mut other = opened.clone();
+    other[10] ^= 1;
+    write(&other);
+    let slot = &edits.document;
+    let mut directory = slot.directory.lock().unwrap();
+    let directory = directory.as_mut().unwrap();
+    assert!(slot.destination_by_content(directory).unwrap().is_none());
+    for _ in 0..2 {
+        assert!(slot.destination(directory).unwrap().is_none());
+        let shown = slot.working_lease(directory).expect("the store's copy");
+        assert_eq!(std::fs::read(&shown.path).unwrap(), opened);
+    }
+    // The opened bytes come back: a comparison takes the file again.
+    write(&opened);
+    assert!(slot.destination_by_content(directory).unwrap().is_some());
+    assert!(slot.destination(directory).unwrap().is_some());
+    assert!(slot.working_lease(directory).is_none());
+}
+
+/// A file that cannot be read after a crash is not taken for the opened one by its size and time: the store's
+/// copy stays on screen until a comparison succeeds.
+#[cfg(unix)]
+#[test]
+fn a_file_unreadable_after_a_crash_stays_out_of_view_until_it_is_compared() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let (source, store, edits) = with_stored_note(root.path(), Copy::Background);
+    let opened = std::fs::read(&source).unwrap();
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    let mode = |mode| {
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    if File::open(&source).is_ok() {
+        // The superuser reads it all the same.
+        return;
+    }
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let page = |index: u32| {
+        (index < 3).then_some(PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        })
+    };
+    let (edits, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", page).unwrap();
+    let slot = &edits.document;
+    let mut directory = slot.directory.lock().unwrap();
+    let directory = directory.as_mut().unwrap();
+    // Neither a failed comparison nor a look at the size and time changes that.
+    assert!(slot.destination_by_content(directory).unwrap().is_none());
+    mode(0o600);
+    for _ in 0..2 {
+        assert!(slot.destination(directory).unwrap().is_none());
+        let shown = slot.working_lease(directory).expect("the store's copy");
+        assert_eq!(std::fs::read(&shown.path).unwrap(), opened);
+    }
+    assert!(slot.destination_by_content(directory).unwrap().is_some());
+    assert!(slot.destination(directory).unwrap().is_some());
+    assert!(slot.working_lease(directory).is_none());
+}
+
+/// Where the opened bytes are known, the same size and time under another device and file id do not pass for
+/// the opened file: the bytes decide.
+#[test]
+fn a_renumbered_file_is_the_opened_one_only_with_its_known_bytes() {
+    use crate::store::{manifest, witness};
+    let root = crate::store::testing::scratch("renumbered");
+    let page = |index: u32| {
+        (index < 3).then_some(PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        })
+    };
+    for (index, (copy, same)) in [
+        (Copy::Absent, true),
+        (Copy::Absent, false),
+        (Copy::Background, true),
+        (Copy::Background, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case = format!("{copy:?}, same bytes {same}");
+        let dir = root.join(index.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let (source, store, edits) = with_stored_note(&dir, copy);
+        if copy == Copy::Absent {
+            crate::store::fsio::NO_CLONE.set(true);
+            edits
+                .document
+                .copied
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            edits.keep_copy_with(|_, _| false, page);
+            crate::store::fsio::NO_CLONE.set(false);
+        }
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        if !same {
+            let modified = source.metadata().unwrap().modified().unwrap();
+            let mut bytes = std::fs::read(&source).unwrap();
+            *bytes.last_mut().unwrap() = b'!';
+            std::fs::write(&source, bytes).unwrap();
+            let file = File::options().write(true).open(&source).unwrap();
+            file.set_modified(modified).unwrap();
+        }
+        let fact = witness::path_fact(&source).unwrap().unwrap();
+        // The store wrote the fact the file had on the other disk, in every place.
+        let elsewhere = {
+            let parts: Vec<_> = fact.split(':').collect();
+            [parts[0], parts[1], parts[2], "1", "2"].join(":")
+        };
+        let path = dir.join("store/documents").join(&id).join("manifest.json");
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains(&fact), "{case}");
+        std::fs::write(&path, written.replace(&fact, &elsewhere)).unwrap();
+
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (edits, _) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", page).unwrap();
+        assert!(edits.dirty(), "{case}");
+        let found = manifest::decode_bytes(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(found.baseline == Some(fact), same, "{case}");
+        if copy == Copy::Absent {
+            assert_eq!(edits.changed_since_crash(), !same, "{case}");
+        } else {
+            let mut slot = edits.document.directory.lock().unwrap();
+            let directory = slot.as_mut().unwrap();
+            assert_eq!(
+                edits.document.destination(directory).unwrap().is_some(),
+                same,
+                "{case}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// Another program replaces, rewrites or only touches the open PDF. Save never overwrites other bytes.
@@ -2734,7 +3226,16 @@ fn undo_after_an_interrupted_save_loses_no_version() {
                     assert_eq!(std::fs::read(&working.path).unwrap(), ORIGINAL, "{case}");
                 }
                 if discard {
-                    edits.retire(true).unwrap();
+                    let told = edits.retire(true).unwrap();
+                    if points.contains(&"move-linked") {
+                        let kept = root.path().join("source (original).pdf");
+                        assert_eq!(told.len(), 1, "{case}");
+                        assert_eq!(
+                            told[0].kept.canonicalize().unwrap(),
+                            kept.canonicalize().unwrap(),
+                            "{case}"
+                        );
+                    }
                     let expected = if installed {
                         named(&[
                             ("source (original).pdf", ORIGINAL),
@@ -2967,9 +3468,9 @@ fn undo_goes_on_over_the_record_of_a_staged_copy() {
                     let refused = edits.step(Direction::Redo, false).unwrap_err();
                     assert_eq!(refused.code, "file-changed", "{case}");
                     expected = foreign;
-                    edits.retire(true).unwrap();
+                    drop(edits.retire(true).unwrap());
                 }
-                _ => edits.retire(true).unwrap(),
+                _ => drop(edits.retire(true).unwrap()),
             }
             let mut names = store::fsio::list(root.path()).unwrap();
             names.sort();
@@ -3057,4 +3558,73 @@ fn undo_without_its_revision_is_refused_and_keeps_the_timeline() {
     }
     assert!(edits.can_undo() && !edits.can_redo());
     assert_eq!((edits.bytes(), edits.generation()), (bytes, generation));
+}
+
+/// A crash leaves changed bookmarks, and the next start cannot read the catalog: they stay stored, are not
+/// shown or written, and come back once a start can read it.
+#[test]
+fn recovered_metadata_waits_until_the_catalog_can_be_read() {
+    use crate::history::metadata::{Metadata, Opening, normalize};
+    let root = store::testing::scratch("metadata-waits");
+    let source = root.join("open.pdf");
+    std::fs::write(&source, b"%PDF-1.7\nthe opened version\n").unwrap();
+    let store = Store::open(&root.join("store")).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let pages = |index: u32| (index < 4).then(page);
+    let read = Metadata {
+        labels: Some(normalize(&[], 4)),
+        bookmarks: Some(Vec::new()),
+        opening: Some(Opening(None)),
+    };
+    let persist = |edits: &PilotEdit| {
+        let permit = Arc::new(());
+        edits
+            .clone()
+            .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+            .unwrap();
+    };
+
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    edits.import_metadata(read.clone());
+    let changed = Metadata {
+        bookmarks: Some(cr2_tree(1)),
+        opening: Some(Opening(Some(2))),
+        ..read.clone()
+    };
+    assert!(edits.set_metadata(changed.clone()).unwrap());
+    persist(&edits);
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+
+    let recover = |read: Metadata| {
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (mut edits, _) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", pages).unwrap();
+        edits.import(vec![], &revision).unwrap();
+        edits.import_metadata(read);
+        edits
+    };
+    for _ in 0..2 {
+        let mut edits = recover(Metadata::default());
+        assert!(edits.dirty() && edits.metadata_waits());
+        assert_eq!(edits.metadata(), &Metadata::default());
+        let turn = PageOp::Rotate {
+            pages: vec![0],
+            angle: 90,
+        };
+        let four: Arc<[PageBox]> = vec![page(); 4].into();
+        assert!(edits.begin_pages(turn, &revision, four.clone()).is_err());
+        // The Save has nothing it could write.
+        edits.save(None, &revision, &four).unwrap();
+        assert!(edits.dirty() && edits.only_metadata_waits());
+        persist(&edits);
+    }
+    let edits = recover(read);
+    assert!(edits.dirty() && !edits.metadata_waits());
+    assert_eq!(edits.metadata().opening, changed.opening);
+    let shown = edits.metadata().bookmarks.as_ref().unwrap();
+    assert_eq!(shown[0]["title"], "Level 0");
+    drop(edits);
+    std::fs::remove_dir_all(root).unwrap();
 }

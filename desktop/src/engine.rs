@@ -22,6 +22,8 @@ use std::{
 const MAX_REPLY_BYTES: u64 = 64 << 20;
 /// How long a `run` engine may take to exit after its result.
 pub const RUN_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long an engine that closed its pipe may take to leave its exit status.
+const CRASH_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,11 +64,21 @@ pub enum UserReason {
     MarkupFragments(usize),
     ImageFormat,
     ImageTooLarge,
+    ImageHtml,
     ImageBytesMissing,
+    ImageDamaged,
+    /// A picture Save cannot write: its page number and its size in pixels.
+    PictureUnwritable {
+        page: usize,
+        width: usize,
+        height: usize,
+    },
     FinishNote,
     FinishPicture,
     FinishPageOperation,
     PictureKept,
+    /// The page of a picture that Undo brought back and nothing holds any more.
+    PictureLost(usize),
     DocumentNotEditable,
     HistoryBusy,
     HistoryAfterSave,
@@ -141,7 +153,7 @@ pub fn read_page_sizes_cancellable(
     let scratch = Scratch::create()?;
     let job = json!({ "kind": "pdf-operation", "options": { "operation": "readPageSizes" } });
     let report =
-        run_cancellable_typed::<PageSizesReport>(&[pdf], &scratch, job, stopped, |_, _| {})?.report;
+        run_cancellable_typed::<PageSizesReport>(&[pdf], &scratch, job, stopped, |_| {})?.report;
     validate_page_sizes(report.data)
 }
 
@@ -238,7 +250,20 @@ pub fn run_cancellable(
     scratch: &Scratch,
     job: Value,
     stopped: &dyn Fn() -> bool,
-    on_progress: impl FnMut(u32, u32),
+    mut on_progress: impl FnMut(u32, u32),
+) -> Result<Outcome, Error> {
+    run_reporting(inputs, scratch, job, stopped, |progress| {
+        on_progress(progress.completed, progress.total)
+    })
+}
+
+/// The same run, with all the engine says about where it is.
+pub fn run_reporting(
+    inputs: &[&Path],
+    scratch: &Scratch,
+    job: Value,
+    stopped: &dyn Fn() -> bool,
+    on_progress: impl FnMut(Progress),
 ) -> Result<Outcome, Error> {
     let outcome = run_cancellable_typed::<Value>(inputs, scratch, job, stopped, on_progress)?;
     Ok(Outcome {
@@ -253,13 +278,13 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     scratch: &Scratch,
     job: Value,
     stopped: &dyn Fn() -> bool,
-    mut on_progress: impl FnMut(u32, u32),
+    mut on_progress: impl FnMut(Progress),
 ) -> Result<TypedOutcome<R>, Error> {
     if stopped() {
         return Err(Error::new("cancelled", "Cancelled"));
     }
     let (sender, events) = mpsc::channel();
-    let process = RunProcess::spawn_typed_with_budget::<R>(
+    let mut process = RunProcess::spawn_typed_with_budget::<R>(
         &engine_path()?,
         inputs,
         &scratch.0,
@@ -276,7 +301,7 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         }
         match events.recv_timeout(Duration::from_millis(40)) {
             Ok(RunEvent::Progress(progress)) => {
-                on_progress(progress.completed, progress.total);
+                on_progress(progress);
             }
             Ok(RunEvent::Finished(result)) => break result,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -291,6 +316,7 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         Ok(_) => process.finish(RUN_EXIT_TIMEOUT)?,
         Err(error) => {
             log_failed_job(&job, error);
+            process.report_failure(&job_name(&job), error);
             process.kill()?;
         }
     }
@@ -303,15 +329,23 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
 
 /// Writes why a job failed to the app's log, whichever way it was run and whatever its caller shows.
 pub(crate) fn log_failed_job(job: &Value, error: &Error) {
-    let options = &job["options"];
-    let detail = options["operation"].as_str().or(options["kind"].as_str());
     log::warn!(
-        "Engine job {}{} failed: {}: {}",
-        job["kind"].as_str().unwrap_or("unknown"),
-        detail.map(|name| format!(" {name}")).unwrap_or_default(),
+        "Engine job {} failed: {}: {}",
+        job_name(job),
         error.code,
         error.message
     );
+}
+
+/// The kind of a job and its operation, both names of ours.
+pub(crate) fn job_name(job: &Value) -> String {
+    let options = &job["options"];
+    let detail = options["operation"].as_str().or(options["kind"].as_str());
+    format!(
+        "{}{}",
+        job["kind"].as_str().unwrap_or("unknown"),
+        detail.map(|name| format!(" {name}")).unwrap_or_default()
+    )
 }
 
 struct TypedOutcome<R> {
@@ -338,6 +372,7 @@ fn run_typed<R: DeserializeOwned + Send>(
     let result = parse_job_reply::<R>(reader, &mut |_| (), catalog_job(&job));
     if let Err(error) = &result {
         log_failed_job(&job, error);
+        engine.report_failure(&job_name(&job), error);
     }
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
@@ -359,6 +394,9 @@ pub struct Progress {
     pub total: u32,
     pub phase: Option<String>,
     pub page: Option<u32>,
+    /// The input the phase and pages belong to, counted from 0.
+    pub input: Option<u32>,
+    pub pages: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -505,6 +543,11 @@ impl RunProcess {
         self.engine.child.id()
     }
 
+    /// See [`Engine::report_failure`].
+    pub fn report_failure(&mut self, work: &str, error: &Error) {
+        self.engine.report_failure(work, error);
+    }
+
     /// Kills the engine and returns once it is gone, with its whole job on
     /// Windows. An error means its exit is not proven.
     pub fn kill(mut self) -> Result<(), Error> {
@@ -528,6 +571,8 @@ struct RawEvent<R> {
     total: Option<u32>,
     phase: Option<String>,
     page: Option<u32>,
+    input: Option<u32>,
+    pages: Option<u32>,
     result: Option<JobResult<R>>,
     code: Option<String>,
     message: Option<String>,
@@ -602,6 +647,8 @@ fn parse_reply_typed<R: DeserializeOwned>(
                     total,
                     phase: event.phase,
                     page: event.page,
+                    input: event.input,
+                    pages: event.pages,
                 });
                 continue;
             }
@@ -659,6 +706,12 @@ fn validate_page_sizes(mut sizes: PageSizes) -> Result<PageSizes, Error> {
 }
 
 pub fn engine_path() -> io::Result<PathBuf> {
+    // An earlier job can leave an engine in a reused build folder. Only the ignored
+    // tests require one, so any other test finds none, whatever lies there.
+    #[cfg(test)]
+    if !env::args().any(|arg| arg == "--ignored" || arg == "--include-ignored") {
+        return Ok(env::current_exe()?.with_file_name("no-evb-engine-in-this-test"));
+    }
     Ok(env::current_exe()?.with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX)))
 }
 
@@ -691,6 +744,20 @@ impl Engine {
             child: piped(command).spawn()?,
             job: Some(control),
         })
+    }
+
+    /// Reports a crash if `error`, before anything ends the engine, comes from one.
+    /// An engine that closed its pipe is given a moment to be gone.
+    fn report_failure(&mut self, work: &str, error: &Error) {
+        let mut status = None;
+        if error.code == "exited" {
+            let deadline = Instant::now() + CRASH_TIMEOUT;
+            while status.is_none() && Instant::now() < deadline {
+                status = self.child.try_wait().ok().flatten();
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        crate::crash_report::record_engine(work, error, status);
     }
 
     /// Ends the engine and returns once it is gone. On Windows the launcher
@@ -833,6 +900,9 @@ pub enum Reply {
     /// A DjVu document opened, with its page count and upright page sizes.
     DjvuOpened(DjvuDocument),
     Tile(Tile),
+    /// A tile of a page that draws a damaged picture: its last rows are blank.
+    /// Only a view that tells the reader so may take it. Nothing stores it.
+    PartialTile(Tile),
     DjvuTile(DjvuTile),
     Data {
         generation: u64,
@@ -927,6 +997,7 @@ enum WireReply {
         width: u32,
         height: u32,
         reused: bool,
+        partial: bool,
     },
     Data {
         generation: u64,
@@ -1024,13 +1095,21 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
             width,
             height,
             reused,
-        } => Reply::Tile(Tile {
-            generation,
-            width,
-            height,
-            reused,
-            pixels: payload,
-        }),
+            partial,
+        } => {
+            let tile = Tile {
+                generation,
+                width,
+                height,
+                reused,
+                pixels: payload,
+            };
+            if partial {
+                Reply::PartialTile(tile)
+            } else {
+                Reply::Tile(tile)
+            }
+        }
         WireReply::Data { generation, data } => Reply::Data {
             generation,
             data,
@@ -1109,6 +1188,26 @@ impl ViewProcess {
         Ok(self.stdin.flush()?)
     }
 
+    /// Ends a process that failed, and reports a crash. A process that closed
+    /// its pipe is ending by itself. How it ended is awaited on a thread, as
+    /// the caller may draw the window.
+    pub fn fail(mut self, error: &Error) {
+        let error = error.clone();
+        let exited = error.code == "exited";
+        let mut end = move || {
+            self.engine.report_failure("view", &error);
+            let _ = self.engine.kill();
+        };
+        if exited {
+            // Without a thread the process is dropped, which kills it.
+            let _ = thread::Builder::new()
+                .name("evb-view-failed".into())
+                .spawn(end);
+        } else {
+            end();
+        }
+    }
+
     /// Kills the process and returns once it is gone.
     pub fn kill(mut self) -> Result<(), Error> {
         Ok(self.engine.kill()?)
@@ -1175,6 +1274,15 @@ impl Drop for Scratch {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_run_of_the_ignored_tests_uses_the_engine_beside_the_test_program() {
+        let asked = env::args().any(|arg| arg == "--ignored" || arg == "--include-ignored");
+        let beside = env::current_exe()
+            .unwrap()
+            .with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX));
+        assert_eq!(engine_path().unwrap() == beside, asked);
+    }
+
     #[cfg(unix)]
     #[test]
     fn q85_scratch_is_private() {
@@ -1183,6 +1291,30 @@ mod tests {
         let scratch = Scratch::create().unwrap();
         let mode = fs::metadata(scratch.path()).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    /// The caller draws the window, so it must not wait for the process.
+    #[cfg(unix)]
+    #[test]
+    fn a_view_process_that_closed_its_pipe_is_ended_without_holding_the_caller() {
+        let mut child = Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as libc::pid_t;
+        let process = ViewProcess {
+            stdin: BufWriter::new(child.stdin.take().unwrap()),
+            engine: Engine { child },
+        };
+        let start = Instant::now();
+        process.fail(&Error::new("exited", "closed"));
+        assert!(start.elapsed() < CRASH_TIMEOUT / 2);
+        // SAFETY: signal 0 only asks whether the process is there.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[cfg(unix)]
@@ -1436,9 +1568,19 @@ mod tests {
 
     fn tile_frame(width: u32, height: u32, bytes: usize, payload: &[u8]) -> Vec<u8> {
         let header = format!(
-            r#"{{"type":"tile","generation":3,"width":{width},"height":{height},"reused":true,"bytes":{bytes}}}"#
+            r#"{{"type":"tile","generation":3,"width":{width},"height":{height},"reused":true,"partial":false,"bytes":{bytes}}}"#
         );
         frame(&header, payload)
+    }
+
+    #[test]
+    fn a_partial_tile_is_no_plain_tile() {
+        let header = r#"{"type":"tile","generation":3,"width":1,"height":1,"reused":true,"partial":true,"bytes":4}"#;
+        let bytes = frame(header, &[7; 4]);
+        assert!(matches!(
+            read_reply(&mut bytes.as_slice()),
+            Ok(Reply::PartialTile(Tile { generation: 3, .. }))
+        ));
     }
 
     #[test]

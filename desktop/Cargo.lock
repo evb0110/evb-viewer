@@ -15,8 +15,6 @@ dependencies = [
 [[package]]
 name = "accesskit_atspi_common"
 version = "0.19.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "023da0e5097f46df7092d5280b02efb9bbf8d93298daeced42652463e357d636"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -1660,6 +1658,8 @@ name = "evb-desktop"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "accesskit_atspi_common",
+ "anyhow",
  "arboard",
  "base64",
  "block2 0.6.2",
@@ -1690,11 +1690,13 @@ dependencies = [
  "objc2-metal 0.3.2",
  "objc2-security",
  "objc2-uniform-type-identifiers",
+ "png",
  "raw-window-handle",
  "rcgen",
  "reflink-copy",
  "regex",
  "regex-syntax",
+ "resvg",
  "rustls",
  "serde",
  "serde_json",
@@ -2726,6 +2728,7 @@ dependencies = [
  "find-msvc-tools",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "log",
  "parking_lot",

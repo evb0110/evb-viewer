@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { isReleaseTagForChannel, parseNightlyTag } from '../../../packages/contracts/releaseChannels.mjs';
+import { isPrivateDrillVersion, isReleaseTagForChannel, parseNightlyTag } from '../../../packages/contracts/releaseChannels.mjs';
 
 const protectedRelease = v.object({
     GITHUB_WORKFLOW_REF: v.literal('evb0110/evb-viewer/.github/workflows/release.yml@refs/heads/main'),
@@ -34,6 +34,7 @@ export function requireSigningRunner(env: NodeJS.ProcessEnv, os: string, identit
             result.output.EVB_RELEASE_DESKTOP !== 'native' ||
             !/^[0-9a-f]{40}$/u.test(target) ||
             !isReleaseTagForChannel('v' + version, 'stable') ||
+            isPrivateDrillVersion(version) ||
             version !== env.EVB_RELEASE_VERSION ||
             env.EVB_REHEARSAL_ORIGIN ||
             env.EVB_REHEARSAL_CA_DER
