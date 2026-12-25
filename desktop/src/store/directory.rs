@@ -130,6 +130,9 @@ pub enum DraftResult {
 pub enum SaveResult {
     Saved {
         revision: Option<Revision>,
+        /// The SHA-256 of the bytes of `revision`, as they were published. Another program may have
+        /// written the destination since.
+        sha256: Option<String>,
         /// Bytes another program wrote around the publication, kept beside the destination.
         kept_original: Option<PathBuf>,
         /// The destination's volume refused the access rights the replaced file had of its own.
@@ -894,6 +897,31 @@ impl DocumentDirectory {
         self.commit(next)
     }
 
+    /// Names the baseline by the destination's present fact when the file was only numbered anew while the
+    /// app was away, so a Save knows it. What is known of the baseline's bytes must be there.
+    pub fn follow_renumbered(&mut self) -> Result<(), StoreError> {
+        let (Some(path), Some(baseline)) = (&self.manifest.destination, &self.manifest.baseline)
+        else {
+            return Ok(());
+        };
+        let path = PathBuf::from(path);
+        let Some(fact) = witness::path_fact(&path)? else {
+            return Ok(());
+        };
+        if witness::same(Some(&fact), Some(baseline))
+            || !witness::same_version(Some(&fact), Some(baseline))
+        {
+            return Ok(());
+        }
+        let known = publication::Original::of_version(Some(baseline)).or_else(|| self.original());
+        if known.is_some_and(|known| !known.is_at(&path))
+            || witness::path_fact(&path)?.as_deref() != Some(&*fact)
+        {
+            return Ok(());
+        }
+        self.rebaseline(fact)
+    }
+
     /// Records what a start after a crash needs to judge the destination without a copy of it.
     pub fn describe_opened(
         &mut self,
@@ -1066,7 +1094,12 @@ impl DocumentDirectory {
         if store.refused.contains(id) {
             return Ok(());
         }
-        fsio::remove(&store.root().join(DOCUMENTS_DIR).join(id))?;
+        let dir = store.root().join(DOCUMENTS_DIR).join(id);
+        // A file with the name of a document is not the app's.
+        if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+            return Ok(());
+        }
+        fsio::remove(&dir)?;
         signed::clear(store.root(), id);
         Ok(())
     }
@@ -1162,7 +1195,7 @@ impl DocumentDirectory {
             return Ok(SaveResult::NeedsSaveAs);
         }
         if save_as.is_none() && self.manifest.current.is_none() {
-            return Ok(saved_result(None));
+            return Ok(saved_result(None, None));
         }
         let Some(current) = self.ensure_current(save_as.is_some())? else {
             return Ok(SaveResult::Conflict {
@@ -1172,7 +1205,10 @@ impl DocumentDirectory {
             });
         };
         if save_as.is_none() && witness::same(current.witness.as_deref(), baseline.as_deref()) {
-            return Ok(saved_result(Some(current)));
+            // An earlier Save published these bytes.
+            let sha256 =
+                witness::sha256_of_path(&self.dir.join(&current.file), current.length).ok();
+            return Ok(saved_result(Some(current), sha256));
         }
         let destination = PathBuf::from(destination);
         let expected = if save_as.is_some() {
@@ -1388,12 +1424,13 @@ impl DocumentDirectory {
         let (published, kept_original) = match published {
             publication::Outcome::Published {
                 mut installed,
+                sha256,
                 kept_original,
                 lost_rights,
             } => {
                 acknowledged = drill::point("s5-before-acknowledge");
                 match installed.witness() {
-                    Some(witness) => (Some((witness, lost_rights)), kept_original),
+                    Some(witness) => (Some((witness, sha256, lost_rights)), kept_original),
                     None => (None, kept_original),
                 }
             }
@@ -1422,7 +1459,7 @@ impl DocumentDirectory {
                     pending_publish: left_staged,
                 })
             }
-            Some((published, lost_rights)) => {
+            Some((published, sha256, lost_rights)) => {
                 let revision = Revision {
                     witness: Some(published.clone()),
                     foreign: current.foreign.map(|_| Foreign::Committed),
@@ -1446,6 +1483,7 @@ impl DocumentDirectory {
                     }
                     return Ok(SaveResult::Saved {
                         revision: Some(revision),
+                        sha256,
                         kept_original,
                         lost_rights,
                         acknowledgment_error: Some(error.to_string()),
@@ -1454,6 +1492,7 @@ impl DocumentDirectory {
                 }
                 Ok(SaveResult::Saved {
                     revision: Some(revision),
+                    sha256,
                     kept_original,
                     lost_rights,
                     acknowledgment_error: None,
@@ -2033,9 +2072,19 @@ impl DocumentDirectory {
     }
 }
 
-fn saved_result(revision: Option<Revision>) -> SaveResult {
+fn kept_original(record: &PendingPublish, kept: PathBuf) -> KeptOriginal {
+    let cause = if record.is_reported_failed() {
+        KeptCause::FailedSave
+    } else {
+        KeptCause::OtherProgram
+    };
+    KeptOriginal::new(Path::new(&record.destination), kept, cause)
+}
+
+fn saved_result(revision: Option<Revision>, sha256: Option<String>) -> SaveResult {
     SaveResult::Saved {
         revision,
+        sha256,
         kept_original: None,
         lost_rights: false,
         acknowledgment_error: None,

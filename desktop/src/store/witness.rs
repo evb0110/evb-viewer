@@ -79,8 +79,20 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// The content witness of exactly the first `length` bytes of `file`; a file that ends sooner is an error.
 pub fn content_of_file(file: &mut File, length: u64) -> io::Result<String> {
-    file.seek(SeekFrom::Start(0))?;
     let mut hasher = ContentHasher::default();
+    read_first(file, length, |bytes| hasher.update(bytes))?;
+    Ok(hasher.finish())
+}
+
+/// The SHA-256 of exactly the first `length` bytes of `path`.
+pub fn sha256_of_path(path: &Path, length: u64) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    read_first(&mut File::open(path)?, length, |bytes| hash.update(bytes))?;
+    Ok(hex(&hash.finalize()))
+}
+
+fn read_first(file: &mut File, length: u64, mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
     let mut buffer = vec![0; READ_BYTES];
     let mut left = length;
     while left > 0 {
@@ -92,10 +104,10 @@ pub fn content_of_file(file: &mut File, length: u64) -> io::Result<String> {
                 format!("content ended at {} of {length} bytes", length - left),
             ));
         }
-        hasher.update(&buffer[..read]);
+        each(&buffer[..read]);
         left -= read as u64;
     }
-    Ok(hasher.finish())
+    Ok(())
 }
 
 pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
@@ -109,6 +121,25 @@ pub fn same_bytes(left: &Path, right: &Path, length: u64) -> io::Result<bool> {
 
 /// `same_bytes` with a file that is already open and not read yet.
 pub fn same_as_file(left: &Path, right: &mut File, length: u64) -> io::Result<bool> {
+    compare(left, right, length, |_| {})
+}
+
+/// `same_bytes`, with the SHA-256 of those bytes; `None` when they differ.
+pub fn same_bytes_hash(left: &Path, right: &Path, length: u64) -> io::Result<Option<String>> {
+    let mut hash = Sha256::new();
+    let same = compare(left, &mut File::open(right)?, length, |bytes| {
+        hash.update(bytes)
+    })?;
+    Ok(same.then(|| hex(&hash.finalize())))
+}
+
+/// `each` gets the bytes in order while both files have the same.
+fn compare(
+    left: &Path,
+    right: &mut File,
+    length: u64,
+    mut each: impl FnMut(&[u8]),
+) -> io::Result<bool> {
     let mut left = File::open(left)?;
     let mut buffers = (vec![0; READ_BYTES], vec![0; READ_BYTES]);
     let mut rest = length;
@@ -119,6 +150,7 @@ pub fn same_as_file(left: &Path, right: &mut File, length: u64) -> io::Result<bo
         if buffers.0[..count] != buffers.1[..count] {
             return Ok(false);
         }
+        each(&buffers.0[..count]);
         rest -= count as u64;
     }
     Ok(true)
@@ -250,13 +282,17 @@ pub fn approval(path: &Path) -> io::Result<Option<String>> {
 
 /// The `approval` of an open file.
 pub fn approval_of_file(file: &File) -> io::Result<String> {
-    let stat = stat(file)?;
+    Ok(approval_of(file, &stat(file)?))
+}
+
+/// The `approval` of an open file whose `stat` was just read.
+pub fn approval_of(file: &File, stat: &Stat) -> String {
     let changed = super::drill::point("change-time")
-        .and_then(|()| change_time(file, &stat))
+        .and_then(|()| change_time(file, stat))
         .ok()
         .flatten()
         .map_or_else(|| UNKNOWN.into(), |changed| changed.to_string());
-    Ok(format!("{}{CHANGED}{changed}", stat.fact()))
+    format!("{}{CHANGED}{changed}", stat.fact())
 }
 
 /// Whether two approvals prove that nothing changed the file between them.
@@ -279,16 +315,22 @@ pub fn choice(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
-/// `approved`, or where that proves nothing, the content of the file while its metadata is still the approved
-/// one. What cannot be read stays an approval that matches no file.
-pub fn complete_approval(path: &Path, approved: String) -> String {
-    let Some(fact) = approved_fact(&approved).filter(|_| !tells_last_change(&approved)) else {
-        return approved;
+/// The content of the file a reader approved by `approval`; `None` where it is another one by now, or changes
+/// while it is read. Reads the whole file.
+pub fn approved_content(path: &Path, approved: &str) -> io::Result<Option<String>> {
+    let mut file = File::open(path)?;
+    let found = approval_of_file(&file)?;
+    let is_approved = if tells_last_change(approved) {
+        proves_unchanged(&found, approved)
+    } else {
+        approved_fact(&found) == approved_fact(approved)
     };
-    match file_witness(path, true) {
-        Ok(Some(found)) if found.split(' ').next() == Some(fact) => found,
-        _ => approved,
+    if !is_approved {
+        return Ok(None);
     }
+    let length = file.metadata()?.len();
+    let content = content_of_file(&mut file, length)?;
+    Ok((approval_of_file(&file)? == found).then_some(content))
 }
 
 #[cfg(not(windows))]
@@ -447,6 +489,28 @@ pub fn renumbered(left: Option<&str>, right: Option<&str>) -> bool {
         && without_id(left) == without_id(right)
 }
 
+/// Whether two witnesses name one version of a file by its size and time, whatever its device and file id:
+/// a backup, a sync program or a move to another disk or computer numbers the same file anew. Contents that
+/// both know must be the same.
+pub fn same_version(left: Option<&str>, right: Option<&str>) -> bool {
+    let (Some(left), Some(right)) = (left, right) else {
+        return false;
+    };
+    if let (Some(left), Some(right)) = (content_fact(left), content_fact(right))
+        && left != right
+    {
+        return false;
+    }
+    let version = |witness: &str| {
+        let fact = witness
+            .split(' ')
+            .find_map(|fact| fact.strip_prefix("file-v2:"))?;
+        let mut parts = fact.split(':');
+        Some((parts.next()?.to_owned(), parts.next()?.to_owned()))
+    };
+    version(left).is_some_and(|left| version(right) == Some(left))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,6 +573,15 @@ mod tests {
             Some("file-v2:3:1:2:3"),
             Some("file-v2:3:1:9:3")
         ));
+        let moved = |right| same_version(Some("file-v2:3:1:2:3"), Some(right));
+        assert!(moved("file-v2:3:1:9:3") && moved("file-v2:3:1:2:4") && moved("file-v2:3:1:9:4"));
+        assert!(moved("file-v2:3:1:9:4 content-v2:3:abc"));
+        assert!(!moved("file-v2:4:1:2:3") && !moved("file-v2:3:2:2:3") && !moved(content));
+        assert!(!same_version(
+            Some("file-v2:3:1:2:3 content-v2:3:abc"),
+            Some("file-v2:3:1:2:3 content-v2:3:abd")
+        ));
+        assert!(!same_version(None, None));
     }
 
     /// The metadata fact equals the one Node's `fs.statSync(path, { bigint: true })` reports, where Node runs.

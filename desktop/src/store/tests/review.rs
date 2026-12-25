@@ -1004,7 +1004,7 @@ fn review_saves_on_volumes() {
                 });
                 hooks::clear();
                 let old = if save_as { EXTERNAL } else { ORIGINAL };
-                let at_target = fs::read(target).unwrap();
+                let at_target = fs::read(target).unwrap_or_default();
                 let mut copies: Vec<Vec<u8>> = fs::read_dir(&folder)
                     .unwrap()
                     .map(|entry| entry.unwrap().path())
@@ -1031,8 +1031,7 @@ fn review_saves_on_volumes() {
                     Some("s4-replaced") => {
                         !saved && at_target == super::foreign::changed(&edited) && copies == [old]
                     }
-                    // On a volume without a change time this last write looks like any later one.
-                    Some(_) => at_target == super::foreign::changed(&edited),
+                    Some(_) => !saved && at_target == super::foreign::changed(&edited),
                 };
                 bad += usize::from(!good);
                 eprintln!(
@@ -1043,7 +1042,24 @@ fn review_saves_on_volumes() {
                     if good {
                         String::new()
                     } else {
-                        format!("{result:?}")
+                        let holds = |bytes: &[u8]| {
+                            if bytes == edited {
+                                "the new version"
+                            } else if bytes == old {
+                                "the old version"
+                            } else if bytes == super::foreign::changed(old) {
+                                "the other program's version"
+                            } else if bytes.is_empty() {
+                                "nothing"
+                            } else {
+                                "something else"
+                            }
+                        };
+                        let kept: Vec<_> = copies.iter().map(|copy| holds(copy)).collect();
+                        format!(
+                            "TARGET HOLDS {}, COPIES HOLD {kept:?}, {result:?}",
+                            holds(&at_target)
+                        )
                     }
                 );
             }

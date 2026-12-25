@@ -63,6 +63,52 @@ fn syllable_keeps_the_vowel_when_selected_or_found() {
 }
 
 #[test]
+fn a_mark_gives_back_the_words_whose_middle_it_covers() {
+    use crate::pilot_edit::geometry::Rect;
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        user_unit: 1.,
+        rotation: 0,
+    };
+    let mark = |[left, bottom, right, top]: [f64; 4]| Rect {
+        left: left / 612.,
+        top: (792. - top) / 792.,
+        width: (right - left) / 612.,
+        height: (top - bottom) / 792.,
+    };
+    // A loose mark that reaches a little into its neighbours does not take them.
+    let text = inventory("mixed");
+    let word = drag(&text, [203., 700.], [167., 700.]);
+    let loose: Vec<Rect> = word
+        .quads
+        .iter()
+        .map(|[l, top, r, _, _, bottom, ..]| mark([l - 2., bottom - 2., r + 2., top + 2.]))
+        .collect();
+    assert_eq!(text.words_under(page, &loose), word.text.trim());
+
+    // A syllable keeps its vowels, and two lines read as one passage.
+    let text = inventory("syriac");
+    let first = mark([99., 690., 141., 722.]);
+    let second = mark([99., 640., 141., 672.]);
+    assert_eq!(text.words_under(page, &[second]), "ܫܠܵܡܵܐ");
+    assert_eq!(text.words_under(page, &[second, first]), "ܫܠܡܐ ܫܠܵܡܵܐ");
+    assert_eq!(text.words_under(page, &[mark([300., 0., 400., 90.])]), "");
+
+    // A word split at a line end is one word again.
+    let mut data = corpus()["plain"].take();
+    let items = data["content"]["items"].as_array_mut().unwrap();
+    let mut second = items[0].clone();
+    items[0]["str"] = json!("of-");
+    items[0]["hasEOL"] = json!(true);
+    second["str"] = json!("fice");
+    second["transform"][5] = json!(650.);
+    items.push(second);
+    let text = Inventory::from_data(data).unwrap();
+    let lines = [mark([99., 690., 160., 722.]), mark([99., 640., 160., 672.])];
+    assert_eq!(text.words_under(page, &lines), "office");
+}
+
+#[test]
 fn skewed_marked_run_uses_its_own_axes_after_zoom() {
     // Apply a known shear to the recorded pointed run. In PDF space the
     // lamedh's top moves 8 points right and its bottom 2 points left.
@@ -303,6 +349,7 @@ fn scroll_during_read_then_reverse_drag_and_unmount() {
             .collect::<Vec<_>>(),
         [1, 2]
     );
+    assert_eq!(text.copied_pages(), Some((1, 2)));
     // AccessKit addresses scalar positions in the actual nodes of this
     // frame. The emoji is one position, two UTF-16 units and four bytes.
     let mut partial = text.reading_selection().unwrap();
@@ -321,6 +368,8 @@ fn scroll_during_read_then_reverse_drag_and_unmount() {
     assert!(text.reading_selection().unwrap().finish().is_none());
     assert!(text.extend(pointer(150., 92.)));
     assert_eq!(text.copy_text(), "A😀");
+    // The selection starts at the end of page 1 and takes nothing from it.
+    assert_eq!(text.copied_pages(), Some((2, 2)));
     text.place(std::iter::empty());
     assert_eq!(text.copy_text(), "A😀");
     text.clear();
@@ -727,6 +776,7 @@ fn text_status_uses_non_user_facing_diagnostic_enum() {
     text.receive(1, 1, Some(layer::PageData::Text(inventory_partial())));
     assert_eq!(text.status(2), layer::TextStatus::Partial);
     assert_eq!(text.status(2).as_str(), "partial");
+    assert!(!text.has_text_on(2), "the rest of the page may have none");
 
     // Failed / unavailable text read.
     assert!(text.request(1, 1).is_some());
@@ -739,6 +789,7 @@ fn text_status_uses_non_user_facing_diagnostic_enum() {
     text.receive(1, 1, Some(layer::PageData::Text(inventory("emoji"))));
     assert_eq!(text.status(4), layer::TextStatus::Ready);
     assert_eq!(text.status(4).as_str(), "ready");
+    assert!(text.has_text_on(4));
 }
 
 fn indexed_hit(page_match_index: usize, start_offset: usize, matched: &str) -> crate::search::Hit {
@@ -1151,7 +1202,7 @@ impl gpui::Render for A11yProbeView {
             .aria_label("Pages")
             .size_full()
             .a11y_synthetic_children(move |builder| {
-                let emitted = layer.accessible(1, 1.0, Default::default(), builder);
+                let emitted = layer.accessible(1, 1.0, Default::default(), "Text", builder);
                 *actions.borrow_mut() = emitted;
             })
     }

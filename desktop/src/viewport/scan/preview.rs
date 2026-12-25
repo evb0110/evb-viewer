@@ -7,7 +7,7 @@ use super::{
     ZoneDragMode, ZoneKind, ZoneToolMode,
     controls::{half_key, short_mode_key},
     overlays::{
-        BoxOverlay, CutterLine, OverlayColors, ZoneOverlay, paint_cleaned_overlays,
+        BoxOverlay, CutterLine, OverlayColors, Stage, ZoneOverlay, paint_cleaned_overlays,
         paint_content_box, paint_original_overlays, paint_paper_backdrop, paint_paper_border,
         paint_spread_cutter, projected_cleaned_content, zone_drag_area, zone_layer_key,
     },
@@ -21,7 +21,10 @@ use crate::{
         findings, job,
         settings::{Half, Options, OutputMode, PageOverride, PictureZoneLayer, ReadingOrder},
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl as _, Theme},
+    },
     ui::{
         Badge, BadgeSize, BadgeTone, BadgeVariant, IconButton, ProgressBar, ProgressBarVariant,
         SegmentOption, SegmentedControl, TooltipExt as _, tokens,
@@ -1246,6 +1249,7 @@ impl Viewer {
             .child(page_readout);
 
         let zone_entity = entity.clone();
+        let wait = self.scan_geometry_wait(cx);
         let zone_toggle = IconButton::new(
             "scan-preview-zone-toggle",
             "ph:bounding-box",
@@ -1255,7 +1259,8 @@ impl Viewer {
         .pressed(self.scan.zone_editing)
         .size(px(control_h))
         .icon_size(px(icon_sm))
-        .disabled(options.preserve_original_quality || running)
+        .disabled(options.preserve_original_quality || running || wait.is_some())
+        .disabled_reason(wait.unwrap_or_default())
         .on_click(move |_, _, cx| {
             zone_entity.update(cx, |viewer, cx| {
                 viewer.scan.zone_editing = !viewer.scan.zone_editing;
@@ -1334,7 +1339,8 @@ impl Viewer {
                     .whitespace_nowrap()
                     .app_tooltip(toggle_zoom_label, "")
                     .when(!running, |el| {
-                        el.hover(move |s| s.bg(theme_copy.hover))
+                        el.keyboard_control(theme_copy)
+                            .hover(move |s| s.bg(theme_copy.hover))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1545,7 +1551,8 @@ impl Viewer {
                     .cursor_default()
                     .app_tooltip(layer_label, "")
                     .when(!running, |el| {
-                        el.hover(move |s| s.bg(theme_copy.hover))
+                        el.keyboard_control(theme_copy)
+                            .hover(move |s| s.bg(theme_copy.hover))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1693,7 +1700,8 @@ impl Viewer {
                             .whitespace_nowrap()
                             .cursor_default()
                             .when(!running, |el| {
-                                el.hover(move |s| s.bg(theme_copy.hover))
+                                el.keyboard_control(theme_copy)
+                                    .hover(move |s| s.bg(theme_copy.hover))
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
                                     })
@@ -1825,7 +1833,8 @@ impl Viewer {
                     .whitespace_nowrap()
                     .cursor_default()
                     .when(!running, |el| {
-                        el.hover(move |s| s.bg(theme_copy.hover))
+                        el.keyboard_control(theme_copy)
+                            .hover(move |s| s.bg(theme_copy.hover))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1870,6 +1879,8 @@ impl Viewer {
             let doc = shared.read(cx);
             doc.scan.run.is_some() || doc.scan.has_queued_run()
         });
+        let wait = self.scan_geometry_wait(cx);
+        let held = wait.is_some();
         let waiting_shown = self.scan.preview.waiting_shown();
         let current_error = self.scan.shown_error(page, generation);
         let showing_original = options.preserve_original_quality
@@ -1889,7 +1900,7 @@ impl Viewer {
 
         let header = self.scan_preview_header(theme, &options, running, cx);
         let zone_bar = (self.scan.zone_editing && !options.preserve_original_quality)
-            .then(|| self.scan_zone_editor_bar(theme, &options, &own, running, cx));
+            .then(|| self.scan_zone_editor_bar(theme, &options, &own, running || held, cx));
         let (reserve_size_banner, size_banner_jump) =
             self.scan_size_review_banner_jump(&options, cx);
         let size_banner =
@@ -2057,6 +2068,7 @@ impl Viewer {
                 div()
                     .id("scan-original")
                     .debug_selector(|| "scan-original".into())
+                    .when_some(wait.clone(), |el, wait| el.app_tooltip(wait, ""))
                     .role(Role::Image)
                     .aria_label(SharedString::from(original_label))
                     .flex_1()
@@ -2067,7 +2079,7 @@ impl Viewer {
                     .when(!is_panning && can_pan && !self.scan.zone_editing, |el| {
                         el.cursor_grab()
                     })
-                    .when(self.scan.zone_editing && !is_panning, |el| {
+                    .when(self.scan.zone_editing && !is_panning && !held, |el| {
                         el.cursor(gpui::CursorStyle::Crosshair)
                     })
                     .child(
@@ -2083,6 +2095,7 @@ impl Viewer {
                                 });
                                 let over =
                                     window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+                                let over = Stage { hitbox: over, held };
                                 (fitted, original_image, over)
                             },
                             move |_, (fitted, image, over), window, cx| {
@@ -2283,6 +2296,7 @@ impl Viewer {
                 div()
                     .id("scan-cleaned")
                     .debug_selector(|| "scan-cleaned".into())
+                    .when_some(wait.clone(), |el, wait| el.app_tooltip(wait, ""))
                     .role(Role::Image)
                     .aria_label(SharedString::from(cleaned_label))
                     .flex_1()
@@ -2323,6 +2337,7 @@ impl Viewer {
                                 });
                                 let over =
                                     window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+                                let over = Stage { hitbox: over, held };
                                 (half_rects, over)
                             },
                             move |_, (half_rects, over), window, cx| {
@@ -2429,16 +2444,18 @@ impl Viewer {
                             if let Some(focus) = viewer.scan.focus.clone() {
                                 window.focus(&focus, cx);
                             }
-                            if viewer.scan_cleaned_cutter_press(event, running, cx) {
+                            if viewer.scan_cleaned_cutter_press(event, running || held, cx) {
                                 return;
                             }
-                            if viewer.scan_cleaned_crop_press(event, running, cx) {
+                            if viewer.scan_cleaned_crop_press(event, running || held, cx) {
                                 return;
                             }
                             if event.click_count == 2 {
                                 viewer.scan_toggle_zoom(cx);
                             } else if viewer.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
                                 viewer.scan_start_pan(event.position, cx);
+                            } else if held {
+                                // A pull at a held cut or box must not move the content instead.
                             } else if let Some(half) = viewer.scan_cleaned_half_at(event.position) {
                                 viewer.scan_placement_press(half, event, cx);
                             } else if viewer.scan.active_placement.take().is_some() {
@@ -2552,6 +2569,7 @@ impl Viewer {
                                     .bg(theme.chrome)
                                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                     .text_color(theme.text)
+                                    .keyboard_control(theme_copy)
                                     .hover(move |s| s.bg(theme_copy.hover))
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
@@ -2568,6 +2586,7 @@ impl Viewer {
                                 div()
                                     .id("scan-preview-refresh-details-toggle")
                                     .role(Role::Button)
+                                    .aria_expanded(details_open)
                                     .aria_label(SharedString::from(
                                         strings
                                             .text("scanCleanup.preview.technicalDetails")
@@ -2575,6 +2594,7 @@ impl Viewer {
                                     ))
                                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                     .text_color(theme.muted)
+                                    .keyboard_control(theme_copy)
                                     .hover(move |s| s.text_color(theme_copy.text))
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
@@ -2695,6 +2715,7 @@ impl Viewer {
                                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
+                                .keyboard_control(theme_copy)
                                 .hover(move |s| s.bg(theme_copy.hover))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default();
@@ -2717,6 +2738,7 @@ impl Viewer {
                                     div()
                                         .id("scan-preview-error-details-toggle")
                                         .role(Role::Button)
+                                        .aria_expanded(details_open)
                                         .aria_label(SharedString::from(
                                             strings
                                                 .text("scanCleanup.preview.technicalDetails")
@@ -2727,6 +2749,7 @@ impl Viewer {
                                         .gap(px(tokens::SPACE_SM * scale))
                                         .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                         .text_color(theme.muted)
+                                        .keyboard_control(theme_copy)
                                         .hover(move |s| s.text_color(theme_copy.text))
                                         .on_mouse_down(MouseButton::Left, |_, window, _| {
                                             window.prevent_default();

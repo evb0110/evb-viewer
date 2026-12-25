@@ -19,6 +19,61 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  probe:
+    name: What macOS does with a swap (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-26]
+    steps:
+      - shell: bash
+        run: |
+          sw_vers -productVersion
+          cat > "$RUNNER_TEMP/probe.py" <<'PY'
+          import ctypes, errno, os, sys, fcntl
+          lib=ctypes.CDLL(None,use_errno=True)
+          d=sys.argv[1]; p=lambda n: os.path.join(d,n)
+          def tell(n,f):
+              try: r=f(); print("PROBE",n,"ok",r if r is not None else "")
+              except OSError as e: print("PROBE",n,errno.errorcode.get(e.errno),e.errno)
+          def rx(a,b,flag):
+              ctypes.set_errno(0)
+              if lib.renamex_np(p(a).encode(),p(b).encode(),flag)!=0: e=ctypes.get_errno(); raise OSError(e,os.strerror(e))
+          def w(n,b=b"bytes"):
+              with open(p(n),"wb") as f: f.write(b)
+          ino=lambda n: os.stat(p(n)).st_ino
+          def ls(): print("PROBE   dir", sorted((n,ino(n)) for n in os.listdir(d) if not n.startswith("._")))
+          fd=os.open(p(".e.tmp"),os.O_RDWR|os.O_CREAT); print("PROBE empty ino",os.fstat(fd).st_ino); os.write(fd,b"x"); print("PROBE after write",os.fstat(fd).st_ino); os.fsync(fd); print("PROBE after fsync",os.fstat(fd).st_ino); os.close(fd); print("PROBE after close",ino(".e.tmp"))
+          w("Book.pdf",b"old"); w(".a.tmp",b"new"); ls()
+          tell("swap",lambda: rx(".a.tmp","Book.pdf",2)); ls()
+          for n in ("Book.pdf",".a.tmp"): tell("read "+n,lambda n=n: open(p(n),"rb").read())
+          tell("link",lambda: os.link(p(".a.tmp"),p(".b.tmp"))); ls()
+          tell("excl",lambda: rx(".a.tmp",".b.tmp",4)); ls()
+          tell("rename",lambda: os.rename(p(".a.tmp"),p(".c.tmp"))); ls()
+          w(".d.tmp",b"3")
+          tell("rename over",lambda: os.rename(p(".d.tmp"),p("Book.pdf"))); ls()
+          f=os.open(d,os.O_RDONLY); tell("dir FULLFSYNC",lambda: fcntl.fcntl(f,fcntl.F_FULLFSYNC)); tell("dir fsync",lambda: os.fsync(f))
+
+          import struct
+          class AL(ctypes.Structure): _fields_=[("n",ctypes.c_ushort),("r",ctypes.c_ushort),("c",ctypes.c_uint),("v",ctypes.c_uint),("d",ctypes.c_uint),("f",ctypes.c_uint),("k",ctypes.c_uint)]
+          b=ctypes.create_string_buffer(64); al=AL(5,0,0,0x80000000|0x00020000,0,0,0)
+          if lib.getattrlist(os.path.dirname(d.rstrip("/")).encode(),ctypes.byref(al),b,64,0)==0:
+              v=struct.unpack_from("<9I",b.raw); print("PROBE volume says swap",bool(v[2]&0x40000),"excl",bool(v[2]&0x80000),"known",bool(v[6]&0x40000),bool(v[6]&0x80000))
+          w("m.tmp",b"mine"); w("taken",b"theirs")
+          tell("excl over a file",lambda: rx("m.tmp","taken",4)); ls()
+          tell("read taken",lambda: open(p("taken"),"rb").read())
+          PY
+          for k in "MS-DOS FAT32" ExFAT APFS; do
+            n="$(echo "$k" | tr -dc a-zA-Z0-9)"; at="$RUNNER_TEMP/$n"; mkdir "$at"
+            echo "PROBE == $k"
+            hdiutil create -quiet -size 200m -fs "$k" -volname "P$n" "$at.dmg"
+            hdiutil attach -quiet -nobrowse -mountpoint "$at" "$at.dmg"
+            mount | grep "$n"; mkdir "$at/r"
+            python3 "$RUNNER_TEMP/probe.py" "$at/r" || true
+          done
+
   tools:
     name: Engine (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -188,6 +243,63 @@ jobs:
           done
           mount | grep -iE 'fat' || true
           echo "EVB_REVIEW_VOLUMES=$volumes" >> "$GITHUB_ENV"
+      - name: A Samba share, and what macOS answers there
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLD_RUN: '51784745737'
+        run: |
+          brew install --quiet samba
+          at="$RUNNER_TEMP/smb"; mkdir -p "$at"/{data,run,mount}
+          cat > "$at/smb.conf" <<CONF
+          [global]
+            server role = standalone server
+            map to guest = Bad User
+            guest account = $(id -un)
+            smb ports = 4450
+            interfaces = 127.0.0.1
+            bind interfaces only = yes
+            disable netbios = yes
+            lock directory = $at/run
+            state directory = $at/run
+            cache directory = $at/run
+            private dir = $at/run
+            pid directory = $at/run
+            ncalrpc dir = $at/run/rpc
+            log file = $at/run/log
+          [review]
+            path = $at/data
+            guest ok = yes
+            read only = no
+            force user = $(id -un)
+          CONF
+          smbd="$(ls "$(brew --prefix samba)"/sbin/*smbd | head -1)"; "$smbd" --version
+          sudo "$smbd" -D -s "$at/smb.conf"
+          for _ in 1 2 3 4 5 6 7 8 9 10; do nc -z 127.0.0.1 4450 && break; sleep 1; done
+          mount_smbfs -N -o nobrowse "//guest@127.0.0.1:4450/review" "$at/mount" || { sudo tail -40 "$at"/run/log*; echo "NO VOLUME samba"; exit 1; }
+          mount | grep smbfs
+          mkdir -p "$at/mount/review"
+          python3 - "$at/mount/review" <<'PY' | tee "$RUNNER_TEMP/logs/samba.txt"
+          import errno, fcntl, os, sys
+          def tell(name, call):
+              try: call(); print("SAMBA", name, "ok")
+              except OSError as error: print("SAMBA", name, errno.errorcode.get(error.errno), error.errno)
+          path = os.path.join(sys.argv[1], "probe")
+          file = os.open(path, os.O_RDWR | os.O_CREAT)
+          os.write(file, b"bytes")
+          folder = os.open(sys.argv[1], os.O_RDONLY)
+          for name, open_file in (("file", file), ("folder", folder)):
+              tell(name + " F_FULLFSYNC", lambda: fcntl.fcntl(open_file, fcntl.F_FULLFSYNC))
+              tell(name + " fsync", lambda: os.fsync(open_file))
+          os.close(file); os.close(folder); os.remove(path)
+          PY
+          echo "EVB_REVIEW_VOLUMES=$EVB_REVIEW_VOLUMES;samba=$at/mount/review" >> "$GITHUB_ENV"
+          # The program without the repair, on the same share. Its failure is the expected answer.
+          mkdir -p "$RUNNER_TEMP/old" "$at/mount/old"
+          if gh run download "$OLD_RUN" -R "$GITHUB_REPOSITORY" -n program-macOS -D "$RUNNER_TEMP/old"; then
+            chmod +x "$RUNNER_TEMP/old/review-tests"
+            EVB_REVIEW_VOLUMES="samba=$at/mount/old" "$RUNNER_TEMP/old/review-tests" review_saves_on_volumes --nocapture --test-threads=1 2>&1 | tail -40 | sed 's/^/BEFORE THE REPAIR: /' | tee -a "$RUNNER_TEMP/logs/samba.txt" || true
+          fi
       - name: Volumes of other kinds
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh

@@ -16,8 +16,8 @@ use crate::{
     store::{
         self, Store, StoreError,
         directory::{
-            Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, Name, SaveOptions,
-            SaveResult, Source,
+            Change, DocumentDirectory, DraftGuard, DraftResult, DraftsAfter, Init, Mutation, Name,
+            SaveOptions, SaveResult, Source,
         },
         kept_notices::{KeptCause, KeptOriginal},
         publication::Expected,
@@ -210,6 +210,7 @@ impl Slot {
                 directory: None,
                 requires_save_as: false,
                 working: None,
+                version: self.fact.clone(),
             };
         };
         let state = document.state();
@@ -223,6 +224,7 @@ impl Slot {
             directory: Some(state.id),
             requires_save_as: !published_destination || state.protected_original.is_some(),
             working,
+            version: state.baseline,
         }
     }
 
@@ -619,6 +621,8 @@ pub(crate) struct DocumentProjection {
     pub directory: Option<String>,
     pub requires_save_as: bool,
     pub working: Option<store::lease::ReadLease>,
+    /// The version of the destination's file these edits were made on.
+    pub(crate) version: Option<String>,
 }
 
 #[derive(Clone)]
@@ -696,6 +700,8 @@ pub struct SaveTicket {
     written: Vec<Entity>,
     /// The metadata parts the working bytes lack (M18).
     metadata: serde_json::Map<String, Value>,
+    /// Recovered metadata this Save cannot write, and the edits' generation: the commit keeps it.
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: Arc<[PageBox]>,
     /// Repair PDF and Save (M18): the bytes are rebuilt and validated before they publish.
     repair: bool,
@@ -712,8 +718,18 @@ struct Removal {
     pdf_ref: Option<String>,
 }
 
+/// What a publication itself knows of the file it wrote. Another program can write the file right
+/// after it, so nothing here is read from the destination again.
+#[derive(Clone, Debug, Default)]
+pub struct Receipt {
+    /// The store's witness; empty where it gave none, which no file matches.
+    pub witness: String,
+    /// The SHA-256 of the published bytes.
+    pub sha256: Option<String>,
+}
+
 enum Outcome {
-    Published(Vec<Binding>),
+    Published(Vec<Binding>, Receipt),
     Working(Vec<Binding>),
     Unwritten,
 }
@@ -727,6 +743,16 @@ pub struct SaveDone {
     /// What this save, or settling a prior interrupted publish, kept beside a destination, so the UI
     /// can persist and display kept-original notices (ED-24).
     pub kept_originals: Vec<KeptOriginal>,
+}
+
+impl SaveDone {
+    /// The receipt of the file this save published, if it published one.
+    pub fn take_receipt(&mut self) -> Option<Receipt> {
+        match &mut self.outcome {
+            Outcome::Published(_, receipt) => Some(std::mem::take(receipt)),
+            Outcome::Working(_) | Outcome::Unwritten => None,
+        }
+    }
 }
 
 /// A note being written that has not been added yet, kept with the drafts for a crash (P11).
@@ -1334,6 +1360,10 @@ impl PilotEdit {
             Self::with_opened(source, Some(store.clone()), None)
         };
         edits.unpublished = directory.snapshot().needs_publication();
+        // On a failure the file counts as changed, and the edits still come back.
+        if let Err(error) = directory.follow_renumbered() {
+            log::warn!("Could not follow a renumbered file: {error}");
+        }
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         slot.changed_since_crash = directory.snapshot().current.is_none()
             && slot.fact.as_deref().is_some_and(|fact| {
@@ -1375,19 +1405,13 @@ impl PilotEdit {
         let mut notes = NoteDrafts::new();
         if let Some(drafts) = directory.drafts().map_err(|error| error.to_string())? {
             edits.baseline = Baseline::Recovering;
-            let recovered = if crate::version::product_name() == crate::version::NEXT_NAME
-                && drafts["annotationRecovery"]["payload"]["native"] == 1
-            {
-                recovery::legacy(&drafts, tab, &page)?
-            } else {
-                recovery::decode(
-                    &drafts,
-                    &directory.path(""),
-                    directory.snapshot(),
-                    tab,
-                    &page,
-                )?
-            };
+            let recovered = recovery::decode(
+                &drafts,
+                &directory.path(""),
+                directory.snapshot(),
+                tab,
+                &page,
+            )?;
             edits.generation = recovered.generation;
             Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
@@ -2547,6 +2571,11 @@ impl PilotEdit {
             deletes,
             written,
             metadata,
+            waiting: self
+                .history
+                .metadata()
+                .waiting()
+                .map(|parts| (parts.clone(), self.generation)),
             pages,
             repair,
             optimize_lossless,
@@ -2563,7 +2592,7 @@ impl PilotEdit {
     /// S5: records what the store did, on the history the document holds now.
     pub fn finish_save(&mut self, done: SaveDone) -> Result<Saved, Error> {
         let settled = match &done.outcome {
-            Outcome::Published(bindings) => Settled::Published(bindings),
+            Outcome::Published(bindings, _) => Settled::Published(bindings),
             Outcome::Working(bindings) => Settled::Working(bindings),
             Outcome::Unwritten => Settled::Unwritten,
         };
@@ -2575,7 +2604,7 @@ impl PilotEdit {
             history.set_revision(revision);
         }
         match done.outcome {
-            Outcome::Published(_) => self.unpublished = false,
+            Outcome::Published(..) => self.unpublished = false,
             Outcome::Working(_) => self.unpublished = true,
             Outcome::Unwritten => {}
         }
@@ -2733,6 +2762,7 @@ impl SaveTicket {
             deletes,
             written,
             metadata,
+            waiting,
             pages,
             repair,
             optimize_lossless,
@@ -2741,10 +2771,18 @@ impl SaveTicket {
         } = self;
         #[cfg(test)]
         if let Some(saved) = fake_publish {
+            let file = save_as.as_ref().unwrap_or(&source);
+            let receipt = Receipt {
+                witness: store::witness::path_fact(file)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                sha256: crate::preview_cache::hash_file(file).ok(),
+            };
             return SaveDone {
                 pending,
                 history_revision: None,
-                outcome: Outcome::Published(Vec::new()),
+                outcome: Outcome::Published(Vec::new(), receipt),
                 result: Ok(saved()),
                 kept_originals: Vec::new(),
             };
@@ -2772,6 +2810,7 @@ impl SaveTicket {
                     &deletes,
                     &written,
                     &metadata,
+                    waiting,
                     &pages,
                     repair,
                     optimize_lossless,
@@ -2792,7 +2831,7 @@ impl SaveTicket {
             }
         });
         let history_revision = match outcome {
-            Outcome::Published(_) | Outcome::Working(_) => slot.as_ref().map(history_revision),
+            Outcome::Published(..) | Outcome::Working(_) => slot.as_ref().map(history_revision),
             Outcome::Unwritten => None,
         };
         SaveDone {
@@ -2908,6 +2947,7 @@ fn publish(
     deletes: &[Removal],
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: &[PageBox],
     repair: bool,
     optimize_lossless: bool,
@@ -3008,11 +3048,21 @@ fn publish(
     let target_destination = save_as
         .map(Path::to_path_buf)
         .or_else(|| state.destination.as_ref().map(PathBuf::from));
+    let next = document.snapshot().next;
+    let drafts = waiting.map_or(DraftsAfter::Clear, |(parts, generation)| {
+        DraftsAfter::Replace(recovery::encode_waiting(
+            parts,
+            generation,
+            document.id(),
+            next,
+        ))
+    });
     let saved = document.save(SaveOptions {
         expected,
         byte_revision: Some(state.byte_revision),
-        commit: output.as_deref().map(|output| {
-            Mutation::new(Change::Rewrite {
+        commit: output.as_deref().map(|output| Mutation {
+            drafts,
+            ..Mutation::new(Change::Rewrite {
                 source: Source::Path(output),
                 imported: false,
                 open_only: false,
@@ -3035,6 +3085,8 @@ fn publish(
     };
     match saved {
         Ok(SaveResult::Saved {
+            revision,
+            sha256,
             kept_original,
             lost_rights,
             acknowledgment_error,
@@ -3049,7 +3101,15 @@ fn publish(
                 ));
             }
             (
-                Outcome::Published(bindings),
+                Outcome::Published(
+                    bindings,
+                    Receipt {
+                        witness: revision
+                            .and_then(|revision| revision.witness)
+                            .unwrap_or_default(),
+                        sha256,
+                    },
+                ),
                 // The window also shows `kept_originals`, so that notice is not lost.
                 Ok(match (kept_original, acknowledgment_error) {
                     _ if lost_rights => Saved::LostRights,
@@ -3101,7 +3161,7 @@ fn publish(
         ),
         Err(StoreError::Publication(failure)) if failure.external_write_committed == Some(true) => {
             (
-                Outcome::Published(bindings),
+                Outcome::Published(bindings, Receipt::default()),
                 Ok(if save_as.is_some() {
                     Saved::Unadopted
                 } else {
