@@ -1,0 +1,22 @@
+desktop/src/store/tests/review.rs
+  s_82d9e1180e1f86::t_0b912383fb8d0f 961-970,1002-1003,1006-1008
+.github/workflows/review-save-undo.yml
+  ai_agent 336
+  s_82d9e1180e1f86::t_0b912383fb8d0f 25,146,303
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "6437fdf07408f6a57cca37463524b815ac80a57e",
+  "prompts": {},
+  "sessions": {
+    "s_82d9e1180e1f86": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c9a97621-9b0d-4611-a0f0-91dbc82713c5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
