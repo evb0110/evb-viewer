@@ -356,22 +356,10 @@ fn is_allowed_system_link(segment: &Path) -> bool {
     })
 }
 
-#[cfg(windows)]
-fn is_link(meta: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(unix)]
-fn is_link(meta: &fs::Metadata) -> bool {
-    meta.file_type().is_symlink()
-}
-
 /// `assertNoSymlinkPathSegments`: refuses a path any existing segment of which, the file itself included,
-/// is a symbolic link (on Windows also a junction), apart from the two macOS system links. Missing segments
-/// are skipped. A destination enters the store resolved (`resolve_destination`), so this refuses only a
-/// link swapped in after that.
+/// is a symbolic link (on Windows also a junction, but not the other reparse points, such as a OneDrive
+/// folder), apart from the two macOS system links. Missing segments are skipped. A destination enters the
+/// store resolved (`resolve_destination`), so this refuses only a link swapped in after that.
 pub fn assert_no_symlink(path: &Path) -> io::Result<()> {
     let path = std::path::absolute(path)?;
     if let Some(segment) = link_segment(&path)? {
@@ -389,7 +377,7 @@ fn link_segment(path: &Path) -> io::Result<Option<&Path>> {
         .filter(|segment| segment.parent().is_some())
     {
         match fs::symlink_metadata(segment) {
-            Ok(meta) if is_link(&meta) && !is_allowed_system_link(segment) => {
+            Ok(meta) if meta.file_type().is_symlink() && !is_allowed_system_link(segment) => {
                 return Ok(Some(segment));
             }
             Ok(_) => {}
