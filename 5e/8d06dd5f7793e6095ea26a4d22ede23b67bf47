@@ -1,0 +1,9 @@
+native/evb-djvu/src/conversion/text.rs
+  ai_agent 329,339-341,785-801
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "5e8d06dd5f7793e6095ea26a4d22ede23b67bf47",
+  "prompts": {}
+}
