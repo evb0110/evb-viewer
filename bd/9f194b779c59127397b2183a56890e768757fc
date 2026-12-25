@@ -1,0 +1,104 @@
+desktop/src/application/shutdown.rs
+  s_1f15482e47b125::t_80baeaa73e939a 518-533,604
+desktop/src/viewport/controls/view.rs
+  s_1f15482e47b125::t_80baeaa73e939a 2216,2636-2641
+desktop/src/viewport/figures.rs
+  s_1f15482e47b125::t_80baeaa73e939a 617-620,626-637,683
+native/evb-engine/tests/jobs.rs
+  s_1f15482e47b125::t_80baeaa73e939a 134-179
+native/pdf-image-combine/src/job.rs
+  s_1f15482e47b125::t_80baeaa73e939a 114-115,127-150,159-160,209,214,243
+native/evb-raster-io/src/lib.rs
+  s_1f15482e47b125::t_80baeaa73e939a 1807-1825,2021,2554-2571,2573-2574
+desktop/src/viewport/controls/combine.rs
+  s_1f15482e47b125::t_80baeaa73e939a 1519,1528-1529,2651-2658
+desktop/src/workspace/checkpoint.rs
+  s_1f15482e47b125::t_80baeaa73e939a 12-19,83-88,94-97,309,689-718,734-735,785-787,792,797-800,1084,1091,1130-1190
+desktop/src/viewport.rs
+  s_1f15482e47b125::t_80baeaa73e939a 49
+desktop/updater/src/linux.rs
+  s_1f15482e47b125::t_80baeaa73e939a 335-344,351-356,436-447,454,456,459-460
+desktop/src/updates/macos.rs
+  ai_agent 5,133,142-147
+desktop/src/viewport/annotations/placement.rs
+  s_1f15482e47b125::t_80baeaa73e939a 179
+desktop/src/workspace/session/tests/recovery.rs
+  s_1f15482e47b125::t_80baeaa73e939a 1-429
+desktop/src/workspace/window.rs
+  s_1f15482e47b125::t_80baeaa73e939a 53,151-158,2873,3901
+desktop/src/updates.rs
+  s_1f15482e47b125::t_80baeaa73e939a 245-248,277,622-625,627,634-635,640-644,648,667,845-846
+desktop/src/viewport/annotations.rs
+  s_1f15482e47b125::t_80baeaa73e939a 824
+desktop/ARCHITECTURE.md
+  s_1f15482e47b125::t_80baeaa73e939a 63
+desktop/src/updates/tests.rs
+  s_1f15482e47b125::t_80baeaa73e939a 204-205,231,324-328,1334,2404,2409,2414,2425,2472-2482,2487-2489,2491-2494,2498,2501,2514-2585
+desktop/src/workspace/document_pages.rs
+  s_1f15482e47b125::t_80baeaa73e939a 43-45,360,368,379,404,479-498,851,887-893
+desktop/src/viewport/styles.rs
+  s_1f15482e47b125::t_80baeaa73e939a 389,394
+desktop/src/workspace/session/tests.rs
+  s_1f15482e47b125::t_80baeaa73e939a 11,14-22,336,351,657,758,806,851,1362,1526,1628,1688,1931,2290,2516,4844-4849,4887-4912,4916,7129,7206,7409-7431,9900,10387,10503,10601,11954,12218
+desktop/src/whiteboard.rs
+  s_1f15482e47b125::t_80baeaa73e939a 208-222,291-311
+desktop/src/viewport/controls.rs
+  s_1f15482e47b125::t_80baeaa73e939a 999,1009-1018,1078,1083
+desktop/src/updates/windows.rs
+  s_1f15482e47b125::t_80baeaa73e939a 20,25,99,121-123,125,132,142-143
+desktop/src/viewport/editor.rs
+  s_1f15482e47b125::t_80baeaa73e939a 1134,1306
+desktop/src/viewport/tab.rs
+  s_1f15482e47b125::t_80baeaa73e939a 92-94,99-106,453-454,536-537,542-543,975,994-995,1081,1101-1112,1364-1367,1453,1468-1480,1695-1711,1716,2715,4934-4942,4944,4988-5066,5068-5072
+desktop/src/pilot_edit.rs
+  s_1f15482e47b125::t_80baeaa73e939a 1054-1059
+desktop/updater/src/bin/evb-update-helper.rs
+  s_1f15482e47b125::t_80baeaa73e939a 88-92
+desktop/src/updates/successor.rs
+  s_1f15482e47b125::t_80baeaa73e939a 150-151
+  ai_agent 97
+desktop/updater/src/health.rs
+  s_1f15482e47b125::t_80baeaa73e939a 438-442,444-450
+desktop/src/workspace/session/history.rs
+  s_1f15482e47b125::t_80baeaa73e939a 17-18,114-120,122,413-414,420-423
+desktop/src/pilot_edit/recovery.rs
+  s_1f15482e47b125::t_80baeaa73e939a 587-588,590-594,1142
+desktop/src/store/installed/next_tests.rs
+  s_1f15482e47b125::t_80baeaa73e939a 647-653
+desktop/src/workspace/document.rs
+  s_1f15482e47b125::t_80baeaa73e939a 16,95,131-145,153-154,486-489,558,734,750,752,770-771,773-776,782-824,833,845,848-849,854,861-862,899,901,926,957,965-974,976,996,1194-1198
+desktop/updater/src/linux/system.rs
+  s_1f15482e47b125::t_80baeaa73e939a 13-14,62-64,90-96,98,104,494
+desktop/updater/src/windows/successor.rs
+  s_1f15482e47b125::t_80baeaa73e939a 14-15,60-96,112-123,126-146,355,421-426,471-480,482-507,509,512
+desktop/src/workspace/session.rs
+  s_1f15482e47b125::t_80baeaa73e939a 83-87,91-188,194-195,200,203,565-569,629,636-637,645-650,2203-2211,2263,2324,2789-2793
+desktop/src/workspace/recent.rs
+  s_1f15482e47b125::t_80baeaa73e939a 13-16,63-66,90,172-180,565-567,569,579-597,600,616-628,817-930,954,1118-1122,1129-1138,1385,1479-1481,1484-1486,1492,1512
+desktop/src/store/installed/next.rs
+  s_1f15482e47b125::t_80baeaa73e939a 1465-1469
+native/evb-raster-io/tests/png.rs
+  s_1f15482e47b125::t_80baeaa73e939a 528-639
+desktop/src/store/witness.rs
+  s_1f15482e47b125::t_80baeaa73e939a 224-232
+desktop/src/updates/linux.rs
+  s_1f15482e47b125::t_80baeaa73e939a 247,249,307
+desktop/updater/tests/selector/linux.rs
+  s_1f15482e47b125::t_80baeaa73e939a 464-468,473,492
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "bd9f194b779c59127397b2183a56890e768757fc",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
