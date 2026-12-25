@@ -6463,7 +6463,7 @@ fn an_xfa_form_is_announced_once_until_its_notice_is_closed(cx: &mut gpui::TestA
         let options = test_session(cx);
         let opened = cx.global::<Session>().readers.inert_pdf_catalog(
             path.clone(),
-            page,
+            vec![page],
             serde_json::json!({"xfaForm": "pure"}),
         );
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);

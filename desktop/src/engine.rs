@@ -171,6 +171,9 @@ pub struct PdfCatalog {
     /// An XFA form the viewer cannot run, which the reader is told about.
     #[serde(default)]
     pub xfa_form: Option<XfaForm>,
+    /// The file asks to be read right to left (`/ViewerPreferences /Direction /R2L`).
+    #[serde(default)]
+    pub right_to_left: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]

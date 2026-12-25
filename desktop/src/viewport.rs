@@ -733,6 +733,8 @@ pub struct Viewer {
     status: Status,
     continuous: bool,
     view_mode: layout::ViewMode,
+    /// The reader's choice for this document, over the file's own direction.
+    right_to_left: Option<bool>,
     equalize_widths: bool,
     zoom: Zoom,
     rotation: u16,
@@ -940,6 +942,7 @@ impl Viewer {
             status: Status::Empty,
             continuous: true,
             view_mode: layout::ViewMode::Single,
+            right_to_left: None,
             equalize_widths: false,
             zoom: Zoom::FitWidth,
             rotation: 0,
@@ -2082,6 +2085,7 @@ impl Viewer {
             self.rotation,
             self.equalize_widths,
             self.view_mode,
+            self.right_to_left(),
             self.continuous,
             self.page,
             scale,
@@ -2417,6 +2421,22 @@ impl Viewer {
         }
         let centre = self.centre();
         self.relayout_around(centre, |viewer| viewer.view_mode = view_mode);
+    }
+
+    /// Whether the lower page of a pair stands on the right: the reader's choice, else the file's.
+    fn right_to_left(&self) -> bool {
+        self.right_to_left.unwrap_or_else(|| {
+            let catalog = self
+                .document
+                .as_ref()
+                .and_then(|d| d.reader.catalog.as_ref());
+            catalog.is_some_and(|catalog| catalog.right_to_left)
+        })
+    }
+
+    fn set_right_to_left(&mut self, right_to_left: bool) {
+        let centre = self.centre();
+        self.relayout_around(centre, |viewer| viewer.right_to_left = Some(right_to_left));
     }
 
     /// The next or previous row's first page.
@@ -3521,6 +3541,7 @@ impl Viewer {
                     self.rotation,
                     self.equalize_widths,
                     self.view_mode,
+                    self.right_to_left(),
                     target_page,
                     target_scale,
                     viewport,
@@ -4581,6 +4602,7 @@ impl Viewer {
             "rotation": self.rotation,
             "continuous": self.continuous,
             "viewMode": format!("{:?}", self.view_mode),
+            "rightToLeft": self.right_to_left(),
             "equalizeWidths": self.equalize_widths,
             "hand": self.hand,
             "annotationInventory": self.shared().and_then(|shared| shared.read(cx).inventory().map(|inv| inv.to_json())),

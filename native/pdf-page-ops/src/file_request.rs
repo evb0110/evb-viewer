@@ -761,6 +761,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     if let (ReadOpeningCatalog, Some(fields)) = (operation, catalog.as_object_mut())
                     {
                         fields.remove("bookmarks");
+                        if catalog_reads_right_to_left(source) {
+                            fields.insert("rightToLeft".into(), true.into());
+                        }
                     }
                     if let Some(kind) = catalog_xfa_form(source) {
                         catalog["xfaForm"] = kind.into();

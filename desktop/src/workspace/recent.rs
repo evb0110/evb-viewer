@@ -41,6 +41,9 @@ pub struct ReadingView {
     pub zoom: f64,
     pub zoom_mode: String,
     pub view_mode: String,
+    /// The reader's choice of the page order in pairs. Absent, the file decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_to_left: Option<bool>,
     pub continuous_scroll: bool,
     pub view_rotation: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -849,6 +852,7 @@ pub(super) mod tests {
             zoom: 1.5,
             zoom_mode: "custom".into(),
             view_mode: "single".into(),
+            right_to_left: None,
             continuous_scroll: true,
             view_rotation: 0,
             anchor: Some(Anchor::page_start(page)),

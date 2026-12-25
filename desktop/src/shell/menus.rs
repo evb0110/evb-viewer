@@ -313,6 +313,9 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         )
         .checked(open && focus.view_mode == ViewMode::FacingFirstSingle)
         .disabled(!enabled(Action::ViewModeFacingFirstSingle)),
+        MenuItem::action(label("zoom.rightToLeftPages"), commands::RightToLeftPages)
+            .checked(open && focus.right_to_left)
+            .disabled(!enabled(Action::RightToLeftPages)),
         MenuItem::separator(),
         MenuItem::action(
             label("menu.rotateViewClockwise"),

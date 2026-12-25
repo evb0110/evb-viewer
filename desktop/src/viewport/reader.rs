@@ -114,11 +114,11 @@ impl Readers {
     pub(crate) fn inert_pdf_catalog(
         &self,
         path: std::path::PathBuf,
-        page: PageBox,
+        pages: Vec<PageBox>,
         catalog: serde_json::Value,
     ) -> super::Opened {
         let catalog = serde_json::from_value(catalog).unwrap();
-        self.inert(path, vec![page], Some(catalog), None)
+        self.inert(path, pages, Some(catalog), None)
     }
 
     /// How many hold the reader of `path`, whichever revision it reads.

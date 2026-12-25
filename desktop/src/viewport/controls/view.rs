@@ -1363,6 +1363,7 @@ impl Viewer {
                     .child("%"),
             );
 
+        let focus = self.focus_state(window, cx);
         let toggle_button = |id: &'static str,
                              icon_name: &'static str,
                              badge: Option<&'static str>,
@@ -1371,6 +1372,7 @@ impl Viewer {
                              is_active: bool,
                              action: Action,
                              cx: &mut Context<Self>| {
+            let enabled = action.state(focus).enabled;
             let icon_el = icons::svg(icon_name).map(|data| {
                 let glyph = svg()
                     .data(data)
@@ -1411,7 +1413,6 @@ impl Viewer {
                 .role(Role::Button)
                 .aria_label(aria_name)
                 .aria_toggled(gpui::Toggled::from(is_active))
-                .keyboard_control(theme)
                 .flex_1()
                 .min_w_0()
                 .flex()
@@ -1431,19 +1432,28 @@ impl Viewer {
                 .text_size(px(text_sm))
                 .text_color(if is_active { theme.text } else { theme.muted })
                 .cursor_default()
-                .hover(move |s| {
-                    if is_active {
-                        s.bg(theme.selected)
-                    } else {
-                        s.bg(theme.hover).border_color(theme.border)
-                    }
-                    .text_color(theme.text)
+                .when(enabled, |button| {
+                    button
+                        .keyboard_control(theme)
+                        .hover(move |s| {
+                            if is_active {
+                                s.bg(theme.selected)
+                            } else {
+                                s.bg(theme.hover).border_color(theme.border)
+                            }
+                            .text_color(theme.text)
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                            viewer.close_zoom_popover(super::FocusReturn::Page, window, cx);
+                            viewer.run_action(action, Origin::Toolbar, window, cx);
+                        }))
                 })
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.close_zoom_popover(super::FocusReturn::Page, window, cx);
-                    viewer.run_action(action, Origin::Toolbar, window, cx);
-                }))
+                .when(!enabled, |button| {
+                    button
+                        .opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                })
                 .children(icon_el)
                 .child(div().whitespace_nowrap().child(label))
         };
@@ -1598,6 +1608,22 @@ impl Viewer {
                         text(cx, "zoom.facingWithFirstSingle"),
                         facing_first,
                         Action::ViewModeFacingFirstSingle,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .mt(px(4.0 * scale))
+                    .flex_none()
+                    .flex()
+                    .child(toggle_button(
+                        "zoom-right-to-left",
+                        "ph:book-open",
+                        None,
+                        text(cx, "zoom.rightToLeftPages"),
+                        text(cx, "zoom.rightToLeftPages"),
+                        focus.right_to_left,
+                        Action::RightToLeftPages,
                         cx,
                     )),
             );

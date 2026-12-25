@@ -1009,6 +1009,7 @@ export default {
         singlePage: 'Page unique',
         facingPages: 'Pages en vis-à-vis',
         facingWithFirstSingle: 'Vis-à-vis (première page seule)',
+        rightToLeftPages: 'Pages de droite à gauche',
         continuousScroll: 'Défilement continu',
         handTool: 'Outil main',
         textSelect: 'Sélection de texte',
