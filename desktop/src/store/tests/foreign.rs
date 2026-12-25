@@ -1477,7 +1477,7 @@ fn work_written_during_a_save_is_adopted_once() {
     drop(doc);
     let doc = fixture.reopen();
     assert_eq!(doc.drafts().unwrap(), Some(draft("later")));
-    let left = fsio::list(&fixture.doc_dir()).unwrap();
+    let left = super::super::fsio::list(&fixture.doc_dir()).unwrap();
     assert_eq!(left.len(), 2, "the manifest and its drafts: {left:?}");
 }
 
