@@ -538,6 +538,50 @@ fn quit_ends_the_app_while_a_tab_waits_for_its_drive(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A file on a drive that hangs can stay opening for good. The reader leaves such a tab and closes it with the
+/// keyboard.
+#[gpui::test]
+fn a_tab_that_never_finishes_opening_is_left_and_closed_by_keyboard(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("opening-keys");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let names = ["One.pdf", "Two.pdf", "Three.pdf"];
+        let seeds = names.map(|name| disk.seed(name, None, cx)).into();
+        window::open(disk.options.clone(), seeds, None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+    let gates = cx.read(|cx| {
+        let readers = &cx.global::<Session>().readers;
+        [(); 3].map(|()| readers.push_start_gate())
+    });
+    disk.restore(cx);
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = VisualTestContext::from_window(handle.window(), cx);
+    // The shown tab and how many there are.
+    let shown = |view: &mut VisualTestContext| {
+        view.run_until_parked();
+        let shown = handle.update(view, |w, _, cx| {
+            let (active, tabs) = w.agent_tabs();
+            let place = tabs.iter().position(|tab| Some(tab.0) == active).unwrap();
+            assert!(!tabs[place].3.read(cx).has_document_or_cold());
+            (place, tabs.len())
+        });
+        shown.unwrap()
+    };
+    let (first, count) = shown(&mut view);
+    assert_eq!(count, 3);
+    view.dispatch_action(crate::shell::commands::NextTab);
+    assert_eq!(shown(&mut view), ((first + 1) % 3, 3));
+    view.dispatch_action(crate::shell::commands::PreviousTab);
+    assert_eq!(shown(&mut view), (first, 3));
+    view.dispatch_action(crate::shell::commands::Close);
+    assert_eq!(shown(&mut view).1, 2);
+    drop(gates);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A restored tab whose file still opens holds unsaved work. Quit ends the app without it, and the next start
 /// brings the work back.
 #[gpui::test]

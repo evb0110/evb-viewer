@@ -892,8 +892,7 @@ impl Viewer {
         let mut focus = self.focus_state(window, cx);
         if !self.visual_busy_shown(cx) {
             focus.saving = false;
-            focus.busy =
-                matches!(self.status, Status::Opening) && !self.keeping_start_while_opening(cx);
+            focus.busy = false;
         }
         focus.modal = false;
         focus
@@ -936,9 +935,8 @@ impl Viewer {
             opening: edits.and_then(|edits| edits.metadata().opening.map(|opening| opening.0)),
             here: self.page.saturating_sub(1) as u32,
             labels: edits.is_some_and(|edits| edits.metadata().labels.is_some()),
-            busy: self.editor.busy_non_save()
-                || self.controls.picker
-                || (!kept && matches!(self.status, Status::Opening)),
+            busy: self.editor.busy_non_save() || self.controls.picker,
+            loading: !kept && matches!(self.status, Status::Opening),
             modal: self.controls.dialog.is_some() || self.converting(),
             fullscreen: shell::fullscreen(window),
             continuous: self.continuous,
