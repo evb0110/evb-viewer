@@ -24,9 +24,10 @@ use super::{
     window::{self, Seed, WorkspaceHandle},
 };
 use crate::{
+    application::grant::Grant,
     assistant::providers::store::UnreadSecrets,
     engine::Error,
-    jobs::Stop,
+    jobs::{Stop, files},
     pilot_edit::{
         PilotEdit, Unrecovered, combine,
         combine_progress::{self, Progress, Ran},
@@ -965,12 +966,17 @@ pub(crate) fn save_log(cx: &mut App) {
                     return Ok(None);
                 };
                 // The reader approved the file as it is now, not as the worker finds it.
-                let file = LogFile::choose(path, records, &words)?;
+                let (place, chosen) = (path.clone(), words.clone());
+                let file = files::run(place.clone(), cx.background_executor(), move || {
+                    LogFile::choose(path, records, &chosen)
+                })
+                .await?;
                 #[cfg(test)]
                 crate::store::drill::point("export:chosen").unwrap();
-                cx.background_executor()
-                    .spawn(async move { file.save(language, &graphics, &words).map(Some) })
-                    .await
+                files::run(place, cx.background_executor(), move || {
+                    file.save(language, &graphics, &words).map(Some)
+                })
+                .await
             }
             .await;
             cx.update(|cx| match result {
@@ -1247,22 +1253,36 @@ pub(crate) fn present_in(
 /// Shows an open error in the window in front.
 /// A protected or damaged PDF the queue could not open as it is (M18): its open tab comes to the front,
 /// else a view opens it through its working copy.
-pub fn open_prepared(path: PathBuf, new_tab: bool, cx: &mut App) {
-    open_prepared_in(path, new_tab, None, cx);
+///
+/// `grant` finds the open tab.
+pub fn open_prepared(path: PathBuf, grant: Option<Grant>, new_tab: bool, cx: &mut App) {
+    open_prepared_in(path, grant, new_tab, None, cx);
+}
+
+/// The grant `open_prepared` looks for an open tab with.
+pub(crate) async fn grant_of(path: &Path, cx: &mut AsyncApp) -> Option<Grant> {
+    let file = path.to_owned();
+    files::run(path.to_owned(), cx.background_executor(), move || {
+        Grant::acquire(file).ok()
+    })
+    .await
 }
 
 pub(crate) fn open_prepared_in(
     path: PathBuf,
+    grant: Option<Grant>,
     new_tab: bool,
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
     let (handle, target_pane) = target_window(target.as_ref(), cx);
-    if target_pane.is_none() {
+    if target_pane.is_none()
+        && let Some(grant) = grant
+    {
         for handle in workspaces(cx) {
             let shown = handle
                 .update(cx, |workspace, window, cx| {
-                    workspace.reveal_prepared(&path, window, cx)
+                    workspace.reveal_prepared(&path, &grant, window, cx)
                 })
                 .unwrap_or(false);
             if shown {
@@ -1306,22 +1326,20 @@ pub(crate) fn open_image_in(
     let (reporter, events) = combine_progress::reports(cx.background_executor().clone());
     let stop = Stop::default();
     let (image, stopped) = (path.clone(), stop.clone());
-    cx.background_executor()
-        .spawn(async move {
-            let made = || {
-                let sources = std::slice::from_ref(&image);
-                let (_scratch, pdf, _) =
-                    combine::one_pdf_reporting(sources, &stopped, &mut |progress| {
-                        reporter.progress(progress)
-                    })?;
-                let name = combine::combined_name(sources);
-                let edits = PilotEdit::generated_in(&store, name.clone(), &pdf).map_err(Some)?;
-                Ok((edits, name))
-            };
-            let made = made();
-            reporter.done(made);
-        })
-        .detach();
+    files::run_detached(path.clone(), cx.background_executor(), move || {
+        let made = || {
+            let sources = std::slice::from_ref(&image);
+            let (_scratch, pdf, _) =
+                combine::one_pdf_reporting(sources, &stopped, &mut |progress| {
+                    reporter.progress(progress)
+                })?;
+            let name = combine::combined_name(sources);
+            let edits = PilotEdit::generated_in(&store, name.clone(), &pdf).map_err(Some)?;
+            Ok((edits, name))
+        };
+        let made = made();
+        reporter.done(made);
+    });
     follow_image(path, target, stop, events, cx);
 }
 
@@ -2476,7 +2494,8 @@ pub async fn start(
                 && options.file.is_some() =>
         {
             let path = options.file.clone().unwrap_or_default();
-            cx.update(|cx| open_prepared(path, false, cx));
+            let grant = grant_of(&path, cx).await;
+            cx.update(|cx| open_prepared(path, grant, false, cx));
         }
         Some(Err(error)) if restored > 0 => {
             cx.update(|cx| {
@@ -2619,18 +2638,21 @@ pub async fn start(
         recovery.notices(&settings.active.strings)
     }));
     if !startup_notices.is_empty() || !kept_originals.is_empty() || !copies.is_empty() {
-        let shown = cx.update(|cx| {
-            let profile = profile(cx);
+        if let Some(profile) = cx.update(|cx| profile(cx)) {
             for notice in &kept_originals {
-                if let Some(profile) = &profile
-                    && let Err(error) = crate::store::kept_notices::remember(profile, notice)
-                {
-                    stderr_line!(
-                        "evb-viewer-next: could not persist kept-original notice for {}: {error}",
-                        notice.original.display()
-                    );
-                }
+                let (profile, notice) = (profile.clone(), notice.clone());
+                let remember = move || {
+                    if let Err(error) = crate::store::kept_notices::remember(&profile, &notice) {
+                        stderr_line!(
+                            "evb-viewer-next: could not persist kept-original notice for {}: {error}",
+                            notice.original.display()
+                        );
+                    }
+                };
+                files::run_detached(notice.original.clone(), cx.background_executor(), remember);
             }
+        }
+        let shown = cx.update(|cx| {
             front(cx).is_some_and(|handle| {
                 handle
                     .update(cx, |workspace, _, cx| {
@@ -2851,7 +2873,7 @@ fn ask_drive_reading(
         owners: tabs.iter().map(|(tab, _)| tab.clone()).collect(),
         is_unplaced: false,
     });
-    let asked = cx.background_executor().spawn(async move {
+    let asked = files::run(path.clone(), cx.background_executor(), move || {
         let wanted = wanted.zip(store);
         let mut files = vec![path];
         if let Some((wanted, store)) = &wanted {

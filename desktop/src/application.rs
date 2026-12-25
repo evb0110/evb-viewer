@@ -17,12 +17,13 @@ pub(crate) use instance::Instance;
 use crate::{
     engine::Error,
     field,
+    jobs::files,
     shell::settings::Settings,
     viewport::{Opened, Options, Readers},
     workspace::session,
 };
 use futures::{
-    StreamExt,
+    FutureExt as _, StreamExt,
     channel::{mpsc, oneshot},
 };
 use gpui::{App, Global};
@@ -39,6 +40,10 @@ use std::{
 const MAX_FILES: usize = 256;
 const MAX_PROBES: usize = 16;
 const PARALLEL: usize = 4;
+/// An open that takes longer than this lets the next one begin beside it, so a drive that does not answer
+/// holds no other file up. So many can take long at once.
+const LONG_OPEN: Duration = Duration::from_secs(2);
+const MAX_LONG: usize = 16;
 const FIRST_BATCH_BUDGET: Duration = Duration::from_millis(1500);
 
 /// Only the process that claimed this Next profile can leave a crash marker.
@@ -138,6 +143,8 @@ struct Queue<G, T> {
     // probes and reader jobs until their worker actually returns.
     probing: usize,
     active: usize,
+    /// Those of `active` that take long.
+    long: Vec<u64>,
     items: VecDeque<Request<G, T>>,
 }
 
@@ -147,6 +154,7 @@ impl<G, T> Default for Queue<G, T> {
             next: 0,
             probing: 0,
             active: 0,
+            long: Vec::new(),
             items: VecDeque::new(),
         }
     }
@@ -220,12 +228,13 @@ impl<G, T> Queue<G, T> {
 
     fn start(&mut self) -> Vec<(u64, G)> {
         // An opened document awaiting ordered delivery still owns a reader.
-        let occupied = self.active + self.items.iter().filter(|r| r.result.is_some()).count();
+        let held = self.items.iter().filter(|r| r.result.is_some()).count();
+        let occupied = self.active - self.long.len().min(MAX_LONG) + held;
         let jobs: Vec<_> = self
             .items
             .iter_mut()
             .filter_map(|item| item.grant.take().map(|grant| (item.id, grant)))
-            .take(PARALLEL - occupied)
+            .take(PARALLEL.saturating_sub(occupied))
             .collect();
         self.active += jobs.len();
         jobs
@@ -250,8 +259,14 @@ impl<G, T> Queue<G, T> {
         }
     }
 
+    /// The open `id` still runs after `LONG_OPEN`.
+    fn takes_long(&mut self, id: u64) {
+        self.long.push(id);
+    }
+
     fn complete(&mut self, id: u64, result: T) {
         self.active -= 1;
+        self.long.retain(|long| *long != id);
         if let Some(request) = self.items.iter_mut().find(|r| r.id == id) {
             request.result = Some(result);
         }
@@ -522,11 +537,23 @@ fn pump(cx: &mut App) {
     let readers = cx.global::<session::Session>().readers.clone();
     for (id, grant) in tasks {
         let (readers, recent) = (readers.clone(), session::reading_views(cx));
-        let task = cx
-            .background_executor()
-            .spawn(async move { open_granted(grant?, readers, recent) });
+        let place = grant.as_ref().map(|grant| grant.path.clone());
+        let place = place.unwrap_or_default();
+        let task = files::run(place, cx.background_executor(), move || {
+            open_granted(grant?, readers, recent)
+        });
         cx.spawn(async move |cx| {
-            let result = task.await;
+            let mut task = task.fuse();
+            let mut long = cx.background_executor().timer(LONG_OPEN).fuse();
+            let result = loop {
+                futures::select_biased! {
+                    result = task => break result,
+                    () = long => cx.update(|cx| {
+                        cx.global_mut::<Workspace>().queue.takes_long(id);
+                        pump(cx);
+                    }),
+                }
+            };
             cx.update(|cx| {
                 cx.global_mut::<Workspace>().queue.complete(id, result);
                 pump(cx);
@@ -552,11 +579,17 @@ fn pump(cx: &mut App) {
         workspace.presenting = true;
         workspace.ahead.settled(&path);
         cx.spawn(async move |cx| {
+            let prepares =
+                matches!(&result, Err(error) if crate::pilot_edit::opens_prepared(&error.code));
+            let grant = match prepares {
+                true => session::grant_of(&path, cx).await,
+                false => None,
+            };
             cx.update(|cx| match result {
                 Ok(opened) => session::present_in(opened, new_tab, target, cx),
                 // M18: a protected or damaged PDF opens through its working copy.
                 Err(error) if crate::pilot_edit::opens_prepared(&error.code) => {
-                    session::open_prepared_in(path, new_tab, target, cx)
+                    session::open_prepared_in(path, grant, new_tab, target, cx)
                 }
                 Err(error) if error.code == "image" => session::open_image_in(path, target, cx),
                 Err(error) => {
@@ -851,8 +884,9 @@ pub fn run(
         let initial = options.file.clone().map(|path| {
             let edits = options.edits.clone();
             let readers = cx.global::<session::Session>().readers.clone();
-            cx.background_executor()
-                .spawn(async move { Opened::open(path, edits, readers, None) })
+            files::run(path.clone(), cx.background_executor(), move || {
+                Opened::open(path, edits, readers, None)
+            })
         });
         cx.spawn(async move |cx| {
             let initial = if wait {

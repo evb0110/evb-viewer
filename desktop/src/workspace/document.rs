@@ -15,7 +15,7 @@ use crate::{
     engine::Error,
     history::annotations::Entity as Annotation,
     history::pages::PageMap,
-    jobs::Stop,
+    jobs::{Stop, files},
     pilot_edit::{
         AnnotationInventory, DocumentProjection, NoteDraft, NoteDrafts, PilotEdit, SaveDone,
         SaveTicket,
@@ -240,6 +240,11 @@ impl SharedDocument {
         }
     }
 
+    /// The place of work on this document's own store: what hangs in the folder of its file does not hold it.
+    fn lane(&self) -> PathBuf {
+        PathBuf::from(format!("document-{}/store", self.key))
+    }
+
     pub fn save_failed(&self) -> bool {
         self.failed_save.is_some()
     }
@@ -364,9 +369,9 @@ impl SharedDocument {
         self.importing = Some(stop.clone());
         self.inventory = None;
         if let Some(edits) = self.edits.clone() {
-            cx.background_executor()
-                .spawn(async move { edits.remember_content(CONTENT_AT_OPEN_BYTES) })
-                .detach();
+            files::run_detached(self.destination(), cx.background_executor(), move || {
+                edits.remember_content(CONTENT_AT_OPEN_BYTES)
+            });
         }
         let path = self.view_path();
         let lease = self.lease();
@@ -374,7 +379,7 @@ impl SharedDocument {
         let total_pages = self.total_pages;
         let owner = self.key;
         let worker = stop.clone();
-        let task = cx.background_executor().spawn(async move {
+        let task = files::run(path.clone(), cx.background_executor(), move || {
             let _lease = lease;
             crate::pilot_edit::kinds::read_inventory(
                 &path,
@@ -461,13 +466,16 @@ impl SharedDocument {
         }
         match &self.grant {
             Some(own) => own.same_document(grant),
-            None => grant.names(&self.destination),
+            None => grant.names(&self.destination, self.version.as_deref()),
         }
     }
 
     /// A view that attaches late can still hold the file a Save As left behind.
     pub fn adopt_grant(&mut self, grant: &Grant) {
-        if self.published_destination && self.grant.is_none() && grant.names(&self.destination) {
+        if self.published_destination
+            && self.grant.is_none()
+            && grant.names(&self.destination, self.version.as_deref())
+        {
             self.grant = Some(grant.clone());
             if let Some(on_disk) = &mut self.scan.on_disk {
                 on_disk
@@ -705,7 +713,7 @@ impl SharedDocument {
         self.shaping_previews = true;
         let pages = self.pages.clone();
         let generation = self.generation;
-        let task = cx.background_executor().spawn(async move {
+        let task = files::run(self.lane(), cx.background_executor(), move || {
             shaped.regenerate_previews(|index| pages.get(index as usize).copied());
             shaped
         });
@@ -981,9 +989,9 @@ impl SharedDocument {
         let notes = wanted.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
         let writer = permit.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { edits.store_drafts_with_projection(&revision, &notes, &writer) });
+        let task = files::run(self.lane(), cx.background_executor(), move || {
+            edits.store_drafts_with_projection(&revision, &notes, &writer)
+        });
         cx.spawn(async move |this, cx| {
             let (result, projection) = task.await;
             let _ = this.update(cx, |document, cx| {
@@ -1017,9 +1025,9 @@ impl SharedDocument {
                 self.drafts.failure = None;
                 self.drafts.retry = None;
                 if let Some(edits) = self.edits.clone() {
-                    cx.background_executor()
-                        .spawn(async move { edits.keep_copy() })
-                        .detach();
+                    files::run_detached(self.lane(), cx.background_executor(), move || {
+                        edits.keep_copy()
+                    });
                 }
             }
             Err(error) => {

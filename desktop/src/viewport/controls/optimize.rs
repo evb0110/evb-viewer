@@ -13,7 +13,7 @@ use super::{AfterOcr, Dialog, Panel, Viewer};
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::Error,
-    jobs::{self, Stop},
+    jobs::{self, Stop, files},
     pilot_edit::{
         PilotEdit,
         optimize::{
@@ -1720,13 +1720,17 @@ impl Viewer {
             dialog.is_saving = true;
             dialog.save_error = None;
         }
-        let task = cx.background_executor().spawn(async move {
-            let written = copy.write(&candidate.output.path, &strings);
-            (
-                written.map(|path| (path, candidate.original, candidate.optimized)),
-                source,
-            )
-        });
+        let task = files::run(
+            candidate.output.path.clone(),
+            cx.background_executor(),
+            move || {
+                let written = copy.write(&candidate.output.path, &strings);
+                (
+                    written.map(|path| (path, candidate.original, candidate.optimized)),
+                    source,
+                )
+            },
+        );
         cx.spawn(async move |this, cx| {
             let (written, source) = task.await;
             let _ = this.update(cx, |viewer, cx| match written {

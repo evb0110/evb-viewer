@@ -31,6 +31,7 @@ use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::Error,
     field,
+    jobs::files,
     pilot_edit::combine::LostText,
     shell::{
         self,
@@ -56,7 +57,7 @@ use crate::{
         resolve_tab_lifecycle, text_lost_in_files,
     },
 };
-use futures::channel::oneshot;
+use futures::{FutureExt as _, channel::oneshot};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EntityId,
     FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
@@ -83,6 +84,8 @@ fn open_failure_id(path: &Path) -> String {
     format!("open-failure-{path:?}")
 }
 
+/// How long the drive of a closed tab's file has to answer before the tab says that it cannot be read.
+const REOPEN_LIMIT: Duration = Duration::from_secs(3);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(12);
 /// `MAX_WINDOW_TITLE_FILE_NAME_LENGTH` in `appWindowTitle.ts`, in UTF-16 units as JavaScript counts.
 const TITLE_LIMIT: usize = 60;
@@ -2223,11 +2226,23 @@ impl WorkspaceWindow {
             Some(destination) => {
                 self.checked_kept_notices
                     .insert(tab.to_owned(), destination.clone());
-                if let Some(profile) = session::profile(cx) {
-                    for kept in kept_notices::find(&profile, &destination) {
-                        self.add_kept_notice(kept, cx);
-                    }
-                }
+                let Some(profile) = session::profile(cx) else {
+                    return;
+                };
+                let find = {
+                    let destination = destination.clone();
+                    move || kept_notices::find(&profile, &destination)
+                };
+                let found = files::run(destination, cx.background_executor(), find);
+                cx.spawn(async move |this, cx| {
+                    let found = found.await;
+                    let _ = this.update(cx, |workspace, cx| {
+                        for kept in found {
+                            workspace.add_kept_notice(kept, cx);
+                        }
+                    });
+                })
+                .detach();
             }
             None => {
                 self.checked_kept_notices.remove(tab);
@@ -2271,12 +2286,16 @@ impl WorkspaceWindow {
             }
             if let Some(kept) = removed.kept_original
                 && let Some(profile) = session::profile(cx)
-                && let Err(error) = kept_notices::forget(&profile, &kept)
             {
-                stderr_line!(
-                    "evb-viewer-next: could not forget kept-original notice for {}: {error}",
-                    kept.original.display()
-                );
+                let place = kept.original.clone();
+                files::run_detached(place, cx.background_executor(), move || {
+                    if let Err(error) = kept_notices::forget(&profile, &kept) {
+                        stderr_line!(
+                            "evb-viewer-next: could not forget kept-original notice for {}: {error}",
+                            kept.original.display()
+                        );
+                    }
+                });
             }
         }
         cx.notify();
@@ -2512,6 +2531,7 @@ impl WorkspaceWindow {
     pub fn reveal_prepared(
         &mut self,
         path: &std::path::Path,
+        grant: &crate::application::grant::Grant,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -2519,7 +2539,7 @@ impl WorkspaceWindow {
             self.tabs[tab]
                 .read(cx)
                 .owner()
-                .is_some_and(|owner| owner.read(cx).holds_file(path))
+                .is_some_and(|owner| owner.read(cx).holds_file(grant))
         });
         let Some(tab) = tab else {
             return false;
@@ -2919,9 +2939,9 @@ impl WorkspaceWindow {
         };
         let readers = cx.global::<session::Session>().readers.clone();
         let file = path.clone();
-        let opening = cx
-            .background_executor()
-            .spawn(async move { Opened::open(file, None, readers, None) });
+        let opening = files::run(file.clone(), cx.background_executor(), move || {
+            Opened::open(file, None, readers, None)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let opened = opening.await;
             let _ = this.update_in(cx, |workspace, window, cx| {
@@ -3378,10 +3398,16 @@ impl WorkspaceWindow {
             let mut found = None;
             while let Ok(Some(entry)) = this.update(cx, |_, cx| session::pop_closed_tab(cx)) {
                 let path = entry.path.clone();
-                let metadata = cx
-                    .background_executor()
-                    .spawn(async move { path.metadata() })
-                    .await;
+                let mut asked =
+                    files::run(entry.path.clone(), cx.background_executor(), move || {
+                        path.metadata()
+                    })
+                    .fuse();
+                let mut limit = cx.background_executor().timer(REOPEN_LIMIT).fuse();
+                let metadata = futures::select_biased! {
+                    found = asked => found,
+                    () = limit => Err(std::io::ErrorKind::TimedOut.into()),
+                };
                 match metadata {
                     Ok(metadata) if metadata.is_file() => {
                         found = Some((entry, true));

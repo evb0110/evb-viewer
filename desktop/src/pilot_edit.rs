@@ -1330,19 +1330,34 @@ fn ensure_directory<'a>(
     Ok(slot.as_mut().unwrap())
 }
 
+/// The file of a document as it was when it opened. The edits keep it to compare and copy these bytes later.
+pub struct OpenedFile {
+    file: File,
+    fact: Option<String>,
+}
+
+impl OpenedFile {
+    pub fn open(path: &Path) -> Option<Self> {
+        let file = File::open(path).ok()?;
+        let fact = store::witness::metadata_fact(&file).ok();
+        Some(Self { file, fact })
+    }
+}
+
 impl PilotEdit {
+    /// Asks the drive of `source`: the window thread uses `on` with what a worker opened.
     pub fn new(source: PathBuf, store: Option<Store>) -> Self {
-        let opened = File::open(&source).ok();
-        Self::with_opened(source, store, opened)
+        let opened = OpenedFile::open(&source);
+        Self::on(source, store, opened)
     }
 
-    fn with_opened(source: PathBuf, store: Option<Store>, opened: Option<File>) -> Self {
+    /// The edits of the file at `source`, which `opened` holds.
+    pub fn on(source: PathBuf, store: Option<Store>, opened: Option<OpenedFile>) -> Self {
+        let (opened, fact) = opened.map_or((None, None), |it| (Some(it.file), it.fact));
         Self {
             source,
             document: Arc::new(Slot {
-                fact: opened
-                    .as_ref()
-                    .and_then(|file| store::witness::metadata_fact(file).ok()),
+                fact,
                 content: Default::default(),
                 revision_bytes: Default::default(),
                 changed_since_crash: false,
@@ -1558,7 +1573,7 @@ impl PilotEdit {
         } else {
             // A generated document's proposed filename does not name its opened bytes, and a drive that
             // does not answer has none.
-            Self::with_opened(source, Some(store.clone()), None)
+            Self::on(source, Some(store.clone()), None)
         };
         edits.unpublished = directory.snapshot().needs_publication();
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");

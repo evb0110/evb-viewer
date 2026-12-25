@@ -367,7 +367,7 @@ fn asked(
 /// Windows ends a process only when the last request to a dead share has ended, and until then the
 /// process holds its locks. So the request is given up now.
 #[cfg(windows)]
-fn let_go(thread: &thread::JoinHandle<()>) {
+pub(crate) fn let_go(thread: &thread::JoinHandle<()>) {
     use std::os::windows::io::AsRawHandle as _;
     // SAFETY: the handle belongs to `thread`, which is borrowed here. Without a request that waits
     // the call only fails.

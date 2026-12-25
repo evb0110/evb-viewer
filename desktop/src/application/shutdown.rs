@@ -508,10 +508,16 @@ fn process_exit(exit: Exit, finish_quit: Option<bool>) {
                         thread::sleep(Clocks::BASE.force_margin);
                     }
                     crate::app_log::flush();
+                    #[cfg(windows)]
+                    crate::jobs::files::let_go();
                     std::process::exit(code);
                 });
         }
-        Exit::Forced { code, .. } => std::process::exit(code),
+        Exit::Forced { code, .. } => {
+            #[cfg(windows)]
+            crate::jobs::files::let_go();
+            std::process::exit(code)
+        }
     }
 }
 

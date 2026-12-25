@@ -4,6 +4,7 @@
 //! and, on one page, from the top down and along the line.
 use super::*;
 use crate::{
+    jobs::files,
     output::annotations::{Form, Target},
     pilot_edit::geometry::Rect,
     shell::catalog::Strings,
@@ -265,7 +266,7 @@ impl Viewer {
             }
             let (target, saved) = target.unzip();
             let (tx, rx) = futures::channel::mpsc::unbounded();
-            let work = cx.background_executor().spawn(async move {
+            let work = files::run(grant.path.clone(), cx.background_executor(), move || {
                 words.read(grant, revision, &stop, &|done| {
                     let _ = tx.unbounded_send((done, pages));
                 });

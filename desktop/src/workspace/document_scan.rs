@@ -3,7 +3,7 @@
 //! view shows it, and closing the document's last view stops it.
 use super::{SharedDocument, session};
 use crate::{
-    jobs,
+    jobs::{self, files},
     pilot_edit::{OcrBasis, PilotEdit, Receipt},
     scan::{
         job::{self, Basis},
@@ -177,56 +177,54 @@ impl SharedDocument {
             cx,
         );
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        cx.background_executor()
-            .spawn(async move {
-                crate::store::drill::delay_at("scan-run");
-                let progress = tx.clone();
-                let cleaned = job::convert(
-                    &supervisor,
-                    owner,
-                    job::Cleanup {
-                        basis: &basis,
-                        output_edits: Some(&output_edits),
-                        options: &options,
-                        records: &records,
-                        pages: pages.as_deref(),
-                    },
-                    &stop,
-                    &mut |update| {
-                        let _ = progress.unbounded_send(Ran::Progress(update));
-                    },
-                );
-                drop(lease);
-                let result = match cleaned {
-                    Ok(cleaned) if !stop.stopped() => edits
-                        .generated(name.clone(), &cleaned.output.path)
-                        .map(|made| (made, cleaned.summary, name))
-                        .map_err(|error| {
-                            crate::app_log::error(&format!(
-                                "cannot store scan cleanup output: {error}"
-                            ));
-                            RunEnd::Failed("scanCleanup.errors.io")
-                        }),
-                    Ok(_) | Err(None) => Err(RunEnd::Stopped),
-                    Err(Some(error)) => {
+        files::run_detached(self.destination(), cx.background_executor(), move || {
+            crate::store::drill::delay_at("scan-run");
+            let progress = tx.clone();
+            let cleaned = job::convert(
+                &supervisor,
+                owner,
+                job::Cleanup {
+                    basis: &basis,
+                    output_edits: Some(&output_edits),
+                    options: &options,
+                    records: &records,
+                    pages: pages.as_deref(),
+                },
+                &stop,
+                &mut |update| {
+                    let _ = progress.unbounded_send(Ran::Progress(update));
+                },
+            );
+            drop(lease);
+            let result = match cleaned {
+                Ok(cleaned) if !stop.stopped() => edits
+                    .generated(name.clone(), &cleaned.output.path)
+                    .map(|made| (made, cleaned.summary, name))
+                    .map_err(|error| {
                         crate::app_log::error(&format!(
-                            "scan cleanup failed: [{}] {}",
-                            error.code, error.message
+                            "cannot store scan cleanup output: {error}"
                         ));
-                        Err(RunEnd::Failed(failure(&error, &options)))
-                    }
-                };
-                // A stop that came while the output was being kept still wins: nothing opens.
-                let result = match result {
-                    Ok((made, _, _)) if stop.stopped() => {
-                        let _ = made.retire(true);
-                        Err(RunEnd::Stopped)
-                    }
-                    other => other,
-                };
-                let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
-            })
-            .detach();
+                        RunEnd::Failed("scanCleanup.errors.io")
+                    }),
+                Ok(_) | Err(None) => Err(RunEnd::Stopped),
+                Err(Some(error)) => {
+                    crate::app_log::error(&format!(
+                        "scan cleanup failed: [{}] {}",
+                        error.code, error.message
+                    ));
+                    Err(RunEnd::Failed(failure(&error, &options)))
+                }
+            };
+            // A stop that came while the output was being kept still wins: nothing opens.
+            let result = match result {
+                Ok((made, _, _)) if stop.stopped() => {
+                    let _ = made.retire(true);
+                    Err(RunEnd::Stopped)
+                }
+                other => other,
+            };
+            let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
+        });
         cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
                 let ended = matches!(event, Ran::Done(_));
@@ -391,26 +389,23 @@ impl SharedDocument {
         let owner = self.key;
         session::log(json!({"event": "scan-detect-started", "pages": pages}), cx);
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        cx.background_executor()
-            .spawn(async move {
-                // A drill holds detection here so a lane can stop it before the engine starts.
-                crate::store::drill::delay_at("scan-detection");
-                let progress = tx.clone();
-                let result =
-                    job::detect(&supervisor, owner, basis, &options, &stop, &mut |d, t| {
-                        let _ = progress.unbounded_send(Event::Progress(d, t));
-                    });
-                // The lease keeps the bytes until the engine is done with them.
-                drop(lease);
-                let result = match result {
-                    Ok(records) => Ok(Box::new(records)),
-                    Err(_) if stop.stopped() => Err(Ended::Stopped),
-                    Err(None) => Err(Ended::Stopped),
-                    Err(Some(error)) => Err(Ended::Failed(error.code)),
-                };
-                let _ = tx.unbounded_send(Event::Done(result));
-            })
-            .detach();
+        files::run_detached(self.destination(), cx.background_executor(), move || {
+            // A drill holds detection here so a lane can stop it before the engine starts.
+            crate::store::drill::delay_at("scan-detection");
+            let progress = tx.clone();
+            let result = job::detect(&supervisor, owner, basis, &options, &stop, &mut |d, t| {
+                let _ = progress.unbounded_send(Event::Progress(d, t));
+            });
+            // The lease keeps the bytes until the engine is done with them.
+            drop(lease);
+            let result = match result {
+                Ok(records) => Ok(Box::new(records)),
+                Err(_) if stop.stopped() => Err(Ended::Stopped),
+                Err(None) => Err(Ended::Stopped),
+                Err(Some(error)) => Err(Ended::Failed(error.code)),
+            };
+            let _ = tx.unbounded_send(Event::Done(result));
+        });
         cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
                 let ended = matches!(event, Event::Done(_));
@@ -557,10 +552,8 @@ impl SharedDocument {
         let bytes = self.view_path();
         // The lease keeps the bytes until they are hashed.
         let lease = self.lease();
-        let read = cx.background_executor().spawn(async move {
-            if let Some(storing) = storing {
-                storing.await;
-            }
+        let place = file.clone();
+        let read = move || {
             let now = preferences::now_ms();
             let saved = profile
                 .map(|profile| preferences::load(&profile, now))
@@ -586,9 +579,12 @@ impl SharedDocument {
             let hashed = on_disk.map(|known| (known.file.revision, found.flatten()));
             let general = saved.map(|saved| saved.preferences);
             Ok::<_, std::io::Error>((general, own.flatten(), hashed))
-        });
+        };
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            if let Some(storing) = storing {
+                storing.await;
+            }
+            let read = files::run(place, cx.background_executor(), read).await;
             let _ = this.update(cx, |document, cx| {
                 let due = std::mem::take(&mut document.scan.choices_due);
                 let read = read.map(|(general, own, hashed)| {
@@ -719,18 +715,22 @@ impl SharedDocument {
         // Each write holds only what changed since the one before, so they go in order.
         let earlier = session::scan_writes(Some(&own.path), cx);
         let serial = session::scan_write_started(own.path.clone(), ended, cx);
-        let executor = cx.background_executor().clone();
-        let work = cx.background_executor().spawn(async move {
+        let place = own.path.clone();
+        let own = std::sync::Arc::new(own);
+        let work = cx.spawn(async move |_, cx| {
             if let Some(earlier) = earlier {
                 earlier.await;
             }
             let mut attempt = 0;
             let written = loop {
-                match preferences::write_document(&profile, &own, preferences::now_ms()) {
+                let (profile, own) = (profile.clone(), own.clone());
+                let write =
+                    move || preferences::write_document(&profile, &own, preferences::now_ms());
+                match files::run(place.clone(), cx.background_executor(), write).await {
                     Err(_) if attempt < PREFS_RETRY_MAX => {
                         let delay = PREFS_RETRY_BASE_MS << attempt;
                         attempt += 1;
-                        executor
+                        cx.background_executor()
                             .timer(std::time::Duration::from_millis(delay))
                             .await;
                     }
@@ -785,16 +785,13 @@ impl SharedDocument {
     /// A Save gave the file new bytes, those of `receipt`: the document's own choices belong to them
     /// now, and to no file that has taken the name since.
     pub(super) fn scan_file_saved(&mut self, receipt: Receipt, cx: &mut Context<Self>) {
-        self.scan.on_disk =
-            crate::engine::file_revision(&self.destination())
-                .ok()
-                .map(|revision| {
-                    let version = Some(receipt.witness);
-                    OnDisk {
-                        sha256: receipt.sha256,
-                        ..OnDisk::new(self.generation, FileId { revision, version })
-                    }
-                });
+        self.scan.on_disk = crate::engine::witness_revision(&receipt.witness).map(|revision| {
+            let version = Some(receipt.witness);
+            OnDisk {
+                sha256: receipt.sha256,
+                ..OnDisk::new(self.generation, FileId { revision, version })
+            }
+        });
         self.scan.not_stored = None;
         if self.scan.document_dirty
             || preferences::document_choices_differ(&self.scan.options, &Options::default())

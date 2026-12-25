@@ -9,6 +9,7 @@
 use super::{Document, Error, Opened, PilotEdit, Status, Viewer, Zoom};
 use crate::{
     field::{self, Field},
+    jobs::files,
     layout::{Anchor, ViewMode},
     ledger::Tier,
     pilot_edit::{NoteDraft, combine::LostText},
@@ -566,7 +567,6 @@ impl Viewer {
         };
         if super::pool_tier(cx) == Tier::Constrained
             && let (Some(checkpoint), Some(path), Some(view)) = (cold_checkpoint, &path, &view)
-            && path.is_file()
         {
             viewer.tab.cold = Some(ColdTab {
                 path: path.clone(),
@@ -872,7 +872,7 @@ impl Viewer {
             return shared.read(cx).shows(grant);
         }
         if let Some(cold) = &self.tab.cold {
-            return crate::store::fsio::same_file(&cold.path, &grant.path);
+            return grant.names(&cold.path, None);
         }
         !self.tab.settled
             && self
@@ -880,9 +880,7 @@ impl Viewer {
                 .restoring
                 .as_ref()
                 .and_then(|tab| tab.source_ref.as_deref())
-                .is_some_and(|path| {
-                    crate::store::fsio::same_file(std::path::Path::new(path), &grant.path)
-                })
+                .is_some_and(|path| grant.names(std::path::Path::new(path), None))
     }
 
     pub fn settled(&self) -> bool {
@@ -1332,7 +1330,7 @@ impl Viewer {
                     .shared()
                     .and_then(|shared| shared.read(cx).saved_path())
             {
-                if let Some(view) = session::reading_view(path, cx)
+                if let Some(view) = session::reading_view(path, &grant.fact(), cx)
                     && view.fits(self.pages().len())
                 {
                     self.tab.pending_view = Some(ViewState::from_reading(view));
@@ -1600,17 +1598,24 @@ impl Viewer {
         let lease = self.owner().and_then(|owner| owner.read(cx).lease());
         #[cfg(test)]
         let gate = readers.take_open_gate();
-        let task = cx.background_executor().spawn(async move {
-            #[cfg(test)]
-            if let Some(gate) = gate
-                && let Ok(Err(error)) = gate.await
-            {
-                return Err(error);
-            }
-            Opened::open(path, None, readers, lease)
-        });
         cx.spawn(async move |this, cx| {
-            let opened = task.await;
+            #[cfg(test)]
+            let refused = match gate {
+                Some(gate) => gate.await.ok().and_then(Result::err),
+                None => None,
+            };
+            #[cfg(not(test))]
+            let refused = None;
+            let opened = match refused {
+                Some(error) => Err(error),
+                None => {
+                    let open = {
+                        let path = path.clone();
+                        move || Opened::open(path, None, readers, lease)
+                    };
+                    files::run(path, cx.background_executor(), open).await
+                }
+            };
             let _ = this.update(cx, |viewer, cx| match opened {
                 Ok(opened) => {
                     // The same document: its page list keeps the pages chosen, wherever the change put
@@ -2803,6 +2808,12 @@ pub(super) mod tests {
         (dir, view, cx)
     }
 
+    /// The reading position kept for the file that is at `path` now.
+    fn kept_view(path: &std::path::Path, cx: &gpui::App) -> Option<ReadingView> {
+        let now = Grant::acquire(path.to_owned()).unwrap().fact();
+        session::reading_view(path, &now, cx)
+    }
+
     #[gpui::test]
     fn prepared_open_uses_the_original_file_in_recent(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -2816,8 +2827,12 @@ pub(super) mod tests {
             Viewer::new(test_options(), "prepared".into(), window, cx)
         });
         let open = |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
-            let shared =
-                document::prepared(source.clone(), PilotEdit::new(source.clone(), None), cx);
+            let shared = document::prepared(
+                source.clone(),
+                None,
+                PilotEdit::new(source.clone(), None),
+                cx,
+            );
             let opened = cx
                 .global::<session::Session>()
                 .readers
@@ -2871,8 +2886,12 @@ pub(super) mod tests {
             Viewer::new(test_options(), "protected".into(), window, cx)
         });
         view.update_in(cx, |viewer, _, cx| {
-            let shared =
-                document::prepared(source.clone(), PilotEdit::new(source.clone(), None), cx);
+            let shared = document::prepared(
+                source.clone(),
+                None,
+                PilotEdit::new(source.clone(), None),
+                cx,
+            );
             shared.update(cx, |shared, _| shared.protected = true);
             let readers = &cx.global::<session::Session>().readers;
             let opened = readers.inert_pdf_pages(working.clone(), vec![PAGE; 4]);
@@ -5181,24 +5200,18 @@ pub(super) mod tests {
             cx.run_until_parked();
         };
         remember(ViewMode::FacingFirstSingle, cx);
-        assert!(
-            cx.update(|_, cx| session::reading_view(&path, cx))
-                .is_some()
-        );
+        assert!(cx.update(|_, cx| kept_view(&path, cx)).is_some());
         let shown = fs::read(&path).unwrap();
         let time = fs::metadata(&path).unwrap().modified().unwrap();
         fs::write(&path, b"%PDF-1.4\n% another document\n%%EOF\n").unwrap();
         remember(ViewMode::Single, cx);
-        assert!(
-            cx.update(|_, cx| session::reading_view(&path, cx))
-                .is_none()
-        );
+        assert!(cx.update(|_, cx| kept_view(&path, cx)).is_none());
         // Nor did it displace the position in the file the reader did read.
         fs::write(&path, shown).unwrap();
         let file = fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(time).unwrap();
         drop(file);
-        let kept = cx.update(|_, cx| session::reading_view(&path, cx)).unwrap();
+        let kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
         assert_eq!(kept.view_mode, "facing-first-single");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -5217,9 +5230,7 @@ pub(super) mod tests {
                 })
             });
             cx.run_until_parked();
-            cx.update(|_, cx| session::reading_view(&path, cx))
-                .unwrap()
-                .view_mode
+            cx.update(|_, cx| kept_view(&path, cx)).unwrap().view_mode
         };
         assert_eq!(
             remember(ViewMode::FacingFirstSingle, cx),
@@ -5270,7 +5281,7 @@ pub(super) mod tests {
             ViewMode::FacingFirstSingle
         );
 
-        let remembered = cx.update(|_, cx| session::reading_view(&path, cx));
+        let remembered = cx.update(|_, cx| kept_view(&path, cx));
         let remembered = remembered.expect("recent reading view persisted");
         assert_eq!(remembered.view_mode, "facing-first-single");
         assert_eq!(

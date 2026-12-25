@@ -8,7 +8,7 @@ use super::{SharedDocument, session};
 use crate::{
     engine::Error,
     history::pages::PageMap,
-    jobs::Stop,
+    jobs::{Stop, files},
     layout::PageBox,
     output::pdf_copy::PdfCopy,
     pilot_edit::{PageOp, Paged, PagesDone, StepDone, StepTicket},
@@ -185,9 +185,9 @@ impl SharedDocument {
             cx,
         );
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { ticket.run_cancellable(&cancelled, on_progress) });
+        let task = files::run(self.destination(), cx.background_executor(), move || {
+            ticket.run_cancellable(&cancelled, on_progress)
+        });
         Ok(cx.spawn(async move |this, cx| {
             let done = task.await;
             this.update(cx, |document, cx| document.finish_pages(name, done, cx))
@@ -250,7 +250,9 @@ impl SharedDocument {
         edits.set_paging(true);
         self.paging = true;
         cx.notify();
-        let task = cx.background_executor().spawn(async move { ticket.run() });
+        let task = files::run(self.destination(), cx.background_executor(), move || {
+            ticket.run()
+        });
         Ok(cx.spawn(async move |this, cx| {
             let done = task.await;
             this.update(cx, |document, cx| document.finish_step(done, cx))
@@ -307,9 +309,11 @@ impl SharedDocument {
             .clone();
         let stop = Stop::default();
         let running = stop.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { source.extract(pages, copy, &strings, &running) });
+        let task = files::run(
+            source.destination.clone(),
+            cx.background_executor(),
+            move || source.extract(pages, copy, &strings, &running),
+        );
         let limit = cx.background_executor().timer(EXTRACTION_LIMIT);
         let job = Job {
             document: self.key,

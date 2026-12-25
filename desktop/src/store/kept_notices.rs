@@ -135,12 +135,13 @@ fn plain_key(notices: &BTreeMap<String, String>, original: String, kept: &str) -
 
 /// Remembers a copy a save kept, beside those remembered before.
 pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
+    // Before the lock: the drive can take long to answer.
+    let original = normalize_key(&notice.original);
     let _held = WRITE_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let file = path(profile);
     let mut notices = read_map(&file)?;
-    let original = normalize_key(&notice.original);
     let kept = notice.kept.to_string_lossy().into_owned();
     let key = match notice.cause {
         KeptCause::OtherProgram => plain_key(&notices, original, &kept),
@@ -198,13 +199,13 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
 
 /// Forgets one kept copy once the user dismisses its notice.
 pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
+    let original = normalize_key(&notice.original);
     let _held = WRITE_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let file = path(profile);
     let mut notices = read_map(&file)?;
     let before = notices.len();
-    let original = normalize_key(&notice.original);
     let kept = notice.kept.to_string_lossy();
     notices.retain(|key, path| cause_in(key, &original).is_none() || *path != kept);
     if notices.len() != before {

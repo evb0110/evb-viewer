@@ -7,9 +7,12 @@
 use super::{AfterOcr, Dialog, Panel, Status, Viewer};
 use crate::shell::status::{Message as _, Voice};
 use crate::{
+    application::grant::Grant,
     field::{CancelPassword, CommitPassword, Field},
+    jobs::files,
     pilot_edit::{MAX_PASSWORD_BYTES, PilotEdit, Secret, Unlock, opens_prepared},
     shell::{settings::Settings, theme::Theme},
+    store::witness,
     ui::{self, tokens},
     viewport::{Error, TabEvent},
     workspace::{
@@ -135,12 +138,27 @@ impl Viewer {
     /// Opens the protected PDF at `path`: an open document of it is joined, else the engine tries it
     /// without a password, for restrictions alone, and asks for one when it needs it.
     pub(crate) fn unlock(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(shared) = document::find_prepared(&path, cx) {
-            self.join_prepared(shared, cx);
-            return;
-        }
         self.status = Status::Opening;
-        self.attempt(path, None, window, cx);
+        self.next_document += 1;
+        let id = self.next_document;
+        let file = path.clone();
+        let grant = files::run(path.clone(), cx.background_executor(), move || {
+            Grant::acquire(file).ok()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let grant = grant.await;
+            let _ = this.update_in(cx, |viewer, window, cx| {
+                if id != viewer.next_document {
+                    return;
+                }
+                match grant.and_then(|grant| document::find_prepared(&grant, cx)) {
+                    Some(shared) => viewer.join_prepared(shared, cx),
+                    None => viewer.attempt(path, None, window, cx),
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn store(
@@ -171,9 +189,10 @@ impl Viewer {
         self.next_document += 1;
         let id = self.next_document;
         let source = path.clone();
-        let task = cx.background_executor().spawn(async move {
+        let task = files::run(path.clone(), cx.background_executor(), move || {
             // The secret is wiped when this ends, whatever the engine said.
-            PilotEdit::unlock(&source, &store, secret.as_ref())
+            let result = PilotEdit::unlock(&source, &store, secret.as_ref());
+            (result, witness::path_fact(&source).ok().flatten())
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -189,7 +208,7 @@ impl Viewer {
         &mut self,
         id: u64,
         path: PathBuf,
-        result: Result<Unlock, Error>,
+        (result, now): (Result<Unlock, Error>, Option<String>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -204,7 +223,7 @@ impl Viewer {
             Ok(Unlock::Opened(edits)) => {
                 self.record(json!({"event": "unlocked"}));
                 self.close_password(window, cx);
-                let shared = document::prepared(path, *edits, cx);
+                let shared = document::prepared(path, now.as_deref(), *edits, cx);
                 self.join_prepared(shared, cx);
             }
             Ok(Unlock::NeedsPassword) => {
@@ -272,11 +291,12 @@ impl Viewer {
         self.next_document += 1;
         let id = self.next_document;
         let source = path.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { PilotEdit::repair_open(&source, &store) });
+        let task = files::run(path.clone(), cx.background_executor(), move || {
+            let result = PilotEdit::repair_open(&source, &store);
+            (result, witness::path_fact(&source).ok().flatten())
+        });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (result, now) = task.await;
             let _ = this.update(cx, |viewer, cx| {
                 if id != viewer.next_document {
                     if let Ok(edits) = result {
@@ -287,7 +307,7 @@ impl Viewer {
                 match result {
                     Ok(edits) => {
                         viewer.record(json!({"event": "repaired"}));
-                        let shared = document::prepared(path, edits, cx);
+                        let shared = document::prepared(path, now.as_deref(), edits, cx);
                         viewer.join_prepared(shared, cx);
                     }
                     Err(error) => {

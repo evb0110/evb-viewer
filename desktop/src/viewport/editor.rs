@@ -8,6 +8,7 @@ mod save_tests;
 use super::{Document, Error, PageBox, PilotEdit, Viewer, controls::AfterOcr};
 use crate::{
     field::Field,
+    jobs::files,
     pilot_edit::{AnnotationEdit, NoteDraft, StepTicket},
     shell::{
         catalog::{Command, NoticeText},
@@ -1717,13 +1718,20 @@ impl Viewer {
         });
         match failed {
             Some(intent @ FailedSave::SaveAs { .. }) => {
-                if let FailedSave::SaveAs { path, fact } = &intent
-                    && is_approved(path, fact.as_deref()).unwrap_or(false)
-                {
-                    self.publish(intent, cx);
-                } else {
-                    self.save_as(cx);
-                }
+                let FailedSave::SaveAs { path, fact } = intent.clone() else {
+                    return;
+                };
+                let approved = files::run(path.clone(), cx.background_executor(), move || {
+                    is_approved(&path, fact.as_deref()).unwrap_or(false)
+                });
+                cx.spawn(async move |this, cx| {
+                    let approved = approved.await;
+                    let _ = this.update(cx, |viewer, cx| match approved {
+                        true => viewer.publish(intent, cx),
+                        false => viewer.save_as(cx),
+                    });
+                })
+                .detach();
             }
             Some(FailedSave::PickSaveAs) => self.save_as(cx),
             // It has no place of its own that a Save could write to.
@@ -1834,16 +1842,15 @@ impl Viewer {
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
             let choice = match choice {
                 Ok(Some(path)) => Ok(Some(
-                    cx.background_executor()
-                        .spawn(async move {
-                            let version = if changed.as_ref() == Some(&path) {
-                                file_witness(&path, true)
-                            } else {
-                                witness::choice(&path)
-                            };
-                            (path, version)
-                        })
-                        .await,
+                    files::run(path.clone(), cx.background_executor(), move || {
+                        let version = if changed.as_ref() == Some(&path) {
+                            file_witness(&path, true)
+                        } else {
+                            witness::choice(&path)
+                        };
+                        (path, version)
+                    })
+                    .await,
                 )),
                 Ok(None) => Ok(None),
                 Err(error) => Err(error),
@@ -1972,9 +1979,21 @@ impl Viewer {
         self.editor.busy = Some(BusyKind::Saving);
         self.editor.feedback_key("");
         self.sync_loading_delays(cx);
-        let work = cx.background_executor().spawn(async move { ticket.run() });
+        let place = shared.read(cx).destination();
+        let chosen = match &intent {
+            FailedSave::SaveAs { path, fact } => Some((path.clone(), fact.clone())),
+            _ => None,
+        };
+        let work = files::run(place, cx.background_executor(), move || {
+            let done = ticket.run();
+            // Whether another file took the chosen name since.
+            let is_changed = chosen.is_some_and(|(path, fact)| {
+                is_approved(&path, fact.as_deref()).is_ok_and(|same| !same)
+            });
+            (done, is_changed)
+        });
         cx.spawn(async move |this, cx| {
-            let done = work.await;
+            let (done, is_changed) = work.await;
             let (result, partial) = shared.update(cx, |shared, cx| {
                 let result = shared.finish_save(done, cx);
                 (result, shared.saved_without_waiting())
@@ -2049,8 +2068,8 @@ impl Viewer {
                     }
                     Err(error)
                         if error.code == "conflict"
-                            && let FailedSave::SaveAs { path, fact } = &intent
-                            && is_approved(path, fact.as_deref()).is_ok_and(|same| !same) =>
+                            && is_changed
+                            && let FailedSave::SaveAs { path, .. } = &intent =>
                     {
                         let changed = path.clone();
                         viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx);

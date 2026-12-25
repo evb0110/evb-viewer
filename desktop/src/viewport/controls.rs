@@ -11,6 +11,7 @@ use super::{
 use crate::{
     application::{self, update},
     field::Field,
+    jobs::files,
     shell::{
         self,
         catalog::{Command, NoticeText},
@@ -743,12 +744,13 @@ impl Viewer {
                     return;
                 };
                 let document_id = document.id;
+                let place = document.grant.path.clone();
                 let generation = self.shown_generation();
                 self.controls.copy_task = Some(cx.spawn(async move |this, cx| {
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move { copy_file(source, &request, collapse_paragraphs) })
-                        .await;
+                    let result = files::run(place, cx.background_executor(), move || {
+                        copy_file(source, &request, collapse_paragraphs)
+                    })
+                    .await;
                     let _ = this.update(cx, |viewer, cx| {
                         viewer.controls.copy_task = None;
                         if viewer.document.as_ref().map(|document| document.id) != Some(document_id)

@@ -601,15 +601,20 @@ impl Recent {
         self.save().map(|()| true)
     }
 
-    /// The view a reader left `path` at, when its bytes are the ones it was left on.
+    /// The view a reader left `path` at, when its bytes are the ones it was left on. Asks the drive.
     pub fn view(entries: &[Entry], path: &Path) -> Option<ReadingView> {
+        Self::view_at(entries, path, &witness::path_fact(path).ok()??)
+    }
+
+    /// As `view`, where `now` is the fact of the file at `path`.
+    pub fn view_at(entries: &[Entry], path: &Path, now: &str) -> Option<ReadingView> {
         let original = path.to_string_lossy();
         let stored = entries
             .iter()
             .find(|entry| entry.original_path == original)?
             .reading_view
             .as_ref()?;
-        let (size, modified) = version(path)?;
+        let (size, modified) = version_of(now)?;
         let read = stored.source_modified_at_ms;
         // The predecessor cuts the time of a DjVu to whole milliseconds.
         let cut = crate::djvu::is_djvu(path) && read == modified.trunc();
@@ -620,8 +625,7 @@ impl Recent {
         // may change when its drive is attached again, so that alone says nothing.
         let id = |fact: &str| witness::file_id(fact).map(|(_, id)| id);
         if let Some(left) = &stored.source_witness
-            && let Ok(Some(now)) = witness::path_fact(path)
-            && id(left) != id(&now)
+            && id(left) != id(now)
         {
             return None;
         }

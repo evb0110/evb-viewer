@@ -4720,7 +4720,7 @@ fn opening_in_a_new_tab_keeps_the_view_it_came_from(cx: &mut gpui::TestAppContex
     gpui::TestAppContext::update(&view, |cx| {
         let path = root.join("locked.pdf");
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-        crate::workspace::session::open_prepared(path, true, cx);
+        crate::workspace::session::open_prepared(path, None, true, cx);
         let tabs = handle.read(cx).unwrap().agent_tabs().1;
         assert_eq!(tabs.len(), 5, "a prepared open starts in a separate tab");
         assert!(tabs.iter().any(|tab| tab.0 == &start));
@@ -11660,6 +11660,17 @@ fn missing_generated_directory_is_reported_instead_of_trying_a_disk_name() {
     assert_eq!(std::fs::read(other).unwrap(), other_bytes);
 }
 
+/// The document that already holds the file at `path` when it asks for its password.
+fn prepared_at(
+    path: &std::path::Path,
+    cx: &gpui::App,
+) -> Option<gpui::Entity<document::SharedDocument>> {
+    document::find_prepared(
+        &crate::application::grant::Grant::acquire(path.to_owned()).unwrap(),
+        cx,
+    )
+}
+
 /// An encrypted open also consults shared-document identity before asking for
 /// a password. The new generated document must never take that disk file's place.
 #[gpui::test]
@@ -11675,7 +11686,7 @@ fn suggested_combine_path_is_not_a_prepared_open_destination(cx: &mut gpui::Test
         let edits = PilotEdit::generated_in(&store, outside.clone(), &generated).unwrap();
         let shared = document::recovered(outside.clone(), edits, Default::default(), cx);
         // This is the exact lookup called by Viewer::unlock before opening the PDF.
-        assert!(document::find_prepared(&outside, cx).is_none());
+        assert!(prepared_at(&outside, cx).is_none());
         assert!(shared.read(cx).published_path().is_none());
         // Positive: genuine on-disk file with an already named owner is still joinable.
         let disk = document::recovered(
@@ -11684,7 +11695,7 @@ fn suggested_combine_path_is_not_a_prepared_open_destination(cx: &mut gpui::Test
             Default::default(),
             cx,
         );
-        assert_eq!(document::find_prepared(&outside, cx), Some(disk));
+        assert_eq!(prepared_at(&outside, cx), Some(disk));
     });
 }
 
@@ -11855,7 +11866,7 @@ fn moved_file_draft_settlement_releases_the_old_disk_name(cx: &mut gpui::TestApp
         assert!(doc.requires_save_as);
         assert!(doc.published_path().is_none());
         assert!(!doc.shows(&grant));
-        assert!(document::find_prepared(&path, cx).is_none());
+        assert!(prepared_at(&path, cx).is_none());
         assert_eq!(std::fs::read(doc.view_path()).unwrap(), original);
     });
     assert_eq!(std::fs::read(path).unwrap(), replacement);
@@ -11938,10 +11949,10 @@ fn a_password_answer_after_a_replacement_opens_the_new_file(cx: &mut gpui::TestA
     let file = std::fs::File::options().write(true).open(&replacement);
     file.unwrap().set_modified(time).unwrap();
     std::fs::rename(&replacement, &path).unwrap();
-    view.update(|_, cx| assert_eq!(document::find_prepared(&path, cx), None));
+    view.update(|_, cx| assert_eq!(prepared_at(&path, cx), None));
     let second = answer_password(&viewers[1], &path, &mut view);
     assert_ne!(first, second, "the new file has a document of its own");
-    view.update(|_, cx| assert_eq!(document::find_prepared(&path, cx), Some(second)));
+    view.update(|_, cx| assert_eq!(prepared_at(&path, cx), Some(second)));
     std::fs::remove_dir_all(root).unwrap();
 }
 

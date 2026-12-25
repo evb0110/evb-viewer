@@ -5,7 +5,7 @@ use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::Error,
-    jobs::{Stop, eta::Estimate},
+    jobs::{Stop, eta::Estimate, files},
     ocr::{registry, session::fill},
     output::{
         self,
@@ -301,7 +301,7 @@ impl Viewer {
                 .to_string_lossy()
                 .into_owned();
             let (tx, rx) = futures::channel::mpsc::unbounded();
-            let work = cx.background_executor().spawn(async move {
+            let work = files::run(path.clone(), cx.background_executor(), move || {
                 request.run(chosen?, &stop, &strings, &|done, total| {
                     let _ = tx.unbounded_send((done, total));
                 })
@@ -1151,25 +1151,31 @@ impl Viewer {
             #[cfg(test)]
             crate::store::drill::point("export:chosen").unwrap();
             let (tx, rx) = futures::channel::mpsc::unbounded();
-            let work = cx.background_executor().spawn(async move {
-                let result = match chosen {
-                    Ok(chosen) => {
-                        request.run(&source, chosen, &stop, &strings, &mut |done, total| {
-                            let _ = tx.unbounded_send((done, total));
-                        })
-                    }
-                    Err(notice) => output::Outcome::Warning(notice),
-                };
-                drop(tx);
-                let opened = match &result {
-                    output::Outcome::Saved { paths, .. } if format == output::Format::Pdf => Some(
-                        super::Opened::open(paths[0].clone(), None, readers, None)
-                            .map_err(|_| paths[0].clone()),
-                    ),
-                    _ => None,
-                };
-                (result, opened)
-            });
+            let work = files::run(
+                source.destination.clone(),
+                cx.background_executor(),
+                move || {
+                    let result = match chosen {
+                        Ok(chosen) => {
+                            request.run(&source, chosen, &stop, &strings, &mut |done, total| {
+                                let _ = tx.unbounded_send((done, total));
+                            })
+                        }
+                        Err(notice) => output::Outcome::Warning(notice),
+                    };
+                    drop(tx);
+                    let opened = match &result {
+                        output::Outcome::Saved { paths, .. } if format == output::Format::Pdf => {
+                            Some(
+                                super::Opened::open(paths[0].clone(), None, readers, None)
+                                    .map_err(|_| paths[0].clone()),
+                            )
+                        }
+                        _ => None,
+                    };
+                    (result, opened)
+                },
+            );
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
             let ((result, opened), ()) = futures::join!(work, progress);
             let _ = viewer.update(cx, |viewer, cx| {
