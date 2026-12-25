@@ -406,6 +406,59 @@ fn malformed_reply_preserves_its_square_and_readable_thread() {
     fs::remove_file(output).unwrap();
 }
 
+/// A file whose cross-reference stream lists object 6, the value of a signature field, as `entry` (type and
+/// two fields). Object stream 5 holds only object 7.
+fn with_listed_signature(entry: [u8; 3]) -> Vec<u8> {
+    let mut bytes = b"%PDF-1.5\n".to_vec();
+    let mut entries = vec![[0u8; 4]];
+    for (number, body) in [
+        (
+            1,
+            "<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R]>>>>",
+        ),
+        (2, "<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+        (3, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>"),
+        (4, "<</FT/Sig/T(s)/V 6 0 R>>"),
+        (
+            5,
+            "<</Type/ObjStm/N 1/First 4/Length 8>>stream\n7 0 true\nendstream",
+        ),
+    ] {
+        let at = u16::try_from(bytes.len()).unwrap().to_be_bytes();
+        entries.push([1, at[0], at[1], 0]);
+        bytes.extend(format!("{number} 0 obj{body}\nendobj\n").into_bytes());
+    }
+    let at = u16::try_from(bytes.len()).unwrap().to_be_bytes();
+    entries.push([entry[0], 0, entry[1], entry[2]]);
+    entries.push([2, 0, 5, 0]);
+    entries.push([1, at[0], at[1], 0]);
+    let start = bytes.len();
+    bytes.extend(
+        format!(
+            "8 0 obj<</Type/XRef/Size 9/W[1 2 1]/Root 1 0 R/Length {}>>stream\n",
+            entries.len() * 4
+        )
+        .into_bytes(),
+    );
+    bytes.extend(entries.concat());
+    bytes.extend(format!("\nendstream\nendobj\nstartxref\n{start}\n%%EOF\n").into_bytes());
+    bytes
+}
+
+/// The index lists the signature in an object stream that does not hold it: that is damage, no empty field.
+#[test]
+fn conformance_tells_a_lost_object_stream_member_from_an_empty_signature_field() {
+    let input = temp_path("lost-member", "pdf");
+    for (entry, is_lost) in [([2, 5, 1], true), ([0, 0, 0], false)] {
+        fs::write(&input, with_listed_signature(entry)).unwrap();
+        let facts = metadata_command(Op::Conformance, &input, None);
+        assert_eq!(facts["isSigned"], false, "{facts}");
+        assert_eq!(facts["hasMissingSignature"], true, "{facts}");
+        assert_eq!(facts["hasUnreadableSignature"] == true, is_lost, "{facts}");
+    }
+    fs::remove_file(input).unwrap();
+}
+
 fn metadata_command(operation: Op, input: &Path, output: Option<&Path>) -> Value {
     let (flags, pages, payload): (u32, &[u32], &[u8]) = match operation {
         Op::ReadPageSizesSidecar | Op::AppendAdmission => (1, &[], b""),

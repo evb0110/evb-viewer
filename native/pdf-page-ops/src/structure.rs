@@ -805,15 +805,18 @@ fn inspect_indexed(doc: &Document, reference: &str, id: ObjectId) -> Result<()> 
 }
 
 fn inspect(doc: &Document, reference: &str, id: ObjectId) -> Result<()> {
-    if doc.reference_table.get(id.0).and_then(generation_of) != Some(id.1)
-        || matches!(doc.get_object(id), Err(_) | Ok(Object::Null))
-    {
+    if !is_in_use(doc, id) || matches!(doc.get_object(id), Err(_) | Ok(Object::Null)) {
         return Err(format!(
             "Changed PDF object {reference} is missing from the staged output xref"
         )
         .into());
     }
     Ok(())
+}
+
+/// Whether the file's own index says that the object is there. Its bytes can still be damaged.
+pub(crate) fn is_in_use(doc: &Document, id: ObjectId) -> bool {
+    doc.reference_table.get(id.0).and_then(generation_of) == Some(id.1)
 }
 
 fn generation_of(entry: &XrefEntry) -> Option<u16> {
