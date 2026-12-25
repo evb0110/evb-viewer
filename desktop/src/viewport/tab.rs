@@ -92,6 +92,8 @@ pub struct TabSeed {
     /// How many windows took this tab from another one (`TabState::holders`).
     pub holders: u64,
     pub lost_work: Option<LostWork>,
+    /// The Settings, Combine or Task Manager page of a moved tab.
+    pub tool: Option<super::controls::ToolPage>,
 }
 
 /// Unsaved work of this tab that the last start could not open. A later start brings it back into the
@@ -288,7 +290,7 @@ pub enum TabEvent {
     /// One affirmative answer. Keep every draft intact until the last answer.
     Discarded {
         scope: Scope,
-        changes: Changes,
+        changes: Box<Changes>,
     },
     Cancelled(Scope),
     /// The view's document opened, or failed to.
@@ -305,6 +307,8 @@ pub enum TabEvent {
     Chosen(usize),
     /// The protected PDF at this path needs the window for its password question (M18).
     Unlock(PathBuf),
+    /// A page change needs the window for the question whether to stop OCR.
+    StopOcr,
     /// An explicit command such as Combine opens its result in front.
     OpenDocument {
         document: Entity<SharedDocument>,
@@ -348,6 +352,8 @@ pub(super) struct Sidebar {
     /// The Annotations tab's filter and prepared list.
     pub notes_query: Option<Entity<crate::ui::SearchField>>,
     pub notes: Option<super::comments::NoteList>,
+    /// The words under the text marks that list shows.
+    pub marked_words: super::marked_words::MarkedWords,
     /// Scroll state for the outer Annotations panel container when short windows overflow.
     pub annotations_scroll: gpui::ScrollHandle,
     pub query: Option<Entity<Field>>,
@@ -373,6 +379,7 @@ impl Sidebar {
             panel: Panel::Pages,
             notes_query: None,
             notes: None,
+            marked_words: Default::default(),
             annotations_scroll: gpui::ScrollHandle::new(),
             query: None,
             text,
@@ -528,6 +535,7 @@ impl Viewer {
             export_outcome,
             holders,
             lost_work,
+            tool,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         viewer.export.outcome = export_outcome;
@@ -654,6 +662,9 @@ impl Viewer {
             }
             viewer.start_open(path, cx);
         } else {
+            if let Some(tool) = tool {
+                viewer.open_tool_page(tool, window, cx);
+            }
             viewer.tab.settled = true;
         }
         viewer
@@ -943,9 +954,10 @@ impl Viewer {
     }
 
     fn movable(&self) -> bool {
-        // The view owns a running export, which ends when this window lets the view go.
+        // The view owns a running export or combine, which ends when this window lets the view go.
         self.accepts_input()
             && !self.exporting()
+            && !self.combine_busy()
             && !matches!(self.status, Status::Opening)
             && !self.tab.reopening
     }
@@ -980,6 +992,7 @@ impl Viewer {
             export_outcome: self.export.outcome.clone(),
             holders: self.tab.holders,
             lost_work: self.tab.lost_work.clone(),
+            tool: self.tool_page(),
             ..TabSeed::default()
         })
     }
