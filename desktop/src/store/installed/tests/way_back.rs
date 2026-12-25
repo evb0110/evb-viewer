@@ -234,13 +234,18 @@ fn a_full_disk_moves_nothing_and_loses_no_name() {
         Err(io::ErrorKind::StorageFull.into())
     });
     let kept = BTreeSet::from(["bare".to_owned(), "work".to_owned()]);
-    let prepared = copy.prepare(None).unwrap();
+    // Its lock goes at once, for the next start.
+    let Prepared {
+        refused,
+        unrecorded,
+        ..
+    } = copy.prepare(None).unwrap();
     hooks::clear();
-    assert_eq!(prepared.refused, kept);
+    assert_eq!(refused, kept);
     assert_eq!(copy.files(), before);
     // The list does not name it, but this start tells it.
     assert!(left_out::untold(&copy.root).is_empty());
-    let untold = left_out::untold(&copy.root).with(prepared.unrecorded);
+    let untold = left_out::untold(&copy.root).with(unrecorded);
     let notices = untold.notices(&copy.root, &Strings::new(0));
     assert_eq!(notices.len(), 1, "{notices:?}");
     let exposed = copy.root.join("documents/work");
