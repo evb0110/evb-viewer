@@ -1313,6 +1313,8 @@ fn work_that_arrived_does_not_come_again_after_the_user_went_on() {
     fs::copy(windows.join("w-next.json"), windows.join("window-a.json")).unwrap();
     let session = Store::open(&pair.root).unwrap();
     DocumentDirectory::remove_leftover(&session, "book").unwrap();
+    // The file that held all of the document.
+    fs::write(pair.base.join("book.pdf"), b"%PDF-1.7 saved").unwrap();
     Checkpoints::new(session)
         .hand_over("w-next", &["window-a".to_owned()])
         .unwrap();
@@ -1322,6 +1324,28 @@ fn work_that_arrived_does_not_come_again_after_the_user_went_on() {
     assert_eq!(pair.records()[0]["placed"], true);
     assert_eq!(work_in(&pair.root), store);
     assert_eq!(pair.asides().len(), 1);
+}
+
+/// The second import only brings the book, because the rest is here. Then that gets lost too.
+#[test]
+fn what_an_earlier_import_brought_has_to_be_there_when_the_next_one_arrives() {
+    for held in ["documents/board", "workspaces/w-next.json"] {
+        let pair = Pair::filled();
+        let backup = pair.base.join("backup");
+        copy_tree(&pair.next, &backup);
+        assert!(pair.run().unwrap());
+        fs::remove_dir_all(pair.root.join("documents/book")).unwrap();
+        copy_tree(&backup, &pair.next);
+        hooks::on("next-committed", || Err(io::ErrorKind::StorageFull.into()));
+        assert!(pair.run().is_err());
+        hooks::clear();
+        fsio::remove(&pair.root.join(held)).unwrap();
+        assert!(pair.run().unwrap(), "{held}");
+        let count = |dir: &str| fsio::list(&pair.root.join(dir)).unwrap().len();
+        assert_eq!(count("documents"), 3, "{held}");
+        assert_eq!(count("workspaces"), 2, "{held}");
+        assert!(pair.records().iter().all(|record| record["placed"] == true));
+    }
 }
 
 #[test]

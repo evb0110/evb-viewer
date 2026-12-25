@@ -212,6 +212,8 @@ struct Gone {
     /// A start removed this document, because its file held everything. The user did not let go of
     /// it, and that file can come back from a backup too.
     cleaned: bool,
+    /// The file that a cleaned up document belongs to, if it had one.
+    file: Option<String>,
 }
 
 fn gone_path(root: &Path, dir: &str, name: &str) -> PathBuf {
@@ -268,6 +270,7 @@ fn try_record_gone(
         let gone = Gone {
             continued_as: heirs().collect(),
             cleaned,
+            file: cleaned.then(|| file_of(root, name)).flatten(),
         };
         write(name, &gone)?;
     }
@@ -293,9 +296,20 @@ fn is_accounted(root: &Path, dir: &str, name: &str) -> bool {
         })
 }
 
-/// Whether a start removed this document because its file held everything.
+/// Whether a start removed this document because its file held everything, and that file is still
+/// there. Without the file nothing here holds the work.
 fn is_cleaned(root: &Path, dir: &str, name: &str) -> bool {
-    read_gone(root, dir, name).is_some_and(|gone| gone.cleaned)
+    read_gone(root, dir, name)
+        .filter(|gone| gone.cleaned)
+        .and_then(|gone| gone.file)
+        .is_some_and(|file| Path::new(&file).is_file())
+}
+
+/// The file that this document of the store saves to.
+fn file_of(root: &Path, id: &str) -> Option<String> {
+    let dir = root.join(DOCUMENTS_DIR).join(id);
+    let bytes = fs::read(dir.join(manifest::MANIFEST_NAME)).ok()?;
+    manifest::decode_bytes(&bytes).ok()?.destination
 }
 
 /// Whether the store holds this very document or window in a state that opens.
@@ -971,7 +985,7 @@ fn finish(mut receipt: Receipt, profile: &Path, staging: &Path, root: &Path) -> 
 /// Whether everything the record names is there. Before it `arrived`, each file has its length, in
 /// the staged copy or, after a start that was cut short, in the store. After that the user may have
 /// gone on with it: a document or window then opens or was closed here, and a whiteboard may have
-/// changed.
+/// changed. The same holds at any time for what an earlier import had brought already.
 fn is_complete(
     record: &Adopted,
     arrived: bool,
@@ -982,6 +996,22 @@ fn is_complete(
     let boards = fsio::resolve_linked_directory(profile.join(WHITEBOARD_DIRECTORY_NAME))?;
     let mut whiteboards = record.boards.iter();
     let mut contents = record.contents.iter();
+    let coming: BTreeSet<_> = record
+        .contents
+        .keys()
+        .filter_map(|file| owner(file))
+        .collect();
+    let documents = record
+        .documents
+        .values()
+        .map(|id| (DOCUMENTS_DIR, id.as_str()));
+    let windows = record
+        .windows
+        .values()
+        .map(|name| (WORKSPACES_DIR, name.as_str()));
+    let mut held = documents
+        .chain(windows)
+        .filter(|entry| !coming.contains(entry));
     Ok(whiteboards.all(|(place, length)| {
         let path = below(&boards, place);
         has_length(&path, *length) || arrived && is_board_here(&path)
@@ -989,13 +1019,18 @@ fn is_complete(
         has_length(&below(root, name), *length)
             || !arrived && has_length(&below(staged, name), *length)
             || arrived && went_on(root, name)
-    }))
+    }) && held.all(|(dir, name)| is_accounted(root, dir, name) || is_cleaned(root, dir, name)))
+}
+
+/// The folder of the store and the entry in it that this file belongs to.
+fn owner(file: &str) -> Option<(&str, &str)> {
+    let mut parts = file.split('/');
+    Some((parts.next()?, parts.next()?))
 }
 
 /// Whether the store accounts for the document or window that this file of it belongs to.
 fn went_on(root: &Path, file: &str) -> bool {
-    let mut parts = file.split('/');
-    let (Some(dir), Some(name)) = (parts.next(), parts.next()) else {
+    let Some((dir, name)) = owner(file) else {
         return false;
     };
     if dir != signed::DIR {
