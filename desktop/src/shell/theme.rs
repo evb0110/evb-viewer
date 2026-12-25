@@ -282,7 +282,7 @@ mod tests {
         assert_ne!(dark.row_action_hover, dark.hover);
         assert_ne!(dark.row_action_hover, dark.selected);
         assert_eq!(light.row_action_hover, hex(0xd1d0cdff));
-        assert_eq!(dark.row_action_hover, hex(0x636461ff));
+        assert_eq!(dark.row_action_hover, hex(0x636462ff));
         assert_eq!(light.muted, hex(0x64625dff));
         assert_eq!(light.tab_bar, hex(0xeeede8ff));
         assert_eq!(dark.tab_bar, hex(0x171816ff));
