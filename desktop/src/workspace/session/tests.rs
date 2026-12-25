@@ -1740,6 +1740,29 @@ fn tabs_drag_onto_pane_edges_and_across_panes(cx: &mut gpui::TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn a_cancelled_preservation_receipt_cannot_settle_a_new_restart(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.read(can_restart));
+    let first = std::rc::Rc::new(std::cell::Cell::new(None));
+    let second = std::rc::Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let old = first.clone();
+        begin_update_restart(move |written, _| old.set(Some(written)), cx);
+        clear_update_restart(cx);
+        let new = second.clone();
+        begin_update_restart(move |written, _| new.set(Some(written)), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(first.get(), None);
+    assert_eq!(second.get(), Some(true));
+}
+
 /// W45: one clean open PDF tab (alongside Settings) does not block an update
 /// restart, writes a durable checkpoint recording its exact page and zoom, and
 /// restores through the normal W12 session claim.
@@ -8538,6 +8561,54 @@ fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestA
     );
     view.run_until_parked();
 
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn reopen_closed_tab_keeps_a_temporarily_unavailable_path(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) =
+        window_of("reopen-temporary-directory", &["alpha.pdf", "beta.pdf"], cx);
+    let beta_id = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[1].0.clone())
+        .unwrap();
+    handle
+        .update(&mut view, |w, window, cx| w.close_tab(&beta_id, window, cx))
+        .unwrap();
+    view.run_until_parked();
+    let path = root.join("beta.pdf");
+    let saved = root.join("temporarily-moved.pdf");
+    std::fs::rename(&path, &saved).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    view.dispatch_action(crate::shell::commands::ReopenClosedTab);
+    view.run_until_parked();
+    assert!(view.read(has_closed_tabs));
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, _| w.agent_tabs().1.len())
+            .unwrap(),
+        1
+    );
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&saved, &path).unwrap();
+    let _beta = view.update(|_, cx| {
+        cx.global::<Session>().readers.inert_pdf_pages(
+            path.clone(),
+            vec![crate::layout::PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            }],
+        )
+    });
+    view.dispatch_action(crate::shell::commands::ReopenClosedTab);
+    view.run_until_parked();
+    assert!(!view.read(has_closed_tabs));
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, _| w.agent_tabs().1.len())
+            .unwrap(),
+        2
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 

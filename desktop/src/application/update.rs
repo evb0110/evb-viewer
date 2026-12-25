@@ -1992,6 +1992,9 @@ fn begin_install(cx: &mut App) {
     session::close_updates_dialog(cx);
     // Leave the initiating viewer's update before reading every window.
     cx.defer(move |cx| {
+        if !ticket.live() {
+            return;
+        }
         if !workspace_settled(cx) {
             finish_preservation(ticket, false, cx);
             return;
@@ -2021,10 +2024,7 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
         (step, held_version)
     };
     match step {
-        InstallStep::Stale => {
-            session::clear_update_restart(cx);
-            return;
-        }
+        InstallStep::Stale => return,
         // Keep Cancel actionable until the user acknowledges the refusal.
         InstallStep::Held => {
             session::clear_update_restart(cx);

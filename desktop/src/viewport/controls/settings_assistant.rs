@@ -1771,7 +1771,18 @@ fn render_status_section(
                         )
                         .child(row_title(status.headline, layout).font_weight(FontWeight::NORMAL)),
                 )
-                .children(status.message.map(|message| hint(message, layout)))
+                .children(status.message.map(|message| {
+                    hint(message.clone(), layout)
+                        .id("settings-provider-status-message")
+                        .role(
+                            if matches!(status.tone, ProviderTone::Warning | ProviderTone::Error) {
+                                Role::Alert
+                            } else {
+                                Role::Status
+                            },
+                        )
+                        .aria_label(message)
+                }))
                 .when(!resolved.is_empty(), |d| {
                     d.child(hint(resolved.join(" · "), layout).font_family(mono_font(cx)))
                 })
@@ -3635,6 +3646,29 @@ mod tests {
         cx.simulate_input(value);
         cx.simulate_keystrokes("enter");
         draw(cx);
+    }
+
+    #[gpui::test]
+    fn unavailable_credentials_are_announced_as_an_alert(cx: &mut TestAppContext) {
+        let (_rig, mut cx) = setup_host(cx);
+        let expected = cx.update(|_, cx| {
+            let failure =
+                crate::assistant::secrets::Failure::Unavailable("locked (synthetic)".into());
+            let expected = format!(
+                "{} ({failure})",
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text("dialogs.agentAssistant.secureStorageUnavailable"),
+            );
+            cx.global_mut::<Assistant>().secrets.insert(
+                "codex".into(),
+                vec![("KEY".into(), Secret::Unavailable(failure))],
+            );
+            expected
+        });
+        click("settings-provider-row-codex", &mut cx);
+        assert!(has("Alert", &expected, &mut cx));
     }
 
     #[gpui::test]

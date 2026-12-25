@@ -3111,11 +3111,28 @@ impl WorkspaceWindow {
         let mut missing = Vec::new();
         let mut reopened = None;
         while let Some(entry) = session::pop_closed_tab(cx) {
-            if entry.path.is_file() {
-                reopened = Some(entry);
-                break;
+            match entry.path.metadata() {
+                Ok(metadata) if metadata.is_file() => {
+                    reopened = Some(entry);
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    missing.push(entry.title);
+                }
+                _ => {
+                    let strings = &cx.global::<Settings>().active.strings;
+                    self.add_notices(
+                        vec![format!(
+                            "{}: {}",
+                            strings.text("errors.file.open"),
+                            entry.title
+                        )],
+                        cx,
+                    );
+                    session::push_closed_tab(entry, cx);
+                    break;
+                }
             }
-            missing.push(entry.title);
         }
         if !missing.is_empty() {
             let strings = &cx.global::<Settings>().active.strings;
