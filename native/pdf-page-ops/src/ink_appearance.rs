@@ -133,13 +133,34 @@ pub(crate) fn synthesized_ink_paths(
         if values.len() % 2 != 0 || values.iter().any(|v| !v.is_finite()) {
             continue;
         }
-        let points = values
+        let mut points = values
             .chunks_exact(2)
             .map(|v| (v[0], v[1]))
             .collect::<Vec<_>>();
+        // A dot: the round caps draw it at both ends of no line.
+        if let [point] = points[..] {
+            points.push(point);
+        }
         if let Some(path) = pdf_polyline_path(&points) {
             paths.push_str(&path);
         }
     }
     Some(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_single_point_of_a_foreign_ink_is_a_dot() {
+        let numbers =
+            |values: &[i64]| Object::Array(values.iter().copied().map(Object::Integer).collect());
+        let strokes = [&[10, 20][..], &[], &[1, 2, 3], &[30, 40, 50, 60]].map(numbers);
+        let annotation = Dictionary::from_iter([("InkList", Object::Array(strokes.to_vec()))]);
+        assert_eq!(
+            synthesized_ink_paths(&Document::new(), &annotation).unwrap(),
+            "10 20 m\n10 20 l\n30 40 m\n50 60 l\n"
+        );
+    }
 }
