@@ -42,7 +42,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Preservation {
+pub(crate) enum Preservation {
     #[default]
     Pending,
     Written,
@@ -77,8 +77,12 @@ enum Request {
     Quit,
     /// An ordinary quit was held because preservation failed or timed out.
     QuitHeld { attempt: u64 },
-    /// Shutdown has finished: finish closing windows for a session quit, then quit GPUI.
-    Exit { finish_quit: Option<bool> },
+    /// Shutdown has finished: finish closing windows for a session quit, then quit GPUI. The process
+    /// ends at `until` in any case.
+    Exit {
+        finish_quit: Option<bool>,
+        until: Instant,
+    },
 }
 
 #[derive(Default)]
@@ -252,7 +256,7 @@ impl Owner {
         requests: mpsc::UnboundedSender<Request>,
         stop_jobs: impl Fn() -> bool + Send + Sync + 'static,
         sweep_jobs: impl Fn() + Send + Sync + 'static,
-        on_exit: impl Fn(Exit, Option<bool>) + Send + Sync + 'static,
+        on_exit: impl Fn(Exit, Option<bool>, Instant) + Send + Sync + 'static,
     ) -> Self {
         let shared = Shared::new(requests);
         let preserve_shared = shared.clone();
@@ -366,9 +370,9 @@ impl Owner {
                 }),
                 log: Box::new(|line| stderr_line!("evb-viewer-next: {line}")),
             },
-            move |exit| {
+            move |exit, until| {
                 let finish_quit = exit_shared.settle_preservation(None);
-                on_exit(exit, finish_quit);
+                on_exit(exit, finish_quit, until);
             },
         );
         Self {
@@ -427,7 +431,7 @@ impl Owner {
 /// Decision state for Windows `WM_QUERYENDSESSION` and `WM_ENDSESSION`.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 #[derive(Default)]
-struct EndSession {
+pub(crate) struct EndSession {
     block_reason_active: bool,
 }
 
@@ -435,23 +439,23 @@ struct EndSession {
 impl EndSession {
     /// Handles `WM_QUERYENDSESSION`. Returns `true` to allow ending the session, `false` to
     /// refuse and keep the block reason active.
-    fn query<FUnsaved, FCreate, FDestroy, FPreserve, FSystem>(
+    pub(crate) fn query<FUnsaved, FCreate, FDestroy, FPreserve, FSystem>(
         &mut self,
         critical: bool,
-        unsaved_reason: FUnsaved,
+        mut unsaved_reason: FUnsaved,
         mut create_block_reason: FCreate,
         mut destroy_block_reason: FDestroy,
         preserve_for_query: FPreserve,
         start_system_shutdown: FSystem,
     ) -> bool
     where
-        FUnsaved: FnOnce() -> Option<String>,
+        FUnsaved: FnMut() -> Option<String>,
         FCreate: FnMut(&str),
         FDestroy: FnMut(),
         FPreserve: FnOnce() -> Preservation,
         FSystem: FnOnce() -> Preservation,
     {
-        let reason = unsaved_reason();
+        let mut reason = unsaved_reason();
         if let Some(reason) = &reason {
             create_block_reason(reason);
             self.block_reason_active = true;
@@ -462,6 +466,14 @@ impl EndSession {
             preserve_for_query()
         };
         let preserved = result == Preservation::Written;
+        // Preservation applies what stands in open fields, so a clean document may hold work now.
+        if !preserved && !critical && reason.is_none() {
+            reason = unsaved_reason();
+            if let Some(reason) = &reason {
+                create_block_reason(reason);
+                self.block_reason_active = true;
+            }
+        }
         // Only unsaved work refuses, and a critical end cannot be refused.
         let allow = preserved || reason.is_none() || critical;
         if allow && self.block_reason_active {
@@ -522,26 +534,52 @@ fn wait_preservation_settled(bound: Duration) -> Preservation {
     }
 }
 
-fn process_exit(exit: Exit, finish_quit: Option<bool>) {
+/// Holds the answer to an ending session until the process has ended by itself, at most `bound`. Windows may
+/// end it right after the answer, and the last session write and the clean record follow preservation.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn hold_until_exit(bound: Duration, settle: impl FnOnce(Duration), wait: impl FnOnce(Duration)) {
+    let started = Instant::now();
+    settle(bound);
+    wait(bound.saturating_sub(started.elapsed()));
+}
+
+/// What an orderly end leaves on the disk: the last log lines, and that drawing was not at fault.
+fn write_traces() {
     crate::app_log::flush();
     #[cfg(windows)]
     super::graphics::settled();
-    match exit {
-        Exit::Finished { code } => {
-            // GPUI's quit gives its handlers 200 ms; the margin bounds a stalled one.
-            let quitting = send(Request::Exit { finish_quit });
-            let _ = thread::Builder::new()
-                .name("evb-shutdown-exit".into())
-                .spawn(move || {
-                    if quitting {
-                        thread::sleep(Clocks::BASE.force_margin);
-                    }
-                    crate::app_log::flush();
-                    std::process::exit(code);
-                });
-        }
+}
+
+/// The longest an orderly end waits for its traces: the disk may not answer.
+const TRACES_WAIT: Duration = Duration::from_secs(1);
+
+/// Writes the traces of an orderly end, waiting at most `bound`.
+fn leave_traces(bound: Duration, write: impl FnOnce() + Send + 'static) {
+    let (done, written) = std_mpsc::channel();
+    let _ = thread::Builder::new()
+        .name("evb-shutdown-traces".into())
+        .spawn(move || {
+            write();
+            let _ = done.send(());
+        });
+    let _ = written.recv_timeout(bound);
+}
+
+/// Ends the process, at the latest at `until`. A forced exit touches no disk: it may be what does not answer.
+/// The calling thread is the shutdown's own and has nothing else to do, so it is the clock of the rest: no
+/// other thread has to start for the process to end.
+fn process_exit(exit: Exit, finish_quit: Option<bool>, until: Instant) -> ! {
+    let code = match exit {
+        Exit::Finished { code } => code,
         Exit::Forced { code, .. } => std::process::exit(code),
+    };
+    if send(Request::Exit { finish_quit, until }) {
+        thread::sleep(until.saturating_duration_since(Instant::now()));
+    } else {
+        let left = until.saturating_duration_since(Instant::now());
+        leave_traces(left.min(TRACES_WAIT), write_traces);
     }
+    std::process::exit(code)
 }
 
 fn exit_reason() -> Reason {
@@ -551,29 +589,37 @@ fn exit_reason() -> Reason {
 }
 
 /// The last request of a shutdown. The windows of a system end stay usable while jobs stop, so what
-/// the reader did there since the first preservation is written too. The exit thread bounds it.
+/// the reader did there since the first preservation is written too, before the traces of the end.
 /// Only the reader's own quit can stand in for a usable page (`update::confirm_by_quit`). `reason`
 /// is asked right then, because the system can end the session while the last write is awaited.
 pub(crate) fn leave(
     finish_quit: Option<bool>,
     reason: impl Fn() -> Reason + 'static,
+    until: Instant,
+    write_traces: impl FnOnce() + Send + 'static,
     cx: &mut App,
 ) {
-    let quit = move |cx: &mut App| {
-        if reason() == Reason::Graceful && !LOG_OFF.get() {
-            super::update::confirm_by_quit(cx);
-        }
-        cx.quit();
+    let preserved = match finish_quit {
+        Some(_) => gpui::Task::ready(true),
+        None => session::preserve(cx),
     };
-    if let Some(clean) = finish_quit {
-        session::finish_quit(clean, cx);
-        quit(cx);
-        return;
-    }
-    let preserved = session::preserve(cx);
     cx.spawn(async move |cx| {
         preserved.await;
-        cx.update(quit);
+        cx.background_executor()
+            .spawn(async move {
+                let left = until.saturating_duration_since(Instant::now());
+                leave_traces(left.min(TRACES_WAIT), write_traces);
+            })
+            .await;
+        cx.update(|cx| {
+            if let Some(clean) = finish_quit {
+                session::finish_quit(clean, cx);
+            }
+            if reason() == Reason::Graceful && !LOG_OFF.get() {
+                super::update::confirm_by_quit(cx);
+            }
+            cx.quit();
+        });
     })
     .detach();
 }
@@ -593,7 +639,7 @@ pub fn install(cx: &mut App) {
                 supervisor.sweep();
             }
         },
-        process_exit,
+        |exit, finish_quit, until| process_exit(exit, finish_quit, until),
     );
     if OWNER.set(owner).is_err() {
         return;
@@ -648,7 +694,9 @@ pub fn install(cx: &mut App) {
                 }
                 Request::Quit => session::quit(cx),
                 Request::QuitHeld { attempt } => session::quit_held(attempt, cx),
-                Request::Exit { finish_quit } => leave(finish_quit, exit_reason, cx),
+                Request::Exit { finish_quit, until } => {
+                    leave(finish_quit, exit_reason, until, write_traces, cx)
+                }
             });
         }
     })
@@ -754,7 +802,7 @@ fn sighup_requests_preservation_with_a_broken_stderr_pipe() {
             requests,
             || true,
             || {},
-            |_, _| {},
+            |_, _, _| {},
         ))
         .ok()
         .unwrap();
@@ -772,6 +820,35 @@ fn sighup_requests_preservation_with_a_broken_stderr_pipe() {
     preserved
         .recv_timeout(Clocks::BASE.step)
         .expect("SIGHUP must request preservation");
+}
+
+/// The app never answers the last request of a shutdown. The process ends at its moment all the same.
+#[cfg(test)]
+#[test]
+fn a_stalled_exit_ends_the_process_at_its_moment() {
+    const CHILD: &str = "EVB_TEST_SHUTDOWN_STALLED_EXIT";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "application::shutdown::a_stalled_exit_ends_the_process_at_its_moment",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let (requests, _stalled) = mpsc::unbounded();
+    let owner = Owner::new(Clocks::BASE, requests, || true, || {}, |_, _, _| {});
+    assert!(OWNER.set(owner).is_ok());
+    thread::spawn(|| {
+        thread::sleep(Duration::from_secs(2));
+        eprintln!("the process outlived its moment");
+        std::process::exit(1);
+    });
+    let until = Instant::now() + Duration::from_millis(100);
+    process_exit(Exit::Finished { code: 0 }, None, until);
 }
 
 #[cfg(test)]
@@ -826,7 +903,7 @@ mod tests {
             move || {
                 swept.fetch_add(1, Ordering::SeqCst);
             },
-            move |exit, finish_quit| {
+            move |exit, finish_quit, _| {
                 let _ = exit_tx.lock().unwrap().send((exit, finish_quit));
             },
         );
@@ -1065,7 +1142,7 @@ mod tests {
                 sweeping.lock().unwrap().send(()).unwrap();
                 waiting.lock().unwrap().recv().unwrap();
             },
-            move |_, _| ended.send(()).unwrap(),
+            move |_, _, _| ended.send(()).unwrap(),
         );
         owner.quit_without_windows();
         let Some(Request::Preserve(done)) = futures::executor::block_on(requests.next()) else {
@@ -1185,6 +1262,36 @@ mod tests {
         assert_eq!(exit, Exit::Finished { code: 0 });
         assert_eq!(finish_quit, None);
         responder.join().unwrap();
+    }
+
+    #[test]
+    fn the_answer_to_an_ending_session_waits_for_the_exit() {
+        let mut rest = None;
+        hold_until_exit(Duration::from_secs(60), |_| {}, |left| rest = Some(left));
+        assert!(
+            rest.unwrap() > Duration::ZERO,
+            "preservation alone must not answer"
+        );
+        let bound = Duration::from_millis(20);
+        hold_until_exit(
+            bound,
+            |bound| thread::sleep(bound * 2),
+            |left| rest = Some(left),
+        );
+        assert_eq!(rest, Some(Duration::ZERO), "one bound for both");
+    }
+
+    /// The profile's disk does not answer.
+    #[test]
+    fn an_end_is_not_held_up_by_a_disk_that_does_not_answer() {
+        let (asked, asks) = std_mpsc::channel();
+        let (release, stuck) = std_mpsc::channel::<()>();
+        leave_traces(Duration::from_millis(50), move || {
+            asked.send(()).unwrap();
+            let _ = stuck.recv();
+        });
+        assert!(asks.recv_timeout(Duration::from_secs(5)).is_ok());
+        drop(release);
     }
 
     #[test]

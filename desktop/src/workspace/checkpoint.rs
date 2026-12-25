@@ -324,9 +324,9 @@ impl Checkpoints {
 
     pub(super) fn plan_claim_with(&self, waiting: &Waiting) -> io::Result<Claim> {
         let root = self.store.root();
-        let mut kept_originals = Vec::new();
         let mut found = self.read_all()?;
         let uncopied = self.keep_waiting(&mut found, waiting);
+        let (discarded, mut kept_originals) = self.settle_discarded(waiting);
         // A checkpoint may predate a Save As or the move of an open file.
         // Its explicitly named directory, not its stored suggestion, owns that decision.
         for (_, stored) in &mut found {
@@ -367,16 +367,46 @@ impl Checkpoints {
                     (manifest.destination.is_none() || protected).then_some(true);
                 tab.source_ref = manifest.destination;
             }
+            // The tab shows its file. The record of discarded work waits for its Save alone.
+            stored.directories.retain(|_, id| !discarded.contains(id));
+        }
+        for id in &discarded {
+            if let Ok(document) = DocumentDirectory::open(&self.store, id) {
+                kept_originals.extend(document.remove().unwrap_or_default());
+            }
         }
         let unsaved = |dir: &str| uncopied.contains(dir) || waiting.unsaved(root, dir);
         let mut claim = plan(found, &unsaved, |shown| {
             let (recovered, kept) = self.unshown_settled(shown, waiting);
-            kept_originals = kept;
+            kept_originals.extend(kept);
             recovered
         });
         claim.kept_originals = kept_originals;
         claim.uncopied = uncopied;
         Ok(claim)
+    }
+
+    /// The documents whose work the reader discarded while a Save was under way. Settles that Save where it
+    /// can: the file the tab names is then the one the Save left.
+    fn settle_discarded(&self, waiting: &Waiting) -> (BTreeSet<String>, Vec<KeptOriginal>) {
+        let mut kept_originals = Vec::new();
+        let dir = self.store.root().join(DOCUMENTS_DIR);
+        let mut discarded = BTreeSet::new();
+        for id in fsio::list(&dir).unwrap_or_default() {
+            if !manifest::is_store_id(&id)
+                || waiting.copies.contains(&id)
+                || !fs::read(dir.join(&id).join(MANIFEST_NAME)).is_ok_and(|bytes| {
+                    manifest::decode_bytes(&bytes).is_ok_and(|m| m.is_discarded())
+                })
+            {
+                continue;
+            }
+            if let Ok(mut document) = DocumentDirectory::open(&self.store, &id) {
+                kept_originals.extend(document.take_kept_originals());
+            }
+            discarded.insert(id);
+        }
+        (discarded, kept_originals)
     }
 
     /// Gives each tab with a result that waits for its copy the document that holds it: one of the store,
@@ -541,7 +571,11 @@ impl Checkpoints {
             };
             let waits = waiting.copies.contains(&id);
             // M18: an open's own copy nobody edited is not offered; `remove_leftovers_but` takes it.
-            if !waits && (!manifest.is_dirty() || manifest.is_unedited_prepared_open()) {
+            if !waits
+                && (!manifest.is_dirty()
+                    || manifest.is_unedited_prepared_open()
+                    || manifest.is_discarded())
+            {
                 continue;
             }
             // Settle an unshown publish receipt (for example an unadopted Save As whose tab was

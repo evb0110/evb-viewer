@@ -421,6 +421,7 @@ mod draft_receipts {
                 doc.settle_draft_receipt(
                     receipt.permit,
                     receipt.wanted,
+                    false,
                     receipt.result,
                     receipt.projection,
                     cx,
@@ -972,6 +973,38 @@ mod draft_receipts {
                 String::from_utf8_lossy(&record().unwrap().0).contains("Typed before settlement")
             );
         }
+    }
+
+    /// The older draft was read back, but it is not what the directory holds now.
+    #[gpui::test]
+    fn an_older_writer_does_not_prove_a_newer_draft(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let deliver = |receipt: Receipt, proven, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    let Receipt {
+                        permit,
+                        wanted,
+                        result,
+                        projection,
+                    } = receipt;
+                    doc.settle_draft_receipt(permit, wanted, proven, result, projection, cx);
+                    doc.unsaved_work_proven()
+                })
+            })
+        };
+        let older = write_receipt(&shared, cx);
+        cx.update(|cx| {
+            shared.update(cx, |doc, _| {
+                doc.drafts.reset();
+            })
+        });
+        let newer = write_receipt(&shared, cx);
+        assert!(!deliver(newer, false, cx), "written, but not read back");
+        assert!(!deliver(older, true, cx));
+        let read_back = write_receipt(&shared, cx);
+        assert!(deliver(read_back, true, cx));
     }
 
     /// The OCR adoption uses the same real store and changes its file revision. Its

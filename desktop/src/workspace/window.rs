@@ -1707,6 +1707,14 @@ impl WorkspaceWindow {
         }
     }
 
+    /// Before the system ends the app: what stands in an open field of any tab becomes an edit or a setting.
+    pub(super) fn keep_typed_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let viewers: Vec<_> = self.tabs.values().cloned().collect();
+        for viewer in viewers {
+            viewer.update(cx, |viewer, cx| viewer.keep_typed_values(window, cx));
+        }
+    }
+
     pub(crate) fn open_updates_dialog(
         &mut self,
         window: &mut Window,
@@ -3510,11 +3518,16 @@ impl WorkspaceWindow {
         }
     }
 
-    fn restore_blocks_close(&self, cx: &App) -> bool {
+    /// Whether a restored tab that is still opening holds the close. A tab that only waits for its
+    /// file has nothing to lose, and that file may never answer. One with recovered work waits, as
+    /// does an update restart, which brings every tab back.
+    fn restore_blocks_close(&self, scope: Scope, cx: &App) -> bool {
         self.restoring.iter().any(|tab| {
-            self.tabs
-                .get(tab)
-                .is_some_and(|viewer| !viewer.read(cx).waiting_for_password())
+            self.tabs.get(tab).is_some_and(|viewer| {
+                let viewer = viewer.read(cx);
+                !viewer.waiting_for_password()
+                    && (scope == Scope::UpdateRestart || viewer.owner().is_some())
+            })
         })
     }
 
@@ -3568,7 +3581,10 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn restart_state(&self, cx: &App) -> crate::viewport::RestartState {
-        if self.restore_blocks_close(cx) || !self.incoming.is_empty() || !self.outgoing.is_empty() {
+        if self.restore_blocks_close(Scope::UpdateRestart, cx)
+            || !self.incoming.is_empty()
+            || !self.outgoing.is_empty()
+        {
             return crate::viewport::RestartState::Busy;
         }
         self.tabs
@@ -3611,6 +3627,12 @@ impl WorkspaceWindow {
                 Some(Scope::Window) if here => viewer.call_off_close(window, cx),
                 Some(Scope::Window | Scope::Tab) | None => {}
             });
+        }
+    }
+
+    pub(super) fn commit_inline_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for viewer in self.tabs.values().cloned().collect::<Vec<_>>() {
+            viewer.update(cx, |viewer, cx| viewer.commit_inline_editors(window, cx));
         }
     }
 
@@ -3733,7 +3755,10 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Decision {
-        if !self.outgoing.is_empty() || !self.incoming.is_empty() || self.restore_blocks_close(cx) {
+        if !self.outgoing.is_empty()
+            || !self.incoming.is_empty()
+            || self.restore_blocks_close(scope, cx)
+        {
             return Decision::Blocked;
         }
         let mut here: HashMap<u64, usize> = HashMap::new();
@@ -3769,6 +3794,10 @@ impl WorkspaceWindow {
 
     pub(super) fn finish_close(&mut self, cx: &mut Context<Self>) {
         self.subscriptions.clear();
+        // A tab still opening goes with its window. The start must not wait for it.
+        for tab in std::mem::take(&mut self.restoring) {
+            session::restored_tab(&tab, false, cx);
+        }
         for (_, viewer) in self.tabs.drain() {
             viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
         }
@@ -4157,11 +4186,23 @@ impl WorkspaceWindow {
     }
 
     /// The window graph as a checkpoint: tabs in layout order, each naming its document's directory.
+    /// Settings, Combine and the Task Manager show nothing to restore: their tabs are left out,
+    /// as if closed, or each start would bring them back as one more Start tab.
     fn capture(&self, cx: &mut Context<Self>) -> Stored {
+        let mut model = self.model.clone();
+        for tab in self.model.tabs() {
+            if self
+                .tabs
+                .get(&tab)
+                .is_some_and(|viewer| viewer.read(cx).is_tool_page())
+            {
+                model.remove(&tab);
+            }
+        }
         let mut directories = BTreeMap::new();
         let mut first_view: HashMap<u64, String> = HashMap::new();
         let mut tabs = Vec::new();
-        for pane in &self.model.panes {
+        for pane in &model.panes {
             for tab in &pane.tabs {
                 let Some(viewer) = self.tabs.get(tab) else {
                     continue;
@@ -4194,11 +4235,10 @@ impl WorkspaceWindow {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis() as i64,
-                active_pane_id: Some(self.model.active_pane.clone()),
-                active_tab_id: self.model.active_tab().cloned(),
-                layout: Some(self.model.layout.clone()),
-                panes: self
-                    .model
+                active_pane_id: Some(model.active_pane.clone()),
+                active_tab_id: model.active_tab().cloned(),
+                layout: Some(model.layout.clone()),
+                panes: model
                     .panes
                     .iter()
                     .map(|pane| PaneState {
@@ -5859,6 +5899,38 @@ mod tests {
                 workspace.restart_state(cx),
                 crate::viewport::RestartState::Busy
             );
+            // Its file may never answer, and the tab has nothing to lose.
+            for (scope, decision) in [
+                (Scope::Window, Decision::Ready),
+                (Scope::Quit, Decision::Ready),
+                (Scope::UpdateRestart, Decision::Blocked),
+            ] {
+                assert_eq!(
+                    workspace.prepare_close(scope, &Confirmations::default(), window, cx),
+                    decision
+                );
+            }
+
+            // Recovered work has not reached its view yet, so the view cannot ask about it.
+            let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+            edits.set_unplaced();
+            let recovered =
+                super::super::document::recovered(path.clone(), edits, Default::default(), cx);
+            assert!(recovered.read(cx).dirty());
+            let seed = Seed::of(TabSeed {
+                path: Some(path.clone()),
+                shared: Some(recovered),
+                ..TabSeed::default()
+            });
+            let unsaved = workspace.add(seed, false, window, cx);
+            workspace.restoring.insert(unsaved.clone());
+            for scope in [Scope::Window, Scope::Quit, Scope::UpdateRestart] {
+                assert_eq!(
+                    workspace.prepare_close(scope, &Confirmations::default(), window, cx),
+                    Decision::Blocked
+                );
+            }
+            workspace.remove_tab(&unsaved, window, cx);
 
             workspace.close_tab("opening", window, cx);
             assert_eq!(

@@ -18,6 +18,11 @@ const OPENED_CONTENT: &str = "evbOpenedContent";
 const TAKEN_CONTENT: &str = "evbTakenContent";
 const TAKING: &str = "evbTaking";
 const OPENED_PAGES: &str = "evbOpenedPages";
+const OPENED_MARKS: &str = "evbOpenedMarks";
+/// The `witness::Seen::lasting` of the destination, from the look that made it the baseline.
+const BASELINE_APPROVAL: &str = "evbBaselineApproval";
+/// The reader gave up the unsaved work in this revision, but an interrupted Save still needs the record.
+const DISCARDED: &str = "evbDiscarded";
 
 #[derive(Clone, Copy)]
 pub enum PreparedOpen {
@@ -227,6 +232,26 @@ impl Manifest {
             })
     }
 
+    /// The same record without the work the reader discarded.
+    pub(super) fn discarding(&self) -> Self {
+        let mut next = Self {
+            drafts: None,
+            ..self.clone()
+        };
+        next.extra.insert(DISCARDED.into(), self.revision_mark());
+        next
+    }
+
+    /// Whether everything unsaved here was discarded. Only an interrupted Save keeps the directory then.
+    /// Later work, also of a version that does not know the mark, has other bytes or drafts.
+    pub fn is_discarded(&self) -> bool {
+        self.drafts.is_none() && self.extra.get(DISCARDED) == Some(&self.revision_mark())
+    }
+
+    fn revision_mark(&self) -> Value {
+        self.current.as_ref().map_or(1, |current| current.id).into()
+    }
+
     fn is_unchanged_baseline_copy(&self, revision: &Revision) -> bool {
         revision.id == 1
             && revision.foreign.is_none()
@@ -234,12 +259,20 @@ impl Manifest {
             && witness::same(revision.witness.as_deref(), self.baseline.as_deref())
     }
 
-    /// Describes the opened version for a directory that could not keep a copy of it: its content, and a
-    /// fingerprint of its pages.
-    pub(super) fn describe_opened(&mut self, content: &str, pages: Option<&str>) {
+    /// Describes the opened version for a directory that could not keep a copy of it: its content, a
+    /// fingerprint of its pages, and a mark of what each page paints.
+    pub(super) fn describe_opened(
+        &mut self,
+        content: &str,
+        pages: Option<&str>,
+        marks: Option<&str>,
+    ) {
         self.extra.insert(OPENED_CONTENT.into(), content.into());
         if let Some(pages) = pages {
             self.extra.insert(OPENED_PAGES.into(), pages.into());
+        }
+        if let Some(marks) = marks {
+            self.extra.insert(OPENED_MARKS.into(), marks.into());
         }
     }
 
@@ -247,6 +280,7 @@ impl Manifest {
     pub(super) fn forget_opened(&mut self) {
         self.extra.remove(OPENED_CONTENT);
         self.extra.remove(OPENED_PAGES);
+        self.extra.remove(OPENED_MARKS);
     }
 
     pub fn opened_content(&self) -> Option<&str> {
@@ -255,6 +289,26 @@ impl Manifest {
 
     pub fn opened_pages(&self) -> Option<&str> {
         self.extra.get(OPENED_PAGES)?.as_str()
+    }
+
+    pub fn opened_marks(&self) -> Option<&str> {
+        self.extra.get(OPENED_MARKS)?.as_str()
+    }
+
+    /// Notes the `witness::Seen::lasting` of the look that made the destination the baseline.
+    pub(super) fn note_approval(&mut self, approval: Option<String>) {
+        match approval {
+            Some(approval) => self.extra.insert(BASELINE_APPROVAL.into(), approval.into()),
+            None => self.extra.remove(BASELINE_APPROVAL),
+        };
+    }
+
+    /// That note, while it is one of the present baseline. A Save names another one without a note: its new
+    /// file changed a moment ago.
+    pub(super) fn baseline_approval(&self) -> Option<&str> {
+        let approval = self.extra.get(BASELINE_APPROVAL)?.as_str()?;
+        witness::same(witness::approved_fact(approval), self.baseline.as_deref())
+            .then_some(approval)
     }
 
     /// Record why the working copy was made before its first revision can be recovered.

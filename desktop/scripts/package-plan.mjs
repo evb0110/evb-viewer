@@ -8,7 +8,8 @@ import * as v from 'valibot';
 import { stringify } from 'yaml';
 import { isPrivateDrillVersion, isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
 import { compareNumericVersions, extractRequiredGlibcVersions } from '../../scripts/release/assert-linux-glibc-baseline.mjs';
-import { nativeInstallerNames, windowsFloor } from '../../scripts/release/nativeArtifacts.ts';
+import { windowsFloor } from '../../scripts/release/desktopReleaseFiles.mjs';
+import { nativeInstallerNames } from '../../scripts/release/nativeArtifacts.ts';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
 
 const buildInfo = v.strictObject({
@@ -82,7 +83,7 @@ export function packagePlan({ identity = 'next', version, unsigned = false, dril
             throw new Error('EVB Viewer requires a numeric version');
         }
         if (isPrivateDrillVersion(version) !== drill) {
-            throw new Error('Versions 0.1.60000 to 0.1.65535 are for private feed drills only');
+            throw new Error('Versions 999.0.1 to 999.0.65535 are for private feed drills only');
         }
         if (!unsigned) {
             requireSigningRunner(env, mac ? 'macOS' : windows ? 'Windows' : 'Linux', identity, version);
