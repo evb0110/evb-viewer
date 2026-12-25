@@ -1,5 +1,5 @@
 use crate::{
-    protocol::{ImageOptions, ImageReport},
+    protocol::{ImageOptions, ImageReport, LostText},
     Result,
 };
 use evb_native_support::job::Host;
@@ -103,14 +103,14 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
         }
         return result.map(|page_count| ImageReport {
             page_count,
-            source_text_not_preserved: None,
+            source_text_lost: None,
         });
     }
     // Keep a run of images together, so a mixed book is assembled once. A made part waits in
     // the job's scratch, which goes with the job, rather than in memory.
     let mut parts = Vec::new();
     let mut at = 0;
-    let mut source_text_not_preserved = false;
+    let mut source_text_lost = Vec::new();
     while at < names.len() {
         let name = format!("part-{}", parts.len());
         if is_document(&names[at]) && !is_djvu(&names[at]) {
@@ -120,9 +120,15 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
             continue;
         }
         if is_djvu(&names[at]) {
-            source_text_not_preserved |= evb_djvu::convert_part(host, at, &name, |_, _| {
+            let pages = evb_djvu::convert_part(host, at, &name, crate::djvu_text::draw, |_, _| {
                 host.progress(at as u32, names.len() as u32).is_ok()
             })?;
+            if !pages.is_empty() {
+                source_text_lost.push(LostText {
+                    input: at as u32,
+                    pages,
+                });
+            }
             at += 1;
             host.progress(at as u32, names.len() as u32)?;
         } else {
@@ -151,8 +157,8 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
     output.flush()?;
     Ok(ImageReport {
         page_count: page_count as usize,
-        source_text_not_preserved: (options.report_source_text == Some(true)
-            && source_text_not_preserved)
-            .then_some(true),
+        source_text_lost: (options.report_source_text == Some(true)
+            && !source_text_lost.is_empty())
+        .then_some(source_text_lost),
     })
 }
