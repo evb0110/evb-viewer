@@ -306,7 +306,7 @@ fn a_change_after_chooser_acceptance_or_an_alias_of_the_source_is_never_overwrit
 #[test]
 fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
     let b = Batch::new();
-    let (journal, mut files) = b.prepare();
+    let (journal, files) = b.prepare();
     fail_second();
     let target = files[0].target.clone();
     testing::on("export-installed", move || {
@@ -315,7 +315,7 @@ fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
         fs::rename(replacement, &target)
     });
     let result = promote(
-        &mut files,
+        &files,
         journal.path(),
         CancelUntil::CommitRecord,
         &|| Ok(()),
@@ -340,13 +340,13 @@ fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
 #[test]
 fn a_failed_restore_keeps_the_old_bytes_until_the_next_owner_can_recover() {
     let b = Batch::new();
-    let (journal, mut files) = b.prepare();
+    let (journal, files) = b.prepare();
     fail_second();
     testing::on("export-restore", || {
         Err(io::Error::other("restore refused"))
     });
     let result = promote(
-        &mut files,
+        &files,
         journal.path(),
         CancelUntil::CommitRecord,
         &|| Ok(()),
@@ -378,10 +378,10 @@ fn a_failed_restore_keeps_the_old_bytes_until_the_next_owner_can_recover() {
 fn recovery_undoes_only_uncommitted_batches_and_refuses_a_foreign_temp() {
     for committed in [false, true] {
         let b = Batch::new();
-        let (journal, mut files) = b.prepare();
+        let (journal, files) = b.prepare();
         if committed {
             promote(
-                &mut files,
+                &files,
                 journal.path(),
                 CancelUntil::CommitRecord,
                 &|| Ok(()),
@@ -451,7 +451,7 @@ fn interrupted_batch() {
         record(journal.path(), &files).unwrap();
         testing::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
         promote(
-            &mut files,
+            &files,
             journal.path(),
             CancelUntil::CommitRecord,
             &|| Ok(()),
@@ -524,7 +524,6 @@ fn interrupted_batch() {
 /// Another program changes the approved file while the export is made, and puts its size and time back.
 #[test]
 fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
-    use std::io::{Seek, SeekFrom};
     for (crash, has_change_time) in [(false, true), (true, true), (false, false), (true, false)] {
         let b = Batch::new();
         let path = b.path("book.docx");
@@ -536,15 +535,7 @@ fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
         let change = || {
             // The system's clock for the last change moves in steps of some milliseconds.
             std::thread::sleep(std::time::Duration::from_millis(50));
-            let fact = witness::path_fact(&path)?;
-            let mut file = OpenOptions::new().write(true).open(&path)?;
-            let modified = file.metadata()?.modified()?;
-            file.seek(SeekFrom::Start(0))?;
-            file.write_all(b"other's!")?;
-            file.set_modified(modified)?;
-            drop(file);
-            assert_eq!(witness::path_fact(&path)?, fact);
-            io::Result::Ok(())
+            change_unseen(&path, b"other's!")
         };
         let copy = b.path("book (original).docx");
         if crash {
@@ -552,14 +543,9 @@ fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
             let journal = OwnedScratch::create(&b.store.join("export-recovery")).unwrap();
             let mut files = [Entry::reserve(chosen).unwrap()];
             files[0].write(|file| file.write_all(b"complete")).unwrap();
+            record(journal.path(), &files).unwrap();
             change().unwrap();
-            promote(
-                &mut files,
-                journal.path(),
-                CancelUntil::Replacement,
-                &|| Ok(()),
-            )
-            .unwrap();
+            promote(&files, journal.path(), CancelUntil::Replacement, &|| Ok(())).unwrap();
             let read: Vec<Entry> =
                 serde_json::from_slice(&fs::read(journal.path().join(PLAN)).unwrap()).unwrap();
             let mut kept = Vec::new();
@@ -588,36 +574,63 @@ fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
     }
 }
 
-/// FAT tells no change time, and under Windows a move there gives a file another id. The content decides then.
+/// Writes over the file at `path` and puts its size and time back.
+fn change_unseen(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let fact = witness::path_fact(path)?;
+    let mut file = OpenOptions::new().write(true).open(path)?;
+    let modified = file.metadata()?.modified()?;
+    file.write_all(bytes)?;
+    file.set_modified(modified)?;
+    drop(file);
+    assert_eq!(witness::path_fact(path)?, fact);
+    Ok(())
+}
+
+/// The replacement gives both files another id. With `changes`, the replaced one also gets other bytes.
+fn renumber_on_replace(folder: &Path, changes: bool) {
+    testing::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
+    let folder = folder.to_owned();
+    testing::on("s4-displaced", move || {
+        for entry in fs::read_dir(&folder)? {
+            let hidden = entry?.path();
+            if hidden.extension().is_none_or(|kind| kind != "tmp") {
+                continue;
+            }
+            let modified = fs::metadata(&hidden)?.modified()?;
+            let mut bytes = fs::read(&hidden)?;
+            if changes && bytes == b"approved" {
+                bytes = b"other's!".into();
+            }
+            let next = hidden.with_extension("next");
+            fs::write(&next, bytes)?;
+            let file = OpenOptions::new().write(true).open(&next)?;
+            file.set_modified(modified)?;
+            drop(file);
+            fs::rename(next, hidden)?;
+        }
+        Ok(())
+    });
+}
+
+/// On FAT under Windows and on some shares a move gives a file another id. The content decides then.
 #[test]
 fn a_move_that_gives_another_id_is_no_change_of_the_file() {
-    for (renumbers, changes) in [(false, false), (true, false), (true, true)] {
+    for (has_change_time, renumbers, changes) in [
+        (false, false, false),
+        (false, true, false),
+        (false, true, true),
+        (true, true, false),
+        (true, true, true),
+    ] {
         let b = Batch::new();
         let path = b.path("book.docx");
         fs::write(&path, b"approved").unwrap();
-        testing::on("change-time", || Err(io::Error::other(drill::Forced)));
-        testing::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
-        let folder = path.parent().unwrap().to_owned();
-        testing::on("s4-displaced", move || {
-            for entry in fs::read_dir(&folder)? {
-                let hidden = entry?.path();
-                if !renumbers || hidden.extension().is_none_or(|kind| kind != "tmp") {
-                    continue;
-                }
-                let modified = fs::metadata(&hidden)?.modified()?;
-                let mut bytes = fs::read(&hidden)?;
-                if changes && bytes == b"approved" {
-                    bytes = b"other's!".into();
-                }
-                let next = hidden.with_extension("next");
-                fs::write(&next, bytes)?;
-                let file = OpenOptions::new().write(true).open(&next)?;
-                file.set_modified(modified)?;
-                drop(file);
-                fs::rename(next, hidden)?;
-            }
-            Ok(())
-        });
+        if !has_change_time {
+            testing::on("change-time", || Err(io::Error::other(drill::Forced)));
+        }
+        if renumbers {
+            renumber_on_replace(path.parent().unwrap(), changes);
+        }
         let result = b
             .select("book.docx")
             .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
@@ -632,4 +645,93 @@ fn a_move_that_gives_another_id_is_no_change_of_the_file() {
             assert!(!copy.exists());
         }
     }
+}
+
+/// The process ends at each point of an export that gave its files another id. The next start settles it.
+#[test]
+fn an_interrupted_export_with_another_id_is_settled_at_the_next_start() {
+    for stop in ["export-installed", "export-committed"] {
+        let b = Batch::new();
+        let path = b.path("book.docx");
+        fs::write(&path, b"approved").unwrap();
+        let journal = OwnedScratch::create(&b.store.join("export-recovery")).unwrap();
+        let mut files = [Entry::reserve(b.select("book.docx")).unwrap()];
+        files[0].write(|file| file.write_all(b"complete")).unwrap();
+        record(journal.path(), &files).unwrap();
+        renumber_on_replace(path.parent().unwrap(), false);
+        testing::on(stop, || Err(io::Error::other("the end")));
+        let until = CancelUntil::Replacement;
+        assert!(promote(&files, journal.path(), until, &|| Ok(())).is_err());
+        testing::clear();
+        let abandoned = journal.path().with_file_name("evb-job-abandoned");
+        fs::create_dir(&abandoned).unwrap();
+        File::create_new(abandoned.join(scratch::OWNER_FILE)).unwrap();
+        for name in [PLAN, COMMIT] {
+            if journal.path().join(name).exists() {
+                fs::copy(journal.path().join(name), abandoned.join(name)).unwrap();
+            }
+        }
+        drop(journal);
+        assert!(recover(&b.store).unwrap().is_empty(), "{stop}");
+        assert!(!abandoned.exists());
+        let expected: &[u8] = if stop == "export-committed" {
+            b"complete"
+        } else {
+            b"approved"
+        };
+        assert_eq!(fs::read(&path).unwrap(), expected, "{stop}");
+        // The file, the store and the spool.
+        assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 3, "{stop}");
+    }
+}
+
+/// Another program writes over the first export before the batch fails, and puts its size and time back.
+#[test]
+fn an_export_changed_without_a_trace_survives_the_rollback() {
+    for has_change_time in [true, false] {
+        let b = Batch::new();
+        let (journal, files) = b.prepare();
+        if !has_change_time {
+            testing::on("change-time", || Err(io::Error::other(drill::Forced)));
+        }
+        fail_second();
+        let target = files[0].target.clone();
+        testing::on("export-installed", move || change_unseen(&target, b"other"));
+        let until = CancelUntil::CommitRecord;
+        let result = promote(&files, journal.path(), until, &|| Ok(()));
+        let Err(Failure::Kept(_, kept)) = finish(&files, journal.path(), result) else {
+            panic!("the reader was not told")
+        };
+        assert_eq!(fs::read(b.path("one.png")).unwrap(), b"other");
+        assert_eq!(kept[0].copy, b.path("one (original).png"));
+        assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
+        assert_eq!(fs::read(b.path("two.png")).unwrap(), b"old two.png");
+    }
+}
+
+/// Another program writes into the replaced file before it is removed.
+#[test]
+fn a_replaced_file_changed_before_its_removal_is_kept() {
+    let b = Batch::new();
+    let path = b.path("book.docx");
+    fs::write(&path, b"approved").unwrap();
+    let folder = path.parent().unwrap().to_owned();
+    testing::on("export-committed", move || {
+        for entry in fs::read_dir(&folder)? {
+            let hidden = entry?.path();
+            if hidden.extension().is_some_and(|kind| kind == "tmp") {
+                change_unseen(&hidden, b"other's!")?;
+            }
+        }
+        Ok(())
+    });
+    let result = b
+        .select("book.docx")
+        .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+    assert!(matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported));
+    assert_eq!(fs::read(&path).unwrap(), b"complete");
+    assert_eq!(
+        fs::read(b.path("book (original).docx")).unwrap(),
+        b"other's!"
+    );
 }

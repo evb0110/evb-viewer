@@ -279,16 +279,22 @@ pub fn choice(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
-/// `approved`, or where that proves nothing, the content of the file while its metadata is still the approved
-/// one. What cannot be read stays an approval that matches no file.
-pub fn complete_approval(path: &Path, approved: String) -> String {
-    let Some(fact) = approved_fact(&approved).filter(|_| !tells_last_change(&approved)) else {
-        return approved;
+/// The content of the file a reader approved by `approval`; `None` where it is another one by now, or changes
+/// while it is read. Reads the whole file.
+pub fn approved_content(path: &Path, approved: &str) -> io::Result<Option<String>> {
+    let mut file = File::open(path)?;
+    let found = approval_of_file(&file)?;
+    let is_approved = if tells_last_change(approved) {
+        proves_unchanged(&found, approved)
+    } else {
+        approved_fact(&found) == approved_fact(approved)
     };
-    match file_witness(path, true) {
-        Ok(Some(found)) if found.split(' ').next() == Some(fact) => found,
-        _ => approved,
+    if !is_approved {
+        return Ok(None);
     }
+    let length = file.metadata()?.len();
+    let content = content_of_file(&mut file, length)?;
+    Ok((approval_of_file(&file)? == found).then_some(content))
 }
 
 #[cfg(not(windows))]

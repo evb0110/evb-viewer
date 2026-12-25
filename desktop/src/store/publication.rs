@@ -39,7 +39,8 @@ pub struct Installed {
     /// The metadata fact of the staged copy.
     staged: String,
     stamp: replace::Stamp,
-    /// The approval of the file when its content was last compared and equal.
+    /// The approval of the file when its content was last compared and equal. Where it tells no last change, it
+    /// proves nothing later, and the content is compared each time.
     compared: Option<String>,
 }
 
@@ -50,10 +51,14 @@ impl Installed {
     pub fn witness(&mut self) -> Option<String> {
         let found = witness::approval(&self.destination).ok().flatten()?;
         let fact = witness::approved_fact(&found)?;
+        let is_compared = self
+            .compared
+            .as_deref()
+            .is_some_and(|compared| witness::proves_unchanged(compared, &found));
         let is_known = if fact == self.staged {
-            self.stamp.proves(&found) || self.compared.as_ref() == Some(&found)
+            self.stamp.proves(&found) || is_compared
         } else if witness::renumbered(Some(fact), Some(&self.staged)) {
-            self.compared.as_ref() == Some(&found)
+            is_compared
         } else {
             return None;
         };

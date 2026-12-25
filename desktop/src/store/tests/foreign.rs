@@ -276,6 +276,7 @@ fn a_change_between_the_replacement_and_the_acknowledgement_is_no_save() {
         ("s4-replaced", false, true),
         ("s4-replaced", true, false),
         ("s5-before-acknowledge", true, true),
+        ("s5-before-acknowledge", true, false),
     ] {
         let case = format!("{point}, {exchange}, {has_change_time}");
         let fixture = Fixture::new("unseen-after");

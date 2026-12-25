@@ -1,6 +1,8 @@
 //! A batch is recoverable, not atomic across files. Before the first promotion, record the
 //! identities of all staged files and any originals. An interrupted batch rolls back in reverse
-//! order. After the commit record, only cleanup remains. Never claim a later writer's bytes.
+//! order. After the commit record, only cleanup remains. Never claim a later writer's bytes: a file is
+//! removed only when it holds the recorded content. Size and time can survive a change, and a move can give
+//! a file another id on FAT and some shares.
 use crate::{
     jobs::scratch::{self, OwnedScratch},
     store::{drill, fsio, guard, lease, publication, replace, witness},
@@ -205,7 +207,7 @@ impl Destination {
                 stage(entry, i)?;
             }
             record(journal.path(), &files)?;
-            promote(&mut files, journal.path(), cancel_until, check)
+            promote(&files, journal.path(), cancel_until, check)
         })();
         let result = finish(&files, journal.path(), result);
         if matches!(result, Err(Failure::Recovery(..))) {
@@ -236,16 +238,24 @@ struct Entry {
     device: u64,
     inode: u64,
     staged: Option<String>,
-    /// The `witness::approval` behind `before`, or on a volume where that proves nothing, its content.
-    #[serde(skip)]
+    /// The content of the staged file.
+    exported: Option<String>,
+    /// The content of the file the export may replace. `None` where it could not be read as approved.
     approved: Option<String>,
 }
 
+/// Whether a file with the fact `found` can be the one with the fact `fact` after a move.
+fn is_moved(found: Option<&str>, fact: Option<&str>) -> bool {
+    found == fact || witness::renumbered(found, fact)
+}
+
 /// Reads the whole file. One that cannot be read holds something else.
-fn holds(path: &Path, content: &str) -> bool {
-    fs::metadata(path)
-        .and_then(|found| witness::content_of_path(path, found.len()))
-        .is_ok_and(|found| found == content)
+fn holds(path: &Path, content: Option<&str>) -> bool {
+    content.is_some_and(|content| {
+        fs::metadata(path)
+            .and_then(|found| witness::content_of_path(path, found.len()))
+            .is_ok_and(|found| found == content)
+    })
 }
 
 fn record(folder: &Path, files: &[Entry]) -> io::Result<()> {
@@ -266,15 +276,18 @@ impl Entry {
         Ok(Self {
             before: before.map(str::to_owned),
             // Here, before the export is made, as this can read the whole file.
-            approved: target
-                .before
-                .map(|approved| witness::complete_approval(&target.path, approved)),
+            approved: target.before.as_deref().and_then(|approved| {
+                witness::approved_content(&target.path, approved)
+                    .ok()
+                    .flatten()
+            }),
             target: target.path,
             temp,
             backup,
             device: stat.dev,
             inode: stat.ino,
             staged: None,
+            exported: None,
         })
     }
 
@@ -285,6 +298,13 @@ impl Entry {
                 .staged
                 .as_ref()
                 .is_none_or(|value| *value == stat.fact())
+    }
+
+    /// Whether the file at `path` is the staged one, also after a move.
+    fn is_export(&self, path: &Path) -> io::Result<bool> {
+        let found = witness::path_fact(path)?;
+        Ok(is_moved(found.as_deref(), self.staged.as_deref())
+            && holds(path, self.exported.as_deref()))
     }
 
     fn stage(
@@ -322,18 +342,11 @@ impl Entry {
             return Err(replace::changed());
         }
         self.staged = Some(staged.fact());
+        self.exported = Some(witness::content_of_path(&self.temp, staged.size)?);
         Ok(())
     }
 
-    /// Answers whether the file it replaced was still the approved one. Another program can change it and put its
-    /// size and time back, which only its last change of any kind tells.
-    fn install(&mut self) -> io::Result<bool> {
-        let mut is_approved = true;
-        // Where no change time is told, a move can also give a file another id. Its bytes then say which it is.
-        let exported = match witness::choice(&self.temp)? {
-            Some(version) => witness::content_fact(&version).map(str::to_owned),
-            None => None,
-        };
+    fn install(&self) -> io::Result<()> {
         let current = || {
             fsio::assert_no_symlink(&self.target)?;
             fsio::assert_no_symlink(&self.temp)?;
@@ -352,9 +365,7 @@ impl Entry {
                 replace::Target::BackUp(&self.backup),
                 &mut || {
                     current()?;
-                    publication::assert_writable(&self.target)?;
-                    is_approved = witness::is_approved(&self.target, self.approved.as_deref())?;
-                    Ok(())
+                    publication::assert_writable(&self.target)
                 },
             )?;
         } else {
@@ -362,27 +373,12 @@ impl Entry {
             fsio::move_to_missing(&self.temp, &self.target, false)?;
             fsio::sync_parent(&self.target);
         }
-        let target = witness::path_fact(&self.target)?;
-        if target != self.staged {
-            if !witness::renumbered(target.as_deref(), self.staged.as_deref())
-                || exported.is_none_or(|content| !holds(&self.target, &content))
-            {
+        for (path, fact) in [(&self.target, &self.staged), (&self.backup, &self.before)] {
+            if !is_moved(witness::path_fact(path)?.as_deref(), fact.as_deref()) {
                 return Err(replace::changed());
             }
-            self.staged = target;
         }
-        let before = witness::path_fact(&self.backup)?;
-        if before != self.before {
-            if !witness::renumbered(before.as_deref(), self.before.as_deref()) {
-                return Err(replace::changed());
-            }
-            self.before = before;
-            is_approved = false;
-        }
-        if let Some(content) = self.approved.as_deref().and_then(witness::content_fact) {
-            is_approved = holds(&self.backup, content);
-        }
-        Ok(is_approved)
+        Ok(())
     }
 
     fn settle(&self, committed: bool, kept: &mut Vec<Kept>) -> io::Result<()> {
@@ -391,13 +387,15 @@ impl Entry {
         }
         // A crash during exchange can leave the displaced original at the staging name.
         if let Some(stat) = witness::path_stat(&self.temp)? {
-            if self.owns(&stat) || fsio::same_file(&self.temp, &self.backup) {
+            if self.owns(&stat)
+                || fsio::same_file(&self.temp, &self.backup)
+                || self.is_export(&self.temp)?
+            {
                 fs::remove_file(&self.temp)?;
             } else if self.staged.is_some()
                 && self.before.is_some()
                 && !self.backup.try_exists()?
-                && (self.before.as_ref() == Some(&stat.fact())
-                    || witness::path_fact(&self.target)? == self.staged)
+                && (self.before.as_ref() == Some(&stat.fact()) || self.is_export(&self.target)?)
             {
                 fsio::move_to_missing(&self.temp, &self.backup, false)?;
             } else {
@@ -407,19 +405,19 @@ impl Entry {
         if self.staged.is_none() {
             return Ok(());
         }
-        let installed = witness::path_fact(&self.target)? == self.staged;
+        let installed = self.is_export(&self.target)?;
         if !committed && installed {
             // Verify again after taking the name away, so even a replacement racing this
             // rollback survives. An intervening writer keeps the destination.
             fsio::move_to_missing(&self.target, &self.temp, false)?;
-            if witness::path_fact(&self.temp)? == self.staged {
+            if self.is_export(&self.temp)? {
                 fs::remove_file(&self.temp)?;
             } else {
                 restore(&self.temp, &self.target, false, kept)?;
             }
         }
-        if let Some(old) = witness::path_fact(&self.backup)? {
-            if committed && installed && Some(&old) == self.before.as_ref() {
+        if self.backup.try_exists()? {
+            if committed && installed && holds(&self.backup, self.approved.as_deref()) {
                 fs::remove_file(&self.backup)?;
             } else {
                 drill::point("export-restore")?;
@@ -448,25 +446,16 @@ fn restore(path: &Path, target: &Path, exported: bool, kept: &mut Vec<Kept>) -> 
 }
 
 fn promote(
-    files: &mut [Entry],
+    files: &[Entry],
     folder: &Path,
     cancel_until: CancelUntil,
     check: &dyn Fn() -> io::Result<()>,
 ) -> io::Result<()> {
-    let mut is_recorded = true;
-    for entry in &mut *files {
+    for entry in files {
         drill::point("export-promote")?;
         check()?;
-        let facts = (entry.staged.clone(), entry.before.clone());
-        if !entry.install()? {
-            // No file has this fact, so the replaced one stays beside the export, also after a crash.
-            entry.before = entry.before.take().map(|fact| fact + " changed");
-        }
-        is_recorded &= facts == (entry.staged.clone(), entry.before.clone());
+        entry.install()?;
         drill::point("export-installed")?;
-    }
-    if !is_recorded {
-        record(folder, files)?;
     }
     // A streamed document is committed to its single replacement once it starts.
     // A batch can still be cancelled while the individual files are being installed.
