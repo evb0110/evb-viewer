@@ -198,7 +198,9 @@ fn read_list(path: &Path, set_aside: bool) -> (Option<Value>, bool) {
         Err(error) => error,
     };
     stderr_line!("evb-viewer-next: cannot read recent files list: {error}");
+    // Only the content can be damaged. An error of the system, whatever its kind, says nothing about it.
     let aside = set_aside
+        && error.raw_os_error().is_none()
         && error.kind() == io::ErrorKind::InvalidInput
         && crate::shell::settings::quarantine_corrupt_file(path)
             .inspect_err(|error| stderr_line!("evb-viewer-next: cannot set it aside: {error}"))
@@ -1154,6 +1156,85 @@ pub(super) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_cut_while_an_older_file_is_opened_keeps_every_entry_and_its_position() {
+        for index in SHARED_LIMIT..20 {
+            for blocked in [FILE, OLDER_FILE] {
+                let dir = tempfile::tempdir().unwrap();
+                let name = format!("old {index}.pdf");
+                let book = dir.path().join(&name);
+                fs::write(&book, b"bytes").unwrap();
+                let mut recent = stored(dir.path(), 20);
+                assert!(recent.remember(&book, view(index)).unwrap());
+                let file = dir.path().join(blocked);
+                let away = dir.path().join("away.json");
+                fs::rename(&file, &away).unwrap();
+                fs::create_dir(&file).unwrap();
+                fs::write(file.join("inside"), b"").unwrap();
+                assert!(recent.opened(&book).is_err());
+                fs::remove_dir_all(&file).unwrap();
+                fs::rename(&away, &file).unwrap();
+                let mut back = Recent::load(Some(dir.path()), true).unwrap();
+                for opened in [false, true] {
+                    if opened {
+                        back.opened(&book).unwrap();
+                        assert_eq!(names(&back)[0], name);
+                        back = Recent::load(Some(dir.path()), true).unwrap();
+                    }
+                    assert_eq!(back.entries().len(), 20, "{index} {blocked}");
+                    let left = Recent::view(back.entries(), &book).unwrap();
+                    assert_eq!(left.current_page, index, "{index} {blocked}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_older_list_that_cannot_be_read_is_never_replaced_or_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        stored(dir.path(), 14);
+        let older = dir.path().join(OLDER_FILE);
+        let shared = dir.path().join(FILE);
+        let before = [fs::read(&older).unwrap(), fs::read(&shared).unwrap()];
+        let book = dir.path().join("book.pdf");
+        fs::write(&book, b"bytes").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&older, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::read(&older).is_ok() {
+                return; // Root reads it all the same.
+            }
+        }
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            let mut options = fs::OpenOptions::new();
+            options.read(true).share_mode(0).open(&older).unwrap()
+        };
+        let mut blocked = Recent::load(Some(dir.path()), true).unwrap();
+        assert!(blocked.load_failed());
+        assert!(blocked.opened(&book).is_err());
+        assert!(blocked.clear().is_err());
+        assert!(blocked.reload().is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&older, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        #[cfg(windows)]
+        drop(held);
+        assert_eq!(
+            [fs::read(&older).unwrap(), fs::read(&shared).unwrap()],
+            before
+        );
+        blocked.reload().unwrap();
+        assert_eq!(blocked.entries().len(), 14);
+        assert!(blocked.opened(&book).unwrap());
+        let back = Recent::load(Some(dir.path()), true).unwrap();
+        assert_eq!(back.entries().len(), 15);
     }
 
     #[test]
