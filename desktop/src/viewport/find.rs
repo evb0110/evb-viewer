@@ -501,6 +501,7 @@ pub(super) mod tests {
                 answer(view, cx);
                 view.step_match(true, cx);
                 assert_eq!(view.current_mark_json()["ordinal"], 501);
+                view.jump(4);
             });
             shared.update(cx, |doc, cx| {
                 let requests = doc.search.observe_requests(&revision);
@@ -519,6 +520,11 @@ pub(super) mod tests {
                 assert_eq!(found.offset, Offset::At(500));
                 answer(view, cx);
                 assert_eq!(view.current_mark_json()["ordinal"], 501);
+                assert_eq!(view.page, 4, "a changed document must not move the page");
+                view.step_match(false, cx);
+                assert_eq!(view.current_mark_json()["ordinal"], 500);
+                assert_eq!(view.page, 1);
+                view.step_match(true, cx);
             });
             assert_eq!(a.read(cx).found().unwrap().query.text, " Row ");
             // The reader moved on to another page, and the tab went to sleep in the background.
@@ -1021,6 +1027,8 @@ pub(super) struct Found {
     started: Instant,
     /// The current match still has to be scrolled into view.
     reveal: bool,
+    /// The document was read anew: its results come back without moving the page on screen.
+    pub(super) quiet: bool,
     /// The shown results are provisional matches of this generation.
     provisional: bool,
     /// Pages whose matches are folded away; every other page is open.
@@ -1360,6 +1368,7 @@ impl Viewer {
             error,
             started: Instant::now(),
             reveal: false,
+            quiet: false,
             provisional: false,
             folded: Default::default(),
             header: None,
@@ -1454,6 +1463,8 @@ impl Viewer {
                     found.provisional && found.want == Want::First && i < found.results.len()
                 });
                 found.provisional = provisional;
+                let quiet = found.quiet;
+                found.quiet &= provisional;
                 let current = match found.want {
                     Want::First => (!found.results.is_empty()).then_some(0),
                     Want::Last => found.results.len().checked_sub(1),
@@ -1480,8 +1491,12 @@ impl Viewer {
                     "ms": elapsed.as_secs_f64() * 1000.0,
                     "sinceQueryMs": found.started.elapsed().as_secs_f64() * 1000.0});
                 self.record(line);
-                if let Some(index) = current {
-                    self.select_match(index, cx);
+                if !quiet {
+                    if let Some(index) = current {
+                        self.select_match(index, cx);
+                    }
+                } else if let Some(found) = self.found_mut() {
+                    found.current = current.or(found.current);
                 }
             }
             _ => {}
@@ -1502,6 +1517,7 @@ impl Viewer {
         let ordinal = hit.match_index;
         found.current = Some(index);
         found.reveal = true;
+        found.quiet = false;
         found.header = None;
         found.folded.remove(&hit_page);
         self.wheel.fence();
@@ -1583,6 +1599,7 @@ impl Viewer {
             error: None,
             started: Instant::now(),
             reveal: false,
+            quiet: false,
             provisional: false,
             folded: Default::default(),
             header: None,

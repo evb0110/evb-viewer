@@ -1619,6 +1619,9 @@ impl Viewer {
                         "pageSelection": viewer.rail.selection.pages.iter().collect::<Vec<_>>()}));
                     if let Some((query, ordinal)) = rerun {
                         viewer.search_from(query, ordinal, cx);
+                        if let Some(found) = viewer.found_mut() {
+                            found.quiet = ordinal.is_some();
+                        }
                     }
                     // A change made while this one was read: read it too.
                     if viewer
