@@ -18,6 +18,7 @@ use crate::{
             Change, DocumentDirectory, DraftsAfter, Init, Mutation, MutationResult, Name, Source,
         },
         manifest::PreparedOpen,
+        witness,
     },
 };
 use serde_json::{Value, json};
@@ -114,6 +115,7 @@ impl PilotEdit {
         store: &Store,
         password: Option<&Secret>,
     ) -> Result<Unlock, Error> {
+        let version = witness::path_fact(source)?;
         let scratch = Scratch::create()?;
         let mut options = json!({"operation": "decryptFile"});
         if let Some(password) = password.filter(|password| !password.is_empty()) {
@@ -136,7 +138,8 @@ impl PilotEdit {
         match (data["outcome"].as_str(), result.output) {
             (Some("opened"), _) => Ok(Unlock::Plain),
             (Some("rewritten"), Some(output)) => {
-                let edits = Self::from_prepared(source, store, &output, PreparedOpen::Decrypted)?;
+                let edits =
+                    Self::from_prepared(source, version, store, &output, PreparedOpen::Decrypted)?;
                 Ok(Unlock::Opened(Box::new(edits)))
             }
             _ => Err(Error::new("protocol", "Malformed decrypt report")),
@@ -146,18 +149,20 @@ impl PilotEdit {
     /// `normalizePdfAppendBase` at open: the PDF at `source`, whose cross-reference table is damaged,
     /// as its repaired copy in a new store directory. On a worker.
     pub fn repair_open(source: &Path, store: &Store) -> Result<Self, Error> {
+        let version = witness::path_fact(source)?;
         let repaired = repaired_copy(source, None, &|| false)?;
         let kind = if repaired.pages_missing {
             PreparedOpen::Incomplete
         } else {
             PreparedOpen::Repaired
         };
-        Self::from_prepared(source, store, &repaired.path, kind)
+        Self::from_prepared(source, version, store, &repaired.path, kind)
     }
 
-    /// A document whose working revision is the open's own copy at `prepared` of `source`.
+    /// A document whose working revision is the open's own copy at `prepared` of `version` of `source`.
     fn from_prepared(
         source: &Path,
+        version: Option<String>,
         store: &Store,
         prepared: &Path,
         kind: PreparedOpen,
@@ -169,6 +174,17 @@ impl PilotEdit {
         let mut directory =
             DocumentDirectory::create(store, Name::File(&name), None, Init::Prepared(source, kind))
                 .map_err(store_error)?;
+        // Another program can replace the file while the engine reads it. A Save would then take the
+        // new one for the version this copy is of. Another file id is another version here, whatever its
+        // size and time.
+        let baseline = directory.snapshot().baseline.clone().unwrap_or_default();
+        if !witness::same(version.as_deref(), Some(&baseline)) {
+            let _ = directory.remove();
+            return Err(Error::new(
+                "revision",
+                "The file changed while it was being opened.",
+            ));
+        }
         let committed = directory.mutate(
             None,
             Mutation {
@@ -277,6 +293,32 @@ pub(super) fn repaired_copy(
 #[cfg(test)]
 mod secret_tests {
     use super::*;
+
+    #[test]
+    fn a_file_replaced_while_the_engine_read_it_is_not_opened() {
+        let dir = crate::store::testing::scratch("prepared-replaced");
+        let store = Store::open(&dir.join("store")).unwrap();
+        let (source, copy) = (dir.join("locked.pdf"), dir.join("copy.pdf"));
+        std::fs::write(&source, b"%PDF-1.4\n").unwrap();
+        std::fs::write(&copy, b"%PDF-1.4\n% open\n").unwrap();
+        let version = witness::path_fact(&source).unwrap();
+        // Same size and time: another file is another version all the same.
+        let (time, new) = (
+            std::fs::metadata(&source).unwrap().modified().unwrap(),
+            dir.join("new.pdf"),
+        );
+        std::fs::write(&new, b"%PDF-1.5\n").unwrap();
+        let file = std::fs::File::options().write(true).open(&new).unwrap();
+        file.set_modified(time).unwrap();
+        drop(file);
+        std::fs::rename(&new, &source).unwrap();
+        let open = |version| {
+            PilotEdit::from_prepared(&source, version, &store, &copy, PreparedOpen::Decrypted)
+        };
+        assert_eq!(open(version).err().unwrap().code, "revision");
+        assert!(open(witness::path_fact(&source).unwrap()).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn secret_accepts_up_to_4095_bytes_and_signals_overflow() {

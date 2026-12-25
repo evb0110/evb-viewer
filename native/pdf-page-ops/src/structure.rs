@@ -17,6 +17,7 @@ use std::io::{self, Write};
 mod pages;
 mod recovery;
 mod write;
+pub(crate) use write::write_packed_document;
 
 type Reals = std::collections::HashMap<ObjectId, crate::RealSpellings>;
 const MAX_EAGER_BYTES: u64 = MAX_ENCODED_PDF_BYTES as u64;

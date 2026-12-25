@@ -37,6 +37,7 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
+    store::kept_notices::{self, KeptOriginal},
     ui::{
         self, TooltipExt as _,
         chrome::{self, Frame},
@@ -324,8 +325,8 @@ pub(super) struct WindowNotice {
     pub text: String,
     pub detail: Option<String>,
     pub persistent: bool,
-    /// If set, dismissing this notice forgets the persisted kept-original notice for this PDF (ED-24).
-    pub kept_original_for: Option<PathBuf>,
+    /// If set, dismissing this notice forgets this persisted kept-original notice (ED-24).
+    pub kept_original: Option<KeptOriginal>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -824,6 +825,63 @@ impl WorkspaceWindow {
         workspace.sync_menus(window, cx);
         cx.defer(shell::menus);
         workspace
+    }
+
+    /// Brings the Combine page to the front: the active one, else another open one, else one in an empty tab, else in a new tab.
+    /// `idle` passes over a page that is making a PDF, as its list is closed.
+    fn show_combine_page(
+        &mut self,
+        idle: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Viewer>> {
+        let tabs = self.model.tabs();
+        let active = self.model.active_tab().cloned();
+        let open = active.iter().chain(&tabs).find(|tab| {
+            let viewer = self.tabs[*tab].read(cx);
+            viewer.is_combine_page() && !(idle && viewer.combine_busy())
+        });
+        if let Some(tab) = open {
+            self.activate(tab, window, cx);
+            return self.tabs.get(tab).cloned();
+        }
+        let viewer = if let Some(viewer) = self.active_viewer().cloned()
+            && viewer.read(cx).vacant()
+        {
+            viewer
+        } else {
+            let tab = tabs
+                .into_iter()
+                .find(|tab| self.tabs[tab].read(cx).vacant())
+                .unwrap_or_else(|| self.add(Seed::blank(), false, window, cx));
+            self.activate(&tab, window, cx);
+            self.tabs.get(&tab).cloned()?
+        };
+        viewer.update(cx, |viewer, cx| viewer.open_combine_page(window, cx));
+        Some(viewer)
+    }
+
+    /// The tab of `list` while that is a Combine list that takes files.
+    pub(super) fn combine_tab(&self, list: &Entity<Viewer>, cx: &App) -> Option<String> {
+        let viewer = list.read(cx);
+        if !viewer.is_combine_page() || viewer.combine_busy() {
+            return None;
+        }
+        self.tabs
+            .iter()
+            .find_map(|(tab, viewer)| (viewer == list).then(|| tab.clone()))
+    }
+
+    /// Adds files to the Combine list and shows it. Returns the list.
+    pub(super) fn combine_files(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Viewer>> {
+        let viewer = self.show_combine_page(true, window, cx)?;
+        viewer.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
+        Some(viewer)
     }
 
     /// Adds a tab. `placed`: the model already names it (a restored graph).
@@ -1653,7 +1711,7 @@ impl WorkspaceWindow {
                 text,
                 detail,
                 persistent: false,
-                kept_original_for: None,
+                kept_original: None,
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
@@ -1675,7 +1733,7 @@ impl WorkspaceWindow {
                     text,
                     detail: None,
                     persistent,
-                    kept_original_for: None,
+                    kept_original: None,
                 };
                 self.push_window_notice_toast(&notice, cx);
                 self.notices.push(notice);
@@ -1700,20 +1758,18 @@ impl WorkspaceWindow {
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 
-    pub(super) fn add_kept_notice(
-        &mut self,
-        original: PathBuf,
-        kept: &std::path::Path,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn add_kept_notice(&mut self, kept: KeptOriginal, cx: &mut Context<Self>) {
         let strings = &cx.global::<Settings>().active.strings;
-        let text = crate::store::kept_notices::format_notice(kept, strings);
+        let text = kept_notices::format_notice(&kept, strings);
         if let Some(existing) = self.notices.iter_mut().find(|notice| {
-            notice.text == text || notice.kept_original_for.as_ref() == Some(&original)
+            notice
+                .kept_original
+                .as_ref()
+                .is_some_and(|shown| shown.original == kept.original && shown.kept == kept.kept)
         }) {
             existing.text = text;
             existing.persistent = true;
-            existing.kept_original_for = Some(original);
+            existing.kept_original = Some(kept);
             let updated = existing.clone();
             self.push_window_notice_toast(&updated, cx);
         } else {
@@ -1724,7 +1780,7 @@ impl WorkspaceWindow {
                 text,
                 detail: None,
                 persistent: true,
-                kept_original_for: Some(original),
+                kept_original: Some(kept),
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
@@ -1738,7 +1794,7 @@ impl WorkspaceWindow {
         let notice_id = notice.id;
         let weak = cx.weak_entity();
         let expire_weak = weak.clone();
-        let is_warning = notice.kept_original_for.is_some() || notice.persistent;
+        let is_warning = notice.kept_original.is_some() || notice.persistent;
         let item = if is_warning {
             ui::ToastItem::new(toast_id, ui::ToastTone::Warning, notice.text.clone())
                 .lifetime(ui::ToastLifetime::Persistent)
@@ -1986,7 +2042,7 @@ impl WorkspaceWindow {
         self.notices.iter().map(|n| n.text.clone()).collect()
     }
 
-    pub(super) fn toasts(&self) -> Entity<ui::ToastHost> {
+    pub(crate) fn toasts(&self) -> Entity<ui::ToastHost> {
         self.toasts.clone()
     }
 
@@ -2003,10 +2059,10 @@ impl WorkspaceWindow {
             Some(destination) => {
                 self.checked_kept_notices
                     .insert(tab.to_owned(), destination.clone());
-                if let Some(profile) = session::profile(cx)
-                    && let Some(kept) = crate::store::kept_notices::find(&profile, &destination)
-                {
-                    self.add_kept_notice(destination, &kept, cx);
+                if let Some(profile) = session::profile(cx) {
+                    for kept in kept_notices::find(&profile, &destination) {
+                        self.add_kept_notice(kept, cx);
+                    }
                 }
             }
             None => {
@@ -2044,13 +2100,13 @@ impl WorkspaceWindow {
     fn dismiss_notice_by_id(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(index) = self.notices.iter().position(|notice| notice.id == id) {
             let removed = self.notices.remove(index);
-            if let Some(original) = removed.kept_original_for
+            if let Some(kept) = removed.kept_original
                 && let Some(profile) = session::profile(cx)
-                && let Err(error) = crate::store::kept_notices::forget(&profile, &original)
+                && let Err(error) = kept_notices::forget(&profile, &kept)
             {
                 stderr_line!(
                     "evb-viewer-next: could not forget kept-original notice for {}: {error}",
-                    original.display()
+                    kept.original.display()
                 );
             }
         }
@@ -2291,12 +2347,10 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let tab = self.model.tabs().into_iter().find(|tab| {
-            self.tabs[tab].read(cx).owner().is_some_and(|owner| {
-                owner
-                    .read(cx)
-                    .published_path()
-                    .is_some_and(|source| crate::store::fsio::same_file(source, path))
-            })
+            self.tabs[tab]
+                .read(cx)
+                .owner()
+                .is_some_and(|owner| owner.read(cx).holds_file(path))
         });
         let Some(tab) = tab else {
             return false;
@@ -2465,6 +2519,11 @@ impl WorkspaceWindow {
                     viewer.update(cx, |viewer, cx| viewer.unlock(path, window, cx));
                 }
             }
+            TabEvent::StopOcr => {
+                if let Some(viewer) = self.tabs.get(tab).cloned() {
+                    viewer.update(cx, |viewer, cx| viewer.show_stop_ocr(window, cx));
+                }
+            }
             TabEvent::ScanOutput {
                 document,
                 requested_here,
@@ -2531,10 +2590,7 @@ impl WorkspaceWindow {
             Action::NewWhiteboard => {
                 let has_doc = self.active_viewer().is_some_and(|v| {
                     let v = v.read(cx);
-                    !v.vacant()
-                        && !v.is_settings_page()
-                        && !v.is_combine_page()
-                        && !v.is_task_manager_page()
+                    !v.vacant() && !v.is_tool_page()
                 });
                 let split = has_doc.then(|| (self.model.active_pane.clone(), Direction::Right));
                 self.new_whiteboard(split, window, cx);
@@ -2577,38 +2633,7 @@ impl WorkspaceWindow {
                 }
             }
             Action::CombineFiles => {
-                if let Some(tab) = self
-                    .model
-                    .tabs()
-                    .into_iter()
-                    .find(|tab| self.tabs[tab].read(cx).is_combine_page())
-                {
-                    self.activate(&tab, window, cx);
-                    return;
-                }
-                if let Some(viewer) = self.active_viewer().cloned()
-                    && viewer.read(cx).vacant()
-                {
-                    viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
-                    return;
-                }
-                if let Some(tab) = self
-                    .model
-                    .tabs()
-                    .into_iter()
-                    .find(|tab| self.tabs[tab].read(cx).vacant())
-                {
-                    self.activate(&tab, window, cx);
-                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
-                        viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
-                    }
-                    return;
-                }
-                let id = self.add(Seed::blank(), false, window, cx);
-                self.activate(&id, window, cx);
-                if let Some(viewer) = self.tabs.get(&id).cloned() {
-                    viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
-                }
+                self.show_combine_page(false, window, cx);
             }
             Action::Reader(crate::shell::catalog::Command::Settings) => {
                 if let Some(tab) = self
@@ -3712,7 +3737,7 @@ impl WorkspaceWindow {
         // A tab whose view is already open (a blank one) answers at once.
         let viewer = self.tabs[&id].read(cx);
         if viewer.settled() {
-            let ok = viewer.opened_ok() || viewer.vacant();
+            let ok = viewer.opened_ok() || viewer.vacant() || viewer.is_tool_page();
             self.arrived(&id, ok, window, cx);
         }
     }
@@ -3871,6 +3896,8 @@ impl WorkspaceWindow {
         let Some((target, mut remaining)) = self.merge.take() else {
             return;
         };
+        // A tab closed while it waited is no longer part of the merge.
+        remaining.retain(|tab| self.tabs.contains_key(tab));
         if let Some(tab) = remaining.pop_front() {
             self.transfer(&tab, Target::Window(target), window, cx);
             if self.outgoing.contains_key(&tab) && !remaining.is_empty() {
@@ -5407,6 +5434,7 @@ impl Render for WorkspaceWindow {
             commands::PenTabletMode => Action::PenTabletMode,
             commands::NewWhiteboard => Action::NewWhiteboard,
             commands::CopyPath => Action::CopyPath,
+            commands::CopyAsParagraphs => Action::CopyAsParagraphs,
             // Focused `Field` elements consume these before they reach `Workspace`.
             field::SelectAll => Action::SelectAll,
             field::Copy => Action::Copy,

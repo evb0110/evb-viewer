@@ -19,6 +19,7 @@ use crate::{
             Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, Name, SaveOptions,
             SaveResult, Source,
         },
+        kept_notices::{KeptCause, KeptOriginal},
         publication::Expected,
     },
 };
@@ -210,6 +211,7 @@ impl Slot {
                 requires_save_as: false,
                 pages_missing: false,
                 working: None,
+                version: self.fact.clone(),
             };
         };
         let state = document.state();
@@ -224,6 +226,7 @@ impl Slot {
             requires_save_as: !published_destination || state.protected_original.is_some(),
             pages_missing: document.snapshot().pages_missing(),
             working,
+            version: state.baseline,
         }
     }
 
@@ -622,6 +625,8 @@ pub(crate) struct DocumentProjection {
     /// The bytes come from a damaged destination and may lack pages it still holds.
     pub pages_missing: bool,
     pub working: Option<store::lease::ReadLease>,
+    /// The version of the destination's file these edits were made on.
+    pub(crate) version: Option<String>,
 }
 
 #[derive(Clone)]
@@ -727,9 +732,9 @@ pub struct SaveDone {
     history_revision: Option<u64>,
     outcome: Outcome,
     result: Result<Saved, Error>,
-    /// Pairs of `(destination, kept_path)` produced by this save or by settling a prior interrupted
-    /// publish, so the UI can persist and display kept-original notices (ED-24).
-    pub kept_originals: Vec<(PathBuf, PathBuf)>,
+    /// What this save, or settling a prior interrupted publish, kept beside a destination, so the UI
+    /// can persist and display kept-original notices (ED-24).
+    pub kept_originals: Vec<KeptOriginal>,
 }
 
 /// A note being written that has not been added yet, kept with the drafts for a crash (P11).
@@ -2934,7 +2939,7 @@ fn publish(
     pages: &[PageBox],
     repair: bool,
     optimize_lossless: bool,
-) -> (Outcome, Result<Saved, Error>, Vec<(PathBuf, PathBuf)>) {
+) -> (Outcome, Result<Saved, Error>, Vec<KeptOriginal>) {
     let base = match slot.base(document) {
         Ok(base) => base,
         Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
@@ -3084,7 +3089,11 @@ fn publish(
         }) => {
             slot.replaced.store(false, Ordering::Relaxed);
             if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push((dest.clone(), kept.clone()));
+                kept_originals.push(KeptOriginal::new(
+                    dest,
+                    kept.clone(),
+                    KeptCause::OtherProgram,
+                ));
             }
             (
                 Outcome::Published(bindings),
@@ -3100,7 +3109,11 @@ fn publish(
         }
         Ok(SaveResult::Conflict { kept_original, .. }) => {
             if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push((dest.clone(), kept.clone()));
+                kept_originals.push(KeptOriginal::new(
+                    dest,
+                    kept.clone(),
+                    KeptCause::OtherProgram,
+                ));
             }
             (
                 unsaved(bindings),

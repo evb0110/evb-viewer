@@ -40,7 +40,7 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// What the start-up claim found, for the updater's install admission.
@@ -271,6 +271,8 @@ pub struct Session {
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
+    /// The Combine list that takes a selection from Explorer, and when its last picture came.
+    combining: Option<(WeakEntity<crate::viewport::Viewer>, Instant)>,
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
     pub options: Options,
@@ -328,6 +330,7 @@ pub fn install(
         restarting: None,
         closed_tabs: Vec::new(),
         front: None,
+        combining: None,
         stable_import: None,
         options,
         size,
@@ -842,6 +845,53 @@ pub fn run_in_window(action: crate::shell::commands::Action, cx: &mut App) {
     });
 }
 
+/// The pictures of one selection come one by one. A longer pause ends it.
+const COMBINE_PAUSE: Duration = Duration::from_secs(10);
+
+/// Adds files to the Combine list of the front window. A single file is a part of what Explorer sends
+/// one by one, so it follows the last single one. Several at once are complete by themselves.
+pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
+    with_front_window(cx, move |cx| {
+        let now = cx.background_executor().now();
+        let part = paths.len() == 1;
+        let list = part
+            .then(|| cx.global_mut::<Session>().combining.take())
+            .flatten()
+            .filter(|(_, last)| now.saturating_duration_since(*last) < COMBINE_PAUSE)
+            .and_then(|(list, _)| list.upgrade());
+        let receiving = list.and_then(|list| {
+            let (handle, tab) = workspaces(cx).into_iter().find_map(|handle| {
+                let tab = handle.read(cx).ok()?.combine_tab(&list, cx)?;
+                Some((handle, tab))
+            })?;
+            Some((handle, tab, list))
+        });
+        let list = if let Some((handle, tab, list)) = receiving {
+            // The user may have gone to another tab or window of ours meanwhile.
+            if cx.active_window().is_none() {
+                let _ = handle.update(cx, |workspace, window, cx| {
+                    activate_if_inactive(window);
+                    workspace.activate_tab(&tab, window, cx);
+                });
+            }
+            list.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
+            Some(list)
+        } else {
+            front(cx).and_then(|handle| {
+                handle
+                    .update(cx, |workspace, window, cx| {
+                        activate_if_inactive(window);
+                        workspace.combine_files(paths, window, cx)
+                    })
+                    .ok()?
+            })
+        };
+        if part {
+            cx.global_mut::<Session>().combining = list.map(|list| (list.downgrade(), now));
+        }
+    });
+}
+
 /// Opens `Panel::Updates` in the front workspace window when available and not
 /// blocked by another modal dialog. Returns `true` if a window opened (or
 /// already showed) the dialog.
@@ -1128,12 +1178,15 @@ pub(crate) fn show_error_with_reason(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
-    let (handle, target_pane) = target_window(target.as_ref(), cx);
-    if let Some(handle) = handle {
-        let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.open_error_with_reason(key, path, reason, target_pane.as_deref(), cx)
-        });
-    }
+    // macOS runs on without windows, and a file can fail to open then.
+    with_front_window(cx, move |cx| {
+        let (handle, target_pane) = target_window(target.as_ref(), cx);
+        if let Some(handle) = handle {
+            let _ = handle.update(cx, |workspace, _, cx| {
+                workspace.open_error_with_reason(key, path, reason, target_pane.as_deref(), cx)
+            });
+        }
+    });
 }
 
 /// Offers Undo in the front window after unavailable recent files were removed, or takes the offer back.
@@ -1181,14 +1234,12 @@ pub fn add_error_notice(notice: String, detail: Option<String>, cx: &mut App) {
 }
 
 /// Surfaces a dismissible kept-original notice in the front workspace window (ED-24).
-pub fn add_kept_notice(original: PathBuf, kept: PathBuf, cx: &mut App) {
+pub fn add_kept_notice(notice: crate::store::kept_notices::KeptOriginal, cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
     if let Some(handle) = front(cx) {
-        let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.add_kept_notice(original, &kept, cx)
-        });
+        let _ = handle.update(cx, |workspace, _, cx| workspace.add_kept_notice(notice, cx));
     }
 }
 
@@ -1683,7 +1734,7 @@ struct Restore {
     claim: Claim,
     recovered: BTreeMap<String, Result<Recovered, Unrecovered>>,
     /// Kept-original copies produced while settling interrupted publishes at startup (ED-24).
-    kept_originals: Vec<(PathBuf, PathBuf)>,
+    kept_originals: Vec<crate::store::kept_notices::KeptOriginal>,
 }
 
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
@@ -1994,14 +2045,13 @@ pub async fn start(
     if !startup_notices.is_empty() || !kept_originals.is_empty() {
         let shown = cx.update(|cx| {
             let profile = profile(cx);
-            for (original, kept) in &kept_originals {
+            for notice in &kept_originals {
                 if let Some(profile) = &profile
-                    && let Err(error) =
-                        crate::store::kept_notices::remember(profile, original, kept)
+                    && let Err(error) = crate::store::kept_notices::remember(profile, notice)
                 {
                     stderr_line!(
                         "evb-viewer-next: could not persist kept-original notice for {}: {error}",
-                        original.display()
+                        notice.original.display()
                     );
                 }
             }
@@ -2011,8 +2061,8 @@ pub async fn start(
                         if !startup_notices.is_empty() {
                             workspace.add_persistent_notices(startup_notices, cx);
                         }
-                        for (original, kept) in kept_originals {
-                            workspace.add_kept_notice(original, &kept, cx);
+                        for notice in kept_originals {
+                            workspace.add_kept_notice(notice, cx);
                         }
                     })
                     .is_ok()
