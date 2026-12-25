@@ -285,6 +285,21 @@ fn unicode_source_metadata_survives_the_pdf_round_trip() {
     }
 }
 
+/// The indirect book with these bookmarks.
+fn with_outline(tree: &[u8]) -> Vec<u8> {
+    let payload = djvu_rs::bzz_encode::bzz_encode(tree);
+    let mut index = INDIRECT.to_vec();
+    if !index.len().is_multiple_of(2) {
+        index.push(0);
+    }
+    index.extend_from_slice(b"NAVM");
+    index.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    index.extend(payload);
+    let length = (index.len() - 12) as u32;
+    index[8..12].copy_from_slice(&length.to_be_bytes());
+    index
+}
+
 #[test]
 fn a_bookmark_can_name_a_page_by_its_title() {
     // The second page is titled "1", which is not the file's first page.
@@ -363,16 +378,7 @@ fn nested_indirect_outline_keeps_a_heading_without_a_selected_destination() {
             tree.extend_from_slice(text.as_bytes());
         }
     }
-    let payload = djvu_rs::bzz_encode::bzz_encode(&tree);
-    let mut index = INDIRECT.to_vec();
-    if !index.len().is_multiple_of(2) {
-        index.push(0);
-    }
-    index.extend_from_slice(b"NAVM");
-    index.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    index.extend(payload);
-    let length = (index.len() - 12) as u32;
-    index[8..12].copy_from_slice(&length.to_be_bytes());
+    let index = with_outline(&tree);
     let dir = std::path::Path::new("../../tests/fixtures/djvu/sources/indirect");
     let result = convert_with_resolver(
         &index,
@@ -403,6 +409,48 @@ fn nested_indirect_outline_keeps_a_heading_without_a_selected_destination() {
             .unwrap(),
         pdf.get_pages()[&1]
     );
+}
+
+#[test]
+fn bookmarks_open_the_web_addresses_they_had() {
+    let bookmarks = [
+        ("https://example.org/a(b", true),
+        ("MAILTO:reader@example.org", true),
+        ("file:///x", false),
+        ("javascript:x", false),
+        ("chapter", false),
+    ];
+    let mut tree = vec![0, bookmarks.len() as u8];
+    for (url, _) in bookmarks {
+        tree.push(0);
+        for text in ["Title", url] {
+            tree.extend_from_slice(&[0, 0, text.len() as u8]);
+            tree.extend_from_slice(text.as_bytes());
+        }
+    }
+    let dir = std::path::Path::new("../../tests/fixtures/djvu/sources/indirect");
+    let result = convert_with_resolver(
+        &with_outline(&tree),
+        &compact(),
+        |id| Ok(fs::read(dir.join(id))?),
+        |_, _| true,
+    )
+    .unwrap();
+    let pdf = read(&result.pdf);
+    let root = dictionary(&pdf, reference(pdf.catalog().unwrap(), b"Outlines"));
+    let mut next = root.get(b"First").ok();
+    for (url, opens) in bookmarks {
+        let item = dictionary(&pdf, next.unwrap().as_reference().unwrap());
+        let address = item.get(b"A").ok().map(|action| {
+            let action = action.as_dict().unwrap();
+            assert_eq!(action.get(b"S").unwrap().as_name().unwrap(), b"URI");
+            action.get(b"URI").unwrap().as_str().unwrap()
+        });
+        assert_eq!(address, opens.then_some(url.as_bytes()), "{url}");
+        assert!(item.get(b"Dest").is_err());
+        next = item.get(b"Next").ok();
+    }
+    assert!(next.is_none());
 }
 
 #[test]

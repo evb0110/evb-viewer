@@ -223,6 +223,14 @@ impl<W: Write> Pdf<W> {
             });
             if let Some(&target) = number.and_then(|n| self.targets.get(&n)) {
                 item.set("Dest", vec![Object::Reference(target), "Fit".into()]);
+            } else if is_web_address(&node.url) {
+                item.set(
+                    "A",
+                    dictionary! {
+                        "S" => "URI",
+                        "URI" => Object::string_literal(node.url.as_str()),
+                    },
+                );
             }
             count += self.outline(ids[i], &mut item, &node.children, components, depth + 1)?;
             self.put(ids[i], item)?;
@@ -302,6 +310,15 @@ impl<W: Write> Pdf<W> {
         self.dst.flush()?;
         Ok(())
     }
+}
+
+/// The addresses a bookmark of the converted file still opens. A file's or a script's is not one.
+fn is_web_address(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| {
+        ["http", "https", "mailto"]
+            .iter()
+            .any(|known| scheme.eq_ignore_ascii_case(known))
+    })
 }
 
 /// Moves an object's references to the numbers its document has here.
