@@ -23,6 +23,10 @@
 //! Tesseract quirks are deliberately preserved (e.g. `GetUTF8Text(RIL_SYMBOL)` appends the mark at
 //! the start of a short run and immediately overwrites it; `CalculateTextlineOrder` in an RTL
 //! paragraph pulls neutral words at the end of the line into the LTR run).
+//!
+//! EVB departs from Tesseract in one point: Arabic-Indic numbers joined to letters. Tesseract
+//! reverses their digits, or leaves the whole word in page order; here the digits read left to
+//! right and the word right to left, as in the Unicode bidirectional algorithm.
 // The structure of the C/C++ source (indexed loops, do-while conditions) is deliberately preserved.
 #![allow(
     clippy::needless_range_loop,
@@ -263,11 +267,15 @@ fn sym_dir(s: &SymbolResult) -> u8 {
 pub fn word_direction(w: &WordResult) -> StrongDirection {
     let mut rtl = false;
     let mut ltr = false;
+    let mut arabic_number = false;
     for s in &w.symbols {
         let d = sym_dir(s);
         rtl |= d == U_RTL || d == U_RTL_ARABIC;
-        ltr |= d == U_LTR || d == U_ARABIC_NUM;
+        ltr |= d == U_LTR;
+        arabic_number |= d == U_ARABIC_NUM;
     }
+    // Digits beside right-to-left letters do not make the word mixed.
+    ltr |= arabic_number && !rtl;
     match (ltr, rtl) {
         (false, true) => StrongDirection::RightToLeft,
         (true, false) => StrongDirection::LeftToRight,
@@ -1203,6 +1211,12 @@ impl<'a> ResultIter<'a> {
                 }
             }
         }
+        // One common separator between Arabic-Indic digits belongs to the number.
+        for i in 0..n.saturating_sub(2) {
+            if t[i] == U_ARABIC_NUM && t[i + 1] == U_COMMON_NUM_SEP && t[i + 2] == U_ARABIC_NUM {
+                t[i + 1] = U_ARABIC_NUM;
+            }
+        }
         // Step 2: L or R
         let mut i = 0;
         while i < n {
@@ -1223,7 +1237,7 @@ impl<'a> ResultIter<'a> {
                 }
                 i = last_good + 1;
             } else {
-                t[i] = U_RTL;
+                t[i] = if ti == U_ARABIC_NUM { U_LTR } else { U_RTL };
                 i += 1;
             }
         }
@@ -1460,4 +1474,121 @@ fn derive_baseline(l: &TextLine, b: BBox) -> [i32; 4] {
         return [b.left, b.bottom, b.right, b.bottom];
     }
     [b.left, y(b.left), b.right, y(b.right)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One line whose words, and the symbols of each, are given left to right
+    /// as they stand on the page.
+    fn page(words: &[&str]) -> Page {
+        let words = words
+            .iter()
+            .map(|text| WordResult {
+                text: (*text).into(),
+                symbols: text
+                    .chars()
+                    .map(|c| SymbolResult {
+                        text: c.into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                blanks_before: 1,
+                ..Default::default()
+            })
+            .collect();
+        Page {
+            blocks: vec![Block {
+                paragraphs: vec![Paragraph {
+                    lines: vec![TextLine {
+                        words,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// The line in reading order, without the marks added for plain text.
+    fn read(words: &[&str]) -> String {
+        let page = page(words);
+        let mut it = page.iter();
+        let mut out = Vec::new();
+        loop {
+            let text = it.utf8_text(Level::Word).unwrap_or_default();
+            out.push(
+                text.trim()
+                    .replace(['\u{200e}', '\u{200f}'], "")
+                    .to_string(),
+            );
+            if !it.next(Level::Word) {
+                return out.join(" ");
+            }
+        }
+    }
+
+    fn seen(text: &str) -> String {
+        text.chars().rev().collect()
+    }
+
+    #[test]
+    fn arabic_indic_digits_keep_their_order_beside_letters() {
+        let year = "\u{661}\u{669}\u{664}\u{668}";
+        let letters = "\u{639}\u{627}\u{645}";
+        let hello = "\u{633}\u{644}\u{627}\u{645}";
+        // Letters stand right of the number they precede.
+        let joined = format!("{year}{}", seen(letters));
+        let logical = format!("{letters}{year}");
+        assert_eq!(read(&[&joined]), logical, "alone");
+        assert_eq!(
+            read(&[&joined, &seen(hello)]),
+            format!("{hello} {logical}"),
+            "in a right-to-left line"
+        );
+        assert_eq!(
+            read(&["In", "the", &joined, "book"]),
+            format!("In the {logical} book"),
+            "in a left-to-right line"
+        );
+        let both = format!("{}{year}{}", seen("\u{645}"), seen(letters));
+        assert_eq!(read(&[&both]), format!("{letters}{year}\u{645}"));
+    }
+
+    #[test]
+    fn arabic_indic_separators_follow_the_bidi_algorithm() {
+        let (a, b) = ("\u{661}\u{662}", "\u{663}\u{664}");
+        let letter = "\u{645}";
+        // A single common separator belongs to the number; a hyphen does not.
+        for (separator, together) in [("/", true), (".", true), ("-", false)] {
+            let logical = format!("{letter}{a}{separator}{b}");
+            let page = if together {
+                format!("{a}{separator}{b}{letter}")
+            } else {
+                format!("{b}{separator}{a}{letter}")
+            };
+            assert_eq!(read(&[&page]), logical, "{separator}");
+        }
+    }
+
+    #[test]
+    fn european_digits_latin_and_plain_numbers_read_as_before() {
+        let letters = "\u{639}\u{627}\u{645}";
+        let joined = format!("1948{}", seen(letters));
+        assert_eq!(read(&[&joined]), format!("{letters}1948"));
+        let latin = format!("PDF{}", seen(letters));
+        assert_eq!(
+            read(&[&latin, &seen(letters)]),
+            format!("{letters} {letters}PDF")
+        );
+        let year = "\u{661}\u{669}\u{664}\u{668}";
+        assert_eq!(
+            read(&[year, &seen(letters), &seen(letters)]),
+            format!("{letters} {letters} {year}")
+        );
+        assert_eq!(read(&["Plain", "1948", "text"]), "Plain 1948 text");
+    }
 }

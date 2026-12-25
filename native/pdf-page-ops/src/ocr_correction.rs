@@ -148,15 +148,24 @@ fn read_word<'a>(ops: &'a [ContentOperation], pos: usize) -> Result<ParsedWord<'
     let scale = object_to_f64(ops[pos].operands.first().ok_or("Missing word scale")?)?;
     let mut cursor = pos + 1;
     let mut codes = Vec::new();
-    let mut matrix = None;
+    let mut matrix: Option<PdfMatrix> = None;
     while let Some(op) = ops.get(cursor) {
         match op.operator.as_str() {
             "Tf" if ops
                 .get(cursor + 1)
                 .is_some_and(|next| next.operator == "Tm") => {}
             "Tm" => {
-                if matrix.is_none() {
-                    matrix = PdfMatrix::from_operation(op);
+                // A mirrored word starts at its right edge, where a number
+                // that comes first in the text does not stand.
+                let next = PdfMatrix::from_operation(op);
+                let along = |m: &PdfMatrix| m.a * m.e + m.b * m.f;
+                if matrix.is_none()
+                    || next
+                        .as_ref()
+                        .zip(matrix.as_ref())
+                        .is_some_and(|(n, m)| n.a * n.d - n.b * n.c < 0.0 && along(n) < along(m))
+                {
+                    matrix = next;
                 }
             }
             "TJ" => {
