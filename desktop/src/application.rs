@@ -671,7 +671,9 @@ pub fn run(
         crate::default_app::install(!diagnostic, cx);
         // The first use sweeps what a session that crashed left in job scratch.
         if !diagnostic {
-            let ready = cx.background_executor().spawn(async { crate::jobs::app().ok() });
+            let ready = cx
+                .background_executor()
+                .spawn(async { crate::jobs::app().ok() });
             start_jobs(ready, cx);
         }
         update::observe_session(cx);
