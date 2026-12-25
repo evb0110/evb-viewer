@@ -21,7 +21,10 @@ use crate::{
         settings::{PerformanceMode, PreferenceEdit, Settings, TabMemoryPolicy, ViewMode, ZOOMS},
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, SegmentOption, SelectIcon, SelectOption, SwitchSize, TooltipExt as _, tokens},
+    ui::{
+        self, Heading as _, SegmentOption, SelectIcon, SelectOption, SwitchSize, TooltipExt as _,
+        tokens,
+    },
     workspace::session,
 };
 use gpui::{
@@ -1213,7 +1216,7 @@ impl Viewer {
                                 .child(
                                     div()
                                         .id("settings-about-title")
-                                        .role(Role::Heading)
+                                        .heading(2)
                                         .aria_label(t("about.title"))
                                         .font_family(display_font)
                                         .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
@@ -1231,7 +1234,7 @@ impl Viewer {
                                 .child(
                                     div()
                                         .id("settings-about-legal-heading")
-                                        .role(Role::Heading)
+                                        .heading(3)
                                         .aria_label(t("about.legalHeading"))
                                         .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                                         .font_weight(FontWeight::SEMIBOLD)
@@ -1407,7 +1410,7 @@ impl Viewer {
                 .child(
                     div()
                         .id(SharedString::from(format!("{id}-heading")))
-                        .role(Role::Heading)
+                        .heading(2)
                         .aria_label(title.clone())
                         .font_family(display_font)
                         .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))

@@ -7,8 +7,8 @@
 //! for the row chosen and [`MenuClosed`] for every close. A row's value is
 //! whatever it acts on, captured when the menu opened.
 
-use super::swatch;
 use super::tooltip::TooltipExt as _;
+use super::{Heading as _, swatch};
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{CancelSearch, CommitSearch, Down, Up},
@@ -1382,14 +1382,14 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             // Keep joined and bidirectional scripts in a single shaped run.
             if pdf_context && label.is_ascii() {
                 heading
-                    .role(Role::Heading)
+                    .heading(2)
                     .aria_label(label.clone())
                     .flex()
                     .gap(s(font_size * 0.08))
                     .children(label.chars().map(|ch| div().child(ch.to_string())))
             } else {
                 heading
-                    .role(Role::Heading)
+                    .heading(2)
                     .aria_label(label.clone())
                     .child(label.clone())
             }

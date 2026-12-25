@@ -1327,6 +1327,8 @@ fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
 
     // Artifact must be omitted completely.
     assert!(!json_text.contains("Page header artifact"));
+    // AccessKit counts heading levels from zero.
+    assert_eq!(find_role("Heading")[0].1["aria"]["level"], 0);
 
     // Outer pages document contains the PDF Document node directly (not flattened cells).
     let (_, pages_doc) = nodes

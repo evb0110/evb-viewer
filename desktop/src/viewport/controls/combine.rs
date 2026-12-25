@@ -19,7 +19,7 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, SwitchSize, ToastItem, ToastTone, TooltipExt as _, tokens},
+    ui::{self, Heading as _, SwitchSize, ToastItem, ToastTone, TooltipExt as _, tokens},
     workspace::{document, session},
 };
 use gpui::{
@@ -763,7 +763,7 @@ impl Viewer {
             .child(
                 div()
                     .id("combine-drop-title")
-                    .role(Role::Heading)
+                    .heading(2)
                     .aria_label(t("combinePdf.dropTitle"))
                     .when(!has_files, |d| {
                         d.font_family(ui::display_font(cx))
@@ -935,7 +935,7 @@ impl Viewer {
                             div()
                                 .id("combine-list-title")
                                 .debug_selector(|| "combine-list-title".into())
-                                .role(Role::Heading)
+                                .heading(2)
                                 .aria_label(list_title.clone())
                                 .font_family(ui::display_font(cx))
                                 .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
