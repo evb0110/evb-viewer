@@ -592,8 +592,13 @@ fn exit_reason() -> Reason {
 /// the reader did there since the first preservation is written too, before the traces of the end.
 /// Only the reader's own quit can stand in for a usable page (`update::confirm_by_quit`). `reason`
 /// is asked right then, because the system can end the session while the last write is awaited. The
-/// traces come after that: a disk that does not answer would use up the time, and a good start would
-/// count as failed.
+/// order matters if the time runs out on the way:
+///
+/// 1. The work is written.
+/// 2. The reader's decisions are carried out, so discarded edits do not come back.
+/// 3. The start is confirmed, only if all of the work reached the disk. A reader who quits although it
+///    did not has accepted a loss, which proves nothing about this version.
+/// 4. The traces, last: a disk that does not answer must not turn a good start into a failed one.
 pub(crate) fn leave(
     finish_quit: Option<bool>,
     reason: impl Fn() -> Reason + 'static,
@@ -602,13 +607,16 @@ pub(crate) fn leave(
     cx: &mut App,
 ) {
     let preserved = match finish_quit {
-        Some(_) => gpui::Task::ready(true),
+        Some(clean) => gpui::Task::ready(clean),
         None => session::preserve(cx),
     };
     cx.spawn(async move |cx| {
-        preserved.await;
+        let written = preserved.await;
         cx.update(|cx| {
-            if reason() == Reason::Graceful && !LOG_OFF.get() {
+            if let Some(clean) = finish_quit {
+                session::finish_quit(clean, cx);
+            }
+            if written && reason() == Reason::Graceful && !LOG_OFF.get() {
                 super::update::confirm_by_quit(cx);
             }
         });
@@ -618,12 +626,7 @@ pub(crate) fn leave(
                 leave_traces(left.min(TRACES_WAIT), write_traces);
             })
             .await;
-        cx.update(|cx| {
-            if let Some(clean) = finish_quit {
-                session::finish_quit(clean, cx);
-            }
-            cx.quit();
-        });
+        cx.update(|cx| cx.quit());
     })
     .detach();
 }
