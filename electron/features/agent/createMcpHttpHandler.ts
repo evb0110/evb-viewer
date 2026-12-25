@@ -2,8 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { timingSafeEqual } from 'node:crypto';
 import { createAbortError } from '@contracts/isAbortError';
 import { getErrorMessage } from '@electron/utils/error';
-import { createHealthResponse, processMcpRequest, type IProcessMcpRequestOptions } from '@electron/features/agent/mcp/mcpServerCore';
-import { createErrorResponse, type IJsonRpcResponse } from '@electron/features/agent/mcp/mcpJsonRpc';
+import { createHealthResponse, processMcpRequest, type IProcessMcpRequestOptions } from '@contracts/mcp/mcpServerCore';
+import { createErrorResponse, type IJsonRpcResponse } from '@contracts/mcp/mcpJsonRpc';
 
 const MAX_JSON_RPC_BODY_BYTES = 1024 * 1024;
 const MAX_JSON_RPC_BATCH_ITEMS = 32;

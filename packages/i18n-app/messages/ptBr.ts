@@ -1422,6 +1422,7 @@ export default {
     menu: {
         noRecentFiles: 'Sem Arquivos Recentes',
         clearRecentFiles: 'Limpar Arquivos Recentes',
+        removeUnavailableRecentFiles: 'Remover Arquivos Indisponíveis',
         file: 'Arquivo',
         openFile: 'Abrir Arquivo...',
         openRecent: 'Abrir Recente',
@@ -1947,6 +1948,10 @@ export default {
         recentFiles: 'Arquivos Recentes',
         clearRecentFiles: 'Limpar Arquivos Recentes',
         removeFromRecent: 'Remover dos Recentes',
+        removeUnavailable: 'Remover indisponíveis',
+        removeUnavailableHint:
+            'Remove desta lista os arquivos que não existem mais. Os que não podem ser verificados agora, como os de uma unidade desconectada, permanecem.',
+        unavailableRemoved: 'Os arquivos indisponíveis foram removidos dos arquivos recentes',
         searchRecentFiles: 'Pesquisar arquivos recentes',
         noRecentFiles: 'Ainda não há arquivos recentes',
         noSearchResults: 'Nenhum arquivo recente correspondente',
@@ -2333,12 +2338,18 @@ export default {
         noNewerVersionWithLatestDescription: 'Não há nenhuma versão mais recente disponível. Última versão publicada: {version}.',
         errorTitle: 'Falha na verificação de atualizações',
         errorDescription: 'Não foi possível verificar atualizações: {message}',
-        checkFailed: 'A busca por atualizações falhou. Tente novamente mais tarde.',
+        checkFailed: 'A busca por atualizações falhou, mas sua versão atual continua funcionando: tente novamente em alguns minutos.',
         checkTimedOut: 'O tempo de espera da busca por atualizações acabou. Tente novamente mais tarde.',
-        networkUnavailable: 'Não foi possível acessar o serviço de atualizações. Verifique sua conexão com a Internet e tente novamente.',
+        networkUnavailable:
+            'Não foi possível acessar o serviço de atualizações, mas sua versão atual continua funcionando: verifique sua conexão com a Internet e tente novamente.',
         feedUnavailable: 'A versão {version} não tem um canal de atualização. Baixe esta versão manualmente.',
-        downloadFailed: 'O download da atualização falhou. Tente baixá-la novamente.',
+        downloadFailed:
+            'Não foi possível baixar a atualização, mas sua versão atual continua funcionando: tente novamente em alguns minutos.',
+        downloadStorageFailed:
+            'Não foi possível salvar a atualização, mas sua versão atual continua funcionando: libere espaço em disco e tente novamente.',
         installFailed: 'Não foi possível instalar a atualização. Baixe a versão manualmente.',
+        installNotConfirmed:
+            'Depois de solicitar a atualização, uma versão diferente foi iniciada. A instalação não foi confirmada. Tente atualizar novamente ou baixe a versão manualmente.',
         installPermissionDenied:
             'Você não tem permissão para atualizar este aplicativo. Peça ao administrador para instalar a atualização ou use uma cópia na sua pasta Aplicativos.',
         installPreparationFailed: 'Não foi possível preparar a atualização para instalação. Tente novamente mais tarde.',
@@ -2406,6 +2417,7 @@ export default {
             clear: 'Falha ao limpar arquivos recentes',
             notFoundTitle: 'O arquivo recente não está mais disponível',
             notFoundDescription: '"{name}" não foi encontrado e foi removido dos arquivos recentes',
+            restore: 'Falha ao restaurar os arquivos recentes',
         },
         file: {
             renderFailedDescription: 'Não foi possível exibir a página. Tente novamente.',
@@ -2475,6 +2487,8 @@ export default {
             chooseName: 'Escolha um novo nome de arquivo para salvar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para salvar.',
             reopenFailed: 'O arquivo foi salvo, mas não foi possível reabri-lo. Suas alterações continuam abertas aqui.',
+            savedLostRights:
+                'O arquivo foi salvo. Não foi possível manter os direitos de acesso dele. Agora ele tem os direitos de acesso da pasta.',
             savedOtherKept:
                 'O arquivo foi salvo. Outro programa alterou o arquivo nesse meio-tempo; a versão dele foi mantida como {fileName}.',
             savedUnacknowledged:
@@ -2646,6 +2660,8 @@ export default {
                 other: 'O aplicativo foi fechado inesperadamente. {count} abas foram restauradas.',
             }),
             sessionRestoreDescription: 'Não foi possível reabrir as abas da última sessão. Os dados de recuperação foram mantidos.',
+            documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os arquivos dele foram mantidos em {path}.',
+            windowLeftOut: 'Não foi possível reabrir as abas de uma janela anterior. Os dados delas foram mantidos em {path}.',
             documentNotReopenedTitle: 'Documento não reaberto',
             documentNotReopenedDescription:
                 '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Você pode abri-lo novamente em Arquivos Recentes.',

@@ -231,15 +231,7 @@ export function saveScanCleanupPreferencesPatch(
     });
 }
 
-export function loadScanCleanupDocumentOverrides(
-    documentKey: string | null | undefined,
-    storage: IScanCleanupPreferenceStorage = browserStorage,
-): TScanCleanupPageOverrides {
-    if (!documentKey) {
-        return {};
-    }
-    const entries = loadDocumentEntries(storage);
-    const entry = scanCleanupPreferenceRecord(entries[documentKey]);
+function decodeDocumentOverrides(entry: Record<string, unknown> | null): TScanCleanupPageOverrides {
     const migration = migrateScanCleanupDocumentOverridesV1(entry);
     if (migration.migratedLegacyGeometry) {
         warnScanCleanupOverrideMigrationV1();
@@ -247,14 +239,7 @@ export function loadScanCleanupDocumentOverrides(
     return migration.overrides;
 }
 
-export function loadScanCleanupDocumentMargins(
-    documentKey: string | null | undefined,
-    storage: IScanCleanupPreferenceStorage = browserStorage,
-): IScanCleanupMarginsMm | null {
-    if (!documentKey) {
-        return null;
-    }
-    const entry = scanCleanupPreferenceRecord(loadDocumentEntries(storage)[documentKey]);
+function decodeDocumentMargins(entry: Record<string, unknown> | null): IScanCleanupMarginsMm | null {
     const marginsMm = scanCleanupPreferenceRecord(entry?.marginsMm);
     if (!marginsMm) {
         return null;
@@ -262,14 +247,7 @@ export function loadScanCleanupDocumentMargins(
     return decodeScanCleanupMarginsMm(marginsMm);
 }
 
-export function loadScanCleanupDocumentPageOverrideDefaults(
-    documentKey: string | null | undefined,
-    storage: IScanCleanupPreferenceStorage = browserStorage,
-): IScanCleanupPageOverride | null {
-    if (!documentKey) {
-        return null;
-    }
-    const entry = scanCleanupPreferenceRecord(loadDocumentEntries(storage)[documentKey]);
+function decodeDocumentPageOverrideDefaults(entry: Record<string, unknown> | null): IScanCleanupPageOverride | null {
     if (entry?.pageOverrideDefaults === undefined) {
         return null;
     }
@@ -284,28 +262,14 @@ export function loadScanCleanupDocumentPageOverrideDefaults(
     }
 }
 
-export function loadScanCleanupDocumentLayoutMode(
-    documentKey: string | null | undefined,
-    storage: IScanCleanupPreferenceStorage = browserStorage,
-): TScanCleanupLayoutMode {
-    if (!documentKey) {
-        return DEFAULT_SCAN_CLEANUP_DOCUMENT_LAYOUT_MODE;
-    }
-    const entry = scanCleanupPreferenceRecord(loadDocumentEntries(storage)[documentKey]);
+function decodeDocumentLayoutMode(entry: Record<string, unknown> | null): TScanCleanupLayoutMode {
     const layoutMode = entry?.layoutMode;
     return layoutMode === 'auto' || layoutMode === 'force-single' || layoutMode === 'force-two-page'
         ? layoutMode
         : DEFAULT_SCAN_CLEANUP_DOCUMENT_LAYOUT_MODE;
 }
 
-export function loadScanCleanupDocumentOutputMode(
-    documentKey: string | null | undefined,
-    storage: IScanCleanupPreferenceStorage = browserStorage,
-): TScanCleanupOutputModeSetting {
-    if (!documentKey) {
-        return DEFAULT_SCAN_CLEANUP_DOCUMENT_OUTPUT_MODE;
-    }
-    const entry = scanCleanupPreferenceRecord(loadDocumentEntries(storage)[documentKey]);
+function decodeDocumentOutputMode(entry: Record<string, unknown> | null): TScanCleanupOutputModeSetting {
     const outputMode = entry?.outputMode;
     return typeof outputMode === 'string' &&
         (outputMode === 'auto' || outputMode === 'bw' || outputMode === 'mixed' || outputMode === 'grayscale' || outputMode === 'color')
@@ -315,21 +279,24 @@ export function loadScanCleanupDocumentOutputMode(
 
 /** A document's saved preferences as the settings file carries them, if it has any. */
 export function loadScanCleanupDocumentEntry(
-    documentKey: string,
+    documentKey: string | null | undefined,
     storage: IScanCleanupPreferenceStorage = browserStorage,
 ): IScanCleanupDocumentOverrideEntry | undefined {
+    if (!documentKey) {
+        return undefined;
+    }
     const entry = scanCleanupPreferenceRecord(loadDocumentEntries(storage)[documentKey]);
     if (entry === null) {
         return undefined;
     }
-    const pageOverrideDefaults = loadScanCleanupDocumentPageOverrideDefaults(documentKey, storage);
-    const marginsMm = loadScanCleanupDocumentMargins(documentKey, storage);
+    const pageOverrideDefaults = decodeDocumentPageOverrideDefaults(entry);
+    const marginsMm = decodeDocumentMargins(entry);
     return {
-        overrides: loadScanCleanupDocumentOverrides(documentKey, storage),
+        overrides: decodeDocumentOverrides(entry),
         ...(pageOverrideDefaults === null ? {} : { pageOverrideDefaults }),
         ...(marginsMm === null ? {} : { marginsMm }),
-        ...(entry.layoutMode === undefined ? {} : { layoutMode: loadScanCleanupDocumentLayoutMode(documentKey, storage) }),
-        ...(entry.outputMode === undefined ? {} : { outputMode: loadScanCleanupDocumentOutputMode(documentKey, storage) }),
+        ...(entry.layoutMode === undefined ? {} : { layoutMode: decodeDocumentLayoutMode(entry) }),
+        ...(entry.outputMode === undefined ? {} : { outputMode: decodeDocumentOutputMode(entry) }),
         lastUsedAtMs: typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt) ? entry.updatedAt : 0,
     };
 }

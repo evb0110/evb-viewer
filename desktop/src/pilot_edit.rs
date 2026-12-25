@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -86,6 +86,12 @@ fn modified_at() -> String {
     jiff::Timestamp::now()
         .strftime("D:%Y%m%d%H%M%SZ")
         .to_string()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Walks over the live annotations on this thread.
+    static LIVE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn entity(kind: Kind, page_index: u32, author: Option<String>, fields: Value) -> Entity {
@@ -149,6 +155,8 @@ fn compact_reference(pdf_ref: &str) -> Option<String> {
 #[derive(Debug, PartialEq)]
 pub enum Saved {
     Done,
+    /// Written, but the volume refused the access rights the file had of its own: it has its folder's now.
+    LostRights,
     /// Written; another program changed the file meanwhile, and its bytes were kept here.
     KeptOriginal(PathBuf),
     /// Written, but recording it failed; recovery settles it on the next start.
@@ -305,6 +313,16 @@ impl Slot {
             });
         }
         if let Some((path, fact)) = destination {
+            // No copy: the store must still know the opened bytes once a Save replaces them.
+            if directory.snapshot().opened_content().is_none() && !self.changed_since_crash {
+                let opened = match self.content.get() {
+                    Some(content) => content.clone(),
+                    None => content(&mut File::open(&path)?)?,
+                };
+                directory
+                    .describe_opened(&opened, None)
+                    .map_err(store_error)?;
+            }
             return Ok(Base {
                 path,
                 kept: Kept::Destination(fact),
@@ -575,7 +593,7 @@ pub struct PilotEdit {
     author: Option<String>,
     /// Test-only: completes `SaveTicket::run` in-process as published without spawning `evb-engine`.
     #[cfg(test)]
-    fake_publish: bool,
+    fake_publish: Option<fn() -> Saved>,
 }
 
 /// A FreeText note checked by the engine off the UI thread, before it joins the history.
@@ -623,7 +641,7 @@ pub struct SaveTicket {
     /// W25 `optimizePdfOnSaveAs`: force lossless Save As rewrite when true.
     optimize_lossless: bool,
     #[cfg(test)]
-    fake_publish: bool,
+    fake_publish: Option<fn() -> Saved>,
 }
 
 /// A saved annotation a Save deletes, found again in the bytes by `/NM`, else by its bound object.
@@ -1075,7 +1093,7 @@ impl PilotEdit {
             untitled: Arc::from("Untitled Bookmark"),
             author: None,
             #[cfg(test)]
-            fake_publish: false,
+            fake_publish: None,
         }
     }
 
@@ -1149,7 +1167,12 @@ impl PilotEdit {
 
     #[cfg(test)]
     pub(crate) fn set_fake_publish_for_test(&mut self) {
-        self.fake_publish = true;
+        self.fake_publish_as_for_test(|| Saved::Done);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fake_publish_as_for_test(&mut self, saved: fn() -> Saved) {
+        self.fake_publish = Some(saved);
     }
 
     /// Sets the author name stamped on annotations created through this snapshot (W25).
@@ -2036,6 +2059,8 @@ impl PilotEdit {
 
     /// Every annotation not deleted, in history order.
     pub fn live(&self) -> impl Iterator<Item = &Entity> {
+        #[cfg(test)]
+        LIVE_WALKS.set(LIVE_WALKS.get() + 1);
         self.history
             .annotations()
             .list()
@@ -2133,27 +2158,32 @@ impl PilotEdit {
         hide: Option<&'a [String]>,
         drawn: &'a dyn Fn(&Entity) -> bool,
     ) -> impl Iterator<Item = (u32, Value)> + 'a {
-        self.removed()
-            .map(|(page_index, _)| page_index)
-            .chain(self.pending().map(|entity| entity.page_index))
-            .chain(
-                hide.into_iter()
-                    .flatten()
-                    .filter_map(|id| self.get(id))
-                    .map(|entity| entity.page_index),
-            )
-            .map(|page_index| page_index + 1)
-            .collect::<BTreeSet<_>>()
+        let hidden: HashSet<&str> = hide.into_iter().flatten().map(String::as_str).collect();
+        // One pass over the document, not one per page: this runs on every edit in every view.
+        let mut pages: BTreeMap<u32, (Vec<String>, Vec<&Entity>)> = BTreeMap::new();
+        for (page_index, reference) in self.removed() {
+            pages.entry(page_index).or_default().0.push(reference);
+        }
+        for entity in self.live() {
+            if entity.is_dirty() || hidden.contains(entity.identity.id.as_str()) {
+                pages.entry(entity.page_index).or_default().1.push(entity);
+            }
+        }
+        pages
             .into_iter()
-            .filter_map(move |page| self.display(page, hide, drawn).map(|slice| (page, slice)))
+            .filter_map(move |(page_index, (removed, changed))| {
+                let slice = self.display(removed, changed, &hidden, drawn)?;
+                Some((page_index + 1, slice))
+            })
     }
 
     /// Every FreeText preview the slices name. A view interns them all, whichever page it renders.
     pub fn appearances(&self) -> Vec<Arc<Appearance>> {
         let mut previews: Vec<Arc<Appearance>> = Vec::new();
+        let mut known = HashSet::new();
         for entity in self.pending().filter(|entity| entity.kind == Kind::TextBox) {
             if let Some(pdf) = self.preview(entity)
-                && !previews.iter().any(|known| known.digest == pdf.digest)
+                && known.insert(pdf.digest.as_str())
             {
                 previews.push(pdf.clone());
             }
@@ -2229,26 +2259,24 @@ impl PilotEdit {
         !ids.is_empty()
     }
 
-    /// One page's edits for the view engine: a saved annotation removed or painted over by the view is
+    /// One page's edits for the view engine, from its `removed` references and its `changed` or hidden
+    /// annotations in history order: a saved annotation removed or painted over by the view is
     /// deleted from the slice, a FreeText preview replaces its saved note or appends a new one.
     /// A drag hides the original and its preview in this view alone.
     fn display(
         &self,
-        page: u32,
-        hide: Option<&[String]>,
+        removed: Vec<String>,
+        changed: Vec<&Entity>,
+        hidden: &HashSet<&str>,
         drawn: &dyn Fn(&Entity) -> bool,
     ) -> Option<Value> {
-        let mut entries: Vec<Value> = self
-            .removed()
-            .filter(|(page_index, _)| page_index + 1 == page)
-            .map(|(_, reference)| json!({"action":"delete", "id":reference}))
+        let mut entries: Vec<Value> = removed
+            .into_iter()
+            .map(|reference| json!({"action":"delete", "id":reference}))
             .collect();
         let mut documents: Vec<String> = Vec::new();
-        for entity in self.live().filter(|entity| entity.page_index + 1 == page) {
-            let hidden = hide.is_some_and(|ids| ids.contains(&entity.identity.id));
-            if !entity.is_dirty() && !hidden {
-                continue;
-            }
+        for entity in changed {
+            let hidden = hidden.contains(entity.identity.id.as_str());
             let saved = entity
                 .identity
                 .pdf_ref
@@ -2650,12 +2678,12 @@ impl SaveTicket {
             fake_publish,
         } = self;
         #[cfg(test)]
-        if fake_publish {
+        if let Some(saved) = fake_publish {
             return SaveDone {
                 pending,
                 history_revision: None,
                 outcome: Outcome::Published(Vec::new()),
-                result: Ok(Saved::Done),
+                result: Ok(saved()),
                 kept_originals: Vec::new(),
             };
         }
@@ -2826,6 +2854,14 @@ fn publish(
         Ok(base) => base,
         Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
     };
+    // Before the engine writes, which can take long: what the reader approved is the file as it is now.
+    let save_as_expected = match save_as {
+        Some(target) => match document.approve(target, save_as_expected) {
+            Ok(expected) => expected,
+            Err(error) => return (Outcome::Unwritten, Err(error.into()), Vec::new()),
+        },
+        None => save_as_expected,
+    };
     let state = document.state();
     let expected = state.current.as_ref().map(|current| current.id);
     let input = base.path.clone();
@@ -2938,6 +2974,7 @@ fn publish(
     match saved {
         Ok(SaveResult::Saved {
             kept_original,
+            lost_rights,
             acknowledgment_error,
             ..
         }) => {
@@ -2947,7 +2984,9 @@ fn publish(
             }
             (
                 Outcome::Published(bindings),
+                // The window also shows `kept_originals`, so that notice is not lost.
                 Ok(match (kept_original, acknowledgment_error) {
+                    _ if lost_rights => Saved::LostRights,
                     (Some(kept), _) => Saved::KeptOriginal(kept),
                     (None, Some(_)) => Saved::Unacknowledged,
                     (None, None) => Saved::Done,
@@ -3282,6 +3321,9 @@ const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, or BMP image
 const MAX_RASTER: usize = kinds::limits::PLACED_IMAGE_BYTES;
 /// The largest image file read. A TIFF or BMP often holds bare pixels: as a PNG it is far smaller.
 const MAX_IMAGE_FILE: usize = 4 * MAX_RASTER;
+/// The most pixels a placed image may have: Save refuses a larger one (`placed_image_raster.rs`), and
+/// with it every other change of the document.
+const MAX_IMAGE_PIXELS: u64 = 80_000_000;
 
 /// A validated PNG or JPEG prepared off the UI thread: keeps original bytes and starting
 /// rotation (`0`, `90`, `180`, `270`) for upright and plain quarter-turn EXIF tags, and
@@ -3310,6 +3352,16 @@ pub(crate) fn places_image(format: image::ImageFormat) -> bool {
     matches!(format, Png | Jpeg | WebP | Tiff | Gif | Bmp)
 }
 
+/// Whether a GIF block follows the header and its colour table. Any bytes after the signature read as
+/// a picture size, so without this other data would be called too large.
+fn gif_has_block(bytes: &[u8]) -> bool {
+    let table: usize = match bytes.get(10) {
+        Some(flags) if flags & 0x80 != 0 => 3 << ((flags & 7) + 1),
+        _ => 0,
+    };
+    matches!(bytes.get(13 + table), Some(0x21 | 0x2C | 0x3B))
+}
+
 /// Reads the picture formats `ACCEPTED_IMAGES` names and resolves EXIF orientation; those a PDF does
 /// not hold as they are become a PNG. Runs on a worker thread: conversion never blocks the UI thread.
 pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
@@ -3325,7 +3377,7 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
         return Err(too_large());
     }
     let format = image::guess_format(bytes).map_err(|_| refuse())?;
-    if !places_image(format) {
+    if !places_image(format) || (format == image::ImageFormat::Gif && !gif_has_block(bytes)) {
         return Err(refuse());
     }
     let direct_mime = match format {
@@ -3340,7 +3392,12 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
         .into_decoder()
         .map_err(|_| refuse())?;
     let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 || width > 32_768 || height > 32_768 {
+    if width == 0
+        || height == 0
+        || width > 32_768
+        || height > 32_768
+        || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS
+    {
         return Err(too_large());
     }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);

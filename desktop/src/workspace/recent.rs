@@ -12,6 +12,7 @@ use crate::{layout::Anchor, store::fsio};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -53,13 +54,24 @@ struct StoredView {
     source_modified_at_ms: f64,
 }
 
+/// What the last look at a recent file found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Availability {
+    #[default]
+    Present,
+    /// It cannot be opened now, but may only be out of reach: its drive or share is away.
+    Unreachable,
+    /// Its drive answers and the file is not there.
+    Gone,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub original_path: String,
     /// A display hint from the last probe. A click always checks again.
     #[serde(skip)]
-    pub unavailable: bool,
+    pub availability: Availability,
     #[serde(default = "backend")]
     backend: String,
     pub file_name: String,
@@ -76,6 +88,10 @@ pub struct Entry {
 impl Entry {
     pub fn timestamp(&self) -> i64 {
         self.timestamp
+    }
+
+    pub fn unavailable(&self) -> bool {
+        self.availability != Availability::Present
     }
 
     /// Show the last two directories, extending the suffix for equal
@@ -129,6 +145,8 @@ pub struct Recent {
     /// False when the existing file could not be read (other than missing), so a later open does
     /// not overwrite the user's history with a fresh single-item list (W09/W10).
     writable: bool,
+    /// What the last `remove_gone` took out, for one Undo.
+    removed: Vec<Entry>,
 }
 
 impl Recent {
@@ -186,6 +204,7 @@ impl Recent {
             entries,
             data,
             writable,
+            removed: Vec::new(),
         })
     }
 
@@ -224,16 +243,79 @@ impl Recent {
         Ok(self.entries.len() != before)
     }
 
-    pub(super) fn mark_unavailable(&mut self, path: &str) -> bool {
+    pub(super) fn mark(&mut self, path: &str, availability: Availability) -> bool {
         if let Some(entry) = self
             .entries
             .iter_mut()
-            .find(|entry| entry.original_path == path && !entry.unavailable)
+            .find(|entry| entry.original_path == path && entry.availability != availability)
         {
-            entry.unavailable = true;
+            entry.availability = availability;
             return true;
         }
         false
+    }
+
+    /// Removes the entries known as gone that a new check still finds gone, and saves once.
+    /// The others take the new answer. An entry opened since the check was asked for stays.
+    pub(super) fn remove_gone(
+        &mut self,
+        checked: &HashMap<String, Availability>,
+    ) -> io::Result<bool> {
+        for entry in &mut self.entries {
+            if entry.availability == Availability::Gone
+                && let Some(now) = checked.get(&entry.original_path)
+            {
+                entry.availability = *now;
+            }
+        }
+        let previous = self.entries.clone();
+        let (removed, kept) = std::mem::take(&mut self.entries)
+            .into_iter()
+            .partition::<Vec<_>, _>(|entry| {
+                entry.availability == Availability::Gone
+                    && checked.contains_key(&entry.original_path)
+            });
+        self.entries = kept;
+        if removed.is_empty() {
+            return Ok(false);
+        }
+        if let Err(error) = self.save() {
+            self.entries = previous;
+            return Err(error);
+        }
+        self.removed = removed;
+        Ok(true)
+    }
+
+    /// Puts back what `remove_gone` took out, each at its place in time.
+    pub(super) fn restore_removed(&mut self) -> io::Result<()> {
+        if self.removed.is_empty() {
+            return Ok(());
+        }
+        let removed = std::mem::take(&mut self.removed);
+        let previous = self.entries.clone();
+        for entry in &removed {
+            if self
+                .entries
+                .iter()
+                .any(|other| other.original_path == entry.original_path)
+            {
+                continue;
+            }
+            let place = self
+                .entries
+                .iter()
+                .position(|other| other.timestamp < entry.timestamp)
+                .unwrap_or(self.entries.len());
+            self.entries.insert(place, entry.clone());
+        }
+        self.entries.truncate(RETAIN_LIMIT);
+        if let Err(error) = self.save() {
+            self.entries = previous;
+            self.removed = removed;
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn save(&mut self) -> io::Result<()> {
@@ -275,7 +357,7 @@ impl Recent {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default(),
                 original_path: original,
-                unavailable: false,
+                availability: Availability::Present,
                 backend: backend(),
                 timestamp: now_ms(),
                 file_size: size,
@@ -332,20 +414,10 @@ impl Recent {
             .then(|| stored.view.clone())
     }
 
-    /// A stale availability hint is never a reason to forget a document.
-    /// A protected file, an I/O error or a directory is not a missing file, nor is one whose disk is away.
-    pub fn remove_missing(&mut self, path: &Path) -> io::Result<bool> {
-        if !fs::metadata(path).is_err_and(|error| fsio::is_missing(&error)) || !volume_mounted(path)
-        {
-            return Ok(false);
-        }
-        let before = self.entries.len();
-        self.forget(Some(path))?;
-        Ok(self.entries.len() != before)
-    }
-
     pub fn clear(&mut self) -> io::Result<()> {
-        self.forget(None)
+        self.forget(None)?;
+        self.removed.clear();
+        Ok(())
     }
 
     fn forget(&mut self, path: Option<&Path>) -> io::Result<()> {
@@ -365,6 +437,44 @@ impl Recent {
         }
         Ok(())
     }
+}
+
+/// A stale availability hint is never a reason to forget a document.
+/// A protected file, an I/O error or a directory is not a missing file, nor is one whose disk is away.
+pub(super) fn is_missing(path: &Path) -> bool {
+    fs::metadata(path).is_err_and(|error| fsio::is_missing(&error)) && volume_mounted(path)
+}
+
+pub(super) fn availability(path: &Path) -> Availability {
+    if path.is_file() {
+        Availability::Present
+    } else if is_gone(path) {
+        Availability::Gone
+    } else {
+        Availability::Unreachable
+    }
+}
+
+/// Stricter than `is_missing`, for removing files nobody has chosen: whatever may be an absent
+/// mount is not gone. That is a link that leads nowhere, a desktop share under `/run/user`, or an
+/// empty folder, which is what an unmounted disk leaves at a mount point `volume_root` does not know.
+fn is_gone(path: &Path) -> bool {
+    if !is_missing(path) || path.starts_with("/run/user") {
+        return false;
+    }
+    for place in path.ancestors() {
+        match fs::symlink_metadata(place) {
+            Err(error) if fsio::is_missing(&error) => {}
+            Err(_) => return false,
+            Ok(_) => {
+                return fs::metadata(place).is_ok()
+                    && (cfg!(windows)
+                        || volume_root(path).is_some()
+                        || fs::read_dir(place).is_ok_and(|mut files| files.next().is_some()));
+            }
+        }
+    }
+    false
 }
 
 /// Filters recent entries case-insensitively across filename and full path (`StartRecentFiles.vue`).
@@ -459,8 +569,20 @@ fn volume_mounted(path: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// The root of a volume that is not there.
+    pub(in crate::workspace) fn absent_volume() -> PathBuf {
+        if cfg!(windows) {
+            ('D'..='Z')
+                .map(|drive| PathBuf::from(format!(r"{drive}:\")))
+                .find(|root| fs::metadata(root).is_err())
+                .unwrap()
+        } else {
+            PathBuf::from("/Volumes/evb-absent-disk")
+        }
+    }
 
     fn view(page: usize) -> ReadingView {
         ReadingView {
@@ -499,13 +621,14 @@ mod tests {
             "first/Fixtures/Synthetic PDFs"
         );
         assert!(recent.remember(&second, view(7)).unwrap());
-        assert!(!recent.remove_missing(&first).unwrap());
+        assert!(!is_missing(&first));
         fs::remove_file(&first).unwrap();
-        assert!(recent.mark_unavailable(&first.to_string_lossy()));
-        assert!(!recent.entries()[0].unavailable);
-        assert!(recent.entries()[1].unavailable);
-        assert!(recent.remove_missing(&first).unwrap());
-        assert!(!recent.remove_missing(&first).unwrap());
+        assert!(recent.mark(&first.to_string_lossy(), Availability::Unreachable));
+        assert!(!recent.entries()[0].unavailable());
+        assert!(recent.entries()[1].unavailable());
+        assert!(is_missing(&first));
+        assert!(recent.remove(&first).unwrap());
+        assert!(!recent.remove(&first).unwrap());
         let entries = Recent::load(Some(dir.path()), true).unwrap();
         assert_eq!(entries.entries().len(), 1);
         assert_eq!(entries.entries()[0].original_path, second.to_string_lossy());
@@ -520,15 +643,7 @@ mod tests {
 
     #[test]
     fn a_file_on_an_absent_volume_stays_in_the_list() {
-        #[cfg(windows)]
-        let root = PathBuf::from(
-            ('D'..='Z')
-                .map(|drive| format!(r"{drive}:\"))
-                .find(|root| fs::metadata(root).is_err())
-                .unwrap(),
-        );
-        #[cfg(not(windows))]
-        let root = PathBuf::from("/Volumes/evb-absent-disk");
+        let root = absent_volume();
         let path = root.join("Books").join("book.pdf");
         assert_eq!(volume_root(&path).as_ref(), Some(&root));
         let dir = tempfile::tempdir().unwrap();
@@ -536,9 +651,86 @@ mod tests {
             "originalPath": &path, "fileName": "book.pdf", "timestamp": 1, "fileSize": 9,
         }]});
         fs::write(dir.path().join(FILE), stored.to_string()).unwrap();
-        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
-        assert!(!recent.remove_missing(&path).unwrap());
+        let recent = Recent::load(Some(dir.path()), true).unwrap();
+        assert!(!is_missing(&path));
+        assert_eq!(availability(&path), Availability::Unreachable);
         assert_eq!(recent.entries().len(), 1);
+    }
+
+    #[test]
+    fn only_a_file_whose_folder_answers_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let there = dir.path().join("there.pdf");
+        fs::write(&there, "present").unwrap();
+        assert_eq!(availability(&there), Availability::Present);
+        assert_eq!(availability(dir.path()), Availability::Unreachable);
+        for lost in ["lost.pdf", "deleted folder/lost.pdf"] {
+            assert_eq!(availability(&dir.path().join(lost)), Availability::Gone);
+        }
+        #[cfg(unix)]
+        {
+            // An unmounted disk leaves its mount point empty.
+            let mount = dir.path().join("mount");
+            fs::create_dir(&mount).unwrap();
+            for lost in ["lost.pdf", "books/lost.pdf"] {
+                assert_eq!(availability(&mount.join(lost)), Availability::Unreachable);
+            }
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink("/Volumes/evb-absent-disk", &link).unwrap();
+            assert_eq!(
+                availability(&link.join("lost.pdf")),
+                Availability::Unreachable
+            );
+        }
+    }
+
+    #[test]
+    fn removing_gone_files_is_saved_and_undone_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let files: Vec<_> = ["a", "b", "c", "d"]
+            .iter()
+            .zip([9, 8, 7, 6])
+            .map(|(name, timestamp)| {
+                serde_json::json!({
+                    "originalPath": path(name), "fileName": name,
+                    "timestamp": timestamp, "fileSize": 1,
+                })
+            })
+            .collect();
+        let stored = serde_json::json!({"version": 1, "files": files});
+        fs::write(dir.path().join(FILE), stored.to_string()).unwrap();
+        let mut recent = Recent::load(Some(dir.path()), false).unwrap();
+        let names = |recent: &Recent| -> Vec<String> {
+            let entries = recent.entries().iter();
+            entries.map(|entry| entry.file_name.clone()).collect()
+        };
+        let saved = || names(&Recent::load(Some(dir.path()), false).unwrap());
+        for name in ["a", "b", "c"] {
+            assert!(recent.mark(&path(name), Availability::Gone));
+        }
+        // "c" did not answer the new check, and "d" was never known as gone.
+        let checked = HashMap::from([
+            (path("a"), Availability::Gone),
+            (path("b"), Availability::Gone),
+            (path("c"), Availability::Unreachable),
+            (path("d"), Availability::Gone),
+        ]);
+        assert!(recent.remove_gone(&checked).unwrap());
+        assert_eq!(names(&recent), ["c", "d"]);
+        assert_eq!(saved(), ["c", "d"]);
+        assert_eq!(recent.entries()[0].availability, Availability::Unreachable);
+        assert!(!recent.remove_gone(&checked).unwrap());
+
+        recent.restore_removed().unwrap();
+        assert_eq!(names(&recent), ["a", "b", "c", "d"]);
+        assert_eq!(saved(), ["a", "b", "c", "d"]);
+
+        // A cleared list stays cleared.
+        assert!(recent.remove_gone(&checked).unwrap());
+        recent.clear().unwrap();
+        recent.restore_removed().unwrap();
+        assert!(names(&recent).is_empty() && saved().is_empty());
     }
 
     #[cfg(unix)]

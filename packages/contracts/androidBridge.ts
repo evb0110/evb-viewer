@@ -1,4 +1,4 @@
-import { appUpdateStatusSchema, updateChannelSchema, updateChannelStateSchema } from '@contracts/updatesPlatformFeature';
+import { androidAppUpdateStatusSchema, updateChannelSchema, updateChannelStateSchema } from '@contracts/updatesPlatformFeature';
 import * as v from 'valibot';
 
 export const ANDROID_BRIDGE_ABI_VERSION = 9;
@@ -131,7 +131,7 @@ export const ANDROID_BRIDGE_METHODS = {
         input: v.strictObject({ channel: updateChannelSchema }),
         output: v.strictObject(updateChannelStateSchema.entries),
     },
-    getUpdateState: { input: empty, output: appUpdateStatusSchema },
+    getUpdateState: { input: empty, output: androidAppUpdateStatusSchema },
     checkUpdate: { input: empty, output: started },
     downloadUpdate: { input: empty, output: started },
     installUpdate: {

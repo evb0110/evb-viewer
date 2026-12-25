@@ -201,3 +201,113 @@ fn a_file_changed_after_the_rest_is_read_again(cx: &mut TestAppContext) {
     });
     assert_eq!(start.shown(), None, "the old pages must not appear");
 }
+
+/// The history writer reads file dates, and a share that stopped answering holds it up.
+#[gpui::test]
+fn a_recent_file_opens_while_the_history_writer_is_held_up(cx: &mut TestAppContext) {
+    let (mut start, readers) = start(cx);
+    start
+        .view
+        .update(|_, cx| crate::workspace::session::history::stop_writer_for_test(cx));
+    start.view.run_until_parked();
+    let file = start.files[1].clone();
+    start.view.update(|_, cx| open_recent(file.clone(), cx));
+    start.until("the page appears", |start| {
+        start.shown() == Some(file.clone())
+    });
+    drop(readers);
+}
+
+#[gpui::test]
+fn a_recent_file_that_is_gone_leaves_the_list(cx: &mut TestAppContext) {
+    let (mut start, readers) = start(cx);
+    let (first, second) = (start.files[0].clone(), start.files[1].clone());
+    std::fs::remove_file(&second).unwrap();
+    start.view.update(|_, cx| open_recent(second.clone(), cx));
+    start.until("the row goes", |start| start.recent() == [first.clone()]);
+    assert_eq!(start.shown(), None);
+    drop(readers);
+}
+
+#[gpui::test]
+fn remove_unavailable_takes_out_gone_files_and_keeps_offline_ones(cx: &mut TestAppContext) {
+    use crate::workspace::{actions, recent, window::RECENT_RESTORE_TOAST_ID};
+
+    let (mut start, readers) = start(cx);
+    let list = start.files[0].with_file_name("recentFiles.json");
+    let shown = |start: &mut Start| {
+        start.view.update(|window, cx| window.draw(cx).clear(cx));
+        let button = start.view.debug_bounds("recent-remove-unavailable");
+        let in_menu = start.view.read(|cx| {
+            let menu = actions::context(cx, str::to_owned).recent;
+            menu.iter().any(|item| {
+                matches!(item, gpui::MenuItem::Action { name, .. }
+                    if name.as_str() == "menu.removeUnavailableRecentFiles")
+            })
+        });
+        assert_eq!(button.is_some(), in_menu);
+        button
+    };
+    let unavailable = |start: &Start| {
+        start.view.read(|cx| {
+            let entries = recent_entries(cx).iter();
+            entries.filter(|entry| entry.unavailable()).count()
+        })
+    };
+    assert!(shown(&mut start).is_none(), "every file is there");
+
+    let offline = recent::tests::absent_volume()
+        .join("Books")
+        .join("away.pdf");
+    let mut stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+    let mut away = stored["files"][1].clone();
+    away["originalPath"] = offline.to_string_lossy().into_owned().into();
+    away["fileName"] = "away.pdf".into();
+    away["timestamp"] = 1.into();
+    stored["files"].as_array_mut().unwrap().push(away);
+    std::fs::write(&list, stored.to_string()).unwrap();
+    start.view.update(|_, cx| retry_recent(cx));
+    start.until("the offline file is marked", |start| {
+        unavailable(start) == 1
+    });
+    assert!(shown(&mut start).is_none(), "an offline file is not gone");
+
+    let (first, second) = (start.files[0].clone(), start.files[1].clone());
+    std::fs::remove_file(&second).unwrap();
+    start.view.update(|_, cx| retry_recent(cx));
+    start.until("the gone file is marked", |start| unavailable(start) == 2);
+    let button = shown(&mut start).unwrap().center();
+    start.view.simulate_click(button, Modifiers::default());
+    let kept = [first.clone(), offline.clone()];
+    start.until("the gone file leaves", |start| start.recent() == kept);
+    assert!(shown(&mut start).is_none());
+    let saved = || -> Vec<PathBuf> {
+        let saved = Recent::load(Some(list.parent().unwrap()), false).unwrap();
+        let entries = saved.entries().iter();
+        entries
+            .map(|entry| PathBuf::from(&entry.original_path))
+            .collect()
+    };
+    assert_eq!(saved(), kept);
+    assert!(first.is_file());
+
+    let toasts = start
+        .view
+        .read(|cx| workspaces(cx)[0].read(cx).unwrap().toasts());
+    start.until("Undo is offered", |start| {
+        start.view.read(|cx| {
+            let toasts = toasts.read(cx);
+            toasts.item_for_test(RECENT_RESTORE_TOAST_ID).is_some()
+        })
+    });
+    start.view.update(|window, cx| {
+        let item = toasts.read(cx).item_for_test(RECENT_RESTORE_TOAST_ID);
+        let undo = item.unwrap().actions[0].on_click.clone();
+        undo(window, cx);
+    });
+    let all = [first, second, offline];
+    start.until("Undo brings it back", |start| start.recent() == all);
+    assert_eq!(saved(), all);
+    drop(readers);
+}

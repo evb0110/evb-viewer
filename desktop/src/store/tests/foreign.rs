@@ -1,0 +1,660 @@
+//! Changes another program makes around a Save without changing the size, the time or the file id, and the
+//! attributes a reader gives a file.
+
+use super::super::publication::Expected;
+use super::*;
+
+/// Changes `path` in place and puts its time back. No metadata the store compares tells.
+fn change_in_place(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Write;
+    let fact = witness::path_fact(path)?;
+    let mut bytes = fs::read(path)?;
+    bytes[10] ^= 1;
+    let mut file = fs::OpenOptions::new().write(true).open(path)?;
+    let modified = file.metadata()?.modified()?;
+    file.write_all(&bytes)?;
+    file.set_modified(modified)?;
+    drop(file);
+    assert_eq!(witness::path_fact(path)?, fact);
+    Ok(bytes)
+}
+
+fn changed(bytes: &[u8]) -> Vec<u8> {
+    let mut bytes = bytes.to_vec();
+    bytes[10] ^= 1;
+    bytes
+}
+
+pub(super) fn change_at(point: &str, path: &Path) {
+    let path = path.to_owned();
+    hooks::on(point, move || change_in_place(&path).map(drop));
+}
+
+fn rewrite(doc: &mut DocumentDirectory, bytes: &[u8]) {
+    let expected = doc.state().current.map(|current| current.id);
+    let result = doc.mutate(
+        expected,
+        Mutation::new(Change::Rewrite {
+            source: Source::Bytes(bytes),
+            imported: false,
+            open_only: false,
+            destination: None,
+        }),
+    );
+    assert!(matches!(result, Ok(MutationResult::Committed(_))));
+}
+
+pub(super) fn no_exchange() {
+    hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
+}
+
+fn assert_kept(result: &SaveResult, name: &str, bytes: &[u8]) {
+    let SaveResult::Saved {
+        kept_original: Some(kept),
+        ..
+    } = result
+    else {
+        panic!("the other program's bytes were not kept: {result:?}");
+    };
+    assert_eq!(kept.file_name().unwrap(), name);
+    assert_eq!(fs::read(kept).unwrap(), bytes);
+}
+
+#[test]
+fn a_save_keeps_a_change_no_metadata_shows() {
+    for exchange in [true, false] {
+        for point in [None, Some("s3-staged"), Some("s4-checked")] {
+            let fixture = Fixture::new("unseen-change");
+            let book = fixture.file("Book.pdf", ORIGINAL);
+            let mut doc = fixture.open_from(&book);
+            append(&mut doc, EDIT_A);
+            match point {
+                None => drop(change_in_place(&book).unwrap()),
+                Some(point) => change_at(point, &book),
+            }
+            if !exchange {
+                no_exchange();
+            }
+            let result = save(&mut doc);
+            hooks::clear();
+            assert_kept(&result, "Book (original).pdf", &changed(ORIGINAL));
+            assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+            assert_eq!(fixture.beside(), ["Book (original).pdf", "Book.pdf"]);
+            assert!(!doc.state().dirty);
+        }
+    }
+}
+
+/// The version to compare with is then the last saved one, however many changes followed it.
+#[test]
+fn a_later_save_compares_with_the_last_saved_version() {
+    for foreign in [true, false] {
+        let fixture = Fixture::new("unseen-later");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        rewrite(&mut doc, EDIT_A);
+        assert_saved(&save(&mut doc));
+        rewrite(&mut doc, EDIT_B);
+        rewrite(&mut doc, EXTERNAL);
+        doc.retain(&[]).unwrap();
+        if foreign {
+            change_in_place(&book).unwrap();
+        }
+        drop(doc);
+        let mut doc = fixture.reopen();
+        let result = save(&mut doc);
+        assert_eq!(fs::read(&book).unwrap(), EXTERNAL);
+        if foreign {
+            assert_kept(&result, "Book (original).pdf", &changed(EDIT_A));
+        } else {
+            assert_saved(&result);
+            assert_eq!(fixture.beside(), ["Book.pdf"]);
+        }
+        // The version that was replaced needs no copy any more.
+        rewrite(&mut doc, EDIT_A);
+        doc.retain(&[]).unwrap();
+        assert_eq!(store_files(&fixture).len(), 2);
+    }
+}
+
+/// Another program can write the same bytes again under a new file id: nothing of its work is lost.
+#[test]
+fn a_replaced_file_with_the_known_bytes_leaves_no_copy() {
+    let fixture = Fixture::new("same-bytes");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let racing = book.clone();
+    hooks::on("s4-checked", move || {
+        let next = racing.with_extension("next");
+        fs::write(&next, ORIGINAL)?;
+        fs::rename(next, &racing)
+    });
+    let result = save(&mut doc);
+    hooks::clear();
+    assert_saved(&result);
+    assert_eq!(fixture.beside(), ["Book.pdf"]);
+}
+
+/// The file changes just before the publish checks it, then the process is killed at each later step.
+#[test]
+fn a_crash_around_the_swap_keeps_a_change_no_metadata_shows() {
+    let mut cases = vec![
+        ("save-foreign", "s4-checked", false),
+        ("save-foreign", "s4-replaced", true),
+        ("save-foreign", "s5-before-acknowledge", true),
+        ("save-foreign-sequence", "s4-displaced", false),
+        ("save-foreign-sequence", "s4-replaced", true),
+    ];
+    if exchange_supported() {
+        cases.push(("save-foreign", "s4-exchanged", true));
+    }
+    let edited = concat(&[ORIGINAL, EDIT_A]);
+    for (scenario, point, swapped) in cases {
+        let (fixture, book) = drill("unseen-crash", scenario, point);
+        let kept = fixture.files.join("Book (original).pdf");
+        let mut doc = fixture.reopen();
+        if !swapped {
+            assert_eq!(fs::read(&book).unwrap(), changed(ORIGINAL), "{point}");
+            assert!(!kept.exists() && doc.state().dirty, "{point}");
+            assert_kept(&save(&mut doc), "Book (original).pdf", &changed(ORIGINAL));
+        }
+        assert_eq!(fs::read(&book).unwrap(), edited, "{scenario} {point}");
+        assert_eq!(fs::read(&kept).unwrap(), changed(ORIGINAL), "{point}");
+        assert!(!doc.state().dirty, "{scenario} {point}");
+        assert_eq!(
+            fixture.beside(),
+            [
+                ".0123456789abcdef.tmp",
+                "Book (original).pdf",
+                "Book.pdf",
+                "Other.pdf"
+            ],
+            "{scenario} {point}"
+        );
+    }
+}
+
+/// Save As over an existing file replaces the version the reader approved, not a later one.
+#[test]
+fn save_as_keeps_a_change_no_metadata_shows() {
+    let fixture = Fixture::new("unseen-as");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let target = fixture.file("Copy.pdf", EXTERNAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    change_at("s3-staged", &target);
+    let expected = Expected::Version(witness::path_fact(&target).unwrap().unwrap());
+    let result = doc.save(SaveOptions {
+        expected: doc.state().current.map(|current| current.id),
+        save_as: Some(&target),
+        save_as_expected: expected,
+        ..SaveOptions::default()
+    });
+    hooks::clear();
+    assert_kept(&result.unwrap(), "Copy (original).pdf", &changed(EXTERNAL));
+    assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+
+    for (foreign, scenario) in [(true, "save-as-foreign"), (false, "save-as-approved")] {
+        for point in ["s4-replaced", "s5-before-acknowledge"] {
+            let (fixture, _) = drill("unseen-as-crash", scenario, point);
+            let doc = fixture.reopen();
+            let other = fixture.files.join("Other.pdf");
+            assert_eq!(fs::read(&other).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+            assert_eq!(doc.state().destination, Some(resolved(&other)));
+            let kept = fixture.files.join("Other (original).pdf");
+            assert_eq!(kept.exists(), foreign, "{scenario} {point}");
+            if foreign {
+                assert_eq!(fs::read(&kept).unwrap(), changed(EXTERNAL));
+            }
+        }
+    }
+}
+
+/// The reader approves the file as the dialog found it. A change before the Save reads its bytes moves the
+/// time of the last change, which no program can put back: the Save asks again and replaces nothing.
+#[test]
+fn save_as_refuses_a_file_changed_right_after_the_dialog() {
+    for foreign in [true, false] {
+        let fixture = Fixture::new("unseen-approval");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let target = fixture.file("Copy.pdf", EXTERNAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let approved = witness::approval(&target).unwrap();
+        // Systems stamp the change with a clock that ticks every few milliseconds.
+        std::thread::sleep(Duration::from_millis(50));
+        if foreign {
+            change_in_place(&target).unwrap();
+        }
+        let result = doc.save(SaveOptions {
+            expected: doc.state().current.map(|current| current.id),
+            save_as: Some(&target),
+            save_as_expected: Expected::Version(approved.clone().unwrap()),
+            ..SaveOptions::default()
+        });
+        assert_ne!(witness::approval(&target).unwrap(), approved);
+        if foreign {
+            assert!(matches!(
+                result,
+                Ok(SaveResult::Conflict {
+                    kept_original: None,
+                    ..
+                })
+            ));
+            assert_eq!(fs::read(&target).unwrap(), changed(EXTERNAL));
+        } else {
+            assert_saved(&result.unwrap());
+            assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+        }
+        assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+        assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+    }
+}
+
+/// A change to the new file before the Save checks it cannot be told from a later one. It stays where it is,
+/// and the next Save keeps it beside the file.
+#[test]
+fn a_change_right_after_the_replacement_survives_the_next_save() {
+    let fixture = Fixture::new("unseen-after");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    change_at("s4-replaced", &book);
+    assert_saved(&save(&mut doc));
+    hooks::clear();
+    let theirs = changed(&concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fs::read(&book).unwrap(), theirs);
+    append(&mut doc, EDIT_B);
+    assert_kept(&save(&mut doc), "Book (original).pdf", &theirs);
+    assert_eq!(
+        fs::read(&book).unwrap(),
+        concat(&[ORIGINAL, EDIT_A, EDIT_B])
+    );
+}
+
+/// A document's own file as the Save As target: the opened bytes decide, not the ones found there.
+#[test]
+fn save_as_over_the_open_file_keeps_a_change_no_metadata_shows() {
+    let fixture = Fixture::new("unseen-as-self");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    change_in_place(&book).unwrap();
+    let expected = Expected::Version(witness::approval(&book).unwrap().unwrap());
+    let result = doc.save(SaveOptions {
+        expected: doc.state().current.map(|current| current.id),
+        save_as: Some(&book),
+        save_as_expected: expected,
+        ..SaveOptions::default()
+    });
+    assert_kept(&result.unwrap(), "Book (original).pdf", &changed(ORIGINAL));
+}
+
+/// Undo of a page change: the manifest landed, only its folder did not sync. The caller must hear that the
+/// revision changed, or its view stays on the old one.
+#[test]
+fn a_restore_committed_before_directory_sync_failed_is_reported() {
+    let fixture = Fixture::new("restore-sync");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let first = append(&mut doc, EDIT_A);
+    rewrite(&mut doc, EXTERNAL);
+    let second = doc.state().current.unwrap();
+    hooks::on("atomic-directory-sync", || {
+        Err(io::Error::other(drill::Forced))
+    });
+    let result = doc.restore(Some(second.id), first.id);
+    hooks::clear();
+    assert_eq!(
+        result.unwrap(),
+        RestoreResult::Committed(Some(first.clone()))
+    );
+    assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+    drop(doc);
+    assert_eq!(fixture.reopen().state().current, Some(first));
+}
+
+/// A restore whose manifest did not land leaves the revision, and says so.
+#[test]
+fn a_restore_that_did_not_commit_fails_and_changes_nothing() {
+    let fixture = Fixture::new("restore-refused");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let first = append(&mut doc, EDIT_A);
+    rewrite(&mut doc, EXTERNAL);
+    let second = doc.state().current.unwrap();
+    hooks::on("commit", || Err(io::Error::other(drill::Forced)));
+    let result = doc.restore(Some(second.id), first.id);
+    hooks::clear();
+    assert!(result.is_err());
+    assert_eq!(current_bytes(&doc), EXTERNAL);
+}
+
+/// The store cannot write down that a Save is done, after the original is gone. The Save counts as done, so
+/// no Discard can want the original back, and the next start settles the record.
+#[test]
+fn a_save_the_store_cannot_acknowledge_is_done() {
+    for (at, discard) in [
+        ("s4-replaced", true),
+        ("s4-replaced", false),
+        ("s5-before-acknowledge", true),
+    ] {
+        let fixture = Fixture::new("unacknowledged");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let refuse = || Err(io::Error::from_raw_os_error(28));
+        if at == "s4-replaced" {
+            hooks::on(at, move || {
+                hooks::on("commit", refuse);
+                Ok(())
+            });
+        } else {
+            hooks::on(at, refuse);
+        }
+        let state = doc.state();
+        let result = doc.save(SaveOptions {
+            expected: state.current.map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        assert!(
+            matches!(
+                result,
+                Ok(SaveResult::Saved {
+                    kept_original: None,
+                    acknowledgment_error: Some(_),
+                    pending_publish: Some(_),
+                    ..
+                })
+            ),
+            "{at}: {result:?}"
+        );
+        if discard {
+            doc.remove().unwrap();
+        } else {
+            drop(doc);
+            let doc = fixture.reopen();
+            assert!(!doc.state().dirty);
+            assert!(doc.snapshot().pending_publish.is_none());
+        }
+        assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+        assert_eq!(fixture.beside(), ["Book.pdf"]);
+    }
+}
+
+/// A program that holds the staged copy keeps it from being removed after a Save that changed nothing. The
+/// record of its hidden name stays until it is gone.
+#[test]
+fn a_staged_copy_that_cannot_be_removed_stays_recorded() {
+    for conflict in [false, true] {
+        let fixture = Fixture::new("held-staged-copy");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        hooks::on("staged-removal", || Err(io::Error::other(drill::Forced)));
+        if conflict {
+            let racing = book.clone();
+            hooks::on("s3-staged", move || fs::write(&racing, EXTERNAL));
+        } else {
+            hooks::on("s3-copied", || {
+                let mut refused = false;
+                hooks::on("commit", move || {
+                    if std::mem::replace(&mut refused, true) {
+                        return Ok(());
+                    }
+                    Err(io::Error::from_raw_os_error(28))
+                });
+                Ok(())
+            });
+        }
+        let state = doc.state();
+        let result = doc.save(SaveOptions {
+            expected: state.current.map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        match result {
+            Ok(SaveResult::Conflict { .. }) => assert!(conflict),
+            Err(StoreError::Publication(failure)) => {
+                assert!(!conflict);
+                assert_eq!(failure.external_write_committed, Some(false));
+            }
+            other => panic!("{other:?}"),
+        }
+        let at_book = if conflict { EXTERNAL } else { ORIGINAL };
+        assert_eq!(fixture.beside().len(), 2, "conflict: {conflict}");
+        assert!(doc.snapshot().pending_publish.is_some());
+        assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+        drop(doc);
+        let doc = fixture.reopen();
+        assert_eq!(fixture.beside(), ["Book.pdf"], "conflict: {conflict}");
+        assert!(doc.snapshot().pending_publish.is_none());
+        assert!(doc.state().dirty);
+        assert_eq!(fs::read(&book).unwrap(), at_book);
+        assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod attributes {
+    use super::super::super::attributes::sys;
+    use super::*;
+    use std::ffi::CString;
+
+    #[cfg(target_os = "macos")]
+    const OWNED: &[&str] = &[
+        "com.apple.metadata:_kMDItemUserTags",
+        "com.apple.metadata:kMDItemFinderComment",
+        "com.apple.ResourceFork",
+    ];
+    #[cfg(target_os = "linux")]
+    const OWNED: &[&str] = &["user.xdg.tags", "user.xdg.comment"];
+    #[cfg(target_os = "macos")]
+    const MARKS: &[&str] = &["com.apple.quarantine"];
+    #[cfg(target_os = "linux")]
+    const MARKS: &[&str] = &["user.DosStream.Zone.Identifier:$DATA"];
+
+    fn set(path: &Path, name: &str, value: &[u8]) -> io::Result<()> {
+        sys::set(&fs::File::open(path)?, &CString::new(name).unwrap(), value)
+    }
+
+    fn get(path: &Path, name: &str) -> Option<Vec<u8>> {
+        sys::get(&fs::File::open(path).unwrap(), &CString::new(name).unwrap()).ok()
+    }
+
+    fn tagged(fixture: &Fixture) -> Option<PathBuf> {
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        if set(&book, OWNED[0], b"red").is_err() {
+            eprintln!("this volume keeps no attributes: skipped");
+            return None;
+        }
+        Some(book)
+    }
+
+    #[test]
+    fn a_save_keeps_the_readers_attributes_and_no_security_mark() {
+        let fixture = Fixture::new("attributes");
+        let Some(book) = tagged(&fixture) else {
+            return;
+        };
+        for name in OWNED {
+            set(&book, name, name.as_bytes()).unwrap();
+        }
+        #[cfg(target_os = "macos")]
+        let info = {
+            // The label colour of a red tag.
+            let mut info = [0; 32];
+            info[9] = 0x0c;
+            set(&book, "com.apple.FinderInfo", &info).unwrap();
+            info
+        };
+        for name in MARKS {
+            set(&book, name, b"0081;00000000;Browser;").unwrap();
+        }
+        let mut doc = fixture.open_from(&book);
+        // Twice: the second Save starts from the file the first one put there.
+        for bytes in [EDIT_A, EXTERNAL] {
+            rewrite(&mut doc, bytes);
+            assert_saved(&save(&mut doc));
+            assert_eq!(fs::read(&book).unwrap(), bytes);
+            for name in OWNED {
+                assert_eq!(get(&book, name).as_deref(), Some(name.as_bytes()));
+            }
+            for name in MARKS {
+                assert_eq!(get(&book, name), None, "{name}");
+            }
+            #[cfg(target_os = "macos")]
+            assert_eq!(
+                get(&book, "com.apple.FinderInfo").as_deref(),
+                Some(&info[..])
+            );
+        }
+        assert_eq!(fixture.beside(), ["Book.pdf"]);
+    }
+
+    /// The store's copy of the file can carry the tags it had when it was opened.
+    #[test]
+    fn a_save_does_not_bring_back_a_removed_tag() {
+        let fixture = Fixture::new("removed-tag");
+        let Some(book) = tagged(&fixture) else {
+            return;
+        };
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let name = CString::new(OWNED[0]).unwrap();
+        sys::remove(&fs::File::open(&book).unwrap(), &name).unwrap();
+        set(&book, OWNED[1], b"new").unwrap();
+        assert_saved(&save(&mut doc));
+        assert_eq!(get(&book, OWNED[0]), None);
+        assert_eq!(get(&book, OWNED[1]).as_deref(), Some(&b"new"[..]));
+    }
+
+    /// After the Save has read the attributes: on either way of replacing the file.
+    #[test]
+    fn a_tag_changed_during_a_save_is_kept() {
+        for (exchange, point) in [
+            (true, "s3-staged"),
+            (true, "s4-checked"),
+            (false, "s4-checked"),
+        ] {
+            let fixture = Fixture::new("racing-tag");
+            let Some(book) = tagged(&fixture) else {
+                return;
+            };
+            let mut doc = fixture.open_from(&book);
+            append(&mut doc, EDIT_A);
+            let racing = book.clone();
+            hooks::on(point, move || {
+                let name = CString::new(OWNED[0]).unwrap();
+                sys::remove(&fs::File::open(&racing)?, &name)?;
+                set(&racing, OWNED[1], b"new")
+            });
+            if !exchange {
+                no_exchange();
+            }
+            assert_saved(&save(&mut doc));
+            hooks::clear();
+            assert_eq!(get(&book, OWNED[0]), None);
+            assert_eq!(get(&book, OWNED[1]).as_deref(), Some(&b"new"[..]));
+            // Nothing else changed: the next Save finds its own file.
+            append(&mut doc, EDIT_B);
+            assert_saved(&save(&mut doc));
+            assert_eq!(fixture.beside(), ["Book.pdf"]);
+        }
+    }
+
+    /// A tag that cannot be read for a moment is not one the reader removed, whichever reading fails.
+    #[test]
+    fn a_tag_that_cannot_be_read_for_a_moment_is_kept() {
+        for first in [true, false] {
+            for call in ["attribute-list", "attribute-read"] {
+                let fixture = Fixture::new("unreadable-tag");
+                let Some(book) = tagged(&fixture) else {
+                    return;
+                };
+                let mut doc = fixture.open_from(&book);
+                rewrite(&mut doc, EDIT_A);
+                let fail = move || hooks::on(call, || Err(io::Error::from_raw_os_error(libc::EIO)));
+                if first {
+                    fail();
+                    hooks::on("s3-copied", move || {
+                        hooks::on(call, || Ok(()));
+                        Ok(())
+                    });
+                } else {
+                    hooks::on("s4-checked", move || {
+                        fail();
+                        Ok(())
+                    });
+                }
+                assert_saved(&save(&mut doc));
+                hooks::clear();
+                assert_eq!(fs::read(&book).unwrap(), EDIT_A);
+                let tag = get(&book, OWNED[0]);
+                assert_eq!(tag.as_deref(), Some(&b"red"[..]), "first: {first}, {call}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_save_keeps_the_mode_with_the_attributes() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new("mode-and-tag");
+        let Some(book) = tagged(&fixture) else {
+            return;
+        };
+        fs::set_permissions(&book, fs::Permissions::from_mode(0o640)).unwrap();
+        let mut doc = fixture.open_from(&book);
+        rewrite(&mut doc, EDIT_A);
+        assert_saved(&save(&mut doc));
+        assert_eq!(get(&book, OWNED[0]).as_deref(), Some(&b"red"[..]));
+        assert_eq!(
+            fs::metadata(&book).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+}
+
+/// Times a Save of a large file, for a manual comparison of two builds.
+#[test]
+#[ignore = "manual measurement: EVB_SAVE_BENCH_MB, by hand"]
+fn measure_a_large_save() {
+    let megabytes: usize =
+        std::env::var("EVB_SAVE_BENCH_MB").map_or(1024, |value| value.parse().unwrap());
+    let fixture = Fixture::new("large-save");
+    let book = fixture.files.join("Book.pdf");
+    let block: Vec<u8> = (0..1u32 << 18)
+        .flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes())
+        .collect();
+    let mut file = fs::File::create(&book).unwrap();
+    for n in 0..megabytes {
+        io::Write::write_all(&mut file, &n.to_le_bytes()).unwrap();
+        io::Write::write_all(&mut file, &block[8..]).unwrap();
+    }
+    file.sync_all().unwrap();
+    drop(file);
+    let mut doc = fixture.open_from(&book);
+    for _ in 0..5 {
+        append(&mut doc, EDIT_A);
+        let started = Instant::now();
+        assert_saved(&save(&mut doc));
+        eprintln!("save of {megabytes} MB: {:?}", started.elapsed());
+    }
+    // Over an approved file there is no copy to compare with, so its bytes are hashed.
+    let target = fixture.files.join("Copy.pdf");
+    fs::copy(&book, &target).unwrap();
+    let expected = Expected::Version(witness::path_fact(&target).unwrap().unwrap());
+    let started = Instant::now();
+    let result = doc.save(SaveOptions {
+        expected: doc.state().current.map(|current| current.id),
+        save_as: Some(&target),
+        save_as_expected: expected,
+        ..SaveOptions::default()
+    });
+    assert_saved(&result.unwrap());
+    eprintln!("save as of {megabytes} MB: {:?}", started.elapsed());
+}

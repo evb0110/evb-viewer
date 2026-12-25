@@ -28,7 +28,7 @@ use gpui::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
     time::Duration,
 };
@@ -674,8 +674,18 @@ pub(super) fn resolve_external_action(action: Option<&Value>) -> Option<External
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Walks over a whole tree on this thread.
+    static TREE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Every entry of the tree in order, with its path.
 fn walk_entries<'a>(items: &'a [Value], prefix: &mut Path, out: &mut Vec<(Path, &'a Value)>) {
+    #[cfg(test)]
+    if prefix.is_empty() {
+        TREE_WALKS.set(TREE_WALKS.get() + 1);
+    }
     for (index, item) in items.iter().enumerate() {
         prefix.push(index);
         out.push((prefix.clone(), item));
@@ -698,47 +708,80 @@ fn same_fields(a: &Value, b: &Value) -> bool {
             .all(|(key, value)| key == "items" || b.get(key) == Some(value))
 }
 
-fn capture_identity(items: &[Value], target_path: &[usize]) -> Option<BookmarkIdentity> {
-    let mut all = Vec::new();
-    walk_entries(items, &mut Vec::new(), &mut all);
-    let &(_, entry) = all.iter().find(|(path, _)| path == target_path)?;
-    let identical: Vec<&Path> = all
-        .iter()
-        .filter(|(_, other)| *other == entry)
-        .map(|(path, _)| path)
-        .collect();
-    Some(BookmarkIdentity {
-        entry: entry.clone(),
-        nth: identical.iter().position(|path| *path == target_path)?,
-        identical: identical.len(),
-        unique: all
-            .iter()
-            .filter(|(_, other)| same_fields(other, entry))
-            .count()
-            == 1,
-    })
+/// The entries of one tree by title and page, so that following many bookmarks walks it once.
+struct Entries<'a> {
+    items: &'a [Value],
+    alike: HashMap<(&'a Value, &'a Value), Vec<(Path, &'a Value)>>,
 }
 
-/// Where the captured bookmark is now, or `None` when the tree no longer tells it apart
-/// (§7 C7 Second review).
+impl<'a> Entries<'a> {
+    fn of(items: &'a [Value]) -> Self {
+        let mut all = Vec::new();
+        walk_entries(items, &mut Vec::new(), &mut all);
+        let mut alike: HashMap<_, Vec<_>> = HashMap::new();
+        for (path, entry) in all {
+            let key = (&entry["title"], &entry["pageIndex"]);
+            alike.entry(key).or_default().push((path, entry));
+        }
+        Self { items, alike }
+    }
+
+    /// The entries that may equal `entry`, or share its own fields, in tree order.
+    fn like<'s>(&'s self, entry: &'s Value) -> &'s [(Path, &'a Value)] {
+        self.alike
+            .get(&(&entry["title"], &entry["pageIndex"]))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    fn capture(&self, target_path: &[usize]) -> Option<BookmarkIdentity> {
+        let entry = entry_at(self.items, target_path)?;
+        let like = self.like(entry);
+        let identical: Vec<&Path> = like
+            .iter()
+            .filter(|(_, other)| *other == entry)
+            .map(|(path, _)| path)
+            .collect();
+        Some(BookmarkIdentity {
+            entry: entry.clone(),
+            nth: identical.iter().position(|path| *path == target_path)?,
+            identical: identical.len(),
+            unique: like
+                .iter()
+                .filter(|(_, other)| same_fields(other, entry))
+                .count()
+                == 1,
+        })
+    }
+
+    /// Where the captured bookmark is now, or `None` when the tree no longer tells it apart
+    /// (§7 C7 Second review).
+    fn relocate(&self, id: &BookmarkIdentity) -> Option<Path> {
+        let like = self.like(&id.entry);
+        let identical: Vec<&Path> = like
+            .iter()
+            .filter(|(_, other)| **other == id.entry)
+            .map(|(path, _)| path)
+            .collect();
+        if identical.len() == id.identical {
+            return Some(identical[id.nth].clone());
+        }
+        let mut alike = like
+            .iter()
+            .filter(|(_, other)| same_fields(other, &id.entry));
+        match (alike.next(), alike.next()) {
+            (Some((path, _)), None) if id.unique => Some(path.clone()),
+            _ => None,
+        }
+    }
+}
+
+fn capture_identity(items: &[Value], target_path: &[usize]) -> Option<BookmarkIdentity> {
+    Entries::of(items).capture(target_path)
+}
+
 fn relocate_identity(items: &[Value], id: &BookmarkIdentity) -> Option<Path> {
-    let mut all = Vec::new();
-    walk_entries(items, &mut Vec::new(), &mut all);
-    let mut identical: Vec<Path> = all
-        .iter()
-        .filter(|(_, other)| **other == id.entry)
-        .map(|(path, _)| path.clone())
-        .collect();
-    if identical.len() == id.identical {
-        return Some(identical.swap_remove(id.nth));
-    }
-    let mut alike = all
-        .into_iter()
-        .filter(|(_, other)| same_fields(other, &id.entry));
-    match (alike.next(), alike.next()) {
-        (Some((path, _)), None) if id.unique => Some(path),
-        _ => None,
-    }
+    Entries::of(items).relocate(id)
 }
 
 /// Whether two outlines differ at most in the bold, italic and colour of their entries.
@@ -773,9 +816,10 @@ fn follow_selection(selection: &mut Selection, old: &[Value], new: &[Value]) {
         return;
     }
     let same_shape = same_shape(old, new);
+    let (old, new) = (Entries::of(old), Entries::of(new));
     selection.retarget(|path| {
-        capture_identity(old, path)
-            .and_then(|identity| relocate_identity(new, &identity))
+        old.capture(path)
+            .and_then(|identity| new.relocate(&identity))
             .or_else(|| same_shape.then(|| path.clone()))
     });
 }
@@ -3370,6 +3414,23 @@ mod tests {
     }
 
     #[test]
+    fn following_many_bookmarks_walks_each_tree_a_fixed_number_of_times() {
+        let entry = |page: usize| json!({"title": "Same", "pageIndex": page, "items": []});
+        let old: Vec<Value> = (0..40).map(entry).collect();
+        let new: Vec<Value> = (0..40).rev().map(entry).collect();
+        let mut selection = Selection {
+            chosen: (0..30).map(|index| vec![index]).collect(),
+            ..Selection::single(Some(vec![0]))
+        };
+        TREE_WALKS.set(0);
+        follow_selection(&mut selection, &old, &new);
+        assert_eq!(TREE_WALKS.get(), 4, "two for the shapes, two for the rows");
+        assert_eq!(selection.cursor, Some(vec![39]));
+        let moved: BTreeSet<Path> = (10..40).map(|index| vec![index]).collect();
+        assert_eq!(selection.chosen, moved);
+    }
+
+    #[test]
     fn a_pending_rename_never_moves_to_a_twin_with_another_destination() {
         let link = |uri: &str| {
             json!({"title": "Reference", "pageIndex": null, "items": [],
@@ -4210,6 +4271,17 @@ mod tests {
                 assert!(shown.iter().all(|row| row.title != "Second"));
             })
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn page_keys_turn_pages_from_the_outline(cx: &mut gpui::TestAppContext) {
+        let items = vec![json!({"title": "First", "pageIndex": 0, "items": []})];
+        let (dir, view, cx) = outline_tab("bookmarks-page-keys", items, cx);
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(cx.read(|cx| view.read(cx).page), 2);
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 
