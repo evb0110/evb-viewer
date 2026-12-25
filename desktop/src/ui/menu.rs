@@ -1035,6 +1035,16 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
         cx.notify();
     }
 
+    /// The pointer came onto an enabled control: Enter and the arrows go on from there. Unlike a
+    /// step of the keys, this never scrolls.
+    fn point_at(&mut self, next: RichFocus, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_submenu(window, cx);
+        if self.highlighted != Some(next) {
+            self.highlighted = Some(next);
+            cx.notify();
+        }
+    }
+
     fn step_row(&mut self, delta: isize, cx: &mut Context<Self>) {
         let groups = self.row_groups();
         if groups.is_empty() {
@@ -1448,11 +1458,11 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         let disabled = swatch.disabled;
                         let fill = swatch.color.and_then(parse_hex_rgb);
                         let fill = fill.map(|rgb| gpui::rgb(rgb).into());
-                        let is_focused = self.highlighted
-                            == Some(RichFocus::ColorSwatch {
-                                entry: ix,
-                                swatch: sw_ix,
-                            });
+                        let target = RichFocus::ColorSwatch {
+                            entry: ix,
+                            swatch: sw_ix,
+                        };
+                        let is_focused = self.highlighted == Some(target);
                         let show_ring = is_focused && keyboard_focus && !disabled;
                         let id = ("menu-swatch", ix * 64 + sw_ix);
                         let sw_btn = swatch::swatch(id, fill, selected, swatch_size, colors)
@@ -1479,10 +1489,17 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 cx.stop_propagation();
                             })
                             .when(!disabled, |el| {
-                                el.on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.choose_and_keep(value.clone(), cx);
+                                el.on_hover(cx.listener(move |this, entered: &bool, window, cx| {
+                                    if *entered {
+                                        this.point_at(target, window, cx);
+                                    }
                                 }))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.choose_and_keep(value.clone(), cx);
+                                    },
+                                ))
                             });
                         grid = grid.child(sw_btn);
                     }
@@ -1540,11 +1557,11 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             MenuStyleFlagState::Mixed => colors.text,
                             MenuStyleFlagState::Off => colors.muted,
                         };
-                        let is_focused = self.highlighted
-                            == Some(RichFocus::BookmarkToggle {
-                                entry: ix,
-                                toggle: t_ix,
-                            });
+                        let target = RichFocus::BookmarkToggle {
+                            entry: ix,
+                            toggle: t_ix,
+                        };
+                        let is_focused = self.highlighted == Some(target);
                         let show_ring = is_focused && keyboard_focus && !disabled;
                         let btn = div()
                             .id(("menu-bookmark-toggle", ix * 16 + t_ix))
@@ -1589,10 +1606,17 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 cx.stop_propagation();
                             })
                             .when(!disabled, |el| {
-                                el.on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.choose_and_keep(value.clone(), cx);
+                                el.on_hover(cx.listener(move |this, entered: &bool, window, cx| {
+                                    if *entered {
+                                        this.point_at(target, window, cx);
+                                    }
                                 }))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.choose_and_keep(value.clone(), cx);
+                                    },
+                                ))
                             })
                             .child(
                                 svg()
@@ -1618,11 +1642,11 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         let disabled = swatch.disabled;
                         let fill = swatch.color.and_then(parse_hex_rgb);
                         let fill = fill.map(|rgb| gpui::rgb(rgb).into());
-                        let is_focused = self.highlighted
-                            == Some(RichFocus::BookmarkSwatch {
-                                entry: ix,
-                                swatch: sw_ix,
-                            });
+                        let target = RichFocus::BookmarkSwatch {
+                            entry: ix,
+                            swatch: sw_ix,
+                        };
+                        let is_focused = self.highlighted == Some(target);
                         let show_ring = is_focused && keyboard_focus && !disabled;
                         let id = ("menu-bookmark-swatch", ix * 32 + sw_ix);
                         let sw_btn = swatch::swatch(id, fill, selected, circle_size, colors)
@@ -1648,10 +1672,17 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 cx.stop_propagation();
                             })
                             .when(!disabled, |el| {
-                                el.on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.choose_and_keep(value.clone(), cx);
+                                el.on_hover(cx.listener(move |this, entered: &bool, window, cx| {
+                                    if *entered {
+                                        this.point_at(target, window, cx);
+                                    }
                                 }))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.choose_and_keep(value.clone(), cx);
+                                    },
+                                ))
                             });
                         color_row = color_row.child(sw_btn);
                     }
@@ -1714,11 +1745,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         })
                         .on_hover(cx.listener(move |this, entered: &bool, window, cx| {
                             if *entered && !disabled {
-                                this.close_submenu(window, cx);
-                                if this.highlighted != Some(RichFocus::Row(ix)) {
-                                    this.highlighted = Some(RichFocus::Row(ix));
-                                    cx.notify();
-                                }
+                                this.point_at(RichFocus::Row(ix), window, cx);
                             }
                         }))
                         .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -2845,6 +2872,67 @@ mod tests {
             cx.simulate_mouse_move(center, None, gpui::Modifiers::none());
             assert!(spoken(cx).is_some(), "{row}");
         }
+    }
+
+    /// The keys mark one control and the pointer moves onto another: Enter chooses the one under
+    /// the pointer, and a disabled one takes the mark from nobody.
+    #[gpui::test]
+    fn enter_chooses_the_inline_control_under_the_pointer(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        let toggle =
+            |value, label| MenuStyleToggle::new(value, label, "ph:text-b", MenuStyleFlagState::Off);
+        let entries = vec![
+            MenuEntry::BookmarkStyle {
+                scope: None,
+                toggles: vec![
+                    toggle("bold", "Bold"),
+                    toggle("italic", "Italic"),
+                    toggle("never", "Never").disabled(true),
+                ],
+                swatches: vec![
+                    MenuColorSwatch::new("none", "Default", None),
+                    MenuColorSwatch::new("red", "Red", Some("#b91c1c")),
+                ],
+            },
+            MenuEntry::ColorSwatches {
+                label: "Color".into(),
+                swatches: vec![
+                    MenuColorSwatch::new("yellow", "Yellow", Some("#ffd400")),
+                    MenuColorSwatch::new("green", "Green", Some("#22c55e")),
+                ],
+            },
+        ];
+        cx.update(|window, cx| {
+            let menu = host.read(cx).menu.clone();
+            menu.update(cx, |menu, cx| {
+                let anchor = MenuAnchor::Below(Bounds::new(
+                    point(px(10.), px(10.)),
+                    gpui::size(px(30.), px(30.)),
+                ));
+                menu.open("Style", entries, anchor, 240., window, cx)
+            });
+        });
+        cx.run_until_parked();
+        press(cx, "down enter");
+        assert_eq!(*seen.borrow(), ["chosen bold"]);
+        for (selector, chosen) in [
+            ("menu-bookmark-toggle-1", "chosen italic"),
+            ("menu-bookmark-toggle-2", "chosen italic"),
+            ("menu-bookmark-swatch-1", "chosen red"),
+            ("menu-swatch-1", "chosen green"),
+            ("menu-bookmark-toggle-0", "chosen bold"),
+        ] {
+            seen.borrow_mut().clear();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let center = cx.debug_bounds(selector).expect(selector).center();
+            cx.simulate_mouse_move(center, None, gpui::Modifiers::none());
+            press(cx, "enter");
+            assert_eq!(*seen.borrow(), [chosen], "{selector}");
+        }
+        // The arrows go on from the pointer too.
+        seen.borrow_mut().clear();
+        press(cx, "right enter");
+        assert_eq!(*seen.borrow(), ["chosen italic"]);
     }
 
     /// The owner closes the menu when its target is gone: nothing is chosen.
