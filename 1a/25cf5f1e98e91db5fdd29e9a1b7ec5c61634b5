@@ -1,0 +1,11 @@
+desktop/updater/Cargo.toml
+  ai_agent 32,43
+desktop/updater/src/windows/sys.rs
+  ai_agent 15-17,30-32,41-44,46,174
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "1a25cf5f1e98e91db5fdd29e9a1b7ec5c61634b5",
+  "prompts": {}
+}
