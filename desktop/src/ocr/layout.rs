@@ -197,6 +197,31 @@ pub fn starts_lowercase(text: &str) -> bool {
         .is_some_and(|c| c.general_category() == GeneralCategory::LowercaseLetter)
 }
 
+/// What two lines of one paragraph get between them. Chinese and Japanese put no space between
+/// words, so a line end inside such text is not one. Hangul is not listed: Korean uses spaces.
+pub fn line_joint(before: Option<char>, after: Option<char>) -> &'static str {
+    let unspaced = |c: Option<char>| {
+        matches!(
+            c,
+            Some(
+                '\u{2E80}'..='\u{312F}'
+                | '\u{31A0}'..='\u{31FF}'
+                | '\u{3400}'..='\u{4DBF}'
+                | '\u{4E00}'..='\u{9FFF}'
+                | '\u{F900}'..='\u{FAFF}'
+                | '\u{FE30}'..='\u{FE4F}'
+                | '\u{FF01}'..='\u{FF9F}'
+                | '\u{20000}'..='\u{3FFFF}',
+            )
+        )
+    };
+    if unspaced(before) && unspaced(after) {
+        ""
+    } else {
+        " "
+    }
+}
+
 #[derive(Clone)]
 struct LineOf {
     block: u32,

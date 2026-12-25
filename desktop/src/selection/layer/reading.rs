@@ -50,12 +50,21 @@ impl Layer {
             });
         }
         // Use the same validated, complete range as Copy and the painted
-        // highlight. Only endpoints in this frame can map to actual nodes.
-        let selected = self.selected();
-        let (first, start) = selected.first()?;
-        let (last, end) = selected.last()?;
-        let mut anchor = Endpoint::new(*first, start.bytes.start);
-        let mut focus = Endpoint::new(*last, end.bytes.end);
+        // highlight, but slice only its ends: this runs on every frame. Only
+        // endpoints in this frame can map to actual nodes.
+        let (first, last) = (a.min(b), a.max(b));
+        let pages = first.page..=last.page;
+        if !pages.clone().all(|number| self.resident(number).is_some()) {
+            return None;
+        }
+        let slice = |number: usize| {
+            let selected = self.slice_page(self.resident(number)?, number, first, last)?;
+            (!selected.text.is_empty()).then_some((number, selected.bytes))
+        };
+        let (start_page, start) = pages.clone().find_map(slice)?;
+        let (end_page, end) = pages.rev().find_map(slice)?;
+        let mut anchor = Endpoint::new(start_page, start.start);
+        let mut focus = Endpoint::new(end_page, end.end);
         if a > b {
             std::mem::swap(&mut anchor, &mut focus);
         }

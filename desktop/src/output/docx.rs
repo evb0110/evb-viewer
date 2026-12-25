@@ -6,6 +6,7 @@ use super::{
     snapshot,
 };
 use crate::{
+    engine,
     jobs::Stop,
     ocr::{
         catalog::{self, Read},
@@ -16,6 +17,7 @@ use crate::{
     store::drill,
 };
 use std::{
+    cell::RefCell,
     io::{self, BufWriter},
     path::Path,
 };
@@ -54,6 +56,13 @@ pub(crate) fn to_docx(page: &Page, reviewed: &Drafts) -> DocxPage {
     }
 }
 
+/// The document could not be read. Nothing is wrong with the place of the export.
+fn unreadable(error: engine::Error, strings: &Strings) -> OutputNotice {
+    let title = strings.text("errors.ocr.exportDocx");
+    let receipt = format!("{title} · {}", error.message);
+    OutputNotice::diagnostic(title.to_owned(), error).with_receipt(receipt)
+}
+
 impl Request {
     /// Approves `path` with the file that is there now. Call it when the chooser closes.
     pub fn choose(&self, path: &Path, strings: &Strings) -> Result<Destination, OutputNotice> {
@@ -90,19 +99,21 @@ impl Request {
                 )
                 .with_receipt(strings.text("errors.save.documentChanged").to_owned()));
             }
-            Err(error) => {
-                let title = strings.text("errors.ocr.exportDocx");
-                let receipt = format!("{title} · {}", error.message);
-                return Err(OutputNotice::diagnostic(title.to_owned(), error).with_receipt(receipt));
-            }
+            Err(error) => return Err(unreadable(error, strings)),
         };
-        match self.export(&snapshot.inputs[0], destination, stop, progress) {
+        // Reading and writing alternate, so the failure of the write only passes this on.
+        let unread = RefCell::new(None);
+        match self.export(&snapshot.inputs[0], destination, stop, progress, &unread) {
             Ok(outcome) => Ok(outcome),
             Err(Failure::Failed(error))
                 if stop.stopped() && error.kind() == io::ErrorKind::Interrupted =>
             {
                 Ok(Outcome::Cancelled)
             }
+            Err(Failure::Failed(error)) => Err(match unread.take() {
+                Some(unread) => unreadable(unread, strings),
+                None => Failure::Failed(error).report(strings),
+            }),
             Err(failure) => Err(failure.report(strings)),
         }
     }
@@ -113,6 +124,7 @@ impl Request {
         destination: Destination,
         stop: &Stop,
         progress: &dyn Fn(u32, u32),
+        unread: &RefCell<Option<engine::Error>>,
     ) -> Result<Outcome, Failure> {
         let target_pages: Vec<u32> = match &self.pages {
             Some(pages) => pages.clone(),
@@ -133,8 +145,11 @@ impl Request {
                 }
                 let end = (offset + WINDOW as usize).min(target_pages.len());
                 let numbers = &target_pages[offset..end];
-                let read = catalog::read_pages(input, numbers)
-                    .map_err(|error| io::Error::other(error.to_string()))?;
+                let read = catalog::read_pages(input, numbers).map_err(|error| {
+                    let failure = io::Error::other(error.to_string());
+                    unread.replace(Some(error));
+                    failure
+                })?;
                 for (number, page) in read {
                     snapshot::check(stop)?;
                     drill::delay_at("docx-page");

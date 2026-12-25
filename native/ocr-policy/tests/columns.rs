@@ -20,6 +20,10 @@ fn gutter(y_top: f32, y_bottom: f32) -> ColumnGutter {
 
 /// Lays out blocks given as text, box and number of lines, on a page of body text.
 fn ordered(g: ColumnGutter, blocks: &[(&str, Rect, usize)]) -> Vec<String> {
+    ordered_by(vec![g], blocks)
+}
+
+fn ordered_by(column_gutters: Vec<ColumnGutter>, blocks: &[(&str, Rect, usize)]) -> Vec<String> {
     // The first of nine channels is body text.
     let mut grid = vec![0; 2 * 2 * 9];
     grid[..4].fill(255);
@@ -27,7 +31,7 @@ fn ordered(g: ColumnGutter, blocks: &[(&str, Rect, usize)]) -> Vec<String> {
         grid_width: 2,
         grid_height: 2,
         role_grid_base64: STANDARD.encode(grid),
-        column_gutters: vec![g],
+        column_gutters,
         table_boxes: vec![],
         figure_boxes: vec![],
     };
@@ -144,6 +148,59 @@ fn an_address_above_the_columns_does_not_join_them() {
         order,
         ["Address", "Date", "Subject", "Office", "left", "right"]
     );
+}
+
+/// Gutters after one and two thirds of the page, the second one surer.
+fn thirds() -> Vec<ColumnGutter> {
+    [(0.33, 0.8), (0.66, 0.85)]
+        .map(|(x, confidence)| ColumnGutter {
+            x,
+            confidence,
+            ..gutter(0.2, 0.8)
+        })
+        .into()
+}
+
+#[test]
+fn three_columns_are_read_one_after_the_other() {
+    // The scan leans, so each column begins a little above the one before it.
+    let columns = [[50., 310.], [350., 640.], [680., 950.]];
+    let page = |names: [&'static str; 6]| {
+        let mut blocks = vec![];
+        for (i, name) in names.into_iter().enumerate() {
+            let [l, r] = columns[i / 2];
+            let top = 200. + 300. * (i % 2) as f64 - 3. * (i / 2) as f64;
+            blocks.push((name, [l, top, r, top + 250.], 9));
+        }
+        ordered_by(thirds(), &blocks)
+    };
+    let latin = ["A1", "A2", "B1", "B2", "C1", "C2"];
+    assert_eq!(page(latin), latin);
+    // Hebrew begins with the right column.
+    let hebrew = [
+        "\u{5d2}1", "\u{5d2}2", "\u{5d1}1", "\u{5d1}2", "\u{5d0}1", "\u{5d0}2",
+    ];
+    let [c1, c2, b1, b2, a1, a2] = hebrew;
+    assert_eq!(page(hebrew), [a1, a2, b1, b2, c1, c2]);
+}
+
+#[test]
+fn a_heading_over_two_of_three_columns_stands_before_both() {
+    let first_surer = {
+        let mut gutters = thirds();
+        gutters[0].confidence = 0.9;
+        gutters
+    };
+    let order = ordered_by(
+        first_surer,
+        &[
+            ("A", [50., 200., 310., 750.], 9),
+            ("Heading", [350., 200., 950., 240.], 1),
+            ("B", [350., 260., 640., 750.], 9),
+            ("C", [680., 255., 950., 750.], 9),
+        ],
+    );
+    assert_eq!(order, ["A", "Heading", "B", "C"]);
 }
 
 fn line(words: &[(&str, Rect, f64)]) -> Line {

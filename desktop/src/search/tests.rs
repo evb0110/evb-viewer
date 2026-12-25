@@ -109,6 +109,126 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
     ));
 }
 
+/// The stand-in reads 40 pages and hangs once, in the second round of batches. The pages of the first
+/// round are not read again for the next query, are searched for it, and are in the index once.
+#[cfg(unix)]
+#[test]
+fn a_new_query_goes_on_with_the_pages_already_read() {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = dir.path().join("search-engine");
+    fs::write(
+        &engine,
+        r#"#!/usr/bin/env python3
+import json, pathlib, struct, sys, time
+root = pathlib.Path(__file__).parent
+request = json.loads(sys.stdin.readline())
+scratch = pathlib.Path(request["scratch"])
+options = request["job"]["options"]
+def note(name, value):
+    with open(root / name, "a") as log:
+        log.write(json.dumps(value) + "\n")
+def answer(report, output=None):
+    print(json.dumps({"type":"result","result":{"output":output,"report":report}}))
+def read(data):
+    found = []
+    while data:
+        page, _, size = struct.unpack("<III", data[:12])
+        found.append([page, data[12:12 + size].decode()])
+        data = data[12 + size:]
+    return found
+op = options.get("op")
+if op is None:
+    answer({"data":{"pages":[]}})
+elif op == "text":
+    pages = options["pages"]
+    note("asked", pages)
+    if pages[0] > 8 and not (root / "hung").exists():
+        (root / "hung").touch()
+        time.sleep(30)
+    lines = []
+    for page in pages:
+        item = {"str":f"page {page}","transform":[12,0,0,12,10,700],"width":30,"height":12,"hasEOL":True}
+        lines.append(json.dumps([{"pageNumber":page,"view":[0,0,600,800]},{"content":{"items":[item],"styles":{}}},None]))
+    (scratch / "text").write_text("\n".join(lines))
+    answer({"op":"text","value":40}, "text")
+elif op == "pages":
+    data = pathlib.Path(request["inputs"][0]).read_bytes()[options["offset"]:][:options["length"]]
+    note("followed", [options["query"]["query"], [page for page, _ in read(data)]])
+    answer({"op":"matches","value":{"results":[],"truncated":False,"pageCount":0}})
+elif op == "index":
+    (scratch / "index").write_bytes(pathlib.Path(request["inputs"][0]).read_bytes())
+    answer({"op":"coverage"}, "index")
+else:
+    note("indexed", read(pathlib.Path(request["inputs"][0]).read_bytes()))
+    answer({"op":"matches","value":{"results":[],"truncated":False,"pageCount":40}})
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    let source = Source::Pdf {
+        path: dir.path().join("book.pdf"),
+        pages: 40,
+    };
+    let (search, mut receiver) = Pool::default().connect(source, "test", engine).unwrap();
+    let ask = |generation, text: &str| {
+        search.query(Request {
+            generation,
+            query: Query {
+                text: text.into(),
+                ..Query::default()
+            },
+            offset: Offset::At(0),
+        });
+    };
+    let deadline = Instant::now() + Duration::from_secs(25);
+    ask(1, "first");
+    while !dir.path().join("hung").exists() {
+        assert!(Instant::now() < deadline, "the second round never started");
+        thread::sleep(Duration::from_millis(10));
+    }
+    ask(2, "second");
+    loop {
+        match receiver.try_recv() {
+            Ok(Event::Results {
+                generation,
+                provisional: false,
+                ..
+            }) => {
+                assert_eq!(generation, 2);
+                break;
+            }
+            Ok(Event::Failed { message, .. }) => panic!("{message:?}"),
+            _ => assert!(Instant::now() < deadline, "no answer for the second query"),
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let noted = |name: &str| -> Vec<Value> {
+        let lines = fs::read_to_string(dir.path().join(name)).unwrap();
+        lines
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    let first: Vec<u32> = (1..=8).collect();
+    let rest: Vec<u32> = (9..=40).collect();
+    assert_eq!(noted("asked"), [json!(first), json!(rest), json!(rest)]);
+    assert_eq!(
+        noted("followed"),
+        [
+            json!(["first", first]),
+            json!(["second", first]),
+            json!(["second", rest]),
+        ]
+    );
+    let pages: Vec<Value> = (1..=40)
+        .map(|page| json!([page, format!("page {page}")]))
+        .collect();
+    assert_eq!(noted("indexed"), [json!(pages)]);
+}
+
 #[test]
 fn bad_search_input_returns_the_catalogue_key_before_indexing() {
     use super::Query;

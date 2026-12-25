@@ -9,6 +9,7 @@ use crate::{
     application::grant::Grant,
     djvu,
     engine::{ComponentGrant, Error, Reply},
+    ocr::layout,
     session::Session,
 };
 use serde::Deserialize;
@@ -25,12 +26,11 @@ pub(crate) const COPY_PORTION_PAGES: usize = 64;
 /// Upper bound on clipboard text size (256 MiB) so extreme copies fail cleanly
 /// with a user-visible notice instead of exhausting memory.
 pub(crate) const MAX_COPY_BYTES: usize = 256 << 20;
-const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// A large file, or one whose index must be rebuilt, takes long to open.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a wait for the engine asks whether the reading was stopped.
 const STOP_POLL: Duration = Duration::from_millis(50);
-/// As for the search of a DjVu: a large file takes long to open.
-const DJVU_OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CopyRequest {
@@ -110,6 +110,10 @@ pub(crate) fn collapse_paragraphs(text: &str) -> String {
     output
 }
 
+/// What a page writes where it breaks a word at a line's end: LaTeX fonts often
+/// U+2010, text recognition `¬`.
+const LINE_HYPHENS: [char; 4] = ['-', '\u{ad}', '\u{2010}', '\u{ac}'];
+
 // An empty page contributes no separator. Each other page starts on a new
 // line. A blank line between nonempty lines starts a new paragraph.
 fn append_page_text(
@@ -148,7 +152,7 @@ fn append_page_text(
     let last_hyphen = output
         .chars()
         .next_back()
-        .filter(|c| matches!(c, '-' | '\u{ad}'));
+        .filter(|c| LINE_HYPHENS.contains(c));
     let restore_at = output.len() - last_hyphen.map_or(0, char::len_utf8);
     let mut blank = *paragraph_break;
     for line in text.split('\n') {
@@ -159,7 +163,7 @@ fn append_page_text(
         }
         let joined = if !blank && piece.chars().next().is_some_and(char::is_lowercase) {
             output
-                .strip_suffix(['-', '\u{ad}'])
+                .strip_suffix(LINE_HYPHENS)
                 .filter(|prefix| prefix.chars().next_back().is_some_and(char::is_alphabetic))
                 .map(str::len)
         } else {
@@ -170,7 +174,7 @@ fn append_page_text(
         } else if blank {
             "\n\n"
         } else {
-            " "
+            layout::line_joint(output.chars().next_back(), piece.chars().next())
         };
         let end = joined.unwrap_or(output.len());
         if end.saturating_add(sep.len()).saturating_add(piece.len()) > max_bytes {
@@ -394,11 +398,9 @@ impl TextSource {
     fn open(&self, stopped: &dyn Fn() -> bool) -> Result<Session, String> {
         match &self.components {
             None => open_copy_session(&self.grant.path, &self.revision, stopped),
-            Some(components) => {
-                djvu::reopen(&self.grant, &self.revision, components, DJVU_OPEN_TIMEOUT)
-                    .map(|(session, _)| session)
-                    .map_err(|error| error.message)
-            }
+            Some(components) => djvu::reopen(&self.grant, &self.revision, components, OPEN_TIMEOUT)
+                .map(|(session, _)| session)
+                .map_err(|error| error.message),
         }
     }
 }
@@ -607,3 +609,36 @@ pub(crate) fn read_pages<T>(
 #[cfg(all(test, unix))]
 #[path = "copy_process_tests.rs"]
 mod process_tests;
+
+#[cfg(test)]
+mod line_hyphen_tests {
+    use super::*;
+
+    #[test]
+    fn a_word_broken_with_any_hyphen_is_joined() {
+        for hyphen in LINE_HYPHENS {
+            let text = format!("infor{hyphen}\nmation");
+            assert_eq!(collapse_paragraphs(&text), "information", "{hyphen:?}");
+        }
+        // A sign that does not follow a letter stays, and so does a compound's second half.
+        assert_eq!(collapse_paragraphs("p \u{ac}\nq"), "p \u{ac} q");
+        assert_eq!(
+            collapse_paragraphs("Karl\u{2010}\nMarx"),
+            "Karl\u{2010} Marx"
+        );
+    }
+
+    #[test]
+    fn a_page_that_does_not_fit_gives_the_hyphen_back() {
+        let mut output = "infor\u{2010}".to_owned();
+        let room = output.len();
+        assert!(!append_page_text(
+            &mut output,
+            "mation is long",
+            true,
+            room,
+            &mut false
+        ));
+        assert_eq!(output, "infor\u{2010}");
+    }
+}

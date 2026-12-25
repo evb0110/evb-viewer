@@ -91,13 +91,55 @@ fn writes_the_document_the_typescript_writer_writes() {
             .find(|(n, _)| n == "word/document.xml")
             .unwrap()
             .1;
+        // The one difference: Word shows two tables that touch as one.
+        let recorded = case["documentXml"].as_str().unwrap();
         assert_eq!(
             document,
-            case["documentXml"].as_str().unwrap(),
+            &recorded.replace("</w:tbl><w:tbl>", "</w:tbl><w:p/><w:tbl>"),
             "{}",
             case["name"]
         );
     }
+}
+
+/// Word files are checked against a schema that fixes the order of these children.
+#[test]
+fn table_properties_keep_the_order_of_the_schema() {
+    fn in_order(xml: &str, parent: &str, order: &[&str]) -> usize {
+        let blocks = xml.split(&format!("<w:{parent}>")).skip(1);
+        blocks
+            .map(|rest| {
+                let (block, _) = rest.split_once(&format!("</w:{parent}>")).unwrap();
+                let places: Vec<usize> = order
+                    .iter()
+                    .filter_map(|child| block.find(&format!("<w:{child}")))
+                    .collect();
+                assert!(places.is_sorted(), "{parent}: {block}");
+            })
+            .count()
+    }
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("../../tests/fixtures/docx-document.json")).unwrap();
+    let mut tables = 0;
+    for case in &cases {
+        let mut output = DocumentXml::new(false);
+        for value in case["pages"].as_array().unwrap() {
+            let xml = output.page(&page(value));
+            tables += in_order(
+                &xml,
+                "tblPr",
+                &[
+                    "bidiVisual",
+                    "tblW",
+                    "tblBorders",
+                    "tblLayout",
+                    "tblCellMar",
+                ],
+            );
+            in_order(&xml, "tblCellMar", &["top", "left", "bottom", "right"]);
+        }
+    }
+    assert_eq!(tables, 3);
 }
 
 #[test]
@@ -129,6 +171,29 @@ fn structured_table_keeps_physical_columns_and_cell_directions() {
             "physical columns must not mirror"
         );
     }
+}
+
+#[test]
+fn two_tables_that_follow_each_other_stay_apart() {
+    let table = |text: &str| {
+        serde_json::json!({"direction":"ltr","kind":"table","columns":[],
+            "table":{"rows":1,"cols":1,"cells":[{"row":0,"col":0,"paragraphs":[text]}]}})
+    };
+    let columns = serde_json::json!({"direction":"ltr","columns":[["Left"],["Right"]]});
+    let sheet = |number: u32, regions: Vec<Value>| {
+        page(&serde_json::json!({"text":"", "pageNumber":number, "layout":{"regions":regions}}))
+    };
+    let mut output = DocumentXml::new(false);
+    let first = output.page(&sheet(1, vec![columns, table("One"), table("Two")]));
+    assert_eq!(first.matches("</w:tbl><w:p/><w:tbl>").count(), 2, "{first}");
+    assert!(!first.contains("</w:tbl><w:tbl>"));
+
+    let second = output.page(&sheet(2, vec![table("Three")]));
+    let start = format!("{PAGE_BREAK}<w:tbl>");
+    assert!(
+        second.starts_with(&start),
+        "the page break keeps them apart: {second}"
+    );
 }
 
 #[test]

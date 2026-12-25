@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-    assertEveryModuleHasTests,
-    ENGINE_TEST_MODULES,
+    assertNoTestsAreMissing,
+    ENGINE_TESTS,
     ranOneTest,
     readTestNames,
 } from '../../../scripts/ci/run-desktop-engine-tests.mjs';
@@ -37,14 +37,17 @@ function run(program: string, tools: readonly string[] = ['evb-engine', 'evb-win
     );
 }
 
-const list = ENGINE_TEST_MODULES.map((module) => `${module}::works: test`).join('\\n');
+const list = ENGINE_TESTS.map((start) => `${start}works: test`).join('\\n');
 const passes = 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out';
 
 describe('desktop engine tests', () => {
-    it('reads the names and refuses a module without tests', () => {
+    it('reads the names and refuses a list that lacks some', () => {
         const names = readTestNames('a::b: test\r\nc: benchmark\n\n1 test, 1 benchmark\n');
         expect(names).toEqual(['a::b']);
-        expect(() => assertEveryModuleHasTests(names)).toThrow('pilot_edit::page_process_tests');
+        expect(() => assertNoTestsAreMissing(names)).toThrow('pilot_edit::page_process_tests');
+        const edits = ENGINE_TESTS.filter((start) => start.startsWith('pilot_edit::')).map((start) => `${start}works`);
+        const searchTool = 'search::tests::worker_answers';
+        expect(() => assertNoTestsAreMissing([...edits, searchTool])).toThrow('search::tests::real_engine_');
     });
 
     it('counts a program that ran no test as red', () => {
@@ -60,7 +63,7 @@ describe('desktop engine tests', () => {
             const result = run(program(`[ -d "$EVB_PAGES_CHECK_DIR" ] && [ -d "$EVB_NEXT_STORE_DIR" ] && echo '${passes}'`));
             expect(result.stderr).toBe('');
             expect(result.status).toBe(0);
-            expect(result.stdout).toContain('3 of 3 engine tests passed');
+            expect(result.stdout).toContain(`${ENGINE_TESTS.length} of ${ENGINE_TESTS.length} engine tests passed`);
         });
 
         it.each([

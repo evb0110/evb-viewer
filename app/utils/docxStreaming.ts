@@ -404,8 +404,8 @@ function columnsTableStart(columns: number, rtl: boolean) {
     return (
         '<w:tbl><w:tblPr>' +
         (rtl ? '<w:bidiVisual/>' : '') +
-        `<w:tblW w:w="${FULL_WIDTH_PERCENT_FIFTIETHS}" w:type="pct"/><w:tblLayout w:type="fixed"/>` +
-        `<w:tblBorders>${borders}</w:tblBorders>` +
+        `<w:tblW w:w="${FULL_WIDTH_PERCENT_FIFTIETHS}" w:type="pct"/><w:tblBorders>${borders}</w:tblBorders>` +
+        '<w:tblLayout w:type="fixed"/>' +
         `<w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="${COLUMN_GUTTER_TWIPS}" w:type="dxa"/></w:tblCellMar>` +
         '</w:tblPr><w:tblGrid>' +
         `<w:gridCol w:w="${Math.floor(TEXT_WIDTH_TWIPS / columns)}"/>`.repeat(columns) +
@@ -420,10 +420,10 @@ function structuredTableStart(columns: number, rtl: boolean) {
     return (
         '<w:tbl><w:tblPr>' +
         (rtl ? '<w:bidiVisual/>' : '') +
-        `<w:tblW w:w="${FULL_WIDTH_PERCENT_FIFTIETHS}" w:type="pct"/><w:tblLayout w:type="fixed"/>` +
-        `<w:tblBorders>${borders}</w:tblBorders>` +
-        '<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/>' +
-        '<w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar>' +
+        `<w:tblW w:w="${FULL_WIDTH_PERCENT_FIFTIETHS}" w:type="pct"/><w:tblBorders>${borders}</w:tblBorders>` +
+        '<w:tblLayout w:type="fixed"/>' +
+        '<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="100" w:type="dxa"/>' +
+        '<w:bottom w:w="60" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar>' +
         '</w:tblPr><w:tblGrid>' +
         `<w:gridCol w:w="${Math.floor(TEXT_WIDTH_TWIPS / columns)}"/>`.repeat(columns) +
         '</w:tblGrid>'
