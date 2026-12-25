@@ -2432,7 +2432,7 @@ export default {
             'An earlier update was not finished, but your current version keeps working: quit the app, open it again and check for updates.',
         installRestartComputer: 'The update is only complete after a restart: restart your computer, then open the app again.',
         installSuppressed:
-            'This version could not be installed several times, but your current version keeps working: wait for the next version.',
+            'Several attempts to install this version failed, but your current version keeps working: wait for the next version.',
         installPreparationFailed: 'The update could not be prepared for installation. Try again later.',
         storeUpdates: 'Updates for this build are delivered by Microsoft Store.',
         signedBuildRequired: 'Updates require a signed packaged build.',
@@ -2615,6 +2615,11 @@ export default {
             unencryptedDontShowAgain: 'Do not ask again',
             unencryptedContinue: 'Save Without Password',
             unencryptedSaveCopy: 'Save a Copy…',
+            assistantRemovedTitle: 'Save without the removed pages?',
+            assistantRemovedDescription: plural({
+                one: 'The Assistant removed {count} page from this document since the last Save. If you save now, that page is gone from the file too. If you cancel, the file and your unsaved changes stay as they are.',
+                other: 'The Assistant removed {count} pages from this document since the last Save. If you save now, those pages are gone from the file too. If you cancel, the file and your unsaved changes stay as they are.',
+            }),
         },
         export: {
             documentChanged: 'The document changed before export. Nothing was written. Reopen it and try again.',
@@ -2798,6 +2803,10 @@ export default {
         settings: {
             load: 'Could not load the settings',
             save: 'Settings could not be written to storage. Try again.',
+            refusalNotKeptTitle: 'A privacy choice is not saved',
+            refusalNotKept:
+                'You turned off error reports or the usage count, but this could not be saved. At the next start it may be on again. Check write permissions and free disk space, then try again.',
+            quitAnyway: 'Quit anyway',
             storageFull: 'Storage is full. Free some space and try again.',
             storageUnavailable: 'Access to storage is blocked. Allow access and try again.',
             recovered:

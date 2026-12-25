@@ -40,7 +40,7 @@ mod scrollbar;
 mod stretched;
 mod styles;
 pub(crate) use chrome::SharedChrome;
-pub(crate) use controls::{ChoiceRow, RestartState};
+pub(crate) use controls::{AgentSaveAnswer, ChoiceRow, RestartState};
 pub(crate) use export::text_lost_in_files;
 pub(crate) use reader::Readers;
 mod tab;
@@ -2871,6 +2871,19 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
+        if event.keystroke.key == "escape"
+            && self.editor.composing_sticky_note()
+            && let Some(note) = self.editor.draft_focus(cx)
+        {
+            // Text beside the open note was selected: Escape leaves it and returns to the note.
+            if let Some(document) = &mut self.document {
+                document.text.clear();
+            }
+            window.focus(&note, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // Local text and composition never enter the document shortcuts or log.
         let modifiers = event.keystroke.modifiers;
         if self.editor.composing()
@@ -5457,7 +5470,7 @@ impl Render for Viewer {
                     if viewer.is_combine_page() {
                         viewer.combine_add_paths(paths.paths().to_vec(), cx);
                     } else {
-                        application::submit(paths.paths().to_vec(), cx);
+                        cx.emit(TabEvent::Dropped(paths.paths().to_vec()));
                     }
                 }
             }))
@@ -7793,6 +7806,14 @@ mod tests {
         let length = word.encode_utf16().count();
         let (dir, view, cx) = tab::tests::editable_tab("held-turn-marks", cx);
         let mut generation = 1000;
+        // Takes the search request, so that no search thread replaces the match given below.
+        let _search = view.update(cx, |viewer, cx| {
+            let revision = viewer.document.as_ref().unwrap().revision.clone();
+            viewer
+                .shared()
+                .unwrap()
+                .update(cx, |shared, _| shared.search.observe_requests(&revision))
+        });
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let document = viewer.document.as_mut().unwrap();
@@ -9566,6 +9587,8 @@ mod tests {
         let mut delay = DelayedLoading::default();
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY - Duration::from_millis(1));
+        // The set time stands still, however long a slow machine takes to look.
+        std::thread::sleep(Duration::from_millis(5));
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY);
         assert!(delay.is_shown());

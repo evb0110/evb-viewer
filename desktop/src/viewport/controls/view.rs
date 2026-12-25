@@ -2725,12 +2725,12 @@ impl Viewer {
             )
             .description(strings.text("updates.appliedDescription").to_owned())
             .lifetime(ToastLifetime::Default),
-            update::UpdateToastKind::RestartHeld { .. } => ToastItem::new(
+            update::UpdateToastKind::RestartHeld { refusal, .. } => ToastItem::new(
                 id,
                 ToastTone::Warning,
                 strings.text("updates.restartHeldTitle").to_owned(),
             )
-            .description(strings.text("updates.restartHeldDescription").to_owned())
+            .description(strings.text(update::held_description(refusal)).to_owned())
             .lifetime(ToastLifetime::Persistent),
             update::UpdateToastKind::Error {
                 key,
@@ -3753,8 +3753,12 @@ impl Viewer {
                     );
                 Some(modal.into_any_element())
             }
-            Panel::ConfirmClose { .. } | Panel::ClearRecent | Panel::StopOcr(_) => {
-                let clear = matches!(dialog.panel, Panel::ClearRecent);
+            Panel::ConfirmClose { .. }
+            | Panel::ClearRecent
+            | Panel::AgentSave(_)
+            | Panel::StopOcr(_) => {
+                // Cancel and one answer that cannot be taken back.
+                let clear = matches!(dialog.panel, Panel::ClearRecent | Panel::AgentSave(_));
                 let stops_job = match &dialog.panel {
                     Panel::StopOcr(_) => true,
                     Panel::ConfirmClose { changes, .. } => changes.only_jobs(),
@@ -3806,6 +3810,7 @@ impl Viewer {
                             text(cx, "emptyState.clearHistoryConfirmAction"),
                         ],
                     ),
+                    Panel::AgentSave(question) => question.copy(cx),
                     _ => unreachable!(),
                 };
                 let row = |index: usize| {
@@ -5404,12 +5409,14 @@ mod tests {
             test_support::set_state(
                 StateSummary::Held {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );
             test_support::emit_toast(
                 UpdateToastKind::RestartHeld {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );

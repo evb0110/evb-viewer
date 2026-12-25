@@ -1705,6 +1705,19 @@ impl Viewer {
             .feedback_key_with_detail("errors.annotation.updateNote", message.into());
     }
 
+    /// Whether `save` can open the file picker, as far as that is known before the store is asked.
+    pub(super) fn save_picks_a_file(&self, cx: &gpui::App) -> bool {
+        self.retained_output()
+            || self.shared().is_some_and(|shared| {
+                let shared = shared.read(cx);
+                shared.edits.as_ref().is_some_and(PilotEdit::unplaced)
+                    || matches!(
+                        shared.failed_save,
+                        Some(FailedSave::SaveAs { .. } | FailedSave::PickSaveAs)
+                    )
+            })
+    }
+
     /// The `save` command: the edits into the current destination through the store. A document with no
     /// destination a plain Save may write (a protected signed original) goes to Save As.
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {

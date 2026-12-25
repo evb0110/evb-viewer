@@ -17,13 +17,13 @@ export default {
                 layoutMode: 'Indeling: {value}',
                 binarization: 'Binarisatie: {value}',
                 normalizeIllumination: 'Belichting: {value}',
-                readingOrder: 'Leesrichting: {value}',
+                readingOrder: 'Leesvolgorde: {value}',
                 thickness: 'Z/W-drempel: {value}',
                 crop: 'Bijsnijden: {value}',
                 matchPageSize: 'Paginagrootte: {value}',
                 pageAlignment: 'Uitlijning: {value}',
                 marginsMm: 'Marges: L {left} / B {top} / R {right} / O {bottom} mm',
-                despeckleLevel: 'Vlekken verwijderen: {value}',
+                despeckleLevel: 'Vlekjes verwijderen: {value}',
                 autoDewarp: 'Kromming: {value}',
                 skipBlankPages: 'Lege pagina’s: {value}',
                 outputMode: 'Uitvoer: {value}',
@@ -57,7 +57,7 @@ export default {
             contentPlacement: 'Plaatsing van inhoud',
             contentPlacementFixedHint: 'Of kies een vaste positie',
             inkNeedsContentBoxes:
-                'Automatisch rechttrekken vervangt de gedetecteerde inhoud, dus de inktplaatsing valt terug op ‘boven, gecentreerd’.',
+                'Automatisch rechttrekken vervangt de gedetecteerde inhoud, dus de inktplaatsing valt terug op ‘Boven midden’.',
             resetDocument: {
                 confirm: 'Alles terugzetten naar de standaardwaarden?',
                 body: 'Alle instellingen en de eigen instellingen van elke pagina worden teruggezet naar de standaardwaarden. Dit kan niet ongedaan worden gemaakt.',
@@ -1666,7 +1666,7 @@ export default {
                 'Codex is niet binnen {seconds} seconden gestart. Het wacht misschien op het netwerk of op het vernieuwen van de aanmelding.',
             providerReported: '{provider} meldde: {detail}',
             statusTimeout: '{provider} heeft de statuscontrole niet binnen {seconds} seconden afgerond.',
-            providerFailureFallback: 'De aanbieder kon dit verzoek niet voltooien.',
+            providerFailureFallback: 'De provider kon dit verzoek niet voltooien.',
             modelListEmpty:
                 'De aanbieder heeft geen beschikbare modellen gemeld. Vernieuw de configuratie of controleer deze in Instellingen.',
             modelListUnavailable: 'Codex is gestart, maar de lijst met modellen is niet beschikbaar: {reason}',
@@ -2328,7 +2328,7 @@ export default {
         checkForUpdates: 'Controleren op updates',
         assistantPanel: 'EVB Assistant',
         assistantPanelDescription:
-            'Stel vragen over het geopende document. Vereist Codex, Claude of Pi op deze computer en uw eigen account, dat voor het gebruik betaalt. Pagina’s die nodig zijn voor een antwoord worden naar die aanbieder gestuurd. Al het andere in EVB Viewer werkt zonder.',
+            'Stel vragen over het geopende document. Vereist Codex, Claude of Pi op deze computer en uw eigen account, dat voor het gebruik betaalt. Pagina’s die nodig zijn voor een antwoord worden naar die provider gestuurd. Al het andere in EVB Viewer werkt zonder.',
         assistantPanelToggle: 'Assistent tonen',
         assistantPanelStatusEnabled: 'Assistentpaneel is beschikbaar',
         assistantPanelStatusDisabled: 'Assistentpaneel is verborgen',
@@ -2411,13 +2411,13 @@ export default {
             'Download EVB Viewer. Uw geopende documenten, niet-opgeslagen wijzigingen, whiteboards en instellingen gaan mee.',
         successorReadyDescription: 'EVB Viewer opent met al uw werk en vervangt EVB Viewer Next.',
         successorOccupied: 'EVB Viewer is geopend. Sluit het en probeer het opnieuw.',
-        upToDateTitle: 'Je bent up-to-date',
-        upToDateDescription: 'Je hebt al de nieuwste versie ({version}).',
+        upToDateTitle: 'U bent up-to-date',
+        upToDateDescription: 'U hebt al de nieuwste versie ({version}).',
         noNewerVersionTitle: 'Geen nieuwere versie beschikbaar',
         noNewerVersionDescription: 'Er is geen nieuwere versie beschikbaar.',
         noNewerVersionWithLatestDescription: 'Er is geen nieuwere versie beschikbaar. Nieuwste gepubliceerde versie: {version}.',
         errorTitle: 'Update mislukt',
-        errorDescription: 'Kan updates niet controleren: {message}',
+        errorDescription: 'Kan de update niet voltooien: {message}',
         checkFailed: 'Het zoeken naar updates is mislukt, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
         checkTimedOut: 'Het zoeken naar updates duurde te lang. Probeer het later opnieuw.',
         networkUnavailable:
@@ -2662,6 +2662,11 @@ export default {
             unencryptedDontShowAgain: 'Niet meer vragen',
             unencryptedContinue: 'Opslaan zonder wachtwoord',
             unencryptedSaveCopy: 'Kopie opslaan…',
+            assistantRemovedTitle: 'Opslaan zonder de verwijderde pagina’s?',
+            assistantRemovedDescription: plural({
+                one: 'De assistent heeft sinds de laatste keer opslaan {count} pagina uit dit document verwijderd. Als u nu opslaat, verdwijnt die pagina ook uit het bestand. Als u annuleert, blijven het bestand en uw niet-opgeslagen wijzigingen zoals ze zijn.',
+                other: 'De assistent heeft sinds de laatste keer opslaan {count} pagina’s uit dit document verwijderd. Als u nu opslaat, verdwijnen die pagina’s ook uit het bestand. Als u annuleert, blijven het bestand en uw niet-opgeslagen wijzigingen zoals ze zijn.',
+            }),
         },
         export: {
             documentChanged:
@@ -2769,10 +2774,10 @@ export default {
             imageDamaged: 'Dit afbeeldingsbestand is beschadigd en kan niet worden geplaatst.',
             pictureUnwritable:
                 'De afbeelding op pagina {page} ({width} × {height} pixels) kan niet worden opgeslagen. Verwijder de afbeelding en sla opnieuw op. Uw andere wijzigingen blijven behouden.',
-            finishNote: 'Voltooi of annuleer eerst de notitie die je aan het schrijven bent.',
+            finishNote: 'Voltooi of annuleer eerst de notitie die u aan het schrijven bent.',
             finishPicture: 'Voltooi of annuleer eerst het plaatsen van de afbeelding.',
-            finishPageOperation: 'Rond de paginabewerking af voordat je een afbeelding plaatst.',
-            pictureKept: 'Het document is gewijzigd. Je afbeelding is bewaard.',
+            finishPageOperation: 'Rond de paginabewerking af voordat u een afbeelding plaatst.',
+            pictureKept: 'Het document is gewijzigd. Uw afbeelding is bewaard.',
             pictureLost:
                 'De herstelde afbeelding op pagina {page} staat niet meer in het bestand en er is geen kopie van over. Verwijder de afbeelding om de andere wijzigingen op te slaan.',
             documentNotEditable: 'Het document kan momenteel niet worden bewerkt.',
@@ -2837,7 +2842,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} is beschadigd of onvolledig. Er is een herstelde kopie geopend waarin pagina’s kunnen ontbreken. Sla deze op onder een nieuwe naam. Het originele bestand blijft ongewijzigd.',
             documentNotReopenedDescription:
-                '{fileName} liet de viewer stoppen tijdens het openen en is daarom niet opnieuw geopend. Je kunt het opnieuw openen via Recente bestanden.',
+                '{fileName} liet de viewer stoppen tijdens het openen en is daarom niet opnieuw geopend. U kunt het opnieuw openen via Recente bestanden.',
             unsavedWorkKeptDescription:
                 'De niet-opgeslagen wijzigingen in {fileName} konden niet worden geopend. Ze zijn niet verwijderd. Ze staan in {path} en de app probeert het bij de volgende start opnieuw.',
             openedAsLastSaved: 'Het document is geopend zoals het het laatst is opgeslagen.',
@@ -2854,6 +2859,10 @@ export default {
         settings: {
             load: 'Instellingen konden niet worden geladen',
             save: 'De instellingen konden niet worden opgeslagen. Probeer het opnieuw.',
+            refusalNotKeptTitle: 'Een privacykeuze is niet opgeslagen',
+            refusalNotKept:
+                'U hebt foutrapporten of de gebruikstelling uitgeschakeld, maar dit kon niet worden opgeslagen. Bij de volgende start kan het weer ingeschakeld zijn. Controleer de schrijfrechten en de vrije schijfruimte en probeer het opnieuw.',
+            quitAnyway: 'Toch afsluiten',
             storageFull: 'De opslag is vol. Maak ruimte vrij en probeer het opnieuw.',
             storageUnavailable: 'Toegang tot de opslag is geblokkeerd. Sta toegang toe en probeer het opnieuw.',
             recovered:

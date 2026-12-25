@@ -19,7 +19,7 @@ export default {
                 normalizeIllumination: 'Iluminação: {value}',
                 readingOrder: 'Ordem de leitura: {value}',
                 thickness: 'Limiar P&B: {value}',
-                crop: 'Corte: {value}',
+                crop: 'Recorte: {value}',
                 matchPageSize: 'Ajustar tamanho: {value}',
                 pageAlignment: 'Alinhamento: {value}',
                 marginsMm: 'Margens: E {left} / T {top} / D {right} / B {bottom} mm',
@@ -1077,7 +1077,7 @@ export default {
         highlight: 'Destaque',
         underline: 'Sublinhado',
         strikethrough: 'Tachado',
-        squiggly: 'Serrilhado',
+        squiggly: 'Ondulado',
         rectangle: 'Ret.',
         circle: 'Círculo',
         line: 'Linha',
@@ -1880,7 +1880,7 @@ export default {
         dropDescription: 'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF ou BMP. Cada arquivo se torna parte do PDF de saída na ordem mostrada.',
         chooseFiles: 'Escolher Arquivos',
         addMore: 'Adicionar Mais',
-        listTitle: 'Ordem de Saída',
+        listTitle: 'Ordem no PDF',
         fileCount: plural({
             one: '{count} arquivo',
             other: '{count} arquivos',
@@ -2066,7 +2066,7 @@ export default {
         highlight: 'Destaque',
         underline: 'Sublinhado',
         strikethrough: 'Tachado',
-        squiggly: 'Serrilhado',
+        squiggly: 'Ondulado',
         insertImage: 'Inserir imagem',
         insertImageFromFile: 'Inserir imagem do arquivo…',
         pasteImageFromClipboard: 'Colar imagem da área de transferência',
@@ -2420,7 +2420,7 @@ export default {
         noNewerVersionDescription: 'Não há nenhuma versão mais recente disponível.',
         noNewerVersionWithLatestDescription: 'Não há nenhuma versão mais recente disponível. Última versão publicada: {version}.',
         errorTitle: 'Falha na atualização',
-        errorDescription: 'Não foi possível verificar atualizações: {message}',
+        errorDescription: 'Não foi possível concluir a atualização: {message}',
         checkFailed: 'A busca por atualizações falhou, mas sua versão atual continua funcionando: tente novamente em alguns minutos.',
         checkTimedOut: 'O tempo de espera da busca por atualizações acabou. Tente novamente mais tarde.',
         networkUnavailable:
@@ -2663,6 +2663,11 @@ export default {
             unencryptedDontShowAgain: 'Não perguntar novamente',
             unencryptedContinue: 'Salvar sem senha',
             unencryptedSaveCopy: 'Salvar uma cópia…',
+            assistantRemovedTitle: 'Salvar sem as páginas removidas?',
+            assistantRemovedDescription: plural({
+                one: 'O assistente removeu {count} página deste documento desde o último salvamento. Se você salvar agora, essa página também sairá do arquivo. Se cancelar, o arquivo e suas alterações não salvas ficam como estão.',
+                other: 'O assistente removeu {count} páginas deste documento desde o último salvamento. Se você salvar agora, essas páginas também sairão do arquivo. Se cancelar, o arquivo e suas alterações não salvas ficam como estão.',
+            }),
         },
         export: {
             documentChanged: 'O documento mudou antes da exportação. Nada foi gravado. Reabra-o e tente novamente.',
@@ -2853,6 +2858,10 @@ export default {
         settings: {
             load: 'Não foi possível carregar as configurações',
             save: 'Não foi possível salvar as configurações. Tente novamente.',
+            refusalNotKeptTitle: 'Uma escolha de privacidade não foi salva',
+            refusalNotKept:
+                'Você desativou os relatórios de erros ou a contagem de uso, mas não foi possível salvar essa escolha. Na próxima inicialização, isso pode estar ativado de novo. Verifique as permissões de gravação e o espaço livre em disco e tente novamente.',
+            quitAnyway: 'Sair mesmo assim',
             storageFull: 'O armazenamento está cheio. Libere espaço e tente novamente.',
             storageUnavailable: 'O acesso ao armazenamento está bloqueado. Permita o acesso e tente novamente.',
             recovered:

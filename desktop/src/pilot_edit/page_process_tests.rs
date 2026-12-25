@@ -3401,7 +3401,7 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
     doc.edits.import_metadata(initial_meta.clone());
 
     // Page edit first: rotate page 0 by 90 degrees (must end at 90, never applied twice).
-    assert_eq!(
+    assert!(matches!(
         run(
             &mut doc,
             PageOp::Rotate {
@@ -3410,10 +3410,8 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
             },
         )
         .unwrap(),
-        Paged::Done {
-            text_lost: Vec::new(),
-        }
-    );
+        Paged::Done { text_lost, .. } if text_lost.is_empty()
+    ));
     let pages = boxes(&doc);
 
     // Bookmarks, page labels, and opening page in the same save.
@@ -5204,4 +5202,27 @@ fn recovered_edits_show_only_on_the_page_they_were_made_on() {
         later(120);
         assert_eq!(recover(), Ok((true, false)), "{opened:?}, own size {own}");
     }
+}
+
+/// A06.03: the engine of an extraction is one of the supervisor's jobs, so Quit and Cancel reach it.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
+    use crate::jobs::{self, Stop};
+    let check = check("extract-supervised", 3);
+    let chosen = check.source.with_file_name("extract-supervised-out.pdf");
+    let supervisor = jobs::app().unwrap();
+    // A quitting supervisor admits nothing: an extraction outside it would still write.
+    assert!(supervisor.stop_all(false, std::time::Instant::now()));
+    let extract = || {
+        let source = output_source(&check);
+        let copy = source.choose_copy(chosen.clone(), &Default::default())?;
+        source.extract(vec![0], copy, &Default::default(), &Stop::default())
+    };
+    assert_eq!(extract().unwrap_err().code, "shutting-down");
+    assert!(!chosen.exists());
+    supervisor.reopen();
+    extract().unwrap();
+    assert_eq!(engine::read_page_sizes(&chosen).unwrap().page_count, 1);
+    assert_eq!(supervisor.running(), 0);
 }
