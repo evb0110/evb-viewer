@@ -132,27 +132,20 @@ function serializeForRendererLog(value: unknown) {
 
 let browserLogSink: ((entry: IRendererLogEntry) => void) | null = null;
 
-/** The browser workspace has no main process; its settings capability keeps the log. */
+/** The browser platform's settings capability keeps the log. */
 export function setBrowserLogSink(sink: (entry: IRendererLogEntry) => void) {
     browserLogSink = sink;
 }
 
-function forwardToMain(entry: IRendererLogEntry) {
+function forwardToLogSink(entry: IRendererLogEntry) {
     if (typeof window === 'undefined') {
         return;
     }
 
     try {
-        const electronAPI: unknown = Reflect.get(window, 'electronAPI');
-        const settings: unknown = typeof electronAPI === 'object' && electronAPI !== null ? Reflect.get(electronAPI, 'settings') : null;
-        const rendererLog: unknown = typeof settings === 'object' && settings !== null ? Reflect.get(settings, 'rendererLog') : null;
-        if (typeof rendererLog === 'function') {
-            Reflect.apply(rendererLog, settings, [entry]);
-            return;
-        }
         browserLogSink?.(entry);
     } catch {
-        // Ignore IPC bridge failures in browser logger
+        // A failing log sink must not break the code that logs.
     }
 }
 
@@ -278,7 +271,7 @@ function emitLog(
         );
     }
 
-    forwardToMain({
+    forwardToLogSink({
         level,
         section,
         message,

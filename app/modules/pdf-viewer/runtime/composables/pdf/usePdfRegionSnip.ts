@@ -25,7 +25,6 @@ import {
 import type { ICapturePlan } from '@app/modules/pdf-viewer/engine/pdf-region-capture/pdfRegionCaptureTypes';
 import { writePngBlobToClipboard } from '@app/modules/pdf-viewer/engine/pdf-region-clipboard/writePngBlobToClipboard';
 import { getImageExportCapability } from '@app/utils/platformDocuments';
-import { hasElectronAPI } from '@app/utils/platform';
 import type { IPdfViewerProps } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
 import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import { useFailureToast, isFailurePresentation } from '@app/composables/useFailureToast';
@@ -337,7 +336,7 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
         };
         try {
             assertCurrent();
-            setState(value, hasElectronAPI() ? 'capturing' : 'permission');
+            setState(value, 'permission');
             const read = () => {
                 const region = {
                     x: rect.left,
@@ -349,12 +348,7 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
                     pixelRatio: window.devicePixelRatio,
                 };
                 const capability = getImageExportCapability();
-                return hasElectronAPI()
-                    ? prepareFrame().then(() => {
-                          assertCurrent();
-                          return capability.captureCurrentView(region);
-                      })
-                    : capability.captureCurrentView(region, {
+                return capability.captureCurrentView(region, {
                           target,
                           signal: value.abort.signal,
                           prepareFrame,
@@ -481,39 +475,6 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
         }
         return createSession().completion.promise;
     }
-    async function captureVisibleRegionAsPng(selection: IClientRect, assertRequestCurrent: () => void = () => {}) {
-        if (!hasElectronAPI()) {
-            throw new DOMException('Assistant view capture is unavailable in the browser', 'NotSupportedError');
-        }
-        if (session.value) {
-            throw new Error('An image capture is already in progress');
-        }
-        assertRequestCurrent();
-        const overlay = getElementOverlayRect(options.viewerContainer.value);
-        if (!overlay) {
-            throw new Error('The initiating capture view is unavailable');
-        }
-        const value = createSession();
-        const operation = (async () => {
-            await completeSelectionRect(selection, overlay);
-            value.abort.signal.throwIfAborted();
-            await nextTick();
-            assertRequestCurrent();
-            const capture = await readSelection(value, assertRequestCurrent);
-            value.abort.signal.throwIfAborted();
-            assertRequestCurrent();
-            return capture;
-        })();
-        value.work = operation.then(
-            () => undefined,
-            () => undefined,
-        );
-        try {
-            return await operation;
-        } finally {
-            finish(value, false);
-        }
-    }
     useEventListener(
         options.viewerContainer,
         'scroll',
@@ -562,7 +523,6 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
         isActive,
         isCleanPaint,
         captureApi: {
-            captureVisibleRegionAsPng,
             captureRegionToClipboard: startCaptureSession,
             isCapturingRegion: isActive,
             cancelRegionCapture: () => {

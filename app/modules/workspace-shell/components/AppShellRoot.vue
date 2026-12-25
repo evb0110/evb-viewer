@@ -3,7 +3,6 @@
         class="app-shell-root"
         :class="{ 'is-zen-mode': isFullscreen }"
     >
-        <WindowMenuButton v-if="mounted && integratedTitleBar && hostSnapshot.platform !== 'darwin' && !isFullscreen" />
         <!-- Keep the menu mount stable across document and pane changes. A
              wide browser window shares its file row with the tab strip. -->
         <div
@@ -15,7 +14,7 @@
             class="editor-global-toolbar-shell"
             :role="isCompactViewport && shellMenusShown ? 'banner' : undefined"
             :data-shell-menus="shellMenusShown"
-            :data-inline-menu="isBrowserShellRoute && shellMenusShown && !wideMenus"
+            :data-inline-menu="shellMenusShown && !wideMenus"
             :data-shell-document="shellToolbarHasPdf"
             :class="{ 'is-immersive-chrome-hidden': hideImmersiveToolbar || isCompactSidebarOverlay }"
             :inert="hideImmersiveToolbar || isCompactSidebarOverlay"
@@ -25,9 +24,7 @@
                 v-show="shellMenusShown && !wideMenus"
                 class="shell-toolbar-menu shell-toolbar-menu--start"
             >
-                <!-- The desktop window menu replaces it; mounting it there would only load recent files. -->
                 <ToolbarAppMenu
-                    v-if="isBrowserShellRoute"
                     v-model:open="shellToolbarAppMenuOpen"
                     :wide="wideMenus"
                     :fullscreen-supported="fullscreenSupported"
@@ -61,14 +58,13 @@
                 />
             </div>
             <PdfDocumentIdentity
-                v-if="isBrowserShellRoute"
                 :has-document="shellToolbarHasPdf"
                 :title="shellToolbarSnapshot.documentTitle"
                 :save-state="shellToolbarSnapshot.saveDotState"
                 :save-label="shellToolbarSnapshot.saveDotAriaLabel"
             />
             <button
-                v-if="isBrowserShellRoute && shellToolbarHasPdf"
+                v-if="shellToolbarHasPdf"
                 type="button"
                 class="compact-shell-button"
                 data-compact-search-trigger
@@ -114,17 +110,12 @@
                     :has-pdf="shellToolbarHasPdf"
                     :scan-cleanup-running="shellScanCleanupTrigger.running"
                     :scan-cleanup-label="shellScanCleanupTrigger.label"
-                    :can-use-assistant="assistantToggleShown"
-                    :assistant-available="assistantPanelAvailable"
-                    :assistant-open="assistantPanelOpen"
-                    :assistant-label="t('assistant.toggle')"
                     :document-busy="shellToolbarDocumentBusy"
                     :surface="readerToolbarSurface"
                     :is-fullscreen="isFullscreen"
                     :fullscreen-supported="fullscreenSupported"
                     v-on="windowMenuListeners"
                     @open-file="handleFallbackToolbarOpenFile"
-                    @toggle-assistant="assistantPanel.toggle()"
                     @open-settings="openSettingsPage"
                     @combine-files="openCombinePage"
                     @toggle-fullscreen="handleToggleFullscreen"
@@ -146,7 +137,6 @@
                 :tab-context-availability-by-pane="tabContextAvailabilityByPane"
                 :start-presentation-by-tab-id="startPresentationByTabId"
                 :start-busy-tab-ids="startBusyTabIds"
-                :assistant-busy-tab-ids="assistantTabStore.assistantBusyTabIds.value"
                 :tab-lifecycle-by-id="tabLifecycleById"
                 :document-sessions-by-tab-id="documentSessionsByTabId"
                 :zen-mode="isFullscreen"
@@ -166,18 +156,6 @@
                 @request-close-tab="handleCloseTab"
                 @update-split-ratio="setSplitRatio"
                 @update-layout-resizing="isEditorDividerResizing = $event"
-            />
-            <AgentAssistantPanel
-                class="workspace-assistant"
-                v-if="assistantPanelEnabled && assistantPanelOpen && !isFullscreen"
-                :active-tab-id="activeTabId"
-                :chat-scope="assistantChatScope"
-                :is-chat-scope-pending="assistantChatScopePending"
-                :active-document-name="assistantActiveDocumentName"
-                :width="assistantPanelWidth"
-                :is-resizing="isAssistantPanelResizing"
-                @resize-start="startAssistantPanelResize"
-                @close="assistantPanel.close()"
             />
         </div>
 
@@ -273,11 +251,8 @@
 <script lang="ts">
 import { defineAsyncComponent } from 'vue';
 
-// User-initiated surfaces load on first open; split policy: warmupDesktopViewerChunks.ts.
+// User-initiated surfaces load on first open.
 const ManagedLibraryDialog = defineAsyncComponent(() => import('@app/modules/workspace-shell/components/ManagedLibraryDialog.vue'));
-const AgentAssistantPanel = defineAsyncComponent(() =>
-    import('@app/modules/agent-panel/public/component-exports/agentAssistantPanel').then((module) => module.AgentAssistantPanel),
-);
 </script>
 
 <script setup lang="ts">
@@ -294,7 +269,6 @@ import { provideManagedLibrary } from '@app/composables/useManagedLibrary';
 import { provideBackStack } from '@app/composables/androidBackStack';
 import { rememberReadingView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import { useElementSize, useEventListener, useMediaQuery, useMounted } from '@vueuse/core';
-import WindowMenuButton from './WindowMenuButton.vue';
 import { useUiScale } from '@app/composables/useUiScale';
 import { guardAsync } from '@app/utils/asyncGuard';
 import { createDisposalFlag } from '@app/utils/createDisposalFlag';
@@ -331,14 +305,8 @@ import { documentViewDetachKey } from '@app/modules/workspace-shell/documentView
 import { provideDocumentContextRegistry } from '@app/modules/workspace-shell/documentContext';
 import { describeTabDocument, snapshotOccupiesTab } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { useTabsShellBindings } from '@app/modules/workspace-shell/composables/useTabsShellBindings';
-import { useAgentWorkspaceSnapshot } from '@app/modules/workspace-shell/composables/useAgentWorkspaceSnapshot';
-import { useAssistantPanelResize } from '@app/modules/workspace-shell/composables/useAssistantPanelResize';
-import { useAssistantChatScope } from '@app/modules/workspace-shell/composables/useAssistantChatScope';
 import type { IBrowserMenuCommandItem } from '@app/composables/useBrowserMenuItems';
 import { provideAppUpdates } from '@app/composables/useAppUpdates';
-import { provideAssistantPanel } from '@app/composables/useAssistantPanel';
-import { provideAssistantTabStore } from '@app/composables/useAssistantTabStore';
-import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
 import { useEditorPanesManager } from '@app/modules/workspace-shell/composables/useEditorPanesManager';
 import { useWorkspaceRestoreTracker } from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
 import { installAppShellE2EHooks } from '@app/modules/workspace-shell/automation/installAppShellE2EHooks';
@@ -363,7 +331,7 @@ import { pruneStartPresentationByTabId } from '@app/modules/workspace-shell/tabs
 import type { ISettingsPresentation, IStartPresentation, TStartSection } from '@app/types/startSection';
 import type { ICompactTabGroup, ITab } from '@app/types/tabs';
 import { useDocumentVisibility } from '@vueuse/core';
-import { isElectronRoutePath, usesSystemUpdateInstaller } from '@app/utils/platform';
+import { usesSystemUpdateInstaller } from '@app/utils/platform';
 import { resolveTabRow, startTabLabelKey } from '@app/modules/workspace-shell/composables/useTabRows';
 import { hasRunningDocumentActivity } from '@app/modules/workspace-shell/documentActivity';
 import type { IHostZenModeState } from '@contracts/hostPlatformFeature';
@@ -556,21 +524,13 @@ const startPresentationByTabId = ref<Record<string, IStartPresentation>>({});
 // Start tabs running a combine: unmounting one would cancel the run.
 const startBusyTabIds = shallowRef<ReadonlySet<string>>(new Set());
 const isStartupOpenClaimPending = ref(true);
-const { isBrowserRuntime, isDesktopRuntime } = useRuntimeEnvironment();
-const { browserInstallUrl, dismissBrowserInstallHint, handleBrowserInstallHintClick, showBrowserInstallHint } = useBrowserInstallHint({
-    isBrowserRuntime,
-});
+const { browserInstallUrl, dismissBrowserInstallHint, handleBrowserInstallHintClick, showBrowserInstallHint } = useBrowserInstallHint();
 const isFullscreen = ref(false);
-const {
-    panelWidth: assistantPanelWidth,
-    isResizingPanel: isAssistantPanelResizing,
-    startPanelResize: startAssistantPanelResize,
-} = useAssistantPanelResize();
 // A divider drag and a split or collapse fence the views apart: one ending does not end the other.
 const isEditorDividerResizing = ref(false);
 const isEditorLayoutChanging = ref(false);
 const isWorkspaceLayoutResizing = computed(
-    () => isAssistantPanelResizing.value || isEditorDividerResizing.value || isEditorLayoutChanging.value,
+    () => isEditorDividerResizing.value || isEditorLayoutChanging.value,
 );
 const fullscreenSupported = ref(true);
 let zenModeRequestInFlight = false;
@@ -599,10 +559,6 @@ watch(
     },
     { immediate: true },
 );
-const assistantPanelEnabled = computed(() => isDesktopRuntime.value && appSettings.value.assistantPanelEnabled);
-const assistantTabStore = provideAssistantTabStore({
-    isEnabled: assistantPanelEnabled,
-});
 const tabLifecycleById = computed(() => {
     const documentTabIds = new Set<string>();
     const dirtyTabIds = new Set<string>();
@@ -634,7 +590,6 @@ const tabLifecycleById = computed(() => {
             dirtyTabIds,
             openingTabIds,
             startBusyTabIds: startBusyTabIds.value,
-            assistantBusyTabIds: assistantTabStore.assistantBusyTabIds.value,
             viewHeldTabIds,
             tier: workspaceMemoryBudget.value.deviceTier,
             targetWarmViewers: workspaceMemoryBudget.value.targetWarmViewers,
@@ -708,7 +663,7 @@ useNativeWindowCloseHandshake({
     requestDirtyCloseConfirmation: requestDirtyWindowCloseConfirmation,
 });
 useBrowserDirtyUnloadGuard(
-    () => isBrowserRuntime.value && Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty),
+    () => Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty),
 );
 const cleanupExtensionAutoHandBackGuard = setBrowserExtensionAutoHandBackGuard(
     () => tabs.value.length <= 1 && !Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty),
@@ -717,62 +672,6 @@ const activeTabDocument = computed(() => {
     const session = activeDocumentSession.value;
     return session ? describeTabDocument(session.snapshot.value) : null;
 });
-const {
-    hasActiveDocument: assistantHasActiveDocument,
-    activeDocumentName: assistantActiveDocumentName,
-    chatScopePending: assistantChatScopePending,
-    chatScope: assistantChatScope,
-} = useAssistantChatScope({
-    activeTabId,
-    activeDocumentSession,
-    activeTabDocument,
-    isTabEmpty,
-});
-const assistantPanel = provideAssistantPanel({
-    isEnabled: computed(() => assistantPanelEnabled.value && !isFullscreen.value),
-    hasActiveDocument: assistantHasActiveDocument,
-    activeTabId,
-});
-const { isAvailable: assistantPanelAvailable, isEnabled: assistantToggleShown, isOpen: assistantPanelOpen } = assistantPanel;
-watch(assistantPanelEnabled, (enabled) => {
-    if (!enabled) {
-        assistantPanel.closeAll();
-    }
-});
-watch(
-    () =>
-        tabs.value.map((tab) => ({
-            id: tab.id,
-            empty: isTabEmpty(tab.id),
-            phase: documentSessionsByTabId.value[tab.id]?.snapshot.value.phase ?? null,
-            documentInstanceId: documentSessionsByTabId.value[tab.id]?.snapshot.value.identity.documentInstanceId ?? null,
-        })),
-    (nextTabs, previousTabs) => {
-        if (!previousTabs) {
-            return;
-        }
-        const nextById = new Map(nextTabs.map((tab) => [tab.id, tab]));
-        for (const previous of previousTabs) {
-            const current = nextById.get(previous.id);
-            const removed = !current;
-            const closedToStart = Boolean(
-                current && !previous.empty && current.empty && current.phase !== 'opening' && current.phase !== 'closing',
-            );
-            const documentReplaced = Boolean(
-                current &&
-                previous.documentInstanceId !== null &&
-                current.documentInstanceId !== null &&
-                previous.documentInstanceId !== current.documentInstanceId,
-            );
-            if (removed || closedToStart) {
-                assistantPanel.closeTab(previous.id);
-                assistantTabStore.disposeTab(previous.id);
-            } else if (documentReplaced) {
-                assistantTabStore.disposeTab(previous.id);
-            }
-        }
-    },
-);
 const shellState = useWorkspaceShellState({
     activeDocumentSession,
     activeDocumentView,
@@ -937,7 +836,7 @@ backStack.register(dirtyTabCloseDialogOpen, () => handleDirtyTabCloseDialogOpenU
 backStack.register(unencryptedSaveNoticeOpen, cancelUnencryptedSaveNotice);
 backStack.register(updatesDialogOpen, closeUpdatesDialog);
 
-const readerToolbarSurface = useReaderToolbarSurface(isDesktopRuntime);
+const readerToolbarSurface = useReaderToolbarSurface();
 const shellScanCleanupTrigger = computed(() =>
     describeScanCleanupTrigger(shellToolbarOcrWorkingCopyPath.value, shellToolbarSnapshot.value.totalPages, t),
 );
@@ -1053,8 +952,6 @@ const hideImmersiveToolbar = computed(
         !shellToolbarSnapshot.value.showSidebar &&
         !shellToolbarSnapshot.value.compactSearchOpen,
 );
-const route = useRoute();
-const isBrowserShellRoute = computed(() => !isElectronRoutePath(route.path));
 const { isCompactViewport } = useCompactViewport();
 // Phone chrome scales its icons with Android's system text size.
 useTextZoom();
@@ -1070,17 +967,15 @@ const compactToolPageActive = computed(
 const shellMenusShown = computed(() => showShellMenus.value && !compactToolPageActive.value);
 const menubarHost = useTemplateRef<HTMLElement>('menubarHost');
 const { width: menubarWidth } = useElementSize(menubarHost);
-const { effectiveScale, hostSnapshot, integratedTitleBar } = useUiScale();
+const { effectiveScale } = useUiScale();
 
 const hasMenuSpace = useMediaQuery(() => `(min-width: ${56 * effectiveScale.value}rem) and (pointer: fine)`);
 const mounted = useMounted();
 const wideMenus = computed(
     () =>
         mounted.value &&
-        isBrowserShellRoute.value &&
         shellMenusShown.value &&
         panes.value.length === 1 &&
-        !assistantPanelOpen.value &&
         !isFullscreen.value &&
         !isCompactViewport.value &&
         hasMenuSpace.value,
@@ -1107,9 +1002,7 @@ const compactTabGroups = computed<ICompactTabGroup[]>(() =>
                     {
                         id,
                         ...describeTabDocument(session.snapshot.value),
-                        isBusy:
-                            hasRunningDocumentActivity(documentContexts.get(session)?.documentActivity.value ?? []) ||
-                            assistantTabStore.assistantBusyTabIds.value.has(id),
+                        isBusy: hasRunningDocumentActivity(documentContexts.get(session)?.documentActivity.value ?? []),
                     },
                     pane.paneId === activePaneId.value ? pane.activeTabId : null,
                     t(startTabLabelKey(startPresentationByTabId.value[id]?.section)),
@@ -1128,24 +1021,10 @@ function activateTabById(tabId: string) {
     activateTab(pane.paneId, tabId);
 }
 
-const { recentFiles, isResolved: recentFilesResolved, loadRecentFiles, clearRecentFiles } = useRecentFiles();
-
-useAgentWorkspaceSnapshot({
-    panes,
-    tabs,
-    layout,
-    activePaneId,
-    activeTabId,
-    recentFiles,
-    recentFilesResolved,
-    documentSessionsByTabId,
-    getPaneByTabId,
-    activateTab,
-});
+const { loadRecentFiles, clearRecentFiles } = useRecentFiles();
 
 const { persistCheckpointNow } = useAppShellResilience(
     {
-        enabled: isDesktopRuntime,
         editorPanesManager,
         documentSessionsByTabId,
     },
@@ -1234,7 +1113,6 @@ provide(paneActionKey, performPaneAction);
 useMenuSync({
     activeDocumentView,
     activePaneId,
-    assistantPanelEnabled,
     shellState,
     tabContextAvailabilityByPane,
     canMaximizePane,
@@ -1251,7 +1129,6 @@ const windowTitle = computed(() =>
         appTitle: t('app.title'),
         webTitle: t('app.webTitle'),
         fileName: activeTabDocument.value?.fileName ?? null,
-        isBrowserRuntime: isBrowserRuntime.value,
     }),
 );
 
@@ -1262,21 +1139,12 @@ watch(
             return;
         }
 
-        if (isBrowserRuntime.value) {
-            if (typeof document === 'undefined' || document.title === nextTitle) {
-                return;
-            }
-
-            document.title = nextTitle;
-            syncBrowserWindowTitle();
+        if (typeof document === 'undefined' || document.title === nextTitle) {
             return;
         }
 
-        guardAsync(getDocumentWindowCapability().setWindowTitle(nextTitle), {
-            category: 'background-diagnostic',
-            scope: 'window-title',
-            message: 'Failed to sync window title',
-        });
+        document.title = nextTitle;
+        syncBrowserWindowTitle();
     },
     { immediate: true },
 );
@@ -1320,7 +1188,6 @@ useTabsShellBindings({
     openNewPane: splitEditorEmpty,
     canOpenNewPane,
     handleWindowTabsAction,
-    toggleAssistant: () => assistantPanel.toggle(),
     toggleMaximizedPane,
     togglePenTabletMode: penTabletMode.toggle,
     openNewWhiteboard,

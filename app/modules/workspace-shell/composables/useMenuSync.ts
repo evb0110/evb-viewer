@@ -10,7 +10,6 @@ import type { ITabContextAvailability } from '@app/types/tabContextMenu';
 interface IUseMenuSyncDeps {
     activeDocumentView: Readonly<Ref<IWorkspaceDocumentView | null>>;
     activePaneId: Readonly<Ref<string | null>>;
-    assistantPanelEnabled: Readonly<Ref<boolean>>;
     shellState: IWorkspaceShellState;
     tabContextAvailabilityByPane: Readonly<Ref<Record<string, ITabContextAvailability>>>;
     canMaximizePane?: Readonly<Ref<boolean>>;
@@ -79,7 +78,7 @@ export const useMenuSync = (deps: IUseMenuSyncDeps) => {
             isActualSizeActive: toolbar?.zoomMode === 'custom' && Math.abs(toolbar.effectiveZoom - 1) < 0.0001,
             isFitWidthActive: toolbar?.isFitWidthActive ?? false,
             isFitHeightActive: toolbar?.isFitHeightActive ?? false,
-            canToggleAssistant: documentInteractive && deps.assistantPanelEnabled.value,
+            canToggleAssistant: false,
             canCreatePane: availability?.splitEmpty.right === true || availability?.splitEmpty.down === true,
             canMaximizePane: deps.canMaximizePane?.value === true || deps.isPaneMaximized?.value === true,
             isPaneMaximized: deps.isPaneMaximized?.value === true,

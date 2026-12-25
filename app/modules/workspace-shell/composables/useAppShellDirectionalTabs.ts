@@ -15,7 +15,6 @@ import type {
     TDirectionalTabContextCommand,
     TTabContextCommand,
 } from '@app/types/tabContextMenu';
-import { hasElectronAPI } from '@app/utils/platform';
 import { isBrowserDocumentRef } from '@app/utils/documentRef';
 import { getDocumentPickerCapability, getDocumentWindowCapability } from '@app/utils/platformDocuments';
 import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
@@ -90,7 +89,6 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
 
     const { t } = useTypedI18n();
     const { presentFailureToast } = useFailureToast();
-    const canTransferTabsAcrossWindows = computed(() => hasElectronAPI());
 
     function buildTabContextAvailabilityForPane(pane: IEditorPaneState, transitionsBusy: boolean): ITabContextAvailability {
         const activeTabIdForPane = pane.activeTabId;
@@ -102,8 +100,8 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
             splitEmpty: createDirectionalAvailability(!transitionsBusy),
             canClose: hasActiveTab && !transitionsBusy && !closeBlocked,
             canCreate: true,
-            canMoveToNewWindow: canTransferTabsAcrossWindows.value && tabs.value.length > 1 && !transitionsBusy && !startBusy,
-            canMoveToWindow: canTransferTabsAcrossWindows.value && !transitionsBusy && !startBusy,
+            canMoveToNewWindow: false,
+            canMoveToWindow: false,
         };
     }
 

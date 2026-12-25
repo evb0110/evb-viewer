@@ -7,7 +7,6 @@ import {
     loadBrowserPlatformApi,
     notifyBrowserWorkspaceMounted,
     setBrowserPlatformApi,
-    shouldPreferDesktopPlatform,
 } from '@app/utils/platform';
 
 // The hosted build binds its platform implementation once, before any page
@@ -17,33 +16,31 @@ export default defineNuxtPlugin({
     parallel: false,
     async setup(nuxtApp) {
         const routePath = useRoute().path;
-        if (!shouldPreferDesktopPlatform(routePath)) {
-            // Overlap the extension's HTTP document fetch with loading the
-            // browser platform shell and mounting the workspace.
-            const extensionLaunch = routePath === '/' ? startBrowserExtensionLaunch() : undefined;
-            try {
-                if (isInstalledAndroidApp()) {
-                    await loadBrowserPlatformApi();
-                } else {
-                    setBrowserPlatformApi(browserPlatformApi);
-                }
-            } catch (error) {
-                extensionLaunch?.abort();
-                throw error;
+        // Overlap the extension's HTTP document fetch with loading the
+        // browser platform shell and mounting the workspace.
+        const extensionLaunch = routePath === '/' ? startBrowserExtensionLaunch() : undefined;
+        try {
+            if (isInstalledAndroidApp()) {
+                await loadBrowserPlatformApi();
+            } else {
+                setBrowserPlatformApi(browserPlatformApi);
             }
-            if (import.meta.client) {
-                nuxtApp.hook('app:mounted', () => {
-                    void notifyBrowserWorkspaceMounted().catch((error: unknown) =>
-                        BrowserLogger.warn('browser-platform', 'Bundle health check failed', error),
-                    );
-                });
-            }
-            if (extensionLaunch && isBrowserExtensionPage()) {
-                void openBrowserExtensionLaunchDocument(extensionLaunch).catch((error: unknown) => {
-                    extensionLaunch.fail(error);
-                    BrowserLogger.warn('browser-platform', 'The extension could not open its document', error);
-                });
-            }
+        } catch (error) {
+            extensionLaunch?.abort();
+            throw error;
+        }
+        if (import.meta.client) {
+            nuxtApp.hook('app:mounted', () => {
+                void notifyBrowserWorkspaceMounted().catch((error: unknown) =>
+                    BrowserLogger.warn('browser-platform', 'Bundle health check failed', error),
+                );
+            });
+        }
+        if (extensionLaunch && isBrowserExtensionPage()) {
+            void openBrowserExtensionLaunchDocument(extensionLaunch).catch((error: unknown) => {
+                extensionLaunch.fail(error);
+                BrowserLogger.warn('browser-platform', 'The extension could not open its document', error);
+            });
         }
     },
 });

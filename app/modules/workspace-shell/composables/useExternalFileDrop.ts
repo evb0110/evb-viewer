@@ -6,7 +6,6 @@ import { isSupportedWorkspaceDocumentPath } from '@app/utils/supportedDocumentPa
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getFailureReceipt, type IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import { useFailureToast } from '@app/composables/useFailureToast';
-import { isBrowserPlatformActive } from '@app/utils/platform';
 
 interface IUseExternalFileDropOptions {
     openPathsInAppropriateTab: (paths: TDocumentRef[]) => Promise<void>;
@@ -49,7 +48,6 @@ async function getDroppedDocumentPaths(
     const paths: TDocumentRef[] = [];
     const ownedPaths = new Set<TDocumentRef>();
     const seen = new Set<TDocumentRef>();
-    const documentPicker = getDocumentPickerCapability();
 
     for (const file of droppedFiles) {
         if (!canRegister()) {
@@ -61,21 +59,14 @@ async function getDroppedDocumentPaths(
             owned: boolean;
         }>;
         try {
-            if (isBrowserPlatformActive()) {
-                const { browserDocumentStore } = await import('@app/platform/browserDocumentStore');
-                const registered = await browserDocumentStore.registerFileWithOwnership(file);
-                droppedPaths = [
-                    {
-                        path: registered.ref,
-                        owned: registered.created,
-                    },
-                ];
-            } else {
-                droppedPaths = (await documentPicker.registerFilesForOpen([file])).map((path) => ({
-                    path,
-                    owned: false,
-                }));
-            }
+            const { browserDocumentStore } = await import('@app/platform/browserDocumentStore');
+            const registered = await browserDocumentStore.registerFileWithOwnership(file);
+            droppedPaths = [
+                {
+                    path: registered.ref,
+                    owned: registered.created,
+                },
+            ];
         } catch (error) {
             notifyRegistrationFailure(error);
             continue;

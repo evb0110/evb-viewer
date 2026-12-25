@@ -121,7 +121,7 @@
                             @click="openLibrary"
                         />
                         <AppButton
-                            v-if="openCameraResult && !hasElectronAPI() && !isBrowserExtensionPage()"
+                            v-if="openCameraResult && !isBrowserExtensionPage()"
                             class="open-panel-camera"
                             data-camera-open
                             color="neutral"
@@ -224,8 +224,7 @@
 <script lang="ts">
 import { defineAsyncComponent, ref, shallowRef } from 'vue';
 
-// User-initiated surfaces: stay out of the startup chunk and load on first open,
-// matching the split policy documented in warmupDesktopViewerChunks.ts.
+// User-initiated surfaces: stay out of the startup chunk and load on first open.
 const CameraCaptureDialog = defineAsyncComponent(() => import('@app/modules/combine/public').then((module) => module.CameraCaptureDialog));
 const CombinePdfPage = defineAsyncComponent(() => import('@app/modules/combine/public').then((module) => module.CombinePdfPage));
 
@@ -373,7 +372,6 @@ import { useManagedLibrary } from '@app/composables/useManagedLibrary';
 import { useBackDismissal } from '@app/composables/androidBackStack';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { IRecentFile } from '@contracts/shared';
-import { hasElectronAPI } from '@app/utils/platform';
 import { isBrowserExtensionPage } from '@app/utils/isBrowserExtensionPage';
 import type { ISettingsPresentation, TStartSection } from '@app/types/startSection';
 import StartRecentFiles from '@app/modules/pdf-viewer/components/StartRecentFiles.vue';

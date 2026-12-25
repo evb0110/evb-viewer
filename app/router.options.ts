@@ -1,7 +1,6 @@
 import type { RouterConfig } from '@nuxt/schema';
 import type { HistoryState, RouteRecordRaw, RouterHistory } from 'vue-router';
 import { BROWSER_EXTENSION_VIEWER_PAGE } from '@contracts/browserExtensionLaunch';
-import ElectronPage from '@app/pages/electron.vue';
 import IndexPage from '@app/pages/index.vue';
 import { isBrowserExtensionPage } from '@app/utils/isBrowserExtensionPage';
 
@@ -291,8 +290,8 @@ function createBrowserExtensionHistory(base = '/'): RouterHistory {
 }
 
 /**
- * Eagerly bind the primary workspace routes so Vue Router resolves `/` and
- * `/electron` synchronously in microtasks without a post-entry lazy chunk fetch.
+ * Eagerly bind the workspace route so Vue Router resolves `/` synchronously in
+ * microtasks without a post-entry lazy chunk fetch.
  * Secondary routes (`/about`, `/privacy`, `/workspace`) stay code-split.
  */
 function inlineInitialWorkspaceRoutes(scannedRoutes: Readonly<RouteRecordRaw[]>): RouteRecordRaw[] {
@@ -304,12 +303,6 @@ function inlineInitialWorkspaceRoutes(scannedRoutes: Readonly<RouteRecordRaw[]>)
             return {
                 ...route,
                 component: IndexPage,
-            };
-        }
-        if (route.path === '/electron') {
-            return {
-                ...route,
-                component: ElectronPage,
             };
         }
         return route;

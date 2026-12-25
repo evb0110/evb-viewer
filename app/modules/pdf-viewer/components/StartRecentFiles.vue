@@ -38,7 +38,6 @@
         <div
             v-if="shouldShowRecentTable"
             class="recent-table app-scrollbar app-scroll-region--balanced"
-            :class="{ 'recent-table--compact': !shouldShowRecentLocationColumn }"
             role="table"
             :aria-busy="!recentFilesResolved"
         >
@@ -51,13 +50,6 @@
                     class="recent-col recent-col--name"
                     >{{ t('emptyState.columnName') }}</span
                 >
-                <span
-                    v-if="shouldShowRecentLocationColumn"
-                    role="columnheader"
-                    class="recent-col recent-col--location"
-                >
-                    {{ t('emptyState.columnLocation') }}
-                </span>
                 <span
                     role="columnheader"
                     class="recent-col recent-col--time"
@@ -85,16 +77,6 @@
                         />
                         <span
                             class="recent-skeleton-line recent-skeleton-line--name"
-                            aria-hidden="true"
-                        />
-                    </span>
-                    <span
-                        v-if="shouldShowRecentLocationColumn"
-                        class="recent-col recent-col--location"
-                        role="cell"
-                    >
-                        <span
-                            class="recent-skeleton-line recent-skeleton-line--location"
                             aria-hidden="true"
                         />
                     </span>
@@ -165,43 +147,6 @@
                                 </span>
                             </span>
                         </button>
-                    </AppTooltip>
-                </span>
-                <span
-                    v-if="shouldShowRecentLocationColumn"
-                    class="recent-col recent-col--location"
-                    role="cell"
-                >
-                    <button
-                        v-if="row.canReveal"
-                        type="button"
-                        class="recent-location recent-location--reveal"
-                        :aria-label="`${t('status.showInFolder')}: ${row.source}`"
-                        :title="row.source"
-                        @click.stop="revealRecent(row.file)"
-                    >
-                        <AppIcon
-                            name="i-ph-folder"
-                            class="recent-location-icon"
-                            aria-hidden="true"
-                        />
-                        <span class="recent-location-path recent-location-path--folder">
-                            <bdi dir="ltr">{{ row.parentFolder }}</bdi>
-                        </span>
-                    </button>
-                    <AppTooltip
-                        v-else
-                        :text="t('emptyState.locationBrowser')"
-                        usefulness="overflow"
-                    >
-                        <span class="recent-location recent-location--static">
-                            <AppIcon
-                                name="i-ph-globe"
-                                class="recent-location-icon"
-                                aria-hidden="true"
-                            />
-                            <span class="recent-location-path">{{ t('emptyState.locationBrowser') }}</span>
-                        </span>
                     </AppTooltip>
                 </span>
                 <span
@@ -335,7 +280,6 @@ import { useDocumentVisibility, useEventListener, useIntervalFn, useMounted } fr
 import type { IRecentFile } from '@contracts/shared';
 import { formatRelativeTime } from '@app/utils/formatters';
 import { isBrowserDocumentRef } from '@app/utils/documentRef';
-import { isBrowserPlatformActive } from '@app/utils/platform';
 import FileTypeIcon from '@app/components/icons/FileTypeIcon.vue';
 import { getDocumentKindFromPath } from '@app/utils/supportedDocumentPaths';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
@@ -403,7 +347,6 @@ const filteredRecentFiles = computed(() => {
     });
 });
 const shouldShowRecentTable = computed(() => !recentFilesResolved || filteredRecentFiles.value.length > 0);
-const shouldShowRecentLocationColumn = computed(() => !isBrowserPlatformActive());
 const recentItemsLabel = computed(() =>
     recentFilesResolved ? t('emptyState.itemsCount', { count: filteredRecentFiles.value.length }) : t('common.loading'),
 );

@@ -1,5 +1,4 @@
 import { useTimeoutFn } from '@vueuse/core';
-import type { Ref } from 'vue';
 import {
     BROWSER_INSTALL_HINT_COOKIE_KEY,
     BROWSER_INSTALL_HINT_STORAGE_KEY,
@@ -11,10 +10,6 @@ import { canOfferDesktopInstall } from '@app/utils/platform';
 import { trackWebEvent } from '@app/utils/trackWebEvent';
 
 const BROWSER_INSTALL_HINT_AUTO_DISMISS_MS = 60_000;
-
-interface IUseBrowserInstallHintOptions {
-    isBrowserRuntime: Ref<boolean>;
-}
 
 function readInitialInstallHintDismissed(): boolean {
     if (safeGetLocalStorageItem(BROWSER_INSTALL_HINT_STORAGE_KEY) === 'true') {
@@ -31,12 +26,12 @@ function readInitialInstallHintDismissed(): boolean {
     return false;
 }
 
-export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) => {
+export const useBrowserInstallHint = () => {
     const runtimeConfig = useRuntimeConfig();
     const browserInstallHintDismissed = useState('browser-install-hint:dismissed', readInitialInstallHintDismissed);
     const didTrackInstallHintShown = useState('analytics:install-hint-shown', () => false);
     const browserInstallUrl = computed(() => {
-        if (!options.isBrowserRuntime.value || !canOfferDesktopInstall()) {
+        if (!canOfferDesktopInstall()) {
             return undefined;
         }
 
@@ -44,7 +39,7 @@ export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) =>
         return url || undefined;
     });
     const showBrowserInstallHint = computed(
-        () => options.isBrowserRuntime.value && Boolean(browserInstallUrl.value) && !browserInstallHintDismissed.value,
+        () => Boolean(browserInstallUrl.value) && !browserInstallHintDismissed.value,
     );
 
     function getBrowserInstallHost() {
@@ -77,7 +72,7 @@ export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) =>
 
         trackBrowserInstallHint(reason === 'auto' ? 'auto_dismissed' : 'dismissed');
 
-        if (typeof window === 'undefined' || !options.isBrowserRuntime.value) {
+        if (typeof window === 'undefined') {
             return;
         }
 
@@ -95,7 +90,7 @@ export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) =>
     const hasResolvedClientInstallHintState = ref(false);
 
     function recordInstallHintShownIfVisible() {
-        if (!import.meta.client || !hasResolvedClientInstallHintState.value || !options.isBrowserRuntime.value) {
+        if (!import.meta.client || !hasResolvedClientInstallHintState.value) {
             return;
         }
         if (!showBrowserInstallHint.value || didTrackInstallHintShown.value) {

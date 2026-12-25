@@ -75,7 +75,6 @@ import { documentViewActivatePaneKey, hasRunningDocumentActivity } from '@app/mo
 
 const {
     activePaneId,
-    assistantBusyTabIds,
     documentSessionsByTabId,
     inPlace = false,
     isShellActive = true,
@@ -98,7 +97,6 @@ const {
     tabContextAvailability: ITabContextAvailability | null;
     startPresentationByTabId: Record<string, IStartPresentation>;
     startBusyTabIds?: ReadonlySet<string> | undefined;
-    assistantBusyTabIds?: ReadonlySet<string> | undefined;
     tabLifecycleById: Record<string, ITabLifecycleState>;
     documentSessionsByTabId: Record<string, IWorkspaceDocumentController>;
     zenMode: boolean;
@@ -141,7 +139,6 @@ const visibleTabs = computed<TTabView[]>(() =>
                 zenActiveTabId !== tab.id &&
                 stagedTabId.value !== tab.id &&
                 !startBusyTabIds?.has(tab.id) &&
-                !assistantBusyTabIds?.has(tab.id) &&
                 session.getView?.(tab.id)?.isMountHeld.value !== true)
         ) {
             return [];
@@ -152,10 +149,9 @@ const visibleTabs = computed<TTabView[]>(() =>
                 startSection: startPresentationByTabId[tab.id]?.section ?? 'recent',
                 id: tab.id,
                 // Linked views share the document, so each of its tabs shows its jobs.
-                // A tab also shows busy while its own assistant turn or mounted view work is running.
+                // A tab also shows busy while its mounted view work is running.
                 isBusy:
                     hasRunningDocumentActivity(documentContexts.get(session)?.documentActivity.value ?? []) ||
-                    assistantBusyTabIds?.has(tab.id) === true ||
                     session.getView?.(tab.id)?.isMountHeld.value === true,
             },
         ];

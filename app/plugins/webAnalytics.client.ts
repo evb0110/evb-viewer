@@ -1,10 +1,6 @@
-import { hasElectronAPI } from '@app/utils/platform';
 import { buildUmamiPayload, parseUsageAnalyticsConfig, sendUsageEvent } from '@usageAnalytics';
 
 function resolveClientUsageConfig() {
-    if (hasElectronAPI()) {
-        return null;
-    }
     const pub = useRuntimeConfig().public;
     return parseUsageAnalyticsConfig({
         enabled: pub.analyticsEnabled,
@@ -31,7 +27,7 @@ function sendBrowserPageview(path: string, referrer?: string) {
 }
 
 // First-party Umami sender for the hosted browser build and its Yandex mirror.
-// The desktop app uses its own daily ping in Electron main; the Chrome extension
+// The desktop app sends its own daily ping; the Chrome extension
 // excludes this plugin completely.
 export default defineNuxtPlugin(() => {
     const config = resolveClientUsageConfig();

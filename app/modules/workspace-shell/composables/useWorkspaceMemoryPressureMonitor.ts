@@ -4,12 +4,10 @@ import type { IHostRasterBudgetSnapshot } from '@contracts/hostPlatformFeature';
 import {
     createMemoryPressureHysteresis,
     resolveConstrainedHostPressureReserveBytes,
-    resolveHostPressureReserveBytes,
     type IMemoryPressureHysteresis,
     type THostMemoryPressureLevel,
 } from '@contracts/hostResourceProfile';
 import { guardAsync } from '@app/utils/asyncGuard';
-import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
 import { getHostCapability } from '@app/utils/getHostCapability';
 import { getSystemCapability } from '@app/utils/getSystemCapability';
 import { resolveWorkspaceMemoryBudget, workspaceSurfaceBudgetController } from '@app/modules/document-viewer/public/memoryBudget';
@@ -22,9 +20,7 @@ const MEMORY_SAMPLE_INTERVAL_MS = 2_000;
 export const useWorkspaceMemoryPressureMonitor = () => {
     const performanceProfile = resolvePerformanceProfile();
     const constrainedMemoryClass = performanceProfile.physicalMemoryClass ?? 'standard';
-    const hostTotalRamBytes = getRawElectronPlatformApi()?.host.getResourceProfile()?.totalRamBytes ?? 0;
-    const monitoredReserveBytes =
-        resolveHostPressureReserveBytes(hostTotalRamBytes) ?? resolveConstrainedHostPressureReserveBytes(constrainedMemoryClass);
+    const monitoredReserveBytes = resolveConstrainedHostPressureReserveBytes(constrainedMemoryClass);
     const isHostPressureMonitored = monitoredReserveBytes !== null;
     const localHysteresis: IMemoryPressureHysteresis | null =
         monitoredReserveBytes === null ? null : createMemoryPressureHysteresis({ moderateThresholdBytes: monitoredReserveBytes });

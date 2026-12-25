@@ -25,7 +25,6 @@ export interface IDocumentSessionState {
     failurePresentation: Ref<IFailurePresentation | null>;
     fileName: ComputedRef<string | null>;
     isDirty: Ref<boolean>;
-    isElectron: ComputedRef<boolean>;
     lastSaveMode: Ref<TPdfSaveMode>;
     originalPath: Ref<TDocumentRef | null>;
     pdfConformanceAnalysisState: Ref<TPdfConformanceAnalysisState>;
@@ -53,7 +52,6 @@ export interface IDocumentSessionState {
 }
 
 export function createDocumentSessionState(deps: {
-    isDesktopRuntime: Ref<boolean> | ComputedRef<boolean>;
     document: TDocumentFileRecord;
     admitPdfSource: (intent: TPdfSourceJobIntent) => IPdfSourceJob;
 }): IDocumentSessionState {
@@ -126,7 +124,6 @@ export function createDocumentSessionState(deps: {
         failurePresentation,
         fileName: computed(() => getDocumentRefBaseName(originalPath.value) ?? getDocumentRefBaseName(workingCopyPath.value)),
         isDirty,
-        isElectron: computed(() => deps.isDesktopRuntime.value),
         isActiveWorkingCopy: (path) => workingCopyPath.value === path,
         lastSaveMode,
         originalPath,

@@ -117,8 +117,6 @@ import { hasFocusLeftMenu } from '@app/utils/menuFocus';
 import type { TPaneDirection } from '@contracts/editorPanes';
 import { isBrowserDocumentRef } from '@app/utils/documentRef';
 import type { ITabContextAvailability, TDirectionalTabContextCommand, TTabContextCommand } from '@app/types/tabContextMenu';
-import type { IWindowTabTargetWindow } from '@contracts/windowTabs';
-import { canUseNativeWindowTabTransfers, getWindowTabsCapability } from '@app/utils/platformWindowTabs';
 import { hasNoShortcutModifiers } from '@app/utils/shortcutKey';
 
 const { t } = useTypedI18n();
@@ -201,8 +199,6 @@ const contextMenu = ref<{
     y: 0,
     tabId: null,
 });
-const windowTransferTargets = shallowRef<IWindowTabTargetWindow[]>([]);
-const canUseNativeWindowTransfers = computed(() => canUseNativeWindowTabTransfers());
 const contextMenuAnchorStyle = computed(() => ({
     left: `${contextMenu.value.x}px`,
     top: `${contextMenu.value.y}px`,
@@ -251,8 +247,8 @@ function isStaticCommandEnabled(command: Exclude<TTabContextCommand, TDirectiona
         'close-right': canCloseToRight.value,
         'reveal-in-folder': canRevealClickedPath.value,
         'copy-path': canRevealClickedPath.value,
-        'move-to-new-window': canUseNativeWindowTransfers.value && (contextAvailability?.canMoveToNewWindow ?? tabs.length > 1),
-        'move-to-window': canUseNativeWindowTransfers.value && (contextAvailability?.canMoveToWindow ?? true),
+        'move-to-new-window': false,
+        'move-to-window': false,
     } satisfies Record<TStaticCommandKind, boolean>;
 
     return staticAvailabilityByKind[command.kind];
@@ -592,34 +588,11 @@ function requestClose(tabId: string) {
     emit('close', tabId);
 }
 
-async function loadWindowTransferTargets() {
-    if (!canUseNativeWindowTransfers.value) {
-        windowTransferTargets.value = [];
-        return;
-    }
-
-    try {
-        windowTransferTargets.value = await getWindowTabsCapability().listTargetWindows();
-    } catch (error) {
-        windowTransferTargets.value = [];
-        BrowserLogger.warn('toolbar-transition', 'Failed to list target windows', error);
-        presentFailureToast({
-            ...captureFailureForPresentation({
-                code: 'RENDERER_TAB_TRANSFER_OPERATION_FAILED',
-                local: { source: 'toolbar-transition', message: 'Failed to list target windows', cause: error },
-            }),
-            title: t('tabs.transferErrors.targetWindowsUnavailable'),
-        });
-    }
-}
-
 function openTabContextMenu(event: MouseEvent, tabId: string) {
     contextMenu.value.visible = true;
     contextMenu.value.tabId = tabId;
     contextMenu.value.x = event.clientX;
     contextMenu.value.y = event.clientY;
-
-    void loadWindowTransferTargets();
 }
 
 // Keep the target for focus restoration after the menu closes.
