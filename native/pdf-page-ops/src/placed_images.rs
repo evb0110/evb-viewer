@@ -710,53 +710,97 @@ pub(crate) fn placed_image_appearance_refs(
     Some((graph.appearance_id(), graph.image_id))
 }
 
-/// Resources remain private only if the live catalog cannot reach them without
-/// this stamp's AP edge. This includes foreign annotations and page XObjects.
-/// An incomplete structural source cannot prove exclusivity and copies instead.
-fn private_placed_image_refs(
-    document: &impl PdfObjectSource,
-    stamp: ObjectId,
-    appearance: ObjectId,
-    image: ObjectId,
-) -> (bool, bool) {
-    let Ok(root) = document.root_id() else {
-        return (false, false);
-    };
-    let root = Object::Reference(root);
-    let mut pending = vec![&root];
-    let mut seen = HashSet::new();
-    let mut private = (true, true);
-    while let Some(object) = pending.pop() {
-        match object {
-            Object::Reference(id) if seen.insert(*id) => {
-                private.0 &= *id != appearance;
-                private.1 &= *id != image;
-                let Some(object) = document.stored_object(*id) else {
-                    return (false, false);
+fn push_children<'a>(object: &'a Object, pending: &mut Vec<&'a Object>) {
+    match object {
+        Object::Array(values) => pending.extend(values),
+        Object::Dictionary(dictionary) => {
+            pending.extend(dictionary.iter().map(|(_, value)| value));
+        }
+        Object::Stream(stream) => pending.extend(stream.dict.iter().map(|(_, value)| value)),
+        _ => {}
+    }
+}
+
+/// The appearance objects of the edited stamps that the live catalog cannot
+/// reach without one stamp's AP edge. This counts foreign annotations, page
+/// XObjects and the other edited stamps. An incomplete structural source cannot
+/// prove exclusivity and copies instead.
+struct PrivateStampResources {
+    /// The edited stamp whose AP edge alone reaches an object, `None` for several.
+    owners: HashMap<ObjectId, Option<ObjectId>>,
+    /// The owner of the missing objects, which hide what every other stamp shares.
+    missing: Option<Option<ObjectId>>,
+}
+
+impl PrivateStampResources {
+    /// One walk of the catalog for all `stamps`, then one of each stamp's appearance.
+    fn find(document: &impl PdfObjectSource, stamps: &HashSet<ObjectId>) -> Option<Self> {
+        if stamps.is_empty() {
+            return None;
+        }
+        let root = Object::Reference(document.root_id().ok()?);
+        let mut pending = vec![&root];
+        let mut live = HashSet::new();
+        while let Some(object) = pending.pop() {
+            let Object::Reference(id) = object else {
+                push_children(object, &mut pending);
+                continue;
+            };
+            if !live.insert(*id) {
+                continue;
+            }
+            let object = document.stored_object(*id)?;
+            if stamps.contains(id) {
+                let dictionary = object.as_dict().ok()?;
+                pending.extend(
+                    dictionary
+                        .iter()
+                        .filter(|(key, _)| key.as_slice() != b"AP")
+                        .map(|(_, value)| value),
+                );
+            } else {
+                pending.push(object);
+            }
+        }
+
+        let mut found = Self {
+            owners: HashMap::new(),
+            missing: None,
+        };
+        for &stamp in stamps {
+            let dictionary = document.stored_object(stamp)?.as_dict().ok()?;
+            pending.extend(dictionary.get(b"AP").ok());
+            while let Some(object) = pending.pop() {
+                let Object::Reference(id) = object else {
+                    push_children(object, &mut pending);
+                    continue;
                 };
-                if *id == stamp {
-                    let Ok(dictionary) = object.as_dict() else {
-                        return (false, false);
-                    };
-                    pending.extend(
-                        dictionary
-                            .iter()
-                            .filter(|(key, _)| key.as_slice() != b"AP")
-                            .map(|(_, value)| value),
-                    );
-                } else {
-                    pending.push(object);
+                if live.contains(id) {
+                    continue;
+                }
+                let owner = match found.owners.get(id) {
+                    None => Some(stamp),
+                    // Its own again, or known to be shared with all it reaches.
+                    Some(owner) if owner.is_none_or(|owner| owner == stamp) => continue,
+                    Some(_) => None,
+                };
+                found.owners.insert(*id, owner);
+                match document.stored_object(*id) {
+                    Some(object) => pending.push(object),
+                    None => {
+                        let alone = found.missing.is_none_or(|owner| owner == Some(stamp));
+                        found.missing = Some(owner.filter(|_| alone));
+                    }
                 }
             }
-            Object::Array(values) => pending.extend(values.iter()),
-            Object::Dictionary(dictionary) => {
-                pending.extend(dictionary.iter().map(|(_, value)| value))
-            }
-            Object::Stream(stream) => pending.extend(stream.dict.iter().map(|(_, value)| value)),
-            _ => {}
         }
+        Some(found)
     }
-    private
+
+    fn contains(&self, stamp: ObjectId, object: ObjectId) -> bool {
+        self.owners.get(&object) == Some(&Some(stamp))
+            && self.missing.is_none_or(|owner| owner == Some(stamp))
+    }
 }
 
 fn patch_placed_image_stamp_dict(
@@ -826,6 +870,17 @@ pub(crate) fn apply_placed_images(
         }
         image_pages.push(page_id);
     }
+    let mut edited = HashSet::new();
+    for (index, (image, page_id)) in images.iter().zip(&image_pages).enumerate() {
+        let expected_name = placed_image_annotation_name(image, index, chunk_index, modified_at);
+        edited.extend(resolve_placed_image_target(
+            document,
+            *page_id,
+            image,
+            &expected_name,
+        )?);
+    }
+    let private_resources = PrivateStampResources::find(document, &edited);
     for (index, ((image, image_bytes), page_id)) in
         images.iter().zip(image_bytes).zip(image_pages).enumerate()
     {
@@ -839,8 +894,12 @@ pub(crate) fn apply_placed_images(
             .and_then(|stamp_ref| placed_image_appearance_refs(document, stamp_ref));
         let private = existing_stamp_ref
             .zip(existing_appearance)
-            .map(|(stamp, (appearance, image))| {
-                private_placed_image_refs(document, stamp, appearance, image)
+            .zip(private_resources.as_ref())
+            .map(|((stamp, (appearance, image)), private)| {
+                (
+                    private.contains(stamp, appearance),
+                    private.contains(stamp, image),
+                )
             })
             .unwrap_or((false, false));
         let (mut image_stream, mask_stream) = build_placed_raster_streams(image_bytes, image)?;
@@ -1100,6 +1159,17 @@ pub(crate) fn apply_placed_image_geometry_updates(
 ) -> Result<()> {
     let located = document.located_pages().cloned();
     let pages = PageLookup::new(document, located.as_ref())?;
+    let mut edited = HashSet::new();
+    for update in updates {
+        let page_id = pages.page_id(document, mutation_page_number(update.page_index)?)?;
+        edited.extend(resolve_placed_image_target(
+            document,
+            page_id,
+            &placed_image_geometry_probe(update),
+            update.stable_key.as_deref().unwrap_or_default(),
+        )?);
+    }
+    let private_resources = PrivateStampResources::find(document, &edited);
     for update in updates {
         let page_number = update
             .page_index
@@ -1157,13 +1227,15 @@ pub(crate) fn apply_placed_image_geometry_updates(
             &geometry,
             &format!("Im{}", image_ref.0),
         );
-        let appearance_ref =
-            if private_placed_image_refs(document, stamp_ref, appearance_ref, image_ref).0 {
-                document.put_object(appearance_ref, Object::Stream(appearance));
-                appearance_ref
-            } else {
-                document.add_object(appearance)
-            };
+        let appearance_ref = if private_resources
+            .as_ref()
+            .is_some_and(|private| private.contains(stamp_ref, appearance_ref))
+        {
+            document.put_object(appearance_ref, Object::Stream(appearance));
+            appearance_ref
+        } else {
+            document.add_object(appearance)
+        };
         let stamp = document.dictionary_mut(stamp_ref)?;
         patch_placed_image_stamp_dict(
             stamp,

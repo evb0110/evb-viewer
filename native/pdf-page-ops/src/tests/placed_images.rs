@@ -1270,3 +1270,180 @@ fn unrebuildable_stamps_classify_as_foreign_and_refuse_geometry_mutations() {
         );
     }
 }
+
+/// Counts how many stored objects an edit reads.
+struct CountingStore {
+    document: Document,
+    reads: std::cell::Cell<usize>,
+}
+
+impl PdfObjectSource for CountingStore {
+    fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
+        self.reads.set(self.reads.get() + 1);
+        self.document.stored_object(object_id)
+    }
+
+    fn page_ids(&self) -> BTreeMap<u32, ObjectId> {
+        self.document.page_ids()
+    }
+
+    fn root_id(&self) -> Result<ObjectId> {
+        self.document.root_id()
+    }
+}
+
+impl PdfObjectStore for CountingStore {
+    fn object_mut(&mut self, object_id: ObjectId) -> Result<&mut Object> {
+        self.document.object_mut(object_id)
+    }
+
+    fn delete_object(&mut self, object_id: ObjectId) {
+        self.document.delete_object(object_id);
+    }
+
+    fn stored_objects(&self) -> impl Iterator<Item = (ObjectId, &Object)> {
+        self.document.stored_objects()
+    }
+
+    fn max_id(&self) -> u32 {
+        PdfObjectStore::max_id(&self.document)
+    }
+
+    fn new_object_id(&mut self) -> ObjectId {
+        self.document.new_object_id()
+    }
+
+    fn put_object(&mut self, object_id: ObjectId, object: Object) {
+        self.document.put_object(object_id, object);
+    }
+}
+
+/// A page with `count` placed pictures, `stamp-0` and up, in a document with `extra` other objects.
+fn document_with_stamps(count: usize, extra: usize) -> (Document, Vec<PlacedImage>, Vec<ObjectId>) {
+    let (mut document, page) = create_test_document();
+    let images = (0..count)
+        .map(|index| {
+            let mut image = placed_jpeg_mutation();
+            image.stable_key = Some(format!("stamp-{index}"));
+            image
+        })
+        .collect::<Vec<_>>();
+    let bytes = vec![minimal_jpeg_bytes(); count];
+    apply_placed_images(&mut document, &images, bytes, 0, "D:20261225000000Z", &mut None).unwrap();
+    let others = (0..extra)
+        .map(|index| Object::Reference(document.add_object(Object::Integer(index as i64))))
+        .collect::<Vec<_>>();
+    let root = document.root_id().unwrap();
+    document
+        .get_dictionary_mut(root)
+        .unwrap()
+        .set("Others", others);
+    let stamps = get_page_annots(&document, page)
+        .unwrap()
+        .iter()
+        .map(|annotation| annotation.as_reference().unwrap())
+        .collect();
+    (document, images, stamps)
+}
+
+fn moved_to(key: &str, x: f64) -> PlacedImageGeometryUpdate {
+    serde_json::from_value(serde_json::json!({
+        "pageIndex": 0, "stableKey": key, "x": x, "y": 0.25,
+        "width": 0.3, "height": 0.2, "rotationDegrees": 90,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn many_edited_stamps_walk_the_document_once() {
+    let _cleanup = PlacedImageTestCleanup;
+    const OTHERS: usize = 2_000;
+    let (document, images, stamps) = document_with_stamps(8, OTHERS);
+    let refs = |document: &Document| {
+        stamps
+            .iter()
+            .map(|stamp| placed_image_appearance_refs(document, *stamp).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = refs(&document);
+    let mut store = CountingStore {
+        document,
+        reads: Default::default(),
+    };
+
+    let bytes = vec![minimal_jpeg_bytes(); images.len()];
+    apply_placed_images(&mut store, &images, bytes, 0, "D:20261225000001Z", &mut None).unwrap();
+    let replaced = store.reads.take();
+    let updates = (0..images.len())
+        .map(|index| moved_to(&format!("stamp-{index}"), 0.5))
+        .collect::<Vec<_>>();
+    apply_placed_image_geometry_updates(&mut store, &updates, "D:20261225000002Z", &mut None)
+        .unwrap();
+    let moved = store.reads.take();
+
+    assert_eq!(refs(&store.document), before, "a private picture is edited in place");
+    assert!(
+        replaced < 2 * OTHERS && moved < 2 * OTHERS,
+        "{replaced} reads to replace, {moved} to move, among {OTHERS} other objects"
+    );
+}
+
+#[test]
+fn edited_stamps_that_share_a_picture_do_not_overwrite_each_other() {
+    let _cleanup = PlacedImageTestCleanup;
+    for shared_form in [false, true] {
+        let (mut document, images, stamps) = document_with_stamps(2, 0);
+        let (form, pixels) = placed_image_appearance_refs(&document, stamps[0]).unwrap();
+        let other_form = if shared_form {
+            form
+        } else {
+            let copy = document.get_object(form).unwrap().clone();
+            document.add_object(copy)
+        };
+        document
+            .get_dictionary_mut(stamps[1])
+            .unwrap()
+            .set("AP", dictionary! {"N" => other_form});
+        assert_eq!(
+            placed_image_appearance_refs(&document, stamps[1]).unwrap(),
+            (other_form, pixels)
+        );
+
+        let updates = [moved_to("stamp-0", 0.1), moved_to("stamp-1", 0.6)];
+        let mut moved = document.clone();
+        apply_placed_image_geometry_updates(&mut moved, &updates, "D:20261225000001Z", &mut None)
+            .unwrap();
+        let forms = stamps
+            .iter()
+            .map(|stamp| placed_image_appearance_refs(&moved, *stamp).unwrap())
+            .collect::<Vec<_>>();
+        assert_ne!(forms[0].0, forms[1].0, "shared_form={shared_form}");
+        assert_eq!((forms[0].1, forms[1].1), (pixels, pixels));
+
+        let mut second = minimal_jpeg_bytes();
+        second.splice(2..2, [0xFF, 0xFE, 0x00, 0x03, 0x42]);
+        let bytes = vec![minimal_jpeg_bytes(), second];
+        apply_placed_images(&mut document, &images, bytes.clone(), 0, "D:20261225000001Z", &mut None)
+            .unwrap();
+        for (stamp, bytes) in stamps.iter().zip(bytes) {
+            let (_, image) = placed_image_appearance_refs(&document, *stamp).unwrap();
+            let image = document.get_object(image).unwrap().as_stream().unwrap();
+            assert!(image.content == bytes, "shared_form={shared_form}");
+        }
+    }
+}
+
+/// `cargo test --release ... -- --ignored --nocapture` prints the time.
+#[test]
+#[ignore = "measurement"]
+fn time_to_move_200_pictures_among_200_000_objects() {
+    let _cleanup = PlacedImageTestCleanup;
+    let (mut document, images, _) = document_with_stamps(200, 200_000);
+    let updates = (0..images.len())
+        .map(|index| moved_to(&format!("stamp-{index}"), 0.5))
+        .collect::<Vec<_>>();
+    let start = std::time::Instant::now();
+    apply_placed_image_geometry_updates(&mut document, &updates, "D:20261225000001Z", &mut None)
+        .unwrap();
+    println!("moved {} pictures in {:?}", images.len(), start.elapsed());
+}

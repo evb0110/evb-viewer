@@ -385,7 +385,7 @@ fn load_for_mutations<S: ByteSource + ?Sized>(
     target.load_subgraph_stopping_at_pages(deep_seeds)?;
 
     // 4. Placed-image exclusivity escalation: if an existing placed-image
-    //    stamp is being edited in place, `private_placed_image_refs` proves
+    //    stamp is being edited in place, `PrivateStampResources` proves
     //    exclusivity across the whole catalog graph; finish loading
     //    remaining reachable objects using the same already-opened reader
     //    and loader.
