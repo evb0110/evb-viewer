@@ -1815,7 +1815,7 @@ export default {
         pageEyebrow: 'PDF-gereedschap',
         dropTitle: 'Sleep bestanden om samen te voegen',
         dropDescription:
-            "Gebruik PDF's, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF of APNG. Elk bestand wordt onderdeel van de uitvoer-PDF in de getoonde volgorde.",
+            "Gebruik PDF's, DjVu, PNG, JPG, TIFF, WebP, GIF of BMP. Elk bestand wordt onderdeel van de uitvoer-PDF in de getoonde volgorde.",
         chooseFiles: 'Bestanden kiezen',
         addMore: 'Meer toevoegen',
         listTitle: 'Uitvoervolgorde',
@@ -2293,7 +2293,7 @@ export default {
         performanceDescription: 'Bepaal hoe EVB Viewer reactiesnelheid en achtergrondwerk in balans houdt.',
         performanceMode: 'Prestatiemodus',
         performanceModeDescription:
-            'Automatisch past zich aan dit apparaat aan. Handmatige wijzigingen worden toegepast nadat de desktop-app opnieuw is gestart of de webapp opnieuw is geladen.',
+            'Automatisch past zich aan dit apparaat aan. Handmatige wijzigingen gelden vanaf de volgende start van EVB Viewer.',
         performanceModeAuto: 'Automatisch (aanbevolen)',
         performanceModeLow: 'Laag — zo min mogelijk achtergrondwerk',
         performanceModeMedium: 'Gemiddeld — gebalanceerd',
@@ -2832,7 +2832,10 @@ export default {
         restartTooltip: 'Deze paginalezer herstarten op dezelfde pagina en zoom',
         restartBusyTooltip: 'Kan niet herstarten tijdens opslaan of bewerken van het document',
         total: 'Totaal',
-        processCount: '{count} processen',
+        processCount: plural({
+            one: '{count} proces',
+            other: '{count} processen',
+        }),
         sectionTasks: 'Actieve taken',
         sectionCaches: 'Geheugencaches & grafisch',
         sectionComputer: 'Computer & modus',

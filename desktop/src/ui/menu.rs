@@ -436,6 +436,7 @@ enum OpenContent<T: 'static> {
         submenus: Vec<FocusHandle>,
         pending_select_first: std::rc::Rc<std::cell::Cell<bool>>,
         _dismiss: Subscription,
+        _side_keys: Subscription,
     },
     Panel {
         panel: Entity<IconBarPanel<T>>,
@@ -1904,7 +1905,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     .anchor(sub.corner)
                     .snap_to_window_with_margin(px(8.))
                     .child(super::motion::menu_in(
-                        div().relative().child(sub.popup.clone()).child(
+                        div().relative().child(scaled_popup(&sub.popup, cx)).child(
                             canvas(move |bounds, _, _| bounds_cell.set(bounds), |_, _, _, _| {})
                                 .absolute()
                                 .inset_0(),
@@ -2338,6 +2339,7 @@ impl<T: Clone + 'static> Menu<T> {
         );
         let focus = popup.focus_handle(cx);
         focus.focus(window, cx);
+        let side_keys = submenu_side_keys(focus.clone(), submenus.clone(), cx);
         self.open = Some(Open {
             _shown: Shown::menu(window, cx),
             content: OpenContent::Popup {
@@ -2346,6 +2348,7 @@ impl<T: Clone + 'static> Menu<T> {
                 submenus,
                 pending_select_first: std::rc::Rc::new(std::cell::Cell::new(false)),
                 _dismiss: dismiss,
+                _side_keys: side_keys,
             },
             anchor,
             previous,
@@ -2717,6 +2720,126 @@ fn row<T: Clone + 'static>(
     })
 }
 
+/// Right enters a submenu and Left leaves it, on whichever side it was drawn. The library ties
+/// both keys to that side, and a submenu's own submenu that opened to the left took neither.
+fn submenu_side_keys(root: FocusHandle, submenus: Vec<FocusHandle>, cx: &mut App) -> Subscription {
+    cx.intercept_keystrokes(move |event, window, cx| {
+        let key = event.keystroke.key.as_str();
+        if event.keystroke.modifiers.modified() || !matches!(key, "left" | "right") {
+            return;
+        }
+        let menus = || std::iter::once(&root).chain(&submenus);
+        let Some(from) = menus().find(|menu| menu.is_focused(window)).cloned() else {
+            return;
+        };
+        if key == "left" {
+            let nested = from != root;
+            window.defer(cx, move |window, cx| {
+                // The library leaves a submenu on the left with Right, and clears its row.
+                if nested
+                    && from.is_focused(window)
+                    && let Ok(right) = gpui::Keystroke::parse("right")
+                {
+                    window.dispatch_keystroke(right, cx);
+                }
+            });
+            return;
+        }
+        // Only an open submenu is drawn inside its menu; the outermost one is the next level.
+        let inside = |outer: &FocusHandle, inner: &FocusHandle| {
+            outer != inner && outer.contains(inner, window)
+        };
+        let child = submenus
+            .iter()
+            .filter(|menu| inside(&from, menu))
+            .find(|menu| {
+                !submenus
+                    .iter()
+                    .any(|between| inside(&from, between) && inside(between, menu))
+            })
+            .cloned();
+        window.defer(cx, move |window, cx| {
+            if let Some(child) = child
+                && from.is_focused(window)
+                && let Ok(down) = gpui::Keystroke::parse("down")
+            {
+                child.focus(window, cx);
+                window.dispatch_keystroke(down, cx);
+            }
+        });
+    })
+}
+
+/// The library sizes a popup's submenu rows, gaps and padding in rems, which stay at the 100 %
+/// size. This draws the popup with the rem at the interface size, like the rows of [`row`].
+fn scaled_popup(popup: &Entity<PopupMenu>, cx: &App) -> ScaledRem {
+    let scale = cx
+        .try_global::<Settings>()
+        .map_or(1.0, |settings| settings.active.scale());
+    ScaledRem {
+        child: popup.clone().into_any_element(),
+        rem: cx.theme().font_size * scale,
+    }
+}
+
+struct ScaledRem {
+    child: AnyElement,
+    rem: Pixels,
+}
+
+impl gpui::Element for ScaledRem {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        let child = &mut self.child;
+        let layout =
+            window.with_rem_size(Some(self.rem), |window| child.request_layout(window, cx));
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let child = &mut self.child;
+        window.with_rem_size(Some(self.rem), |window| child.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let child = &mut self.child;
+        window.with_rem_size(Some(self.rem), |window| child.paint(window, cx));
+    }
+}
+
 /// The open menu's layer, or nothing. Render it in the window whose
 /// coordinates its anchor uses; it paints above the window's content.
 pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Option<AnyElement> {
@@ -2747,7 +2870,7 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
                         });
                     }
                 })
-                .child(popup.clone());
+                .child(scaled_popup(popup, cx));
             (surface, popup.entity_id())
         }
         OpenContent::Panel { panel, .. } => (div().child(panel.clone()), panel.entity_id()),
@@ -2940,14 +3063,23 @@ mod tests {
         use crate::shell::settings::PreferenceEdit;
 
         let (host, cx, _) = setup(cx);
+        let mut between = Vec::new();
         for (preference, scale) in [(1, 0.9), (2, 1.0), (4, 1.25)] {
             cx.update(|_, cx| Settings::set_preference(PreferenceEdit::UiScale(preference), cx));
             open(&host, cx);
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let row = cx.debug_bounds("menu-row-Open").expect("Open menu row");
             assert_eq!(row.size.height, px((ROW_HEIGHT * scale).round()));
+            // The library draws a submenu's row, here between a separator and Close.
+            let save = cx.debug_bounds("menu-row-Save").unwrap();
+            let close = cx.debug_bounds("menu-row-Close").unwrap();
+            between.push(f32::from(close.top() - save.bottom()) / scale);
             press(cx, "escape");
         }
+        assert!(
+            between.iter().all(|gap| (gap - between[1]).abs() < 2.),
+            "{between:?}"
+        );
     }
 
     /// The keyboard alone reaches every enabled row, a submenu's included,
@@ -3093,6 +3225,56 @@ mod tests {
             assert_eq!(menu_icon_color(dark, true, true), colors.dimmed);
             assert_ne!(menu_icon_color(dark, false, false), colors.text);
         }
+    }
+
+    /// In a small window a submenu's own submenu opens over it, to the left. Right still enters it
+    /// and Left still leaves it.
+    #[gpui::test]
+    fn the_keys_enter_and_leave_a_submenu_that_opens_to_the_left(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        cx.simulate_resize(gpui::size(px(560.), px(500.)));
+        let submenu = |label: &'static str, entries| MenuEntry::Submenu {
+            label: label.into(),
+            icon: None,
+            disabled: false,
+            entries,
+        };
+        cx.update(|window, cx| {
+            let menu = host.read(cx).menu.clone();
+            menu.update(cx, |menu, cx| {
+                let anchor = MenuAnchor::Below(Bounds::new(
+                    point(px(10.), px(10.)),
+                    gpui::size(px(30.), px(30.)),
+                ));
+                let maintenance = vec![
+                    MenuItem::new("repair", "Repair").into(),
+                    MenuItem::new("optimize", "Optimize").into(),
+                ];
+                let file = vec![
+                    MenuItem::new("word", "Export the document to Word").into(),
+                    submenu("Maintenance", maintenance),
+                    MenuItem::new("tab", "New Tab").into(),
+                ];
+                let entries = vec![submenu("File", file)];
+                menu.open(
+                    "App",
+                    entries,
+                    anchor,
+                    MenuLayout::Default(180.),
+                    window,
+                    cx,
+                );
+            });
+        });
+        press(cx, "down right down");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let parent = cx
+            .debug_bounds("menu-row-Export the document to Word")
+            .unwrap();
+        let child = cx.debug_bounds("menu-row-Repair").unwrap();
+        assert!(child.left() < parent.left(), "{child:?} {parent:?}");
+        press(cx, "right left down up right down enter");
+        assert_eq!(*seen.borrow(), ["chosen optimize", "closed"]);
     }
 
     /// Hovering from an open submenu to the next one drops the popup that had
