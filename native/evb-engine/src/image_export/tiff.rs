@@ -161,7 +161,7 @@ fn encode_g4_strip(width: u32, rows: &[u8], row_bytes: usize) -> Result<Vec<u8>>
         }
         encoder.write_row(&black)?;
     }
-    Ok(encoder.finish()?)
+    encoder.finish()
 }
 
 /// Black and white frames are Group 4. A width above the codec's limit and a
@@ -189,12 +189,15 @@ struct Strips {
     compression: Option<u16>,
 }
 
+/// One compressed strip and the sample layout it holds.
+type EncodedStrip = (Samples, Vec<u8>);
+
 pub(super) struct StripEncoder {
     size: RasterSize,
     density: Option<[[u32; 2]; 2]>,
     single: bool,
     samples: Samples,
-    strips: Vec<(Samples, Vec<u8>)>,
+    strips: Vec<EncodedStrip>,
     pending: Vec<u8>,
 }
 
@@ -279,7 +282,7 @@ impl StripEncoder {
     }
 
     /// The finished page as Group 4 strips, once no later row needs gray.
-    fn group4(&self) -> Result<Option<Vec<(Samples, Vec<u8>)>>> {
+    fn group4(&self) -> Result<Option<Vec<EncodedStrip>>> {
         if self.samples != Samples::Binary || !g4_fits(self.size.width) {
             return Ok(None);
         }
@@ -1035,7 +1038,8 @@ pub(super) mod tests {
 
     #[test]
     fn black_and_white_pages_are_exact_group_4_from_a_scan_and_from_a_render() {
-        let patterns: [(&str, fn(u32, u32) -> bool); 4] = [
+        type Black = fn(u32, u32) -> bool;
+        let patterns: [(&str, Black); 4] = [
             ("white", |_, _| false),
             ("black", |_, _| true),
             ("text", |x, y| (x / 13 + y / 7) % 3 == 0),
