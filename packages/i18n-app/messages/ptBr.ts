@@ -2696,6 +2696,8 @@ export default {
             description: 'O aplicativo encontrou um erro inesperado e pode não funcionar corretamente até ser recarregado.',
             startupTitle: 'Falha ao iniciar o aplicativo',
             startupDescription: 'O aplicativo não conseguiu concluir a inicialização. Recarregue e tente novamente.',
+            cannotDraw:
+                'O aplicativo não conseguiu desenhar a janela, com ou sem o driver de vídeo. Reinicie o computador. Se isso não ajudar, instale o driver de vídeo mais recente e as atualizações do Windows e abra o aplicativo novamente.',
             reload: 'Recarregar aplicativo',
             copy: 'Copiar detalhes',
             copied: 'Copiado',

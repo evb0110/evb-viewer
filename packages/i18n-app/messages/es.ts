@@ -2683,6 +2683,8 @@ export default {
             description: 'La aplicación encontró un error inesperado y puede que no funcione correctamente hasta que se recargue.',
             startupTitle: 'Error al iniciar la aplicación',
             startupDescription: 'La aplicación no pudo terminar de iniciarse. Recárgala e inténtalo de nuevo.',
+            cannotDraw:
+                'La aplicación no pudo dibujar su ventana, ni con el controlador de gráficos ni sin él. Reinicia el ordenador. Si eso no ayuda, instala el controlador de gráficos más reciente y las actualizaciones de Windows, y vuelve a abrir la aplicación.',
             reload: 'Recargar aplicación',
             copy: 'Copiar detalles',
             copied: 'Copiado',
