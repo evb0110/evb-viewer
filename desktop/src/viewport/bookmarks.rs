@@ -4275,6 +4275,17 @@ mod tests {
     }
 
     #[gpui::test]
+    fn page_keys_turn_pages_from_the_outline(cx: &mut gpui::TestAppContext) {
+        let items = vec![json!({"title": "First", "pageIndex": 0, "items": []})];
+        let (dir, view, cx) = outline_tab("bookmarks-page-keys", items, cx);
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(cx.read(|cx| view.read(cx).page), 2);
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_web_bookmark_is_only_selected_in_edit_mode(cx: &mut gpui::TestAppContext) {
         let items = vec![json!({
             "title": "Website", "pageIndex": null, "items": [],

@@ -9,4 +9,4 @@ export {
 } from '@electron/features/search/searchIndex';
 export { readPdfPageTexts, streamPdfPageTexts } from '@electron/features/search/pdfPageTexts';
 export { streamItems } from '@electron/features/search/streamItems';
-export type { IPageText } from '@electron/features/search/pageText';
+export type { IPageText } from '@pdf-core/pageText';
