@@ -1,0 +1,53 @@
+packages/i18n-app/messages/ru.ts
+  ai_agent 2950
+desktop/src/workspace/recent.rs
+  s_17c7cf8b692bf7::t_3c584af9db3f03 26-27,222-258,389-397,413
+packages/i18n-app/messages/de.ts
+  ai_agent 2939
+packages/i18n-app/messages/es.ts
+  ai_agent 2887
+packages/i18n-app/messages/pt.ts
+  ai_agent 2907
+desktop/src/workspace/window.rs
+  s_17c7cf8b692bf7::t_3c584af9db3f03 1804-1812,1815,1819
+desktop/src/store/installed/next_tests.rs
+  ai_agent 2-14,18,90,92-93,96,328-329,406-432,436-446,448-449,452-677,772-775,825,828-831,833,845,849,853,855,858-861,863,866-867,879,884,892-893
+desktop/src/assistant/secrets/mod.rs
+  s_17c7cf8b692bf7::t_3c584af9db3f03 138-150
+packages/i18n-app/messages/ptBr.ts
+  ai_agent 2902
+packages/i18n-app/messages/nl.ts
+  ai_agent 2903
+packages/i18n-app/messages/fr.ts
+  ai_agent 2922
+desktop/src/stable_import.rs
+  s_17c7cf8b692bf7::t_3c584af9db3f03 231-232,452,500,502-503,506,509-538,540-542,544,548-619,713,726-727,733,736,744,748,752,1205-1206,1212,1215,1218,1221,1238,1242,1246,1254,1323-1324,1330,1333,1361,1365,1369,1553-1554,1560,1563,1579,1583,1590
+packages/i18n-app/messages/en.ts
+  ai_agent 2849
+packages/i18n-app/messages/it.ts
+  ai_agent 2901
+desktop/src/store/installed/next.rs
+  s_17c7cf8b692bf7::t_3c584af9db3f03 9-10,45-49,51-62,65,67-68,106-109,122-125,133,140,145,150,160-161,171,270-276,280,285-288,303,344,347-372,379,386-387,392,477-529,670,675,677,681-688,690-698,700-707,710-726,731-774,851-858,871,899-904,906,927
+  s_17c7cf8b692bf7::t_e9fdbcd6005b49 90,404-408,415,422,443-447
+  s_17c7cf8b692bf7::t_53a08ecfec55fe 50
+desktop/src/assistant/models.rs
+  s_17c7cf8b692bf7::t_3c584af9db3f03 134-159
+desktop/src/workspace/session/tests.rs
+  s_17c7cf8b692bf7::t_3c584af9db3f03 7382-7383,7395-7397
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "20640b48f47f146d1a92d7a1e261f549846a2144",
+  "prompts": {},
+  "sessions": {
+    "s_17c7cf8b692bf7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f822754f-c9a3-4e12-b2cc-72f634feecbf",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
