@@ -2575,6 +2575,8 @@ export default {
             fileBusy:
                 'The file is in use by another program, so it could not be written. Close that program and try again, or choose Save As to save your changes elsewhere.',
             diskFull: 'The disk is full. Free up space or use Save As on another disk.',
+            appDiskFull:
+                'The disk with the app’s own data is full, so the app cannot save or protect your edits. Keep the document open, free up space on the disk with this folder, then try again: {path}',
             writeFailed: 'The file could not be written. Check write permissions and free disk space, or use Save As elsewhere.',
             annotationIdentityTooLong:
                 'An imported annotation’s identifier exceeds the {limit}-byte UTF-8 limit. Remove or recreate that annotation in another PDF editor, then reopen the PDF. Your edits remain open here.',

@@ -2608,6 +2608,8 @@ export default {
             fileBusy:
                 'El archivo está en uso por otro programa, así que no se pudo escribir. Cierra ese programa y vuelve a intentarlo, o elige «Guardar como» para guardar los cambios en otro lugar.',
             diskFull: 'El disco está lleno. Libera espacio o usa «Guardar como» en otro disco.',
+            appDiskFull:
+                'El disco con los datos de la aplicación está lleno, así que no se pueden guardar ni proteger tus cambios. Deja abierto el documento, libera espacio en el disco donde está esta carpeta y vuelve a intentarlo: {path}',
             writeFailed:
                 'No se pudo escribir el archivo. Comprueba los permisos de escritura y el espacio libre, o guárdalo en otro lugar.',
             annotationIdentityTooLong:

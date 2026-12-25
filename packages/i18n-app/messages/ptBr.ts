@@ -2623,6 +2623,8 @@ export default {
             fileBusy:
                 'O arquivo está em uso por outro programa, por isso não foi possível gravá-lo. Feche esse programa e tente novamente, ou escolha “Salvar como” para salvar as alterações em outro local.',
             diskFull: 'O disco está cheio. Libere espaço ou use “Salvar como” em outro disco.',
+            appDiskFull:
+                'O disco com os dados do aplicativo está cheio, por isso não é possível salvar nem proteger suas alterações. Mantenha o documento aberto, libere espaço no disco em que está esta pasta e tente novamente: {path}',
             writeFailed:
                 'Não foi possível gravar o arquivo. Verifique as permissões de gravação e o espaço livre, ou salve-o em outro local.',
             annotationIdentityTooLong:

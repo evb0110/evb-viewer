@@ -48,6 +48,7 @@ pub(crate) enum NoticeText {
         height: usize,
     },
     Page(&'static str, usize),
+    Path(&'static str, std::path::PathBuf),
 }
 impl NoticeText {
     pub(crate) fn key(&self) -> &'static str {
@@ -57,6 +58,7 @@ impl NoticeText {
             | Self::Count(key, _)
             | Self::CountTotal(key, _, _)
             | Self::Page(key, _)
+            | Self::Path(key, _)
             | Self::FileName(key, _)
             | Self::Picture { key, .. } => key,
         }
@@ -70,6 +72,9 @@ impl NoticeText {
             Self::Page(key, n) => strings
                 .text(key)
                 .replace("{page}", &strings.format_uint(*n as u64)),
+            Self::Path(key, path) => strings
+                .text(key)
+                .replace("{path}", &format!("\u{2068}{}\u{2069}", path.display())),
             Self::Count(key, n) => strings.count(key, *n),
             Self::CountTotal(key, n, total) => strings
                 .count(key, *n)
@@ -140,6 +145,9 @@ impl NoticeText {
             }
             UserReason::RecoveryNoteTooLong => Self::Key("errors.workspace.recoveryNoteTooLong"),
             UserReason::PublicationUncertain => Self::Key("errors.save.publicationUncertain"),
+            UserReason::AppDiskFull(folder) => {
+                Self::Path("errors.save.appDiskFull", folder.clone())
+            }
             UserReason::CapturePixels(limit) => Self::Limit("errors.capture.smallerPixels", *limit),
             UserReason::CaptureMiB(limit) => Self::Limit("errors.capture.smallerFile", *limit),
         }
@@ -223,6 +231,20 @@ impl Strings {
     /// The locale's decimal separator (`.` in English, `,` in German/Russian/etc.).
     pub fn decimal_separator(&self) -> &'static str {
         self.number_format().decimal
+    }
+
+    /// What to do when the latest edits of `file` have no recovery copy.
+    pub(crate) fn unprotected_edits(&self, error: &crate::engine::Error, file: String) -> String {
+        let hint = NoticeText::FileName("errors.workspace.recoveryProtectionHint", file);
+        let Some(reason) = &error.user_reason else {
+            return hint.render(self);
+        };
+        let why = NoticeText::for_reason(reason).render(self);
+        match reason {
+            // A Save needs room on the same disk, so it cannot protect the edits either.
+            crate::engine::UserReason::AppDiskFull(_) => why,
+            _ => format!("{} {why}", hint.render(self)),
+        }
     }
 
     /// Formats an unsigned integer with locale-appropriate thousands grouping,
@@ -571,6 +593,25 @@ mod tests {
     }
 
     #[test]
+    fn a_full_disk_of_the_app_does_not_ask_to_save_first() {
+        use crate::engine::{Error, UserReason};
+        let folder = "/app/data";
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            let save = strings
+                .text("errors.workspace.recoveryProtectionHint")
+                .replace("{fileName}", "\u{2068}Book.pdf\u{2069}");
+            let full =
+                Error::new("app-disk-full", "").with_reason(UserReason::AppDiskFull(folder.into()));
+            let text = strings.unprotected_edits(&full, "Book.pdf".into());
+            assert!(text.contains(folder), "{code}: {text}");
+            assert!(!text.contains(&save), "{code}: {text}");
+            let other = strings.unprotected_edits(&Error::new("io", ""), "Book.pdf".into());
+            assert_eq!(other, save, "{code}");
+        }
+    }
+
+    #[test]
     fn localized_error_notices_have_all_catalogues_and_typed_substitutions() {
         use crate::engine::UserReason;
         let reasons = [
@@ -606,6 +647,7 @@ mod tests {
             UserReason::BookmarkDepth(128),
             UserReason::RecoveryNoteTooLong,
             UserReason::PublicationUncertain,
+            UserReason::AppDiskFull("/app/data".into()),
             UserReason::CapturePixels(4096),
             UserReason::CaptureMiB(16),
         ];
@@ -671,6 +713,7 @@ mod tests {
                 assert!(
                     !rendered.contains("{fileName}")
                         && !rendered.contains("{limit}")
+                        && !rendered.contains("{path}")
                         && !rendered.contains("{page}")
                         && !rendered.contains("{count}")
                         && !rendered.contains("{total}"),

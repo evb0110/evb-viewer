@@ -3753,7 +3753,25 @@ fn save_error(error: StoreError, target: Option<&Path>, baseline: Option<&str>) 
     error
 }
 
+/// The app's own folder that had no room. Every Save goes through it, also one to another disk.
+fn app_disk_full(error: &StoreError) -> Option<&Path> {
+    match error {
+        StoreError::Io(error) => store::fsio::folder_of(error),
+        StoreError::Publication(failure) if failure.external_write_committed == Some(false) => {
+            app_disk_full(&failure.cause)
+        }
+        _ => None,
+    }
+}
+
 fn store_error(error: StoreError) -> Error {
+    if let Some(folder) = app_disk_full(&error) {
+        return Error::new(
+            "app-disk-full",
+            format!("Nothing was written. Your edits are still open. {error}"),
+        )
+        .with_reason(crate::engine::UserReason::AppDiskFull(folder.to_owned()));
+    }
     match error {
         StoreError::SignedOriginal => Error::new(
             "signed-original",

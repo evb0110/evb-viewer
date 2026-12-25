@@ -45,6 +45,50 @@ fn save_codes_preserve_the_publication_failure() {
     assert_eq!(store_error(uncertain).code, "publication");
 }
 
+/// The disk of the document can have room then, so the advice to save on another disk is wrong.
+#[test]
+fn a_full_disk_under_the_store_names_the_folder_of_the_app() {
+    use store::drill::testing as hooks;
+    let root = store::testing::scratch("full-store");
+    let file = root.join("Book.pdf");
+    std::fs::write(&file, ORIGINAL).unwrap();
+    let store = Store::open(&root.join("store")).unwrap();
+    let create = || {
+        let name = Name::File("Book.pdf");
+        DocumentDirectory::create(&store, name, None, Init::Destination(&file))
+    };
+    let edit = || Mutation::new(Change::Append(b"% an edit\n"));
+    let mut document = create().unwrap();
+    document.mutate(None, edit()).unwrap();
+    let expected = document.state().current.map(|current| current.id);
+    let full = || hooks::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
+    let mut refusals = Vec::new();
+    full();
+    refusals.push(document.mutate(expected, edit()).unwrap_err());
+    full();
+    let drafts = document.set_drafts(expected, Some(json!({})), DraftGuard::default());
+    refusals.push(drafts.unwrap_err());
+    full();
+    let save = document.save(SaveOptions {
+        expected,
+        ..Default::default()
+    });
+    refusals.push(save.unwrap_err());
+    full();
+    refusals.push(create().map(drop).unwrap_err());
+    hooks::clear();
+    for refused in refusals {
+        let error = store_error(refused);
+        let folder = store.root().into();
+        assert_eq!(
+            error.user_reason,
+            Some(crate::engine::UserReason::AppDiskFull(folder)),
+            "{error}"
+        );
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), ORIGINAL);
+}
+
 #[test]
 fn a_sharing_violation_after_staging_is_identified_only_if_the_original_remains() {
     let root = store::testing::scratch("held-after-staging");

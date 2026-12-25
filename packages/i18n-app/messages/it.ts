@@ -2617,6 +2617,8 @@ export default {
             fileBusy:
                 'Il file è in uso da un altro programma, quindi non è stato possibile scriverlo. Chiudi quel programma e riprova, oppure scegli «Salva con nome» per salvare le modifiche altrove.',
             diskFull: 'Il disco è pieno. Libera spazio o usa «Salva con nome» su un altro disco.',
+            appDiskFull:
+                'Il disco con i dati dell’app è pieno, quindi l’app non può salvare né proteggere le modifiche. Lascia aperto il documento, libera spazio sul disco che contiene questa cartella e riprova: {path}',
             writeFailed: 'Impossibile scrivere il file. Controlla i permessi di scrittura e lo spazio libero, oppure salvalo altrove.',
             annotationIdentityTooLong:
                 'L’identificatore di un’annotazione importata supera il limite di {limit} byte UTF-8. Elimina o ricrea l’annotazione in un altro editor PDF, poi riapri il PDF. Le tue modifiche restano aperte qui.',
