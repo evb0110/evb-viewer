@@ -1181,6 +1181,8 @@ fn work_on_a_silent_drive_waits_untouched_and_the_other_work_is_offered() {
     for id in ["far", "gone"] {
         next_start(&file(id));
     }
+    // The first start is over.
+    drop(prepared.lock);
     let prepared = copy.prepare(None).unwrap();
     assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
     let store = Store {
