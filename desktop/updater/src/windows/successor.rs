@@ -99,6 +99,7 @@ fn registry_text(root: HKEY, key: &str, value: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+const RUN_ONCE: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
 const STABLE_KEY: &str = Identity::Stable.windows_setup_key();
 const NEXT_KEY: &str = Identity::Next.windows_setup_key();
 
@@ -109,23 +110,53 @@ fn root(scope: Scope) -> HKEY {
     }
 }
 
+fn setup_record() -> String {
+    format!(r"Software\{STABLE_KEY}-setup")
+}
+
 /// The setup was cut off before the new version was proven in its place, or a
 /// version it moved aside still has to return. `build/installer.nsh` describes
 /// the record, which the next setup settles.
 fn interrupted(scope: Scope) -> io::Result<bool> {
-    let record = format!(r"Software\{STABLE_KEY}-setup");
+    let record = setup_record();
     let under_way = registry_value(root(scope), &record, "Folder")?;
     Ok(under_way.is_some_and(|folder| !folder.is_empty())
         || registry_values(root(scope), &format!(r"{record}\Back"))? > 0)
 }
 
 /// Whether a setup of EVB Viewer may still have to finish, for this user or for
-/// all. A record that cannot be read says so too. That setup runs again from
-/// where it was started, at sign-in or by hand, so its file has to stay.
+/// all. A record that is damaged or cannot be read says so too. That setup runs
+/// again from where it was started, at sign-in or by hand, so its file has to
+/// stay.
 pub fn setup_unfinished() -> bool {
     [Scope::ThisUser, Scope::AllUsers]
         .into_iter()
-        .any(|scope| interrupted(scope).unwrap_or(true))
+        .any(|scope| match interrupted(scope) {
+            Ok(false) => repair_remains(scope).unwrap_or(true),
+            _ => true,
+        })
+}
+
+/// Whether anything is left of the repair of a cut setup: a part of its record,
+/// or its entry for the next sign-in.
+fn repair_remains(scope: Scope) -> io::Result<bool> {
+    let (root, record) = (root(scope), setup_record());
+    // A setup that succeeded can leave these two. They name an old version that
+    // the next one removes.
+    let mut harmless = 0;
+    for old_version in ["User", "Other"] {
+        harmless += u32::from(registry_value(root, &record, old_version)?.is_some());
+    }
+    if registry_values(root, &record)? > harmless {
+        return Ok(true);
+    }
+    for entry in ["setup", "setup-again"] {
+        let entry = format!("!{STABLE_KEY}-{entry}");
+        if registry_value(root, RUN_ONCE, &entry)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The EVB Viewer that the setup recorded for `scope`. `None` only if there is
@@ -539,7 +570,32 @@ mod tests {
         assert_eq!(scope().unwrap(), Scope::AllUsers);
         assert!(!setup_unfinished());
 
-        // The same record for all users, and then one that is no text.
+        // An old version that the next setup removes needs no setup to stay.
+        set(HKEY_CURRENT_USER, &record, "Other", "older");
+        set(HKEY_LOCAL_MACHINE, &record, "User", "S-1-5-21-1");
+        assert!(!setup_unfinished());
+        delete(HKEY_LOCAL_MACHINE, &record);
+
+        // A damaged record: what it replaced is not named, or named by nothing.
+        set(HKEY_CURRENT_USER, &record, "Aside", "older");
+        assert!(setup_unfinished());
+        delete(HKEY_CURRENT_USER, &record);
+        set(HKEY_CURRENT_USER, &record, "Folder", "");
+        set(HKEY_CURRENT_USER, &record, "OldApp", "fingerprint");
+        assert!(setup_unfinished());
+        delete(HKEY_CURRENT_USER, &record);
+
+        // Only the entry for the next sign-in is left.
+        set(HKEY_CURRENT_USER, RUN_ONCE, "another program", "run");
+        assert!(!setup_unfinished());
+        for entry in ["", "-again"] {
+            let entry = format!("!{STABLE_KEY}-setup{entry}");
+            set(HKEY_CURRENT_USER, RUN_ONCE, &entry, "run");
+            assert!(setup_unfinished(), "{entry}");
+            delete(HKEY_CURRENT_USER, RUN_ONCE);
+        }
+
+        // The record for all users, and then one that is no text.
         set(HKEY_LOCAL_MACHINE, &record, "Folder", "shared");
         assert!(setup_unfinished());
         delete(HKEY_LOCAL_MACHINE, &record);
