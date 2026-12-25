@@ -361,9 +361,10 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
     assert_eq!(eligible.get(), Some(true));
 }
 
-/// The update does not depend on last time's files: one that is gone holds no work back.
-#[gpui::test]
-fn an_update_can_restart_after_a_restored_file_is_gone(cx: &mut gpui::TestAppContext) {
+/// Starts again after a session whose one file has gone since. The rest must outlive the test.
+fn start_without_its_file(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::TestAppContext, impl Sized + use<>) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(&root.path().join("store")).unwrap();
@@ -392,7 +393,7 @@ fn an_update_can_restart_after_a_restored_file_is_gone(cx: &mut gpui::TestAppCon
     std::fs::remove_file(&path).unwrap();
 
     let restarted = cx.new_app();
-    let (sender, _writes) = mpsc::channel();
+    let (sender, later_writes) = mpsc::channel();
     let options = restarted.update(|cx| {
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
@@ -405,6 +406,13 @@ fn an_update_can_restart_after_a_restored_file_is_gone(cx: &mut gpui::TestAppCon
         .spawn(async move |mut cx| start(options, None, &mut cx).await)
         .detach();
     restarted.run_until_parked();
+    (restarted, (root, later_writes))
+}
+
+/// The update does not depend on last time's files: one that is gone holds no work back.
+#[gpui::test]
+fn an_update_can_restart_after_a_restored_file_is_gone(cx: &mut gpui::TestAppContext) {
+    let (restarted, _kept) = start_without_its_file(cx);
     let viewer = restarted.read(|cx| {
         let window = workspaces(cx)[0].read(cx).unwrap();
         window.agent_tabs().1[0].3.clone()
@@ -12364,4 +12372,22 @@ fn unreadable_settings_hold_neither_an_update_restart_nor_a_quit(cx: &mut gpui::
     let quit = cx.update(preserve);
     cx.run_until_parked();
     assert!(futures::executor::block_on(quit), "a quit goes on");
+}
+
+/// The window went while its tab was still opening: the start waits for that tab no longer.
+#[gpui::test]
+fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppContext) {
+    let (restarted, _kept) = start_without_its_file(cx);
+    restarted.update(|cx| {
+        let window = workspaces(cx)[0];
+        window
+            .update(cx, |workspace, _, cx| workspace.finish_close(cx))
+            .unwrap();
+    });
+    restarted.run_until_parked();
+    restarted.read(|cx| {
+        let session = cx.global::<Session>();
+        assert!(session.inspection.is_none(), "nothing is waited for");
+        assert!(session.inspected.is_none(), "and nothing was proved");
+    });
 }

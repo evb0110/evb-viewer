@@ -3779,6 +3779,10 @@ impl WorkspaceWindow {
 
     pub(super) fn finish_close(&mut self, cx: &mut Context<Self>) {
         self.subscriptions.clear();
+        // A tab still opening goes with its window. The start must not wait for it.
+        for tab in std::mem::take(&mut self.restoring) {
+            session::restored_tab(&tab, false, cx);
+        }
         for (_, viewer) in self.tabs.drain() {
             viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
         }
