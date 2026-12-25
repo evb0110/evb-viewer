@@ -1,0 +1,9 @@
+desktop/src/scan/preferences.rs
+  ai_agent 1430-1459
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "ddeeaf5c754e562221eca97cc5568247fe47a485",
+  "prompts": {}
+}
