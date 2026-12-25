@@ -4,11 +4,12 @@ import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import type { IPageOpsMetadataSnapshot } from '@contracts/electronApiPageOps';
 import type { IOcrCompleteResult, IOcrSearchablePdfOptions } from '@contracts/electronApiOcr';
 import type { TPdfViewerData } from '@contracts/pdfViewerData';
-import type { IPageText } from '@electron/features/search/pageText';
+import type { IPageText } from '@pdf-core/pageText';
 import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
 import { PDF_SELECTABLE_TEXT_OPTIONS, readPdfPageText, UnsupportedPdfPageTextError } from '@pdf-core/pdfPageText';
 import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
 import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { assertRecognizedText } from '@tests/helpers/recognizedText';
 import { readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
 
 /** The OCR request options a test passes into the page; a mapped type so it stays serializable. */
@@ -19,10 +20,6 @@ type TPdfViewerTextContent = Extract<TPdfViewerData, { kind: 'text' }>['content'
 interface IPackagedViewerTextPage {
     readonly geometry: TPdfViewerPageData;
     readonly text: TPdfViewerTextContent | null;
-}
-
-function normalizeSemanticText(value: string) {
-    return value.replace(/\s+/gu, ' ').trim().toLocaleLowerCase();
 }
 
 /**
@@ -149,23 +146,7 @@ export async function extractPdfDocumentTextInApp(page: Page, pdfPath: string): 
 
 export async function assertOcrPdfSemanticOutput(pdfPath: string, expectedText: string, page?: Page) {
     const pages = page ? await extractPdfDocumentTextInApp(page, pdfPath) : await extractPdfDocumentText(pdfPath);
-    const recognizedText = pages
-        .map((entry) => entry.text)
-        .join(' ')
-        .replace(/\s+/gu, ' ')
-        .trim();
-    const normalizedRecognizedText = normalizeSemanticText(recognizedText);
-    const normalizedExpectedText = normalizeSemanticText(expectedText);
-    if (!normalizedRecognizedText.includes(normalizedExpectedText)) {
-        throw new Error(
-            `OCR output did not contain expected semantic text: ${JSON.stringify({
-                expectedText,
-                pdfPath,
-                recognizedText,
-            })}`,
-        );
-    }
-    return recognizedText;
+    return assertRecognizedText(pages, expectedText);
 }
 
 export async function getActiveWorkspaceWorkingCopyPath(page: Page) {

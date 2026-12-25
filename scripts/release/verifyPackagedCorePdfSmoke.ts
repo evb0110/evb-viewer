@@ -45,12 +45,8 @@ import {
 import { createCanonicalTextBoxWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
 import { installPageEvaluationShims } from '@tests/e2e/electron/helpers/pageRuntime';
 import { getWorkspaceToolbarSnapshot } from '@tests/e2e/electron/helpers/workspaceExpose';
-import {
-    buildNonEmbeddedCjkSearchFixtureBytes,
-    NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY,
-    readPdfAnnotationSummary,
-    readPdfCatalogWithPdfjs,
-} from '@tests/e2e/electron/helpers/fixtures';
+import { readPdfAnnotationSummary, readPdfCatalogWithPdfjs } from '@tests/e2e/electron/helpers/fixtures';
+import { buildNonEmbeddedCjkSearchFixtureBytes, NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY } from '@tests/helpers/nonEmbeddedCjkSearchFixture';
 import { readHybridScannedFolioWordCounts, writeHybridScannedFolioFixturePdf } from '@tests/helpers/ocrOutputFixtures';
 import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
 

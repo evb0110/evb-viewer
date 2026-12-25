@@ -9,8 +9,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_OCR_RECOGNITION_OPTIONS } from '@contracts/electronApiOcr';
 import { buildEngineOcrOptions } from '@contracts/ocrJob';
 import { requirePageNumber } from '@contracts/pageNumbers';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
-import { assertOcrPdfSemanticOutput } from '@tests/e2e/electron/helpers/electronApiHelpers';
+import { runEngine } from '@scripts/lib/runEngine';
+import { extractPdfDocumentText } from '@tests/helpers/enginePdf';
+import { assertRecognizedText } from '@tests/helpers/recognizedText';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 import { readHybridScannedFolioWordCounts, writeHybridScannedFolioFixturePdf } from '@tests/helpers/ocrOutputFixtures';
 import { addUnsupportedText } from '@tests/helpers/pdfWithUnsupportedText';
@@ -87,7 +88,7 @@ async function runOcrEnginePdf(
         },
         models,
     );
-    const result = await runDesktopEngine<'ocr'>(
+    const result = await runEngine<'ocr'>(
         { kind: 'ocr', options: engineOptions },
         [input, ...models.map((code) => join(TESSDATA_DIR, `${code}.traineddata`))],
         {
@@ -107,7 +108,6 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-    await shutdownDesktopEngine();
     if (root) {
         await rm(root, { recursive: true, force: true });
         root = '';
@@ -132,7 +132,7 @@ describe('scanned text OCR assembly', () => {
     });
 
     it('assembles the full scanned phrase as searchable text', async () => {
-        expect(await assertOcrPdfSemanticOutput(output, SCANNED_TEXT)).toContain('lantern');
+        expect(assertRecognizedText(await extractPdfDocumentText(output), SCANNED_TEXT)).toContain('lantern');
     });
 
     it('replaces undecodable foreign hidden text under missing-only without changing the scan', async () => {
@@ -147,7 +147,7 @@ describe('scanned text OCR assembly', () => {
         expect(result.report.errors).toContain('Scheduled page 1: existing-text probe was unavailable under missing-only policy');
         expect(result.output).not.toBeNull();
 
-        expect(await assertOcrPdfSemanticOutput(result.output!, SCANNED_TEXT)).toBe(SCANNED_TEXT);
+        expect(assertRecognizedText(await extractPdfDocumentText(result.output!), SCANNED_TEXT)).toBe(SCANNED_TEXT);
         const render = (path: string) => execFileSync(resolveExternalPdfOracle('pdftoppm'), ['-r', '72', '-singlefile', path]);
         expect(render(result.output!).equals(render(input))).toBe(true);
     });
@@ -185,7 +185,7 @@ describe('scanned text OCR assembly', () => {
         await writeFile(markedPath, await buildFixture(true));
         await writeFile(unmarkedPath, await buildFixture(false));
 
-        const preflight = await runDesktopEngine<'ocr'>(
+        const preflight = await runEngine<'ocr'>(
             {
                 kind: 'ocr',
                 options: buildEngineOcrOptions(
@@ -231,7 +231,7 @@ describe('scanned text OCR assembly', () => {
         expect(unmarked.report.recognizedPages).toBe(1);
         expect(unmarked.report.errors).toEqual([]);
         expect(unmarked.output).not.toBeNull();
-        expect(await assertOcrPdfSemanticOutput(unmarked.output!, lines.join(' '))).toContain('Morning train to London');
+        expect(assertRecognizedText(await extractPdfDocumentText(unmarked.output!), lines.join(' '))).toContain('Morning train to London');
     });
 
     it('writes every scanned word with its horizontal ink box and uniform line vertical band within two points', async () => {
@@ -271,7 +271,7 @@ describe('scanned text OCR assembly', () => {
     });
 
     it('supports selectOnly preflight, resumes from D7 scratch checkpoints, and refuses unacknowledged replace-all', async () => {
-        const preflight = await runDesktopEngine<'ocr'>(
+        const preflight = await runEngine<'ocr'>(
             {
                 kind: 'ocr',
                 options: buildEngineOcrOptions(
@@ -323,7 +323,7 @@ describe('scanned text OCR assembly', () => {
             return pdf.replace(ids, '/ID');
         };
         expect(await withoutNewId(resumed.output!)).toBe(await withoutNewId(first.output!));
-        expect(await assertOcrPdfSemanticOutput(resumed.output!, SCANNED_TEXT)).toBe(SCANNED_TEXT);
+        expect(assertRecognizedText(await extractPdfDocumentText(resumed.output!), SCANNED_TEXT)).toBe(SCANNED_TEXT);
     });
 });
 
