@@ -1,0 +1,59 @@
+desktop/src/workspace/checkpoint.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 321
+desktop/src/pilot_edit/combine_process_tests.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 802-805,809-814,816,848,863,866
+desktop/src/viewport/controls/view.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 61-80,920,1102
+desktop/src/viewport/controls/chrome_layout_tests.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 632-669
+desktop/src/viewport.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 1387,1392
+desktop/src/store/installed/inspection.rs
+  ai_agent 139-146,151-155,167-200,305
+desktop/src/preview_cache.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 4-6,122-124,132,509-519
+desktop/src/store/installed/left_out.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 19-20,205-208,243-262,264-265,272,274-277,293-294,309-334,336-337,344
+native/evb-native-support/src/batch.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 385
+desktop/src/store/mod.rs
+  ai_agent 155-169,175-176,182-214
+desktop/src/output/publication.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 425-433,438-439
+desktop/src/workspace/session.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 560-571
+desktop/src/application.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 34,601-617,772-774
+desktop/src/print.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 369-370,372-376,380-381,386-390
+native/pdf-page-ops/tests/compat_suite/ws09d_precision.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 160-164
+desktop/ARCHITECTURE.md
+  ai_agent 62
+desktop/src/output/publication/tests.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 429-446,657,1010-1053
+desktop/src/store/installed/tests.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 4,1238-1243,1438-1737
+desktop/src/store/tests.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 1222-1239
+desktop/tests/pilot_edit/process.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 3-4,12-15,19-28,30-122,128,153,155,157,255,257,341,345,348,442,445-447,602,605-607,700,702,704
+desktop/src/scan/process_tests.rs
+  s_96299d99ffc43a::t_29507d00ae9f34 354-359
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "301a967e6e4be70d9b7df401e7390f5b8cca5ae3",
+  "prompts": {},
+  "sessions": {
+    "s_96299d99ffc43a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "98d77531-6534-4fc9-baf6-88b903f9a0a2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
