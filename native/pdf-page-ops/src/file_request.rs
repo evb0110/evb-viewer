@@ -94,6 +94,14 @@ pub trait FileRequestIo: Clone {
         false
     }
 
+    /// A tile draws a picture whose data ends early, so its last rows are
+    /// blank. Only a host that puts tiles on a screen takes it. For any other,
+    /// and for print, the tile fails.
+    #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+    fn shows_partial_tile(&self) -> bool {
+        false
+    }
+
     /// Only a desktop host opts in to validating and drawing larger pictures in bands.
     #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
     fn tile_image_budget(&self) -> evb_pdf_tile::ImageBudget {
@@ -387,7 +395,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             RenderPageTile => {
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 use evb_pdf_tile::ViewRect;
-                use evb_pdf_tile::{SinglePageSlice, TileBackground, MAX_TILE_PIXELS};
+                use evb_pdf_tile::{Rendered, SinglePageSlice, TileBackground, MAX_TILE_PIXELS};
 
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -575,6 +583,14 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     };
                     #[cfg(any(target_family = "wasm", target_os = "android"))]
                     let drawn = page.render_tile(width, bottom - top, background, matrix);
+                    let drawn = drawn.and_then(|tile| match tile {
+                        Rendered::Partial(pixels)
+                            if !is_for_print(options) && self.host.shows_partial_tile() =>
+                        {
+                            Ok(pixels)
+                        }
+                        tile => tile.complete(),
+                    });
                     let mut pixels = match drawn {
                         Ok(pixels) => pixels,
                         Err(error) => {
@@ -1488,6 +1504,20 @@ impl FileReport {
             data,
         })
     }
+}
+
+#[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+fn is_for_print(slice: &str) -> bool {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Purpose {
+        intent: Option<String>,
+        layer_intent: Option<String>,
+    }
+    // The reader accepted these options, so they parse. If not, stay strict.
+    serde_json::from_str::<Purpose>(slice).map_or(true, |purpose| {
+        [purpose.intent, purpose.layer_intent].contains(&Some("print".into()))
+    })
 }
 
 fn written_response(page_count: u32) -> FileReport {

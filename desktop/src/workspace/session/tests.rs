@@ -6086,6 +6086,8 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
     let pages: std::sync::Arc<[crate::layout::PageBox]> = std::sync::Arc::from([page]);
     cx.update(|cx| {
         shared.update(cx, |doc, cx| {
+            let mut clean = doc.edits.as_ref().unwrap().clone();
+            clean.undo();
             let first = doc.begin_save(document::FailedSave::Save, &revision, pages.clone(), cx);
             assert!(
                 matches!(first, Some(Ok(_))),
@@ -6096,8 +6098,6 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
                     .is_none(),
                 "second view cannot start a concurrent Save on the same SharedDocument"
             );
-            let mut clean = doc.edits.as_ref().unwrap().clone();
-            clean.undo();
             assert!(!clean.dirty());
             doc.set_edits("tab-1", clean, cx);
         });

@@ -6,14 +6,15 @@
 //! it at handoff. Everything it trusts is pinned at build time; unsupported
 //! targets and trust paths are refused.
 //!
-//! Platform handoff lives in [`windows`] (launcher beside NSIS) and `macos`
-//! (signed helper); [`health`] owns the startup and failed-attempt markers.
+//! Platform handoff lives in [`windows`] (launcher beside NSIS), `macos`
+//! (signed helper) and [`linux`] (package installed by a root helper); [`health`] owns the startup and failed-attempt markers.
 
 #[cfg(all(feature = "fixture", not(debug_assertions)))]
 compile_error!("the `fixture` feature trusts a test CA and must never reach an optimized build");
 
 pub mod health;
 mod identity;
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 mod selector;
@@ -69,6 +70,14 @@ impl Arch {
             Self::Arm64 => "arm64",
         }
     }
+
+    /// Debian's name, in package fields and in the names of debs.
+    fn debian(self) -> &'static str {
+        match self {
+            Self::X64 => "amd64",
+            Self::Arm64 => "arm64",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,25 +116,28 @@ impl Target {
         match (self.os, self.arch) {
             // Both ship Apple Silicon only.
             (Os::MacOs, Arch::Arm64) => Ok(Feed {
-                metadata: format!("{feed}-mac.yml"),
+                metadata: Some(format!("{feed}-mac.yml")),
                 artifact: format!("{product}-{version}-arm64.zip"),
             }),
             (Os::Windows, arch) => Ok(Feed {
-                metadata: format!("{feed}-win-{}.yml", arch.token()),
+                metadata: Some(format!("{feed}-win-{}.yml", arch.token())),
                 artifact: format!("{product}-{version}-{}-setup.exe", arch.token()),
             }),
             (Os::MacOs, Arch::X64) => {
                 Err(Refusal::UnsupportedTarget("macOS x64 has no update feed"))
             }
-            (Os::Linux, _) => Err(Refusal::UnsupportedTarget(
-                "Linux updates through its package manager",
-            )),
+            // GitHub's release record names, sizes and hashes the deb itself.
+            (Os::Linux, arch) => Ok(Feed {
+                metadata: None,
+                artifact: format!("{product}-{version}-{}.deb", arch.debian()),
+            }),
         }
     }
 }
 
 pub(crate) struct Feed {
-    pub metadata: String,
+    /// The electron-builder file beside the artifact. A deb has none.
+    pub metadata: Option<String>,
     pub artifact: String,
 }
 
@@ -142,6 +154,9 @@ pub enum PublisherPolicy {
     /// The authorized unenrolled Windows stage (docs/release-channels.md):
     /// GitHub's own asset digest over pinned TLS is the trust path.
     WindowsUnenrolled,
+    /// A deb carries no publisher signature. It takes the same trust path as
+    /// unenrolled Windows, once in the app and again as root.
+    LinuxPackage,
 }
 
 impl PublisherPolicy {
@@ -193,9 +208,7 @@ impl PublisherPolicy {
                 }
                 Some(publisher) => Ok(Self::WindowsAuthenticode { publisher }),
             },
-            Os::Linux => Err(Refusal::UnsupportedTarget(
-                "Linux updates through its package manager",
-            )),
+            Os::Linux => Ok(Self::LinuxPackage),
         }
     }
 
@@ -208,6 +221,7 @@ impl PublisherPolicy {
                     Self::WindowsAuthenticode { .. } | Self::WindowsUnenrolled,
                     Os::Windows
                 )
+                | (Self::LinuxPackage, Os::Linux)
         )
     }
 }
@@ -231,7 +245,7 @@ pub enum PublisherEvidence {
     Verified {
         subject: String,
     },
-    /// Unenrolled Windows: bytes matched GitHub's SHA-256 over pinned TLS.
+    /// Unenrolled Windows and Linux: bytes matched GitHub's SHA-256 over pinned TLS.
     UnenrolledIndependentDigest,
 }
 
@@ -365,6 +379,10 @@ mod tests {
         os: Os::Windows,
         arch: Arch::Arm64,
     };
+    const LINUX: Target = Target {
+        os: Os::Linux,
+        arch: Arch::X64,
+    };
 
     #[test]
     fn publisher_policy_fails_closed_without_pins() {
@@ -401,47 +419,56 @@ mod tests {
                 publisher: "Éditions EVB, Inc."
             })
         );
-        assert!(matches!(
-            PublisherPolicy::from_pins(
-                Target {
-                    os: Os::Linux,
-                    arch: Arch::X64
-                },
-                None,
-                None
-            ),
-            Err(Refusal::UnsupportedTarget(_))
-        ));
+        assert_eq!(
+            PublisherPolicy::from_pins(LINUX, None, None),
+            Ok(PublisherPolicy::LinuxPackage)
+        );
     }
 
     #[test]
     fn feed_names_bind_architecture_and_version() {
         let tag = ReleaseTag::parse_tag("v0.1.638").unwrap();
         let next = ReleaseTag::parse_tag("v0.1.638-nightly.20261225.1").unwrap();
+        let linux_arm = Target {
+            arch: Arch::Arm64,
+            ..LINUX
+        };
         for (target, tag, metadata, artifact) in [
             (
                 WIN_ARM,
                 &tag,
-                "latest-win-arm64.yml",
+                Some("latest-win-arm64.yml"),
                 "EVB-Viewer-0.1.638-arm64-setup.exe",
             ),
-            (MAC, &tag, "latest-mac.yml", "EVB-Viewer-0.1.638-arm64.zip"),
+            (
+                MAC,
+                &tag,
+                Some("latest-mac.yml"),
+                "EVB-Viewer-0.1.638-arm64.zip",
+            ),
+            (LINUX, &tag, None, "EVB-Viewer-0.1.638-amd64.deb"),
             (
                 WIN_ARM,
                 &next,
-                "next-win-arm64.yml",
+                Some("next-win-arm64.yml"),
                 "EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64-setup.exe",
             ),
             (
                 MAC,
                 &next,
-                "next-mac.yml",
+                Some("next-mac.yml"),
                 "EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64.zip",
+            ),
+            (
+                linux_arm,
+                &next,
+                None,
+                "EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64.deb",
             ),
         ] {
             let feed = target.feed(tag).unwrap();
             assert_eq!(
-                (feed.metadata.as_str(), feed.artifact.as_str()),
+                (feed.metadata.as_deref(), feed.artifact.as_str()),
                 (metadata, artifact)
             );
         }

@@ -476,15 +476,6 @@ pub(super) fn stable_key(id: &str) -> String {
     }
 }
 
-/// The image object of a picture read from a file.
-pub(super) fn saved_object(entity: &Entity) -> Option<(u64, u64)> {
-    let image = entity.fields.get("image")?;
-    Some((
-        image.get("objectNumber")?.as_u64()?,
-        image.get("generationNumber")?.as_u64()?,
-    ))
-}
-
 /// A placed image: created from its retained bytes, or moved in place with its stored image.
 fn placed_image(entity: &Entity, payload: &mut Value) -> Result<(), Error> {
     let rect = rect_of(entity.fields.get("rect"))
@@ -508,7 +499,7 @@ fn placed_image(entity: &Entity, payload: &mut Value) -> Result<(), Error> {
         push(payload, "placedImageGeometryUpdates", record);
         return Ok(());
     }
-    if saved_object(entity).is_some() {
+    if entity.saved_object().is_some() {
         // Its deletion was saved: the writer shows the image object still in the file again.
         record["sourceImage"] = image;
         push(payload, "placedImageGeometryUpdates", record);
@@ -900,7 +891,7 @@ impl Budget {
             }
             Kind::PlacedImage => {
                 next.collection_items = next.collection_items.saturating_add(1);
-                if has_saved_ref || saved_object(entity).is_some() {
+                if has_saved_ref || entity.saved_object().is_some() {
                     next.placed_image_geometry_updates =
                         next.placed_image_geometry_updates.saturating_add(1);
                 } else {

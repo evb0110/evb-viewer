@@ -673,12 +673,8 @@ fn undo_while_another_view_saves_a_creation_queues_its_deletion() {
     );
 }
 
-/// The copies Undo keeps of saved picture deletions share one limit for the document, however many
-/// Saves they came from: the oldest go first.
-#[test]
-fn the_copies_of_deleted_pictures_share_one_limit() {
-    let mut history = DocumentHistory::default();
-    let names = ["first", "second", "third"];
+/// A document read with these pictures in it.
+fn with_pictures(names: &[&str]) -> DocumentHistory {
     let pictures = names
         .iter()
         .map(|name| Entity {
@@ -700,24 +696,77 @@ fn the_copies_of_deleted_pictures_share_one_limit() {
             )]),
         })
         .collect();
+    let mut history = DocumentHistory::default();
     history.read(pictures, false, None, &[], false).unwrap();
+    history
+}
+
+/// Deletes a picture, saves that and keeps a copy of 100 MiB, so that the limit holds two.
+fn delete_and_save(history: &mut DocumentHistory, name: &str) -> Arc<str> {
     let copy: Arc<str> = "a".repeat(100 * 1024 * 1024).into();
+    history.delete(name, 1).unwrap();
+    let save = history.begin_save(None);
+    history.settle(save, Settled::Published(&[])).unwrap();
+    history.keep_pictures(vec![(name.to_owned(), copy.clone())]);
+    copy
+}
+
+fn has_copy(history: &DocumentHistory, name: &str) -> bool {
+    let picture = history.annotations().get(name).unwrap();
+    assert!(!picture.deleted, "{name}");
+    picture.image_data.is_some()
+}
+
+/// The copies Undo keeps of saved picture deletions share one limit for the document, however many
+/// Saves they came from: the oldest go first.
+#[test]
+fn the_copies_of_deleted_pictures_share_one_limit() {
+    let names = ["first", "second", "third"];
+    let mut history = with_pictures(&names);
     for name in names {
-        history.delete(name, 1).unwrap();
-        let save = history.begin_save(None);
-        history.settle(save, Settled::Published(&[])).unwrap();
-        history.keep_pictures(vec![(name.to_owned(), copy.clone())]);
+        delete_and_save(&mut history, name);
     }
     while history.undo() {}
-    let kept = names.map(|name| {
-        history
-            .annotations()
-            .get(name)
-            .unwrap()
-            .image_data
-            .is_some()
-    });
+    let kept = names.map(|name| has_copy(&history, name));
     assert_eq!(kept, [false, true, true]);
+}
+
+/// A copy over the limit is freed also when the picture was restored and deleted again meanwhile, by Redo
+/// or, after another edit, anew. A picture that is shown keeps its copy.
+#[test]
+fn no_deleted_picture_holds_a_copy_outside_the_limit() {
+    let mut held = Vec::new();
+    for case in ["redone", "moved and deleted", "shown"] {
+        let mut history = with_pictures(&["first", "second", "third"]);
+        let copy = delete_and_save(&mut history, "first");
+        assert!(history.undo());
+        assert!(has_copy(&history, "first"));
+        match case {
+            "redone" => assert!(history.redo()),
+            "moved and deleted" => {
+                let patch = Map::from_iter([("rotation".to_owned(), json!(90))]);
+                history.update("first", patch, 2).unwrap();
+                assert!(has_copy(&history, "first"));
+                history.delete("first", 3).unwrap();
+                assert!(history.undo());
+                assert!(has_copy(&history, "first"));
+                assert!(history.redo());
+            }
+            _ => {}
+        }
+        delete_and_save(&mut history, "second");
+        delete_and_save(&mut history, "third");
+        if case == "shown" {
+            assert!(has_copy(&history, "first"));
+            // Deleted again it is the newest copy, and Undo still has it.
+            history.delete("first", 4).unwrap();
+            assert!(history.undo());
+            assert!(has_copy(&history, "first"));
+        } else if Arc::strong_count(&copy) > 1 {
+            held.push(case);
+        }
+    }
+    assert!(held.is_empty(), "copies outside the limit: {held:?}");
 }
 
 #[test]

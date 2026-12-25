@@ -87,6 +87,15 @@ impl Entity {
         })
     }
 
+    /// The image object of a picture read from a file.
+    pub fn saved_object(&self) -> Option<(u64, u64)> {
+        let image = self.fields.get("image")?;
+        Some((
+            image.get("objectNumber")?.as_u64()?,
+            image.get("generationNumber")?.as_u64()?,
+        ))
+    }
+
     /// Copies the shared `image_data` handle back into `fields.image.dataBase64`
     /// when encoding a portable on-disk draft.
     pub fn materialize_image_data(&mut self) {
@@ -287,7 +296,8 @@ pub struct AnnotationStore {
     /// Identities of entities a replay removed, so a redo of a saved creation restores the saved object.
     removed: HashMap<String, PersistenceIdentity>,
     /// The whole pictures, as a PNG or JPEG in base64, whose deletion was saved: the file shows them no
-    /// more. Oldest first, within `MAX_KEPT_PICTURES`.
+    /// more. Oldest first, within `MAX_KEPT_PICTURES`. A picture Undo restored holds its copy itself too;
+    /// neither a deleted one nor a command does, so what goes from here is freed.
     kept_pictures: Vec<(String, Arc<str>)>,
     retained: HashMap<String, u32>,
     read_whole_document: bool,
@@ -541,9 +551,15 @@ impl AnnotationStore {
         })
     }
 
-    fn set(&mut self, entity: Entity) {
+    fn set(&mut self, mut entity: Entity) {
         self.changed.take();
         let id = entity.identity.id.clone();
+        if entity.deleted
+            && entity.saved_object().is_some()
+            && let Some(picture) = entity.image_data.take()
+        {
+            self.keep_picture(id.clone(), picture);
+        }
         if self.entities.insert(id.clone(), entity).is_none() {
             self.order.push(id);
         }
@@ -712,7 +728,7 @@ impl AnnotationStore {
         }]))
     }
 
-    fn commit(&mut self, changes: Vec<Change>) -> AnnotationCommand {
+    fn commit(&mut self, mut changes: Vec<Change>) -> AnnotationCommand {
         let applied = changes
             .iter()
             .map(|change| Change {
@@ -724,6 +740,16 @@ impl AnnotationStore {
         self.apply(applied, false);
         let ids: BTreeSet<String> = changes.iter().map(|change| change.id.clone()).collect();
         self.retain(&ids);
+        for change in &mut changes {
+            for entity in [&mut change.before, &mut change.after]
+                .into_iter()
+                .flatten()
+            {
+                if entity.saved_object().is_some() {
+                    entity.image_data = None;
+                }
+            }
+        }
         AnnotationCommand {
             bytes: estimate_changes(&changes),
             changes,
@@ -862,13 +888,12 @@ impl AnnotationStore {
                 && live.identity.pdf_ref.is_none()
         });
         let image_data = snapshot.image_data.clone().or_else(|| {
-            restored_after_saved_delete
-                .then(|| {
-                    let mut kept = self.kept_pictures.iter();
-                    kept.find(|(id, _)| id == snapshot.id())
-                        .map(|(_, picture)| picture.clone())
-                })
-                .flatten()
+            if snapshot.deleted || snapshot.saved_object().is_none() {
+                return None;
+            }
+            let mut kept = self.kept_pictures.iter();
+            kept.find(|(id, _)| id == snapshot.id())
+                .map(|(_, picture)| picture.clone())
         });
         Some(Entity {
             persisted_revision: if restored_after_saved_delete {
@@ -892,19 +917,19 @@ impl AnnotationStore {
         }
     }
 
-    /// Takes the pictures whose deletion a Save has just settled. Undo can already have restored one
-    /// while the Save ran. Above the limit the oldest go.
+    /// Takes the pictures whose deletion a Save has just settled.
     pub fn keep_pictures(&mut self, pictures: Vec<(String, Arc<str>)>) {
         for (id, picture) in pictures {
-            let Some(entity) = self.entities.get_mut(&id) else {
-                continue;
-            };
-            if !entity.deleted && entity.identity.pdf_ref.is_none() && entity.image_data.is_none() {
-                entity.image_data = Some(picture.clone());
+            if self.entities.contains_key(&id) {
+                self.keep_picture(id, picture);
             }
-            self.kept_pictures.retain(|(kept, _)| *kept != id);
-            self.kept_pictures.push((id, picture));
         }
+    }
+
+    /// Keeps the copy of one deleted picture as the newest. Above the limit the oldest go.
+    fn keep_picture(&mut self, id: String, picture: Arc<str>) {
+        self.kept_pictures.retain(|(kept, _)| *kept != id);
+        self.kept_pictures.push((id, picture));
         let mut size = self
             .kept_pictures
             .iter()

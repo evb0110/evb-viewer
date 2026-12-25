@@ -317,11 +317,12 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
 }
 
 /// Undo of a picture's deletion that was saved brings the picture back, also when the deletion was
-/// saved into a rebuilt file, when Undo ran before the Save ended, and after a crash. A picture that is
-/// neither in the file nor kept is named, and without it everything else is saved.
+/// saved into a rebuilt file and after a crash. While the Save runs, Undo waits. A picture that is neither
+/// in the file nor kept is named, and without it everything else is saved.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
+    use crate::history::ledger::Direction;
     let mut png = Vec::new();
     image::RgbaImage::from_fn(80, 40, |x, _| {
         image::Rgba([if x < 40 { 255 } else { 0 }, 0, 9, 255])
@@ -332,7 +333,6 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
     for case in [
         "saved",
         "rebuilt",
-        "during the save",
         "crash",
         "rebuilt and crash",
         "rebuilt without a copy and crash",
@@ -367,9 +367,8 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             doc.edits.begin_save(None, &revision, pages.clone(), false)
         }
         .unwrap();
-        if case == "during the save" {
-            assert!(doc.edits.undo());
-        }
+        let waits = doc.edits.step(Direction::Undo, false);
+        assert_eq!(waits.unwrap_err().code, "busy", "{case}");
         let mut done = ticket.run();
         if lost {
             // As when Save could not read the picture, or had already kept as much as it may.
@@ -383,9 +382,7 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
         let image = written.windows(6).any(|bytes| bytes == b"/Image");
         assert_eq!(image, !rebuilt, "{case}: the image object in the file");
         assert!(PilotEdit::read_annotations(&doc.source).unwrap().is_empty());
-        if case != "during the save" {
-            assert!(doc.edits.undo());
-        }
+        assert!(doc.edits.undo());
         // The view paints an unsaved picture from its own bytes.
         let bytes = doc.edits.get(&id).unwrap().image_data_base64().is_some();
         highlight(&mut doc, 0);
@@ -3366,7 +3363,7 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
         )
         .unwrap(),
         Paged::Done {
-            source_text_not_preserved: false,
+            text_lost: Vec::new(),
         }
     );
     let pages = boxes(&doc);

@@ -111,6 +111,7 @@ impl NoticeText {
             }
             UserReason::ImageFormat => Self::Key("errors.annotation.imageFormat"),
             UserReason::ImageTooLarge => Self::Key("errors.annotation.imageTooLarge"),
+            UserReason::ImageHtml => Self::Key("errors.annotation.imageHtml"),
             UserReason::ImageBytesMissing => Self::Key("errors.annotation.imageBytesMissing"),
             UserReason::ImageDamaged => Self::Key("errors.annotation.imageDamaged"),
             UserReason::PictureUnwritable {
@@ -583,6 +584,7 @@ mod tests {
             UserReason::MarkupFragments(128),
             UserReason::ImageFormat,
             UserReason::ImageTooLarge,
+            UserReason::ImageHtml,
             UserReason::ImageBytesMissing,
             UserReason::ImageDamaged,
             UserReason::PictureUnwritable {

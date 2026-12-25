@@ -409,7 +409,7 @@ impl Session {
 fn wanted(epoch: u64, generation: u64, from: u64, reply: &Result<Reply, Error>) -> bool {
     from == epoch
         && match reply {
-            Ok(Reply::Tile(tile)) => tile.generation >= generation,
+            Ok(Reply::Tile(tile) | Reply::PartialTile(tile)) => tile.generation >= generation,
             Ok(Reply::DjvuTile(tile)) => tile.generation >= generation,
             Ok(
                 Reply::Data { generation: of, .. }
