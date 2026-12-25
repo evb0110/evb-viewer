@@ -311,3 +311,64 @@ fn remove_unavailable_takes_out_gone_files_and_keeps_offline_ones(cx: &mut TestA
     assert_eq!(saved(), all);
     drop(readers);
 }
+
+/// The header keeps one row at 960 px, and the second click of a double click on "Remove
+/// unavailable" lands on "Clear", which has moved into its place.
+#[gpui::test]
+fn a_double_click_on_remove_unavailable_does_not_ask_to_clear_the_list(cx: &mut TestAppContext) {
+    let (mut start, readers) = start(cx);
+    start.view.simulate_resize(gpui::size(px(960.), px(672.)));
+    std::fs::remove_file(&start.files[1]).unwrap();
+    start.view.update(|_, cx| retry_recent(cx));
+    let draw = |start: &mut Start| {
+        start.view.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    start.until("the gone file is marked", |start| {
+        draw(start);
+        start
+            .view
+            .debug_bounds("recent-remove-unavailable")
+            .is_some()
+    });
+    let middle =
+        |start: &mut Start, name: &'static str| start.view.debug_bounds(name).unwrap().center().y;
+    let remove = middle(&mut start, "recent-remove-unavailable");
+    for name in ["recent-search-box", "clear-history"] {
+        let apart = (middle(&mut start, name) - remove).abs();
+        assert!(apart <= px(1.), "{name} is {apart:?} off the row");
+    }
+
+    let button = start.view.debug_bounds("recent-remove-unavailable");
+    start
+        .view
+        .simulate_click(button.unwrap().center(), Modifiers::default());
+    let kept = [start.files[0].clone()];
+    start.until("the gone file leaves", |start| start.recent() == kept);
+    draw(&mut start);
+    let asks = |start: &Start| {
+        start.view.read(|cx| {
+            let workspace = workspaces(cx)[0].read(cx).unwrap();
+            let viewer = workspace.agent_tabs().1[0].3.clone();
+            viewer.read(cx).dialog_kind().is_some()
+        })
+    };
+    let clear = start.view.debug_bounds("clear-history").unwrap().center();
+    for (click_count, expected) in [(2, false), (1, true)] {
+        start.view.simulate_event(gpui::MouseDownEvent {
+            position: clear,
+            modifiers: Modifiers::default(),
+            button: gpui::MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        start.view.simulate_event(gpui::MouseUpEvent {
+            position: clear,
+            modifiers: Modifiers::default(),
+            button: gpui::MouseButton::Left,
+            click_count,
+        });
+        start.view.run_until_parked();
+        assert_eq!(asks(&start), expected, "click {click_count}");
+    }
+    drop(readers);
+}

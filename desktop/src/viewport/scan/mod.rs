@@ -2479,11 +2479,17 @@ mod tests {
     fn scan_rail_label_height_fits_two_text_lines_without_clipping() {
         // Two text_xs lines (~18 px each with Noto Sans descenders) plus top padding need >= 40 px
         // so the summary line ("Einzelseite · S/W", "Page simple · N&B", "Одна · Ч/Б") is never clipped.
-        let label_allowance = ScanRail::row_total_height(100.0) - 100.0;
-        assert!(
-            label_allowance >= 42.0,
-            "scan rail label allowance={label_allowance} clips the second label line"
-        );
+        for scale in [0.8_f32, 1.0, 1.25, 1.5] {
+            let rail = ScanRail {
+                label_height: ScanRail::label_height_at(scale),
+                ..Default::default()
+            };
+            let label_allowance = rail.row_total_height(100.0) - 100.0;
+            assert!(
+                label_allowance >= 42.0 * f64::from(scale.max(1.0)),
+                "scan rail label allowance={label_allowance} clips the second label line at {scale}"
+            );
+        }
         const {
             assert!(SCAN_RAIL_GAP >= 12.0);
         }
@@ -4403,6 +4409,42 @@ mod tests {
             .debug_bounds("scan-pages-header")
             .expect("pages header bounds");
         assert!(f32::from(hdr.size.width) <= 130.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_large_interface_keeps_the_page_status_and_the_header_on_their_lines(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-large-interface", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan.page_list_width = PAGE_LIST_MIN;
+            });
+        });
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let label = |scale: f32, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                cx.global_mut::<Settings>()
+                    .active
+                    .set_scale_override_for_test(Some(scale));
+                view.update(cx, |_, cx| cx.notify());
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            let header = cx.debug_bounds("scan-pages-header").unwrap();
+            assert!(
+                f32::from(header.size.height) <= tokens::SCAN_HEADER_HEIGHT * scale + 1.0,
+                "the header wraps at {scale}: {header:?}"
+            );
+            f32::from(cx.debug_bounds("scan-row-label-1").unwrap().size.height)
+        };
+        let normal = label(1.0, cx);
+        let large = label(1.5, cx);
+        assert!(large >= normal * 1.5 - 1.0, "{normal} grows to {large}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

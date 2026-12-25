@@ -2798,11 +2798,13 @@ impl Viewer {
         let now_ms = crate::workspace::recent::current_time_ms();
         let compact_table = recent_table_is_compact(main_width, scale);
         let narrow_controls = main_width <= 520.0 * scale;
+        let any_gone = session::has_gone_recent(cx);
+        // The search gives way to a third control, so the row never wraps.
+        let search_shrinks = narrow_controls || any_gone;
 
         let title = text(cx, "emptyState.recentFiles");
         let clear = text(cx, "emptyState.clearHistory");
         let clear_aria = text(cx, "emptyState.clearRecentFiles");
-        let any_gone = session::has_gone_recent(cx);
         let remove_gone = text(cx, "emptyState.removeUnavailable");
         let remove_gone_hint = text(cx, "emptyState.removeUnavailableHint");
         let mut search_box = crate::ui::search_field(
@@ -2813,7 +2815,7 @@ impl Viewer {
             cx,
         )
         .neutral_small();
-        if !narrow_controls {
+        if !search_shrinks {
             search_box = search_box.width(px(tokens::START_SEARCH_WIDTH * scale));
         }
         let header = div()
@@ -2839,14 +2841,17 @@ impl Viewer {
                 div()
                     .flex()
                     .flex_1()
-                    .when(any_gone, |row| row.flex_wrap())
                     .items_center()
                     .justify_end()
                     .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
                     .child(
                         div()
-                            .when(narrow_controls, |d| {
+                            .debug_selector(|| "recent-search-box".into())
+                            .when(search_shrinks, |d| {
                                 d.flex_1().min_w(px(tokens::START_SEARCH_MIN_WIDTH * scale))
+                            })
+                            .when(!narrow_controls, |d| {
+                                d.max_w(px(tokens::START_SEARCH_WIDTH * scale))
                             })
                             .child(search_box),
                     )
@@ -2878,6 +2883,7 @@ impl Viewer {
                         row.child(
                             div()
                                 .id("clear-history")
+                                .debug_selector(|| "clear-history".into())
                                 .role(Role::Button)
                                 .keyboard_control(theme)
                                 .aria_label(clear_aria.clone())
@@ -2901,7 +2907,11 @@ impl Viewer {
                                 )
                                 .when(!narrow_controls, |b| b.child(clear))
                                 .when(narrow_controls, |b| b.app_tooltip(clear_aria.clone(), ""))
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                .on_click(cx.listener(|viewer, click: &ClickEvent, window, cx| {
+                                    // This button moves under a double click on "Remove unavailable".
+                                    if click.click_count() > 1 {
+                                        return;
+                                    }
                                     viewer.dispatch(
                                         Action::ClearRecent,
                                         Origin::Toolbar,
