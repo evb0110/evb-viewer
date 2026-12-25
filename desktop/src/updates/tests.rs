@@ -894,6 +894,18 @@ fn a_release_without_an_image_or_a_connection_leaves_the_app_as_it_is() {
 }
 
 #[test]
+fn a_skipped_newer_copy_of_this_user_does_not_end_the_updates() {
+    let (probe, server) = (Probe::new(), feed());
+    *probe.newer_copy.lock().unwrap() = Some(VERSION);
+    let mut app = probe.start(&server, "0.1.630");
+    app.set_skipped(Some(VERSION.to_owned()));
+    publish(&server, NEWER);
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    assert!(matches!(app.state(), State::Available(offer, _) if offer.tag == release(NEWER)));
+}
+
+#[test]
 fn no_network_at_restart_keeps_the_downloaded_update_ready() {
     let (probe, server) = (Probe::new(), feed());
     let mut app = probe.start(&server, "0.1.630");
@@ -2165,6 +2177,32 @@ fn next_asks_its_own_feed_once_more_before_it_moves() {
     );
     assert!(moving.computer.native().is_none());
     assert_eq!(moving.starts(), 0);
+    moving.stays();
+}
+
+/// The choice was made for EVB Viewer. Next can update itself.
+#[test]
+fn a_newer_next_does_not_inherit_the_choice_of_an_own_copy() {
+    let mut moving = Moving::new(true);
+    let own = Arc::new(Computer {
+        root: moving.probe.root.path().join("own"),
+        ..Computer::default()
+    });
+    *moving.computer.others.lock().unwrap() = Some([Computer::at(&moving.probe), own]);
+    let obstacle = Blocked::new(Problem::NeedsAdministrator, "Permission denied");
+    *moving.computer.obstacle.lock().unwrap() = Some(obstacle);
+    assert_eq!(moving.check(), Event::Available);
+    let download = moving.app.download_by(Way::ForMe, |_| {}).unwrap();
+    assert_eq!(moving.app.finish(download.run()), Event::Ready);
+    assert_eq!(moving.app.way(), &Way::ForMe);
+
+    publish(&moving.server, NEWER);
+    assert_eq!(moving.install(), Event::Available);
+    assert_eq!(moving.app.way(), &Way::Itself);
+    let download = moving.app.download(|_| {}).unwrap();
+    assert_eq!(moving.app.finish(download.run()), Event::Ready);
+    assert_eq!(moving.app.state(), &State::Ready(release(NEWER)));
+    assert!(moving.probe.dir.exists());
     moving.stays();
 }
 

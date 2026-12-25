@@ -343,6 +343,8 @@ struct Engine {
     cohort: Option<String>,
     /// Where the silence of this app's own feed is noted. Another app's has none.
     silence: Option<Arc<HealthStore>>,
+    /// The way of the updates that this one brings.
+    way: Way,
 }
 
 impl Engine {
@@ -384,6 +386,7 @@ impl Engine {
             }
             _ => None,
         };
+        let way = way.unwrap_or_else(|| self.way.clone());
         Done::Checked(Box::new(selection), obstacle, way)
     }
 
@@ -503,8 +506,8 @@ pub struct Progress {
 enum Done {
     /// See [`Event::Unsettled`].
     Unsettled(String),
-    /// With what is in the way, and the ways around it.
-    Checked(Box<Selection>, Option<Blocked>, Option<Way>),
+    /// With what is in the way, and how this offer gets to the user.
+    Checked(Box<Selection>, Option<Blocked>, Way),
     /// This user has a newer copy already.
     NewerCopy(ReleaseTag),
     /// See [`Event::CopyKept`].
@@ -629,6 +632,7 @@ impl Updates {
                     channel: Channel::Stable,
                     cohort: None,
                     silence: None,
+                    way: Way::Itself,
                 });
             }
             (Err(error), _) => log::warn!("the move to EVB Viewer is unavailable: {error}"),
@@ -647,10 +651,12 @@ impl Updates {
         };
         Some(match self.way {
             Way::ForMe => Engine {
+                way: Way::ForMe,
                 installer: engine.installer.for_this_user()?,
                 ..engine
             },
             Way::Administrator => Engine {
+                way: Way::Administrator,
                 installer: engine.installer.with_administrator()?,
                 updater: Arc::new(engine.updater.for_disk_image()),
                 ..engine
@@ -664,9 +670,9 @@ impl Updates {
         self.skipped = version;
     }
 
-    /// The versions of this app that must not keep the reader from the move to
-    /// EVB Viewer: the skipped one, and one that is held back because it did
-    /// not start.
+    /// The versions of this app that must not keep the reader from a newer one or
+    /// from the move to EVB Viewer: the skipped one, and one that is held back
+    /// because it did not start.
     fn passed_over(&self) -> Vec<String> {
         let held_back = self.engine.as_ref().zip(self.health.as_ref());
         // If this cannot be read, the offer of that version says so.
@@ -796,6 +802,7 @@ impl Updates {
                     channel: settings.channel,
                     cohort: settings.cohort,
                     silence: Some(store.clone()),
+                    way: Way::Itself,
                 }),
                 State::Idle,
             ),
@@ -918,11 +925,6 @@ impl Updates {
         let attempt = self.new_attempt();
         let engine = self.engine.clone()?;
         let successor = self.successor();
-        let suppressed = self
-            .health
-            .as_ref()?
-            .store
-            .suppressed_version(engine.running.version());
         let passed_over = self.passed_over();
         let store = self.health.as_ref()?.store.clone();
         self.state = State::Checking;
@@ -962,7 +964,7 @@ impl Updates {
                     settled(previous)?;
                 }
                 if let Some(tag) = engine.installer.newer_copy().and_then(|copy| copy.version)
-                    && !matches!(&suppressed, Ok(Some(version)) if version == tag.version())
+                    && !passed_over.iter().any(|version| version == tag.version())
                 {
                     return Ok(Done::NewerCopy(tag));
                 }
@@ -1204,11 +1206,9 @@ impl Updates {
                 self.state = State::Ready(tag);
                 Ok(Event::Ready)
             }
-            Done::Checked(selection, obstacle, offered) => {
+            Done::Checked(selection, obstacle, way) => {
                 self.state = State::Idle;
-                if let Some(way) = offered {
-                    self.way = way;
-                }
+                self.way = way;
                 let candidate = match *selection {
                     Selection::UpToDate { latest, cohort } => {
                         engine.cohort = cohort;
