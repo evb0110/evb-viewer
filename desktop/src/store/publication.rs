@@ -354,13 +354,14 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
 /// it when its bytes are the `original` and the destination then holds what the save `installed`, and otherwise
 /// keeps it beside the destination. Returns where it was kept. Without an `original` the metadata of `baseline`
 /// decides. `kept`: the attributes the new file took from the displaced
-/// one, which the reader may have changed until the replacement.
+/// one, which the reader may have changed until the replacement. `staging`: the free name the staged copy had.
 fn settle_displaced(
     destination: &Path,
     baseline: Option<&str>,
     installed: Option<&mut Installed>,
     original: Option<&Original>,
     kept: Option<&attributes::Attributes>,
+    staging: Option<&Path>,
 ) -> io::Result<Option<PathBuf>> {
     let displaced = displaced_path(destination);
     let Some(found) = witness::path_fact(&displaced)? else {
@@ -401,7 +402,11 @@ fn settle_displaced(
                 io::Result::Ok(attributes::follow(kept, &displaced, destination))
             })?;
         }
-        fsio::remove(&displaced)?;
+        // On a FAT volume or a share Windows keeps the name of a removed file while a program has it open, as
+        // this one has what it opened, and the next Save needs this name. The record names the other one.
+        let removed =
+            staging.filter(|staging| cfg!(windows) && fs::rename(&displaced, staging).is_ok());
+        fsio::remove(removed.unwrap_or(&displaced))?;
         return Ok(None);
     }
     keep_original_beside(&displaced, destination).map(Some)
@@ -409,7 +414,7 @@ fn settle_displaced(
 
 /// Puts back or keeps beside the destination what a Save that failed or never finished moved aside.
 fn keep_displaced(destination: &Path) -> io::Result<Option<PathBuf>> {
-    settle_displaced(destination, None, None, None, None)
+    settle_displaced(destination, None, None, None, None, None)
 }
 
 /// Whether the staging name holds nothing of anyone else's: missing, or the staged copy by `is_staged`, which
@@ -646,6 +651,7 @@ pub fn publish(
             Some(&mut installed),
             original,
             kept.as_ref(),
+            Some(&temp),
         )?;
         Ok(if installed.witness().is_some() {
             Outcome::Published {
