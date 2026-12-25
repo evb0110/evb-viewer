@@ -1,0 +1,17 @@
+desktop/src/history/annotations.rs
+  ai_agent 286-287,860-864,871,887-900,929
+desktop/src/pilot_edit/kinds.rs
+  ai_agent 477-485,509-514,901
+desktop/src/pilot_edit.rs
+  ai_agent 39,696-697,717-723,736-737,2537-2547,2570,2600-2602,2760,2776,2788,2794,2803,2834,2840-2896,2998,3020-3021,3217-3219,3223-3267
+desktop/src/pilot_edit/recovery.rs
+  ai_agent 732-734
+desktop/src/history/document.rs
+  ai_agent 533-537
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "3c51dec20cbd70542ce38ea5cdfa7edf9c56872d",
+  "prompts": {}
+}
