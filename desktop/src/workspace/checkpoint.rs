@@ -197,7 +197,11 @@ pub fn holds_unsaved_work(root: &Path, directory: &str) -> bool {
     match fs::read(&path) {
         // An open's own decrypted or repaired copy the reader did not edit is not restored (M18).
         Ok(bytes) => manifest::decode_bytes(&bytes).map_or(true, |manifest| {
-            manifest.is_dirty() && !manifest.is_unedited_prepared_open()
+            // The copy of a takeover that was under way can be the only one.
+            let copied = manifest
+                .taken_file()
+                .is_some_and(|file| path.with_file_name(file).try_exists().unwrap_or(true));
+            copied || manifest.is_dirty() && !manifest.is_unedited_prepared_open()
         }),
         Err(error) => !fsio::is_missing(&error),
     }

@@ -438,7 +438,9 @@ impl DocumentDirectory {
             }
         }
         // 2. Delete what the manifest does not name, including drafts and temporary files of unfinished commits.
-        let keep = self.manifest.named_files();
+        // The copy of a takeover that was under way stays: it can be the only one.
+        let mut keep = self.manifest.named_files();
+        keep.extend(self.manifest.taken_file());
         for name in names {
             if name != MANIFEST_NAME && !keep.contains(name) {
                 fsio::remove(&self.dir.join(name))?;
@@ -1039,7 +1041,7 @@ impl DocumentDirectory {
     /// Fails where it cannot, and when the destination no longer holds the baseline.
     pub fn clone_destination(&mut self) -> Result<(), StoreError> {
         self.admit()?;
-        if self.manifest.current.is_some() {
+        if self.manifest.current.is_some() || self.commit_finished_copy()?.is_some() {
             return Ok(());
         }
         let name = format!("r1.{}", self.manifest.ext);
@@ -1052,7 +1054,7 @@ impl DocumentDirectory {
     /// As `clone_destination`, with a copy of the baseline's bytes the caller made at `copy_path`.
     pub fn adopt_copy(&mut self, copy: &Path) -> Result<(), StoreError> {
         self.admit()?;
-        if self.manifest.current.is_some() {
+        if self.manifest.current.is_some() || self.commit_finished_copy()?.is_some() {
             return Ok(());
         }
         let name = format!("r1.{}", self.manifest.ext);
@@ -1506,8 +1508,9 @@ impl DocumentDirectory {
 
     /// Makes the document one that only Save As can write, as a generated one is: its destination was never
     /// the reader's choice. One commit takes the bytes and leaves the destination, so the old file is not
-    /// needed afterwards and a full disk leaves no clean copy in between. The directory, its current revision
-    /// and its drafts keep their names.
+    /// needed afterwards and a full disk leaves no clean copy in between. A note written before the copy
+    /// lets the next start finish it without the old file. The directory, its current revision and its
+    /// drafts keep their names.
     pub fn leave_destination(&mut self) -> Result<(), StoreError> {
         self.admit()?;
         let Some(destination) = self.manifest.destination.clone() else {
@@ -1519,25 +1522,59 @@ impl DocumentDirectory {
             .ok_or_else(|| StoreError::Invalid("the destination has no file name".into()))?;
         let current = match &self.manifest.current {
             Some(current) => current.clone(),
-            None => {
-                let file = format!("r1.{}", self.manifest.ext);
-                let created = self.create_from_destination(&file, true, false)?;
-                let created = created.ok_or_else(|| {
-                    StoreError::Invalid("the destination changed while it was copied".into())
-                })?;
-                self.first_revision(file, created)
-            }
+            None => match self.finished_copy() {
+                Some(copy) => copy,
+                None => self.copy_noted(Path::new(&destination))?,
+            },
         };
-        let file = self.dir.join(&current.file);
-        let left = witness::content_of_path(&file, current.length)
-            .map_err(StoreError::from)
-            .and_then(|content| {
-                self.commit_change(self.manifest.without_destination(name, current, content))
-            });
-        if self.manifest.current.is_none() {
-            let _ = fsio::remove(&file);
+        let content = witness::content_of_path(&self.dir.join(&current.file), current.length)?;
+        if self
+            .manifest
+            .being_taken()
+            .is_some_and(|(noted, _)| noted != content)
+        {
+            return Err(StoreError::Invalid(
+                "the destination changed while it was copied".into(),
+            ));
         }
-        left
+        self.commit_change(self.manifest.without_destination(name, current, content))
+    }
+
+    /// The copy an earlier start made and did not commit, if it holds all of the noted bytes.
+    fn finished_copy(&self) -> Option<Revision> {
+        let (noted, opened) = self.manifest.being_taken()?;
+        let file = self.manifest.taken_file()?;
+        let path = self.dir.join(&file);
+        let length = file_len(&path).ok()?;
+        let whole = witness::content_of_path(&path, length).is_ok_and(|content| content == noted);
+        let witness = self.manifest.baseline.clone().filter(|_| opened);
+        whole.then(|| self.first_revision(file, Created { length, witness }))
+    }
+
+    /// A document that still waits for its takeover uses that copy where it needs one of the opened bytes.
+    /// On a failure the copy stays.
+    fn commit_finished_copy(&mut self) -> Result<Option<Revision>, StoreError> {
+        let copy = self.finished_copy().filter(|copy| copy.witness.is_some());
+        if let Some(copy) = &copy {
+            self.commit(self.manifest.with_taken_copy(copy.clone()))?;
+        }
+        Ok(copy)
+    }
+
+    /// Copies the destination after a note of its bytes. A destination that cannot be read changes nothing.
+    fn copy_noted(&mut self, destination: &Path) -> Result<Revision, StoreError> {
+        let fact = publication::witness(destination, false)?;
+        let opened = witness::same(fact.as_deref(), self.manifest.baseline.as_deref());
+        let content = witness::content_of_path(destination, file_len(destination)?)?;
+        if self.manifest.being_taken() != Some((content.as_str(), opened)) {
+            self.commit(self.manifest.taking(&content, opened))?;
+        }
+        let file = format!("r1.{}", self.manifest.ext);
+        let created = self.create_from_destination(&file, true, false)?;
+        let created = created.ok_or_else(|| {
+            StoreError::Invalid("the destination changed while it was copied".into())
+        })?;
+        Ok(self.first_revision(file, created))
     }
 
     /// Whether this document without a destination holds all of what the file at `source` gave it: the
@@ -1623,6 +1660,9 @@ impl DocumentDirectory {
             )));
         }
         let name = format!("r1.{}", self.manifest.ext);
+        if let Some(copy) = self.commit_finished_copy()? {
+            return Ok(Some(copy));
+        }
         let Some(created) = self.create_from_destination(&name, as_it_is, false)? else {
             return Ok(None);
         };
@@ -2098,6 +2138,10 @@ impl DocumentDirectory {
         let path = self.dir.join(name);
         let created = (|| -> io::Result<Created> {
             fsio::ensure_dir(&self.dir)?;
+            if self.manifest.has_taking_note() && !self.manifest.named_files().contains(name) {
+                // What a takeover left here is cut short or not the destination's bytes any more.
+                fsio::remove(&path)?;
+            }
             let mut hashed = None;
             match source {
                 Source::Move(file) => move_into_store(file, &path)?,

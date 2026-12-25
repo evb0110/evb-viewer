@@ -11,6 +11,7 @@ const PREPARED_OPEN: &str = "evbPreparedOpen";
 const DECRYPTED_OPEN: &str = "evbDecryptedOpen";
 const OPENED_CONTENT: &str = "evbOpenedContent";
 const TAKEN_CONTENT: &str = "evbTakenContent";
+const TAKING: &str = "evbTaking";
 const OPENED_PAGES: &str = "evbOpenedPages";
 
 #[derive(Clone, Copy)]
@@ -280,7 +281,49 @@ impl Manifest {
         self.destination = Some(destination);
         self.baseline = Some(witness);
         self.extra.remove(DECRYPTED_OPEN);
+        self.extra.remove(TAKING);
         self.forget_opened();
+    }
+
+    /// Notes, before the copy, that the document takes the bytes of its destination as its first revision.
+    /// Until that copy is committed no revision names it, and the destination can be gone by the next start.
+    /// `opened`: these are the bytes the document was opened with.
+    pub(super) fn taking(&self, content: &str, opened: bool) -> Self {
+        let mut next = self.clone();
+        next.extra.insert(
+            TAKING.into(),
+            serde_json::json!({"from": self.destination, "content": content, "opened": opened}),
+        );
+        next
+    }
+
+    /// The `content-v2` fact of the bytes being taken, and whether they are the opened ones.
+    pub(super) fn being_taken(&self) -> Option<(&str, bool)> {
+        let note = self.extra.get(TAKING)?;
+        if self.current.is_some() || note["from"].as_str() != Some(self.destination.as_deref()?) {
+            return None;
+        }
+        Some((note["content"].as_str()?, note["opened"] == true))
+    }
+
+    /// Whether a takeover left a note here, also when an edit gave the document other bytes meanwhile.
+    pub(super) fn has_taking_note(&self) -> bool {
+        self.extra.contains_key(TAKING)
+    }
+
+    /// `current`, the copy a takeover made, is the document's private copy now.
+    pub(super) fn with_taken_copy(&self, current: Revision) -> Self {
+        let mut next = Self {
+            current: Some(current),
+            ..self.clone()
+        };
+        next.extra.remove(TAKING);
+        next
+    }
+
+    /// The file that can hold those bytes. Nothing deletes it for being unnamed.
+    pub fn taken_file(&self) -> Option<String> {
+        self.being_taken().map(|_| format!("r1.{}", self.ext))
     }
 
     /// The document of a file the reader never chose: every byte of it is unsaved and only a Save As, to be
@@ -315,6 +358,7 @@ impl Manifest {
         };
         next.extra.remove(PREPARED_OPEN);
         next.extra.remove(DECRYPTED_OPEN);
+        next.extra.remove(TAKING);
         next.forget_opened();
         next
     }

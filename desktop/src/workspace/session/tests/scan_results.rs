@@ -208,7 +208,7 @@ fn a_scan_cleanup_result_the_old_app_had_open_stays_unsaved() {
 #[test]
 fn a_start_that_failed_while_taking_a_result_over_loses_and_doubles_nothing() {
     for case in CASES {
-        for failing in 1..=3 {
+        for failing in 1..=5 {
             let old = old(case, false);
             let mut reached = 0;
             hooks::on("commit", move || {
@@ -369,13 +369,14 @@ fn the_only_copy_of_a_result_stays_while_it_cannot_be_taken_over() {
     }
 }
 
-/// The disk is full after the first commit of the takeover, and then the old app deletes its file.
+/// The disk is full after the note and the first commit of the takeover, and then the old app deletes its file.
 #[test]
 fn a_takeover_is_one_commit() {
     let old = old("open", false);
-    let mut first = true;
+    let mut reached = 0;
     hooks::on("commit", move || {
-        if std::mem::take(&mut first) {
+        reached += 1;
+        if reached <= 2 {
             return Ok(());
         }
         Err(std::io::Error::other("the disk is full"))
@@ -385,6 +386,93 @@ fn a_takeover_is_one_commit() {
     std::fs::remove_file(&old.file).unwrap();
     for _ in 0..2 {
         old.assert_unsaved(&old.start_without_space(), 1, "one commit");
+    }
+}
+
+/// The process stops between the copy and its commit: what the store holds at that moment, without any of
+/// the cleanup a returned error runs.
+fn stopped_after_the_copy(case: &str, shown: bool) -> (Old, PathBuf) {
+    let old = old(case, false);
+    if !shown {
+        // Only the journal names it, or nothing but the copy.
+        let entry = json!({"version": 1, "outputPdfPath": old.file, "completedAtMs": 1});
+        std::fs::write(testing::journal(&old.profile), json!([entry]).to_string()).unwrap();
+        std::fs::remove_file(old.checkpoint("7aa853d6-14d7-4b9a-a158-b426608d0bca")).unwrap();
+    }
+    let documents = old.checkpoints.store.root().join("documents");
+    let stopped = documents.with_file_name("stopped");
+    let id = if case == "quit" {
+        format!("scan-cleanup-{UUID}")
+    } else {
+        DIRECTORY.to_owned()
+    };
+    let (from, to) = (documents.join(&id), stopped.join(&id));
+    hooks::on("commit", move || {
+        if !to.exists() && from.join("r1.pdf").exists() {
+            std::fs::create_dir_all(&to).unwrap();
+            for name in fsio::list(&from).unwrap() {
+                std::fs::copy(from.join(&name), to.join(&name)).unwrap();
+            }
+        }
+        if to.exists() {
+            return Err(std::io::Error::other("the process has stopped"));
+        }
+        Ok(())
+    });
+    bring_in_from(&old.profile, &old.temp, &old.checkpoints);
+    hooks::clear();
+    std::fs::remove_dir_all(&documents).unwrap();
+    std::fs::rename(&stopped, &documents).unwrap();
+    let copy = documents.join(id).join("r1.pdf");
+    assert_eq!(std::fs::read(&copy).unwrap(), old.bytes, "{case}");
+    (old, copy)
+}
+
+/// A restart empties the folder for temporary files, so the copy is all there is.
+#[test]
+fn a_copy_a_stopped_start_did_not_commit_comes_back_without_the_old_file() {
+    for case in ["open", "drafts", "quit"] {
+        for shown in [true, false] {
+            let name = format!("{case} {shown}");
+            let (old, copy) = stopped_after_the_copy(case, shown);
+            std::fs::remove_file(&old.file).unwrap();
+            // A start that cannot write keeps it.
+            old.start_without_space();
+            assert_eq!(std::fs::read(&copy).unwrap(), old.bytes, "{name}");
+            for _ in 0..2 {
+                let restore = old.start();
+                old.assert_unsaved(&restore, 1, &name);
+                if case == "drafts" {
+                    let recovered = restore.recovered.into_values().next().unwrap();
+                    assert!(recovered.ok().unwrap().edits.dirty(), "{name}");
+                }
+            }
+        }
+    }
+}
+
+/// Bytes that are not those the note names are never shown as the result. They stay while nothing else
+/// holds it, and the old file replaces them.
+#[test]
+fn half_a_copy_is_not_shown_and_not_deleted() {
+    for case in ["open", "quit"] {
+        let (old, copy) = stopped_after_the_copy(case, true);
+        let half = &old.bytes[..old.bytes.len() / 2];
+        std::fs::write(&copy, half).unwrap();
+        let away = old.profile.join("away.pdf");
+        std::fs::rename(&old.file, &away).unwrap();
+        for _ in 0..2 {
+            let restore = old.start();
+            for recovered in restore.recovered.into_values().flatten() {
+                assert!(recovered.edits.working().is_none(), "{case}");
+            }
+            assert_eq!(std::fs::read(&copy).unwrap(), half, "{case}");
+        }
+        std::fs::rename(&away, &old.file).unwrap();
+        old.start();
+        assert_eq!(std::fs::read(&copy).unwrap(), old.bytes, "{case}");
+        std::fs::remove_file(&old.file).unwrap();
+        old.assert_unsaved(&old.start(), 1, case);
     }
 }
 

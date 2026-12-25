@@ -1266,10 +1266,11 @@ impl PilotEdit {
         self.baseline == Baseline::Ready
     }
 
-    /// A generated document already holds its complete working bytes. It can
-    /// still be published if the reader failed, until we have edits to apply.
+    /// A generated document already holds its complete working bytes, and so does a result that waits for a
+    /// place. Each can still be published if the reader failed, until we have edits to apply.
     pub fn needs_import_for_save(&self) -> bool {
-        !self.ready() && (!self.unpublished || self.recovering_drafts() || self.history.pending())
+        let whole = self.unpublished || self.unplaced();
+        !self.ready() && (!whole || self.recovering_drafts() || self.history.pending())
     }
 
     pub fn recovering_drafts(&self) -> bool {
@@ -1487,15 +1488,7 @@ impl PilotEdit {
     /// Whether a plain Save must ask for a new name: a protected signed original, or no destination.
     #[cfg(test)]
     pub fn needs_save_as(&self) -> bool {
-        self.document
-            .directory
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|document| {
-                let state = document.state();
-                state.destination.is_none() || state.protected_original.is_some()
-            })
+        self.projection().requires_save_as
     }
 
     pub fn generation(&self) -> u64 {

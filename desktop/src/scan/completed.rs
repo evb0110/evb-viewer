@@ -9,7 +9,7 @@
 use crate::{
     store::{
         Store, StoreError,
-        directory::DocumentDirectory,
+        directory::{DocumentDirectory, Init, Name},
         fsio,
         kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, Manifest},
@@ -193,7 +193,11 @@ impl Takeover<'_> {
                 if place.is_some_and(|place| result(place, &self.roots).is_some()) {
                     self.wait(&path, None);
                     // Without the old file, an open that kept no bytes and no edits holds nothing.
-                    if copy.current.is_some() || copy.is_dirty() || path.is_file() {
+                    if copy.current.is_some()
+                        || copy.is_dirty()
+                        || path.is_file()
+                        || holds_unsaved_work(self.store.root(), &id)
+                    {
                         self.done.waiting.copies.insert(id);
                     }
                 }
@@ -264,7 +268,21 @@ impl Takeover<'_> {
             }
             id = format!("{first}-{next}");
         }
-        DocumentDirectory::generated(self.store, &file, Some(id.clone()), path)?;
+        // It starts as a copy the old app opened of the file, so a start that ends anywhere in between
+        // leaves what the next one takes over in the same way.
+        let made = DocumentDirectory::create(
+            self.store,
+            Name::File(&file),
+            Some(id.clone()),
+            Init::Destination(path),
+        )
+        .and_then(|mut document| document.leave_destination());
+        if let Err(error) = made {
+            if path.is_file() {
+                let _ = DocumentDirectory::remove_leftover(self.store, &id);
+            }
+            return Err(error);
+        }
         if self.held(&id, path) == Held::Taken {
             Ok(id)
         } else {
@@ -373,6 +391,11 @@ impl Takeover<'_> {
                 index += 1;
                 continue;
             };
+            // An open copy that could not be taken over yet stands for it.
+            if !self.brought.contains(&path) && self.copies.contains_key(&path) {
+                index += 1;
+                continue;
+            }
             if !self.brought.contains(&path)
                 && let Err(error) = self.create(&path)
             {
