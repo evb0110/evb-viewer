@@ -37,8 +37,9 @@ identifies a page by its position in the file. If the PDF also defines a
 different page label, such as _iv_, or a bookmark title, you can see it beside
 the thumbnail.
 
-Click a thumbnail to go to a page. Shift-click to select a range. Command-click
-on macOS or Ctrl-click on Windows and Linux to add or remove individual pages.
+Click a thumbnail to go to a page. Shift-click to select a range, or hold Shift
+and press an arrow key in the page list. Command-click on macOS or Ctrl-click on
+Windows and Linux to add or remove individual pages.
 To change the PDF, select the pages and choose a command under **Pages**.
 To turn a sideways page just for reading, choose **View → Rotate View Clockwise**.
 

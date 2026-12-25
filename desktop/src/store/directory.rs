@@ -413,7 +413,53 @@ impl DocumentDirectory {
         }
         let mut doc = Self::blank(store, id.into(), manifest);
         doc.recover(&names)?;
+        doc.resolve_linked_destination();
+        // A draft of a version that did not check its repair has no record of the original to protect.
+        if doc.protected.is_none()
+            && doc.manifest.pages_missing()
+            && let Some(destination) = &doc.manifest.destination
+        {
+            let protected =
+                signed::capture_opened(Path::new(destination), doc.manifest.baseline.as_deref());
+            // On disk before anyone sees the draft: the old app, started after a crash, goes by this record.
+            if let Err(error) = signed::write(&doc.root, &doc.id, &protected) {
+                stderr_line!(
+                    "evb-viewer-next: document {id}: its protection is not recorded: {error}"
+                );
+            }
+            doc.protected = Some(protected);
+        }
         Ok(doc)
+    }
+
+    /// The predecessor keeps a destination as the user opened it; this app refuses to save through a link.
+    /// When a folder on the way is one and the file behind it is the opened version, the document takes the
+    /// real path. Otherwise the path stays, and Save asks for another place.
+    fn resolve_linked_destination(&mut self) {
+        let Some(destination) = self.manifest.destination.as_deref().map(Path::new) else {
+            return;
+        };
+        if self.manifest.pending_publish.is_some() || fsio::assert_no_symlink(destination).is_ok() {
+            return;
+        }
+        let baseline = self.manifest.baseline.as_deref();
+        let known = publication::Original::of_version(baseline).or_else(|| self.original());
+        let resolved = fsio::resolve_destination(destination).ok().filter(|path| {
+            let fact = || witness::file_witness(path, false).ok().flatten();
+            path != destination
+                && match (&known, fact()) {
+                    // An equal time and size do not speak for bytes that are known.
+                    (Some(known), Some(read)) => {
+                        known.is_at(path) && fact().as_deref() == Some(&*read)
+                    }
+                    (None, read) => witness::same(read.as_deref(), baseline),
+                    (Some(_), None) => false,
+                }
+        });
+        // The next commit writes it.
+        if let Some(path) = resolved.as_deref().and_then(Path::to_str) {
+            self.manifest.rename_destination(path.to_owned());
+        }
     }
 
     fn recover(&mut self, names: &[String]) -> Result<(), StoreError> {
@@ -434,7 +480,7 @@ impl DocumentDirectory {
             if file_len(&path)? > named {
                 let file = open_rw(&path)?;
                 file.set_len(named)?;
-                file.sync_all()?;
+                fsio::sync_file(&file)?;
             }
         }
         // 2. Delete what the manifest does not name, including drafts and temporary files of unfinished commits.
@@ -606,7 +652,7 @@ impl DocumentDirectory {
                 file.seek(SeekFrom::Start(extended.length))?;
                 file.write_all(bytes)?;
                 drill::point("s2-appended")?;
-                file.sync_all()?;
+                fsio::sync_file(&file)?;
                 Revision {
                     text_identity: Some(text_identity),
                     ocr_applied: extended.ocr_applied,
@@ -616,7 +662,7 @@ impl DocumentDirectory {
             (Change::Extend { ocr_applied }, Some(extended)) => {
                 let path = self.dir.join(&extended.file);
                 let file = open_rw(&path)?;
-                file.sync_all()?;
+                fsio::sync_file(&file)?;
                 Revision {
                     text_identity: Some(text_identity),
                     ocr_applied: ocr_applied || extended.ocr_applied,
@@ -1087,6 +1133,18 @@ impl DocumentDirectory {
         Ok(())
     }
 
+    /// Protects the damaged file at `path` like a signed original: the working copy may lack pages it
+    /// still holds. Lasts until a Save As.
+    pub fn protect_incomplete_original(&mut self, path: &Path) -> Result<(), StoreError> {
+        self.protect_signed_original(path)?;
+        if self.manifest.pages_missing() {
+            return Ok(());
+        }
+        let mut next = self.manifest.clone();
+        next.mark_pages_missing();
+        self.commit(next)
+    }
+
     /// Removes the directory and its signed-original record: the reader discarded its unsaved work, or
     /// its last view closed with nothing unsaved (`clearAllWorkingCopies` for one document).
     /// A publish that cannot be settled keeps the directory, the only record of where its files are.
@@ -1295,7 +1353,11 @@ impl DocumentDirectory {
         if let Some(protected) = &self.protected
             && signed::is_same(target, protected)
         {
-            return Err(StoreError::SignedOriginal);
+            return Err(if self.manifest.pages_missing() {
+                StoreError::IncompleteOriginal
+            } else {
+                StoreError::SignedOriginal
+            });
         }
         Ok(())
     }
@@ -1997,7 +2059,7 @@ impl DocumentDirectory {
             if file.metadata()?.len() > length {
                 file.set_len(length)?;
             }
-            file.sync_all()?;
+            fsio::sync_file(&file)?;
             fsio::sync_dir(&self.dir)
         })();
         if let Err(error) = copied {
@@ -2157,11 +2219,11 @@ impl DocumentDirectory {
                 Source::Move(file) => move_into_store(file, &path)?,
                 Source::Path(file) => {
                     fsio::copy_new_working(file, &path)?;
-                    open_rw(&path)?.sync_all()?;
+                    fsio::sync_file(&open_rw(&path)?)?;
                 }
                 Source::Clone(file) => {
                     fsio::clone_new_working(file, &path)?;
-                    open_rw(&path)?.sync_all()?;
+                    fsio::sync_file(&open_rw(&path)?)?;
                 }
                 Source::Bytes(bytes) => {
                     let mut file = OpenOptions::new()
@@ -2169,7 +2231,7 @@ impl DocumentDirectory {
                         .create_new(true)
                         .open(&path)?;
                     file.write_all(bytes)?;
-                    file.sync_all()?;
+                    fsio::sync_file(&file)?;
                     if with_witness {
                         let mut hasher = witness::ContentHasher::default();
                         hasher.update(bytes);
@@ -2183,7 +2245,7 @@ impl DocumentDirectory {
                         .create_new(true)
                         .open(&path)?;
                     write(&mut file)?;
-                    file.sync_all()?;
+                    fsio::sync_file(&file)?;
                 }
             }
             #[cfg(test)]
@@ -2236,7 +2298,7 @@ fn move_into_store(file: &Path, target: &Path) -> io::Result<()> {
         fsio::copy_new_working(file, target)?;
     }
     fsio::remove(file)?;
-    open_rw(target)?.sync_all()?;
+    fsio::sync_file(&open_rw(target)?)?;
     fsio::sync_parent(target);
     Ok(())
 }

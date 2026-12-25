@@ -451,6 +451,35 @@ fn a_copy_a_stopped_start_did_not_commit_comes_back_without_the_old_file() {
     }
 }
 
+/// The old app keeps a path as it was opened, also through a linked folder. The store takes the real path at
+/// the next open, and the copy must stay known under it.
+#[cfg(unix)]
+#[test]
+fn a_copy_of_a_result_behind_a_linked_folder_stays_known_under_the_real_path() {
+    let (old, copy) = stopped_after_the_copy("open", true);
+    let link = old.profile.with_file_name("linked");
+    std::os::unix::fs::symlink(&old.profile, &link).unwrap();
+    let manifest = copy.with_file_name("manifest.json");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let real = format!("{}/", old.profile.display());
+    let through_link = text.replace(&real, &format!("{}/", link.display()));
+    assert_ne!(through_link, text);
+    std::fs::write(&manifest, through_link).unwrap();
+
+    let mut document = DocumentDirectory::open(&old.checkpoints.store, DIRECTORY).unwrap();
+    assert_eq!(
+        document.snapshot().destination.as_deref(),
+        old.file.to_str()
+    );
+    // Any commit writes the real path.
+    document.set_drafts(None, None, Default::default()).unwrap();
+    drop(document);
+    std::fs::remove_file(&old.file).unwrap();
+    for _ in 0..2 {
+        old.assert_unsaved(&old.start(), 1, "linked");
+    }
+}
+
 /// The old file goes right after the copy, or the store's folder cannot be flushed. The copy is whole, so it
 /// stays, and the document needs the old file no more.
 #[test]

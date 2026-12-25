@@ -1774,6 +1774,10 @@ fn sha256(bytes: &[u8]) -> String {
 
 fn expectation(case: &str, fixture: &Fixture, doc: &DocumentDirectory) -> Value {
     let state = doc.state();
+    let original_now = ["Renamed.pdf", "Signed.pdf"]
+        .map(|name| fixture.files.join(name))
+        .into_iter()
+        .find(|path| path.exists());
     json!({
         "case": case,
         "base": fixture.base,
@@ -1787,6 +1791,7 @@ fn expectation(case: &str, fixture: &Fixture, doc: &DocumentDirectory) -> Value 
         "historyIds": state.history.iter().map(|revision| revision.id()).collect::<Vec<_>>(),
         "pendingPublish": doc.snapshot().pending_publish.is_some(),
         "protectedOriginal": state.protected_original.as_ref().map(|protected| &protected.raw_path),
+        "originalNow": original_now,
     })
 }
 
@@ -1866,6 +1871,25 @@ fn writes_copies_for_the_old_reader() {
         doc.protect_signed_original(&signed_pdf).unwrap();
         append(&mut doc, EDIT_A);
         doc
+    });
+    case("repaired-original-renamed", &|fixture| {
+        let damaged = fixture.file("Damaged.pdf", ORIGINAL);
+        let mut doc = DocumentDirectory::create(
+            &fixture.store,
+            Name::File("Damaged.pdf"),
+            Some("doc".into()),
+            Init::Prepared(&damaged, manifest::PreparedOpen::Repaired),
+        )
+        .unwrap();
+        append(&mut doc, EDIT_A);
+        drop(doc);
+        // As a version without the record of completeness left it, and the person renamed the file.
+        let path = fixture.doc_dir().join(manifest::MANIFEST_NAME);
+        let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        stored.as_object_mut().unwrap().remove("evbPagesComplete");
+        fs::write(&path, stored.to_string()).unwrap();
+        fs::rename(&damaged, fixture.files.join("Renamed.pdf")).unwrap();
+        fixture.reopen()
     });
     fs::write(
         out.join("expect.json"),
@@ -2067,4 +2091,52 @@ fn cr2_drafts_roundtrip_sixty_four_levels() {
     );
     drop(doc);
     assert_eq!(fixture.reopen().drafts().unwrap(), Some(drafts));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_share_without_a_full_sync_takes_a_save_and_a_disk_error_stops_it() {
+    let fixture = Fixture::new("full-sync");
+    let path = fixture.file("book.pdf", ORIGINAL);
+    let copy = fixture.files.join("copy.pdf");
+    let mut doc = fixture.open_from(&path);
+    append(&mut doc, EDIT_A);
+
+    hooks::full_sync_answers(hooks::EIO);
+    let state = doc.state();
+    let failed = doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        ..SaveOptions::default()
+    });
+    assert!(
+        !matches!(failed, Ok(SaveResult::Saved { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), ORIGINAL);
+    hooks::clear();
+    drop(doc);
+
+    let mut doc = fixture.reopen();
+    hooks::full_sync_answers(hooks::EIO);
+    let failed = save_as(&mut doc, &copy);
+    assert!(
+        !matches!(failed, Ok(SaveResult::Saved { .. })),
+        "{failed:?}"
+    );
+    assert!(!copy.exists());
+    hooks::clear();
+    drop(doc);
+
+    let mut doc = fixture.reopen();
+    hooks::full_sync_answers(hooks::ENOTSUP);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&path).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    append(&mut doc, EDIT_B);
+    assert_saved(&save_as(&mut doc, &copy).unwrap());
+    assert_eq!(
+        fs::read(&copy).unwrap(),
+        concat(&[ORIGINAL, EDIT_A, EDIT_B])
+    );
+    hooks::clear();
 }

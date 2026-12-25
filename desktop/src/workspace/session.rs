@@ -273,8 +273,11 @@ pub struct Session {
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
-    /// The Combine list that takes a selection from Explorer, and when its last picture came.
-    combining: Option<(WeakEntity<crate::viewport::Viewer>, Instant)>,
+    /// The tab whose Combine list takes a selection from Explorer, and when its last picture came.
+    /// A tab keeps its id in another window.
+    combining: Option<(String, Instant)>,
+    /// Files for the Combine list of a tab that is moving, until one window owns the tab.
+    held: Vec<(String, Vec<PathBuf>)>,
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
     pub options: Options,
@@ -333,6 +336,7 @@ pub fn install(
         closed_tabs: Vec::new(),
         front: None,
         combining: None,
+        held: Vec::new(),
         stable_import: None,
         options,
         size,
@@ -757,6 +761,7 @@ pub(crate) fn with_front_window(cx: &mut App, run: impl FnOnce(&mut App) + 'stat
 pub(crate) fn save_log(cx: &mut App) {
     use crate::{
         app_log,
+        output::log_file::LogFile,
         shell::{catalog, settings::Settings},
         ui,
     };
@@ -778,6 +783,14 @@ pub(crate) fn save_log(cx: &mut App) {
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
         let choice = cx.prompt_for_new_path(&dir, Some(&name));
+        // The log must be savable without the store too, which may be what failed. Start-up settles
+        // the records in the store and in the profile. A diagnostic run has no profile to write to.
+        let records = match &cx.global::<Session>().store {
+            Some(store) => store.root().to_path_buf(),
+            None => profile(cx)
+                .unwrap_or_else(|| std::env::temp_dir().join(crate::version::product_name())),
+        };
+        let words = strings.clone();
         cx.spawn(async move |cx| {
             let result: Result<Option<PathBuf>, String> = async {
                 let Some(path) = choice
@@ -787,12 +800,12 @@ pub(crate) fn save_log(cx: &mut App) {
                 else {
                     return Ok(None);
                 };
+                // The reader approved the file as it is now, not as the worker finds it.
+                let file = LogFile::choose(path, records, &words)?;
+                #[cfg(test)]
+                crate::store::drill::point("export:chosen").unwrap();
                 cx.background_executor()
-                    .spawn(async move {
-                        app_log::save_snapshot(&path, language, &graphics)
-                            .map_err(|e| e.to_string())?;
-                        Ok(Some(path))
-                    })
+                    .spawn(async move { file.save(language, &graphics, &words).map(Some) })
                     .await
             }
             .await;
@@ -856,19 +869,12 @@ pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
     with_front_window(cx, move |cx| {
         let now = cx.background_executor().now();
         let part = paths.len() == 1;
-        let list = part
+        let receiving = part
             .then(|| cx.global_mut::<Session>().combining.take())
             .flatten()
             .filter(|(_, last)| now.saturating_duration_since(*last) < COMBINE_PAUSE)
-            .and_then(|(list, _)| list.upgrade());
-        let receiving = list.and_then(|list| {
-            let (handle, tab) = workspaces(cx).into_iter().find_map(|handle| {
-                let tab = handle.read(cx).ok()?.combine_tab(&list, cx)?;
-                Some((handle, tab))
-            })?;
-            Some((handle, tab, list))
-        });
-        let list = if let Some((handle, tab, list)) = receiving {
+            .and_then(|(tab, _)| Some((combine_list(&tab, cx)?.0, tab)));
+        let tab = if let Some((handle, tab)) = receiving {
             // The user may have gone to another tab or window of ours meanwhile.
             if cx.active_window().is_none() {
                 let _ = handle.update(cx, |workspace, window, cx| {
@@ -876,20 +882,57 @@ pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
                     workspace.activate_tab(&tab, window, cx);
                 });
             }
-            list.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
-            Some(list)
+            Some(tab)
         } else {
             front(cx).and_then(|handle| {
                 handle
                     .update(cx, |workspace, window, cx| {
                         activate_if_inactive(window);
-                        workspace.combine_files(paths, window, cx)
+                        workspace.show_combine_page(true, window, cx)
                     })
                     .ok()?
             })
         };
+        let Some(tab) = tab else { return };
         if part {
-            cx.global_mut::<Session>().combining = list.map(|list| (list.downgrade(), now));
+            cx.global_mut::<Session>().combining = Some((tab.clone(), now));
+        }
+        add_to_combine(tab, paths, cx);
+    });
+}
+
+/// The Combine list in `tab` while it takes files, and a window that has it.
+fn combine_list(tab: &str, cx: &App) -> Option<(WorkspaceHandle, Entity<crate::viewport::Viewer>)> {
+    workspaces(cx).into_iter().find_map(|handle| {
+        let list = handle.read(cx).ok()?.combine_list(tab, cx)?.clone();
+        Some((handle, list))
+    })
+}
+
+/// A moving tab is in two windows and only one of them stays, so its files wait for the outcome.
+fn add_to_combine(tab: String, paths: Vec<PathBuf>, cx: &mut App) {
+    let moving = workspaces(cx).into_iter().any(|handle| {
+        handle
+            .read(cx)
+            .is_ok_and(|workspace| workspace.moving(&tab))
+    });
+    if moving {
+        cx.global_mut::<Session>().held.push((tab, paths));
+    } else if let Some((_, list)) = combine_list(&tab, cx) {
+        list.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
+    } else {
+        combine(paths, cx);
+    }
+}
+
+/// Adds the files that waited for the move of `tab`, once both windows have settled it.
+pub(super) fn add_held_to_combine(tab: &str, cx: &mut App) {
+    let tab = tab.to_owned();
+    cx.defer(move |cx| {
+        let held = &mut cx.global_mut::<Session>().held;
+        let waited: Vec<_> = held.extract_if(.., |(of, _)| *of == tab).collect();
+        for (tab, paths) in waited {
+            add_to_combine(tab, paths, cx);
         }
     });
 }
@@ -1214,8 +1257,10 @@ pub fn add_notice(notice: String, cx: &mut App) {
 }
 
 /// Adds a notice that stays in the front workspace window until it is dismissed.
-#[cfg(windows)]
 pub fn add_lasting_notice(notice: String, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, _, cx| {
             workspace.add_persistent_notices(vec![notice], cx)
@@ -1242,6 +1287,18 @@ pub fn add_kept_notice(notice: crate::store::kept_notices::KeptOriginal, cx: &mu
     }
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, _, cx| workspace.add_kept_notice(notice, cx));
+    }
+}
+
+/// Names the copy of recovered changes a Save did not write, in the front workspace window.
+pub fn add_unsaved_copy_notice(copy: PathBuf, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.add_copy_notice("errors.save.savedWithoutLeftOut", copy, cx)
+        });
     }
 }
 
@@ -1807,13 +1864,7 @@ fn claim_with(checkpoints: &Checkpoints, waiting: &Waiting) -> std::io::Result<R
                         .filter(|(_, found)| *found == directory)
                         .map(|(id, _)| id)
                         .collect::<Vec<_>>();
-                    if notes.len() == 1 && !owners.iter().any(|id| notes.contains_key(*id)) {
-                        let (_, draft) = notes.pop_first().unwrap();
-                        notes.insert(tab.tab_id.clone(), draft);
-                    }
-                    if notes.keys().any(|id| !owners.contains(&id)) {
-                        return Err("Cannot locate a tab owning an open note".into());
-                    }
+                    edits.seat_notes(&mut notes, &tab.tab_id, &owners);
                     edits.regenerate_previews(page);
                     if waiting.copies.contains(directory) {
                         edits.set_unplaced();
@@ -1842,16 +1893,21 @@ pub async fn start(
     cx: &mut AsyncApp,
 ) -> bool {
     let mut empty_start = options.file.is_none() && initial.is_none();
-    let store = cx.update(|cx| cx.global::<Session>().store.clone());
-    let recovery = cx
-        .background_executor()
-        .spawn(async move {
-            store.map_or_else(
-                || Ok(Vec::new()),
-                |store| crate::output::recover(store.root()),
-            )
-        })
-        .await;
+    let (store, profile_dir) = cx.update(|cx| (cx.global::<Session>().store.clone(), profile(cx)));
+    // Only the owner of the profile settles records. The store of a diagnostic run can be the one
+    // in the real profile, whose owner must do it and tell the reader.
+    let recovery = match profile_dir.clone() {
+        Some(profile) => {
+            cx.background_executor()
+                .spawn(async move {
+                    // A log saved without the store leaves its record in the profile.
+                    let roots = [store.as_ref().map(Store::root), Some(profile.as_path())];
+                    crate::output::recover(roots.into_iter().flatten())
+                })
+                .await
+        }
+        None => Default::default(),
+    };
     let checkpoints = cx.update(|cx| {
         cx.global::<Session>()
             .writer
@@ -1861,7 +1917,6 @@ pub async fn start(
     let mut restored = 0;
     let mut session_restore_issue = false;
     let mut kept_originals = Vec::new();
-    let profile_dir = cx.update(|cx| profile(cx));
     if let Some(checkpoints) = checkpoints {
         let profile = profile_dir.clone();
         let task = cx.background_executor().spawn(async move {
@@ -2022,7 +2077,7 @@ pub async fn start(
         let store = cx.global::<Session>().store.as_ref();
         store.map(|store| store.root().to_owned())
     });
-    let untold = match store_root {
+    let mut untold = match store_root {
         Some(root) => {
             cx.background_executor()
                 .spawn(async move {
@@ -2033,7 +2088,9 @@ pub async fn start(
         }
         None => None,
     };
-    if let Some((root, untold)) = &untold {
+    let mut copies = Vec::new();
+    if let Some((root, untold)) = &mut untold {
+        copies = untold.take_copies(root);
         cx.update(|cx| {
             let strings = &cx
                 .global::<crate::shell::settings::Settings>()
@@ -2071,23 +2128,14 @@ pub async fn start(
             startup_notices.push(text);
         });
     }
-    if !matches!(&recovery, Ok(kept) if kept.is_empty()) {
-        cx.update(|cx| {
-            let strings = &cx
-                .global::<crate::shell::settings::Settings>()
-                .active
-                .strings;
-            match recovery {
-                Ok(kept) => startup_notices.extend(kept.iter().map(|file| file.notice(strings))),
-                Err(error) => {
-                    stderr_line!("evb-viewer-next: export recovery: {error}");
-                    startup_notices
-                        .push(strings.text("errors.export.restoredOnNextStart").to_owned());
-                }
-            }
-        });
+    for error in &recovery.problems {
+        stderr_line!("evb-viewer-next: export recovery: {error}");
     }
-    if !startup_notices.is_empty() || !kept_originals.is_empty() {
+    startup_notices.extend(cx.update(|cx| {
+        let settings = cx.global::<crate::shell::settings::Settings>();
+        recovery.notices(&settings.active.strings)
+    }));
+    if !startup_notices.is_empty() || !kept_originals.is_empty() || !copies.is_empty() {
         let shown = cx.update(|cx| {
             let profile = profile(cx);
             for notice in &kept_originals {
@@ -2108,6 +2156,9 @@ pub async fn start(
                         }
                         for notice in kept_originals {
                             workspace.add_kept_notice(notice, cx);
+                        }
+                        for copy in copies {
+                            workspace.add_copy_notice("errors.workspace.changesLeftOut", copy, cx);
                         }
                     })
                     .is_ok()
