@@ -3043,6 +3043,10 @@ fn menu_rows(
                                 } else {
                                     "Ctrl+M"
                                 }
+                            } else if action.as_any().is::<shell::commands::Guide>()
+                                && !cfg!(target_os = "macos")
+                            {
+                                "F1"
                             } else {
                                 ""
                             };

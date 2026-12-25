@@ -19,6 +19,17 @@ pub use commands::{
     ShowAll,
 };
 
+/// The public issue form. Nothing about the document or computer is sent along.
+const REPORT_URL: &str = "https://github.com/evb0110/evb-viewer/issues/new?template=bug_report.yml";
+
+/// The website's documentation in the reader's language.
+fn guide_url(language: &str) -> String {
+    match language {
+        "en" => "https://evb-viewer.com/docs".to_owned(),
+        code => format!("https://evb-viewer.com/{code}/docs"),
+    }
+}
+
 pub fn install(cx: &mut App) {
     commands::bind_keys(cx);
     if update::supported(cx) {
@@ -44,6 +55,12 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Acknowledgements, cx| {
         session::show_about(cx);
     });
+    cx.on_action(|_: &commands::Guide, cx| {
+        let language = catalog::LANGUAGES[cx.global::<Settings>().active.strings.language].0;
+        cx.open_url(&guide_url(language));
+    });
+    cx.on_action(|_: &commands::KeyboardShortcuts, cx| session::show_shortcuts(cx));
+    cx.on_action(|_: &commands::ReportProblem, cx| cx.open_url(REPORT_URL));
     cx.on_action(|_: &commands::ShowLog, cx| {
         crate::app_log::reveal(cx);
     });

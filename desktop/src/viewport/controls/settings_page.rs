@@ -247,6 +247,8 @@ pub(super) struct SettingsPage {
     swatches: [FocusHandle; SWATCHES.len()],
     pub scroll: ScrollHandle,
     pub(super) shortcuts_open: bool,
+    /// The next frame scrolls to Keyboard Shortcuts, once its place is known.
+    show_shortcuts: Cell<bool>,
     pub(super) about_open: bool,
     synced_language: usize,
     last_author: String,
@@ -369,6 +371,7 @@ impl SettingsPage {
             swatches: std::array::from_fn(|_| cx.focus_handle()),
             scroll,
             shortcuts_open: false,
+            show_shortcuts: Cell::new(false),
             about_open: false,
             synced_language: lang_idx,
             last_author: author_text,
@@ -611,6 +614,17 @@ impl Viewer {
             page.about_open = false;
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.scroll.scroll_to_bottom();
+            cx.notify();
+        }
+    }
+
+    /// Unfolds Keyboard Shortcuts on the open Settings page and brings it to the top.
+    pub(crate) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &mut self.controls.settings_page {
+            page.about_open = false;
+            page.shortcuts_open = true;
+            page.search.update(cx, |s, cx| s.clear(window, cx));
+            page.show_shortcuts.set(true);
             cx.notify();
         }
     }
@@ -1879,6 +1893,10 @@ impl Viewer {
                 palette,
                 scale,
             ));
+            // Each section is one child of the scrolled column.
+            if page.show_shortcuts.take() {
+                page.scroll.scroll_to_top_of_item(sections.len());
+            }
             sections.push(
                 div()
                     .id("settings-section-shortcuts")
