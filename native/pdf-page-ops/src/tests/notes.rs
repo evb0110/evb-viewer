@@ -207,6 +207,9 @@ fn saves_a_note_or_highlight_dragged_to_the_very_page_edge() {
         }]},
     }))
     .unwrap();
+    validate_text_notes(&mutations.notes).unwrap();
+    validate_note_geometry_updates(&mutations.geometry_updates).unwrap();
+    validate_markup_mutation(mutations.markup.as_ref().unwrap()).unwrap();
     let saved = append_native_mutations_to_bytes(&bytes, &mutations, "D:20260831124500Z").unwrap();
     let saved = Document::load_mem(&saved.data).unwrap();
     let ends = saved
@@ -233,7 +236,7 @@ fn saves_a_note_or_highlight_dragged_to_the_very_page_edge() {
         }],
     });
     let outside: NativeMutationsFile = serde_json::from_value(outside).unwrap();
-    assert!(append_native_mutations_to_bytes(&bytes, &outside, "D:20260831124500Z").is_err());
+    assert!(validate_text_notes(&outside.notes).is_err());
 }
 
 #[test]
