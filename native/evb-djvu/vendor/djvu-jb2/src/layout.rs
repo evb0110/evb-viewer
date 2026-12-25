@@ -66,6 +66,18 @@ impl CoordContexts {
             svoff: NumContext::new(),
         }
     }
+
+    /// Record 9 resets the numbers only, so `offset_type` keeps its state.
+    pub(super) fn reset_numbers(&mut self) {
+        for ctx in [
+            &mut self.hoff,
+            &mut self.voff,
+            &mut self.shoff,
+            &mut self.svoff,
+        ] {
+            ctx.reset();
+        }
+    }
 }
 
 /// Running layout state for symbol positioning within a JB2 image.
