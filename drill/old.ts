@@ -260,8 +260,7 @@ async function updateTo(page: Page, wanted: RegExp | null, clickButton: RegExp |
         await page.waitForSelector('.settings-updates-actions', { timeout: 10_000 });
     }
     if (clickButton) {
-        await page.$eval('.settings-updates-actions', (e) => e.scrollIntoView({ block: 'center' }));
-        await clickFoundAsUser(
+        const clicked = clickFoundAsUser(
             page,
             (source) =>
                 [...document.querySelectorAll<HTMLElement>('.settings-updates-actions button')].find((b) =>
@@ -270,6 +269,25 @@ async function updateTo(page: Page, wanted: RegExp | null, clickButton: RegExp |
             clickButton.source,
             { description: `update button ${clickButton.source}`, timeoutMs: 15_000 },
         );
+        await clicked.catch(async (error: unknown) => {
+            await shot(page, 'button-out-of-reach');
+            const layout = await page.evaluate(() => {
+                const chain: string[] = [`window ${innerWidth}x${innerHeight}`];
+                for (let e = document.querySelector('.settings-updates-actions button'); e; e = e.parentElement) {
+                    const { left, top, width, height } = e.getBoundingClientRect();
+                    chain.push(
+                        `${e.className || e.tagName} ${[left, top, width, height].map(Math.round)} scroll ${e.scrollTop}/${e.scrollHeight}`,
+                    );
+                }
+                return chain.join('\n  ');
+            });
+            log(`FAIL the pointer cannot reach the update button: ${String(error).split('\n')[0]}\n  ${layout}`);
+            await page.evaluate((source: string) => {
+                const all = [...document.querySelectorAll<HTMLElement>('.settings-updates-actions button')];
+                all.find((b) => new RegExp(source, 'u').test(b.textContent ?? ''))?.focus();
+            }, clickButton.source);
+            await page.keyboard.press('Enter');
+        });
     }
     let last = '';
     const end = Date.now() + timeoutMs;

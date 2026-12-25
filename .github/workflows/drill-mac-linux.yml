@@ -11,7 +11,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: drill-mac-linux
+  group: drill-${{ contains(github.event.head_commit.message, '[mac]') && 'mac' || 'linux' }}
   cancel-in-progress: false
 
 jobs:
@@ -63,10 +63,66 @@ jobs:
           bash drill/mac.sh $MAC_SCENARIOS
       - name: Remove the redirect
         if: always()
-        run: sudo sed -i '' '/evb-viewer.com/d' /etc/hosts
+        run: |
+          sudo sed -i '' '/evb-viewer.com/d' /etc/hosts; sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder
+          rm -f "$HOME/fill"; df -m /System/Volumes/Data; sleep 5; cat /etc/hosts; du -sh "$RUNNER_TEMP/drill/out"
+      - id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        continue-on-error: true
+        with:
+          name: drill-mac
+          path: ${{ runner.temp }}/drill/out
+          retention-days: 14
+      - if: always() && steps.upload.outcome == 'failure'
+        run: |
+          sleep 45; scutil --dns | head -20
+      - if: always() && steps.upload.outcome == 'failure'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: drill-mac
+          path: ${{ runner.temp }}/drill/out
+          retention-days: 14
+
+  linux:
+    if: contains(github.event.head_commit.message, '[linux]')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: '26.13.0'
+          skip-install-scripts: 'true'
+      - name: Desktop parts
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq xvfb openbox dbus-x11 at-spi2-core python3-gi gir1.2-atspi-2.0 xdotool wmctrl x11-utils imagemagick mesa-vulkan-drivers libglib2.0-bin xdg-desktop-portal xdg-desktop-portal-gtk qpdf >/dev/null
+      - name: Fetch both versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . drill/run.env
+          D=$RUNNER_TEMP/drill; mkdir -p "$D/old" "$D/new" "$D/out"
+          gh release download v0.1.637 -R "$GITHUB_REPOSITORY" -D "$D/old" -p 'EVB-Viewer-0.1.637-amd64.deb'
+          gh run download "$NEW_RUN" -R "$GITHUB_REPOSITORY" -n stable-linux-x64-1 -D "$D/new"
+          sha256sum "$D"/old/* "$D"/new/* | tee "$D/out/packages.sha256"
+      - name: Drill
+        run: |
+          . drill/run.env
+          D=$RUNNER_TEMP/drill; export PATH="$(dirname "$(command -v node)"):/usr/bin:$PATH" DRILL_HOME=$HOME/drill-home OUT=$D/out
+          export OLD_DEB=$(echo "$D"/old/*.deb) NEW_DEB=$(echo "$D"/new/*.deb)
+          bash drill/linux.sh $LINUX_SCENARIOS
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: drill-mac
+          name: drill-linux
           path: ${{ runner.temp }}/drill/out
           retention-days: 14

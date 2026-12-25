@@ -17,9 +17,9 @@ start_old() {
   for _ in $(seq 160); do curl -s 127.0.0.1:9333/json/list | grep -q 'evb-viewer://' && return 0; sleep .25; done; say "FAIL 0.1.637 did not open a window"; screencapture -x "$S/no-window.png"; return 1; }
 old() { node --import tsx drill/old.ts "$1" "$S" "$DOCS" 2>&1 | tee -a "$S/old.txt"; return "${PIPESTATUS[0]}"; }
 ui() { "$OUT/../ui" "$(pid_of)" "$@" 2>&1 | tee -a "$S/ui.txt"; }
-snapshot() { rm -rf "$SNAP"; mkdir -p "$SNAP"; ditto "$SUPPORT/EVB Viewer" "$SNAP/profile"; ditto "$SUPPORT/evb-viewer-state" "$SNAP/store"; ditto "$DOCS" "$SNAP/docs"; }
+snapshot() { rm -rf "$SNAP"; mkdir -p "$SNAP"; node drill/facts.mjs save "$SNAP/facts.json" "$SUPPORT/EVB Viewer" "$SUPPORT/evb-viewer-state" "$DOCS"; cp -cRp "$SUPPORT/EVB Viewer" "$SNAP/profile"; cp -cRp "$SUPPORT/evb-viewer-state" "$SNAP/store"; cp -cRp "$DOCS" "$SNAP/docs"; }
 restore() { stop; rm -rf "$SUPPORT/EVB Viewer" "$SUPPORT/evb-viewer-state" "$DOCS" "$HOME/Library/Caches/com.evb.viewer.ShipIt" "$HOME/Library/Caches/evb-viewer-updater"
-  ditto "$SNAP/profile" "$SUPPORT/EVB Viewer"; ditto "$SNAP/store" "$SUPPORT/evb-viewer-state"; ditto "$SNAP/docs" "$DOCS"; install_old; ctl '{}'; }
+  cp -cRp "$SNAP/profile" "$SUPPORT/EVB Viewer"; cp -cRp "$SNAP/store" "$SUPPORT/evb-viewer-state"; cp -cRp "$SNAP/docs" "$DOCS"; node drill/facts.mjs rebind "$SNAP/facts.json" "$SUPPORT/evb-viewer-state"; install_old; ctl '{}'; }
 logs() { mkdir -p "$S/logs"; cp -R "$HOME/Library/Caches/com.evb.viewer.ShipIt/"*.{log,plist} "$S/logs/" 2>/dev/null; ditto "$SUPPORT/EVB Viewer/logs" "$S/logs/app" 2>/dev/null; ditto "$HOME/Library/Logs/EVB Viewer" "$S/logs/native" 2>/dev/null; cp "$HOME/Library/Logs/DiagnosticReports/"*[Ee][Vv][Bb]* "$S/logs/" 2>/dev/null; cp "$SUPPORT/EVB Viewer/update-health.json" "$S/logs/" 2>/dev/null; true; }
 scenario() { S=$OUT/$1; mkdir -p "$S"; say "== $1"; }
 wait_native() { for _ in $(seq "$1"); do [ "$(version)" = 0.1.638 ] && [ -n "$(pid_of)" ] && ! pgrep -x ShipIt >/dev/null && return 0; sleep .5; done; return 1; }
@@ -34,8 +34,9 @@ docs_same() { (cd "$SNAP/docs" && find . -type f -exec shasum -a 256 {} + | sort
 for what in "$@"; do case $what in
 build) scenario build; stop; rm -rf "$SUPPORT/EVB Viewer" "$SUPPORT/evb-viewer-state"; node --import tsx drill/fixtures.ts "$DOCS"; install_old; health
   start_old && { old build && say "profile built" || say "FAIL profile build"; }
-  for _ in 1; do sleep 3; done; pkill -9 -f "^$APP/"; sleep 1; snapshot; bash drill/evidence.sh before "$S" "$DOCS" ; logs;;
-update) scenario update; restore; codesign -d -r- "$APP" 2>&1 | tail -1 | tee -a "$S/identity.txt"; start_old; old look >/dev/null
+  sleep 3; pkill -9 -f "^$APP/"; sleep 1; snapshot; bash drill/evidence.sh before "$S" "$DOCS" ; logs;;
+update) scenario update; # in place: the profile exactly as the killed 0.1.637 left it
+  codesign -d -r- "$APP" 2>&1 | tail -1 | tee -a "$S/identity.txt"; start_old; old look >/dev/null
   old update-check && old update-download && old update-install || say "FAIL the updater of 0.1.637, see update/old.txt"
   if wait_native 180; then say "native 0.1.638 started by itself"; else say "FAIL native did not start by itself; installed $(version), running '$(pid_of)'"; screencapture -x "$S/no-native.png"; fi
   sleep 8; screencapture -x "$S/first-start.png"; health; xcrun stapler validate "$APP" 2>&1 | tail -1 | tee -a "$OUT/summary.txt"
