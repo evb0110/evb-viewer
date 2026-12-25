@@ -1468,6 +1468,12 @@ fn work_written_during_a_save_is_adopted_once() {
     assert_eq!(doc.drafts().unwrap(), Some(draft("typed on")));
     assert_eq!(doc.state().current.map(|current| current.id), None);
 
+    // The adopted file is the drafts now, and stays while later files go.
+    let (files, _) = doc.begin_meanwhile();
+    files.write(1, &draft("typed later")).unwrap();
+    files.remove(None).unwrap();
+    assert_eq!(doc.drafts().unwrap(), Some(draft("typed on")));
+
     // A Save that ends leaves its files to the next drafts, which end them, also if they cannot be removed.
     let (files, _) = doc.begin_meanwhile();
     files.write(1, &draft("older")).unwrap();

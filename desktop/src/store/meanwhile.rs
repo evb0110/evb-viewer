@@ -12,13 +12,16 @@ use std::{
 pub struct Meanwhile {
     dir: PathBuf,
     pub(super) number: u64,
+    /// The numbers that were over when this Save started. The manifest may name such a file as its drafts.
+    ended: u64,
 }
 
 impl Meanwhile {
-    pub(super) fn new(dir: &Path, number: u64) -> Self {
+    pub(super) fn new(dir: &Path, number: u64, ended: u64) -> Self {
         Self {
             dir: dir.to_owned(),
             number,
+            ended,
         }
     }
 
@@ -28,9 +31,12 @@ impl Meanwhile {
         fsio::write_atomic(&self.dir.join(name), &serde_json::to_vec(drafts)?)
     }
 
-    pub fn remove(&self) -> io::Result<()> {
+    /// Removes the files that are not over yet up to this number, but not those over the revision `keep`.
+    pub fn remove(&self, keep: Option<u64>) -> io::Result<()> {
         for name in fsio::list(&self.dir)? {
-            if parse(&name).is_some_and(|(number, _)| number <= self.number) {
+            if parse(&name).is_some_and(|(number, of)| {
+                (self.ended + 1..=self.number).contains(&number) && Some(of) != keep
+            }) {
                 fsio::remove(&self.dir.join(name))?;
             }
         }

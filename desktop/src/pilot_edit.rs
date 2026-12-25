@@ -3080,12 +3080,18 @@ impl SaveTicket {
             match ensure_directory(&mut slot, &document, &source, &revision) {
                 Ok(directory) => {
                     let (files, earlier) = directory.begin_meanwhile();
-                    during.begin(files.clone(), directory.id(), history_revision(directory));
-                    match &earlier {
-                        Some(_) => during.write_anew(),
-                        None => during.write(),
-                    }
-                    if let Some(Err(error)) = earlier.map(|earlier| earlier.remove()) {
+                    let revision = history_revision(directory);
+                    during.begin(files.clone(), directory.id(), revision);
+                    let removed = match earlier {
+                        // A full disk may leave the earlier file as the only copy of the latest words.
+                        Some(earlier) if during.write_anew() => earlier.remove(None),
+                        Some(earlier) => earlier.remove(Some(revision)),
+                        None => {
+                            during.write();
+                            Ok(())
+                        }
+                    };
+                    if let Err(error) = removed {
                         log::warn!("Cannot remove what an earlier Save left: {error}");
                     }
                     let done = publish(
