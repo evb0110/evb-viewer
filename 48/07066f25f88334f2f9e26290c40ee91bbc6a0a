@@ -1,0 +1,9 @@
+desktop/src/viewport/controls.rs
+  ai_agent 3105-3107,3115-3155
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "4807066f25f88334f2f9e26290c40ee91bbc6a0a",
+  "prompts": {}
+}
