@@ -65,6 +65,8 @@ const CONTEXT: &str = "TextField";
 pub(crate) const FONT_SIZE: f32 = 20.0;
 pub(crate) const LINE_HEIGHT: f32 = 30.0;
 const VISIBLE_LINES: usize = 5;
+/// Forward, a step by words ends at the end of a word on macOS and at the start of the next one elsewhere.
+const WORD_STEP_ENDS_AT_END: bool = cfg!(target_os = "macos");
 
 fn freetext_fonts() -> Vec<Cow<'static, [u8]>> {
     vec![
@@ -1195,42 +1197,85 @@ impl Field {
             .unwrap_or(self.text.len())
     }
 
-    /// Where a step by words from `offset` ends: at the start of a word, but forward on macOS at
-    /// its end, as in the fields of each system. Hidden text shows no words and is one step.
+    /// The words of the text, without the spaces and signs between them.
+    fn words(&self) -> impl Iterator<Item = Range<usize>> {
+        self.text
+            .split_word_bound_indices()
+            .filter(|(_, word)| word.chars().any(char::is_alphanumeric))
+            .map(|(start, word)| start..start + word.len())
+    }
+
+    /// Where a deletion by words from `offset` ends. It follows the text, not the screen, as
+    /// Backspace and Delete do. Hidden text shows no words and is one step.
     fn word_step(&self, offset: usize, forward: bool) -> usize {
         let edge = if forward { self.text.len() } else { 0 };
         if self.mode == Mode::Password {
             return edge;
         }
-        let mut words = self
-            .text
-            .split_word_bound_indices()
-            .filter(|(_, word)| word.chars().any(char::is_alphanumeric))
-            .map(|(start, word)| {
-                if forward && cfg!(target_os = "macos") {
-                    start + word.len()
-                } else {
-                    start
-                }
-            });
         if forward {
-            words.find(|stop| *stop > offset)
+            self.words()
+                .map(|word| {
+                    if WORD_STEP_ENDS_AT_END {
+                        word.end
+                    } else {
+                        word.start
+                    }
+                })
+                .find(|stop| *stop > offset)
         } else {
-            words.take_while(|stop| *stop < offset).last()
+            self.words()
+                .map(|word| word.start)
+                .take_while(|stop| *stop < offset)
+                .last()
         }
         .unwrap_or(edge)
     }
 
-    /// Moves by words to the side the arrow points to, which in a right-to-left line is backward
-    /// for the right arrow.
+    /// Moves by words to the side the arrow points to, as the plain arrow does: on screen, so that a
+    /// word of the other direction inside a line is crossed the way it is read there.
     fn by_word(&mut self, right: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(layout) = self.layout.clone() else {
             return;
         };
-        let rtl = layout.lines[layout.line_for(self.head, self.affinity)].rtl;
+        let (mut offset, mut affinity) = (self.head, self.affinity);
+        if self.mode == Mode::Password {
+            // Hidden text shows no words.
+            offset = if right { self.text.len() } else { 0 };
+        } else {
+            let words: Vec<_> = self.words().collect();
+            loop {
+                let next = layout.move_visually(offset, affinity, right);
+                if next == (offset, affinity) {
+                    break;
+                }
+                let crossed = offset.min(next.0)..offset.max(next.0);
+                (offset, affinity) = next;
+                let at_start = words.iter().any(|word| word.start == offset);
+                let stops = if self.text[crossed].contains('\n') {
+                    at_start && !WORD_STEP_ENDS_AT_END
+                } else if affinity == Affinity::Downstream {
+                    at_start
+                } else {
+                    // The caret went forward in the text, to the end of a cluster.
+                    let at_end = words.iter().any(|word| word.end == offset);
+                    // Where the line changes direction the next word's start is elsewhere.
+                    let turns = || {
+                        let (after, side) = layout.move_visually(offset, affinity, right);
+                        side == Affinity::Downstream && after < offset
+                    };
+                    if WORD_STEP_ENDS_AT_END {
+                        at_end
+                    } else {
+                        at_start || (at_end && turns())
+                    }
+                };
+                if stops {
+                    break;
+                }
+            }
+        }
         self.goal_x = None;
-        let offset = self.word_step(self.head, right != rtl);
-        self.set_caret(offset, Affinity::Downstream, extend, window, cx);
+        self.set_caret(offset, affinity, extend, window, cx);
     }
 
     fn delete_word(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -3528,6 +3573,41 @@ mod tests {
         assert_eq!(press("right", cx), (0, 0));
         press("delete", cx);
         assert_eq!(text(&field, cx), if mac { " עולם" } else { "עולם" });
+
+        // Hebrew words inside a left-to-right line. Bytes: "ab" 0..2, "שלום" 3..11, "עולם" 12..20,
+        // "cd" 21..23. On screen the second Hebrew word stands left of the first.
+        fill("ab שלום עולם cd", cx);
+        cx.simulate_keystrokes("home");
+        let right: &[usize] = if mac {
+            &[2, 12, 3, 23]
+        } else {
+            &[3, 12, 3, 21, 23]
+        };
+        for stop in right {
+            assert_eq!(press("right", cx).1, *stop, "right to {stop}");
+        }
+        let left: &[usize] = if mac {
+            &[21, 11, 20, 0]
+        } else {
+            &[21, 12, 20, 0]
+        };
+        for stop in left {
+            assert_eq!(press("left", cx).1, *stop, "left to {stop}");
+        }
+
+        // Shift keeps the start of the selection, also inside the other direction.
+        cx.simulate_keystrokes("home");
+        press("right", cx);
+        let anchor = right[0];
+        assert_eq!(press("shift-right", cx), (anchor, 12));
+        assert_eq!(press("shift-right", cx), (anchor, 3));
+
+        // A step crosses the end of a line.
+        fill("one\ntwo", cx);
+        cx.simulate_keystrokes("end");
+        assert_eq!(press("right", cx).1, if mac { 7 } else { 4 });
+        cx.simulate_keystrokes("home");
+        assert_eq!(press("left", cx).1, 0);
     }
 
     #[gpui::test]
