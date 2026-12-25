@@ -389,6 +389,40 @@ describe('ghaOffload route decisions', () => {
             }).action,
         ).toBe('wait');
     });
+
+    it('does not hold a Windows run back for busy macOS runners', () => {
+        const target = (name: string) =>
+            validateLaneRequest({ lane: 'desktop-build', target: name, suite: 'default', filter: '', runEmulator: false });
+        const concurrency = makeConcurrency({ activeTotalJobs: 12, activeMacosJobs: 8 });
+        const route = (name: string) =>
+            decideOffloadRoute({
+                request: target(name),
+                flags: { benchmark: false, visibleUi: false, privateData: false },
+                localHost: makeLocalHost({ admitHeavy: false, reasons: ['load'] }),
+                fleetPolicy: makeFleetPolicy(),
+                concurrency,
+            }).budgetOk;
+        expect(route('win-x64')).toBe(true);
+        expect(route('macos-arm64')).toBe(false);
+
+        const run = {
+            id: 7,
+            workflow_run_id: 7,
+            status: 'queued',
+            conclusion: null,
+            head_sha: SAMPLE_SHA,
+            html_url: `https://github.com/${CANONICAL_REPOSITORY}/actions/runs/7`,
+        };
+        const dispatch = (name: string) =>
+            dispatchOffloadWorkflow({
+                request: target(name),
+                gitState: { branch: 'topic', headSha: SAMPLE_SHA, remoteSha: SAMPLE_SHA },
+                concurrency,
+                runCommand: () => ({ status: 0, stdout: JSON.stringify(run), stderr: '' }),
+            });
+        expect(dispatch('win-x64').runId).toBe(7);
+        expect(() => dispatch('macos-arm64')).toThrow(/Refusing macOS/u);
+    });
 });
 
 describe('ghaOffload git verification, dispatch, and provenance-checked pull', () => {
