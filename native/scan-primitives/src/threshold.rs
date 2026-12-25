@@ -64,6 +64,11 @@ pub fn otsu_from_histogram(histogram: &[u64; 256]) -> u8 {
             first_best = threshold as u8;
             last_best = threshold as u8;
         } else if (score - best_score).abs() <= tolerance {
+            if threshold != u16::from(last_best) + 1 {
+                // A separate, equally good plateau: do not average through a
+                // worse threshold. Prefer keeping more dark pixels on ties.
+                first_best = threshold as u8;
+            }
             last_best = threshold as u8;
         }
     }
