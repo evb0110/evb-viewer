@@ -173,6 +173,80 @@ fn assistant_provider_notice_never_covers_input_or_send_at_minimum_window(
     });
 }
 
+/// The line about a running check lies over the top of the messages: the heading and the buttons of
+/// the start screen keep their place when it comes and goes, and it covers neither.
+#[gpui::test]
+fn a_provider_check_moves_nothing_on_the_assistant_start_screen(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::{
+        panel,
+        providers::{Driver, Instance},
+        runtime::{self, Assistant, Catalog},
+    };
+    use crate::shell::settings::PreferenceEdit;
+
+    let (root, handle, mut visual) = window_of("assistant-check", &["document.pdf"], cx);
+    visual.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    let provider = Instance {
+        id: "test-provider".into(),
+        driver: Driver::Codex,
+        display_name: "A provider with quite a long name for one line".into(),
+        accent_color: None,
+        enabled: true,
+        binary_path: None,
+        home_path: None,
+        shadow_home_path: None,
+        launch_args: None,
+        launch_args_secret: false,
+        launch_args_blob: false,
+        environment: vec![],
+        custom_models: vec![],
+        hidden_models: vec![],
+        customized: true,
+    };
+    handle
+        .update(&mut visual, |workspace, window, cx| {
+            Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+            runtime::install_with(Some(root.clone()), true, vec![], cx);
+            let tab = workspace.agent_tabs().0.unwrap().clone();
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            panel::toggle(Some(tab), Some(viewer), window, cx);
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.instances = Some(vec![provider]);
+            assistant.selected = Some("test-provider".into());
+            assistant.instances_error = None;
+        })
+        .unwrap();
+    let mut look = |catalog: Catalog, shown: bool| {
+        visual.update(|window, cx| {
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.catalogs.insert("test-provider".into(), catalog);
+            if shown {
+                assistant
+                    .checking_delay
+                    .force_elapsed_for_test(crate::ui::motion::LOADING_REVEAL_DELAY);
+            }
+            cx.refresh_windows();
+            window.draw(cx).clear(cx);
+        });
+        let line = visual.debug_bounds("assistant-provider-checking");
+        assert_eq!(line.is_some(), shown);
+        let title = visual.debug_bounds("assistant-empty-title").expect("title");
+        let presets = visual.debug_bounds("assistant-presets").expect("presets");
+        if let Some(line) = line {
+            assert!(line.bottom() <= title.top(), "{line:?} covers {title:?}");
+        }
+        (title, presets)
+    };
+    let before = look(Catalog::Ready(Vec::new()), false);
+    assert_eq!(look(Catalog::Checking, true), before, "the check began");
+    assert_eq!(
+        look(Catalog::Ready(Vec::new()), false),
+        before,
+        "the check ended"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[gpui::test]
 fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppContext) {
     use crate::assistant::{
