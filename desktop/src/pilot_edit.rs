@@ -36,7 +36,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub mod combine;
@@ -693,6 +693,8 @@ pub struct SaveTicket {
     save_as_expected: Expected,
     pending: PendingSave,
     deletes: Vec<Removal>,
+    /// The saved pictures among them, which Undo can bring back.
+    pictures: Vec<SavedPicture>,
     written: Vec<Entity>,
     /// The metadata parts the working bytes lack (M18).
     metadata: serde_json::Map<String, Value>,
@@ -712,6 +714,13 @@ struct Removal {
     pdf_ref: Option<String>,
 }
 
+/// A picture only the file holds.
+struct SavedPicture {
+    id: String,
+    page: u32,
+    object: (u64, u64),
+}
+
 enum Outcome {
     Published(Vec<Binding>),
     Working(Vec<Binding>),
@@ -724,6 +733,8 @@ pub struct SaveDone {
     history_revision: Option<u64>,
     outcome: Outcome,
     result: Result<Saved, Error>,
+    /// The pixels of the deleted pictures, for Undo.
+    kept_pictures: Vec<(String, Arc<str>)>,
     /// What this save, or settling a prior interrupted publish, kept beside a destination, so the UI
     /// can persist and display kept-original notices (ED-24).
     pub kept_originals: Vec<KeptOriginal>,
@@ -2523,6 +2534,17 @@ impl PilotEdit {
             .iter()
             .cloned()
             .partition(|entity| entity.deleted);
+        let pictures = deleted
+            .iter()
+            .filter(|entity| entity.image_data.is_none())
+            .filter_map(|entity| {
+                Some(SavedPicture {
+                    id: entity.identity.id.clone(),
+                    page: entity.page_index + 1,
+                    object: kinds::saved_object(entity)?,
+                })
+            })
+            .collect();
         let deletes = deleted
             .into_iter()
             .map(|entity| Removal {
@@ -2545,6 +2567,7 @@ impl PilotEdit {
             save_as_expected,
             pending,
             deletes,
+            pictures,
             written,
             metadata,
             pages,
@@ -2573,6 +2596,9 @@ impl PilotEdit {
             .map_err(|error| Error::new("history", error))?;
         if let Some(revision) = done.history_revision {
             history.set_revision(revision);
+        }
+        if !matches!(done.outcome, Outcome::Unwritten) {
+            history.keep_pictures(done.kept_pictures);
         }
         match done.outcome {
             Outcome::Published(_) => self.unpublished = false,
@@ -2731,6 +2757,7 @@ impl SaveTicket {
             save_as_expected,
             pending,
             deletes,
+            pictures,
             written,
             metadata,
             pages,
@@ -2746,6 +2773,7 @@ impl SaveTicket {
                 history_revision: None,
                 outcome: Outcome::Published(Vec::new()),
                 result: Ok(saved()),
+                kept_pictures: Vec::new(),
                 kept_originals: Vec::new(),
             };
         }
@@ -2757,11 +2785,13 @@ impl SaveTicket {
                 history_revision: None,
                 outcome: Outcome::Unwritten,
                 result: Err(store_error(error)),
+                kept_pictures: Vec::new(),
                 kept_originals: Vec::new(),
             };
         }
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
+        let mut kept_pictures = Vec::new();
         let (outcome, result, kept_originals) =
             match ensure_directory(&mut slot, &document, &source, &revision) {
                 Ok(directory) => publish(
@@ -2770,6 +2800,7 @@ impl SaveTicket {
                     save_as.as_deref(),
                     save_as_expected,
                     &deletes,
+                    (&pictures, &mut kept_pictures),
                     &written,
                     &metadata,
                     &pages,
@@ -2800,9 +2831,67 @@ impl SaveTicket {
             history_revision,
             outcome,
             result,
+            kept_pictures,
             kept_originals,
         }
     }
+}
+
+/// The largest copy Undo keeps of a deleted picture. The file can still hold the picture itself.
+const MAX_KEPT_PIXELS: f64 = 8_000_000.;
+/// What one Save keeps of the pictures it deletes, in base64, and how long it reads them.
+const MAX_KEPT_PICTURES: usize = 256 * 1024 * 1024;
+const MAX_KEEPING: Duration = Duration::from_secs(10);
+
+/// Reads the pictures a Save is about to delete from `input`. One that cannot be read does not stop the
+/// Save: Undo restores it from its image object, and shows it after the next Save.
+fn keep_pictures(input: &Path, pictures: &[SavedPicture]) -> Vec<(String, Arc<str>)> {
+    if pictures.is_empty() {
+        return Vec::new();
+    }
+    let started = Instant::now();
+    let mut kept: Vec<(String, Arc<str>)> = Vec::new();
+    let read = |picture: &SavedPicture| -> Result<Arc<str>, Error> {
+        let pixels = crate::viewport::read_saved_picture(
+            input.to_owned(),
+            engine::file_revision(input)?,
+            picture.page,
+            picture.object,
+            MAX_KEPT_PIXELS,
+        )?;
+        let size = pixels.size(0);
+        let mut bytes = pixels.as_bytes(0).unwrap_or_default().to_vec();
+        for pixel in bytes.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        let mut png = Vec::new();
+        image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, bytes)
+            .ok_or_else(|| Error::new("image", "The picture has no pixels"))?
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .map_err(|error| Error::new("image", error))?;
+        Ok(base64::engine::general_purpose::STANDARD.encode(png).into())
+    };
+    for picture in pictures {
+        if started.elapsed() > MAX_KEEPING
+            || kept.iter().map(|(_, pixels)| pixels.len()).sum::<usize>() > MAX_KEPT_PICTURES
+        {
+            log::warn!(
+                "Undo keeps {} of {} deleted pictures",
+                kept.len(),
+                pictures.len()
+            );
+            break;
+        }
+        match read(picture) {
+            Ok(pixels) => kept.push((picture.id.clone(), pixels)),
+            Err(error) => log::warn!(
+                "deleted picture not kept: [{}] {}",
+                error.code,
+                error.message
+            ),
+        }
+    }
+    kept
 }
 
 /// Default minimum PDF byte size for automatic Save As lossless optimization
@@ -2906,6 +2995,7 @@ fn publish(
     save_as: Option<&Path>,
     save_as_expected: Expected,
     deletes: &[Removal],
+    (pictures, kept_pictures): (&[SavedPicture], &mut Vec<(String, Arc<str>)>),
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
@@ -2927,6 +3017,8 @@ fn publish(
     let state = document.state();
     let expected = state.current.as_ref().map(|current| current.id);
     let input = base.path.clone();
+    // Before the bytes lose them.
+    *kept_pictures = keep_pictures(&input, pictures);
     // After a refused publication the working revision already holds every edit: publish it as it is.
     let mut rebuilt = None;
     let output = if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
@@ -3122,8 +3214,57 @@ fn publish(
     }
 }
 
-/// The engine writes the frozen edits onto `input`; the result lives in the returned scratch.
+/// The engine writes the frozen edits onto `input`; the result lives in the returned scratch. A picture
+/// Undo brought back goes to its image object in the file, which an optimized or repaired file has lost:
+/// then its own copy is written.
 fn write(
+    input: &Path,
+    deletes: &[Removal],
+    written: &[Entity],
+    metadata: &serde_json::Map<String, Value>,
+    pages: &[PageBox],
+    slot: Option<&Slot>,
+) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
+    write_all(input, deletes, written, metadata, pages, slot).or_else(|error| {
+        let Some(copies) = with_own_pictures(written) else {
+            return Err(error);
+        };
+        write_all(input, deletes, &copies, metadata, pages, slot).map_err(|_| error)
+    })
+}
+
+/// `written` with every restored picture as a new one of its kept pixels; `None` without such a picture.
+fn with_own_pictures(written: &[Entity]) -> Option<Vec<Entity>> {
+    let restored = |entity: &Entity| {
+        entity.kind == Kind::PlacedImage
+            && entity.identity.pdf_ref.is_none()
+            && entity.image_data.is_some()
+            && kinds::saved_object(entity).is_some()
+    };
+    written.iter().any(restored).then(|| {
+        let copy = |entity: &Entity| {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(entity.image_data_base64()?)
+                .ok()?;
+            let mut copy = entity.clone();
+            copy.fields
+                .insert("image".into(), prepare_image(&bytes).ok()?.raster);
+            copy.detach_image_data();
+            Some(copy)
+        };
+        written
+            .iter()
+            .map(|entity| {
+                restored(entity)
+                    .then(|| copy(entity))
+                    .flatten()
+                    .unwrap_or_else(|| entity.clone())
+            })
+            .collect()
+    })
+}
+
+fn write_all(
     input: &Path,
     deletes: &[Removal],
     written: &[Entity],

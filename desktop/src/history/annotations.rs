@@ -283,6 +283,8 @@ pub struct AnnotationStore {
     next_frontier: u64,
     /// Identities of entities a replay removed, so a redo of a saved creation restores the saved object.
     removed: HashMap<String, PersistenceIdentity>,
+    /// The pixels, as a PNG in base64, of pictures whose deletion was saved: the file shows them no more.
+    kept_pictures: HashMap<String, Arc<str>>,
     retained: HashMap<String, u32>,
     read_whole_document: bool,
     read_revision: Option<String>,
@@ -855,12 +857,18 @@ impl AnnotationStore {
                 && live.persisted_revision >= 0
                 && live.identity.pdf_ref.is_none()
         });
+        let image_data = snapshot.image_data.clone().or_else(|| {
+            restored_after_saved_delete
+                .then(|| self.kept_pictures.get(snapshot.id()).cloned())
+                .flatten()
+        });
         Some(Entity {
             persisted_revision: if restored_after_saved_delete {
                 -1
             } else {
                 persisted.persisted_revision
             },
+            image_data,
             identity: rebase_identity(snapshot.identity.clone(), persisted.pdf_ref),
             ..snapshot
         })
@@ -873,6 +881,20 @@ impl AnnotationStore {
                 pdf_ref: live.identity.pdf_ref.clone(),
             }),
             None => self.removed.get(id).cloned(),
+        }
+    }
+
+    /// Takes the pixels of the pictures whose deletion a Save has just settled. Undo can already have
+    /// restored one while the Save ran.
+    pub fn keep_pictures(&mut self, pictures: Vec<(String, Arc<str>)>) {
+        for (id, pixels) in pictures {
+            let Some(entity) = self.entities.get_mut(&id) else {
+                continue;
+            };
+            if !entity.deleted && entity.identity.pdf_ref.is_none() && entity.image_data.is_none() {
+                entity.image_data = Some(pixels.clone());
+            }
+            self.kept_pictures.insert(id, pixels);
         }
     }
 
@@ -904,6 +926,7 @@ impl AnnotationStore {
             self.saved.remove(&id);
             self.working.remove(&id);
             self.removed.remove(&id);
+            self.kept_pictures.remove(&id);
         }
     }
 

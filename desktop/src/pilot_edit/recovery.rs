@@ -729,8 +729,9 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
                 && finite(fields.get("rotation")).is_some()
                 && image["byteLength"].as_u64().is_some_and(|n| n > 0)
                 && digest
-                // A new image is written from its own bytes; a saved one moves with its stored image.
-                && (raster || (stored && entity.identity.pdf_ref.is_some()))
+                // A new image is written from its own bytes; a saved one moves with its stored image, and
+                // returns with it after a saved deletion.
+                && (raster || stored)
         }
         Kind::Shape => {
             let bounds: Option<Rect> = fields

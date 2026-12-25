@@ -529,6 +529,11 @@ impl DocumentHistory {
         self.annotations.keep_saves_of(&current.annotations);
     }
 
+    /// The pixels of the pictures whose deletion a settled Save wrote, for Undo.
+    pub fn keep_pictures(&mut self, pictures: Vec<(String, Arc<str>)>) {
+        self.annotations.keep_pictures(pictures);
+    }
+
     /// S5: records what the store did with this Save. A frontier settles once.
     pub fn settle(&mut self, save: PendingSave, settled: Settled<'_>) -> Result<(), Error> {
         let token = save.frontier.token.clone();
