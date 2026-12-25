@@ -211,6 +211,8 @@ pub enum Outcome {
         /// The pages of a converted DjVu whose text the PDF does not hold in full.
         text_lost: Vec<u32>,
         dpi_clamped: Option<(u32, u32, u32)>,
+        /// Pages whose pictures hold more than the 8 bits per color they were saved with.
+        eight_bit_pages: Vec<u32>,
     },
     Cancelled,
     Warning(OutputNotice),
@@ -456,11 +458,16 @@ impl Export {
                     u32::try_from(limit["pageCount"].as_u64()?).ok()?,
                 ))
             });
+            let eight_bit_pages = match report.get("eightBitPages") {
+                None => Vec::new(),
+                Some(pages) => serde_json::from_value(pages.clone())
+                    .map_err(|_| Error::new("output", "Invalid list of 8-bit pages"))?,
+            };
             let parts =
                 format.parts(report, fs::metadata(&output.path)?.len(), &self.pages, djvu)?;
-            Ok((output, parts, text_lost, dpi_clamped))
+            Ok((output, parts, text_lost, dpi_clamped, eight_bit_pages))
         })();
-        let (output, parts, text_lost, dpi_clamped) = match prepared {
+        let (output, parts, text_lost, dpi_clamped, eight_bit_pages) = match prepared {
             Ok(result) => result,
             Err(error) if stop.stopped() || error.code == "cancelled" => return Outcome::Cancelled,
             Err(error) => return Outcome::Warning(self.failed(error, strings)),
@@ -472,6 +479,7 @@ impl Export {
                 paths,
                 text_lost,
                 dpi_clamped,
+                eight_bit_pages,
             },
             Err(publication::Failure::Failed(_)) if stop.stopped() => Outcome::Cancelled,
             Err(failure) => Outcome::Warning(failure.report(strings)),

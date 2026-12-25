@@ -2894,6 +2894,10 @@ export default {
         renderingTiff: 'TIFF-Seiten werden gerendert…',
         combiningTiff: 'TIFF-Seiten werden zusammengeführt…',
         loweredDpi: 'Seiten mit reduzierter Auflösung: {count} (höchste angeforderte: {requested} DPI, niedrigste verwendete: {used} DPI)',
+        eightBitPages: plural({
+            one: '{count} Seite wurde mit nur 8 Bit pro Farbe gespeichert: {pages}.',
+            other: '{count} Seiten wurden mit nur 8 Bit pro Farbe gespeichert: {pages}.',
+        }),
         tiffSplit: 'In {count} Dateien aufgeteilt, da eine klassische TIFF-Datei höchstens 4 GiB groß sein kann',
         statusDocx: 'DOCX wird exportiert...',
         savingBeforeExport: 'Vor dem Export wird gespeichert…',

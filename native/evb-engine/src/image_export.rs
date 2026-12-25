@@ -102,6 +102,10 @@ pub struct ExportReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     dpi_clamped: Option<ExportDpiLimit>,
+    // Pages saved with 8 bits per color although a picture on them has more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    eight_bit_pages: Option<Vec<u32>>,
 }
 
 impl ExportReport {

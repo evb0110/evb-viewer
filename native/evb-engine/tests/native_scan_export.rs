@@ -806,6 +806,197 @@ fn native_packed_gray_and_sixteen_bit_samples_are_not_downconverted() {
     }
 }
 
+/// Literal 9-bit codes; a clear code comes before the table would need a tenth bit.
+fn lzw(data: &[u8]) -> Vec<u8> {
+    let (mut out, mut held, mut bits) = (Vec::new(), 0u32, 0u32);
+    let mut code = |code: u32| {
+        held = (held << 9) | code;
+        bits += 9;
+        while bits >= 8 {
+            bits -= 8;
+            out.push((held >> bits) as u8);
+            held &= (1 << bits) - 1;
+        }
+    };
+    for run in data.chunks(200) {
+        code(256);
+        run.iter().for_each(|&byte| code(byte.into()));
+    }
+    code(257);
+    code(0);
+    out
+}
+fn hex(data: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = data
+        .iter()
+        .flat_map(|byte| format!("{byte:02x}").into_bytes())
+        .collect();
+    out.push(b'>');
+    out
+}
+
+/// Every lossless byte filter, alone or in a chain, keeps the stored samples.
+#[test]
+fn lzw_and_chained_filters_keep_sixteen_bit_samples() {
+    let dir = Scratch::new();
+    let (w, h, channels, dpi) = (61u32, 43u32, 3u8, 299.52);
+    let stride = w as usize * 6;
+    let pixels: Vec<u8> = (0..stride as u32 * h)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 23) as u8)
+        .collect();
+    // TIFF predictor 2: each sample is stored as its difference from the last pixel.
+    let mut differences = pixels.clone();
+    for row in differences.chunks_exact_mut(stride) {
+        for at in (6..stride).step_by(2).rev() {
+            let sample = |at: usize| u16::from_be_bytes([row[at], row[at + 1]]);
+            let difference = sample(at).wrapping_sub(sample(at - 6));
+            row[at..at + 2].copy_from_slice(&difference.to_be_bytes());
+        }
+    }
+    let run_lengths = |data: &[u8]| {
+        let mut out = Vec::new();
+        for run in data.chunks(128) {
+            out.push(run.len() as u8 - 1);
+            out.extend_from_slice(run);
+        }
+        out.push(128);
+        out
+    };
+    let predicted = format!("<< /Predictor 2 /Colors 3 /BitsPerComponent 16 /Columns {w} >>");
+    let cases = [
+        ("lzw", "/Filter /LZWDecode".to_owned(), lzw(&pixels)),
+        (
+            "lzw-predictor",
+            format!("/Filter /LZWDecode /DecodeParms {predicted}"),
+            lzw(&differences),
+        ),
+        (
+            "hex-lzw-predictor",
+            format!("/Filter [/ASCIIHexDecode /LZWDecode] /DecodeParms [null {predicted}]"),
+            hex(&lzw(&differences)),
+        ),
+        (
+            "hex-run-length",
+            "/Filter [/ASCIIHexDecode /RunLengthDecode]".to_owned(),
+            hex(&run_lengths(&pixels)),
+        ),
+    ];
+    for (name, extra, data) in cases {
+        let input = save(
+            &dir.0,
+            &format!("{name}.pdf"),
+            &scan_pdf(w, h, 16, channels, dpi, 0, "", "", "", &extra, &data, &[]),
+        );
+        let (out, report) = job(
+            &dir.0,
+            &format!("{name}-png"),
+            std::slice::from_ref(&input),
+            "image-export",
+            json!({"source":"pdf","format":"png","desktop":true}),
+        );
+        let (info, _, raw) = png(&out);
+        assert_eq!(
+            (info.width, info.height, info.bit_depth),
+            (w, h, png::BitDepth::Sixteen),
+            "{name}"
+        );
+        assert!(raw == pixels, "{name}");
+        assert!(report.get("eightBitPages").is_none(), "{name}: {report}");
+        let tif = export(&dir.0, &format!("{name}-tiff"), &input, "tiff");
+        let pages = frames(&tif);
+        assert_frame(&tif, &pages[0], w, h, 16, 3, dpi, |y, row| {
+            assert!(row == &pixels[y as usize * stride..][..stride], "{name}")
+        });
+    }
+}
+
+/// A picture codec behind a byte filter is read like the same codec alone.
+#[test]
+fn a_jpeg_scan_behind_a_byte_filter_keeps_its_samples() {
+    let dir = Scratch::new();
+    let (w, h) = (64u32, 48u32);
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 90)
+        .encode(
+            &gray(w, h, 3),
+            w as u16,
+            h as u16,
+            jpeg_encoder::ColorType::Luma,
+        )
+        .unwrap();
+    let mut results = Vec::new();
+    for (name, extra, data) in [
+        ("plain", "/Filter /DCTDecode", jpeg.clone()),
+        (
+            "chained",
+            "/Filter [/ASCIIHexDecode /DCTDecode]",
+            hex(&jpeg),
+        ),
+    ] {
+        let input = save(
+            &dir.0,
+            &format!("{name}.pdf"),
+            &scan_pdf(w, h, 8, 1, 300., 0, "", "", "", extra, &data, &[]),
+        );
+        let (info, _, raw) = png(&export(&dir.0, name, &input, "png"));
+        assert_eq!(info.color_type, png::ColorType::Grayscale, "{name}");
+        results.push(raw);
+    }
+    assert!(results[0] == results[1]);
+}
+
+/// Pictures the exact path cannot copy are drawn with 8 bits, and the report says where.
+#[test]
+fn deep_pages_that_are_drawn_are_named_in_the_report() {
+    let dir = Scratch::new();
+    let report = |name: &str, pdf: &[u8], format: &str| {
+        let input = save(&dir.0, &format!("{name}.pdf"), pdf);
+        job(
+            &dir.0,
+            &format!("{name}-{format}"),
+            &[input],
+            "image-export",
+            json!({"source":"pdf","format":format,"desktop":true}),
+        )
+        .1
+    };
+    let (w, h) = (40u32, 30u32);
+    let pixels = vec![0x5a; (w * h * 2) as usize];
+    let page = |bits: u8, after: &str, data: &[u8]| {
+        scan_pdf(w, h, bits, 1, 300., 0, "", "", after, "", data, &[])
+    };
+    // A line over the scan makes it a drawn page.
+    let line = "0 0 m 5 5 l S";
+    let jpx = |name: &str| {
+        fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../pdf-page-ops/tests/fixtures/scan-raster-jpx")
+                .join(name),
+        )
+        .unwrap()
+    };
+    for format in ["png", "tiff", "multipage-tiff"] {
+        for (name, pdf, named) in [
+            ("exact", page(16, "", &pixels), false),
+            ("line-16", page(16, line, &pixels), true),
+            ("line-8", page(8, line, &pixels[..(w * h) as usize]), false),
+            ("jpx-16", jpx("gray16.pdf"), true),
+            ("jpx-8", jpx("gray.pdf"), false),
+        ] {
+            let report = report(name, &pdf, format);
+            let wanted = named.then(|| json!([1]));
+            assert_eq!(
+                report.get("eightBitPages"),
+                wanted.as_ref(),
+                "{name} {format}: {report}"
+            );
+        }
+    }
+    // JPEG holds 8 bits for every page, so there is nothing to point out.
+    let jpeg = report("line-16", &page(16, line, &pixels), "jpeg");
+    assert!(jpeg.get("eightBitPages").is_none(), "{jpeg}");
+}
+
 /// The memory a job may use changes how fast it runs, never what it writes.
 #[test]
 fn a_tiny_memory_budget_keeps_every_sample_of_a_large_scan() {

@@ -2799,6 +2799,10 @@ export default {
         renderingTiff: 'Rendering TIFF pages…',
         combiningTiff: 'Combining TIFF pages…',
         loweredDpi: 'Pages at reduced resolution: {count} (highest requested {requested} DPI, lowest used {used} DPI)',
+        eightBitPages: plural({
+            one: '{count} page was saved with only 8 bits per color: {pages}.',
+            other: '{count} pages were saved with only 8 bits per color: {pages}.',
+        }),
         tiffSplit: 'Split into {count} files because a classic TIFF file is limited to 4 GiB',
         statusDocx: 'Exporting DOCX...',
         savingBeforeExport: 'Saving before export…',

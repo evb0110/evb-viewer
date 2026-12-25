@@ -4,7 +4,7 @@ use super::{
 };
 use evb_native_support::{job::Host, NativeError, NativeErrorCode};
 use evb_pdf_page_ops::{
-    export_page_is_mixed, job_source, page_export_dpi, page_slice, plan_exact_scan,
+    export_page_is_mixed, job_source, page_export_pictures, page_slice, plan_exact_scan,
     read_exact_scan, ExportPageCoverage, ExportPageDpi, ScanExport, ScanGrid,
 };
 use evb_pdf_reader::{
@@ -426,6 +426,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
     }
     let mut grids = std::collections::HashMap::new();
     let mut exact_scans = std::collections::HashMap::new();
+    let mut deep_pages = Vec::new();
     let exact_budget = evb_native_support::batch::decoded_batch_budget(host.memory_mb());
     let cancel_token = host.cancellation();
     let cancel = || -> Result<()> {
@@ -453,12 +454,11 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             .into_iter()
             .filter_map(|i| {
                 let page = pages[i];
-                let evidence = page_export_dpi(&mut session, page, geometry[&page].view)
-                    .ok()
-                    .flatten();
+                let pictures = page_export_pictures(&mut session, page, geometry[&page].view)
+                    .unwrap_or_default();
                 session.finish_request();
-                sampled.insert(page, evidence);
-                evidence.and_then(|e| e.source_dpi)
+                sampled.insert(page, pictures);
+                pictures.dpi.and_then(|e| e.source_dpi)
             })
             .max();
         let max_pixels = match options.format {
@@ -469,20 +469,26 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         };
         let mut clamped: Option<ExportDpiLimit> = None;
         for &page in &pages {
-            let evidence = sampled.remove(&page).unwrap_or_else(|| {
-                let evidence = page_export_dpi(&mut session, page, geometry[&page].view)
-                    .ok()
-                    .flatten();
+            let pictures = sampled.remove(&page).unwrap_or_else(|| {
+                let pictures = page_export_pictures(&mut session, page, geometry[&page].view)
+                    .unwrap_or_default();
                 session.finish_request();
-                evidence
+                pictures
             });
-            if matches!(
+            let evidence = pictures.dpi;
+            let lossless = matches!(
                 options.format,
                 ExportFormat::Png | ExportFormat::Tiff | ExportFormat::MultipageTiff
-            ) && !matches!(
-                evidence.map(|e| e.coverage),
-                Some(ExportPageCoverage::Mixed)
-            ) {
+            );
+            if lossless && pictures.deep_color {
+                deep_pages.push(page);
+            }
+            if lossless
+                && !matches!(
+                    evidence.map(|e| e.coverage),
+                    Some(ExportPageCoverage::Mixed)
+                )
+            {
                 cancel()?;
                 let plan = plan_exact_scan(&mut session, page, max_pixels)?;
                 session.finish_request();
@@ -541,6 +547,8 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         }
         (0, MAX_EDGE, max_pixels, Intent::Display, clamped)
     };
+    // Only the exact path writes more than 8 bits; every other page is drawn.
+    deep_pages.retain(|page| !exact_scans.contains_key(page));
     let mut report = export_encoded(host, options, &pages, |page| {
         if let Some(&plan) = exact_scans.get(&page) {
             let scan = read_exact_scan(&mut session, page, plan, max_pixels, &cancel)?;
@@ -558,6 +566,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
     })?;
     report.page_sizes = page_sizes;
     report.dpi_clamped = dpi_clamped;
+    report.eight_bit_pages = (!deep_pages.is_empty()).then_some(deep_pages);
     Ok(report)
 }
 
