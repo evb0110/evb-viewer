@@ -91,6 +91,43 @@ impl Original {
     }
 }
 
+/// What the file at a destination is to the version `baseline` names, after a time in which nobody watched it.
+#[derive(Debug, PartialEq)]
+pub enum Destination {
+    /// That version, under this fact.
+    Same(String),
+    /// Its size and time under other file numbers, and nothing is known of its bytes: too little to
+    /// replace the file on.
+    Unproven,
+    /// Another version. So is one whose size or time differs while nothing is known of the bytes.
+    Other,
+    Missing,
+}
+
+/// Judges the file at `path` by what was known of the baseline's bytes before: the content its witness
+/// carries, or `original`. Only `Same` allows naming the baseline anew. Reads the whole file where the
+/// metadata does not settle it.
+pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Result<Destination> {
+    let Some(fact) = witness::path_fact(path)? else {
+        return Ok(Destination::Missing);
+    };
+    if witness::same(Some(&fact), Some(baseline)) {
+        return Ok(Destination::Same(fact));
+    }
+    let Some(known) = Original::of_version(Some(baseline)).or(original) else {
+        return Ok(if witness::same_version(Some(&fact), Some(baseline)) {
+            Destination::Unproven
+        } else {
+            Destination::Other
+        });
+    };
+    // The bytes just read are those of `fact` only if nothing changed the file meanwhile.
+    if known.is_at(path) && witness::path_fact(path)?.as_deref() == Some(&*fact) {
+        return Ok(Destination::Same(fact));
+    }
+    Ok(Destination::Other)
+}
+
 /// Adds the content of the file at `destination` to the version the caller approved, while it is that
 /// version. The publish record then carries what a crash recovery needs to know the file by. An `approval`
 /// the file has left since, even with its size and time as they were, stays one that matches no file.

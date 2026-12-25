@@ -970,6 +970,15 @@ impl DocumentDirectory {
         self.baseline_copy().map(Original::Copy)
     }
 
+    /// What the destination holds now, after a time in which this directory was closed.
+    pub fn judge_destination(&self) -> io::Result<publication::Destination> {
+        let manifest = &self.manifest;
+        let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
+            return Ok(publication::Destination::Missing);
+        };
+        publication::judge(Path::new(path), baseline, self.original())
+    }
+
     fn is_destination(&self, path: &Path) -> bool {
         self.manifest
             .destination

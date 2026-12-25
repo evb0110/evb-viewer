@@ -1714,6 +1714,102 @@ fn a_start_without_a_copy_judges_the_file_by_its_content_and_pages() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// While the app was away a file with the same size and time took the place of the opened one. Only what the
+/// store knew before the crash can tell whether its bytes are the opened ones; what the next start reads
+/// proves nothing. Without that proof the old witness stays and Save does not replace the file.
+#[test]
+fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Known {
+        Nothing,
+        Content,
+        Copy,
+    }
+    let page = |index: u32| {
+        (index < 3).then_some(PageBox {
+            view_box: [0., 0., if index == 1 { 612. } else { 500. }, 792.],
+            rotation: 0,
+            user_unit: 1.,
+        })
+    };
+    for (known, same) in [
+        (Known::Nothing, true),
+        (Known::Nothing, false),
+        (Known::Content, true),
+        (Known::Content, false),
+        (Known::Copy, true),
+        (Known::Copy, false),
+    ] {
+        let case = format!("known: {known:?}, same bytes: {same}");
+        let root = tempfile::tempdir().unwrap();
+        let copy = if known == Known::Copy {
+            Copy::Background
+        } else {
+            Copy::Absent
+        };
+        let (source, store, edits) = with_stored_note(root.path(), copy);
+        if known == Known::Content {
+            crate::store::fsio::NO_CLONE.set(true);
+            edits
+                .document
+                .copied
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            edits.keep_copy_with(|_, _| false, page);
+            crate::store::fsio::NO_CLONE.set(false);
+        }
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+
+        let mut bytes = std::fs::read(&source).unwrap();
+        if !same {
+            bytes[10] ^= 1;
+        }
+        let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
+        let other = root.path().join("other.pdf");
+        std::fs::write(&other, &bytes).unwrap();
+        let file = File::options().write(true).open(&other).unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
+        std::fs::rename(&other, &source).unwrap();
+        let fact = store::witness::path_fact(&source).unwrap();
+
+        // The second start must not know more than the first one.
+        for start in 1..=2 {
+            let case = format!("{case}, start {start}");
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            let (edits, _) =
+                PilotEdit::recover(source.clone(), &store, directory, "tab", page).unwrap();
+            assert!(edits.dirty(), "{case}");
+            // As the session does once the document is open and edited.
+            edits.remember_content(u64::MAX);
+            edits.keep_copy_with(|_, _| true, page);
+            let proven = same && known != Known::Nothing;
+            assert_eq!(
+                edits.changed_since_crash(),
+                !proven && known != Known::Copy,
+                "{case}"
+            );
+            let mut slot = edits.document.directory.lock().unwrap();
+            let directory = slot.as_mut().unwrap();
+            let _ = edits.document.destination(directory);
+            let _ = edits.document.destination_by_content(directory);
+            assert_eq!(directory.snapshot().baseline == fact, proven, "{case}");
+            let expected = directory.state().current.map(|current| current.id);
+            if proven || expected.is_none() {
+                continue;
+            }
+            let saved = directory
+                .save(SaveOptions {
+                    expected,
+                    ..SaveOptions::default()
+                })
+                .unwrap();
+            assert!(matches!(saved, SaveResult::Conflict { .. }), "{case}");
+            assert_eq!(std::fs::read(&source).unwrap(), bytes, "{case}");
+        }
+    }
+}
+
 /// Another program replaces, rewrites or only touches the open PDF. Save never overwrites other bytes.
 /// Save As, Save, a page command and OCR apply to the pages that were opened, or say why they cannot. For
 /// a file with the same bytes nothing has changed.
