@@ -78,8 +78,63 @@ pub(super) fn place(page: &PageSize, paper: &Paper) -> Place {
     }
 }
 
+/// The resolution to draw pages at: the printer's own. Below 300 dpi small text is soft, and above
+/// 600 dpi paper shows no more, while the bitmap sent to the printer grows with the square.
+pub(super) fn resolution(paper: &Paper) -> u32 {
+    paper.dpi.0.max(paper.dpi.1).clamp(300., 600.) as u32
+}
+
+/// A page as Windows takes it: rows from the top, each filled up to four bytes, either one grey
+/// byte for each pixel or blue, green and red.
+pub(super) struct Bitmap {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) grey: bool,
+    pub(super) rows: Vec<u8>,
+}
+
+/// Most pages have no colour. Sent as grey they take a quarter of what 32 bit rows take, which
+/// counts in the print queue: Windows keeps the rows of every page there as they are.
+pub(super) fn bitmap(png: &[u8], turned: bool) -> Result<Bitmap, Error> {
+    let mut page = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map_err(|error| Error::new("protocol", error))?
+        .into_rgb8();
+    if turned {
+        page = turn(page);
+    }
+    let (width, height) = page.dimensions();
+    let pixels = page.into_raw();
+    let grey = pixels
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .all(|&[red, green, blue]| red == green && green == blue);
+    let line = width as usize * 3;
+    let bytes = width as usize * if grey { 1 } else { 3 };
+    let stride = bytes.next_multiple_of(4);
+    let mut rows = vec![0; stride * height as usize];
+    for (from, to) in pixels.chunks_exact(line).zip(rows.chunks_exact_mut(stride)) {
+        let from = from.as_chunks::<3>().0;
+        if grey {
+            for (&[level, ..], to) in from.iter().zip(to) {
+                *to = level;
+            }
+        } else {
+            for (&[red, green, blue], to) in from.iter().zip(to.as_chunks_mut::<3>().0) {
+                *to = [blue, green, red];
+            }
+        }
+    }
+    Ok(Bitmap {
+        width,
+        height,
+        grey,
+        rows,
+    })
+}
+
 /// Turns a page a quarter to the left.
-pub(super) fn turn(page: image::RgbaImage) -> image::RgbaImage {
+fn turn(page: image::RgbImage) -> image::RgbImage {
     image::imageops::rotate270(&page)
 }
 
@@ -92,6 +147,7 @@ pub(super) fn check(stop: &Stop) -> Result<(), Error> {
 
 pub(super) fn draw(
     sheets: u32,
+    dpi: u32,
     stop: &Stop,
     mut run: impl FnMut(&Scratch, Value) -> Result<Outcome, Error>,
     mut page: impl FnMut(&[u8], &PageSize) -> Result<(), Error>,
@@ -107,7 +163,7 @@ pub(super) fn draw(
                 "kind": "image-export",
                 "options": {
                     "source": "pdf", "format": "png", "desktop": true,
-                    "print": true, "pageNumbers": [number],
+                    "print": true, "printDpi": dpi, "pageNumbers": [number],
                 },
             }),
         )?;
@@ -212,7 +268,7 @@ mod tests {
     #[test]
     fn a_turned_page_has_its_top_at_the_left_edge() {
         // One row: the left pixel, then the right one.
-        let row = image::RgbaImage::from_raw(2, 1, vec![1, 1, 1, 255, 2, 2, 2, 255]).unwrap();
+        let row = image::RgbImage::from_raw(2, 1, vec![1, 1, 1, 2, 2, 2]).unwrap();
         let column = turn(row);
         assert_eq!(column.dimensions(), (1, 2));
         assert_eq!(
@@ -222,6 +278,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_page_is_drawn_at_the_resolution_of_the_printer_within_300_and_600() {
+        for (dpi, wish) in [
+            ((180., 180.), 300),
+            ((300., 300.), 300),
+            ((600., 600.), 600),
+            ((1200., 1200.), 600),
+            ((360., 180.), 360),
+            ((300., 600.), 600),
+        ] {
+            assert_eq!(resolution(&Paper { dpi, ..a4() }), wish, "{dpi:?}");
+        }
+    }
+
+    fn png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_raw(width, height, rgb.to_vec())
+            .unwrap()
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        png.into_inner()
+    }
+
+    #[test]
+    fn a_page_without_colour_is_sent_as_grey_and_any_other_as_blue_green_red() {
+        // Two rows of three pixels.
+        let grey = png(
+            3,
+            2,
+            &[0, 0, 0, 9, 9, 9, 255, 255, 255, 1, 1, 1, 2, 2, 2, 3, 3, 3],
+        );
+        let page = bitmap(&grey, false).unwrap();
+        assert!(page.grey);
+        assert_eq!((page.width, page.height), (3, 2));
+        assert_eq!(page.rows, [0, 9, 255, 0, 1, 2, 3, 0]);
+        // Turned to the left: the right column is the first row.
+        let page = bitmap(&grey, true).unwrap();
+        assert_eq!((page.width, page.height), (2, 3));
+        assert_eq!(page.rows, [255, 3, 0, 0, 9, 2, 0, 0, 0, 1, 0, 0]);
+        let page = bitmap(&png(1, 2, &[7, 7, 7, 10, 20, 30]), false).unwrap();
+        assert!(!page.grey);
+        assert_eq!(page.rows, [7, 7, 7, 0, 30, 20, 10, 0]);
+    }
+
     // Echo the requested sheet number as its content marker. A whole-book
     // request would exceed the engine's print budget on both fixtures.
     fn sheet(scratch: &Scratch, job: Value) -> Result<Outcome, Error> {
@@ -229,6 +329,7 @@ mod tests {
         let options = &job["options"];
         assert_eq!(options["print"], true);
         assert_eq!(options["format"], "png");
+        assert_eq!(options["printDpi"], 600);
         let [number]: [u32; 1] = serde_json::from_value(options["pageNumbers"].clone())
             .map_err(|_| Error::new("too-large", "expected one sheet"))?;
         let path = scratch.path().join("output");
@@ -246,7 +347,7 @@ mod tests {
     fn long_books_print_in_sheet_order() {
         for count in [21, 150] {
             let mut pages = Vec::new();
-            draw(count, &Stop::default(), sheet, |png, size| {
+            draw(count, 600, &Stop::default(), sheet, |png, size| {
                 assert_eq!((size.width_pts, size.height_pts), (595.28, 841.89));
                 pages.push(u32::from_be_bytes(png.try_into().unwrap()));
                 Ok(())
@@ -261,6 +362,7 @@ mod tests {
         let mut drawn = 0;
         let result = draw(
             21,
+            600,
             &Stop::default(),
             |scratch, job| {
                 if job["options"]["pageNumbers"] == json!([4]) {
@@ -283,6 +385,7 @@ mod tests {
         let mut rendered = 0;
         let result = draw(
             21,
+            600,
             &stop,
             |scratch, job| {
                 rendered += 1;
@@ -311,6 +414,7 @@ mod tests {
         ] {
             let result = draw(
                 1,
+                600,
                 &Stop::default(),
                 |scratch, job| {
                     let mut output = sheet(scratch, job)?;
