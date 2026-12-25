@@ -392,6 +392,35 @@ fn prepare(
     Ok(kept)
 }
 
+/// Whether the volume of `path` says it can swap two names. FAT32 since macOS 15 says no, but answers a swap
+/// with success and does a plain rename: the file at the destination is gone.
+#[cfg(target_vendor = "apple")]
+fn can_swap(path: &std::ffi::CStr) -> bool {
+    #[repr(C, packed(4))]
+    struct Answer {
+        length: u32,
+        volume: libc::vol_capabilities_attr_t,
+    }
+    // SAFETY: all-zero values are valid for both plain C structs.
+    let (mut asked, mut answer): (libc::attrlist, Answer) = unsafe { std::mem::zeroed() };
+    asked.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+    asked.volattr = libc::ATTR_VOL_INFO | libc::ATTR_VOL_CAPABILITIES;
+    // SAFETY: the path is NUL-terminated, and both pointers are valid for the sizes given.
+    let answered = unsafe {
+        libc::getattrlist(
+            path.as_ptr(),
+            std::ptr::from_mut(&mut asked).cast(),
+            std::ptr::from_mut(&mut answer).cast(),
+            size_of::<Answer>(),
+            0,
+        )
+    } == 0;
+    let volume = answer.volume;
+    let told = volume.valid[libc::VOL_CAPABILITIES_INTERFACES]
+        & volume.capabilities[libc::VOL_CAPABILITIES_INTERFACES];
+    answered && told & libc::VOL_CAP_INT_RENAME_SWAP != 0
+}
+
 /// Swaps two names in one step. False, with nothing moved, where the system has no such call or it failed.
 pub(crate) fn exchange(temp: &Path, destination: &Path) -> bool {
     let staged = witness::path_fact(temp).ok().flatten();
@@ -416,6 +445,10 @@ pub(crate) fn exchange(temp: &Path, destination: &Path) -> bool {
                 libc::RENAME_EXCHANGE,
             )
         };
+        #[cfg(target_vendor = "apple")]
+        if !can_swap(&to) {
+            return false;
+        }
         #[cfg(target_vendor = "apple")]
         // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
         let _ = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) };
