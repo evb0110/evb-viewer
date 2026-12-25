@@ -1,0 +1,23 @@
+desktop/src/store/manifest.rs
+  s_b2b50d4f26ba04::t_c33feb296e8d3f 14-16,261,265-268,273-274,276-278,292
+desktop/src/pilot_edit/protected_tests.rs
+  s_b2b50d4f26ba04::t_22163fc9d58dc5 7,131-220
+desktop/src/store/directory.rs
+  s_b2b50d4f26ba04::t_c33feb296e8d3f 399-405
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "89d35777c8d200a1f16af73f9bfba47cb5a2bb88",
+  "prompts": {},
+  "sessions": {
+    "s_b2b50d4f26ba04": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4c911bb5-c888-4466-9077-357cc9ae6b38",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
