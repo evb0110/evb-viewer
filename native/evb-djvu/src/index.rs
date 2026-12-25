@@ -327,7 +327,10 @@ impl Document {
         let outline = if let Some(doc) = &source {
             doc.bookmarks().to_vec()
         } else {
-            chunk(b"NAVM").map(outline).transpose()?.unwrap_or_default()
+            // The pages can be read without a table of contents, so a damaged one counts as none.
+            chunk(b"NAVM")
+                .and_then(|data| outline(data).ok())
+                .unwrap_or_default()
         };
         let mut shared_metadata = Vec::new();
         for c in &form.chunks {

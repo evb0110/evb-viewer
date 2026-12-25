@@ -456,6 +456,18 @@ fn bookmarks_open_the_web_addresses_they_had() {
 }
 
 #[test]
+fn a_damaged_table_of_contents_leaves_the_pages_of_an_indirect_book() {
+    let entry = b"\0\0\0\x05Title\0\0\x0d#low-dpi.djvu";
+    let sound = [&[0, 1], entry.as_slice()].concat();
+    let cut_off = &sound[..8];
+    let one_too_many = [&[0, 2], entry.as_slice()].concat();
+    for (tree, entries) in [(&sound[..], 1), (cut_off, 0), (&one_too_many[..], 0)] {
+        let book = evb_djvu::Document::open(&with_outline(tree)).unwrap();
+        assert_eq!((book.page_count, book.outline.len()), (2, entries));
+    }
+}
+
+#[test]
 fn rotated_compact_photo_keeps_upright_dimensions_and_ink() {
     let mut input = PHOTO.to_vec();
     let info = input.windows(4).position(|id| id == b"INFO").unwrap();

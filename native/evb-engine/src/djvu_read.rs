@@ -419,23 +419,23 @@ impl DjvuSource {
                         next_header[6],
                         next_header[7],
                     ]));
-                    if next_offset
+                    let end = next_offset
                         .saturating_add(CHUNK_HEADER_BYTES)
-                        .saturating_add(navm_len)
-                        > file_len
-                    {
-                        return Err("The DjVu NAVM chunk is truncated".into());
-                    }
-                    if navm_len > MAX_INDEX_BYTES {
+                        .saturating_add(navm_len);
+                    if end > file_len {
+                        // A damaged length. The pages can be read without the table of contents.
+                        None
+                    } else if navm_len > MAX_INDEX_BYTES {
                         return Err(format!(
                             "The DjVu NAVM chunk ({navm_len} bytes) exceeds the {MAX_INDEX_BYTES}-byte limit"
                         )
                         .into());
+                    } else {
+                        let padded = padded_chunk_len(navm_len)
+                            .ok_or("DjVu NAVM length overflow")?
+                            .min(file_len - next_offset);
+                        Some(read_exact_range(host, 0, next_offset, padded as usize)?)
                     }
-                    let padded = padded_chunk_len(navm_len)
-                        .ok_or("DjVu NAVM length overflow")?
-                        .min(file_len - next_offset);
-                    Some(read_exact_range(host, 0, next_offset, padded as usize)?)
                 } else {
                     None
                 }
@@ -1032,6 +1032,32 @@ mod tests {
             &|_, _| {},
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn a_book_opens_without_a_table_of_contents_longer_than_the_file() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let scratch =
+            std::env::temp_dir().join(format!("evb-djvu-contents-test-{}", std::process::id()));
+        fs::create_dir_all(&scratch).unwrap();
+        let mut book =
+            fs::read(root.join("tests/fixtures/djvu/sources/bookmark-component-ids.djvu")).unwrap();
+        let contents = book.windows(4).position(|name| name == b"NAVM").unwrap();
+        book[contents + 4..contents + 8].copy_from_slice(&0x00ff_ffff_u32.to_be_bytes());
+        let path = scratch.join("damaged.djvu");
+        fs::write(&path, book).unwrap();
+        let read = |op: &str| run_read(&[&path], &scratch, json!({ "task": { "op": op } }));
+
+        let sizes = read("page-sizes");
+        assert_eq!(sizes["type"], "result", "{sizes}");
+        let info = read("doc-info");
+        let info = &info["result"]["report"]["value"];
+        assert!(info["pageCount"].as_u64().unwrap() > 1, "{info}");
+        assert_eq!(info["hasOutline"], false);
+        let sizes = sizes["result"]["report"]["value"].as_array().unwrap();
+        assert_eq!(sizes.len() as u64, info["pageCount"].as_u64().unwrap());
+
+        fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]
