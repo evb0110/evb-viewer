@@ -3,7 +3,7 @@
 //! the UI thread to a size-bounded rotating log file when the process owns a
 //! profile. Diagnostic and test runs that claim no profile write no file.
 
-use crate::version::Identity;
+use crate::{store::fsio, version::Identity};
 use regex::Regex;
 use std::{
     fmt, fs,
@@ -880,7 +880,7 @@ fn run_writer(config: Config, rx: mpsc::Receiver<Command>, dropped: Arc<AtomicUs
 }
 
 fn open_log_lock(config: &Config) -> io::Result<fs::File> {
-    fs::OpenOptions::new()
+    fsio::private_file(&mut fs::OpenOptions::new())
         .create(true)
         .truncate(false)
         .read(true)
@@ -892,8 +892,16 @@ fn write_payload(config: &Config, payload: &str, last_prune: &mut Option<Instant
     if payload.is_empty() {
         return;
     }
-    if fs::create_dir_all(&config.dir).is_err() {
+    if fsio::private_dir(&config.dir).is_err() {
         return;
+    }
+    if last_prune.is_none() {
+        // Earlier versions made these files with the rights the folder above gave them.
+        for entry in fs::read_dir(&config.dir).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                fsio::keep_private(&entry.path());
+            }
+        }
     }
     let lock_file = open_log_lock(config).ok();
     if let Some(lock) = &lock_file {
@@ -908,7 +916,7 @@ fn write_payload(config: &Config, payload: &str, last_prune: &mut Option<Instant
         rotated = true;
     }
 
-    if let Ok(mut file) = fs::OpenOptions::new()
+    if let Ok(mut file) = fsio::private_file(&mut fs::OpenOptions::new())
         .create(true)
         .append(true)
         .open(&log_path)
@@ -1102,6 +1110,27 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn other_users_cannot_read_the_logs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::store::testing::scratch("app-log-private");
+        let config = Config::default_in(dir.clone());
+        let old = backup_path(&config.log_path(), 1);
+        fs::write(&old, "older\n").unwrap();
+        for (path, mode) in [(&dir, 0o755), (&old, 0o644)] {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        write_payload(&config, "line\n", &mut None);
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        for file in [&old, &config.log_path(), &config.lock_path()] {
+            assert_eq!(mode(file), 0o600, "{}", file.display());
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
