@@ -592,6 +592,33 @@ fn match_stable_font_smoothing() {
     unsafe { defaults.setVolatileDomain_forName(&arguments, domain) };
 }
 
+/// Keeps the computer awake while a long job runs, as Stable does. The supervisor starts off the UI
+/// thread, so it is awaited. The screen may still turn off.
+pub(crate) fn stay_awake_for_jobs(
+    ready: impl Future<Output = Option<crate::jobs::Supervisor>> + 'static,
+    cx: &App,
+) {
+    cx.spawn(async move |cx| {
+        let Some(supervisor) = ready.await else {
+            return;
+        };
+        let mut changes = supervisor.sleep_changes();
+        let mut inhibitor = None;
+        while changes.next().await.is_some() {
+            if supervisor.prevents_idle_sleep() {
+                // The task owns its result, including the guard. Dropping it cancels
+                // a late acquisition or releases its guard; no job waits on the OS.
+                inhibitor.get_or_insert_with(|| {
+                    cx.update(|cx| cx.prevent_idle_sleep(crate::version::product_name()))
+                });
+            } else {
+                inhibitor = None;
+            }
+        }
+    })
+    .detach();
+}
+
 pub fn run(
     mut options: Options,
     window_size: Option<(f32, f32)>,
@@ -686,6 +713,7 @@ pub fn run(
         }
         shutdown::install(cx);
         crate::default_app::install(!diagnostic, cx);
+        stay_awake_for_jobs(crate::jobs::when_started(), cx);
         // The first use sweeps what a session that crashed left in job scratch.
         if !diagnostic {
             cx.background_executor()
