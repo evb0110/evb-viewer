@@ -483,6 +483,57 @@
   FunctionEnd
 !macroend
 
+; What setup says itself, in every language electron-builder gives the setup.
+; It is inserted after the languages and $evbOwnName exist.
+; The uninstaller up to 0.1.637 deletes the files of the user in its folder. So the
+; message names a new run of setup first and Windows Settings only after a warning.
+!macro evbMessages
+  LangString evbOwnStays ${LANG_ENGLISH} "$evbOwnName is still installed for your account only. Close it and run this setup again. If it stays, move your own files out of its folder, then remove it in Windows Settings under Apps."
+  LangString evbOwnStays ${LANG_GERMAN} "$evbOwnName ist weiterhin nur für Ihr Konto installiert. Schließen Sie es und führen Sie dieses Setup erneut aus. Bleibt es bestehen, verschieben Sie Ihre eigenen Dateien aus seinem Ordner und entfernen Sie es dann in den Windows-Einstellungen unter „Apps“."
+  LangString evbOwnStays ${LANG_FRENCH} "$evbOwnName est toujours installé pour votre compte uniquement. Fermez-le et relancez ce programme d'installation. S'il reste présent, sortez vos propres fichiers de son dossier, puis supprimez-le dans les Paramètres Windows, sous Applications."
+  LangString evbOwnStays ${LANG_SPANISHINTERNATIONAL} "$evbOwnName sigue instalado solo para su cuenta. Ciérrelo y vuelva a ejecutar este instalador. Si sigue ahí, saque sus propios archivos de su carpeta y después quítelo en Configuración de Windows, en Aplicaciones."
+  LangString evbOwnStays ${LANG_SIMPCHINESE} "$evbOwnName 仍然只为您的帐户安装着。请关闭它，然后重新运行此安装程序。如果它仍然存在，请先将您自己的文件移出其文件夹，再在 Windows“设置”的“应用”中将其卸载。"
+  LangString evbOwnStays ${LANG_TRADCHINESE} "$evbOwnName 仍然只為您的帳戶安裝著。請關閉它，然後重新執行此安裝程式。如果它仍然存在，請先將您自己的檔案移出其資料夾，再到 Windows「設定」的「應用程式」中將其解除安裝。"
+  LangString evbOwnStays ${LANG_JAPANESE} "$evbOwnName は、お使いのアカウント専用としてまだインストールされています。終了してから、このセットアップをもう一度実行してください。それでも残る場合は、ご自分のファイルをそのフォルダーから移動した後、Windows の「設定」の「アプリ」から削除してください。"
+  LangString evbOwnStays ${LANG_KOREAN} "$evbOwnName이(가) 아직 사용자 계정에만 설치되어 있습니다. 프로그램을 닫고 이 설치 프로그램을 다시 실행하세요. 그래도 남아 있으면 해당 폴더에서 본인의 파일을 옮긴 다음 Windows 설정의 앱에서 제거하세요."
+  LangString evbOwnStays ${LANG_ITALIAN} "$evbOwnName è ancora installato solo per il tuo account. Chiudilo ed esegui di nuovo questa installazione. Se rimane, sposta i tuoi file fuori dalla sua cartella, poi rimuovilo nelle Impostazioni di Windows, in App."
+  LangString evbOwnStays ${LANG_DUTCH} "$evbOwnName is nog steeds alleen voor uw account geïnstalleerd. Sluit het en voer deze installatie opnieuw uit. Blijft het staan, verplaats dan uw eigen bestanden uit de map en verwijder het daarna in Windows Instellingen onder Apps."
+  LangString evbOwnStays ${LANG_DANISH} "$evbOwnName er stadig kun installeret for din konto. Luk det, og kør denne installation igen. Hvis det bliver liggende, skal du flytte dine egne filer ud af dets mappe og derefter fjerne det i Windows Indstillinger under Apps."
+  LangString evbOwnStays ${LANG_SWEDISH} "$evbOwnName är fortfarande installerat bara för ditt konto. Stäng det och kör den här installationen igen. Om det finns kvar flyttar du dina egna filer från dess mapp och tar sedan bort det i Windows Inställningar under Appar."
+  LangString evbOwnStays ${LANG_NORWEGIAN} "$evbOwnName er fortsatt installert bare for kontoen din. Lukk det og kjør denne installasjonen på nytt. Hvis det blir værende, flytter du dine egne filer ut av mappen og fjerner det deretter i Windows Innstillinger under Apper."
+  LangString evbOwnStays ${LANG_FINNISH} "$evbOwnName on edelleen asennettuna vain sinun tilillesi. Sulje se ja suorita tämä asennus uudelleen. Jos se jää jäljelle, siirrä omat tiedostosi pois sen kansiosta ja poista se sitten Windowsin asetusten kohdasta Sovellukset."
+  LangString evbOwnStays ${LANG_RUSSIAN} "$evbOwnName по-прежнему установлен только для вашей учётной записи. Закройте его и запустите эту программу установки ещё раз. Если он останется, переместите свои файлы из его папки, а затем удалите его в параметрах Windows в разделе «Приложения»."
+  LangString evbOwnStays ${LANG_PORTUGUESE} "$evbOwnName continua instalado apenas para a sua conta. Feche-o e execute este instalador novamente. Se permanecer, mova os seus próprios ficheiros para fora da pasta dele e depois remova-o nas Definições do Windows, em Aplicações."
+  LangString evbOwnStays ${LANG_PORTUGUESEBR} "$evbOwnName continua instalado apenas para a sua conta. Feche-o e execute este instalador novamente. Se ele permanecer, mova seus próprios arquivos para fora da pasta dele e depois remova-o nas Configurações do Windows, em Aplicativos."
+  LangString evbOwnStays ${LANG_POLISH} "$evbOwnName jest nadal zainstalowany tylko dla Twojego konta. Zamknij go i uruchom ten instalator ponownie. Jeśli pozostanie, przenieś własne pliki z jego folderu, a następnie usuń go w Ustawieniach systemu Windows w sekcji Aplikacje."
+  LangString evbOwnStays ${LANG_UKRAINIAN} "$evbOwnName досі встановлено лише для вашого облікового запису. Закрийте його та запустіть цю програму встановлення ще раз. Якщо він залишиться, перемістіть власні файли з його папки, а потім видаліть його в настройках Windows у розділі «Програми»."
+  LangString evbOwnStays ${LANG_CZECH} "$evbOwnName je stále nainstalován jen pro váš účet. Zavřete jej a spusťte tuto instalaci znovu. Pokud zůstane, přesuňte vlastní soubory z jeho složky a potom jej odeberte v Nastavení systému Windows v části Aplikace."
+  LangString evbOwnStays ${LANG_SLOVAK} "$evbOwnName je stále nainštalovaný iba pre váš účet. Zatvorte ho a spustite túto inštaláciu znova. Ak zostane, presuňte vlastné súbory z jeho priečinka a potom ho odstráňte v Nastaveniach systému Windows v časti Aplikácie."
+  LangString evbOwnStays ${LANG_HUNGARIAN} "A(z) $evbOwnName továbbra is telepítve van, csak az Ön fiókja számára. Zárja be, és futtassa újra ezt a telepítőt. Ha megmarad, helyezze át a saját fájljait a mappájából, majd távolítsa el a Windows Gépház Alkalmazások részében."
+  LangString evbOwnStays ${LANG_ARABIC} "لا يزال $evbOwnName مثبتًا لحسابك فقط. أغلقه ثم شغّل برنامج الإعداد هذا مرة أخرى. إذا بقي، فانقل ملفاتك الخاصة من مجلده، ثم أزله من إعدادات Windows ضمن التطبيقات."
+  LangString evbOwnStays ${LANG_TURKISH} "$evbOwnName hâlâ yalnızca sizin hesabınız için yüklü. Programı kapatın ve bu kurulumu yeniden çalıştırın. Yine de kalırsa kendi dosyalarınızı klasöründen taşıyın, ardından Windows Ayarları'nda Uygulamalar bölümünden kaldırın."
+  LangString evbOwnStays ${LANG_THAI} "$evbOwnName ยังคงติดตั้งไว้สำหรับบัญชีของคุณเท่านั้น ปิดโปรแกรมแล้วเรียกใช้ตัวติดตั้งนี้อีกครั้ง หากยังคงอยู่ ให้ย้ายไฟล์ของคุณออกจากโฟลเดอร์ของโปรแกรม แล้วลบออกในการตั้งค่า Windows ภายใต้ แอป"
+  LangString evbOwnStays ${LANG_VIETNAMESE} "$evbOwnName vẫn được cài đặt chỉ cho tài khoản của bạn. Hãy đóng ứng dụng và chạy lại trình cài đặt này. Nếu ứng dụng vẫn còn, hãy chuyển các tệp của bạn ra khỏi thư mục của ứng dụng, rồi gỡ bỏ ứng dụng trong Cài đặt Windows, mục Ứng dụng."
+!macroend
+
+; The last page of electron-builder with one more function. It takes its StartApp
+; along.
+!macro customFinishPage
+  Function StartApp
+    ${if} ${isUpdated}
+      StrCpy $1 "--updated"
+    ${else}
+      StrCpy $1 ""
+    ${endif}
+    ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"
+  FunctionEnd
+
+  !define MUI_FINISHPAGE_RUN
+  !define MUI_FINISHPAGE_RUN_FUNCTION "StartApp"
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW evbShowOwnVersion
+  !insertmacro MUI_PAGE_FINISH
+!macroend
+
 !macro customHeader
   Var evbFlushed
   Var evbClearFrom
@@ -501,6 +552,27 @@
     Var evbOldElsewhere
     Var evbUserFolder
     Var evbUser
+    Var evbOwnName
+    !insertmacro evbMessages
+
+    ; The version of the person at the computer should be gone after a setup for all
+    ; users. If it is not, the last page says so. A silent setup has no such page.
+    Function evbShowOwnVersion
+      ${if} $evbUserFolder != ""
+        ReadRegStr $R0 HKU "$evbUser\${INSTALL_REGISTRY_KEY}" InstallLocation
+        ${if} $R0 != ""
+          ; The name in the list of Windows, with its version.
+          ReadRegStr $evbOwnName HKU "$evbUser\${UNINSTALL_REGISTRY_KEY}" DisplayName
+          ${if} $evbOwnName == ""
+            StrCpy $evbOwnName "${PRODUCT_NAME}"
+          ${endIf}
+          ; Below the checkbox, which ends at 100u.
+          ${NSD_CreateLabel} 120u 110u 195u 80u "$(evbOwnStays)"
+          Pop $R0
+          SetCtlColors $R0 "${MUI_TEXTCOLOR}" "${MUI_BGCOLOR}"
+        ${endIf}
+      ${endIf}
+    FunctionEnd
 
     Function evbFlushFolder
       Exch $R0
