@@ -383,6 +383,13 @@ pub struct Tiles<I> {
     two_neighbour_ahead: bool,
     /// The planned view was whole in the last painted frame.
     shown: bool,
+    /// When the view on screen was replaced by one not drawn yet.
+    asked: Option<Instant>,
+    /// How long the last such view took to come. Not known before the second one.
+    took: Duration,
+    /// Show a picture only once the GPU has all of it. Set while a zoom goes on, when
+    /// another picture is on screen and a late frame would be seen.
+    pub warm_first: bool,
     frame: u64,
     pub counts: Counts,
 }
@@ -406,6 +413,9 @@ impl<I> Default for Tiles<I> {
             base_failures: Default::default(),
             two_neighbour_ahead: false,
             shown: false,
+            asked: None,
+            took: Duration::ZERO,
+            warm_first: false,
             frame: 1,
             counts: Counts::default(),
         }
@@ -771,7 +781,11 @@ impl<I> Tiles<I> {
             );
         }
         let viewport_plan = wanted.clone();
-        self.shown &= self.plan[..self.viewport_plan_len] == wanted;
+        let shown = self.shown && self.plan[..self.viewport_plan_len] == wanted;
+        if self.shown && !shown {
+            self.asked = Some(Instant::now());
+        }
+        self.shown = shown;
         self.viewport_plan_len = wanted.len();
         let mut plan = wanted;
         plan.extend(rail_visible);
@@ -1878,7 +1892,62 @@ impl<I> Tiles<I> {
 
     /// Whether the whole view can be painted sharp, whatever the page list still lacks.
     pub fn viewport_ready(&self) -> bool {
-        self.all_ready(&self.plan[..self.viewport_plan_len])
+        self.whole(&self.plan[..self.viewport_plan_len])
+    }
+
+    /// `all_ready`, and while `warm_first` also on the GPU.
+    fn whole<'a>(&self, keys: impl IntoIterator<Item = &'a TileKey> + Clone) -> bool {
+        self.all_ready(keys.clone())
+            && !(self.warm_first && keys.into_iter().any(|key| self.cold(key)))
+    }
+
+    /// A planned tile of the view that the GPU has not got yet.
+    fn cold(&self, key: &TileKey) -> bool {
+        self.entries.get(key).is_some_and(|entry| {
+            matches!(entry.state, State::UploadPending(_)) && entry.lease.gpu() == 0
+        }) && self.plan[..self.viewport_plan_len].contains(key)
+    }
+
+    /// The arrived pictures of the planned view that were not painted yet, and whether
+    /// the GPU has them.
+    pub fn unpainted(&self) -> impl Iterator<Item = (&TileKey, &I, bool)> {
+        self.plan[..self.viewport_plan_len]
+            .iter()
+            .filter_map(|key| {
+                let entry = self.entries.get(key)?;
+                let State::UploadPending(image) = &entry.state else {
+                    return None;
+                };
+                Some((key, image, entry.lease.gpu() > 0))
+            })
+    }
+
+    /// The GPU has this picture now, though nobody has seen it.
+    pub fn warmed(&mut self, key: &TileKey, ledger: &mut Ledger) {
+        if let Some(entry) = self.entries.get_mut(key)
+            && matches!(entry.state, State::UploadPending(_))
+            && entry.lease.gpu() == 0
+        {
+            ledger.charge_gpu(&mut entry.lease, key.bytes());
+        }
+    }
+
+    /// How long the engine and the GPU took for the view before.
+    pub fn viewport_took(&self) -> Duration {
+        self.took
+    }
+
+    #[cfg(test)]
+    pub fn set_viewport_took(&mut self, took: Duration) {
+        self.took = took;
+    }
+
+    /// The scale `page` is planned at in the view.
+    pub fn planned_scale(&self, page: u32) -> Option<f64> {
+        self.plan[..self.viewport_plan_len]
+            .iter()
+            .find(|key| key.page == page)
+            .map(|key| f64::from_bits(key.scale))
     }
 
     /// Whether the planned view has been on screen whole. A zoom under way asks for its
@@ -1891,7 +1960,7 @@ impl<I> Tiles<I> {
     /// plan has an image ready to paint (D33 complete reveal). Returns false
     /// when `plan` has no tiles for `probe` (for example during zoom grace).
     pub fn raster_complete(&self, probe: &TileKey) -> bool {
-        self.all_ready(
+        self.whole(
             self.plan[..self.viewport_plan_len]
                 .iter()
                 .filter(|key| key.same_raster(probe)),
@@ -1952,7 +2021,7 @@ impl<I> Tiles<I> {
         probe: &'a TileKey,
         page_keys: &'a [TileKey],
     ) -> PageReveal<'a, I> {
-        if self.all_ready(page_keys) {
+        if self.whole(page_keys) {
             let sharp = page_keys
                 .iter()
                 .filter_map(|key| self.image(key).map(|image| (key, image)))
@@ -2560,6 +2629,11 @@ impl<I> Tiles<I> {
     pub fn frame_painted(&mut self, ledger: &mut Ledger) -> Vec<I> {
         self.frame += 1;
         self.shown = self.viewport_ready();
+        if self.shown
+            && let Some(asked) = self.asked.take()
+        {
+            self.took = asked.elapsed();
+        }
         let frame = self.frame;
         let mut dropped = Vec::new();
         let mut index = 0;
@@ -3040,6 +3114,47 @@ mod tests {
         tiles.plan(size(1.2).collect(), &mut ledger);
         assert!(tiles.viewport_shown());
     }
+    #[test]
+    fn a_picture_waits_for_the_gpu_only_while_another_one_moves() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let size = |scale: f64| {
+            let raster = ((1000. * scale) as u32, 512);
+            [0, 512].map(|x| TileKey {
+                raster,
+                ..key(1, 1, scale, x)
+            })
+        };
+        let (old, new) = (size(1.0), size(1.3));
+        tiles.plan(old.to_vec(), &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        tiles.plan(new.to_vec(), &mut ledger);
+        for generation in [2, 3] {
+            let next = tiles.next_visible_request(generation, &ledger).unwrap();
+            tiles.delivered(generation, true, &mut ledger);
+            tiles.uploaded(&next, 7, &mut ledger);
+        }
+        let sharp = |tiles: &Tiles<u32>| {
+            matches!(tiles.reveal_page(&new[0], &new), PageReveal::Complete(_))
+        };
+        assert!(sharp(&tiles), "at rest it is shown as soon as it is whole");
+        tiles.warm_first = true;
+        assert!(!sharp(&tiles) && !tiles.viewport_ready());
+        tiles.warmed(&new[0], &mut ledger);
+        assert!(!sharp(&tiles), "half of it");
+        tiles.warmed(&new[1], &mut ledger);
+        assert!(sharp(&tiles) && tiles.viewport_ready());
+        assert!(tiles.unpainted().all(|(_, _, warm)| warm));
+
+        // Never shown, but the renderer holds it: it drains like a painted one.
+        let gpu = ledger.gpu();
+        assert!(tiles.retire(&new[0], &mut ledger).is_none());
+        assert_eq!(ledger.gpu(), gpu);
+        assert!(tiles.frame_painted(&mut ledger).is_empty());
+        assert_eq!(tiles.frame_painted(&mut ledger), [7]);
+        assert_eq!(ledger.gpu(), gpu - new[0].bytes());
+    }
+
     #[test]
     fn a_page_entering_during_a_zoom_is_shown_only_when_its_picture_covers_it() {
         let mut ledger = ledger();
