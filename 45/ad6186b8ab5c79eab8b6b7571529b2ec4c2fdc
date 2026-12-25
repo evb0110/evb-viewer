@@ -1,0 +1,53 @@
+packages/i18n-app/messages/de.ts
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 476,907-908,1307,1309
+packages/i18n-app/messages/fr.ts
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 468,901-902,1303,1305
+packages/i18n-app/messages/ru.ts
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 337-338,738,740,1217
+packages/i18n-app/messages/nl.ts
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 472,899-900,1300,1302
+packages/i18n-app/messages/en.ts
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 329-330,725,727,1195
+desktop/src/selection/layer.rs
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 381-387
+desktop/src/ocr/session.rs
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 97
+packages/i18n-app/messages/es.ts
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 468,896-897,1296,1298
+desktop/src/viewport/scan/mod.rs
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 962,988,1003,1645-1651,1664,1668-1682,1687,1719-1736,1869-1873,1881-1883,2039,4476-4535,4565-4573,4575-4585,4593-4601
+  ai_agent 4545-4546
+packages/i18n-app/messages/pt.ts
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 472,904-905,1303,1305
+desktop/src/workspace/document_scan.rs
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 279-281,285
+packages/i18n-app/messages/ptBr.ts
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 472,903-904,1302,1304
+desktop/src/ocr/chooser.rs
+  s_8a3809da10e7ee::t_994b24acb79bfc 314-315,323
+  ai_agent 494-510
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 309-313,316-322,324-328
+desktop/src/scan/review.rs
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 271-272
+desktop/src/viewport/controls/ocr.rs
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 1300-1309,1630-1634
+  ai_agent 2253-2272
+packages/i18n-app/messages/it.ts
+  s_8a3809da10e7ee::t_b1821eb7ddb8c0 471,900-901,1299,1301
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "45ad6186b8ab5c79eab8b6b7571529b2ec4c2fdc",
+  "prompts": {},
+  "sessions": {
+    "s_8a3809da10e7ee": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "718e8c04-2de8-41dc-a3bc-8ce2f3c52780",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
