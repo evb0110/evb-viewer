@@ -1,0 +1,9 @@
+desktop/src/store/tests/foreign.rs
+  ai_agent 1483-1516
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "18b1929ec498ae2df4f4f84df99f74fa3832370b",
+  "prompts": {}
+}
