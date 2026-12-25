@@ -246,7 +246,9 @@ public static class Client {
 
 $person = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 
+# Only from the new version: the old uninstaller deletes the files of the user.
 function Reset-Old {
+    Assert (Test-Path -LiteralPath (Join-Path $app 'evb-engine.exe')) 'the new version is not in place before the next step'
     Invoke-Setup (Join-Path $app 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$app"
     Assert-UserFiles $app 'The removal before the next step'
     Remove-Item -LiteralPath $app -Recurse -Force
@@ -1429,11 +1431,14 @@ switch ($Part) {
             Assert ([Scanner]::Taken) 'no file of the new version was taken'
             Assert-Old "A setup that could not read $name at first"
             Write-Host "ok: the old version returns although $name was unknown"
+            # The uninstaller of the old version would delete the files of the user.
+            Invoke-Setup $Setup '--updated /S /currentuser'
+            Assert-Installed $app "The setup after an unknown $name"
+            Assert-UserFiles $app "The setup after an unknown $name"
         }
 
         # A cut between the two moves: no app is in its place, and somebody has opened the
         # native one in the folder set aside. It is not moved under the open app.
-        Invoke-Setup $Setup '--updated /S /currentuser'
         Stop-Setup '--updated /S /currentuser' $app 'old'
         $aside = Value "HKCU:\$record" Aside
         $known = Value "HKCU:\$record" OldApp
