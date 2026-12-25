@@ -42,6 +42,8 @@ const BOOKMARK_DRAG_EDGE_ZONE: f32 = 40.0;
 const BOOKMARK_AUTO_SCROLL_MAX_STEP: f32 = 20.0;
 const BOOKMARK_AUTO_SCROLL_INTERVAL: Duration = Duration::from_millis(16);
 const BOOKMARK_AUTO_EXPAND_DELAY: Duration = Duration::from_millis(550);
+/// The longest time the platforms allow between the two clicks of a double-click by default.
+const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
 const BOOKMARK_ACTION_TOOLTIP_DELAY: Duration = Duration::from_millis(800);
 use crate::history::metadata::MAX_BOOKMARK_DEPTH;
 
@@ -300,6 +302,15 @@ pub(super) struct BookmarkMenuState {
     pub editable: bool,
 }
 
+/// The branches that were open for the page a click left. They stay open while a second click can
+/// follow and while a rename is open, so the rows do not move away from under the pointer.
+struct HeldBranches {
+    open: BTreeSet<Path>,
+    /// No second click can follow any more.
+    over: bool,
+    _timer: Task<()>,
+}
+
 /// The panel's own state, kept with the tab's sidebar.
 pub(super) struct Outline {
     selection: Selection,
@@ -323,6 +334,7 @@ pub(super) struct Outline {
     /// marker until the page changes (Stable's `activeItemId`), without opening or closing
     /// any branch.
     marked: Option<(usize, Path)>,
+    held: Option<HeldBranches>,
     /// The `(document_id, edits_generation)` produced by this panel's own `edit_outline`, so
     /// external edits (Undo/Redo, linked view, agent) can be distinguished from local ones.
     local_source_key: Option<(u64, u64)>,
@@ -363,6 +375,7 @@ impl Default for Outline {
             edit_mode: false,
             active: None,
             marked: None,
+            held: None,
             local_source_key: None,
             row_height: 0.,
             drag: None,
@@ -1448,6 +1461,9 @@ impl Viewer {
         }
 
         outline.marked.take_if(|(on, _)| *on != page);
+        if outline.rename.is_none() {
+            outline.held.take_if(|held| held.over);
+        }
         let cache = outline.cache.as_mut()?;
         let active_paths = cache
             .page_index
@@ -1458,6 +1474,9 @@ impl Viewer {
             current.extend(active_paths.intersection(&cache.parents).cloned());
             if let Some(rename) = &outline.rename {
                 current.extend(ancestors(&rename.path));
+            }
+            if let Some(held) = &outline.held {
+                current.extend(held.open.intersection(&cache.parents).cloned());
             }
         }
         let shown_for = (outline.display, outline.expanded.clone(), current);
@@ -1887,8 +1906,33 @@ impl Viewer {
             outline.selection = Selection::single(Some(clicked.path.clone()));
             outline.marked = None;
         }
+        self.hold_branches(cx);
         self.go_to_bookmark(clicked, cx);
         cx.notify();
+    }
+
+    /// Keeps the rows in place until the second click of a double-click can no longer come.
+    fn hold_branches(&mut self, cx: &mut Context<Self>) {
+        let Some(outline) = self.outline() else {
+            return;
+        };
+        let Some(cache) = &outline.cache else {
+            return;
+        };
+        let (_, _, open) = &cache.shown_for;
+        outline.held = Some(HeldBranches {
+            open: open.clone(),
+            over: false,
+            _timer: cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(DOUBLE_CLICK_TIME).await;
+                let _ = this.update(cx, |viewer, cx| {
+                    if let Some(held) = viewer.outline().and_then(|outline| outline.held.as_mut()) {
+                        held.over = true;
+                        cx.notify();
+                    }
+                });
+            }),
+        });
     }
 
     /// The second click of a double-click renames the row in place. The first one already went to
@@ -4561,6 +4605,48 @@ mod tests {
             cx.simulate_keystrokes(key);
             assert_eq!(state(cx), (4, false, kept.into()), "{typed}");
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The first click leaves the page whose branch was open. The rows below that branch stay in
+    /// place for the second click and the field; then the branch closes.
+    #[gpui::test]
+    fn a_double_click_stays_on_its_bookmark_when_a_branch_above_closes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = outline_tab("bookmarks-double-click-shift", five(), cx);
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, _| {
+                    let rows = viewer.sync_outline().expect("outline").0.len();
+                    let rename = viewer.outline().expect("outline").rename.as_ref();
+                    (viewer.page, rows, rename.map(|rename| rename.path.clone()))
+                })
+            })
+        };
+        let wait = |cx: &mut gpui::VisualTestContext| {
+            cx.executor().advance_clock(DOUBLE_CLICK_TIME * 2);
+            cx.run_until_parked();
+        };
+        assert_eq!(state(cx), (1, 5, None), "A, A1, B, C, D");
+        // Without the hold the second click falls on the row below, C.
+        press_title(2, 2, cx);
+        assert_eq!(state(cx), (2, 5, Some(vec![1])));
+        wait(cx);
+        assert_eq!(state(cx).1, 5, "the field stays where it opened");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx), (2, 4, None));
+
+        click(&view, "A", Default::default(), cx);
+        press_title(4, 1, cx);
+        assert_eq!(state(cx), (4, 5, None));
+        wait(cx);
+        assert_eq!(
+            state(cx),
+            (4, 4, None),
+            "one click closes it a moment later"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
