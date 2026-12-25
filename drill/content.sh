@@ -1,5 +1,5 @@
 #!/bin/bash
-# What was saved into the drill PDFs, read by qpdf and not by either app. content.sh DOCS
+# What was saved into the drill PDFs, read by qpdf and not by either app. content.sh DOCS Needs qpdf 11 or later: run it on the docs.tar of the artifact, Ubuntu 22.04 has 10.
 cd "$1" || exit 1
 want() { # FILE EXPECTED(jq regex over all PDF strings and values)
   qpdf --check "$1" >/dev/null 2>&1; local ok=$?

@@ -61,6 +61,11 @@ while i < len(steps):
     elif s == 'key': subprocess.run(['xdotool', 'key', steps[i]], check=True); i += 1; time.sleep(1)
     elif s == 'type': subprocess.run(['xdotool', 'type', steps[i]], check=True); i += 1; time.sleep(.5)
     elif s == 'click': click(find(steps[i], steps[i + 1])); i += 2; time.sleep(1)
+    elif s == 'drag':
+        x1, y1, x2, y2 = map(int, steps[i:i + 4]); i += 4
+        subprocess.run(['xdotool', 'mousemove', str(x1), str(y1), 'sleep', '0.3', 'mousedown', '1'], check=True)
+        for k in range(1, 11): subprocess.run(['xdotool', 'mousemove', str(x1 + (x2 - x1) * k // 10), str(y1 + (y2 - y1) * k // 10), 'sleep', '0.03'], check=True)
+        subprocess.run(['xdotool', 'mouseup', '1'], check=True); time.sleep(1)
     elif s == 'shot': shot(steps[i]); i += 1
     elif s == 'tabs': print(json.dumps([n['name'] + (' *' if n['selected'] else '') for n in tabs()], ensure_ascii=False))
     elif s == 'hashes':

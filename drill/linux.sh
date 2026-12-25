@@ -32,7 +32,7 @@ print('settings kept' if not lost else f'FAIL settings differ {lost}')
 P
   logs;;
 save) scenario save; for t in edited comments open-comment Whiteboard labels opening bookmarks; do native tab $t key ctrl+s; done; native shot saved tabs | tee -a "$OUT/summary.txt"
-  cp "$DOCS/recent-one.pdf" "$DOCS/from files.pdf"; desk gio launch /usr/share/applications/evb-viewer.desktop "$DOCS/from files.pdf"; sleep 3; native tabs shot from-files | tee -a "$OUT/summary.txt"; say "processes: $(pgrep -xc evb-viewer)"; bash drill/content.sh "$DOCS" | tee -a "$OUT/summary.txt"; bash drill/evidence.sh saved "$S" "$DOCS"; logs;;
+  cp "$DOCS/recent-one.pdf" "$DOCS/from files.pdf"; desk gio launch /usr/share/applications/evb-viewer.desktop "$DOCS/from files.pdf"; sleep 3; native tabs shot from-files | tee -a "$OUT/summary.txt"; say "processes: $(pgrep -xc evb-viewer)"; bash drill/evidence.sh saved "$S" "$DOCS"; logs;;
 second) scenario second; stop; start_native; native tabs shot second | tee -a "$OUT/summary.txt"; logs;;
 back) scenario back; stop; install "$OLD_DEB"; health; start_old; old look | tee -a "$OUT/summary.txt"; bash drill/evidence.sh back "$S" "$DOCS"; logs; stop;;
 back-unsaved) scenario back-unsaved; restore; install "$NEW_DEB"; start_native; stop; install "$OLD_DEB"; health; start_old; old look | tee -a "$OUT/summary.txt"; docs_same; logs; stop;;

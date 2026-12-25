@@ -200,6 +200,37 @@ const parts: Record<string, (page: Page) => Promise<void>> = {
         await openAnnotationsTab(page);
         await done(page, 'open-comment-highlight');
     },
+    async structured(page) {
+        await open(page, 'structured.pdf');
+        await createTextMarkupWithPointer(page, 'Highlight', 0, 2);
+        await done(page, 'structured');
+    },
+    /** One draft that changes what the file already has: bookmarks, labels, opening page. */
+    async structuredChanged(page) {
+        await open(page, 'structured-back.pdf');
+        await createTextMarkupWithPointer(page, 'Highlight', 0, 2);
+        await openDocumentSidebarTab(page, 'Bookmarks');
+        await clickAsUser(page, '.document-bookmarks-toolbar__actions button');
+        await shot(page, 'bookmarks-editing');
+        await clickFoundAsUser(
+            page,
+            () => [...document.querySelectorAll<HTMLElement>('.document-bookmarks-toolbar__actions button')].at(-2),
+            null,
+            { description: 'add a bookmark at the top level' },
+        );
+        await page.waitForSelector('.pdf-bookmark-item-input', { visible: true });
+        await page.keyboard.type('Added in the draft');
+        await page.keyboard.press('Enter');
+        await openDocumentSidebarTab(page, 'Pages');
+        await clickAsUser(page, '.editor-pane.is-active .pdf-sidebar-pages-disclosure', { timeoutMs: 6000 });
+        await clickAsUser(page, '.editor-pane.is-active #page-label-prefix-input', { count: 3, timeoutMs: 6000 });
+        await page.keyboard.type('Z-');
+        await clickAsUser(page, '.editor-pane.is-active .pdf-sidebar-pages-primary-button', { timeoutMs: 6000 });
+        await clickAsUser(page, '.editor-pane.is-active #pdf-opening-page-input', { count: 3, timeoutMs: 6000 });
+        await page.keyboard.type('4');
+        await page.keyboard.press('Enter');
+        await done(page, 'structured-changed');
+    },
     settings,
     /** Last, after the language changed: the comment editor stays open when the app dies. */
     async openComment(page) {
@@ -208,6 +239,12 @@ const parts: Record<string, (page: Page) => Promise<void>> = {
         await done(page, 'open-comment');
     },
 };
+/** Saves the active document with the toolbar button: Ctrl+S belongs to the system menu, which driver keys do not reach. */
+async function save(page: Page) {
+    await clickToolbarButtonWhenEnabled(page, 'Save', 10_000);
+    await page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', { hidden: true, timeout: 20_000 });
+    await done(page, 'saved');
+}
 const byText = (page: Page, selector: string, text: string, exact = true) =>
     clickFoundAsUser(
         page,
@@ -346,10 +383,17 @@ assert.ok(page);
 await installPageEvaluationShims(page);
 try {
     if (step === 'build') {
-        for (const name of (process.env.DRILL_PARTS ?? Object.keys(parts).join()).split(',')) {
+        for (const name of (
+            process.env.DRILL_PARTS ??
+            Object.keys(parts)
+                .filter((name) => name !== 'structuredChanged')
+                .join()
+        ).split(',')) {
             await parts[name]!(page);
         }
         writeFileSync(join(out, 'tabs-before.json'), JSON.stringify(await tabs(page), null, 1));
+    } else if (step === 'save') {
+        await save(page);
     } else if (updateSteps[step]) {
         await updateSteps[step](page);
     } else {

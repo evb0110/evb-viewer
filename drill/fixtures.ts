@@ -2,7 +2,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
-import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import { PDFDocument, PDFHexString, PDFName, type PDFRef, rgb, StandardFonts } from 'pdf-lib';
 
 const dir = process.argv[2]!;
 mkdirSync(dir, { recursive: true });
@@ -68,3 +68,37 @@ for (const [i, n] of ['recent-one', 'recent-two', 'recent-three'].entries()) {
     await pdf(n, 2, i / 3);
 }
 png('new-document.png', 800, 1000);
+
+/** A document that already has nested bookmarks, own page labels and opening page 2 in the file. */
+async function structured(name: string) {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    for (let n = 1; n <= 6; n++) {
+        const page = doc.addPage([612, 792]);
+        ['Drill text', 'second line', 'third line'].forEach((label, i) =>
+            page.drawText(`${label} of ${name} page ${n}`, { x: 72, y: 700 - i * 40, size: 20, font }),
+        );
+    }
+    const pages = doc.getPages().map((p) => p.ref);
+    const { context } = doc;
+    const [root, part, chapter, section, end] = Array.from({ length: 5 }, () => context.nextRef()) as [
+        PDFRef,
+        PDFRef,
+        PDFRef,
+        PDFRef,
+        PDFRef,
+    ];
+    const item = (title: string, page: number, links: Record<string, PDFRef | number>) =>
+        context.obj({ Title: PDFHexString.fromText(title), Dest: [pages[page - 1]!, 'XYZ', null, null, null], ...links });
+    context.assign(root, context.obj({ Type: 'Outlines', First: part, Last: end, Count: 4 }));
+    context.assign(part, item('Part one', 1, { Parent: root, Next: end, First: chapter, Last: chapter, Count: 2 }));
+    context.assign(chapter, item('Chapter inside', 3, { Parent: part, First: section, Last: section, Count: 1 }));
+    context.assign(section, item('Section deep', 4, { Parent: chapter }));
+    context.assign(end, item('The end', 6, { Parent: root, Prev: part }));
+    doc.catalog.set(PDFName.of('Outlines'), root);
+    doc.catalog.set(PDFName.of('PageLabels'), context.obj({ Nums: [0, { S: 'r' }, 2, { S: 'D', P: PDFHexString.fromText('B-'), St: 5 }] }));
+    doc.catalog.set(PDFName.of('OpenAction'), context.obj([pages[1]!, 'Fit']));
+    writeFileSync(join(dir, `${name}.pdf`), await doc.save());
+}
+await structured('structured');
+await structured('structured-back');
