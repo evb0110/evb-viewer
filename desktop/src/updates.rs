@@ -198,6 +198,7 @@ impl Attempt {
 
     /// Asked before a step that cannot be taken back. After `true` there is no
     /// Cancel, after `false` the step must not happen.
+    #[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
     fn proceed(&self) -> bool {
         if self.live.strong_count() == 0 {
             return false;
