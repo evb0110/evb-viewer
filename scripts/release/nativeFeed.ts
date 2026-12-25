@@ -25,7 +25,7 @@ export async function verifyNativeFeed(target: INativeTarget, version: string, d
         path: v.literal(url),
         sha512: v.literal(sha512),
         files: v.strictTuple([v.strictObject({ url: v.literal(url), sha512: v.literal(sha512), size: v.literal(installer.length) })]),
-        ...(needsWindowsFloor ? { minimumSystemVersion: v.literal(windowsFloor) } : {}),
+        minimumSystemVersion: needsWindowsFloor ? v.literal(windowsFloor) : v.optional(v.undefined()),
         releaseDate: v.pipe(v.string(), v.isoTimestamp()),
     });
     v.parse(schema, parse(await readFile(join(directory, metadata), 'utf8')));
