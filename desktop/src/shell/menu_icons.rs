@@ -46,6 +46,12 @@ pub fn gpui_action(action: &dyn gpui::Action) -> &'static str {
         "ph:floppy-disk"
     } else if action.as_any().is::<super::commands::ShowLog>() {
         "ph:folder-open"
+    } else if action.as_any().is::<super::commands::Guide>() {
+        "ph:book-open"
+    } else if action.as_any().is::<super::commands::KeyboardShortcuts>() {
+        "ph:keyboard"
+    } else if action.as_any().is::<super::commands::ReportProblem>() {
+        "ph:warning-circle"
     } else {
         ""
     }
@@ -59,6 +65,7 @@ pub fn submenu(name: &str, strings: &Strings) -> Option<&'static str> {
         ("menu.pdfMaintenance", "ph:gauge"),
         ("menu.moveActiveTabToWindow", "ph:arrow-square-out"),
         ("menu.mergeWindowInto", "ph:browsers"),
+        ("menu.troubleshooting", "ph:wrench"),
     ]
     .into_iter()
     .find(|(key, _)| strings.text(key) == name)
@@ -191,8 +198,20 @@ mod tests {
         let minimize = gpui_action(&super::super::commands::Minimize);
         assert_eq!(minimize, "ph:minus");
         assert!(icons::svg(minimize).is_some());
+        for action in [
+            &super::super::commands::Guide as &dyn gpui::Action,
+            &super::super::commands::KeyboardShortcuts,
+            &super::super::commands::ReportProblem,
+        ] {
+            let name = gpui_action(action);
+            assert!(icons::svg(name).is_some(), "{} icon", action.name());
+        }
 
-        for key in ["menu.moveActiveTabToWindow", "menu.mergeWindowInto"] {
+        for key in [
+            "menu.moveActiveTabToWindow",
+            "menu.mergeWindowInto",
+            "menu.troubleshooting",
+        ] {
             let name = submenu(strings.text(key), &strings)
                 .unwrap_or_else(|| panic!("submenu {key} must have an icon"));
             assert!(

@@ -4727,6 +4727,61 @@ fn acknowledgements_opens_settings_at_about_beside_a_document(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
+fn help_opens_the_guide_the_report_form_and_the_shortcut_list(cx: &mut gpui::TestAppContext) {
+    use crate::shell::commands::{Guide, KeyboardShortcuts, ReportProblem};
+
+    cx.update(|cx| {
+        let options = test_session(cx);
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(700.)));
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+
+    for (index, url) in [
+        (0, "https://evb-viewer.com/docs".to_owned()),
+        (
+            1,
+            format!(
+                "https://evb-viewer.com/{}/docs",
+                crate::shell::catalog::LANGUAGES[1].0
+            ),
+        ),
+    ] {
+        view.update(|window, cx| {
+            cx.global_mut::<Settings>().active.strings = crate::shell::catalog::Strings::new(index);
+            window.dispatch_action(Box::new(Guide), cx);
+        });
+        view.run_until_parked();
+        assert_eq!(view.opened_url(), Some(url));
+    }
+    view.update(|window, cx| window.dispatch_action(Box::new(ReportProblem), cx));
+    view.run_until_parked();
+    assert_eq!(
+        view.opened_url().as_deref(),
+        Some("https://github.com/evb0110/evb-viewer/issues/new?template=bug_report.yml")
+    );
+
+    view.update(|window, cx| window.dispatch_action(Box::new(KeyboardShortcuts), cx));
+    for _ in 0..2 {
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let grid = view.debug_bounds("settings-grid").unwrap();
+    let heading = view
+        .debug_bounds("settings-shortcuts-disclosure-trigger")
+        .expect("Keyboard Shortcuts heading");
+    assert!(
+        heading.top() >= grid.top() && heading.top() < grid.top() + gpui::px(80.),
+        "{heading:?} starts {grid:?}"
+    );
+    assert!(view.debug_bounds("settings-shortcuts-content").is_some());
+}
+
+#[gpui::test]
 fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("app-menu-close-all");
     let page = crate::layout::PageBox {
@@ -4776,7 +4831,7 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
     };
 
     // Real pointer clicks on Help > Acknowledgements (and About on non-macOS),
-    // File > Settings, File > Combine Files, File > New Tab, Help > Task Manager,
+    // File > Settings, File > Combine Files, File > New Tab, Help > Keyboard Shortcuts,
     // plus View commands from an open PDF tab.
     let (start_tab, doc_tab) = handle
         .update(&mut view, |workspace, _, _| {
@@ -4831,7 +4886,11 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
     // 2. From PDF tab: test submenu items across File, View, Pages, Annotate, Scan & OCR, Help.
     let cases: &[(&str, usize, &str)] = &[
         ("Help > Acknowledgements", 1, "menu-row-Acknowledgements"),
-        ("Help > Task Manager", 1, "menu-row-Task Manager"),
+        (
+            "Help > Keyboard Shortcuts",
+            1,
+            "menu-row-Keyboard Shortcuts",
+        ),
     ];
     for &(label, ups, selector) in cases {
         handle

@@ -124,6 +124,7 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:palette" => include_bytes!("../../assets/phosphor/palette.svg"),
         "ph:text-b" => include_bytes!("../../assets/phosphor/text-b.svg"),
         "ph:text-italic" => include_bytes!("../../assets/phosphor/text-italic.svg"),
+        "ph:keyboard" => include_bytes!("../../assets/phosphor/keyboard.svg"),
         "ph:wrench" => include_bytes!("../../assets/phosphor/wrench.svg"),
         "ph:selection-all" => include_bytes!("../../assets/phosphor/selection-all.svg"),
         "ph:arrows-out" => include_bytes!("../../assets/phosphor/arrows-out.svg"),

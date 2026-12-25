@@ -1614,6 +1614,17 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(super) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(
+            Action::Reader(crate::shell::catalog::Command::Settings),
+            window,
+            cx,
+        );
+        if let Some(viewer) = self.active_viewer().cloned() {
+            viewer.update(cx, |viewer, cx| viewer.show_shortcuts(window, cx));
+        }
+    }
+
     fn run_guarded(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .active_viewer()
@@ -5446,6 +5457,9 @@ impl Render for WorkspaceWindow {
         }))
         .on_action(cx.listener(|_, _: &commands::Minimize, window, _| {
             window.minimize_window();
+        }))
+        .on_action(cx.listener(|_, _: &commands::ZoomWindow, window, _| {
+            window.zoom_window();
         }))
         .on_action(cx.listener(|w, action: &MoveTabToWindow, window, cx| {
             w.move_active_tab_to_window(action.window, window, cx);

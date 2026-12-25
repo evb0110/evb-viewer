@@ -883,6 +883,18 @@ pub fn show_about(cx: &mut App) {
     });
 }
 
+/// Opens Settings in the front window with the keyboard shortcuts unfolded.
+pub fn show_shortcuts(cx: &mut App) {
+    with_front_window(cx, |cx| {
+        if let Some(handle) = front(cx) {
+            let _ = handle.update(cx, |workspace, window, cx| {
+                activate_if_inactive(window);
+                workspace.show_shortcuts(window, cx);
+            });
+        }
+    });
+}
+
 /// Returns the target workspace window and its `(has_rested_document, has_other_notice_or_dialog)`
 /// state for evaluating the default-app offer toast.
 pub(crate) fn default_app_offer_target(cx: &mut App) -> Option<(WorkspaceHandle, bool, bool)> {

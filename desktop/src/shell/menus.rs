@@ -76,14 +76,11 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         }
         app_items.extend([
             MenuItem::separator(),
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::os_submenu(label("menu.services"), SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action(
-                format!("Hide {}", crate::version::product_name()),
-                commands::Hide,
-            ),
-            MenuItem::action("Hide Others", commands::HideOthers),
-            MenuItem::action("Show All", commands::ShowAll),
+            MenuItem::action(label("menu.hideApp"), commands::Hide),
+            MenuItem::action(label("menu.hideOthers"), commands::HideOthers),
+            MenuItem::action(label("menu.showAll"), commands::ShowAll),
             MenuItem::separator(),
             MenuItem::action(label("menu.quit"), commands::Quit),
         ]);
@@ -426,6 +423,11 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::action(label("menu.closeWindow"), commands::CloseWindow)
             .disabled(!ctx.has_window),
         MenuItem::separator(),
+        MenuItem::action(label("menu.nextTab"), commands::NextTab)
+            .disabled(!ctx.has_window || !enabled(Action::NextTab)),
+        MenuItem::action(label("menu.previousTab"), commands::PreviousTab)
+            .disabled(!ctx.has_window || !enabled(Action::PreviousTab)),
+        MenuItem::separator(),
         MenuItem::action(
             label("menu.moveActiveTabToNewWindow"),
             commands::MoveTabToNewWindow,
@@ -443,6 +445,11 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         ),
     ];
     if ctx.is_mac {
+        window_items.insert(
+            1,
+            MenuItem::action(label("menu.zoomWindow"), commands::ZoomWindow)
+                .disabled(!ctx.has_window),
+        );
         window_items.extend([
             MenuItem::separator(),
             MenuItem::action(label("menu.bringAllToFront"), commands::BringAllToFront)
@@ -451,24 +458,33 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     }
     menus.push(Menu::new(label("menu.window")).items(window_items));
 
-    // Help menu (`electron/menu.ts::getHelpMenu`).
-    let mut help_items = Vec::new();
-    if ctx.updates_supported {
+    // Help menu: help first, diagnostics together. macOS keeps About and
+    // Check for Updates in the application menu only.
+    let mut help_items = vec![
+        MenuItem::action(label("menu.guide"), commands::Guide),
+        MenuItem::action(label("settings.shortcuts"), commands::KeyboardShortcuts),
+        MenuItem::action(label("menu.reportProblem"), commands::ReportProblem),
+        MenuItem::separator(),
+        MenuItem::submenu(Menu::new(label("menu.troubleshooting")).items([
+            MenuItem::action(label("menu.taskManager"), commands::TaskManager),
+            MenuItem::action(label("menu.showLog"), commands::ShowLog),
+            MenuItem::action(label("menu.saveLog"), commands::SaveLog),
+        ])),
+        MenuItem::separator(),
+    ];
+    if ctx.updates_supported && !ctx.is_mac {
         help_items.push(MenuItem::action(
             label("menu.checkForUpdates"),
             commands::CheckForUpdates,
         ));
-        help_items.push(MenuItem::separator());
     }
-    help_items.extend([
-        MenuItem::action(label("menu.about"), commands::About),
-        MenuItem::separator(),
-        MenuItem::action(label("menu.acknowledgements"), commands::Acknowledgements),
-        MenuItem::separator(),
-        MenuItem::action(label("menu.taskManager"), commands::TaskManager),
-        MenuItem::action(label("menu.showLog"), commands::ShowLog),
-        MenuItem::action(label("menu.saveLog"), commands::SaveLog),
-    ]);
+    help_items.push(MenuItem::action(
+        label("menu.acknowledgements"),
+        commands::Acknowledgements,
+    ));
+    if !ctx.is_mac {
+        help_items.push(MenuItem::action(label("menu.about"), commands::About));
+    }
     menus.push(Menu::new(label("menu.help")).items(help_items));
 
     menus
@@ -1039,38 +1055,107 @@ mod tests {
         }
     }
 
+    /// The rows of a menu as a reader sees them; a submenu lists its own rows.
+    fn rows(items: &[MenuItem]) -> Vec<String> {
+        let mut rows = Vec::new();
+        for item in items {
+            match item {
+                MenuItem::Separator => rows.push("-".to_owned()),
+                MenuItem::Action { name, .. } => rows.push(name.to_string()),
+                MenuItem::SystemMenu(menu) => rows.push(menu.name.to_string()),
+                MenuItem::Submenu(menu) => {
+                    rows.push(format!("{} >", menu.name));
+                    rows.extend(self::rows(&menu.items));
+                    rows.push("<".to_owned());
+                }
+            }
+        }
+        rows
+    }
+
     #[test]
-    fn help_menu_places_show_log_next_to_task_manager_on_all_platforms_and_locales() {
+    fn help_starts_with_help_and_keeps_diagnostics_together() {
+        let help = |is_mac| {
+            let menus = build(pdf_context(is_mac), &Strings::default());
+            rows(&menus.last().expect("Help menu present").items)
+        };
+        let first = [
+            "EVB Viewer Guide",
+            "Keyboard Shortcuts",
+            "Report a Problem…",
+            "-",
+            "Troubleshooting >",
+            "Task Manager",
+            "Show Log",
+            "Save Log…",
+            "<",
+            "-",
+        ];
+        assert_eq!(
+            help(false),
+            [
+                &first[..],
+                &[
+                    "Check for Updates...",
+                    "Acknowledgements",
+                    "About EVB Viewer"
+                ]
+            ]
+            .concat()
+        );
+        // macOS has About and Check for Updates in the application menu.
+        assert_eq!(help(true), [&first[..], &["Acknowledgements"]].concat());
+    }
+
+    #[test]
+    fn help_and_macos_items_are_translated_in_every_language() {
+        let english = Strings::default();
         for (index, (code, _)) in super::super::catalog::LANGUAGES.iter().enumerate() {
             let strings = Strings::new(index);
-            assert_ne!(
-                strings.text("menu.showLog"),
-                "menu.showLog",
-                "missing menu.showLog in {code}"
-            );
-            for is_mac in [false, true] {
-                let menus = build(pdf_context(is_mac), &strings);
-                let help = menus
-                    .iter()
-                    .find(|m| m.name.as_ref() == strings.text("menu.help"))
-                    .expect("Help menu present");
-                let action_names: Vec<&str> = help
-                    .items
-                    .iter()
-                    .filter_map(|item| match item {
-                        MenuItem::Action { name, .. } => Some(name.as_ref()),
-                        _ => None,
-                    })
-                    .collect();
-                let tm = action_names
-                    .iter()
-                    .position(|name| *name == strings.text("menu.taskManager"))
-                    .expect("Task Manager in Help menu");
-                assert_eq!(
-                    action_names.get(tm + 1).copied(),
-                    Some(strings.text("menu.showLog")),
-                    "Show Log must follow Task Manager ({code}, is_mac={is_mac})"
+            let menus = build(pdf_context(true), &strings);
+            let app = rows(&menus[0].items);
+            let hide = strings.text("menu.hideApp");
+            assert!(hide.contains(crate::version::product_name()), "{code}");
+            assert!(app.contains(&hide.to_owned()), "{code}");
+            let mut shown = app;
+            shown.extend(menus.iter().flat_map(|menu| rows(&menu.items)));
+            for key in [
+                "menu.guide",
+                "menu.reportProblem",
+                "menu.hideApp",
+                "menu.hideOthers",
+                "menu.showAll",
+                "menu.nextTab",
+                "menu.previousTab",
+            ] {
+                assert!(
+                    shown.contains(&strings.text(key).to_owned()),
+                    "{code}: {key}"
                 );
+                if *code != "en" {
+                    assert_ne!(strings.text(key), english.text(key), "{code}: {key}");
+                }
+            }
+            assert!(shown.contains(&strings.text("menu.services").to_owned()));
+            assert!(shown.contains(&strings.text("menu.zoomWindow").to_owned()));
+        }
+    }
+
+    #[test]
+    fn window_menu_turns_tabs_only_when_there_is_another_one() {
+        let strings = Strings::default();
+        for (tabs, disabled) in [(1, true), (2, false)] {
+            let mut context = pdf_context(false);
+            context.focus.tabs = tabs;
+            let menus = build(context, &strings);
+            let mut actions = Vec::new();
+            collect_actions(&menus, &mut actions);
+            for action in [Action::NextTab, Action::PreviousTab] {
+                let row = actions
+                    .iter()
+                    .find(|(_, a, _)| Action::from_gpui_action(*a) == Some(action))
+                    .unwrap_or_else(|| panic!("{action:?} in the Window menu"));
+                assert_eq!(row.2, disabled, "{action:?} with {tabs} tabs");
             }
         }
     }
