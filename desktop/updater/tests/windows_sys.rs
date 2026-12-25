@@ -234,14 +234,14 @@ fn only_the_proxies_of_this_folder_are_ended_and_only_without_the_app() {
         let mut running = hold(&app, arguments);
         assert!(runs(&mut running));
         assert!(platform.app_runs(&app).unwrap(), "{arguments:?}");
-        platform.end_proxies(&app);
+        platform.end_proxies(&app, Duration::from_secs(5));
         assert!(runs(&mut running), "{arguments:?}");
         assert!(runs(&mut native) && runs(&mut electron), "{arguments:?}");
         drop(running.stdin.take());
         running.wait().unwrap();
     }
 
-    platform.end_proxies(&app);
+    platform.end_proxies(&app, Duration::from_secs(5));
     assert!(native.try_wait().unwrap().is_some());
     assert!(electron.try_wait().unwrap().is_some());
     assert!(!platform.is_locked(&app).unwrap());
@@ -274,8 +274,8 @@ impl Platform for Handing {
     fn app_runs(&self, app: &Path) -> std::io::Result<bool> {
         WindowsPlatform.app_runs(app)
     }
-    fn end_proxies(&self, app: &Path) {
-        WindowsPlatform.end_proxies(app);
+    fn end_proxies(&self, app: &Path, timeout: Duration) {
+        WindowsPlatform.end_proxies(app, timeout);
     }
     fn is_locked(&self, path: &Path) -> std::io::Result<bool> {
         WindowsPlatform.is_locked(path)
@@ -360,6 +360,27 @@ fn foreign_holder(file: &Path) -> Child {
     child
 }
 
+/// A committed handoff for the installation in `dir`.
+fn stage(dir: &Path) -> PathBuf {
+    let staging = dir.parent().unwrap().join("staging");
+    fs::create_dir(&staging).unwrap();
+    for dir in [dir, staging.as_path()] {
+        fs::write(dir.join(LAUNCHER_EXECUTABLE), b"this launcher").unwrap();
+    }
+    fs::write(dir.join("engine.dll"), b"engine").unwrap();
+    fs::write(staging.join("setup.exe"), b"setup").unwrap();
+    fs::write(
+        staging.join(HANDOFF_FILE),
+        serde_json::json!({
+            "schema": 1, "app_pid": 4242, "install_dir": dir,
+            "version": "0.1.700", "channel": "nightly",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    staging
+}
+
 #[test]
 fn the_old_app_comes_back_when_another_program_holds_a_file() {
     // A library, the launcher that is compared first, and a file that is taken
@@ -370,22 +391,7 @@ fn the_old_app_comes_back_when_another_program_holds_a_file() {
         ("engine.dll", true),
     ] {
         let install = installation();
-        let staging = install.dir.parent().unwrap().join("staging");
-        fs::create_dir(&staging).unwrap();
-        for dir in [&install.dir, &staging] {
-            fs::write(dir.join(LAUNCHER_EXECUTABLE), b"this launcher").unwrap();
-        }
-        fs::write(install.dir.join("engine.dll"), b"engine").unwrap();
-        fs::write(staging.join("setup.exe"), b"setup").unwrap();
-        fs::write(
-            staging.join(HANDOFF_FILE),
-            serde_json::json!({
-                "schema": 1, "app_pid": 4242, "install_dir": install.dir,
-                "version": "0.1.700", "channel": "nightly",
-            })
-            .to_string(),
-        )
-        .unwrap();
+        let staging = stage(&install.dir);
         let holder = std::rc::Rc::new(std::cell::RefCell::new(None));
         let taken = holder.clone();
         if !during_setup {
@@ -436,4 +442,77 @@ fn the_old_app_comes_back_when_another_program_holds_a_file() {
             }
         ));
     }
+}
+
+/// An assistant that starts its proxy again as soon as it ends.
+#[test]
+fn a_client_that_reconnects_every_second_does_not_stop_the_update() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    let install = installation();
+    fs::remove_file(&install.app).unwrap();
+    let mut first = hold(&install.app, &["--mcp-proxy"]);
+    assert!(runs(&mut first));
+    let staging = stage(&install.dir);
+    let (stop, starts) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let client = std::thread::spawn({
+        let (stop, starts, app) = (stop.clone(), starts.clone(), install.app.clone());
+        move || {
+            let mut proxy = first;
+            while !stop.load(Ordering::SeqCst) {
+                if proxy.try_wait().unwrap().is_some()
+                    // The launcher may hold the image for a moment.
+                    && let Ok(again) = Command::new(&app)
+                        .arg("--mcp-proxy")
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::null())
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .spawn()
+                {
+                    proxy = again;
+                    starts.fetch_add(1, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            drop(proxy.stdin.take());
+            proxy.wait().unwrap();
+        }
+    });
+    // Setup starts while the client is about to connect again, waits for that,
+    // and gives up as one that finds the app open.
+    let seen = starts.clone();
+    let platform = Handing {
+        setup: Box::new(move |_| {
+            let before = seen.load(Ordering::SeqCst);
+            for _ in 0..100 {
+                if seen.load(Ordering::SeqCst) > before {
+                    return InstallerExit::Code(32);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            panic!("the client did not connect again")
+        }),
+        starts: Default::default(),
+        notices: Default::default(),
+    };
+
+    let outcome = run_handoff(&staging, &platform, &Accepts, Timeouts::default());
+
+    stop.store(true, Ordering::SeqCst);
+    client.join().unwrap();
+    // Setup ran, and the proxy beside it is not taken for the app.
+    assert_eq!(
+        outcome,
+        Outcome::InstallerFailed {
+            code: 32,
+            relaunched: true
+        }
+    );
+    assert_eq!(platform.starts.borrow().len(), 1);
+    assert!(platform.notices.borrow().is_empty());
 }

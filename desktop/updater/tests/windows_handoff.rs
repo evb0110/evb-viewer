@@ -123,6 +123,8 @@ struct FakePlatform {
     residual: RefCell<Vec<Vec<PathBuf>>>,
     /// MCP proxies of the app, and how many more a client starts after that.
     proxies: Cell<(usize, usize)>,
+    /// How long the launcher last gave them to end.
+    proxy_time: Cell<Duration>,
     locked: Cell<Option<&'static str>>,
     scope: Result<Scope, Blocked>,
     installer_exit: InstallerExit,
@@ -149,6 +151,7 @@ impl FakePlatform {
             app: AppExit::Exited,
             residual: RefCell::new(Vec::new()),
             proxies: Cell::new((0, 0)),
+            proxy_time: Cell::new(Duration::MAX),
             locked: Cell::new(None),
             scope: Ok(Scope::ThisUser),
             installer_exit: InstallerExit::Code(0),
@@ -210,7 +213,10 @@ impl Platform for FakePlatform {
                 .any(|image| image.file_name() == app_exe.file_name()))
     }
 
-    fn end_proxies(&self, app_exe: &Path) {
+    fn end_proxies(&self, app_exe: &Path, timeout: Duration) {
+        // What is left of the one wait, not a limit of its own.
+        let last = self.proxy_time.replace(timeout);
+        assert!(timeout < last, "{timeout:?} after {last:?}");
         assert!(app_exe.ends_with(APP_EXECUTABLE));
         let (_, more) = self.proxies.get();
         self.proxies.set((more.min(1), more.saturating_sub(1)));

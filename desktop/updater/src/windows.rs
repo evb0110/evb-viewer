@@ -197,8 +197,9 @@ pub trait Platform {
     /// Whether the app at `app_exe` runs. A proxy of it is not the app.
     fn app_runs(&self, app_exe: &Path) -> io::Result<bool>;
     /// Ends this user's MCP proxies of `app_exe`, which their clients hold open,
-    /// and waits for that. Does nothing while the app itself runs.
-    fn end_proxies(&self, app_exe: &Path);
+    /// and waits for that, at most `timeout` for all of them. Does nothing while
+    /// the app itself runs.
+    fn end_proxies(&self, app_exe: &Path, timeout: Duration);
     /// Whether another handle prevents opening `path` exclusively.
     fn is_locked(&self, path: &Path) -> io::Result<bool>;
     /// Checks a valid Authenticode signature from exactly `publisher`.
@@ -1092,7 +1093,10 @@ impl Launcher<'_> {
         let deadline = Instant::now() + self.timeouts.residual;
         loop {
             // Again each time, because a client can start its proxy anew.
-            self.platform.end_proxies(&dir.join(APP_EXECUTABLE));
+            self.platform.end_proxies(
+                &dir.join(APP_EXECUTABLE),
+                deadline.saturating_duration_since(Instant::now()),
+            );
             let running = self
                 .platform
                 .processes_inside(dir)

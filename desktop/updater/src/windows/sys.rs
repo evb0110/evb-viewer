@@ -465,8 +465,8 @@ impl Platform for WindowsPlatform {
             .any(|(_, process)| !runs_proxy(process)))
     }
 
-    fn end_proxies(&self, app_exe: &Path) {
-        const END_WAIT_MS: u32 = 5000;
+    fn end_proxies(&self, app_exe: &Path, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
         let Ok(running) = processes_of(app_exe) else {
             return;
         };
@@ -475,15 +475,17 @@ impl Platform for WindowsPlatform {
         }
         let access = PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
         // `running` keeps its handles open, so no id of them is used again.
-        for (pid, _) in &running {
-            let Some(process) = open_process(*pid, access).filter(is_ours) else {
-                continue;
-            };
-            // SAFETY: a live handle with the rights for both calls.
-            unsafe {
-                TerminateProcess(process.as_raw_handle(), 0);
-                WaitForSingleObject(process.as_raw_handle(), END_WAIT_MS);
-            }
+        let ending: Vec<OwnedHandle> = running
+            .iter()
+            .filter_map(|(pid, _)| open_process(*pid, access).filter(is_ours))
+            // SAFETY: a live handle with the right to end the process.
+            .filter(|process| unsafe { TerminateProcess(process.as_raw_handle(), 0) } != 0)
+            .collect();
+        for process in ending {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let millis = u32::try_from(left.as_millis()).unwrap_or(u32::MAX - 1);
+            // SAFETY: a live handle with SYNCHRONIZE access.
+            unsafe { WaitForSingleObject(process.as_raw_handle(), millis) };
         }
     }
 
