@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256, Sha512};
 use crate::transport::{Endpoints, Route, Transport, TransportError};
 use crate::version::{Channel, ReleaseTag};
 use crate::{
-    Distribution, Feed, PublisherEvidence, PublisherPolicy, PublisherVerifier, Refusal, Target,
+    Feed, Identity, PublisherEvidence, PublisherPolicy, PublisherVerifier, Refusal, Target,
 };
 
 const MAX_LANDING_BYTES: u64 = 64 * 1024;
@@ -155,17 +155,15 @@ impl VerifiedStage {
 }
 
 impl Updater {
-    /// The production updater: pinned endpoints, Mozilla roots, build-time publisher.
-    pub fn for_this_build(distribution: Distribution) -> Result<Self, Refusal> {
-        let channel = match distribution {
-            Distribution::Direct => Channel::Nightly,
-            Distribution::Stable => Channel::Stable,
-            Distribution::Store => {
-                return Err(Refusal::UnsupportedTarget(
-                    "Store installs are serviced by the Store",
-                ));
-            }
-        };
+    /// The production updater: pinned endpoints, Mozilla roots, build-time
+    /// publisher. Next and Stable installs update here, each only from its own
+    /// releases.
+    pub fn for_this_build() -> Result<Self, Refusal> {
+        let channel = Identity::THIS_BUILD
+            .update_channel()
+            .ok_or(Refusal::UnsupportedTarget(
+                "this build does not update itself",
+            ))?;
         let target = Target::this_build()
             .ok_or(Refusal::UnsupportedTarget("unknown system or architecture"))?;
         target.supported()?;

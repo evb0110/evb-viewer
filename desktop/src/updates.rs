@@ -12,9 +12,8 @@ use evb_updater::health::{
     LegacyStartup, StartTicket,
 };
 use evb_updater::{
-    Candidate, Channel, CheckRequest, Disposition, Distribution, PublisherPolicy,
-    PublisherVerifier, Refusal, ReleaseTag, STAGE_LOCK_FILE, Selection, StageLock, Updater,
-    VerifiedStage,
+    Candidate, Channel, CheckRequest, Disposition, PublisherPolicy, PublisherVerifier, Refusal,
+    ReleaseTag, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
 };
 
 #[cfg(target_os = "macos")]
@@ -39,7 +38,7 @@ fn admit(pin: Option<&str>, version: Option<ReleaseTag>) -> Result<ReleaseTag, D
     match pin {
         None | Some("") => Err(Disabled::DevelopmentIdentity),
         Some("store") => Err(Disabled::Store),
-        Some("direct") => version.ok_or(Disabled::NoReleaseVersion),
+        Some("direct" | "stable") => version.ok_or(Disabled::NoReleaseVersion),
         Some(_) => Err(Disabled::UnrecognizedPackaging),
     }
 }
@@ -240,7 +239,7 @@ impl Updates {
         Self::assemble(
             compiled_admission(),
             settings,
-            || Updater::for_this_build(Distribution::Direct),
+            Updater::for_this_build,
             platform_installer,
         )
     }

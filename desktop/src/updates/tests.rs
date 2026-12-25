@@ -106,6 +106,7 @@ fn updater(server: &Server) -> Result<Updater, Refusal> {
             arch: Arch::X64,
         },
         policy: PublisherPolicy::WindowsUnenrolled,
+        channel: Channel::Nightly,
     })
 }
 
@@ -673,7 +674,12 @@ fn explicit_packaging_and_version_are_both_required_before_any_io() {
         assert!(app.accepts_mutations() && app.record_launch().is_none());
         assert_eq!(fs::read_dir(probe.root.path()).unwrap().count(), 0);
     }
-    assert_eq!(admit(Some("direct"), version.clone()), Ok(version.unwrap()));
+    for pin in ["direct", "stable"] {
+        assert_eq!(
+            admit(Some(pin), version.clone()),
+            Ok(version.clone().unwrap())
+        );
+    }
 }
 
 #[test]

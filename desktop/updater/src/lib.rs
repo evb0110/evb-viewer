@@ -129,15 +129,6 @@ pub(crate) struct Feed {
     pub artifact: String,
 }
 
-/// Next and Stable installs update here, each only from its own releases.
-/// Store installs are serviced by the Store.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Distribution {
-    Direct,
-    Stable,
-    Store,
-}
-
 /// Who must have signed the installer. Pinned when the binary is built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PublisherPolicy {
