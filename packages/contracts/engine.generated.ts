@@ -62,7 +62,7 @@ export type ExportReport = { files: Array<ExportFile>, pageSizes?: Array<ExportP
 
 export type ExportSource = "pdf" | "djvu" | { "rgba": Array<RasterSize> };
 
-export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutationsReported" | "ocrTextLayer" | "parseAnnotationsToSink" | "annotationNameIndex" | "readPageSizesSidecar" | "decryptFile" | "recompressImagesFile" | "replacePageImagesFile" | "splitPagesFile" | "overlayTextFile" | "printLayoutFile" | "embeddedShapeIndex" | "cropFile" | "removeCropFile" | "equalizePageSizes" | "repairPageTreeFile" | "extractMrcLayerFile" | "renderScanCleanupRasterFile" | "readPageDisplayList" | "decodePageImageFile" | "readViewerData" | "readViewerSlice" | "renderPageTile" | "extractMrcDecodedFile" | "getPageGeometry" | "readCatalog" | "readOpeningCatalog" | "conformance" | "ocrTextVisibility" | "readPageSizes" | "appendAdmission" | "inspectScanCleanupPdfFile" | "classifyPageImages" | "inspectPdfOptimize" | "sha256SourceFile" | "deletePages" | "deletePagesAndPruneBookmarks" | "extractPages" | "reorderPages" | "insertPages" | "mergePages";
+export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutationsReported" | "ocrTextLayer" | "parseAnnotationsToSink" | "annotationNameIndex" | "readPageSizesSidecar" | "decryptFile" | "recompressImagesFile" | "replacePageImagesFile" | "splitPagesFile" | "overlayTextFile" | "printLayoutFile" | "embeddedShapeIndex" | "placedImageSource" | "cropFile" | "removeCropFile" | "equalizePageSizes" | "repairPageTreeFile" | "extractMrcLayerFile" | "renderScanCleanupRasterFile" | "readPageDisplayList" | "decodePageImageFile" | "readViewerData" | "readViewerSlice" | "renderPageTile" | "extractMrcDecodedFile" | "getPageGeometry" | "readCatalog" | "readOpeningCatalog" | "conformance" | "ocrTextVisibility" | "readPageSizes" | "appendAdmission" | "inspectScanCleanupPdfFile" | "classifyPageImages" | "inspectPdfOptimize" | "sha256SourceFile" | "deletePages" | "deletePagesAndPruneBookmarks" | "extractPages" | "reorderPages" | "insertPages" | "mergePages";
 
 export type Fingerprint = { bytes: number, sha256: string, };
 
@@ -174,7 +174,7 @@ export type SearchTask = { "op": "clear" } | { "op": "index", revision: string, 
 
 export type StructureOperation = { "kind": "check" } | { "kind": "page-count" } | { "kind": "rewrite" } | { "kind": "conformance-repair" } | { "kind": "lossless-rewrite" } | { "kind": "optimize-rewrite", recompress: boolean, } | { "kind": "assemble-pages", primary: number | null, selections: Array<StructureSelection>, coalesce: boolean, } | { "kind": "rotate", rotations: Array<StructureRotation>, } | { "kind": "inspect", objects: Array<string>, };
 
-export type StructureReport = { pageCount: number, warnings: Array<string>, };
+export type StructureReport = { pageCount: number, warnings: Array<string>, pagesMissing?: boolean, };
 
 export type StructureRotation = { degrees: number, range: string, };
 

@@ -828,6 +828,19 @@ where
     writer.finish(reachable_page_count)
 }
 
+/// An open reads this table first and repairs a file refused as `CorruptXref`,
+/// so a damaged page tree is that here. An edit keeps refusing it as an
+/// `InvalidRequest`, which nothing repairs.
+fn damage_to_repair(error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    match error.downcast::<crate::NativeError>() {
+        Ok(error) if error.code == NativeErrorCode::InvalidRequest => {
+            domain_error(NativeErrorCode::CorruptXref, error.message)
+        }
+        Ok(error) => error,
+        Err(error) => error,
+    }
+}
+
 /// Reads the complete metadata-only page geometry table (effective crop box,
 /// rotation, and direct `/UserUnit` per page) by range from `bytes`, touching
 /// only the cross-reference index and page-tree objects.
@@ -854,8 +867,9 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(bytes: S, len: u64) -> Res
     }
 
     let document = crate::load_page_geometry_source(bytes, len)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    let page_resolver = PageTreeResolver::new(&document)?;
+        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))
+        .map_err(damage_to_repair)?;
+    let page_resolver = PageTreeResolver::new(&document).map_err(damage_to_repair)?;
     let declared_page_count = page_resolver.page_count();
     if declared_page_count == 0 {
         return Err(domain_error(

@@ -1691,6 +1691,7 @@ dependencies = [
  "objc2-metal 0.3.2",
  "objc2-security",
  "objc2-uniform-type-identifiers",
+ "png",
  "raw-window-handle",
  "rcgen",
  "reflink-copy",

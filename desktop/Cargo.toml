@@ -51,6 +51,8 @@ gpui-base = { version = "=1.1.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 jiff = "0.2.46"
 log = "0.4"
+# Reads a placed PNG with the rules of Save, whose engine links the same version.
+png = "0.18"
 regex = "1"
 regex-syntax = "0.8"
 # The renderer GPUI already links, for a placed SVG picture (`src/svg.rs`).

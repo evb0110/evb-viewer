@@ -9,6 +9,7 @@ use super::plan::{self, Scope};
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
 
 fn goldens() -> (Value, Value) {
     let scenarios = serde_json::from_str(include_str!("goldens/scenarios.json")).unwrap();
@@ -670,6 +671,173 @@ fn undo_while_another_view_saves_a_creation_queues_its_deletion() {
         history.annotations().get("n").unwrap().identity.pdf_ref,
         None
     );
+}
+
+fn picture_ref(name: &str) -> String {
+    format!("{} 0 R", name.as_bytes()[0])
+}
+
+/// A picture read from a file.
+fn saved_picture(name: &str) -> Entity {
+    Entity {
+        kind: Kind::PlacedImage,
+        identity: Identity {
+            id: name.into(),
+            pdf_ref: Some(picture_ref(name)),
+        },
+        page_index: 0,
+        revision: 0,
+        persisted_revision: 0,
+        deleted: false,
+        author: None,
+        materialized: false,
+        image_data: None,
+        fields: Map::from_iter([(
+            "image".to_owned(),
+            json!({"objectNumber": 5, "generationNumber": 0}),
+        )]),
+    }
+}
+
+/// A picture placed in this session, with 100 MiB of its own.
+fn new_picture(name: &str) -> Entity {
+    Entity {
+        identity: Identity {
+            id: name.into(),
+            pdf_ref: None,
+        },
+        persisted_revision: -1,
+        image_data: Some("a".repeat(100 * 1024 * 1024).into()),
+        fields: Map::from_iter([("image".to_owned(), json!({"kind": "raster"}))]),
+        ..saved_picture(name)
+    }
+}
+
+/// A document read with these pictures in it.
+fn with_pictures(names: &[&str]) -> DocumentHistory {
+    let pictures = names.iter().map(|name| saved_picture(name)).collect();
+    let mut history = DocumentHistory::default();
+    history.read(pictures, false, None, &[], false).unwrap();
+    history
+}
+
+/// Deletes a picture, saves that and keeps a copy of 100 MiB, so that the limit holds two.
+fn delete_and_save(history: &mut DocumentHistory, name: &str) -> Arc<str> {
+    let copy: Arc<str> = "a".repeat(100 * 1024 * 1024).into();
+    history.delete(name, 1).unwrap();
+    let save = history.begin_save(None);
+    history.settle(save, Settled::Published(&[])).unwrap();
+    history.keep_pictures(vec![(name.to_owned(), copy.clone())]);
+    copy
+}
+
+fn has_copy(history: &DocumentHistory, name: &str) -> bool {
+    let picture = history.annotations().get(name).unwrap();
+    assert!(!picture.deleted, "{name}");
+    picture.image_data.is_some()
+}
+
+/// The copies Undo keeps of saved picture deletions share one limit for the document, however many
+/// Saves they came from: the oldest go first.
+#[test]
+fn the_copies_of_deleted_pictures_share_one_limit() {
+    let names = ["first", "second", "third"];
+    let mut history = with_pictures(&names);
+    for name in names {
+        delete_and_save(&mut history, name);
+    }
+    while history.undo() {}
+    let kept = names.map(|name| has_copy(&history, name));
+    assert_eq!(kept, [false, true, true]);
+}
+
+/// A copy over the limit is freed also when the picture was restored and deleted again meanwhile, by Redo
+/// or, after another edit, anew. A picture that is shown keeps its copy.
+#[test]
+fn no_deleted_picture_holds_a_copy_outside_the_limit() {
+    let mut held = Vec::new();
+    for case in ["redone", "moved and deleted", "shown"] {
+        let mut history = with_pictures(&["first", "second", "third"]);
+        let copy = delete_and_save(&mut history, "first");
+        assert!(history.undo());
+        assert!(has_copy(&history, "first"));
+        match case {
+            "redone" => assert!(history.redo()),
+            "moved and deleted" => {
+                let patch = Map::from_iter([("rotation".to_owned(), json!(90))]);
+                history.update("first", patch, 2).unwrap();
+                assert!(has_copy(&history, "first"));
+                history.delete("first", 3).unwrap();
+                assert!(history.undo());
+                assert!(has_copy(&history, "first"));
+                assert!(history.redo());
+            }
+            _ => {}
+        }
+        delete_and_save(&mut history, "second");
+        delete_and_save(&mut history, "third");
+        if case == "shown" {
+            assert!(has_copy(&history, "first"));
+            // Deleted again it is the newest copy, and Undo still has it.
+            history.delete("first", 4).unwrap();
+            assert!(history.undo());
+            assert!(has_copy(&history, "first"));
+        } else if Arc::strong_count(&copy) > 1 {
+            held.push(case);
+        }
+    }
+    assert!(held.is_empty(), "copies outside the limit: {held:?}");
+}
+
+/// The bytes of a picture placed in this session count too once its deletion is saved, whether or not the
+/// saved file was read again before. A new picture that is not saved is never dropped.
+#[test]
+fn a_placed_picture_counts_once_its_deletion_is_saved() {
+    let mut held = Vec::new();
+    for read_again in [false, true] {
+        let mut history = with_pictures(&["second", "third"]);
+        let picture = new_picture("first");
+        let bytes = Arc::downgrade(picture.image_data.as_ref().unwrap());
+        history.create(picture).unwrap();
+        let save = history.begin_save(None);
+        let binding = Binding {
+            annotation_id: "first".into(),
+            pdf_ref: picture_ref("first"),
+        };
+        history
+            .settle(save, Settled::Published(&[binding]))
+            .unwrap();
+        if read_again {
+            let read = ["first", "second", "third"].map(saved_picture).into();
+            history.read(read, false, None, &[], false).unwrap();
+            delete_and_save(&mut history, "first");
+        } else {
+            history.delete("first", 1).unwrap();
+            let save = history.begin_save(None);
+            history.settle(save, Settled::Published(&[])).unwrap();
+        }
+        // Below the limit every step still has the picture.
+        assert!(history.undo() && has_copy(&history, "first"));
+        assert!(history.undo() && history.redo());
+        assert!(has_copy(&history, "first"));
+        assert!(history.redo());
+
+        delete_and_save(&mut history, "second");
+        delete_and_save(&mut history, "third");
+        if bytes.upgrade().is_some() {
+            held.push(if read_again {
+                "read again"
+            } else {
+                "not read again"
+            });
+        }
+        history.create(new_picture("new")).unwrap();
+        assert!(history.undo() && history.redo());
+        assert!(has_copy(&history, "new"));
+        history.delete("new", 2).unwrap();
+        assert!(history.undo() && has_copy(&history, "new"));
+    }
+    assert!(held.is_empty(), "bytes outside the limit: {held:?}");
 }
 
 #[test]

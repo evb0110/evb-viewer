@@ -186,6 +186,82 @@ fn annotation_time_keeps_utc_when_the_note_is_saved() {
     }
 }
 
+/// An earlier version placed damaged pictures. Save names the one it cannot write, and once that is
+/// deleted it writes everything else.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn save_names_a_draft_picture_it_cannot_write_and_keeps_the_other_changes() {
+    let mut doc = check("damaged-picture", 3);
+    let pages = boxes(&doc);
+    let whole = super::tests::noise_png();
+    let mut prepared = super::prepare_image(&whole).unwrap();
+    prepared.raster = super::raster_record(&whole[..whole.len() / 2], "image/png", 64, 48);
+    let damaged = PilotEdit::image_draft_from_prepared(2, pages[2], prepared, None);
+    let damaged = doc.edits.accept_image(damaged).unwrap();
+    let mut note = super::NoteDraft::sticky(0, pages[0], [45., 155.], "#ffc400").unwrap();
+    note.text = "Kept".into();
+    doc.edits.accept_sticky(note).unwrap();
+    let whole = super::prepare_image(&whole).unwrap();
+    let whole = PilotEdit::image_draft_from_prepared(2, pages[2], whole, None);
+    doc.edits.accept_image(whole).unwrap();
+
+    let error = doc.edits.save(None, &doc.revision, &pages).unwrap_err();
+    assert_eq!(
+        error.message,
+        "The picture on page 3 (64 x 48 pixels) cannot be saved."
+    );
+    assert_eq!(fs::read(&doc.source).unwrap(), doc.original);
+    assert!(doc.edits.dirty());
+    assert!(doc.edits.get(&damaged).is_some());
+
+    doc.edits.remove(&damaged).unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_eq!(saved.len(), 2, "the note and the whole picture");
+}
+
+/// An animated PNG is placed and saved as its first frame, like every other picture.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_animated_png_is_placed_and_saved_as_its_first_frame() {
+    let mut doc = check("animated-picture", 1);
+    let mut animated = Vec::new();
+    let mut encoder = png::Encoder::new(&mut animated, 60, 40);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_animated(2, 0).unwrap();
+    let mut writer = encoder.write_header().unwrap();
+    for colour in [[255_u8, 0, 0], [0, 0, 255]] {
+        writer.write_image_data(&colour.repeat(60 * 40)).unwrap();
+    }
+    writer.finish().unwrap();
+    assert!(animated.windows(4).any(|chunk| chunk == b"fdAT"));
+
+    let pages = boxes(&doc);
+    let prepared = super::prepare_image(&animated).unwrap();
+    let draft = PilotEdit::image_draft_from_prepared(0, pages[0], prepared, None);
+    doc.edits.accept_image(draft).unwrap();
+    let saved = doc.edits.save(None, &doc.revision, &pages);
+    assert_eq!(saved.err().map(|error| error.message), None);
+
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_eq!(saved.len(), 1);
+    let object = |key: &str| saved[0].fields["image"][key].as_u64().unwrap();
+    let pixels = crate::viewport::read_saved_picture(
+        doc.source.clone(),
+        engine::file_revision(&doc.source).unwrap(),
+        1,
+        (object("objectNumber"), object("generationNumber")),
+        8_000_000.,
+    )
+    .unwrap();
+    assert_eq!((pixels.size(0).width.0, pixels.size(0).height.0), (60, 40));
+    // BGRA: red, the first frame.
+    let first = pixels.as_bytes(0).unwrap();
+    let red = |pixel: &[u8; 4]| *pixel == [0, 0, 255, 255];
+    assert!(first.as_chunks::<4>().0.iter().all(red));
+}
+
 /// A saved picture reads back with its colours and its clear parts, and is still whole after a move.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
@@ -238,6 +314,236 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
         edits.save(None, &revision, &pages).unwrap();
     }
     assert!((left[1] - left[0] - 0.1).abs() < 1e-3, "{left:?}");
+}
+
+/// Undo of a picture's deletion that was saved brings the picture back, also when the deletion was
+/// saved into a rebuilt file and after a crash. While the Save runs, Undo waits. A picture that is neither
+/// in the file nor kept is named, and without it everything else is saved.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
+    use crate::history::ledger::Direction;
+    let mut png = Vec::new();
+    image::RgbaImage::from_fn(80, 40, |x, _| {
+        image::Rgba([if x < 40 { 255 } else { 0 }, 0, 9, 255])
+    })
+    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    .unwrap();
+    let mut failed = Vec::new();
+    for case in [
+        "saved",
+        "rebuilt",
+        "crash",
+        "rebuilt and crash",
+        "rebuilt without a copy and crash",
+    ] {
+        let name = format!("undo-picture-{}", case.replace(' ', "-"));
+        let rebuilt = case.starts_with("rebuilt");
+        let lost = case.contains("without a copy");
+        let mut doc = check(&name, 1);
+        let pages = boxes(&doc);
+        let prepared = super::prepare_image(&png).unwrap();
+        let draft = PilotEdit::image_draft_from_prepared(0, pages[0], prepared, None);
+        doc.edits.accept_image(draft).unwrap();
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+
+        // The file opened anew: the picture is in the file alone.
+        let stores = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap());
+        let store = || Store::open(&stores.join(format!("{name}-again"))).unwrap();
+        let revision = engine::file_revision(&doc.source).unwrap();
+        let before = PilotEdit::read_annotations(&doc.source).unwrap();
+        let id = before[0].identity.id.clone();
+        doc.edits = PilotEdit::new(doc.source.clone(), Some(store()));
+        doc.edits.import(before.clone(), &revision).unwrap();
+        doc.edits.remove(&id).unwrap();
+        // An optimizing Save As leaves out what nothing uses.
+        let copy = doc.source.with_file_name(format!("{name}-copy.pdf"));
+        let ticket = if rebuilt {
+            use crate::store::publication::Expected::Missing;
+            let pages = pages.clone();
+            doc.edits
+                .begin_save_with_options(Some(&copy), Missing, &revision, pages, false, true)
+        } else {
+            doc.edits.begin_save(None, &revision, pages.clone(), false)
+        }
+        .unwrap();
+        let waits = doc.edits.step(Direction::Undo, false);
+        assert_eq!(waits.unwrap_err().code, "busy", "{case}");
+        let mut done = ticket.run();
+        if lost {
+            // As when Save could not read the picture, or had already kept as much as it may.
+            done.kept_pictures.clear();
+        }
+        doc.edits.finish_save(done).unwrap();
+        if rebuilt {
+            doc.source = copy;
+        }
+        let written = fs::read(&doc.source).unwrap();
+        let image = written.windows(6).any(|bytes| bytes == b"/Image");
+        assert_eq!(image, !rebuilt, "{case}: the image object in the file");
+        assert!(PilotEdit::read_annotations(&doc.source).unwrap().is_empty());
+        assert!(doc.edits.undo());
+        // The view paints an unsaved picture from its own bytes.
+        let bytes = doc.edits.get(&id).unwrap().image_data_base64().is_some();
+        highlight(&mut doc, 0);
+        if case.ends_with("crash") {
+            store_drafts(&doc);
+            let directory = doc.edits.directory_id().unwrap();
+            drop(doc.edits);
+            let store = store();
+            let directory =
+                crate::store::directory::DocumentDirectory::open(&store, &directory).unwrap();
+            match PilotEdit::recover(doc.source.clone(), &store, directory, "tab", |page| {
+                pages.get(page as usize).copied()
+            }) {
+                Ok((edits, _)) => doc.edits = edits,
+                Err(_) => {
+                    failed.push(format!("{case}: the drafts are not recovered"));
+                    continue;
+                }
+            }
+            let read = PilotEdit::read_annotations(&current(&doc)).unwrap();
+            doc.edits.import(read, &revision).unwrap();
+        }
+        if lost {
+            let written = fs::read(&doc.source).unwrap();
+            let error = doc.edits.save(None, &revision, &pages).unwrap_err();
+            if !error.message.contains("picture on page 1") {
+                failed.push(format!("{case}: not named: {}", error.message));
+            }
+            assert_eq!(fs::read(&doc.source).unwrap(), written, "{case}");
+            doc.edits.remove(&id).unwrap();
+            doc.edits.save(None, &revision, &pages).unwrap();
+            assert_eq!(highlighted(&doc.source), [0], "{case}");
+            continue;
+        }
+        if let Err(error) = doc.edits.save(None, &revision, &pages) {
+            failed.push(format!("{case}: [{}] {}", error.code, error.message));
+            continue;
+        }
+        let after = PilotEdit::read_annotations(&doc.source).unwrap();
+        assert_eq!(after.len(), 2, "{case}");
+        let picture = after
+            .iter()
+            .find(|entity| entity.identity.id == id)
+            .unwrap();
+        assert_eq!(picture.fields["rect"], before[0].fields["rect"], "{case}");
+        // A draft holds the picture itself, so that every reader can save it.
+        if !rebuilt && case != "crash" {
+            assert_eq!(picture.fields["image"], before[0].fields["image"], "{case}");
+        }
+        let object = |key: &str| picture.fields["image"][key].as_u64().unwrap();
+        let pixels = crate::viewport::read_saved_picture(
+            doc.source.clone(),
+            engine::file_revision(&doc.source).unwrap(),
+            1,
+            (object("objectNumber"), object("generationNumber")),
+            8_000_000.,
+        )
+        .unwrap();
+        let pixels = pixels.as_bytes(0).unwrap();
+        let at = |x: usize| &pixels[4 * (20 * 80 + x)..][..4];
+        // BGRA.
+        assert_eq!(
+            (at(10), at(70)),
+            (&[9, 0, 255, 255][..], &[9, 0, 0, 255][..]),
+            "{case}"
+        );
+        if !bytes {
+            failed.push(format!("{case}: nothing to paint before the Save"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// A deleted picture that a rebuilt file lacks comes back as it was: at its full size, with its
+/// transparency, and a JPEG as the same bytes.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn undo_keeps_every_pixel_of_a_deleted_picture() {
+    use crate::store::publication::Expected::Missing;
+    let png = image::RgbaImage::from_fn(4000, 3000, |x, y| {
+        image::Rgba([x as u8, y as u8, (x / 16) as u8, (y / 8) as u8])
+    });
+    let jpeg = image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([4 * x as u8, 5 * y as u8, 9]));
+    let mut files = [Vec::new(), Vec::new()];
+    png.write_to(
+        &mut std::io::Cursor::new(&mut files[0]),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    jpeg.write_to(
+        &mut std::io::Cursor::new(&mut files[1]),
+        image::ImageFormat::Jpeg,
+    )
+    .unwrap();
+    let mut failed = Vec::new();
+    for (kind, file) in ["png", "jpg"].into_iter().zip(&files) {
+        let name = format!("undo-whole-{kind}");
+        let mut doc = check(&name, 1);
+        let pages = boxes(&doc);
+        let prepared = super::prepare_image(file).unwrap();
+        let draft = PilotEdit::image_draft_from_prepared(0, pages[0], prepared, None);
+        doc.edits.accept_image(draft).unwrap();
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+
+        let stores = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap());
+        let store = Store::open(&stores.join(format!("{name}-again"))).unwrap();
+        let revision = engine::file_revision(&doc.source).unwrap();
+        let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+        let id = saved[0].identity.id.clone();
+        doc.edits = PilotEdit::new(doc.source.clone(), Some(store));
+        doc.edits.import(saved, &revision).unwrap();
+        doc.edits.remove(&id).unwrap();
+        let copy = doc.source.with_file_name(format!("{name}-copy.pdf"));
+        let ticket = doc
+            .edits
+            .begin_save_with_options(Some(&copy), Missing, &revision, pages.clone(), false, true)
+            .unwrap();
+        doc.edits.finish_save(ticket.run()).unwrap();
+        let written = fs::read(&copy).unwrap();
+        assert!(!written.windows(6).any(|bytes| bytes == b"/Image"));
+        assert!(doc.edits.undo());
+        doc.edits.save(None, &revision, &pages).unwrap();
+
+        let out = copy.with_file_name(format!("{name}-image"));
+        let status = Command::new("pdfimages")
+            .arg("-all")
+            .arg(&copy)
+            .arg(&out)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let part = |number: u32, kind: &str| {
+            let path = PathBuf::from(format!("{}-{number:03}.{kind}", out.display()));
+            fs::read(&path).ok()
+        };
+        if kind == "jpg" {
+            if part(0, "jpg").as_ref() != Some(file) {
+                failed.push("the JPEG has other bytes".to_owned());
+            }
+            continue;
+        }
+        let decode =
+            |number| part(number, "png").map(|bytes| image::load_from_memory(&bytes).unwrap());
+        let (Some(color), Some(alpha)) = (decode(0), decode(1)) else {
+            failed.push("the PNG has no colour or no transparency".to_owned());
+            continue;
+        };
+        let (color, alpha) = (color.into_rgb8(), alpha.into_luma8());
+        if color.dimensions() != (4000, 3000) {
+            failed.push(format!("the PNG came back as {:?}", color.dimensions()));
+            continue;
+        }
+        let same = png
+            .pixels()
+            .zip(color.pixels().zip(alpha.pixels()))
+            .all(|(old, (color, alpha))| old.0[..3] == color.0 && old.0[3] == alpha.0[0]);
+        if !same {
+            failed.push("the PNG has other pixels".to_owned());
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 #[test]
@@ -304,7 +610,7 @@ fn docx_reads_one_revision_even_if_the_pdf_changes_between_catalog_windows() {
     assert_eq!(other.len(), check.original.len());
     let result = request
         .run(
-            &path,
+            request.choose(&path, &Default::default()).unwrap(),
             &Stop::default(),
             &Default::default(),
             &|done, total| {
@@ -533,12 +839,14 @@ fn page_one_is_index_zero_and_page_three_index_two() {
     assert_eq!(numbers(&rotated), ["1", "2", "3"]);
     // Extraction writes a new file of the chosen pages and leaves the document as it is.
     let root = check.source.parent().unwrap().to_owned();
+    let extract = |pages: Vec<u32>, path: PathBuf| -> Result<PathBuf, engine::Error> {
+        let source = output_source(&check);
+        let strings = Default::default();
+        let copy = source.choose_copy(path, &strings)?;
+        source.extract(pages, copy, &strings)
+    };
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
-    assert!(
-        output_source(&check)
-            .extract(vec![0], root.join("occupied"), &Default::default())
-            .is_err()
-    );
+    assert!(extract(vec![0], root.join("occupied")).is_err());
     assert_eq!(
         fs::read(root.join("occupied.pdf")).unwrap(),
         b"not approved"
@@ -548,19 +856,13 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         (vec![2], "last", vec!["3"]),
         (vec![2, 0], "both.pdf", vec!["1", "3"]),
     ] {
-        let written = output_source(&check)
-            .extract(pages, root.join(name), &Default::default())
-            .unwrap();
+        let written = extract(pages, root.join(name)).unwrap();
         assert_eq!(written.extension().unwrap(), "pdf");
         assert_eq!(numbers(&written), expected);
     }
     assert_eq!(rotations(&current(&check)), [90, 0, 270]);
     // The document itself cannot be the extraction's destination.
-    assert!(
-        output_source(&check)
-            .extract(vec![0], check.source.clone(), &Default::default())
-            .is_err()
-    );
+    assert!(extract(vec![0], check.source.clone()).is_err());
     assert_eq!(fs::read(&check.source).unwrap(), check.original);
     // Undo steps back one rotation at a time, without a copy.
     assert!(check.edits.undo());
@@ -595,7 +897,13 @@ fn image_export_active_job_summary_names_the_actual_document() {
         let mut saw_active = false;
         let result = export.run(
             &source,
-            &check.source.with_extension("png"),
+            export
+                .choose(
+                    &source,
+                    &check.source.with_extension("png"),
+                    &Default::default(),
+                )
+                .unwrap(),
             &Stop::default(),
             &Default::default(),
             &mut |_, _| {

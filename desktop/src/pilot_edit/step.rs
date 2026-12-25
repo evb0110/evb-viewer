@@ -51,9 +51,10 @@ fn unavailable() -> Error {
 
 impl PilotEdit {
     /// Starts one Undo or Redo. A step that cannot be done is refused with its reason and stays on the
-    /// timeline, so nothing older is undone in its place; `busy` can be tried again.
+    /// timeline, so nothing older is undone in its place; `busy` can be tried again. No draft is written
+    /// while a Save runs, so a step done then would be lost in a crash.
     pub fn begin_step(&mut self, direction: Direction, note_open: bool) -> Result<Step, Error> {
-        if self.paging {
+        if self.paging || self.history.annotations().saving() {
             return Err(busy());
         }
         if !self.history.bookmark_step_allowed(direction) {
@@ -78,9 +79,6 @@ impl PilotEdit {
                 Error::new("note", "Finish or cancel the note being written first.")
                     .with_reason(UserReason::FinishNote),
             );
-        }
-        if self.history.annotations().saving() {
-            return Err(busy());
         }
         Ok(Step::File(Box::new(StepTicket {
             edits: self.clone(),

@@ -151,6 +151,10 @@ impl<C> Ledger<C> {
         self.entries.iter().map(|entry| &entry.command)
     }
 
+    pub fn commands_mut(&mut self) -> impl Iterator<Item = &mut C> {
+        self.entries.iter_mut().map(|entry| &mut entry.command)
+    }
+
     pub fn can_undo(&self) -> bool {
         self.applied > 0
     }
