@@ -522,9 +522,9 @@ pub fn zones_within_limits(options: &Options) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileId {
     pub revision: String,
-    /// The file's `witness::approval`, which also tells a change that put size and time back. A
-    /// document knows it once it has the grant it was opened with. Without it no file is the one
-    /// that was opened.
+    /// The file's `witness::approval`, which also tells a change that put size and time back, or the
+    /// witness of the publication that wrote it. A document knows it once it has the grant it was
+    /// opened with. Without it no file is the one that was opened.
     pub version: Option<String>,
 }
 
@@ -539,10 +539,11 @@ impl FileId {
     /// Whether `now` is this file, though something may have touched it since.
     fn is_same_file(&self, now: &Self) -> bool {
         let fact = |id: &Self| {
-            id.version
-                .as_deref()
-                .and_then(witness::approved_fact)
-                .map(str::to_owned)
+            id.version.as_deref().map(|version| {
+                witness::approved_fact(version)
+                    .unwrap_or(version)
+                    .to_owned()
+            })
         };
         self.revision == now.revision && fact(self).is_some_and(|own| Some(own) == fact(now))
     }
@@ -571,24 +572,29 @@ pub struct DocumentWrite {
     pub base: Option<Options>,
 }
 
-/// The SHA-256 of the file at `path`, or `None` when it no longer has the content that was opened as
-/// `file`. `known` is that content's hash. It answers at once for an untouched file, and decides for
-/// one whose size and time are the same but which something changed: perhaps only its access rights.
-pub fn hash_unchanged(path: &Path, file: &FileId, known: Option<&String>) -> Option<String> {
+/// The file at `path` and its SHA-256, or `None` when it no longer has the content that was opened, or
+/// published, as `file`. `known` is that content's hash. It answers at once for an untouched file, and
+/// decides for one whose size and time are the same but which something changed: perhaps only its access
+/// rights. A published file is never taken for untouched, because its witness cannot tell.
+pub fn hash_unchanged(
+    path: &Path,
+    file: &FileId,
+    known: Option<&String>,
+) -> Option<(FileId, String)> {
     let now = FileId::of(path)?;
     if !file.is_same_file(&now) {
         return None;
     }
     let untouched = now == *file;
     if untouched && known.is_some() {
-        return known.cloned();
+        return Some((now, known.cloned()?));
     }
     if !untouched && known.is_none() {
         return None;
     }
     let sha256 = crate::preview_cache::hash_file(path).ok()?;
     let is_opened = FileId::of(path)? == now && known.is_none_or(|known| *known == sha256);
-    is_opened.then_some(sha256)
+    is_opened.then_some((now, sha256))
 }
 
 /// Whether two sets of choices differ in what belongs to one document.
@@ -836,17 +842,17 @@ pub fn update_patch(profile: &Path, patch: &GeneralPatch, now_ms: f64) -> std::i
     save(profile, &saved)
 }
 
-/// Puts the changes of `document` on its stored entry and returns its SHA-256, or why nothing was
+/// Puts the changes of `document` on its stored entry and returns its file and SHA-256, or why nothing was
 /// written. Hashes the file, so never on the UI thread. The caller keeps the writes of one file in
 /// order.
 pub fn write_document(
     profile: &Path,
     document: &DocumentWrite,
     now_ms: f64,
-) -> std::io::Result<Result<String, NotStored>> {
+) -> std::io::Result<Result<(FileId, String), NotStored>> {
     // Hashing can take long. Other documents may write meanwhile.
-    let hash = hash_unchanged(&document.path, &document.file, document.sha256.as_ref());
-    let Some(sha256) = hash else {
+    let found = hash_unchanged(&document.path, &document.file, document.sha256.as_ref());
+    let Some((file, sha256)) = found else {
         return Ok(Err(NotStored::FileChanged));
     };
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -863,7 +869,7 @@ pub fn write_document(
         return Err(std::io::Error::other("no room for the document's choices"));
     }
     save(profile, &saved)?;
-    Ok(Ok(sha256))
+    Ok(Ok((file, sha256)))
 }
 
 pub fn now_ms() -> f64 {
@@ -1255,7 +1261,7 @@ mod tests {
         };
         assert_eq!(
             write_document(&dir, &document, 10.0).unwrap(),
-            Ok(sha256.clone())
+            Ok((document.file.clone(), sha256.clone()))
         );
         let saved = load(&dir, 11.0).unwrap();
         assert_eq!(saved.document_options(&sha256, 11.0), Some(options.clone()));
@@ -1342,7 +1348,12 @@ mod tests {
         let file = dir.join("book.pdf");
         std::fs::write(&file, b"book").unwrap();
         let opened = FileId::of(&file).unwrap();
-        let sha256 = hash_unchanged(&file, &opened, None).unwrap();
+        let (_, sha256) = hash_unchanged(&file, &opened, None).unwrap();
+        let published = FileId {
+            version: witness::path_fact(&file).unwrap(),
+            ..opened.clone()
+        };
+        assert_eq!(hash_unchanged(&file, &published, None), None);
         // Systems stamp a change with a clock that ticks every few milliseconds.
         let tick = || std::thread::sleep(std::time::Duration::from_millis(50));
 
@@ -1356,10 +1367,12 @@ mod tests {
         put_time_back();
         assert_ne!(FileId::of(&file).unwrap(), opened);
         assert_eq!(hash_unchanged(&file, &opened, None), None);
-        assert_eq!(
-            hash_unchanged(&file, &opened, Some(&sha256)),
-            Some(sha256.clone())
-        );
+        for file_id in [&opened, &published] {
+            assert_eq!(
+                hash_unchanged(&file, file_id, Some(&sha256)),
+                Some((FileId::of(&file).unwrap(), sha256.clone()))
+            );
+        }
 
         tick();
         std::fs::write(&file, b"look").unwrap();
@@ -1370,6 +1383,7 @@ mod tests {
         );
         assert_eq!(hash_unchanged(&file, &opened, None), None);
         assert_eq!(hash_unchanged(&file, &opened, Some(&sha256)), None);
+        assert_eq!(hash_unchanged(&file, &published, Some(&sha256)), None);
 
         // A document that never learned what it opened trusts no file.
         let unknown = FileId {

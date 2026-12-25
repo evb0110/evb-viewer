@@ -4,7 +4,7 @@
 use super::{SharedDocument, session};
 use crate::{
     jobs,
-    pilot_edit::{OcrBasis, PilotEdit},
+    pilot_edit::{OcrBasis, PilotEdit, Receipt},
     scan::{
         job::{self, Basis},
         output,
@@ -511,17 +511,21 @@ impl SharedDocument {
                 .as_ref()
                 .filter(|saved| saved.has_documents())
                 .and_then(|saved| {
-                    let sha256 = match &on_disk {
+                    let (file, sha256) = match &on_disk {
                         Some(known) => {
-                            preferences::hash_unchanged(&file, &known.file, known.sha256.as_ref())
+                            let sha256 = known.sha256.as_ref();
+                            let (file, sha256) =
+                                preferences::hash_unchanged(&file, &known.file, sha256)?;
+                            (Some(file), sha256)
                         }
-                        None => crate::preview_cache::hash_file(&bytes).ok(),
-                    }?;
-                    Some((saved.document_options(&sha256, now), sha256))
+                        None => (None, crate::preview_cache::hash_file(&bytes).ok()?),
+                    };
+                    let own = saved.document_options(&sha256, now);
+                    Some((own, file.map(|file| (file, sha256))))
                 });
             drop(lease);
-            let (own, sha256) = found.unzip();
-            let hashed = on_disk.map(|known| (known.file.revision, sha256));
+            let (own, found) = found.unzip();
+            let hashed = on_disk.map(|known| (known.file.revision, found.flatten()));
             let general = saved.map(|saved| saved.preferences);
             Ok::<_, std::io::Error>((general, own.flatten(), hashed))
         });
@@ -530,8 +534,8 @@ impl SharedDocument {
             let _ = this.update(cx, |document, cx| {
                 let due = std::mem::take(&mut document.scan.choices_due);
                 let read = read.map(|(general, own, hashed)| {
-                    if let Some((revision, sha256)) = hashed {
-                        document.know_file_hash(&revision, sha256);
+                    if let Some((revision, found)) = hashed {
+                        document.know_file_hash(&revision, found);
                         if let Some(on_disk) = &mut document.scan.on_disk
                             && on_disk.file.revision == revision
                         {
@@ -572,7 +576,7 @@ impl SharedDocument {
     /// is no longer known where the pages went.
     fn choices_since(&self, generation: u64, mut options: Options) -> Option<Options> {
         if let Some(map) = self.moves_since(generation).ok()? {
-            Carry::new(&map, Default::default(), &options).apply(&mut options);
+            Carry::new(&map).apply(&mut options);
         }
         Some(options)
     }
@@ -619,7 +623,7 @@ impl SharedDocument {
             && let Some(map) = self.moves_since(on_disk.generation).ok()?
         {
             let back = map.invert();
-            Carry::new(&back, Default::default(), &options).apply(&mut options);
+            Carry::new(&back).apply(&mut options);
             // The file still has the pages that are deleted or turned here, with what is stored for
             // them, whatever every page inherits now.
             if let Some(stored) = &on_disk.stored {
@@ -710,22 +714,31 @@ impl SharedDocument {
         .detach();
     }
 
-    /// Keeps the hash a write found for the file at `revision`.
-    fn know_file_hash(&mut self, revision: &str, sha256: Option<String>) {
+    /// Keeps what a read or write that had the content of the file at `revision` found it to be: while
+    /// the file stays untouched, nothing has to read it whole again.
+    fn know_file_hash(&mut self, revision: &str, found: Option<(FileId, String)>) {
         if let Some(on_disk) = &mut self.scan.on_disk
             && on_disk.file.revision == revision
-            && sha256.is_some()
+            && let Some((file, sha256)) = found
         {
-            on_disk.sha256 = sha256;
+            on_disk.file = file;
+            on_disk.sha256 = Some(sha256);
         }
     }
 
-    /// A Save gave the file new bytes, `version`: the document's own choices belong to them now, and
-    /// to no file that has taken the name since.
-    pub(super) fn scan_file_saved(&mut self, version: Option<String>, cx: &mut Context<Self>) {
-        self.scan.on_disk = crate::engine::file_revision(&self.destination())
-            .ok()
-            .map(|revision| OnDisk::new(self.generation, FileId { revision, version }));
+    /// A Save gave the file new bytes, those of `receipt`: the document's own choices belong to them
+    /// now, and to no file that has taken the name since.
+    pub(super) fn scan_file_saved(&mut self, receipt: Receipt, cx: &mut Context<Self>) {
+        self.scan.on_disk =
+            crate::engine::file_revision(&self.destination())
+                .ok()
+                .map(|revision| {
+                    let version = Some(receipt.witness);
+                    OnDisk {
+                        sha256: receipt.sha256,
+                        ..OnDisk::new(self.generation, FileId { revision, version })
+                    }
+                });
         self.scan.not_stored = None;
         if self.scan.document_dirty
             || preferences::document_choices_differ(&self.scan.options, &Options::default())
@@ -1504,7 +1517,11 @@ mod tests {
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 doc.working = None;
-                doc.scan_file_saved(witness::approval(&pdf).unwrap(), cx);
+                let receipt = Receipt {
+                    witness: witness::path_fact(&pdf).unwrap().unwrap(),
+                    sha256: crate::preview_cache::hash_file(&pdf).ok(),
+                };
+                doc.scan_file_saved(receipt, cx);
             });
         });
         cx.executor()
@@ -1804,7 +1821,7 @@ mod tests {
             rotation: 0,
             user_unit: 1.,
         };
-        for replaced in [false, true] {
+        for replaced in [None, Some("another size"), Some("the same size and time")] {
             let dir = tempfile::tempdir().unwrap();
             let profile = dir.path().join("profile");
             fs::create_dir_all(&profile).unwrap();
@@ -1842,8 +1859,23 @@ mod tests {
                 })
             });
             let done = ticket.run();
-            if replaced {
-                fs::write(&pdf, crate::whiteboard::build_blank_pdf(2)).unwrap();
+            match replaced {
+                None => {}
+                Some("another size") => {
+                    fs::write(&pdf, crate::whiteboard::build_blank_pdf(2)).unwrap();
+                }
+                // Neither the size, the time nor the file id tells the store.
+                Some(_) => {
+                    let fact = witness::path_fact(&pdf).unwrap();
+                    let time = fs::metadata(&pdf).unwrap().modified().unwrap();
+                    let mut bytes = fs::read(&pdf).unwrap();
+                    *bytes.last_mut().unwrap() ^= 1;
+                    let mut file = fs::File::options().write(true).open(&pdf).unwrap();
+                    std::io::Write::write_all(&mut file, &bytes).unwrap();
+                    file.set_modified(time).unwrap();
+                    drop(file);
+                    assert_eq!(witness::path_fact(&pdf).unwrap(), fact);
+                }
             }
             cx.update(|cx| {
                 document.update(cx, |doc, cx| {
@@ -1854,7 +1886,7 @@ mod tests {
                 });
             });
             cx.run_until_parked();
-            let (stored, reason) = if replaced {
+            let (stored, reason) = if replaced.is_some() {
                 (vec![], Some(NotStored::FileChanged))
             } else {
                 (vec![1], None)

@@ -712,9 +712,18 @@ struct Removal {
     pdf_ref: Option<String>,
 }
 
+/// What a publication itself knows of the file it wrote. Another program can write the file right
+/// after it, so nothing here is read from the destination again.
+#[derive(Clone, Debug, Default)]
+pub struct Receipt {
+    /// The store's witness; empty where it gave none, which no file matches.
+    pub witness: String,
+    /// The SHA-256 of the published bytes.
+    pub sha256: Option<String>,
+}
+
 enum Outcome {
-    /// With the store's witness of the file it wrote, where it gave one.
-    Published(Vec<Binding>, Option<String>),
+    Published(Vec<Binding>, Receipt),
     Working(Vec<Binding>),
     Unwritten,
 }
@@ -725,11 +734,19 @@ pub struct SaveDone {
     history_revision: Option<u64>,
     outcome: Outcome,
     result: Result<Saved, Error>,
-    /// The version of the file this save published (`published_version`).
-    pub version: Option<String>,
     /// What this save, or settling a prior interrupted publish, kept beside a destination, so the UI
     /// can persist and display kept-original notices (ED-24).
     pub kept_originals: Vec<KeptOriginal>,
+}
+
+impl SaveDone {
+    /// The receipt of the file this save published, if it published one.
+    pub fn take_receipt(&mut self) -> Option<Receipt> {
+        match &mut self.outcome {
+            Outcome::Published(_, receipt) => Some(std::mem::take(receipt)),
+            Outcome::Working(_) | Outcome::Unwritten => None,
+        }
+    }
 }
 
 /// A note being written that has not been added yet, kept with the drafts for a crash (P11).
@@ -2744,14 +2761,19 @@ impl SaveTicket {
         } = self;
         #[cfg(test)]
         if let Some(saved) = fake_publish {
+            let file = save_as.as_ref().unwrap_or(&source);
+            let receipt = Receipt {
+                witness: store::witness::path_fact(file)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                sha256: crate::preview_cache::hash_file(file).ok(),
+            };
             return SaveDone {
                 pending,
                 history_revision: None,
-                outcome: Outcome::Published(Vec::new(), None),
+                outcome: Outcome::Published(Vec::new(), receipt),
                 result: Ok(saved()),
-                version: store::witness::approval(save_as.as_ref().unwrap_or(&source))
-                    .ok()
-                    .flatten(),
                 kept_originals: Vec::new(),
             };
         }
@@ -2763,7 +2785,6 @@ impl SaveTicket {
                 history_revision: None,
                 outcome: Outcome::Unwritten,
                 result: Err(store_error(error)),
-                version: None,
                 kept_originals: Vec::new(),
             };
         }
@@ -2802,41 +2823,14 @@ impl SaveTicket {
             Outcome::Published(..) | Outcome::Working(_) => slot.as_ref().map(history_revision),
             Outcome::Unwritten => None,
         };
-        let version = match &outcome {
-            Outcome::Published(_, witness) => {
-                let destination = save_as.or_else(|| {
-                    let state = slot.as_ref()?.state();
-                    state.destination.map(PathBuf::from)
-                });
-                Some(published_version(
-                    destination.as_deref(),
-                    witness.as_deref(),
-                ))
-            }
-            Outcome::Working(_) | Outcome::Unwritten => None,
-        };
         SaveDone {
             pending,
             history_revision,
             outcome,
             result,
-            version,
             kept_originals,
         }
     }
-}
-
-/// The `witness::approval` of the file a publication wrote as `published`. When another file has its
-/// name already, the witness alone, which no file on disk matches later.
-fn published_version(destination: Option<&Path>, published: Option<&str>) -> String {
-    fn fact(version: &str) -> &str {
-        store::witness::approved_fact(version).unwrap_or(version)
-    }
-    let published = published.unwrap_or_default();
-    destination
-        .and_then(|path| store::witness::approval(path).ok().flatten())
-        .filter(|now| store::witness::same(Some(fact(now)), Some(fact(published))))
-        .unwrap_or_else(|| published.to_owned())
 }
 
 /// Default minimum PDF byte size for automatic Save As lossless optimization
@@ -3070,6 +3064,7 @@ fn publish(
     match saved {
         Ok(SaveResult::Saved {
             revision,
+            sha256,
             kept_original,
             lost_rights,
             acknowledgment_error,
@@ -3084,7 +3079,15 @@ fn publish(
                 ));
             }
             (
-                Outcome::Published(bindings, revision.and_then(|revision| revision.witness)),
+                Outcome::Published(
+                    bindings,
+                    Receipt {
+                        witness: revision
+                            .and_then(|revision| revision.witness)
+                            .unwrap_or_default(),
+                        sha256,
+                    },
+                ),
                 // The window also shows `kept_originals`, so that notice is not lost.
                 Ok(match (kept_original, acknowledgment_error) {
                     _ if lost_rights => Saved::LostRights,
@@ -3136,7 +3139,7 @@ fn publish(
         ),
         Err(StoreError::Publication(failure)) if failure.external_write_committed == Some(true) => {
             (
-                Outcome::Published(bindings, None),
+                Outcome::Published(bindings, Receipt::default()),
                 Ok(if save_as.is_some() {
                     Saved::Unadopted
                 } else {

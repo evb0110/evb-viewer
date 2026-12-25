@@ -79,8 +79,20 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// The content witness of exactly the first `length` bytes of `file`; a file that ends sooner is an error.
 pub fn content_of_file(file: &mut File, length: u64) -> io::Result<String> {
-    file.seek(SeekFrom::Start(0))?;
     let mut hasher = ContentHasher::default();
+    read_first(file, length, |bytes| hasher.update(bytes))?;
+    Ok(hasher.finish())
+}
+
+/// The SHA-256 of exactly the first `length` bytes of `path`.
+pub fn sha256_of_path(path: &Path, length: u64) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    read_first(&mut File::open(path)?, length, |bytes| hash.update(bytes))?;
+    Ok(hex(&hash.finalize()))
+}
+
+fn read_first(file: &mut File, length: u64, mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
     let mut buffer = vec![0; READ_BYTES];
     let mut left = length;
     while left > 0 {
@@ -92,10 +104,10 @@ pub fn content_of_file(file: &mut File, length: u64) -> io::Result<String> {
                 format!("content ended at {} of {length} bytes", length - left),
             ));
         }
-        hasher.update(&buffer[..read]);
+        each(&buffer[..read]);
         left -= read as u64;
     }
-    Ok(hasher.finish())
+    Ok(())
 }
 
 pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
@@ -104,6 +116,23 @@ pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
 
 /// Whether the first `length` bytes of both files are the same; a file that ends sooner is an error.
 pub fn same_bytes(left: &Path, right: &Path, length: u64) -> io::Result<bool> {
+    compare(left, right, length, |_| {})
+}
+
+/// `same_bytes`, with the SHA-256 of those bytes; `None` when they differ.
+pub fn same_bytes_hash(left: &Path, right: &Path, length: u64) -> io::Result<Option<String>> {
+    let mut hash = Sha256::new();
+    let same = compare(left, right, length, |bytes| hash.update(bytes))?;
+    Ok(same.then(|| hex(&hash.finalize())))
+}
+
+/// `each` gets the bytes in order while both files have the same.
+fn compare(
+    left: &Path,
+    right: &Path,
+    length: u64,
+    mut each: impl FnMut(&[u8]),
+) -> io::Result<bool> {
     let (mut left, mut right) = (File::open(left)?, File::open(right)?);
     let mut buffers = (vec![0; READ_BYTES], vec![0; READ_BYTES]);
     let mut rest = length;
@@ -114,6 +143,7 @@ pub fn same_bytes(left: &Path, right: &Path, length: u64) -> io::Result<bool> {
         if buffers.0[..count] != buffers.1[..count] {
             return Ok(false);
         }
+        each(&buffers.0[..count]);
         rest -= count as u64;
     }
     Ok(true)

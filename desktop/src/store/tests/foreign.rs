@@ -694,3 +694,36 @@ fn measure_a_large_save() {
     assert_saved(&result.unwrap());
     eprintln!("save as of {megabytes} MB: {:?}", started.elapsed());
 }
+
+/// Another program that writes the file right after the publication never gets its bytes taken for the
+/// published ones: the Save knows what it wrote.
+#[test]
+fn a_save_names_the_bytes_it_published_whatever_was_written_since() {
+    let sha256 = |bytes: &[u8]| {
+        use sha2::Digest;
+        witness::hex(&sha2::Sha256::digest(bytes))
+    };
+    let fixture = Fixture::new("receipt");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let published = concat(&[ORIGINAL, EDIT_A]);
+    change_at("s4-replaced", &book);
+    let result = save(&mut doc);
+    hooks::clear();
+    assert_eq!(fs::read(&book).unwrap(), changed(&published));
+    let SaveResult::Saved {
+        sha256: Some(first),
+        ..
+    } = result
+    else {
+        panic!("{result:?}");
+    };
+    assert_eq!(first, sha256(&published));
+    // A Save with nothing left to write answers the same.
+    let again = save(&mut doc);
+    assert!(
+        matches!(&again, SaveResult::Saved { sha256: Some(second), .. } if *second == first),
+        "{again:?}"
+    );
+}

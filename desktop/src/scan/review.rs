@@ -31,8 +31,8 @@ use std::{
 const UNDO_LIMIT: usize = 100;
 /// Settled matched-size reviews kept across recent option signatures (matching Stable).
 const MATCHED_SIZE_REVIEWS_KEPT: usize = 8;
-/// Deleted-page scan overrides kept per page-operation checkpoint for Undo/Redo.
-const DELETED_OVERRIDES_KEPT: usize = 32;
+/// Page operations whose gone pages keep their choices for Undo and Redo.
+const OPERATIONS_KEPT: usize = 32;
 
 /// A detection that runs.
 pub struct Detecting {
@@ -110,7 +110,14 @@ struct EditDelta {
     document: Option<(Options, Options)>,
     /// `(page, before, after)` for each page whose entry in `page_overrides` changed.
     pages: Vec<(u32, Option<PageOverride>, Option<PageOverride>)>,
+    /// `(id, before, after)` for each gone page whose choice this edit changed.
+    gone: Vec<(u64, PageOverride, PageOverride)>,
 }
+
+/// What each page that is gone had, by an id of its own. The history steps change it as they change the
+/// pages that are here, so a page that returns fits every one of them. Pages that never had an entry of
+/// their own share an id, because they inherit the same in every step.
+type Gone = BTreeMap<u64, PageOverride>;
 
 impl EditDelta {
     fn from_pair(before: &Options, after: &Options) -> Option<Self> {
@@ -135,7 +142,16 @@ impl EditDelta {
         if document.is_none() && pages.is_empty() {
             return None;
         }
-        Some(Self { document, pages })
+        Some(Self {
+            document,
+            pages,
+            gone: Vec::new(),
+        })
+    }
+
+    /// Whether it changes anything but pages that are gone.
+    fn is_seen(&self) -> bool {
+        self.document.is_some() || !self.pages.is_empty()
     }
 
     fn apply_document(target: &mut Options, source: &Options) {
@@ -144,7 +160,10 @@ impl EditDelta {
         target.page_overrides = kept;
     }
 
-    fn undo(&self, target: &mut Options) {
+    fn undo(&self, target: &mut Options, gone: &mut Gone) {
+        for (id, before, _) in &self.gone {
+            gone.insert(*id, before.clone());
+        }
         if let Some((before, _)) = &self.document {
             Self::apply_document(target, before);
         }
@@ -160,7 +179,10 @@ impl EditDelta {
         }
     }
 
-    fn redo(&self, target: &mut Options) {
+    fn redo(&self, target: &mut Options, gone: &mut Gone) {
+        for (id, _, after) in &self.gone {
+            gone.insert(*id, after.clone());
+        }
         if let Some((_, after)) = &self.document {
             Self::apply_document(target, after);
         }
@@ -209,102 +231,145 @@ impl EditDelta {
 /// step of their history and the stored ones.
 ///
 /// Coordinates fit only the page they were drawn on, so a page drawn anew or added gets none, not even
-/// from the defaults that every page inherits. Every other choice stays with its page.
+/// from the defaults that every page inherits. Every other choice stays with its page. A page that the
+/// change brings back has what it had in the same step before it went, and what it had inherited there it
+/// inherits again.
 pub(crate) struct Carry<'a> {
     map: &'a PageMap,
-    /// What the pages had before the change that this one takes back: they are drawn as they were then.
-    restored: BTreeMap<u32, PageOverride>,
-    /// The defaults of the choices `restored` fits. History from before other coordinates became the
-    /// default does not get it.
-    defaults: PageOverride,
+    /// The ids in `Gone` of the pages the change brings back or draws as they were, by their new numbers.
+    returning: BTreeMap<u32, u64>,
+    /// The ids for the pages it takes away or draws anew, by their old numbers.
+    leaving: BTreeMap<u32, u64>,
 }
 
 impl<'a> Carry<'a> {
-    pub fn new(map: &'a PageMap, restored: BTreeMap<u32, PageOverride>, options: &Options) -> Self {
+    pub fn new(map: &'a PageMap) -> Self {
         Self {
             map,
-            restored,
-            defaults: options.page_override_defaults.clone(),
+            returning: BTreeMap::new(),
+            leaving: BTreeMap::new(),
         }
     }
 
     /// The entry that `page`, numbered from one after the change, gets from the choices before it.
-    fn entry(&self, before: &Options, page: u32) -> Option<PageOverride> {
+    fn entry(&self, before: &Options, gone: &Gone, page: u32) -> Option<PageOverride> {
         let defaults = &before.page_override_defaults;
-        let restored = self.restored.get(&page);
-        let mut choice = match self.map.slots().get(page.checked_sub(1)? as usize)? {
-            Slot::From(old) if !self.map.redrawn(page - 1) => {
+        let own = self.returning.get(&page).and_then(|id| gone.get(id));
+        let slot = self.map.slots().get(page.checked_sub(1)? as usize)?;
+        let choice = match (slot, own) {
+            (Slot::From(old), _) if !self.map.redrawn(page - 1) => {
                 return before.page_overrides.get(&(old + 1)).cloned();
             }
-            Slot::From(old) => before.page(old + 1),
-            Slot::Inserted => match restored {
-                Some(own) if *own != self.defaults => {
-                    return (own != defaults).then(|| own.clone());
-                }
-                _ => defaults.clone(),
-            },
+            (Slot::Inserted, Some(own)) => own.clone(),
+            (slot, drawn) => {
+                let mut choice = match slot {
+                    Slot::From(old) => before.page(old + 1),
+                    Slot::Inserted => defaults.clone(),
+                };
+                choice.take_geometry(drawn.cloned().unwrap_or_default());
+                choice
+            }
         };
-        choice.take_geometry(
-            restored
-                .filter(|_| defaults.same_geometry(&self.defaults))
-                .cloned()
-                .unwrap_or_default(),
-        );
         (choice != *defaults).then_some(choice)
+    }
+
+    fn entries(&self, before: &Options, gone: &Gone) -> BTreeMap<u32, PageOverride> {
+        (1..=self.map.next_count())
+            .filter_map(|page| Some((page, self.entry(before, gone, page)?)))
+            .collect()
     }
 
     /// Moves `options` to the pages after the change.
     pub fn apply(&self, options: &mut Options) {
-        options.page_overrides = (1..=self.map.next_count())
-            .filter_map(|page| Some((page, self.entry(options, page)?)))
-            .collect();
+        options.page_overrides = self.entries(options, &Gone::new());
     }
 
-    /// Moves the edits that `stack` undoes or redoes, the next one last, from `state`: the choices
-    /// before the change. `became` tells where their pages went. An edit that changed only pages or
-    /// coordinates that are gone is dropped.
-    fn steps(&self, stack: &mut Vec<EditDelta>, became: &PageMap, mut state: Options, undo: bool) {
+    /// Moves the live choices to the pages after the change.
+    fn apply_live(&self, options: &mut Options, gone: &mut Gone) {
+        let entries = self.entries(options, gone);
+        for id in self.returning.values() {
+            gone.remove(id);
+        }
+        for (page, id) in &self.leaving {
+            gone.insert(*id, options.page(*page));
+        }
+        options.page_overrides = entries;
+    }
+
+    /// Moves the edits that `stack` undoes or redoes, the next one last, from `state` and `gone`: the
+    /// choices before the change. `became` tells where their pages went. An edit that changed only
+    /// coordinates or pages that are gone for good is dropped.
+    fn steps(
+        &self,
+        stack: &mut Vec<EditDelta>,
+        became: &PageMap,
+        mut state: Options,
+        mut gone: Gone,
+        undo: bool,
+    ) {
+        let returned: BTreeSet<u64> = self.returning.values().copied().collect();
         for delta in stack.iter_mut().rev() {
-            let mut pages: BTreeSet<u32> = delta
-                .pages
+            let touched: BTreeSet<u32> = delta.pages.iter().map(|(page, ..)| *page).collect();
+            let defaults_change = delta.document.as_ref().is_some_and(|(before, after)| {
+                before.page_override_defaults != after.page_override_defaults
+            });
+            let mut pages: BTreeSet<u32> = touched
                 .iter()
-                .filter_map(|(page, ..)| {
-                    match became.slots().get(page.checked_sub(1)? as usize)? {
+                .filter_map(
+                    |page| match became.slots().get(page.checked_sub(1)? as usize)? {
                         Slot::From(next) => Some(next + 1),
                         Slot::Inserted => None,
-                    }
-                })
+                    },
+                )
                 .collect();
-            if let Some((before, after)) = &delta.document
-                && before.page_override_defaults != after.page_override_defaults
-            {
+            if defaults_change || delta.gone.iter().any(|(id, ..)| returned.contains(id)) {
                 pages.extend(self.map.not_as_before());
             }
-            let entries = |state: &Options| -> Vec<_> {
-                pages.iter().map(|page| self.entry(state, *page)).collect()
-            };
-            let here = entries(&state);
-            if undo {
-                delta.undo(&mut state);
-            } else {
-                delta.redo(&mut state);
-            }
-            let there = entries(&state);
-            delta.pages = pages
-                .into_iter()
-                .zip(here.into_iter().zip(there))
-                .filter(|(_, (here, there))| here != there)
-                .map(|(page, (here, there))| {
-                    if undo {
-                        (page, there, here)
-                    } else {
-                        (page, here, there)
-                    }
-                })
+            // One page answers for all that share its id.
+            let leaving: BTreeMap<u64, u32> = self
+                .leaving
+                .iter()
+                .filter(|(page, _)| defaults_change || touched.contains(page))
+                .map(|(page, id)| (*id, *page))
                 .collect();
+            let look = |state: &Options, gone: &Gone| -> (Vec<_>, Vec<_>) {
+                (
+                    pages
+                        .iter()
+                        .map(|page| self.entry(state, gone, *page))
+                        .collect(),
+                    leaving.values().map(|page| state.page(*page)).collect(),
+                )
+            };
+            let here = look(&state, &gone);
+            if undo {
+                delta.undo(&mut state, &mut gone);
+            } else {
+                delta.redo(&mut state, &mut gone);
+            }
+            let there = look(&state, &gone);
+            let (before, after) = if undo { (there, here) } else { (here, there) };
+            delta.pages = changes(pages, before.0, after.0);
+            delta.gone.retain(|(id, ..)| !returned.contains(id));
+            delta
+                .gone
+                .extend(changes(leaving.into_keys(), before.1, after.1));
         }
-        stack.retain(|delta| delta.document.is_some() || !delta.pages.is_empty());
+        stack.retain(|delta| delta.is_seen() || !delta.gone.is_empty());
     }
+}
+
+/// The keys whose value `before` is not the one `after`, with both.
+fn changes<K, V: PartialEq>(
+    keys: impl IntoIterator<Item = K>,
+    before: Vec<V>,
+    after: Vec<V>,
+) -> Vec<(K, V, V)> {
+    keys.into_iter()
+        .zip(before.into_iter().zip(after))
+        .filter(|(_, (before, after))| before != after)
+        .map(|(key, (before, after))| (key, before, after))
+        .collect()
 }
 
 /// The initiating view has first claim. Keep it weak so closing a view can still stop a run.
@@ -377,9 +442,12 @@ pub struct Review {
     pub acknowledged_size_keys: BTreeSet<String>,
     /// Cached page-indexed size warnings for the current options, reviews, and acknowledgments.
     size_warnings: Arc<SizeWarnings>,
-    /// Explicit per-page scan overrides dropped by a page deletion, keyed by file-checkpoint id so
-    /// undoing that deletion restores them while a genuinely inserted page still inherits defaults.
-    deleted_page_overrides: Vec<(u64, BTreeMap<u32, PageOverride>)>,
+    /// The pages a page operation took away or drew anew, by its file checkpoint: their numbers before
+    /// it, and their ids in `gone`. Taking the operation back returns them, while a genuinely inserted
+    /// page still inherits the defaults.
+    left: Vec<(u64, BTreeMap<u32, u64>)>,
+    gone: Gone,
+    next_gone: u64,
     /// A finished cleanup's output, until a view of this document hands it to its window.
     pub output: Option<PendingOutput>,
     /// This document is a cleanup's output: what the run reported, until the reader dismisses it.
@@ -472,35 +540,47 @@ impl Review {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.undo.iter().any(EditDelta::is_seen)
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.redo.iter().any(EditDelta::is_seen)
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(delta) = self.undo.pop() else {
+        if !self.can_undo() {
             return false;
-        };
+        }
         let before = self.options.clone();
-        delta.undo(&mut self.options);
+        // Edits of pages that are gone go along with the one the reader sees undone.
+        while let Some(delta) = self.undo.pop() {
+            delta.undo(&mut self.options, &mut self.gone);
+            let seen = delta.is_seen();
+            self.redo.push(delta);
+            if seen {
+                break;
+            }
+        }
         self.note_prefs_change(&before);
         self.invalidate_processed();
-        self.redo.push(delta);
         self.rebuild_size_warnings();
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(delta) = self.redo.pop() else {
+        if !self.can_redo() {
             return false;
-        };
+        }
         let before = self.options.clone();
-        delta.redo(&mut self.options);
+        let mut done = false;
+        // So do those that followed it.
+        while let Some(delta) = self.redo.pop_if(|next| !done || !next.is_seen()) {
+            delta.redo(&mut self.options, &mut self.gone);
+            done |= delta.is_seen();
+            self.undo.push(delta);
+        }
         self.note_prefs_change(&before);
         self.invalidate_processed();
-        self.undo.push(delta);
         self.rebuild_size_warnings();
         true
     }
@@ -513,41 +593,95 @@ impl Review {
     }
 
     pub fn moved(&mut self, map: &PageMap, checkpoint: Option<u64>) {
-        let restored = checkpoint.and_then(|key| {
-            let idx = self
-                .deleted_page_overrides
-                .iter()
-                .position(|(k, _)| *k == key)?;
-            Some(self.deleted_page_overrides.remove(idx).1)
-        });
-        let before = self.options.clone();
-        let carry = Carry::new(map, restored.unwrap_or_default(), &before);
-        carry.apply(&mut self.options);
         let became = map.invert();
-        let dropped: BTreeMap<_, _> = (1u32..)
-            .zip(became.slots())
-            .filter(|(old, slot)| match slot {
-                Slot::Inserted => true,
-                Slot::From(page) => {
-                    map.redrawn(*page) && self.options.page(page + 1) != before.page(*old)
-                }
-            })
-            .map(|(old, _)| (old, before.page(old)))
-            .collect();
+        let mut carry = Carry::new(map);
+        if let Some(key) = checkpoint {
+            if let Some(at) = self.left.iter().position(|(left, _)| *left == key) {
+                carry.returning = self.left.remove(at).1;
+            }
+            carry.leaving = self.leaving(map, &became);
+        }
+        let (before, gone) = (self.options.clone(), self.gone.clone());
+        carry.apply_live(&mut self.options, &mut self.gone);
+        carry.steps(&mut self.undo, &became, before.clone(), gone.clone(), true);
+        carry.steps(&mut self.redo, &became, before, gone, false);
         if let Some(key) = checkpoint
-            && !dropped.is_empty()
+            && !carry.leaving.is_empty()
         {
-            self.deleted_page_overrides.push((key, dropped));
-            while self.deleted_page_overrides.len() > DELETED_OVERRIDES_KEPT {
-                self.deleted_page_overrides.remove(0);
+            self.left.push((key, carry.leaving));
+            if self.left.len() > OPERATIONS_KEPT {
+                let (_, forgotten) = self.left.remove(0);
+                self.forget(&forgotten.into_values().collect());
             }
         }
-        carry.steps(&mut self.undo, &became, before.clone(), true);
-        carry.steps(&mut self.redo, &became, before, false);
         self.invalidate_processed();
         self.matched_size_reviews.clear();
         self.acknowledged_size_keys.clear();
         self.rebuild_size_warnings();
+    }
+
+    /// Ids for the pages that `map` takes away, and for those it draws anew if anything was ever placed on
+    /// them by coordinates. `became` is its inverse.
+    fn leaving(&mut self, map: &PageMap, became: &PageMap) -> BTreeMap<u32, u64> {
+        let placed = |choice: &PageOverride| {
+            !choice.same_geometry(&PageOverride {
+                rotation_degrees: choice.rotation_degrees,
+                ..PageOverride::default()
+            })
+        };
+        let edits = || self.undo.iter().chain(&self.redo);
+        // The pages with an entry of their own in any step, and whether one places something.
+        let mut own: BTreeMap<u32, bool> = BTreeMap::new();
+        let entries = edits().flat_map(|edit| {
+            edit.pages
+                .iter()
+                .flat_map(|(page, before, after)| [(page, before), (page, after)])
+                .filter_map(|(page, choice)| Some((page, choice.as_ref()?)))
+        });
+        for (page, choice) in self.options.page_overrides.iter().chain(entries) {
+            *own.entry(*page).or_default() |= placed(choice);
+        }
+        let all = edits()
+            .filter_map(|edit| edit.document.as_ref())
+            .flat_map(|(before, after)| [before, after])
+            .chain([&self.options])
+            .any(|options| placed(&options.page_override_defaults));
+        let mut next = self.next_gone;
+        let mut fresh = || {
+            next += 1;
+            next
+        };
+        let mut shared = None;
+        let leaving = (1u32..)
+            .zip(became.slots())
+            .filter(|(old, slot)| match slot {
+                Slot::Inserted => true,
+                Slot::From(page) => {
+                    map.redrawn(*page) && (all || own.get(old).is_some_and(|placed| *placed))
+                }
+            })
+            .map(|(old, _)| {
+                let id = if own.contains_key(&old) {
+                    fresh()
+                } else {
+                    *shared.get_or_insert_with(&mut fresh)
+                };
+                (old, id)
+            })
+            .collect();
+        self.next_gone = next;
+        leaving
+    }
+
+    /// Drops what the pages with these ids had, for good.
+    fn forget(&mut self, ids: &BTreeSet<u64>) {
+        self.gone.retain(|id, _| !ids.contains(id));
+        for stack in [&mut self.undo, &mut self.redo] {
+            for delta in stack.iter_mut() {
+                delta.gone.retain(|(id, ..)| !ids.contains(id));
+            }
+            stack.retain(|delta| delta.is_seen() || !delta.gone.is_empty());
+        }
     }
 
     /// Merges the stored choices that finished loading with any edits made to `base` meanwhile, and
@@ -1690,5 +1824,208 @@ mod tests {
         assert!(review.undo()); // crop on surviving page 2 (deleted page 1's rotation delta was dropped)
         assert_eq!(review.options.page(2).manual_content_boxes.full, None);
         assert!(!review.can_undo());
+    }
+
+    fn boxed(x_normalized: f64) -> Rect {
+        Rect {
+            rotation_degrees: 0,
+            x_normalized,
+            y_normalized: 0.1,
+            width_normalized: 0.5,
+            height_normalized: 0.8,
+        }
+    }
+
+    fn crop_all(review: &mut Review, crop: Rect) {
+        assert!(
+            review.edit(|o| o.edit_all_pages(|page| page.manual_content_boxes.full = Some(crop)))
+        );
+    }
+
+    /// A deleted page inherited the first crop. Undo gives it back so, not with the crop as its own.
+    #[test]
+    fn a_page_deleted_between_two_crops_of_all_pages_undoes_with_the_others() {
+        let (a, b) = (boxed(0.1), boxed(0.2));
+        let crops = |review: &Review| {
+            [1, 2, 3].map(|page| review.options.page(page).manual_content_boxes.full)
+        };
+        let mut review = Review::default();
+        crop_all(&mut review, a);
+        let delete = PageMap::delete(3, &[1]).unwrap();
+        review.moved(&delete, Some(7));
+        crop_all(&mut review, b);
+        review.moved(&delete.invert(), Some(7));
+        for _ in 0..2 {
+            assert_eq!(crops(&review), [Some(b), Some(a), Some(b)]);
+            assert!(review.undo());
+            assert_eq!(crops(&review), [Some(a); 3]);
+            assert!(review.undo());
+            assert_eq!(crops(&review), [None; 3]);
+            assert_eq!(review.options, Options::default());
+            assert!(!review.can_undo());
+            assert!(review.redo() && review.redo());
+        }
+    }
+
+    /// The choice of a page that is gone is no step of its own, and returns with the page.
+    #[test]
+    fn an_edit_of_a_deleted_page_can_be_undone_once_the_page_is_back() {
+        let mut review = Review::default();
+        assert!(review.edit(|o| o.edit_page(1, |page| page.excluded = true)));
+        assert!(review.edit(|o| o.edit_page(2, |page| page.excluded = true)));
+        let delete = PageMap::delete(3, &[1]).unwrap();
+        review.moved(&delete, Some(7));
+        assert!(review.undo());
+        assert!(!review.can_undo());
+        assert!(review.redo());
+        assert!(!review.can_redo());
+        review.moved(&delete.invert(), Some(7));
+        let excluded = |review: &Review| [1, 2, 3].map(|page| review.options.page(page).excluded);
+        assert_eq!(excluded(&review), [true, true, false]);
+        assert!(review.undo());
+        assert_eq!(excluded(&review), [true, false, false]);
+        assert!(review.undo());
+        assert_eq!(review.options, Options::default());
+    }
+
+    /// Any mix of scan edits and page operations, taken back in any order, ends at the start, and made
+    /// again in any order it ends where it was.
+    #[test]
+    fn random_scan_and_page_steps_undo_to_the_start_and_redo_to_the_end() {
+        struct Random(u64);
+        impl Random {
+            fn below(&mut self, limit: u32) -> u32 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 >> 33) as u32 % limit
+            }
+        }
+        /// The document's own history of page operations, beside the review's.
+        struct Pages {
+            count: u32,
+            done: Vec<(PageMap, u64)>,
+            undone: Vec<(PageMap, u64)>,
+        }
+        impl Pages {
+            fn undo(&mut self, review: &mut Review) -> bool {
+                let Some((map, key)) = self.done.pop() else {
+                    return false;
+                };
+                review.moved(&map.invert(), Some(key));
+                self.count = map.previous_count();
+                self.undone.push((map, key));
+                true
+            }
+
+            fn redo(&mut self, review: &mut Review) -> bool {
+                let Some((map, key)) = self.undone.pop() else {
+                    return false;
+                };
+                review.moved(&map, Some(key));
+                self.count = map.next_count();
+                self.done.push((map, key));
+                true
+            }
+        }
+        fn edit(review: &mut Review, random: &mut Random, count: u32) {
+            let page = 1 + random.below(count);
+            let crop = boxed(0.05 * f64::from(1 + random.below(6)));
+            let kind = random.below(7);
+            review.edit(|o| match kind {
+                0 => o.edit_page(page, |own| own.excluded = !own.excluded),
+                1 => o.edit_page(page, |own| own.manual_content_boxes.full = Some(crop)),
+                2 => o.edit_page(page, |own| own.rotate_to((own.rotation_degrees + 90) % 360)),
+                3 => o.edit_all_pages(|all| all.manual_content_boxes.full = Some(crop)),
+                4 => o.edit_all_pages(|all| all.rotate_to((all.rotation_degrees + 90) % 360)),
+                5 => o.reset_pages([page]),
+                _ => o.crop = !o.crop,
+            });
+        }
+        fn operate(review: &mut Review, random: &mut Random, pages: &mut Pages, key: u64) {
+            let count = pages.count;
+            let page = random.below(count);
+            let map = match random.below(4) {
+                0 if count > 1 => PageMap::delete(count, &[page]),
+                1 => PageMap::insert(count, page, 1 + random.below(2)),
+                2 => PageMap::move_pages(count, &[page], random.below(count + 1)),
+                _ => PageMap::touch(count, &[page]),
+            }
+            .unwrap();
+            pages.undone = vec![(map, key)];
+            pages.redo(review);
+        }
+        /// Takes steps of both histories in a random order until neither has one left.
+        fn all(
+            review: &mut Review,
+            pages: &mut Pages,
+            random: &mut Random,
+            scan: fn(&mut Review) -> bool,
+            page: fn(&mut Pages, &mut Review) -> bool,
+        ) {
+            loop {
+                let scan_first = random.below(2) == 0;
+                let more = if scan_first {
+                    scan(review) || page(pages, review)
+                } else {
+                    page(pages, review) || scan(review)
+                };
+                if !more {
+                    break;
+                }
+            }
+        }
+
+        for seed in 1..=300u64 {
+            let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let mut review = Review::default();
+            let mut pages = Pages {
+                count: 4,
+                done: Vec::new(),
+                undone: Vec::new(),
+            };
+            for step in 0..24 {
+                match random.below(10) {
+                    0..=3 => edit(&mut review, &mut random, pages.count),
+                    4..=6 => operate(&mut review, &mut random, &mut pages, step),
+                    7 => {
+                        review.undo();
+                    }
+                    8 => {
+                        review.redo();
+                    }
+                    _ => {
+                        pages.undo(&mut review);
+                    }
+                }
+            }
+            all(
+                &mut review,
+                &mut pages,
+                &mut random,
+                Review::redo,
+                Pages::redo,
+            );
+            let end = review.options.clone();
+            for _ in 0..2 {
+                all(
+                    &mut review,
+                    &mut pages,
+                    &mut random,
+                    Review::undo,
+                    Pages::undo,
+                );
+                assert_eq!(review.options, Options::default(), "seed {seed}, undone");
+                assert_eq!(pages.count, 4);
+                all(
+                    &mut review,
+                    &mut pages,
+                    &mut random,
+                    Review::redo,
+                    Pages::redo,
+                );
+                assert_eq!(review.options, end, "seed {seed}, redone");
+            }
+        }
     }
 }

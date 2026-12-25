@@ -957,7 +957,7 @@ impl SharedDocument {
         let intent = self.saving_intent.take();
         let save_as = matches!(intent, Some(FailedSave::SaveAs { .. }));
         let kept_originals = std::mem::take(&mut done.kept_originals);
-        let version = done.version.take();
+        let receipt = done.take_receipt();
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
         self.failed_save = if result.is_err() {
@@ -987,7 +987,7 @@ impl SharedDocument {
             self.advance_generation();
         }
         if matches!(&result, Ok(saved) if !matches!(saved, crate::pilot_edit::Saved::Unadopted)) {
-            self.scan_file_saved(version, cx);
+            self.scan_file_saved(receipt.unwrap_or_default(), cx);
         }
         self.drafts.stored = None;
         self.persist_drafts(cx);

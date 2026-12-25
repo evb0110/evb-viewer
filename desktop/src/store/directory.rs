@@ -130,6 +130,9 @@ pub enum DraftResult {
 pub enum SaveResult {
     Saved {
         revision: Option<Revision>,
+        /// The SHA-256 of the bytes of `revision`, as they were published. Another program may have
+        /// written the destination since.
+        sha256: Option<String>,
         /// Bytes another program wrote around the publication, kept beside the destination.
         kept_original: Option<PathBuf>,
         /// The destination's volume refused the access rights the replaced file had of its own.
@@ -1161,7 +1164,7 @@ impl DocumentDirectory {
             return Ok(SaveResult::NeedsSaveAs);
         }
         if save_as.is_none() && self.manifest.current.is_none() {
-            return Ok(saved_result(None));
+            return Ok(saved_result(None, None));
         }
         let Some(current) = self.ensure_current(save_as.is_some())? else {
             return Ok(SaveResult::Conflict {
@@ -1171,7 +1174,10 @@ impl DocumentDirectory {
             });
         };
         if save_as.is_none() && witness::same(current.witness.as_deref(), baseline.as_deref()) {
-            return Ok(saved_result(Some(current)));
+            // An earlier Save published these bytes.
+            let sha256 =
+                witness::sha256_of_path(&self.dir.join(&current.file), current.length).ok();
+            return Ok(saved_result(Some(current), sha256));
         }
         let destination = PathBuf::from(destination);
         let expected = if save_as.is_some() {
@@ -1415,6 +1421,7 @@ impl DocumentDirectory {
             }
             publication::Outcome::Published {
                 witness: published,
+                sha256,
                 kept_original,
                 lost_rights,
             } => {
@@ -1441,6 +1448,7 @@ impl DocumentDirectory {
                     }
                     return Ok(SaveResult::Saved {
                         revision: Some(revision),
+                        sha256,
                         kept_original,
                         lost_rights,
                         acknowledgment_error: Some(error.to_string()),
@@ -1449,6 +1457,7 @@ impl DocumentDirectory {
                 }
                 Ok(SaveResult::Saved {
                     revision: Some(revision),
+                    sha256,
                     kept_original,
                     lost_rights,
                     acknowledgment_error: None,
@@ -2051,9 +2060,10 @@ fn kept_original(record: &PendingPublish, kept: PathBuf) -> KeptOriginal {
     KeptOriginal::new(Path::new(&record.destination), kept, cause)
 }
 
-fn saved_result(revision: Option<Revision>) -> SaveResult {
+fn saved_result(revision: Option<Revision>, sha256: Option<String>) -> SaveResult {
     SaveResult::Saved {
         revision,
+        sha256,
         kept_original: None,
         lost_rights: false,
         acknowledgment_error: None,
