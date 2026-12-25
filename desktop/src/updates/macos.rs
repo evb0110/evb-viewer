@@ -102,7 +102,7 @@ impl Installer for Mac {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-        _: &dyn Fn() -> bool,
+        _: &Attempt,
     ) -> Result<Release, Unprepared> {
         let manifest = HandoffManifest {
             schema: macos::HANDOFF_SCHEMA,

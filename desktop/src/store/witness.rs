@@ -104,6 +104,8 @@ fn read_first(file: &mut File, length: u64, mut each: impl FnMut(&[u8])) -> io::
                 format!("content ended at {} of {length} bytes", length - left),
             ));
         }
+        #[cfg(test)]
+        super::drill::testing::count_read(read as u64);
         each(&buffer[..read]);
         left -= read as u64;
     }
@@ -129,6 +131,23 @@ pub fn read_unchanged<T: PartialEq>(
 /// As `read_unchanged`, with the `approval` of the file that was read.
 pub fn read_approved<T: PartialEq>(
     path: &Path,
+    read: impl FnMut(&mut File, u64) -> io::Result<T>,
+) -> io::Result<Option<(T, String)>> {
+    read_settled(path, false, read)
+}
+
+/// As `read_unchanged`, by a single undisturbed read. A write during that read can stay unseen, so no file
+/// may be replaced or deleted on this alone.
+pub fn read_once<T: PartialEq>(
+    path: &Path,
+    read: impl FnMut(&mut File, u64) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    Ok(read_settled(path, true, read)?.map(|(found, _)| found))
+}
+
+fn read_settled<T: PartialEq>(
+    path: &Path,
+    once: bool,
     mut read: impl FnMut(&mut File, u64) -> io::Result<T>,
 ) -> io::Result<Option<(T, String)>> {
     let mut first = None;
@@ -140,7 +159,7 @@ pub fn read_approved<T: PartialEq>(
         super::drill::point("content-read")?;
         let now = approval(path)?;
         if approval_of_file(&file)? == approved && now.as_ref() == Some(&approved) {
-            if first.as_ref() == Some(&found) {
+            if once || first.as_ref() == Some(&found) {
                 return Ok(Some((found, approved)));
             }
             first = Some(found);
@@ -190,6 +209,8 @@ fn compare(
         let count = READ_BYTES.min(usize::try_from(rest).unwrap_or(READ_BYTES));
         left.read_exact(&mut buffers.0[..count])?;
         right.read_exact(&mut buffers.1[..count])?;
+        #[cfg(test)]
+        super::drill::testing::count_read(count as u64);
         if buffers.0[..count] != buffers.1[..count] {
             return Ok(false);
         }

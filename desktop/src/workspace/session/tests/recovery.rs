@@ -46,7 +46,9 @@ impl Disk {
 
     fn seed(&self, name: &str, note: Option<NoteDraft>, cx: &mut App) -> Seed {
         let path = self.root.join(name);
-        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        if !path.exists() {
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        }
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), Some(self.store.clone()));
@@ -523,4 +525,70 @@ fn protection_comes_back_by_itself_after_a_refused_draft(cx: &mut TestAppContext
         assert!(shared.directory().is_some());
     });
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// Prints how long the first window waits for a document of 2 GB after a crash.
+#[gpui::test]
+#[ignore = "a measurement that needs 5 GB of disk"]
+fn the_first_window_after_a_crash_with_a_large_file(cx: &mut TestAppContext) {
+    use std::io::Write;
+    let root = crate::store::testing::scratch("large-restore");
+    let path = root.join("Book.pdf");
+    let mut file = std::fs::File::create(&path).unwrap();
+    let block: Vec<u8> = (0..1 << 20).map(|at: u32| (at % 251) as u8).collect();
+    file.write_all(b"%PDF-1.4\n").unwrap();
+    for _ in 0..2048 {
+        file.write_all(&block).unwrap();
+    }
+    file.sync_all().unwrap();
+    drop(file);
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", Some(written("Mine")), cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+    let files = disk.ledger.checkpoints.read_all().unwrap();
+    let stored = files[0].1.clone().unwrap().unwrap();
+    let id = stored.directories.values().next().unwrap().clone();
+    let manifest = root.join("store/documents").join(&id).join("manifest.json");
+    let touch = |minutes: u64| {
+        let later = std::time::SystemTime::now() + Duration::from_secs(60 * minutes);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(later).unwrap();
+    };
+    let wait = |case: &str| {
+        let started = std::time::Instant::now();
+        let restore = claim_reading(&disk.ledger.checkpoints, &Waiting::default(), |_| {
+            Box::new(|index| (index == 0).then_some(PAGE))
+        })
+        .unwrap();
+        let took = started.elapsed().as_millis();
+        let found = restore.recovered.values().next().unwrap().as_ref();
+        let changed = found.unwrap().edits.changed_since_crash();
+        println!("FIRST WINDOW {case}: {took} ms, changed {changed}");
+    };
+    let record = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap()
+    };
+    assert!(!record()["current"].is_null(), "the store made no copy");
+    wait("with a copy, unchanged");
+    touch(1);
+    wait("with a copy, other time");
+    // As where the disk has no room for a copy.
+    let content = crate::store::witness::file_witness(&path, true)
+        .unwrap()
+        .unwrap();
+    let content = crate::store::witness::content_fact(&content)
+        .unwrap()
+        .to_owned();
+    let mut fields = record();
+    fields.as_object_mut().unwrap().remove("current");
+    fields["evbOpenedContent"] = content.into();
+    std::fs::write(&manifest, serde_json::to_vec(&fields).unwrap()).unwrap();
+    wait("without a copy, unchanged");
+    touch(2);
+    wait("without a copy, other time");
+    std::fs::remove_dir_all(root).unwrap();
 }

@@ -1565,7 +1565,7 @@ impl PilotEdit {
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         // Only what was known before the crash can tell that the file is still the one the edits were made
         // on. The bytes read now would always agree with themselves.
-        let now = directory.judge_destination();
+        let now = directory.judge_destination_to_show();
         let opened = match &now {
             Ok(Destination::Same(fact)) if slot.fact.as_ref() == Some(fact) => {
                 store::witness::same(directory.snapshot().baseline.as_deref(), Some(fact))
@@ -1596,7 +1596,19 @@ impl PilotEdit {
             && matches!(now, Ok(Destination::Unproven | Destination::Other));
         // The edits stay on the version they were made on when the store has it; a failure here must not
         // lose them.
-        let _ = slot.destination(&mut directory);
+        if matches!(now, Ok(Destination::Other)) && !slot.changed_since_crash {
+            // The file was read just now. What it holds can matter again only under the numbers it had.
+            let manifest = directory.snapshot();
+            let held = manifest
+                .destination
+                .as_deref()
+                .zip(manifest.baseline.as_deref())
+                .is_some_and(|(path, baseline)| holds(Path::new(path), baseline));
+            *slot.disproved.get_mut() = held;
+            *slot.replaced.get_mut() = true;
+        } else {
+            let _ = slot.destination(&mut directory);
+        }
         if slot.changed_since_crash
             && let Some(opened) = directory.snapshot().opened_pages()
         {
