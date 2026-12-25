@@ -9,7 +9,7 @@ use std::{
     io::{self, Seek as _, SeekFrom, Write as _},
     path::Path,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(crate) struct Failure(pub(super) io::Error, pub(super) Strings);
@@ -93,6 +93,8 @@ pub(crate) fn show(strings: &Strings, error: &io::Error, log: Option<&Trace>) {
             "event": "startup-failed", "title": title, "description": description,
         }));
     }
+    // The message can wait for the user, or never come.
+    crate::app_log::flush();
     dialog(title, &description);
 }
 
@@ -191,23 +193,36 @@ pub(super) fn open_anyway(_: Option<&str>) -> bool {
     false
 }
 
+/// The longest wait for a helper or service that has shown the user nothing yet.
+#[cfg(target_os = "linux")]
+const UNSEEN: Duration = Duration::from_secs(3);
+
 /// Asks with a desktop helper. None if the user saw nothing, as the helper is
-/// missing, crashed or has no display: then it cannot even tell its version.
+/// missing, hangs, crashed or has no display: then it cannot even tell its version.
 /// Escape also ends with an error, but is an answer.
 #[cfg(target_os = "linux")]
 fn helper(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Option<i32> {
     use std::process::{Command, Stdio};
     let program = program.as_ref();
-    let code = Command::new(program).args(args).status().ok()?.code()?;
-    let works = || {
-        Command::new(program)
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+    let mut version = Command::new(program)
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let end = Instant::now() + UNSEEN;
+    let works = loop {
+        match version.try_wait().ok()? {
+            Some(status) => break status.success(),
+            None if Instant::now() >= end => {
+                let _ = version.kill();
+                let _ = version.wait();
+                break false;
+            }
+            None => thread::sleep(Duration::from_millis(10)),
+        }
     };
-    (code == 0 || works()).then_some(code)
+    works.then(|| Command::new(program).args(args).status().ok()?.code())?
 }
 
 #[cfg(target_os = "linux")]
@@ -282,9 +297,11 @@ fn dialog(title: &str, description: &str) {
     // All helpers are optional. The first one that the user saw is the last.
     if helper("kdialog", &["--title", title, "--error", description]).is_none()
         && helper("zenity", &zenity).is_none()
-        && let Err(error) = futures_lite::future::block_on(notify(title, description))
+        && let Err(error) =
+            zbus::connection::Builder::session().and_then(|bus| notify(bus, title, description))
     {
         stderr_line!("Could not show the message: {error}");
+        crate::app_log::flush();
         let text = format!("{title}\n\n{description}");
         let _ = std::process::Command::new("xmessage")
             .args(["-center", &text])
@@ -292,35 +309,47 @@ fn dialog(title: &str, description: &str) {
     }
 }
 
-/// A desktop notification that stays until the user closes it.
+/// A desktop notification that stays until the user closes it. A session bus or
+/// service that does not answer is left behind on its thread.
 #[cfg(target_os = "linux")]
-async fn notify(title: &str, description: &str) -> zbus::Result<()> {
-    use std::collections::HashMap;
+fn notify(
+    bus: zbus::connection::Builder<'static>,
+    title: &str,
+    description: &str,
+) -> zbus::Result<()> {
+    use std::{collections::HashMap, sync::mpsc};
     use zbus::zvariant::Value;
-    let critical = HashMap::from([("urgency", Value::from(2_u8))]);
+    let title = title.to_owned();
     // The text may hold markup.
     let text = description.replace('&', "&amp;").replace('<', "&lt;");
-    let name = "org.freedesktop.Notifications";
-    zbus::Connection::session()
-        .await?
-        .call_method(
-            Some(name),
-            "/org/freedesktop/Notifications",
-            Some(name),
-            "Notify",
-            &(
-                crate::version::product_name(),
-                0_u32,
-                "evb-viewer",
-                title,
-                text.as_str(),
-                [""; 0].as_slice(),
-                critical,
-                0_i32,
-            ),
-        )
-        .await?;
-    Ok(())
+    let call = async move {
+        let critical = HashMap::from([("urgency", Value::from(2_u8))]);
+        let name = "org.freedesktop.Notifications";
+        bus.build()
+            .await?
+            .call_method(
+                Some(name),
+                "/org/freedesktop/Notifications",
+                Some(name),
+                "Notify",
+                &(
+                    crate::version::product_name(),
+                    0_u32,
+                    "evb-viewer",
+                    title.as_str(),
+                    text.as_str(),
+                    [""; 0].as_slice(),
+                    critical,
+                    0_i32,
+                ),
+            )
+            .await?;
+        Ok(())
+    };
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || tx.send(futures_lite::future::block_on(call)));
+    rx.recv_timeout(UNSEEN)
+        .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut).into()))
 }
 
 /// On a thread of its own, as the modal call would otherwise run the messages of
@@ -467,6 +496,7 @@ mod tests {
             ("no-display", version(1) + "exit 1", None),
             ("no-library", "exit 127".to_owned(), None),
             ("crash", "kill -ABRT $$".to_owned(), None),
+            ("hangs", "exec sleep 60".to_owned(), None),
         ] {
             let program = folder.path().join(name);
             // Written by another process: a file this one has open for writing cannot start.
@@ -483,6 +513,20 @@ mod tests {
             assert_eq!(helper(&program, &["--error"]), answer, "{name}");
         }
         assert_eq!(helper(folder.path().join("missing"), &[]), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_bus_that_never_answers_does_not_hold_the_message() {
+        let folder = tempfile::tempdir().unwrap();
+        let socket = folder.path().join("bus");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        thread::spawn(move || listener.incoming().collect::<Vec<_>>());
+        let address = format!("unix:path={}", socket.display());
+        let bus = zbus::connection::Builder::address(address.as_str()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || tx.send(notify(bus, "title", "description").is_err()));
+        assert_eq!(rx.recv_timeout(UNSEEN * 3), Ok(true));
     }
 
     #[test]
