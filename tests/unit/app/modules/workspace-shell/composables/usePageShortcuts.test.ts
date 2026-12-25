@@ -6,13 +6,10 @@ import {
     getCapturedKeyDown,
     getCapturedOnEventFired,
     getCapturedPaste,
-    getPageShortcutsMocks,
     resetPageShortcutsTest,
     restorePageShortcutsTest,
     pressShortcut,
 } from '@tests/helpers/usePageShortcutsTestFixtures';
-
-const mocks = getPageShortcutsMocks();
 
 async function mountShortcuts(
     deps: Parameters<(typeof import('@app/modules/workspace-shell/composables/usePageShortcuts'))['usePageShortcuts']>[0],

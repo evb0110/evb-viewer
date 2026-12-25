@@ -13,9 +13,6 @@ const pageShortcutsMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@vueuse/core', () => ({ useEventListener: pageShortcutsMocks.useEventListener }));
-export function getPageShortcutsMocks() {
-    return pageShortcutsMocks;
-}
 
 export function createPageShortcutDeps() {
     const pdfSrc = ref<TPdfSource | null>(new Blob([], { type: 'application/pdf' }));

@@ -13,7 +13,7 @@ export default defineNitroPlugin((nitroApp) => {
         const landingUrl = typeof runtimeConfig.public.landingUrl === 'string' ? runtimeConfig.public.landingUrl : undefined;
         const siteUrl = resolveSiteUrl(event);
 
-        const nextHead = html.head.map((fragment) => markEntryModuleScriptTagRenderBlocking(fragment));
+        const nextHead = html.head.map((fragment: string) => markEntryModuleScriptTagRenderBlocking(fragment));
         html.head.splice(0, html.head.length, ...nextHead);
 
         // Prepend the boot script so sessionStorage is shimmed and the saved

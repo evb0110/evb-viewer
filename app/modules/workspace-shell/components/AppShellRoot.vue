@@ -681,8 +681,6 @@ const {
     removeTabFromState,
     cleanupEmptyPanes,
     isSingletonPlaceholderCloseBlocked,
-    closeTabInState,
-    handoffActiveTabBeforeClose,
     handleCloseTab,
 } = useAppShellTabLifecycle({
     panes,

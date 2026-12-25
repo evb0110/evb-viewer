@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as v from 'valibot';
-import { ref } from 'vue';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import { OPEN_FILE_RESULT_SCHEMA } from '@contracts/pdfOpenFileSchemas';
 import { requireDocumentRef } from '@contracts/documentRef';
@@ -96,7 +95,6 @@ interface IResetHistoryTestOptions {
 function createOpenFlowHarness() {
     const controller = createWorkspaceDocumentController({ tabId: 'tab-1' });
     const state = createDocumentSessionState({
-        isDesktopRuntime: ref(true),
         document: controller,
         admitPdfSource: (intent) => createPdfSourceJob(intent, {}),
     });

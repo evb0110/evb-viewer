@@ -73,11 +73,6 @@ vi.mock('@app/modules/workspace-shell/components/layout/TabBar.vue', () => ({
     }),
 }));
 
-vi.mock('@app/utils/platformWindowTabs', () => ({
-    canUseNativeWindowTabTransfers: () => targets.desktop,
-    getWindowTabsCapability: () => targets,
-}));
-
 let mountedApp: App | null = null;
 let mountedHost: HTMLElement | null = null;
 

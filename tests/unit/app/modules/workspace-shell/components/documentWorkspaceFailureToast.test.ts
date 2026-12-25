@@ -1,5 +1,3 @@
-import { setBrowserPlatformApi } from '@app/utils/platform';
-import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';

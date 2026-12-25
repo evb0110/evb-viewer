@@ -10,7 +10,6 @@ import { requirePageNumber } from '@contracts/pageNumbers';
 import type { TRequestId } from '@contracts/shared';
 import { requireEpochMs } from '@contracts/timestamps';
 import { MAX_OCR_RUN_REPORT_ITEMS } from '@app/utils/ocr/ocrTypes';
-import { cast } from '@tests/helpers/cast';
 
 const ocr = vi.hoisted(() => {
     const progressListeners = new Set<(progress: IOcrProgress) => void>();
@@ -61,7 +60,6 @@ const toastAdd = vi.hoisted(() => vi.fn());
 vi.stubGlobal('useToast', () => ({ add: toastAdd }));
 
 const { useOcr } = await import('@app/composables/useOcr');
-const { useOcrPopupPresenter } = await import('@app/modules/ocr-panel/runtime/useOcrPopupPresenter');
 
 const documentRef = requireDocumentRef('browser://documents/ocr/book.pdf');
 

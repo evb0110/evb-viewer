@@ -4,7 +4,7 @@ import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp, defineComponent, h, nextTick, type Component } from 'vue';
+import { createApp, defineComponent, h, type Component } from 'vue';
 import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
 import { DEFAULT_SETTINGS } from '@contracts/settings';
 import SettingsGeneralPanel from '@app/components/settings/SettingsGeneralPanel.vue';

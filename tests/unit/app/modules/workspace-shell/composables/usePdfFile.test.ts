@@ -1,6 +1,6 @@
 import { SavePublicationError } from '@document-store/documentDirectory';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IDocumentsFileIoCapability, TOpenFileResult } from '@contracts/platformApiDocuments';
+import type { IDocumentsFileIoCapability, TOpenFileResult } from '@contracts/electronApiDocuments';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { requirePdfDateString } from '@contracts/pdfDateString';

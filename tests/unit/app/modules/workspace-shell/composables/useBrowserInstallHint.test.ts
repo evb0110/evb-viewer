@@ -83,7 +83,7 @@ async function createBrowserInstallHint(options: { runMount?: boolean } = {}) {
     const scope = effectScope();
     scopes.push(scope);
     const { useBrowserInstallHint } = await import('@app/modules/workspace-shell/composables/useBrowserInstallHint');
-    const hint = scope.run(() => useBrowserInstallHint({ isBrowserRuntime: ref(true) }));
+    const hint = scope.run(() => useBrowserInstallHint());
     if (!hint) {
         throw new Error('Failed to create browser install hint composable');
     }

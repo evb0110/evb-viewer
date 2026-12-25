@@ -1,13 +1,10 @@
-import { setBrowserPlatformApi } from '@app/utils/platform';
-import { readFileSync } from 'node:fs';
 // @vitest-environment happy-dom
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 import type { IPagePreviewSource } from '@app/modules/document-viewer/pagePreviewSource';
 import { createDjvuPagePreviewSourceFromPath } from '@app/platform/browser-api/createDjvuWorkerFromPath';
 import { requireDocumentRef } from '@contracts/documentRef';
-import { requirePageNumber } from '@contracts/pageNumbers';
 import { createDjvuPageSource } from '@app/modules/document-viewer/source/createDjvuPageSource';
 import { createDocumentProjectionSession, ensurePdfProjection } from '@app/modules/document-viewer/session/documentProjectionSession';
 import { createWorkspaceSurfaceBudgetController } from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';

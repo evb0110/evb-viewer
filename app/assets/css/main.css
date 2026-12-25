@@ -662,6 +662,7 @@
     --app-combine-file-row-columns: var(--app-combine-drag-handle-width) var(--app-document-icon-width) var(--app-document-icon-width)
         minmax(0, 1fr) auto;
     --app-tab-context-menu-min-width: 13.125rem;
+
     /* Assistant tokens of the native app: desktop/scripts/tokens.mjs reads them from here. */
     --app-assistant-panel-default-width: 24rem;
     --app-assistant-message-max-height: 12rem;

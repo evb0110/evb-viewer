@@ -12,7 +12,6 @@ import {
     getMaxPageIndicatorLength,
     normalizePageLabelRanges,
 } from '@app/modules/document-viewer/pageLabels';
-import { ref } from 'vue';
 import {
     formatPageLabelForDisplay,
     getPageLabelStartNumberMax,

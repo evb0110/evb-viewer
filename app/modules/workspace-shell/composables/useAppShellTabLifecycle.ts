@@ -74,8 +74,6 @@ interface IUseAppShellTabLifecycleResult {
     removeTabFromState: (tabId: string) => void;
     cleanupEmptyPanes: () => void;
     isSingletonPlaceholderCloseBlocked: (paneId: string, tabId: string) => boolean;
-    closeTabInState: (paneId: string, tabId: string) => void;
-    handoffActiveTabBeforeClose: (paneId: string, tabId: string) => void;
     handleCloseTab: (paneId: string, tabId: string) => Promise<void>;
 }
 
@@ -362,17 +360,6 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         activateTab(paneId, tabId);
     }
 
-    function handoffActiveTabBeforeClose(paneId: string, tabId: string) {
-        const target = resolveCloseHandoffTarget(paneId, tabId);
-        if (target) {
-            activateHandoffTarget(target.paneId, target.tabId);
-        }
-    }
-
-    function closeTabInState(paneId: string, tabId: string) {
-        closeTab(paneId, tabId);
-    }
-
     /**
      * Removes the tab, then any pane left empty, and hands focus on. Removing
      * a split pane's last tab removes its pane: the grid replaces the split
@@ -395,7 +382,7 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
             await fence();
         }
         if (pane && closesTab) {
-            closeTabInState(pane.paneId, tabId);
+            closeTab(pane.paneId, tabId);
         }
         cleanupEmptyPanes();
         activateCloseHandoff(handoff);
@@ -514,8 +501,6 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         removeTabFromState,
         cleanupEmptyPanes,
         isSingletonPlaceholderCloseBlocked,
-        closeTabInState,
-        handoffActiveTabBeforeClose,
         handleCloseTab,
     };
 };

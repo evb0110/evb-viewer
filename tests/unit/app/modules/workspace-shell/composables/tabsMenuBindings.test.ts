@@ -90,6 +90,7 @@ function createRegistryMenuApi() {
             documentMenu,
             settings: platformApi.settings,
             updates: platformApi.updates,
+            windowTabs: platformApi.windowTabs,
             djvu,
         } satisfies Parameters<typeof registerTabsMenuBindings>[0],
         emit(commandName: string) {

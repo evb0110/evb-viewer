@@ -6,12 +6,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pathToFileURL } from 'node:url';
 import type { IExpectedTransfer } from '../../../scripts/wasm-transfer.mjs';
-import {
-    assertTransferredWasm,
-    RELEASE_SHARED_ARCHIVE,
-    restoreWasmTransfer,
-    TRANSFER_REPOSITORY,
-} from '../../../scripts/wasm-transfer.mjs';
+import { assertTransferredWasm, restoreWasmTransfer, TRANSFER_REPOSITORY } from '../../../scripts/wasm-transfer.mjs';
 
 const { buildExpectedRestoreTransfer } = (await import(pathToFileURL(path.resolve('scripts/run-wasm-transfer.mjs')).href)) as {
     buildExpectedRestoreTransfer: (options: {
