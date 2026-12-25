@@ -1,0 +1,13 @@
+desktop/src/store/reach.rs
+  ai_agent 206
+desktop/src/workspace/window.rs
+  ai_agent 3572
+desktop/src/pilot_edit.rs
+  ai_agent 353,3013
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "84a826ffc44ef22d89e28fb8e24784ff7670893e",
+  "prompts": {}
+}
