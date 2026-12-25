@@ -7742,6 +7742,52 @@ fn a_selection_from_explorer_stays_in_one_list_when_the_focus_changes(
     assert_eq!(lists(second, cx), [["a.png", "b.png", "later.png"]]);
 }
 
+#[gpui::test]
+fn pictures_from_outside_go_to_the_combine_list_in_view(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let send = |names: &[&str], cx: &mut gpui::TestAppContext| {
+        let paths = names
+            .iter()
+            .map(|name| {
+                let path = dir.path().join(name);
+                std::fs::write(&path, b"picture").unwrap();
+                path
+            })
+            .collect();
+        cx.update(|cx| combine(paths, cx));
+        cx.run_until_parked();
+    };
+    let options = cx.update(test_session);
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    send(&["a.png", "b.png"], cx);
+    // A second list, as one opens while the first is making its PDF.
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::NewTab), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |workspace, window, cx| {
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            assert!(!viewer.read(cx).is_combine_page());
+            viewer.update(cx, |viewer, cx| viewer.open_combine_page(window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    send(&["c.png", "d.png"], cx);
+    let lists: Vec<_> = cx.read(|cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        tabs.into_iter()
+            .map(|(_, _, _, viewer)| viewer.read(cx).combine_names_for_test())
+            .collect()
+    });
+    assert_eq!(lists, [["a.png", "b.png"], ["c.png", "d.png"]]);
+}
+
 type SplitPane = (String, String, Entity<crate::viewport::Viewer>);
 
 /// Helper: opens a window with two multi-page PDFs split side-by-side

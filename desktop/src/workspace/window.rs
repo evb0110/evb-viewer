@@ -815,7 +815,7 @@ impl WorkspaceWindow {
         workspace
     }
 
-    /// Brings the Combine page to the front: the open one, else one in an empty tab, else in a new tab.
+    /// Brings the Combine page to the front: the active one, else another open one, else one in an empty tab, else in a new tab.
     /// `idle` passes over a page that is making a PDF, as its list is closed.
     fn show_combine_page(
         &mut self,
@@ -824,7 +824,8 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Option<Entity<Viewer>> {
         let tabs = self.model.tabs();
-        let open = tabs.iter().find(|tab| {
+        let active = self.model.active_tab().cloned();
+        let open = active.iter().chain(&tabs).find(|tab| {
             let viewer = self.tabs[*tab].read(cx);
             viewer.is_combine_page() && !(idle && viewer.combine_busy())
         });
