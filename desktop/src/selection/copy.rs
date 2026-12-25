@@ -9,6 +9,7 @@ use crate::{
     application::grant::Grant,
     djvu,
     engine::{ComponentGrant, Error, Reply},
+    ocr::layout,
     session::Session,
 };
 use serde::Deserialize;
@@ -170,7 +171,7 @@ fn append_page_text(
         } else if blank {
             "\n\n"
         } else {
-            " "
+            layout::line_joint(output.chars().next_back(), piece.chars().next())
         };
         let end = joined.unwrap_or(output.len());
         if end.saturating_add(sep.len()).saturating_add(piece.len()) > max_bytes {
