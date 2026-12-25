@@ -174,7 +174,7 @@ impl PublisherPolicy {
     }
 
     /// The same publisher, for another of its products.
-    fn of_product(self, product: Identity) -> Self {
+    pub(crate) fn of_product(self, product: Identity) -> Self {
         match self {
             Self::MacDeveloperId { team_id, .. } => Self::MacDeveloperId {
                 team_id,

@@ -2014,6 +2014,9 @@ mod equalize_sizes_tests {
         let book = |inherited: bool, change: Change| {
             let mut doc = Document::with_version("1.7");
             let pages_id = doc.new_object_id();
+            let layer = doc.add_object(dictionary! {
+                "Type" => "OCG", "Name" => Object::string_literal("First floor"),
+            });
             let gray = |doc: &mut Document, sample: u8, width: i64, mask: Option<ObjectId>| {
                 let mut entries = dictionary! {
                     "Type" => "XObject", "Subtype" => "Image", "Width" => width, "Height" => 8,
@@ -2035,9 +2038,6 @@ mod equalize_sizes_tests {
                 }
                 Stream::new(entries, b"/In Do".to_vec())
             };
-            let layer = doc.add_object(dictionary! {
-                "Type" => "OCG", "Name" => Object::string_literal("First floor"),
-            });
             // The pictures of the first page change, those of the others stay.
             let mut shared = Dictionary::new();
             let mut own = Vec::new();
