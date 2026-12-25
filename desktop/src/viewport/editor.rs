@@ -1712,29 +1712,22 @@ impl Viewer {
             self.save_as(cx);
             return;
         }
-        let (failed, unplaced) = self.shared().map_or((None, false), |shared| {
+        let (repair, unplaced) = self.shared().map_or((false, false), |shared| {
             let shared = shared.read(cx);
             let edits = shared.edits.as_ref();
             (
-                shared.failed_save.clone(),
+                shared.failed_save == Some(FailedSave::Repair),
                 edits.is_some_and(PilotEdit::unplaced),
             )
         });
-        match failed {
-            Some(intent @ FailedSave::SaveAs { .. }) => {
-                if let FailedSave::SaveAs { path, fact } = &intent
-                    && is_approved(path, fact.as_deref()).unwrap_or(false)
-                {
-                    self.publish(intent, cx);
-                } else {
-                    self.save_as(cx);
-                }
-            }
-            Some(FailedSave::PickSaveAs) => self.save_as(cx),
+        if unplaced {
             // It has no place of its own that a Save could write to.
-            _ if unplaced => self.save_as(cx),
-            Some(FailedSave::Repair) => self.publish(FailedSave::Repair, cx),
-            Some(FailedSave::Save) | None => self.publish(FailedSave::Save, cx),
+            self.save_as(cx);
+        } else if repair {
+            self.publish(FailedSave::Repair, cx);
+        } else {
+            // Also after a Save As that failed: only one that succeeded gives the document another file.
+            self.publish(FailedSave::Save, cx);
         }
     }
 
@@ -1886,7 +1879,7 @@ impl Viewer {
                             if let Some(receipt) = receipt.take() {
                                 receipt.finish(Err(error.to_string()));
                             }
-                            viewer.save_refused_intent(error.into(), FailedSave::PickSaveAs, cx)
+                            viewer.save_refused_intent(error.into(), FailedSave::Save, cx)
                         }
                     },
                     Ok(None) => {
@@ -1901,7 +1894,7 @@ impl Viewer {
                         if let Some(receipt) = receipt.take() {
                             receipt.finish(Err(error.to_string()));
                         }
-                        viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx);
+                        viewer.save_refused_intent(error, FailedSave::Save, cx);
                     }
                 }
                 cx.notify();
@@ -1935,7 +1928,7 @@ impl Viewer {
         let repair = matches!(intent, FailedSave::Repair);
         let save_as = matches!(intent, FailedSave::SaveAs { .. });
         if !repair && !save_as && !shared.read(cx).dirty() {
-            if matches!(shared.read(cx).failed_save, Some(FailedSave::Save)) {
+            if shared.read(cx).save_failed() {
                 shared.update(cx, |shared, cx| {
                     shared.failed_save = None;
                     cx.notify();
@@ -2078,7 +2071,7 @@ impl Viewer {
                             && is_approved(path, fact.as_deref()).is_ok_and(|same| !same) =>
                     {
                         let changed = path.clone();
-                        viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx);
+                        viewer.save_refused_intent(error, FailedSave::Save, cx);
                         viewer.pick_save_as(Some(changed), receipt.take(), cx);
                     }
                     Err(error) if error.code == "save-as" && !save_as => {

@@ -44,7 +44,8 @@ mod scan;
 /// one is read after its first edit.
 const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
 
-/// Which save command failed, so retrying Save never substitutes the original for a failed Save As.
+/// What a save command writes, kept when it failed. The next Save repeats only a failed repair: after a failed
+/// Save As the document still belongs to its own file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailedSave {
     Save,
@@ -53,7 +54,6 @@ pub enum FailedSave {
         path: PathBuf,
         fact: Option<String>,
     },
-    PickSaveAs,
     Repair,
 }
 
@@ -1206,7 +1206,6 @@ impl SharedDocument {
                 fact.clone().map_or(Expected::Missing, Expected::Version),
             ),
             FailedSave::Save | FailedSave::Repair => (None, Expected::Any),
-            FailedSave::PickSaveAs => return None,
         };
         let optimize_lossless = save_as.is_some()
             && cx
