@@ -11,8 +11,8 @@ use scan_primitives::parallel::prelude::*;
 use serde::Serialize;
 
 /// How far beside the found cut a divider set by hand lies, as a share of the
-/// sheet's width: about a centimetre on an open book.
-const HAND_MOVES: [(&str, f64); 3] = [("hand", 0.0), ("hand-left", -0.03), ("hand-right", 0.03)];
+/// way to the facing leaf's content, so that it never cuts through print.
+const HAND_MOVES: [(&str, f64); 3] = [("hand", 0.0), ("hand-left", -0.5), ("hand-right", 0.5)];
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,12 +57,22 @@ fn measure_entry(entry: &CorpusEntry) -> Result<Vec<SheetGeometry>, String> {
         rotation: OrthogonalRotation::Clockwise180,
         ..options.clone()
     };
+    let leaves = match scanned.content_boxes[..] {
+        [left, right] => [left, right],
+        _ => [None, None],
+    };
     let mut sheets = vec![scanned, analyze("turned", &turned)?];
     if let Some(cutter) = found {
-        for (variant, shift) in HAND_MOVES {
+        for (variant, share) in HAND_MOVES {
+            let gutter_edge = if share < 0.0 {
+                leaves[0].map(|content| content[2])
+            } else {
+                leaves[1].map(|content| content[0])
+            };
+            let reach = gutter_edge.map_or(0.0, |edge| (edge - cutter).abs());
             let by_hand = CleanupOptions {
                 manual_split_x: Some(NormalizedSplit {
-                    x: cutter / entry.image.width() as f64 + shift,
+                    x: (cutter + share * reach) / entry.image.width() as f64,
                     rotation: options.rotation,
                 }),
                 ..options.clone()
