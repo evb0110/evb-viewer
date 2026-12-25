@@ -600,7 +600,7 @@ impl Viewer {
         let copy = self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
             let copies = |intent: &FailedSave| match intent {
-                FailedSave::SaveAs { path, .. } => !shared.is_own_file(path),
+                FailedSave::SaveAs { path, fact } => !shared.is_own_file(path, fact.as_deref()),
                 FailedSave::PickSaveAs => true,
                 FailedSave::Save | FailedSave::Repair => false,
             };
@@ -653,17 +653,25 @@ impl Viewer {
     pub(in crate::viewport) fn ask_unprotected(
         &mut self,
         intent: FailedSave,
-        receipt: Option<super::super::editor::SaveAsReceipt>,
+        mut receipt: Option<super::super::editor::SaveAsReceipt>,
         cx: &mut Context<Self>,
     ) {
         let viewer = cx.entity();
         cx.defer(move |cx| {
             let asked = cx.with_window(viewer.entity_id(), |window, cx| {
                 viewer.update(cx, |viewer, cx| {
-                    viewer.save_guarded_with_receipt(Saving::Picked(intent), receipt, window, cx);
+                    let saving = Saving::Picked(intent);
+                    viewer.save_guarded_with_receipt(saving, receipt.take(), window, cx);
                 });
             });
+            // No window shows the view: nobody can answer, so nothing is written.
             if asked.is_none() {
+                if let Some(receipt) = receipt.take() {
+                    receipt.finish(Err(
+                        "Saving here removes the PDF's password protection, and no window can ask about it."
+                            .into(),
+                    ));
+                }
                 viewer.update(cx, |viewer, cx| viewer.settle_close(false, cx));
             }
         });

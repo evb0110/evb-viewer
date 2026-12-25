@@ -225,7 +225,7 @@ impl SaveAsReceipt {
         Self(Some(answer))
     }
 
-    fn finish(mut self, result: Result<serde_json::Value, String>) {
+    pub(super) fn finish(mut self, result: Result<serde_json::Value, String>) {
         if let Some(answer) = self.0.take() {
             answer.send(result);
         }

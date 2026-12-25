@@ -39,6 +39,53 @@ fn document(
     edits
 }
 
+/// An edited document opened with its password, or the same one recovered after a crash.
+pub(crate) fn decrypted(store: &Store, source: &std::path::Path, recovered: bool) -> PilotEdit {
+    let edits = document(store, source, true, Some(PreparedOpen::Decrypted));
+    {
+        let mut slot = edits.document.directory.lock().unwrap();
+        let doc = slot.as_mut().unwrap();
+        let expected = doc.state().current.map(|revision| revision.id);
+        doc.mutate(expected, Mutation::new(Change::Append(b" and edit")))
+            .unwrap();
+    }
+    if !recovered {
+        return edits;
+    }
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    recover(store, source, &id)
+}
+
+fn recover(store: &Store, source: &std::path::Path, id: &str) -> PilotEdit {
+    let doc = DocumentDirectory::open(store, id).unwrap();
+    PilotEdit::recover(source.to_owned(), store, doc, "tab", |_| None)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn recovery_knows_the_original_that_was_moved_while_the_app_was_away() {
+    use crate::store::witness::{approval, may_be_one_file};
+
+    let root = crate::store::testing::scratch("prepared-moved");
+    let store = Store::open(&root.join("store")).unwrap();
+    let (source, moved) = (root.join("book.pdf"), root.join("moved.pdf"));
+    fs::write(&source, b"%PDF-1.7 source").unwrap();
+    let edits = decrypted(&store, &source, false);
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    fs::rename(&source, &moved).unwrap();
+    let recovered = recover(&store, &source, &id);
+    assert!(recovered.opened_decrypted());
+    assert!(may_be_one_file(
+        recovered.projection().baseline.as_deref(),
+        approval(&moved).unwrap().as_deref()
+    ));
+    drop(recovered);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn the_last_view_removes_only_an_unedited_prepared_copy() {
     let root = crate::store::testing::scratch("prepared-retire");

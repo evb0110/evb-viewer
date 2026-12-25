@@ -878,6 +878,21 @@ mod tests {
         gpui::Entity<Viewer>,
         &'a mut gpui::VisualTestContext,
     ) {
+        tab_with(name, cx, |store, source| {
+            crate::pilot_edit::PilotEdit::new(source.to_owned(), Some(store.clone()))
+        })
+    }
+
+    /// As `stored_tab`, with the edit state `edits` makes of the store and the file.
+    fn tab_with<'a>(
+        name: &str,
+        cx: &'a mut gpui::TestAppContext,
+        edits: impl FnOnce(&crate::store::Store, &std::path::Path) -> crate::pilot_edit::PilotEdit,
+    ) -> (
+        std::path::PathBuf,
+        gpui::Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
         use crate::viewport::tab::tests::{install, test_tab};
         use crate::workspace::document::SharedDocument;
 
@@ -890,7 +905,7 @@ mod tests {
         cx.update(crate::field::install);
         cx.update(|cx| cx.global_mut::<Settings>().active.optimize_pdf_on_save_as = false);
         let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
-        let mut edits = crate::pilot_edit::PilotEdit::new(source.clone(), Some(store));
+        let mut edits = edits(&store, &source);
         edits.import(vec![], &revision).unwrap();
         let (host, cx) = cx.add_window_view(|window, cx| {
             let shared =
@@ -993,6 +1008,91 @@ mod tests {
                 .expect("publication settles")
                 .is_ok()
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_copy_saved_over_the_renamed_original_asks_first(cx: &mut gpui::TestAppContext) {
+        copy_over_the_renamed_original("agent-save-as-over-renamed", false, cx);
+    }
+
+    #[gpui::test]
+    fn a_copy_saved_over_the_renamed_original_asks_first_after_recovery(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        copy_over_the_renamed_original("agent-save-as-over-recovered", true, cx);
+    }
+
+    /// The protected original stays known when it is renamed while it is open: a copy saved over it
+    /// under its new name asks first.
+    fn copy_over_the_renamed_original(name: &str, recovered: bool, cx: &mut gpui::TestAppContext) {
+        use crate::{pilot_edit::protected_tests::decrypted, store::witness::approval};
+
+        let (dir, view, cx) = tab_with(name, cx, |store, source| {
+            decrypted(store, source, recovered)
+        });
+        let renamed = dir.join("renamed.pdf");
+        let other = dir.join("other.pdf");
+        std::fs::write(&other, b"%PDF-1.7 another file").unwrap();
+        std::fs::rename(dir.join("sample.pdf"), &renamed).unwrap();
+        let original = std::fs::read(&renamed).unwrap();
+        let before = approval(&renamed).unwrap();
+
+        let mut wait = start_save_as(&view, cx);
+        view.update_in(cx, |viewer, window, cx| {
+            assert_eq!(viewer.dialog_json_kind(), Some("unprotected"));
+            viewer.activate_row(2, 1, window, cx)
+        });
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(renamed.clone()));
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, window, cx| {
+            assert_eq!(viewer.dialog_json_kind(), Some("unprotected"), "{name}");
+            let shared = viewer.shared().unwrap().read(cx);
+            let fact = approval(&other).unwrap();
+            assert!(!shared.is_own_file(&other, fact.as_deref()));
+            viewer.dismiss(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.update(|_, cx| (wait.poll)(cx))
+                .expect("a refusal settles")
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&renamed).unwrap(), original);
+        assert_eq!(approval(&renamed).unwrap(), before, "never written");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The window closed while the picker was open: nobody can answer the second question, so the
+    /// assistant hears why and the original stays.
+    #[gpui::test]
+    fn a_question_without_a_window_settles_the_assistant(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = stored_tab("agent-save-as-no-window", cx);
+        let source = dir.join("sample.pdf");
+        let original = std::fs::read(&source).unwrap();
+        view.update(cx, |viewer, cx| {
+            viewer
+                .shared()
+                .unwrap()
+                .update(cx, |shared, _| shared.protected = true);
+        });
+        let mut wait = start_save_as(&view, cx);
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.activate_row(2, 1, window, cx)
+        });
+        assert!(cx.did_prompt_for_new_path());
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|_| Some(source.clone()));
+        cx.run_until_parked();
+        let error = cx
+            .cx
+            .update(|cx| (wait.poll)(cx))
+            .expect("the wait settles")
+            .unwrap_err();
+        assert!(error.contains("no window can ask"), "{error}");
+        assert_eq!(std::fs::read(&source).unwrap(), original);
         let _ = std::fs::remove_dir_all(dir);
     }
 

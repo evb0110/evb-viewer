@@ -6,7 +6,7 @@ use super::{SharedDocument, session};
 use crate::{
     pilot_edit::PilotEdit,
     shell::settings::Settings,
-    store::{fsio, publication, signed},
+    store::{fsio, publication, signed, witness},
 };
 use gpui::{App, AppContext, Entity};
 use std::path::{Path, PathBuf};
@@ -48,11 +48,15 @@ pub fn copy_name(source: &Path) -> Option<String> {
 }
 
 impl SharedDocument {
-    /// Whether `path` is this document's own file under any spelling: a link, another letter case or
-    /// a short name.
-    pub fn is_own_file(&self, path: &Path) -> bool {
-        self.published_path()
-            .is_some_and(|own| signed::is_same(path, &signed::capture(own)))
+    /// Whether the file picked at `path`, `fact` as the reader approved it, is this document's own: under
+    /// any spelling of its name, or moved since it was opened. The Save writes over exactly that `fact`.
+    pub fn is_own_file(&self, path: &Path, fact: Option<&str>) -> bool {
+        // Nothing is there to lose.
+        fact.is_some()
+            && (witness::may_be_one_file(self.baseline.as_deref(), fact)
+                || self
+                    .published_path()
+                    .is_some_and(|own| signed::is_same(path, &signed::capture(own))))
     }
 
     /// The name a Save As proposes. A protected PDF is saved without its protection, so its own name

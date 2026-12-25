@@ -64,7 +64,7 @@ mod page_process_tests;
 #[cfg(test)]
 mod protected_process_tests;
 #[cfg(test)]
-mod protected_tests;
+pub(crate) mod protected_tests;
 pub(crate) mod recovery;
 #[cfg(test)]
 mod tests;
@@ -207,6 +207,7 @@ impl Slot {
                 destination: source.to_owned(),
                 published_destination: true,
                 directory: None,
+                baseline: None,
                 requires_save_as: false,
                 working: None,
             };
@@ -220,6 +221,7 @@ impl Slot {
                 .map_or_else(|| source.to_owned(), PathBuf::from),
             published_destination,
             directory: Some(state.id),
+            baseline: state.baseline,
             requires_save_as: !published_destination || state.protected_original.is_some(),
             working,
         }
@@ -616,6 +618,8 @@ pub(crate) struct DocumentProjection {
     pub destination: PathBuf,
     pub published_destination: bool,
     pub directory: Option<String>,
+    /// The witness of the file as it was opened or last saved.
+    pub baseline: Option<String>,
     pub requires_save_as: bool,
     pub working: Option<store::lease::ReadLease>,
 }

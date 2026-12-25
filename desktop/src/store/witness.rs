@@ -347,6 +347,26 @@ pub fn renumbered(left: Option<&str>, right: Option<&str>) -> bool {
         && without_id(left) == without_id(right)
 }
 
+/// Whether two witnesses may name one file, whatever its path is now: the same device and file id, or the
+/// same size and modification time where a move or a restart gives new ids. A file and its exact copy
+/// can pass too, so this only decides whether to ask, never whether to write.
+pub fn may_be_one_file(left: Option<&str>, right: Option<&str>) -> bool {
+    let parts = |witness: Option<&str>| -> Option<[String; 4]> {
+        witness?
+            .split(' ')
+            .find_map(|fact| fact.strip_prefix("file-v2:"))?
+            .split(':')
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+            .try_into()
+            .ok()
+    };
+    let (Some(left), Some(right)) = (parts(left), parts(right)) else {
+        return false;
+    };
+    (left[2..] == right[2..] && left[3] != "0") || left[..2] == right[..2]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,6 +428,25 @@ mod tests {
         assert!(!renumbered(
             Some("file-v2:3:1:2:3"),
             Some("file-v2:3:1:9:3")
+        ));
+    }
+
+    #[test]
+    fn one_file_is_known_after_a_write_and_after_a_move() {
+        let opened = Some("file-v2:3:1:2:3");
+        for (now, one) in [
+            ("file-v2:9:8:2:3 changed-v1:7", true),
+            ("file-v2:3:1:5:6 content-v2:3:abc", true),
+            ("file-v2:3:4:2:6", false),
+            ("file-v2:3:4:5:3", false),
+            ("content-v2:3:abc", false),
+        ] {
+            assert_eq!(may_be_one_file(opened, Some(now)), one, "{now}");
+        }
+        assert!(!may_be_one_file(None, opened));
+        assert!(!may_be_one_file(
+            Some("file-v2:3:1:2:0"),
+            Some("file-v2:4:1:2:0")
         ));
     }
 

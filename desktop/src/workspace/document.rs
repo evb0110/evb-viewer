@@ -59,6 +59,8 @@ pub struct SharedDocument {
     /// False while destination is only the suggested name of an unpublished document.
     published_destination: bool,
     directory: Option<String>,
+    /// The store's witness of the file as opened or last saved: it knows that file under another name too.
+    baseline: Option<String>,
     /// The revision its first view read: the first drafts or Save checks the file still has it.
     revision: String,
     pub edits: Option<PilotEdit>,
@@ -140,6 +142,7 @@ impl SharedDocument {
                 destination: path,
                 published_destination: true,
                 directory: None,
+                baseline: None,
                 requires_save_as: false,
                 working: None,
             },
@@ -151,6 +154,7 @@ impl SharedDocument {
             destination: projection.destination,
             published_destination: projection.published_destination,
             directory: projection.directory,
+            baseline: projection.baseline,
             revision,
             working: projection.working.map(std::sync::Arc::new),
             requires_save_as: projection.requires_save_as,
@@ -403,6 +407,7 @@ impl SharedDocument {
         self.destination = projection.destination;
         self.published_destination = projection.published_destination;
         self.directory = projection.directory;
+        self.baseline = projection.baseline;
         self.requires_save_as = projection.requires_save_as;
         self.working = projection.working.map(std::sync::Arc::new);
     }
@@ -872,7 +877,10 @@ impl SharedDocument {
         }
         // M18: a Save of a protected PDF's decrypted copy writes it unprotected; the reader says so first.
         // A Save As that picked the protected file itself is no copy.
-        let copy = matches!(&intent, FailedSave::SaveAs { path, .. } if !self.is_own_file(path));
+        let copy = match &intent {
+            FailedSave::SaveAs { path, fact } => !self.is_own_file(path, fact.as_deref()),
+            FailedSave::Save | FailedSave::PickSaveAs | FailedSave::Repair => false,
+        };
         if self.asks_before_save(copy, cx) {
             return Some(Err(Error::new(
                 "unprotected",
