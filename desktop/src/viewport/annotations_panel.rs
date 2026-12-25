@@ -1565,6 +1565,49 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// A 1366x768 screen at 300 %.
+    #[gpui::test]
+    fn a_short_window_scrolls_each_sidebar_panel_to_its_end(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let (dir, view, cx) = editable_tab("sidebar-short-window", cx);
+        cx.simulate_resize(size(px(455.0), px(230.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
+        });
+        for panel in [
+            Panel::Annotations,
+            Panel::Bookmarks,
+            Panel::Search,
+            Panel::Pages,
+        ] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.show_sidebar_panel(panel, window, cx)
+                });
+            });
+            cx.run_until_parked();
+            let area = cx.debug_bounds("sidebar-scroll").unwrap();
+            let whole = cx.debug_bounds("sidebar-panel").unwrap();
+            assert!(whole.bottom() > area.bottom(), "{panel:?}: {whole:?}");
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: area.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-1000.0))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            let whole = cx.debug_bounds("sidebar-panel").unwrap();
+            assert!(
+                whole.bottom() <= area.bottom() + px(1.0),
+                "{panel:?} must scroll to its end: {whole:?} in {area:?}"
+            );
+        }
+        let footer = cx.debug_bounds("sidebar-number-pages").unwrap();
+        let area = cx.debug_bounds("sidebar-scroll").unwrap();
+        assert!(footer.bottom() <= area.bottom() + px(1.0), "{footer:?}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn tool_defaults_keeps_its_height_and_divider_when_switching_tools(
         cx: &mut gpui::TestAppContext,
