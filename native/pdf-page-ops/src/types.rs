@@ -194,7 +194,7 @@ where
             D: serde::Deserializer<'de>,
         {
             deserialize_bounded_vec::<D, MarkerRect, MAX_MARKUP_GEOMETRY_ITEMS>(deserializer)
-                .map(Some)
+                .map(|rects| Some(rects.into_iter().map(mark_on_page).collect()))
         }
     }
 
@@ -445,6 +445,7 @@ pub(crate) struct NoteGeometryUpdate {
     pub(crate) object_number: u32,
     pub(crate) generation_number: u16,
     pub(crate) page_index: u32,
+    #[serde(deserialize_with = "deserialize_mark_on_page")]
     pub(crate) marker_rect: MarkerRect,
     /// `None` leaves an imported note's existing color untouched. `Some(None)`
     /// removes `/C`, which represents the canonical null color.
@@ -462,6 +463,7 @@ pub(crate) struct TextNote {
     pub(crate) page_index: u32,
     pub(crate) stable_key: String,
     pub(crate) text: String,
+    #[serde(deserialize_with = "deserialize_mark_on_page")]
     pub(crate) marker_rect: MarkerRect,
     pub(crate) author: Option<String>,
     pub(crate) color: Option<String>,
@@ -561,6 +563,7 @@ pub(crate) struct PlacedImage {
 pub(crate) struct MarkupSubtypeHint {
     pub(crate) subtype: String,
     pub(crate) page_index: u32,
+    #[serde(deserialize_with = "deserialize_mark_on_page")]
     pub(crate) marker_rect: MarkerRect,
     #[serde(default)]
     #[serde(deserialize_with = "deserialize_optional_markup_geometry")]

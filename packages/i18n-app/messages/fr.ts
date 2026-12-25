@@ -17,9 +17,9 @@ export default {
                 layoutMode: 'Mise en page : {value}',
                 binarization: 'Binarisation : {value}',
                 normalizeIllumination: 'Éclairage : {value}',
-                readingOrder: 'Sens de lecture : {value}',
+                readingOrder: 'Ordre de lecture : {value}',
                 thickness: 'Seuil N&B : {value}',
-                crop: 'Rognage : {value}',
+                crop: 'Recadrage : {value}',
                 matchPageSize: 'Taille de page : {value}',
                 pageAlignment: 'Alignement : {value}',
                 marginsMm: 'Marges : G {left} / H {top} / D {right} / B {bottom} mm',
@@ -57,7 +57,7 @@ export default {
             contentPlacement: 'Placement de contenu',
             contentPlacementFixedHint: 'Ou choisissez une position fixe',
             inkNeedsContentBoxes:
-                'Le redressement automatique remplace le contenu détecté : le placement selon l’encre bascule sur « en haut, centré ».',
+                'Le redressement automatique remplace le contenu détecté : le placement selon l’encre bascule sur « En haut au centre ».',
             resetDocument: {
                 confirm: 'Tout rétablir aux valeurs par défaut ?',
                 body: 'Tous les réglages, y compris ceux propres à chaque page, seront rétablis à leurs valeurs par défaut. Cette action est irréversible.',
@@ -229,7 +229,7 @@ export default {
                 fittedBoth: 'Cette page a été réduite pour tenir dans le format de page commun.',
             },
             findingSummary: {
-                checkLayout: 'Mise en page',
+                checkLayout: 'Mise en page à revoir',
                 checkRotation: 'Vérifier la rotation',
                 checkCrop: 'Recadrage à revoir',
                 pageReduced: 'Page réduite',
@@ -336,7 +336,7 @@ export default {
         preview: {
             cleanedImageDecodeFailed: 'L’image nettoyée de l’aperçu n’a pas pu être décodée.',
             title: 'Aperçu du nettoyage en direct',
-            page: 'Page {page} de {total}',
+            page: 'Page {page} sur {total}',
             comparison: 'Comparaison de l’aperçu',
             comparisonHint: 'Comparer la page originale et la page nettoyée (maintenez C enfoncée)',
             original: 'Original',
@@ -1090,13 +1090,13 @@ export default {
         drawThickness: 'Épaisseur du trait',
         stroke: 'Contour',
         textSize: 'Taille du texte',
-        moveTextBox: 'Faire glisser pour déplacer le bloc de texte',
+        moveTextBox: 'Faire glisser pour déplacer la zone de texte',
         moveImage: "Déplacer l'image",
         resizeImageHandle: "Redimensionner l'image depuis {direction}",
         rotateImage: "Faire pivoter l'image",
         readOnlyBorderStyle: "Le style de bordure de cette étiquette ne peut pas être modifié ici ; elle garde son aspect d'origine.",
         textResizeHint:
-            'Faites glisser la poignée pour déplacer le bloc. Double-cliquez sur le texte pour le modifier. Les coins redimensionnent le texte et les côtés ajustent les retours à la ligne.',
+            'Faites glisser la poignée pour déplacer la zone. Double-cliquez sur le texte pour le modifier. Les coins redimensionnent le texte et les côtés ajustent les retours à la ligne.',
         penType: 'Type de stylo',
         pen: 'Stylo',
         pencil: 'Crayon',
@@ -1261,7 +1261,7 @@ export default {
                 one: '{count} pack de langue',
                 other: '{count} packs de langue',
             }),
-            primaryBadge: 'Principal',
+            primaryBadge: 'Principale',
             makePrimary: 'Définir comme principale',
             makePrimaryAria: 'Définir comme principale : {language}',
             multiLanguageNote:
@@ -2122,7 +2122,7 @@ export default {
         targetSelectedPages: 'Cible : pages sélectionnées {range}.',
         targetAllPages: 'Cible : toutes les pages ({count}).',
         targetUnavailableNonContiguous: 'Sélectionnez des pages qui se suivent, sans interruption.',
-        targetNone: 'Cible : aucune. Saisissez une plage ou sélectionnez des miniatures contiguës.',
+        targetNone: 'Cible : aucune. Saisissez une plage ou sélectionnez des vignettes contiguës.',
         pageWord: plural({
             one: 'page',
             other: 'pages',
@@ -2429,7 +2429,7 @@ export default {
         noNewerVersionDescription: 'Aucune version plus récente n’est disponible.',
         noNewerVersionWithLatestDescription: 'Aucune version plus récente n’est disponible. Dernière version publiée : {version}.',
         errorTitle: 'Échec de la mise à jour',
-        errorDescription: 'Impossible de vérifier les mises à jour : {message}',
+        errorDescription: 'Impossible de terminer la mise à jour : {message}',
         checkFailed:
             'La recherche de mises à jour a échoué, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes.',
         checkTimedOut: 'Le délai de recherche des mises à jour est dépassé. Réessayez plus tard.',
@@ -2440,7 +2440,8 @@ export default {
             'La mise à jour n’a pas pu être téléchargée, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes.',
         downloadStorageFailed:
             'La mise à jour n’a pas pu être enregistrée, mais votre version actuelle continue de fonctionner : libérez de l’espace disque et réessayez.',
-        installFailed: 'La mise à jour n’a pas pu être installée. Téléchargez la version manuellement.',
+        installFailed:
+            'La mise à jour n’a pas pu être installée, mais votre version actuelle continue de fonctionner. Recherchez les mises à jour et réessayez. En cas de nouvel échec, installez vous-même la version depuis le site web.',
         installNotConfirmed:
             'Une autre version a démarré après la demande de mise à jour. L’installation n’a pas été confirmée. Réessayez la mise à jour ou téléchargez la version manuellement.',
         installPermissionDenied:
@@ -2450,6 +2451,10 @@ export default {
             'La mise à jour n’a pas été installée, car le mot de passe n’a pas été accepté ou sa fenêtre a été fermée. Votre version actuelle continue de fonctionner : réessayez, ou téléchargez la version et installez-la vous-même.',
         noPasswordDialog:
             'Ce système n’a aucune fenêtre pour demander le mot de passe administrateur, mais votre version actuelle continue de fonctionner : téléchargez la nouvelle version et installez-la vous-même.',
+        stillInstalling:
+            'La dernière mise à jour n’est pas terminée : votre système est encore en train de l’installer. Attendez quelques minutes, puis rouvrez l’application. Si cela ne se termine pas, redémarrez l’ordinateur.',
+        installIncomplete:
+            'La mise à jour s’est arrêtée en cours de route et l’application ne s’ouvrira peut-être plus. Si le disque est plein, libérez de l’espace. Ouvrez ensuite un terminal et exécutez « sudo dpkg --configure -a ». Si l’application ne s’ouvre toujours pas, réinstallez-la depuis le site web.',
         packagesBusy:
             'Un autre programme installe des logiciels en ce moment, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes, ou téléchargez la version et installez-la vous-même.',
         dependenciesMissing:
