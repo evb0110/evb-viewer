@@ -236,8 +236,21 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
     let mut put = |key: &str, value: Value| {
         fields.insert(key.to_owned(), value);
     };
-    put("createdAt", take("createdAt"));
-    put("modifiedAt", take("modifiedAt"));
+    // From here on a date is an instant, as the ones this program writes.
+    let date = |key: &str| {
+        let date = take(key);
+        let zoneless = entry
+            .get("zonelessDates")
+            .and_then(Value::as_array)
+            .is_some_and(|dates| dates.contains(&date));
+        date.as_i64()
+            .filter(|_| zoneless)
+            .and_then(crate::local_time::as_written)
+            .filter(|instant| *instant > 0)
+            .map_or(date, Value::from)
+    };
+    put("createdAt", date("createdAt"));
+    put("modifiedAt", date("modifiedAt"));
     if let Some(replies) = entry.get("replies").filter(|r| r.is_array()) {
         put("replies", replies.clone());
     }

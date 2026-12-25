@@ -9,6 +9,17 @@ fn datetime_in(ms: i64, zone: &TimeZone) -> Option<DateTime> {
     Some(zone.to_datetime(Timestamp::from_millisecond(ms).ok()?))
 }
 
+/// The instant at which a clock here shows what `clock` shows in UTC: how a date that names no
+/// time zone is read, so that it is shown as it was written.
+pub fn as_written(clock: i64) -> Option<i64> {
+    as_written_in(clock, TimeZone::system())
+}
+
+fn as_written_in(clock: i64, zone: TimeZone) -> Option<i64> {
+    let written = datetime_in(clock, &TimeZone::UTC)?;
+    Some(written.to_zoned(zone).ok()?.timestamp().as_millisecond())
+}
+
 /// Stable's medium date and short time in the current interface language.
 pub fn format(time: DateTime, language: usize) -> String {
     let (year, day) = (time.year(), time.day());
@@ -21,6 +32,22 @@ pub fn format(time: DateTime, language: usize) -> String {
 mod tests {
     use super::*;
     use crate::shell::catalog::{LANGUAGES, language};
+
+    #[test]
+    fn a_time_without_a_zone_is_shown_as_it_was_written() {
+        for zone in ["<+04>-4", "EST5EDT,M3.2.0,M11.1.0", "UTC0"] {
+            let zone = TimeZone::posix(zone).unwrap();
+            for written in ["2026-06-15T14:00:00Z", "2026-01-15T00:00:00Z"] {
+                let clock = written.parse::<Timestamp>().unwrap().as_millisecond();
+                let instant = as_written_in(clock, zone.clone()).unwrap();
+                assert_eq!(
+                    datetime_in(instant, &zone),
+                    datetime_in(clock, &TimeZone::UTC),
+                    "{written}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn annotation_time_observes_midnight_and_daylight_saving_in_the_same_zone() {

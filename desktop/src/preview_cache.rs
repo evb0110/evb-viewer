@@ -294,10 +294,35 @@ fn dir_size(dir: &Path) -> u64 {
         .sum()
 }
 
+fn read_meta(dir: &Path) -> Option<Meta> {
+    serde_json::from_slice(&fs::read(dir.join(META_NAME)).ok()?).ok()
+}
+
+/// When `dir` was last used. A time after `now` comes from a clock that was ahead: it counts as
+/// `now`, and is stored so, or the entry would stay the newest until the clock catches up.
+fn touched_by(dir: &Path, now: u64) -> u64 {
+    let touched = read_touched_ms(dir);
+    if touched <= now {
+        return touched;
+    }
+    // Without a readable record the entry holds no usable pages: version 0 says so.
+    let meta = Meta {
+        touched_ms: now,
+        ..read_meta(dir).unwrap_or(Meta {
+            schema_version: 0,
+            touched_ms: now,
+            page_count: 0,
+            width: 0,
+        })
+    };
+    if let Ok(bytes) = serde_json::to_vec(&meta) {
+        let _ = fsio::write_atomic(&dir.join(META_NAME), &bytes);
+    }
+    now
+}
+
 fn read_touched_ms(dir: &Path) -> u64 {
-    if let Ok(bytes) = fs::read(dir.join(META_NAME))
-        && let Ok(meta) = serde_json::from_slice::<Meta>(&bytes)
-    {
+    if let Some(meta) = read_meta(dir) {
         return meta.touched_ms;
     }
     fs::metadata(dir)
@@ -334,7 +359,7 @@ pub(crate) fn prune(
         if !is_valid_hash(&name) {
             continue;
         }
-        let touched = read_touched_ms(&path);
+        let touched = touched_by(&path, now);
         let bytes = dir_size(&path);
         if keep_hash != Some(name.as_str()) && now.saturating_sub(touched) > max_age_ms {
             let _ = fs::remove_dir_all(&path);
@@ -615,6 +640,27 @@ mod tests {
             "over byte budget must be pruned"
         );
         assert!(root.join(&keep_hash).exists(), "active document stays kept");
+    }
+
+    #[test]
+    fn an_entry_from_the_future_counts_as_used_now() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("preview-cache");
+        let hashes = [1u64, 2, 3].map(|n| format!("{n:064x}"));
+        let [ahead, bare, later] = &hashes;
+        open_document_with_hash(&root, ahead, 10, 9_000_000).unwrap();
+        // No record: the folder's own time counts, long after this test's clock.
+        fs::create_dir_all(root.join(bare)).unwrap();
+        prune(&root, 1_000, 500, 32, u64::MAX, None);
+        for hash in [ahead, bare] {
+            assert_eq!(read_touched_ms(&root.join(hash)), 1_000);
+        }
+        // Another document is used after them, so they are the oldest and age as any other.
+        open_document_with_hash(&root, later, 10, 1_400).unwrap();
+        prune(&root, 1_501, 500, 32, u64::MAX, None);
+        assert!(!root.join(ahead).exists());
+        assert!(!root.join(bare).exists());
+        assert!(root.join(later).exists());
     }
 
     #[test]

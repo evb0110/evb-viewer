@@ -4,7 +4,7 @@
 use super::*;
 use crate::annotation_parse::{
     read_annotation_date, read_annotation_rect, read_optional, read_optional_annotation_author,
-    read_optional_annotation_text,
+    read_optional_annotation_text, zoneless_dates,
 };
 use crate::free_text_frame::{entry, free_text_frame, FreeTextFrame};
 use crate::text_box_font::{
@@ -495,6 +495,7 @@ pub(crate) fn parse_text_box_entry(
         author: read_optional_annotation_author(document, dict)?,
         created_at: read_annotation_date(document, dict, b"CreationDate"),
         modified_at: read_annotation_date(document, dict, b"M"),
+        zoneless_dates: zoneless_dates(document, dict),
         text,
         rect,
         rotation,

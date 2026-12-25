@@ -24,6 +24,9 @@ pub(crate) struct PdfAnnotationParseTextBox {
     pub(crate) author: Option<String>,
     pub(crate) created_at: Option<i64>,
     pub(crate) modified_at: Option<i64>,
+    /// Those of the two dates that name no time zone: what a clock showed, as if it were UTC.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) zoneless_dates: Vec<i64>,
     pub(crate) text: String,
     pub(crate) rect: MarkerRect,
     pub(crate) rotation: i64,
@@ -68,6 +71,9 @@ pub(crate) struct PdfAnnotationParseNote {
     pub(crate) author: Option<String>,
     pub(crate) created_at: Option<i64>,
     pub(crate) modified_at: Option<i64>,
+    /// Those of the two dates that name no time zone: what a clock showed, as if it were UTC.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) zoneless_dates: Vec<i64>,
     pub(crate) position: MarkerRect,
     pub(crate) contents: String,
     pub(crate) color: Option<String>,
@@ -137,6 +143,9 @@ pub(crate) struct PdfAnnotationParseHighlight {
     pub(crate) author: Option<String>,
     pub(crate) created_at: Option<i64>,
     pub(crate) modified_at: Option<i64>,
+    /// Those of the two dates that name no time zone: what a clock showed, as if it were UTC.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) zoneless_dates: Vec<i64>,
     pub(crate) subtype: String,
     pub(crate) quad_points: Vec<MarkerRect>,
     pub(crate) color: String,
@@ -165,6 +174,9 @@ pub(crate) struct PdfAnnotationParseStamp {
     pub(crate) author: Option<String>,
     pub(crate) created_at: Option<i64>,
     pub(crate) modified_at: Option<i64>,
+    /// Those of the two dates that name no time zone: what a clock showed, as if it were UTC.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) zoneless_dates: Vec<i64>,
     pub(crate) rect: MarkerRect,
     pub(crate) rotation: f64,
     pub(crate) image: PdfAnnotationParseStampImage,
@@ -189,6 +201,9 @@ pub(crate) struct PdfAnnotationParseShape {
     pub(crate) author: Option<String>,
     pub(crate) created_at: Option<i64>,
     pub(crate) modified_at: Option<i64>,
+    /// Those of the two dates that name no time zone: what a clock showed, as if it were UTC.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) zoneless_dates: Vec<i64>,
     pub(crate) stable_key: Option<String>,
     #[serde(rename = "pdfSubtype")]
     pub(crate) pdf_subtype: String,
@@ -711,6 +726,7 @@ where
                             author: read_optional_annotation_author(document, dict)?,
                             created_at: read_annotation_date(document, dict, b"CreationDate"),
                             modified_at: read_annotation_date(document, dict, b"M"),
+                            zoneless_dates: zoneless_dates(document, dict),
                             position,
                             contents,
                             color,
@@ -1081,6 +1097,7 @@ fn parse_highlight_entry(
         author: read_optional_annotation_author(document, dict)?,
         created_at: read_annotation_date(document, dict, b"CreationDate"),
         modified_at: read_annotation_date(document, dict, b"M"),
+        zoneless_dates: zoneless_dates(document, dict),
         subtype: subtype.to_string(),
         quad_points,
         color,
@@ -1158,6 +1175,7 @@ fn parse_stamp_entry(
         author: read_optional_annotation_author(document, dict)?,
         created_at: read_annotation_date(document, dict, b"CreationDate"),
         modified_at: read_annotation_date(document, dict, b"M"),
+        zoneless_dates: zoneless_dates(document, dict),
         rect: validated.marker_rect,
         rotation: validated.rotation,
         image,
@@ -1816,6 +1834,7 @@ fn parse_shape_entry(
         author: read_optional_annotation_author(document, dict)?,
         created_at: read_annotation_date(document, dict, b"CreationDate"),
         modified_at: read_annotation_date(document, dict, b"M"),
+        zoneless_dates: zoneless_dates(document, dict),
         stable_key: entry.stable_key,
         pdf_subtype: entry.pdf_subtype,
         shape_type: entry.shape_type,
@@ -2141,11 +2160,28 @@ pub(crate) fn read_annotation_date(
     dict: &Dictionary,
     key: &[u8],
 ) -> Option<i64> {
+    read_date(document, dict, key).map(|(timestamp, _)| timestamp)
+}
+
+fn read_date(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+    key: &[u8],
+) -> Option<(i64, bool)> {
     dict.get(key)
         .ok()
         .and_then(|object| document.resolved(object).ok())
         .and_then(pdf_string_to_text)
-        .and_then(|value| parse_pdf_date_timestamp(&value))
+        .and_then(|value| parse_pdf_date(&value))
+}
+
+/// The dates of an annotation that name no time zone.
+pub(crate) fn zoneless_dates(document: &impl PdfObjectSource, dict: &Dictionary) -> Vec<i64> {
+    [b"CreationDate".as_slice(), b"M"]
+        .into_iter()
+        .filter_map(|key| read_date(document, dict, key))
+        .filter_map(|(timestamp, zoned)| (!zoned).then_some(timestamp))
+        .collect()
 }
 
 fn read_annotation_color(document: &impl PdfObjectSource, dict: &Dictionary) -> Option<String> {
@@ -2531,6 +2567,44 @@ mod tests {
         assert_eq!(first_note.modified_at, Some(1_788_091_260_000));
         assert_eq!(first_note.replies.len(), 1);
         assert_eq!(first_note.replies[0].contents, "note reply");
+    }
+
+    #[test]
+    fn a_date_without_a_time_zone_is_named() {
+        // 14:00 on 15 June 2026, as UTC.
+        let clock = 1_781_532_000_000;
+        let hour = 3_600_000;
+        for (written, timestamp, zoned) in [
+            ("D:20260615140000", clock, false),
+            ("D:202606151400", clock, false),
+            ("D:20260615140000Z", clock, true),
+            ("D:20260615140000+04'00'", clock - 4 * hour, true),
+            ("D:20260615140000+04'", clock - 4 * hour, true),
+            ("D:20260615140000-04", clock + 4 * hour, true),
+        ] {
+            assert_eq!(
+                parse_pdf_date(written),
+                Some((timestamp, zoned)),
+                "{written}"
+            );
+            let mut document = test_document();
+            let note = document
+                .objects
+                .values_mut()
+                .filter_map(|object| object.as_dict_mut().ok())
+                .find(|dict| read_annotation_name(dict).as_deref() == Some("note-name"))
+                .unwrap();
+            note.set("CreationDate", Object::string_literal(written));
+            let entries = collect_parsed_annotations(&document, "D:20260830130000Z").unwrap();
+            let entry = entries
+                .iter()
+                .map(|entry| serde_json::to_value(entry).unwrap())
+                .find(|entry| entry["name"] == "note-name")
+                .unwrap();
+            assert_eq!(entry["createdAt"], timestamp, "{written}");
+            let zoneless = (!zoned).then(|| serde_json::json!([timestamp]));
+            assert_eq!(entry.get("zonelessDates"), zoneless.as_ref(), "{written}");
+        }
     }
 
     #[test]

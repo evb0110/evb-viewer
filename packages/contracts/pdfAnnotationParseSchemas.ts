@@ -104,6 +104,8 @@ const parseIdentity = {
     author: nullableString('author'),
     createdAt: nullableTimestamp('createdAt'),
     modifiedAt: nullableTimestamp('modifiedAt'),
+    // Those of the two dates that name no time zone: what a clock showed, as if it were UTC.
+    zonelessDates: v.optional(v.pipe(v.array(v.pipe(v.number(), v.safeInteger())), v.maxLength(2))),
     replies: v.optional(repliesSchema),
 };
 const baseRectSchema = v.strictObject(

@@ -381,6 +381,28 @@ fn a_press_finds_the_topmost_annotation_of_its_page() {
 }
 
 #[test]
+fn a_note_date_without_a_time_zone_keeps_its_written_time() {
+    let mut imported: Value = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
+    let note = imported
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["kind"] == "note")
+        .unwrap();
+    // 14:00 and 15:00 on 15 June 2026; only the first names no zone.
+    let (created, modified) = (1_781_532_000_000_i64, 1_781_535_600_000_i64);
+    note["createdAt"] = created.into();
+    note["modifiedAt"] = modified.into();
+    note["zonelessDates"] = json!([created]);
+    let entity = kinds::from_parse(note).unwrap();
+    let read = entity.fields["createdAt"].as_i64().unwrap();
+    let shown = crate::local_time::local_datetime(read).unwrap();
+    assert_eq!(shown.to_string(), "2026-06-15T14:00:00");
+    assert_eq!(entity.fields["modifiedAt"], modified);
+    assert!(!entity.fields.contains_key("zonelessDates"));
+}
+
+#[test]
 fn undo_restores_imported_freetext_paint_and_redo_uses_the_edit() {
     let mut imported: Value = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
     let label = &mut imported[1];

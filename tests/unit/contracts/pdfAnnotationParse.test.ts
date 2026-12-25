@@ -148,6 +148,27 @@ describe('PDF annotation parse IPC contracts', () => {
         ).toThrow(/unsupported field/iu);
     });
 
+    it('accepts the dates the engine names as having no time zone', () => {
+        const highlight = {
+            kind: 'highlight' as const,
+            pageIndex: 0,
+            objectNumber: 7,
+            generationNumber: 0,
+            name: 'highlight-7',
+            author: null,
+            createdAt: 1_781_532_000_000,
+            modifiedAt: null,
+            zonelessDates: [1_781_532_000_000],
+            subtype: 'Highlight',
+            quadPoints: [],
+            color: '#ffff00',
+            opacity: 1,
+            contents: '',
+        };
+        expect(decodeEntries({ entries: [highlight] }).entries[0]).toMatchObject({ zonelessDates: [1_781_532_000_000] });
+        expect(() => decodeEntries({ entries: [{ ...highlight, zonelessDates: ['yesterday'] }] })).toThrow();
+    });
+
     it('reads a date before 1970 as unknown instead of rejecting the note', () => {
         // D:19691231235959Z parses to -1000 ms.
         const decoded = decodeEntries({
