@@ -547,6 +547,56 @@ fn a_missing_working_copy_names_the_loss_and_keeps_the_destination_untouched() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The page with the signature can be gone from the edits. Only a clear answer of the original itself lets a
+/// Save replace it, also when it can be read again a moment later.
+#[test]
+fn a_save_keeps_an_original_it_could_not_ask_for_a_signature() {
+    use crate::store::drill::{Forced, testing as hooks};
+    use std::{fs, io};
+    for away in [false, true] {
+        let (root, mut recovered) = recovered_working_copy();
+        let (source, aside) = (root.join("source.pdf"), root.join("aside.pdf"));
+        let mut asked = 0;
+        hooks::on("signature-asked", {
+            let (source, aside) = (source.clone(), aside.clone());
+            move || {
+                asked += 1;
+                match (asked, away) {
+                    // The drive goes while the working copy is asked.
+                    (1, true) => fs::rename(&source, &aside),
+                    (2, false) => Err(io::Error::other(Forced)),
+                    _ => Ok(()),
+                }
+            }
+        });
+        // It is back for the publication.
+        hooks::on("s2a-committed", {
+            let (source, aside) = (source.clone(), aside.clone());
+            move || {
+                if aside.exists() {
+                    fs::rename(&aside, &source)?;
+                }
+                Ok(())
+            }
+        });
+        let refused = recovered.save(None, "", &[]);
+        hooks::clear();
+        if aside.exists() {
+            fs::rename(&aside, &source).unwrap();
+        }
+        assert_eq!(fs::read(&source).unwrap(), ORIGINAL, "away {away}");
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, if away { "conflict" } else { "save-as" });
+        assert!(recovered.dirty());
+        let copy = root.join("copy.pdf");
+        assert_eq!(recovered.save(Some(&copy), "", &[]).unwrap(), Saved::Done);
+        assert_eq!(fs::read(&copy).unwrap(), [ORIGINAL, DELTA].concat());
+        assert_eq!(fs::read(&source).unwrap(), ORIGINAL);
+        recovered.retire(false).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 #[test]
 fn recovered_working_bytes_are_publishable_without_replaying_annotations() {
     let (root, mut recovered) = recovered_working_copy();

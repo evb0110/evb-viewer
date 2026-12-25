@@ -90,9 +90,10 @@ thread_local! {
 
 /// Whether the PDF at `path` is signed; `None` where that cannot be told.
 pub(super) fn signed(path: &Path) -> Option<bool> {
+    crate::store::drill::point("signature-asked").ok()?;
     #[cfg(test)]
     if NO_SIGNATURE.get() {
-        return Some(false);
+        return path.is_file().then_some(false);
     }
     let scratch = Scratch::create().ok()?;
     let job =
@@ -329,6 +330,64 @@ mod secret_tests {
         };
         assert_eq!(open(version).err().unwrap().code, "revision");
         assert!(open(witness::path_fact(&source).unwrap()).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The opening asks the copy of a damaged or encrypted file, before any page is changed. That answer stays:
+    /// such an original cannot be asked itself.
+    #[test]
+    fn a_save_uses_what_the_opening_learned_of_the_original() {
+        use crate::store::drill::{Forced, testing as hooks};
+        NO_SIGNATURE.set(true);
+        let dir = crate::store::testing::scratch("prepared-signature");
+        let store = Store::open(&dir.join("store")).unwrap();
+        let (source, copy) = (dir.join("locked.pdf"), dir.join("copy.pdf"));
+        for unclear in [false, true] {
+            std::fs::write(&source, b"%PDF-1.4\n").unwrap();
+            std::fs::write(&copy, b"%PDF-1.4\n% open\n").unwrap();
+            if unclear {
+                hooks::on("signature-asked", || Err(std::io::Error::other(Forced)));
+            }
+            let version = witness::path_fact(&source).unwrap();
+            let opened =
+                PilotEdit::from_prepared(&source, version, &store, &copy, PreparedOpen::Decrypted);
+            hooks::clear();
+            let mut edits = opened.unwrap();
+            let id = edits.directory_id().unwrap();
+            {
+                // As a page operation does.
+                let mut slot = edits.document.directory.lock().unwrap();
+                let directory = slot.as_mut().unwrap();
+                let current = directory.state().current.map(|revision| revision.id);
+                directory
+                    .mutate(current, Mutation::new(Change::Append(b"% pages\n")))
+                    .unwrap();
+            }
+            // The working copy answers, the damaged original does not.
+            let mut asked = 0;
+            hooks::on("signature-asked", move || {
+                asked += 1;
+                if asked == 1 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other(Forced))
+                }
+            });
+            let mut slot = edits.document.directory.lock().unwrap();
+            let directory = slot.as_mut().unwrap();
+            let input = store
+                .root()
+                .join(crate::store::manifest::DOCUMENTS_DIR)
+                .join(&id)
+                .join(directory.state().current.unwrap().file);
+            let answer = super::super::keep_signed_original(directory, &edits.document, &input);
+            // An unclear answer is never kept as "not signed".
+            assert_eq!(directory.state().protected_original.is_some(), unclear);
+            assert_eq!(answer.is_ok(), !unclear);
+            drop(slot);
+            hooks::clear();
+            edits.retire(true).unwrap();
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
