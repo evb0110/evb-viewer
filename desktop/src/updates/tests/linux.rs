@@ -355,6 +355,9 @@ fn no_app_starts_until_the_installation_has_ended() {
     let result = probe.dir.join("handoff-result.json");
     let unanswered = format!("{{\"tag\":\"v{VERSION}\"}}\n\n");
     fs::write(&result, &unanswered).unwrap();
+    let lock = probe.dir.join("handoff.lock");
+    let boot = fs::read("/proc/sys/kernel/random/boot_id").unwrap();
+    fs::write(&lock, &boot).unwrap();
     let at = |installing: fn() -> bool| Linux {
         dir: probe.dir.clone(),
         handoff: None,
@@ -383,6 +386,10 @@ fn no_app_starts_until_the_installation_has_ended() {
     fs::rename(&result, &partial).unwrap();
     assert!(matches!(start(|| true), Launch::StillInstalling));
     fs::rename(&partial, &result).unwrap();
+    // It has ended with the computer, even if systemd never says so.
+    fs::write(&lock, "an earlier boot\n").unwrap();
+    assert!(!at(|| true).still_installing());
+    fs::write(&lock, &boot).unwrap();
 
     let done = at(|| false);
     assert!(!done.still_installing());
@@ -399,7 +406,7 @@ fn no_app_starts_until_the_installation_has_ended() {
     );
 
     // Without a result only the lock says that the waiter still works.
-    let lock = File::create(probe.dir.join("handoff.lock")).unwrap();
+    let lock = File::create(&lock).unwrap();
     lock.try_lock().unwrap();
     assert!(done.still_installing());
 }
