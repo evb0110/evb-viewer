@@ -1,0 +1,17 @@
+desktop/src/assistant/codex_registration.rs
+  ai_agent 178
+desktop/src/store/installed/next_tests.rs
+  ai_agent 681-683,689,700,703,705
+desktop/src/assistant/consent.rs
+  ai_agent 4,12,17-18,28,30,32-33
+docs/gpui-migration.md
+  ai_agent 2010
+desktop/src/assistant/server.rs
+  ai_agent 26
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "fa834158c6e26a7499830e15b72ee929f79ce98a",
+  "prompts": {}
+}
