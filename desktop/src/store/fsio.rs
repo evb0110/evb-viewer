@@ -218,32 +218,39 @@ pub fn same_file(left: &Path, right: &Path) -> bool {
     }
 }
 
-/// `isNoHardLinkError`: what `link` reports on a volume without hard links (FAT32, exFAT, some shares) or
-/// across volumes: EXDEV, ENOTSUP, EOPNOTSUPP, EPERM, EMLINK, EISDIR, and the Windows errors Node maps to them.
-/// Also ENOSYS: FUSE drives without a link call answer it.
-fn is_no_hard_link(error: &io::Error) -> bool {
-    let codes: &[i32] = if cfg!(windows) {
-        &[1, 5, 17, 50, 1142]
-    } else if cfg!(target_vendor = "apple") {
-        &[1, 18, 21, 31, 45, 78, 102]
-    } else {
-        &[1, 18, 21, 31, 38, 95]
+/// `path` for a Windows call, NUL-terminated and free of the old length limit.
+#[cfg(windows)]
+pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+    let path = std::path::absolute(path)?;
+    let (prefix, skip) = match path.components().next() {
+        Some(Component::Prefix(part)) => match part.kind() {
+            Prefix::Disk(_) => (r"\\?\", 0),
+            Prefix::UNC(_, _) => (r"\\?\UNC\", 2),
+            _ => ("", 0),
+        },
+        _ => ("", 0),
     };
-    error
-        .raw_os_error()
-        .is_some_and(|code| codes.contains(&code))
+    Ok(prefix
+        .encode_utf16()
+        .chain(path.as_os_str().encode_wide().skip(skip))
+        .chain([0])
+        .collect())
 }
 
 /// `moveFileToMissingPath`: a hard link that refuses an existing entry, then the source's unlink, whose
-/// failure `keep_source_on_error` tolerates. If hard links and exclusive rename are unavailable,
-/// check the target immediately before renaming.
+/// failure `keep_source_on_error` tolerates. Volumes refuse a hard link or an exclusive rename with many
+/// different errors, so any failure but an existing entry goes on to the next way. The last one, a plain
+/// rename, checks the target immediately before: it is what moved a replaced file aside, so a Save that got
+/// that far can finish or be undone.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
-        Err(error) if is_no_hard_link(&error) => {
+        Err(_) => {
             return retry_windows(|| {
                 let exclusive = super::drill::point("move-exclusive-rename").and_then(|()| {
                     #[cfg(unix)]
@@ -273,26 +280,8 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
                     };
                     #[cfg(windows)]
                     let moved = {
-                        use std::os::windows::ffi::OsStrExt;
-                        use std::path::{Component, Prefix};
                         use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-                        let wide = |path: &Path| -> io::Result<Vec<u16>> {
-                            let path = std::path::absolute(path)?;
-                            let (prefix, skip) = match path.components().next() {
-                                Some(Component::Prefix(part)) => match part.kind() {
-                                    Prefix::Disk(_) => (r"\\?\", 0),
-                                    Prefix::UNC(_, _) => (r"\\?\UNC\", 2),
-                                    _ => ("", 0),
-                                },
-                                _ => ("", 0),
-                            };
-                            Ok(prefix
-                                .encode_utf16()
-                                .chain(path.as_os_str().encode_wide().skip(skip))
-                                .chain([0])
-                                .collect())
-                        };
                         let from = wide(source)?;
                         let to = wide(target)?;
                         // SAFETY: both paths are NUL-terminated and outlive the call.
@@ -304,18 +293,9 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
                         Err(io::Error::last_os_error())
                     }
                 });
-                let Err(error) = exclusive else {
-                    return Ok(());
-                };
-                #[cfg(unix)]
-                let unsupported = [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS];
-                #[cfg(windows)]
-                let unsupported = [87, 50, 120];
-                if !error
-                    .raw_os_error()
-                    .is_some_and(|code| unsupported.contains(&code))
-                {
-                    return Err(error);
+                match exclusive {
+                    Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
+                    result => return result,
                 }
                 match fs::symlink_metadata(target) {
                     Ok(_) => Err(io::Error::new(
@@ -323,13 +303,13 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
                         format!("file exists: {}", target.display()),
                     )),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        super::drill::point("move-plain-rename")?;
                         fs::rename(source, target)
                     }
                     Err(error) => Err(error),
                 }
             });
         }
-        Err(error) => return Err(error),
     }
     super::drill::point("move-linked")?;
     match retry_windows(|| fs::remove_file(source)) {

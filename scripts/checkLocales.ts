@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import desktopSchema from '@i18n-app/messages/en';
-import { checkDesktopLocaleTree } from './checkDesktopLocales';
+import { checkDesktopLocaleTree, collectLeafPaths } from './checkDesktopLocales';
 
 interface ILocaleDefinitionLike {
     code: string;
@@ -25,33 +25,6 @@ type TLocaleKeyAllowlist = Readonly<Record<string, ILocaleKeyAllowance>>;
 // Locale schema deviations must be reviewed individually. Keep this empty unless a
 // deliberately staged rollout needs a short-lived, path-specific exception.
 const LOCALE_KEY_ALLOWLIST = {} satisfies TLocaleKeyAllowlist;
-
-function collectLeafPaths(node: unknown, prefix = ''): string[] {
-    if (!isRecord(node)) {
-        throw new Error(`Expected object at "${prefix || '<root>'}"`);
-    }
-
-    const paths: string[] = [];
-
-    for (const key of Object.keys(node).sort()) {
-        const value = node[key];
-        const dottedPath = prefix ? `${prefix}.${key}` : key;
-
-        if (typeof value === 'string' || isPluralMessage(value)) {
-            paths.push(dottedPath);
-            continue;
-        }
-
-        if (isRecord(value)) {
-            paths.push(...collectLeafPaths(value, dottedPath));
-            continue;
-        }
-
-        throw new Error(`Unexpected value at "${dottedPath}"; expected string or object`);
-    }
-
-    return paths;
-}
 
 function getLeafPath(node: unknown, dottedPath: string): TTranslationLeaf | null {
     const segments = dottedPath.split('.');

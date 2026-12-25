@@ -5,6 +5,16 @@ import path from 'node:path';
 
 const PROJECT_ROOT_PLACEHOLDER = '<evb-project-root>';
 
+/** Exit code of a `--restore-only` run that only lacked cached artifacts, so callers can tell a miss from a failure. */
+export const ARTIFACT_CACHE_MISS_EXIT_CODE = 3;
+
+export class ArtifactCacheMissError extends Error {}
+
+/** @param {unknown} error */
+export function getArtifactCliExitCode(error) {
+    return error instanceof ArtifactCacheMissError ? ARTIFACT_CACHE_MISS_EXIT_CODE : 1;
+}
+
 /**
  * Resolves the user-level cross-worktree artifact cache root on local hosts.
  * Disabled automatically under CI, Vitest (unless explicitly pointed at a

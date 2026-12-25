@@ -1,35 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { readdir, stat } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { sessionDir } from '@scripts/electron-run/electronRunSessionPaths';
 import { assertE2ESessionName, isE2ESessionName, selectStaleE2ESessionDirs } from '@scripts/electron-run/electronRunE2ESessionPrune';
 import { prunePreservedSessionArtifacts } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 
-const ELECTRON_FIXTURE_ROOT = join(process.cwd(), 'tests/fixtures/electron');
+const ELECTRON_FIXTURE_ROOT = 'tests/fixtures/electron';
 const MAX_TRACKED_ELECTRON_BINARY_FIXTURE_BYTES = 2 * 1024 * 1024;
 
-async function collectFiles(directory: string): Promise<string[]> {
-    const entries = await readdir(directory, { withFileTypes: true });
-    const files = await Promise.all(
-        entries.map(async (entry) => {
-            const path = join(directory, entry.name);
-            if (entry.isDirectory()) {
-                return collectFiles(path);
-            }
-            return entry.isFile() ? [path] : [];
-        }),
-    );
-    return files.flat();
+function collectTrackedFiles(): string[] {
+    return execFileSync('git', ['ls-files', '-z', '--', ELECTRON_FIXTURE_ROOT], { encoding: 'utf8' }).split('\0').filter(Boolean);
 }
 
 describe('Electron E2E fixture policy', () => {
     it('keeps native-preview and DjVu fixture binaries out of tracked oversized fixtures', async () => {
-        const files = await collectFiles(ELECTRON_FIXTURE_ROOT);
+        const files = collectTrackedFiles();
         const offenders: string[] = [];
 
         for (const file of files) {
-            const relativePath = relative(ELECTRON_FIXTURE_ROOT, file).split(sep).join('/');
-            const size = (await stat(file)).size;
+            const relativePath = file.slice(ELECTRON_FIXTURE_ROOT.length + 1);
+            const size = (await stat(join(process.cwd(), file))).size;
             if (/\.(?:pdf|djvu|djv)$/i.test(relativePath) && size > MAX_TRACKED_ELECTRON_BINARY_FIXTURE_BYTES) {
                 offenders.push(`${relativePath} (${size} bytes)`);
             }

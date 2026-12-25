@@ -9,8 +9,8 @@
         @keydown.esc.stop.prevent="cancelDrag"
         @pointermove="updateDrag"
         @pointerup="finishDrag"
-        @pointercancel="cancelDrag"
-        @lostpointercapture="cancelDrag"
+        @pointercancel="cancelPointerDrag"
+        @lostpointercapture="cancelPointerDrag"
     >
         <svg
             class="zone-editor-polygons"
@@ -86,6 +86,7 @@ import type {
     TScanCleanupPageRotation,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type { CSSProperties } from 'vue';
+import { SCAN_CLEANUP_INPUT_MAX_ZONES_PER_PAGE } from '@contracts/scan-cleanup/inputLimits';
 import {
     cloneScanCleanupZonePolygon,
     createScanCleanupRectangleZone,
@@ -345,7 +346,7 @@ function pointFromEvent(event: PointerEvent) {
 }
 
 function capturePointer(event: PointerEvent) {
-    if (event.button !== 0 || !editor.value) {
+    if (disabled || draft.value !== null || event.button !== 0 || !editor.value) {
         return false;
     }
     editor.value.focus();
@@ -353,8 +354,12 @@ function capturePointer(event: PointerEvent) {
     return true;
 }
 
+function canAddZone() {
+    return zones.value.picture.length + zones.value.fill.length < SCAN_CLEANUP_INPUT_MAX_ZONES_PER_PAGE;
+}
+
 function startDrawing(event: PointerEvent) {
-    if (!capturePointer(event)) {
+    if (!canAddZone() || !capturePointer(event)) {
         return;
     }
     const start = pointFromEvent(event);
@@ -492,7 +497,7 @@ function finishDrag(event: PointerEvent) {
     }
     if (current.kind === 'drawing') {
         const polygon = createScanCleanupRectangleZone(current.start, pointFromEvent(event), rotationDegrees);
-        if (polygon) {
+        if (polygon && canAddZone()) {
             const next = cloneZones();
             const selection: IScanCleanupZoneSelection =
                 zoneKind === 'picture'
@@ -534,6 +539,12 @@ function finishDrag(event: PointerEvent) {
 function releasePointer(pointerId: number) {
     if (editor.value?.hasPointerCapture(pointerId)) {
         editor.value.releasePointerCapture(pointerId);
+    }
+}
+
+function cancelPointerDrag(event: PointerEvent) {
+    if (draft.value?.pointerId === event.pointerId) {
+        cancelDrag();
     }
 }
 

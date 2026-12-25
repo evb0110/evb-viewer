@@ -7,7 +7,7 @@
 //! naming the backup and witnesses of both files; recovery reads it before anything treats a missing
 //! destination as new (section 10.2, power loss row).
 
-use super::{drill, fsio, witness};
+use super::{access, drill, fsio, witness};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -373,47 +373,23 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
 
 // ---- Replacement.
 
-/// Keeping the destination's mode is best effort (ED-22): a filesystem that refuses chmod must not
-/// fail the Save.
-#[cfg(unix)]
-fn keep_destination_mode(
+/// Gives the staged copy the replaced file's permissions and makes its bytes durable.
+fn prepare(
     temp: &Path,
     destination: &Path,
-    set_permissions: impl FnOnce(&Path, fs::Permissions) -> io::Result<()>,
-) {
-    use std::os::unix::fs::PermissionsExt;
-    if let Ok(replaced) = fs::metadata(destination)
-        && let Ok(staged) = fs::metadata(temp)
-    {
-        let mode = replaced.permissions().mode() & 0o7777;
-        let staged_mode = staged.permissions().mode() & 0o7777;
-        if mode != staged_mode
-            && let Err(error) = set_permissions(temp, fs::Permissions::from_mode(mode))
-        {
-            stderr_line!(
-                "evb-viewer-next: could not keep destination mode for {}: {error}",
-                destination.display()
-            );
-        }
-    }
-}
-
-/// Gives the staged copy the replaced file's permissions and makes its bytes durable.
-fn prepare(temp: &Path, destination: &Path, target: &Target<'_>) -> io::Result<()> {
-    #[cfg(unix)]
-    if !matches!(target, Target::Cache) {
-        keep_destination_mode(temp, destination, |path, perms| {
-            fs::set_permissions(path, perms)
-        });
-    }
-    #[cfg(not(unix))]
-    let _ = (destination, target);
+    target: &Target<'_>,
+) -> io::Result<Option<access::Kept>> {
+    let kept = match target {
+        Target::Cache => None,
+        _ => Some(access::keep(destination, temp)?),
+    };
     let file = if cfg!(windows) {
         fsio::retry_windows(|| OpenOptions::new().read(true).write(true).open(temp))?
     } else {
         File::open(temp)?
     };
-    file.sync_all()
+    file.sync_all()?;
+    Ok(kept)
 }
 
 /// Swaps two names in one step. False, with nothing moved, where the system has no such call or it failed.
@@ -480,57 +456,82 @@ pub enum Target<'a> {
 }
 
 /// `atomicReplace`: installs `temp` at `destination`. `BackUp` retains the replaced file.
-/// `assert_current` runs after the staged bytes are durable and before anything is displaced.
+/// `assert_current` runs after the staged bytes are durable and before anything is displaced. Answers whether
+/// the file lost access rights of its own, which its volume refused to keep.
 pub fn atomic_replace(
     temp: &Path,
     destination: &Path,
     target: Target<'_>,
     assert_current: &mut dyn FnMut() -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     fsio::assert_no_symlink(temp)?;
     fsio::assert_no_symlink(destination)?;
     if cfg!(windows) {
         recover(destination)?;
     }
-    prepare(temp, destination, &target)?;
+    let mut kept = prepare(temp, destination, &target)?;
+    // Another program may restrict the file until it is replaced: while the check reads the staged bytes,
+    // and again until the swap.
+    let mut follow = |replaced: &Path, staged: &Path| match &mut kept {
+        Some(kept) => kept.follow(replaced, staged).map(|()| kept.lost),
+        None => Ok(false),
+    };
     assert_current()?;
     drill::point("s4-checked")?;
+    let mut lost_rights = follow(destination, temp)?;
     if matches!(target, Target::Missing) {
         match fsio::move_to_missing(temp, destination, false) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(changed()),
             result => result?,
         }
         fsio::sync_parent(destination);
-        return Ok(());
+        return Ok(lost_rights);
     }
     if let Target::BackUp(backup) = target {
         fsio::assert_no_symlink(backup)?;
+        let staged = witness::path_fact(temp)?;
         if !cfg!(windows) && drill::point("s4-exchange").is_ok() && exchange(temp, destination) {
-            drill::point("s4-exchanged")?;
-            fsio::move_to_missing(temp, backup, false)?;
+            let set_aside = drill::point("s4-exchanged")
+                .and_then(|()| follow(temp, destination))
+                .and_then(|lost| {
+                    lost_rights = lost;
+                    fsio::move_to_missing(temp, backup, false)
+                });
+            if let Err(error) = set_aside {
+                // Swap back, unless another program has replaced the new file: then both stay as they are.
+                if inspect(temp) == PathState::File
+                    && staged.is_some()
+                    && witness::path_fact(destination).ok() == Some(staged)
+                {
+                    exchange(temp, destination);
+                }
+                return Err(error);
+            }
             fsync_path(backup);
             fsio::sync_parent(destination);
-            return Ok(());
+            return Ok(lost_rights);
         }
         retry_before_displacement(|| fs::rename(destination, backup), assert_current)?;
         fsync_path(backup);
         drill::point("s4-displaced")?;
+        lost_rights = follow(backup, temp)?;
         fsio::move_to_missing(temp, destination, false)?;
         fsio::sync_parent(destination);
-        return Ok(());
+        return Ok(lost_rights);
     }
     let in_place = drill::point("s4-in-place")
         .and_then(|()| retry_before_displacement(|| fs::rename(temp, destination), assert_current));
     match in_place {
         Ok(()) => {
             fsio::sync_parent(destination);
-            Ok(())
+            Ok(lost_rights)
         }
         Err(error)
             if (is_windows_fallback(&error) || drill::is_forced(&error))
                 && inspect(destination) == PathState::File =>
         {
-            journaled_replace(temp, destination, assert_current, error)
+            journaled_replace(temp, destination, assert_current, error)?;
+            Ok(lost_rights)
         }
         Err(error) => Err(error),
     }
@@ -604,30 +605,6 @@ fn journaled_replace(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn refused_chmod_does_not_fail_keep_destination_mode() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = crate::store::testing::scratch("chmod-best-effort");
-        let dest = dir.join("dest.pdf");
-        let temp = dir.join("staged.tmp");
-        fs::write(&dest, b"dest").unwrap();
-        fs::write(&temp, b"staged").unwrap();
-        fs::set_permissions(&dest, fs::Permissions::from_mode(0o640)).unwrap();
-        fs::set_permissions(&temp, fs::Permissions::from_mode(0o600)).unwrap();
-
-        let mut called = false;
-        keep_destination_mode(&temp, &dest, |_, _| {
-            called = true;
-            Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "chmod refused by filesystem",
-            ))
-        });
-        assert!(called);
-        assert_eq!(fs::read(&temp).unwrap(), b"staged");
-        fs::remove_dir_all(&dir).unwrap();
-    }
 
     #[test]
     fn atomic_replace_accepts_232_to_241_byte_basenames_on_unix() {

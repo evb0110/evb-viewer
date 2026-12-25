@@ -1002,6 +1002,7 @@ const REUSE_SHARDED_RUST_JOBS = new Set([
     'Rust (scan-cleanup-lib)',
     'Rust (scan-cleanup-suite)',
     'Rust (pdf-page-ops)',
+    'Rust (engine)',
     'Rust (other)',
     'Scan Cleanup Catastrophe Oracle',
 ]);
@@ -1606,27 +1607,43 @@ export async function collectNonLandingWorkflows(runGh, scope) {
     );
 }
 
+const ACTIONS_RUN_QUERY_LIMIT = 1_000;
+
+/**
+ * Filtered workflow queries return at most 1,000 runs. A window that reaches
+ * the limit may be truncated, so it is split in half until each part is whole.
+ *
+ * @param {IGhRunner} runGh @param {string} workflow @param {string} event @param {number} from @param {number} to
+ * @returns {Promise<ILandingRun[]>}
+ */
+async function listLandingRuns(runGh, workflow, event, from, to) {
+    const range = `${new Date(from).toISOString()}..${new Date(to).toISOString()}`;
+    const runs = /** @type {ILandingRun[]} */ (
+        await landingApi(
+            runGh,
+            `repos/{owner}/{repo}/actions/workflows/${encodeURIComponent(workflow)}/runs?event=${event}&per_page=100&created=${range}`,
+            JQ_LANDING_RUNS,
+        )
+    );
+    if (runs.length < ACTIONS_RUN_QUERY_LIMIT) {
+        return runs;
+    }
+    // Run timestamps have whole seconds, so a shorter window cannot be split.
+    const middle = Math.floor((from + to) / 2_000) * 1_000;
+    if (middle <= from || middle >= to) {
+        throw new Error(`ci-health: ${event} reached the Actions API's 1,000-run limit within ${range}.`);
+    }
+    // One half at a time, so a window that cannot be split fails after a few queries.
+    const later = await listLandingRuns(runGh, workflow, event, middle, to);
+    const earlier = await listLandingRuns(runGh, workflow, event, from, middle);
+    // Both halves include the middle second.
+    return [...new Map([...later, ...earlier].map((run) => [run.id, run])).values()];
+}
+
 /** @param {IGhRunner} runGh @param {ILandingScope} scope */
 export async function collectLanding(runGh, scope) {
-    const range = `${new Date(scope.from).toISOString()}..${new Date(scope.to).toISOString()}`;
     const [runLists, prs, nonLandingWorkflows] = await Promise.all([
-        Promise.all(
-            ['pull_request', 'push'].map(async (event) => {
-                const runs = /** @type {ILandingRun[]} */ (
-                    await landingApi(
-                        runGh,
-                        `repos/{owner}/{repo}/actions/workflows/${encodeURIComponent(scope.workflow)}/runs?event=${event}&per_page=100&created=${range}`,
-                        JQ_LANDING_RUNS,
-                    )
-                );
-                // Filtered workflow queries return at most 1,000 runs. Never
-                // report or synchronize an issue from a potentially truncated window.
-                if (runs.length >= 1_000) {
-                    throw new Error(`ci-health: ${event} reached the Actions API's 1,000-run limit. Reduce --days.`);
-                }
-                return runs;
-            }),
-        ),
+        Promise.all(['pull_request', 'push'].map((event) => listLandingRuns(runGh, scope.workflow, event, scope.from, scope.to))),
         listLandingPrs(runGh, scope.from),
         collectNonLandingWorkflows(runGh, scope),
     ]);

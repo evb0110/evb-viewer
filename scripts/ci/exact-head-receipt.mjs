@@ -7,29 +7,24 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import {
-    classifyChangedFiles,
-    getChangedFiles,
-    getFileDiff,
-    isValidRustShard,
-    matchesChangedAreaPattern,
-} from './classify-changed-areas.mjs';
-import { DESKTOP_NATIVE_INPUTS, isDesktopFocusMode } from './lanes.ts';
 
 export const EXACT_HEAD_RECEIPT_SCHEMA_VERSION = 2;
 const SUPPORTED_RECEIPT_SCHEMA_VERSIONS = new Set([1, 2]);
 export const RECEIPT_ARTIFACT_NAME = 'ci-exact-head-receipt';
 export const RECEIPT_FILE_NAME = 'ci-exact-head-receipt.json';
 export const BROWSER_WASM_ARTIFACT_NAME = 'browser-wasm';
-const CATASTROPHE_JOB_NAME = 'Scan Cleanup Catastrophe Oracle';
-export const REQUIRED_BASELINE_JOB_NAMES = Object.freeze(['Lint', 'Typecheck', 'Unit App & Core', 'Unit Electron & Scripts']);
+export const REQUIRED_BASELINE_JOB_NAMES = Object.freeze([
+    'Lint',
+    'Typecheck',
+    'Unit App & Core',
+    'Unit Electron & Scripts',
+    'Staged WASM Tests',
+]);
 const BUILD_WASM_JOB_NAME = 'Build Browser WASM';
 
-const MAIN_PUSH_RERUN_JOBS = new Set(['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe']);
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const POSITIVE_INTEGER_PATTERN = /^[1-9][0-9]*$/u;
 const MAX_RECEIPT_UNCOMPRESSED_BYTES = 1024 * 1024;
-const DESKTOP_ISOLATION_INPUTS = [...DESKTOP_NATIVE_INPUTS, '.github/**', 'scripts/ci/**', 'package.json', 'pnpm-lock.yaml'];
 
 /** @param {string | number} attempt */
 export function getReceiptArtifactName(attempt) {
@@ -38,7 +33,6 @@ export function getReceiptArtifactName(attempt) {
 
 /**
  * @typedef {'gates_ok'} TGateMode
- * @typedef {import('./classify-changed-areas.mjs').IRustShard} IRustShardReceiptEntry
  * @typedef {{
  *   schemaVersion: 1 | 2,
  *   repository: string,
@@ -57,7 +51,6 @@ export function getReceiptArtifactName(attempt) {
  *   passedJobs: string[],
  *   lanes: string[],
  *   browserSpecs: string[],
- *   rustShards?: IRustShardReceiptEntry[],
  *   wasmProducerRunId: string,
  *   wasmProducerAttempt: string,
  *   createdAt: string,
@@ -86,14 +79,6 @@ export function getReceiptArtifactName(attempt) {
  *   ghJson?: (endpoint: string) => unknown,
  *   ghBuffer?: (endpoint: string) => Buffer,
  *   gitRevParse?: (rev: string) => string,
- *   classifyMainMerge?: (headSha: string) => {selected: string[], lanes: string[], browser_specs: string[], desktop_scope?: string},
- *   verifyDisjointMerge?: (params: {
- *     baseSha: string,
- *     headSha: string,
- *     headTreeSha: string,
- *     prHeadSha: string,
- *     testedTreeSha: string,
- *   }) => boolean,
  * }} IReceiptDeps
  */
 
@@ -112,150 +97,12 @@ function isStringArray(value) {
     return Array.isArray(value) && value.every((entry) => typeof entry === 'string' && entry.length > 0);
 }
 
-/** @param {unknown} value @returns {value is IRustShardReceiptEntry[]} */
-function isValidRustShardsArray(value) {
-    if (!Array.isArray(value) || !value.every(isValidRustShard)) {
-        return false;
-    }
-    return new Set(value.map((entry) => entry.shard)).size === value.length;
-}
-
 /** @param {string} rev */
 function defaultGitRevParse(rev) {
     return execFileSync('git', ['rev-parse', '--verify', rev], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
-}
-
-/** @param {string} file */
-function isDocsPath(file) {
-    return file.startsWith('docs/') || file.endsWith('.md');
-}
-
-/** @param {string} file */
-function isDesktopOnlyPath(file) {
-    return file.startsWith('desktop/');
-}
-
-/** @param {string} file */
-function isDesktopOrInputOrCiPath(file) {
-    return DESKTOP_ISOLATION_INPUTS.some((pattern) => matchesChangedAreaPattern(file, pattern));
-}
-
-/** @param {string[]} args @returns {string[]} */
-function readGitNullDelimitedDiff(args) {
-    return execFileSync('git', args, {
-        encoding: 'utf8',
-        maxBuffer: 16 * 1024 * 1024,
-        stdio: ['ignore', 'pipe', 'pipe'],
-    })
-        .split('\0')
-        .filter(Boolean)
-        .sort();
-}
-
-/** @param {string} left @param {string} right @returns {string | null} */
-function computeCleanMergeTree(left, right) {
-    try {
-        const treeSha = execFileSync('git', ['merge-tree', '--write-tree', left, right], {
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'pipe'],
-        })
-            .split(/\r?\n/u)[0]
-            ?.trim();
-        return treeSha && isSha(treeSha) ? treeSha : null;
-    } catch {
-        return null;
-    }
-}
-
-/**
- * Verifies that a 2-parent merge commit `headSha` whose merged tree differs
- * from `testedTreeSha` only because unrelated concurrent commits landed on
- * `main` between `baseSha` and `headSha^1` is a provably clean, strictly
- * domain-isolated merge (concurrent docs vs code, or concurrent `desktop/` vs
- * non-desktop/non-desktop-input/non-CI code). Always fails closed on any
- * overlap, non-clean merge, rename mismatch, or git error.
- *
- * @param {{
- *   baseSha: string,
- *   headSha: string,
- *   headTreeSha: string,
- *   prHeadSha: string,
- *   testedTreeSha: string,
- * }} params
- * @returns {boolean}
- */
-export function defaultVerifyDisjointMainMerge({ baseSha, headSha, headTreeSha, prHeadSha, testedTreeSha }) {
-    try {
-        if (!isSha(baseSha) || !isSha(headSha) || !isSha(headTreeSha) || !isSha(prHeadSha) || !isSha(testedTreeSha)) {
-            return false;
-        }
-        const firstParent = defaultGitRevParse(`${headSha}^1`);
-        const secondParent = defaultGitRevParse(`${headSha}^2`);
-        if (secondParent !== prHeadSha || baseSha === firstParent) {
-            return false;
-        }
-        execFileSync('git', ['merge-base', '--is-ancestor', baseSha, firstParent], {
-            stdio: ['ignore', 'ignore', 'ignore'],
-        });
-
-        const concurrentMainFiles = readGitNullDelimitedDiff(['diff', '--no-renames', '--name-only', '-z', baseSha, firstParent]);
-        const prMergeFiles = readGitNullDelimitedDiff(['diff', '--no-renames', '--name-only', '-z', firstParent, headSha]);
-        if (concurrentMainFiles.length === 0 || prMergeFiles.length === 0) {
-            return false;
-        }
-        const mainSet = new Set(concurrentMainFiles);
-        if (prMergeFiles.some((file) => mainSet.has(file))) {
-            return false;
-        }
-
-        const concurrentDocsOnly = concurrentMainFiles.every(isDocsPath);
-        const prDocsOnly = prMergeFiles.every(isDocsPath);
-        const concurrentDesktopOnly = concurrentMainFiles.every(isDesktopOnlyPath);
-        const prDesktopOnly = prMergeFiles.every(isDesktopOnlyPath);
-
-        let domainIsolated = false;
-        if (concurrentDocsOnly && !prDocsOnly) {
-            domainIsolated = true;
-        } else if (prDocsOnly && !concurrentDocsOnly) {
-            // Ensure concurrent main did not delete a repository file that the docs PR may link to.
-            const deletedOnMain = readGitNullDelimitedDiff([
-                'diff',
-                '--no-renames',
-                '--name-only',
-                '--diff-filter=D',
-                '-z',
-                baseSha,
-                firstParent,
-            ]);
-            domainIsolated = deletedOnMain.length === 0;
-        } else if (concurrentDesktopOnly && prMergeFiles.every((file) => !isDesktopOrInputOrCiPath(file))) {
-            domainIsolated = true;
-        } else if (prDesktopOnly && concurrentMainFiles.every((file) => !isDesktopOrInputOrCiPath(file))) {
-            domainIsolated = true;
-        }
-        if (!domainIsolated) {
-            return false;
-        }
-
-        const expectedTestedTree = computeCleanMergeTree(baseSha, prHeadSha);
-        if (expectedTestedTree !== testedTreeSha) {
-            return false;
-        }
-        const expectedMergedTree = computeCleanMergeTree(firstParent, prHeadSha);
-        if (expectedMergedTree !== headTreeSha) {
-            return false;
-        }
-        const prTestedFiles = readGitNullDelimitedDiff(['diff', '--no-renames', '--name-only', '-z', baseSha, testedTreeSha]);
-        if (prTestedFiles.length !== prMergeFiles.length || prTestedFiles.some((file, index) => file !== prMergeFiles[index])) {
-            return false;
-        }
-        return true;
-    } catch {
-        return false;
-    }
 }
 
 /** @param {string} endpoint */
@@ -274,26 +121,6 @@ function defaultGhBuffer(endpoint) {
         maxBuffer: 32 * 1024 * 1024,
         stdio: ['ignore', 'pipe', 'pipe'],
     });
-}
-
-/**
- * Computes the applicable PR gates for a main merge diff, matching PR lane and
- * browser-spec scoping while taking `desktop_scope` from the `push` policy in
- * `scripts/ci/lanes.ts`.
- * @param {string} headSha
- */
-function defaultClassifyMainMerge(headSha) {
-    const base = `${headSha}^1`;
-    const files = getChangedFiles({ base, head: headSha });
-    const readFileDiff = (/** @type {string} */ file) => getFileDiff({ base, head: headSha, file });
-    const desktopFocus = isDesktopFocusMode(process.env.EVB_CI_DESKTOP_FOCUS ?? null);
-    const prSelection = classifyChangedFiles(files, { event: 'pull_request', desktopFocus, readFileDiff });
-    const pushSelection = classifyChangedFiles(files, { event: 'push', desktopFocus, readFileDiff });
-    return {
-        ...prSelection,
-        desktop_scope: pushSelection.desktop_scope,
-        desktop_windows_exe: pushSelection.desktop_windows_exe,
-    };
 }
 
 /**
@@ -336,10 +163,6 @@ export function isValidExactHeadReceipt(value) {
     const candidate = /** @type {Record<string, unknown>} */ (value);
     const hasSupportedSchemaVersion =
         typeof candidate.schemaVersion === 'number' && SUPPORTED_RECEIPT_SCHEMA_VERSIONS.has(candidate.schemaVersion);
-    const hasValidRustShards =
-        candidate.schemaVersion === 1
-            ? candidate.rustShards === undefined || isValidRustShardsArray(candidate.rustShards)
-            : isValidRustShardsArray(candidate.rustShards);
     const hasWasmProducer =
         (candidate.wasmProducerRunId === '' && candidate.wasmProducerAttempt === '') ||
         (isPositiveInteger(String(candidate.wasmProducerRunId ?? '')) && isPositiveInteger(String(candidate.wasmProducerAttempt ?? '')));
@@ -365,7 +188,6 @@ export function isValidExactHeadReceipt(value) {
         isStringArray(candidate.passedJobs) &&
         isStringArray(candidate.lanes) &&
         isStringArray(candidate.browserSpecs) &&
-        hasValidRustShards &&
         hasWasmProducer &&
         typeof candidate.createdAt === 'string' &&
         Number.isFinite(Date.parse(candidate.createdAt))
@@ -373,24 +195,10 @@ export function isValidExactHeadReceipt(value) {
 }
 
 /**
- * @param {Omit<IExactHeadReceipt, 'schemaVersion' | 'createdAt' | 'rustShards'> & {createdAt?: string, rustShards?: IRustShardReceiptEntry[]}} params
+ * @param {Omit<IExactHeadReceipt, 'schemaVersion' | 'createdAt'> & {createdAt?: string}} params
  * @returns {IExactHeadReceipt}
  */
 export function createExactHeadReceipt(params) {
-    const rustShards =
-        params.rustShards === undefined
-            ? []
-            : Array.isArray(params.rustShards)
-              ? params.rustShards.map((entry) =>
-                    entry && typeof entry === 'object'
-                        ? {
-                              ...entry,
-                              crates: Array.isArray(entry.crates) ? [...entry.crates] : entry.crates,
-                              exclude: Array.isArray(entry.exclude) ? [...entry.exclude] : entry.exclude,
-                          }
-                        : entry,
-                )
-              : params.rustShards;
     const receipt = {
         schemaVersion: EXACT_HEAD_RECEIPT_SCHEMA_VERSION,
         repository: params.repository,
@@ -409,7 +217,6 @@ export function createExactHeadReceipt(params) {
         passedJobs: [...params.passedJobs],
         lanes: [...(params.lanes ?? [])],
         browserSpecs: [...(params.browserSpecs ?? [])],
-        rustShards,
         wasmProducerRunId: String(params.wasmProducerRunId),
         wasmProducerAttempt: String(params.wasmProducerAttempt),
         createdAt: params.createdAt ?? new Date().toISOString(),
@@ -697,220 +504,6 @@ export function verifyReusedBaseline(options, deps = {}) {
     }
 }
 
-/**
- * @param {{
- *   repo: string,
- *   workflow: string,
- *   baseRef: string,
- *   prHeadSha: string,
- *   headSha: string,
- *   headTreeSha: string,
- *   runId: string,
- *   runAttempt?: string,
- * }} options
- * @param {IReceiptDeps} [deps]
- */
-export function verifyMainMerge(options, deps = {}) {
-    try {
-        if (
-            !options.repo ||
-            !options.workflow ||
-            !options.baseRef ||
-            !isSha(options.prHeadSha) ||
-            !isSha(options.headSha) ||
-            !isSha(options.headTreeSha) ||
-            !isPositiveInteger(options.runId) ||
-            (options.runAttempt !== undefined && !isPositiveInteger(options.runAttempt))
-        ) {
-            return { valid: false, reason: 'invalid_verification_parameters' };
-        }
-        const ghJson = deps.ghJson ?? defaultGhJson;
-        const run = /** @type {IGithubWorkflowRun} */ (ghJson(`repos/${options.repo}/actions/runs/${options.runId}`));
-        if (
-            !isSameRepoRun(run) ||
-            String(run.id) !== options.runId ||
-            run.status !== 'completed' ||
-            run.conclusion !== 'success' ||
-            run.event !== 'pull_request' ||
-            run.head_sha !== options.prHeadSha
-        ) {
-            return { valid: false, reason: 'run_not_eligible' };
-        }
-        const runAttempt = String(run.run_attempt ?? '');
-        if (!isPositiveInteger(runAttempt) || (options.runAttempt !== undefined && runAttempt !== options.runAttempt)) {
-            return { valid: false, reason: 'run_attempt_mismatch' };
-        }
-        const artifacts = listRunArtifacts(options.repo, options.runId, deps);
-        const receiptArtifact = findUnexpiredArtifact(artifacts, getReceiptArtifactName(runAttempt), options.runId);
-        if (!receiptArtifact) {
-            return { valid: false, reason: 'missing_receipt_artifact' };
-        }
-        const receipt = downloadReceiptArtifact(options.repo, receiptArtifact.id, deps);
-        if (!receipt) {
-            return { valid: false, reason: 'invalid_receipt_schema' };
-        }
-        if (
-            !SUPPORTED_RECEIPT_SCHEMA_VERSIONS.has(receipt.schemaVersion) ||
-            receipt.repository !== options.repo ||
-            receipt.workflow !== options.workflow ||
-            receipt.event !== 'pull_request' ||
-            receipt.gateMode !== 'gates_ok' ||
-            receipt.baseRef !== options.baseRef ||
-            receipt.prHeadSha !== options.prHeadSha ||
-            receipt.runId !== options.runId ||
-            receipt.runAttempt !== runAttempt
-        ) {
-            return { valid: false, reason: 'receipt_metadata_mismatch' };
-        }
-        if (receipt.testedTreeSha !== options.headTreeSha) {
-            const disjointOk = (deps.verifyDisjointMerge ?? defaultVerifyDisjointMainMerge)({
-                baseSha: receipt.baseSha,
-                headSha: options.headSha,
-                headTreeSha: options.headTreeSha,
-                prHeadSha: options.prHeadSha,
-                testedTreeSha: receipt.testedTreeSha,
-            });
-            if (!disjointOk) {
-                return { valid: false, reason: 'receipt_metadata_mismatch' };
-            }
-        }
-        const jobs = listAttemptJobs(options.repo, options.runId, runAttempt, deps);
-        const succeededJobs = new Set(jobs.filter((job) => job.conclusion === 'success').map((job) => job.name));
-        const expectedClassifierJob = `Changed Area Detection (base:${options.baseRef})`;
-        if (!succeededJobs.has(expectedClassifierJob) || !succeededJobs.has('gates_ok')) {
-            return { valid: false, reason: 'missing_required_merge_jobs' };
-        }
-
-        const mergeSelection = (deps.classifyMainMerge ?? defaultClassifyMainMerge)(options.headSha);
-        const passedJobs = new Set(receipt.passedJobs);
-        const receiptLanes = new Set(receipt.lanes);
-        const receiptBrowserSpecs = new Set(receipt.browserSpecs);
-        const requiredJobs = mergeSelection.selected.filter((job) => !MAIN_PUSH_RERUN_JOBS.has(job));
-        const fullDesktopRequired = mergeSelection.selected.includes('desktop_native') && mergeSelection.desktop_scope === 'full';
-        const fullDesktopProved =
-            succeededJobs.has('Desktop Native (aarch64-apple-darwin)') &&
-            succeededJobs.has('Desktop Native (x86_64-pc-windows-msvc)') &&
-            succeededJobs.has('Desktop Native Windows Exe');
-        if (
-            requiredJobs.some((job) => !passedJobs.has(job)) ||
-            (fullDesktopRequired && !fullDesktopProved) ||
-            mergeSelection.lanes.some((lane) => !receiptLanes.has(lane)) ||
-            mergeSelection.browser_specs.some((spec) => !receiptBrowserSpecs.has(spec))
-        ) {
-            return { valid: false, reason: 'receipt_coverage_insufficient' };
-        }
-        return { valid: true, receipt };
-    } catch {
-        return { valid: false, reason: 'api_error' };
-    }
-}
-
-/**
- * Reads the Rust shard and catastrophe oracle proof from a verified v2
- * pull_request gates_ok receipt, cross-checked against that attempt's job
- * conclusions. Never runs WASM baseline checks and always returns the empty
- * proof on missing, expired, v1, malformed, mismatched, fork-run, or API-error
- * evidence.
- * @param {{
- *   repo: string,
- *   workflow: string,
- *   baseRef: string,
- *   prHeadSha: string,
- *   headSha?: string,
- *   headTreeSha: string,
- *   runId: string,
- *   runAttempt: string,
- * }} options
- * @param {IReceiptDeps} [deps]
- * @returns {{rustShards: IRustShardReceiptEntry[], catastrophe: boolean}}
- */
-export function readRustProof(options, deps = {}) {
-    /** @type {{rustShards: IRustShardReceiptEntry[], catastrophe: boolean}} */
-    const emptyProof = { rustShards: [], catastrophe: false };
-    try {
-        if (
-            !options.repo ||
-            !options.workflow ||
-            !options.baseRef ||
-            !isSha(options.prHeadSha) ||
-            (options.headSha !== undefined && options.headSha !== '' && !isSha(options.headSha)) ||
-            !isSha(options.headTreeSha) ||
-            !isPositiveInteger(options.runId) ||
-            !isPositiveInteger(options.runAttempt)
-        ) {
-            return emptyProof;
-        }
-        const ghJson = deps.ghJson ?? defaultGhJson;
-        const run = /** @type {IGithubWorkflowRun} */ (ghJson(`repos/${options.repo}/actions/runs/${options.runId}`));
-        if (
-            !isSameRepoRun(run) ||
-            String(run.id) !== options.runId ||
-            String(run.run_attempt ?? '') !== options.runAttempt ||
-            run.status !== 'completed' ||
-            run.conclusion !== 'success' ||
-            run.event !== 'pull_request' ||
-            run.head_sha !== options.prHeadSha
-        ) {
-            return emptyProof;
-        }
-        const artifacts = listRunArtifacts(options.repo, options.runId, deps);
-        const receiptArtifact = findUnexpiredArtifact(artifacts, getReceiptArtifactName(options.runAttempt), options.runId);
-        if (!receiptArtifact) {
-            return emptyProof;
-        }
-        const receipt = downloadReceiptArtifact(options.repo, receiptArtifact.id, deps);
-        if (!receipt || receipt.schemaVersion !== EXACT_HEAD_RECEIPT_SCHEMA_VERSION) {
-            return emptyProof;
-        }
-        if (
-            receipt.repository !== options.repo ||
-            receipt.workflow !== options.workflow ||
-            receipt.event !== 'pull_request' ||
-            receipt.gateMode !== 'gates_ok' ||
-            receipt.baseRef !== options.baseRef ||
-            receipt.prHeadSha !== options.prHeadSha ||
-            receipt.runId !== options.runId ||
-            receipt.runAttempt !== options.runAttempt ||
-            !isValidRustShardsArray(receipt.rustShards)
-        ) {
-            return emptyProof;
-        }
-        if (receipt.testedTreeSha !== options.headTreeSha) {
-            const disjointOk =
-                Boolean(options.headSha) &&
-                (deps.verifyDisjointMerge ?? defaultVerifyDisjointMainMerge)({
-                    baseSha: receipt.baseSha,
-                    headSha: /** @type {string} */ (options.headSha),
-                    headTreeSha: options.headTreeSha,
-                    prHeadSha: options.prHeadSha,
-                    testedTreeSha: receipt.testedTreeSha,
-                });
-            if (!disjointOk) {
-                return emptyProof;
-            }
-        }
-        const jobs = listAttemptJobs(options.repo, options.runId, options.runAttempt, deps);
-        const succeededJobs = new Set(jobs.filter((job) => job.conclusion === 'success').map((job) => job.name));
-        const expectedClassifierJob = `Changed Area Detection (base:${options.baseRef})`;
-        if (!succeededJobs.has(expectedClassifierJob) || !succeededJobs.has('gates_ok')) {
-            return emptyProof;
-        }
-        if (!receipt.rustShards.every((entry) => succeededJobs.has(`Rust (${entry.shard})`))) {
-            return emptyProof;
-        }
-        return {
-            rustShards: receipt.rustShards.map((entry) => ({
-                ...entry,
-                crates: [...entry.crates],
-                exclude: [...entry.exclude],
-            })),
-            catastrophe: succeededJobs.has(CATASTROPHE_JOB_NAME),
-        };
-    } catch {
-        return emptyProof;
-    }
-}
-
 /** @param {string[]} argv */
 function parseReceiptCliArgs(argv) {
     return parseArgs({
@@ -919,17 +512,13 @@ function parseReceiptCliArgs(argv) {
             write: { type: 'string' },
             'find-reusable-baseline': { type: 'boolean', default: false },
             'verify-reused-baseline': { type: 'boolean', default: false },
-            'verify-main-merge': { type: 'boolean', default: false },
-            'read-rust-proof': { type: 'boolean', default: false },
             repo: { type: 'string', default: process.env.GITHUB_REPOSITORY ?? '' },
             workflow: { type: 'string', default: 'ci.yml' },
             event: { type: 'string', default: process.env.EVENT_NAME ?? process.env.GITHUB_EVENT_NAME ?? '' },
             'base-ref': { type: 'string', default: process.env.GITHUB_BASE_REF ?? process.env.GITHUB_REF_NAME ?? '' },
             'base-sha': { type: 'string', default: '' },
             'pr-head-sha': { type: 'string', default: '' },
-            'head-sha': { type: 'string', default: '' },
             'tree-sha': { type: 'string', default: '' },
-            'head-tree-sha': { type: 'string', default: '' },
             'tested-commit-sha': { type: 'string', default: '' },
             'gate-mode': { type: 'string', default: '' },
             'run-id': { type: 'string', default: '' },
@@ -939,7 +528,6 @@ function parseReceiptCliArgs(argv) {
             'passed-json': { type: 'string', default: '[]' },
             'lanes-json': { type: 'string', default: '[]' },
             'browser-specs-json': { type: 'string', default: '[]' },
-            'rust-shards-json': { type: 'string', default: '[]' },
             'wasm-run-id': { type: 'string', default: '' },
             'wasm-attempt': { type: 'string', default: '' },
             'head-repo-id': { type: 'string', default: '' },
@@ -951,20 +539,7 @@ function parseReceiptCliArgs(argv) {
 
 /** @param {string[]} [argv] @param {IReceiptDeps} [deps] */
 export function runExactHeadReceiptCli(argv = process.argv.slice(2), deps = {}) {
-    /** @type {ReturnType<typeof parseReceiptCliArgs>['values']} */
-    let values;
-    try {
-        ({ values } = parseReceiptCliArgs(argv));
-    } catch (error) {
-        const optionEnd = argv.indexOf('--');
-        const optionArgs = optionEnd === -1 ? argv : argv.slice(0, optionEnd);
-        if (optionArgs.includes('--read-rust-proof')) {
-            process.stdout.write(`${JSON.stringify({ rustShards: [], catastrophe: false })}\n`);
-            return 0;
-        }
-        throw error;
-    }
-
+    const { values } = parseReceiptCliArgs(argv);
     const gitRevParse = deps.gitRevParse ?? defaultGitRevParse;
 
     if (values.write) {
@@ -991,7 +566,6 @@ export function runExactHeadReceiptCli(argv = process.argv.slice(2), deps = {}) 
             passedJobs: JSON.parse(values['passed-json']),
             lanes: JSON.parse(values['lanes-json']),
             browserSpecs: JSON.parse(values['browser-specs-json']),
-            rustShards: JSON.parse(values['rust-shards-json']),
             wasmProducerRunId: values['wasm-run-id'],
             wasmProducerAttempt: values['wasm-attempt'],
         });
@@ -1043,45 +617,7 @@ export function runExactHeadReceiptCli(argv = process.argv.slice(2), deps = {}) 
         return result.valid ? 0 : 1;
     }
 
-    if (values['verify-main-merge']) {
-        const result = verifyMainMerge(
-            {
-                repo: values.repo,
-                workflow: values.workflow,
-                baseRef: values['base-ref'],
-                prHeadSha: values['pr-head-sha'],
-                headSha: values['head-sha'],
-                headTreeSha: values['head-tree-sha'],
-                runId: values['run-id'],
-                ...(values['run-attempt'] ? { runAttempt: values['run-attempt'] } : {}),
-            },
-            deps,
-        );
-        process.stdout.write(`${JSON.stringify(result)}\n`);
-        return result.valid ? 0 : 1;
-    }
-
-    if (values['read-rust-proof']) {
-        const result = readRustProof(
-            {
-                repo: values.repo,
-                workflow: values.workflow,
-                baseRef: values['base-ref'],
-                prHeadSha: values['pr-head-sha'],
-                ...(values['head-sha'] ? { headSha: values['head-sha'] } : {}),
-                headTreeSha: values['head-tree-sha'],
-                runId: values['run-id'],
-                runAttempt: values['run-attempt'],
-            },
-            deps,
-        );
-        process.stdout.write(`${JSON.stringify(result)}\n`);
-        return 0;
-    }
-
-    throw new Error(
-        'Specify one of --write <path>, --find-reusable-baseline, --verify-reused-baseline, --verify-main-merge, or --read-rust-proof',
-    );
+    throw new Error('Specify one of --write <path>, --find-reusable-baseline, or --verify-reused-baseline');
 }
 
 const isDirectRun = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

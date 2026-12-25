@@ -229,6 +229,7 @@ struct ReopenWait {
 }
 
 struct Restarting {
+    attempt: Rc<()>,
     answers: Confirmations,
     /// Called once every window is ready and checkpoints have flushed (`true`),
     /// or when a busy state or preservation write failure holds the restart (`false`).
@@ -1425,6 +1426,7 @@ pub fn begin_update_restart(on_ready: impl FnOnce(bool, &mut App) + 'static, cx:
         return;
     }
     cx.global_mut::<Session>().restarting = Some(Restarting {
+        attempt: Rc::new(()),
         answers: Confirmations::default(),
         on_ready: Some(Box::new(on_ready)),
         reopen_wait: None,
@@ -1565,6 +1567,7 @@ fn continue_update_restart(cx: &mut App) {
         }
     }
     let on_ready = restarting.on_ready.take();
+    let attempt = restarting.attempt.clone();
     // Keep the confirmed discard answers until either `finish_update_restart`
     // commits the irrevocable exit or cancellation drops them untouched.
     cx.global_mut::<Session>().restarting = Some(restarting);
@@ -1572,7 +1575,12 @@ fn continue_update_restart(cx: &mut App) {
     cx.spawn(async move |cx| {
         let written = preserved.await;
         cx.update(|cx| {
-            if cx.global::<Session>().restarting.is_none() {
+            if !cx
+                .global::<Session>()
+                .restarting
+                .as_ref()
+                .is_some_and(|current| Rc::ptr_eq(&current.attempt, &attempt))
+            {
                 return;
             }
             if !written {

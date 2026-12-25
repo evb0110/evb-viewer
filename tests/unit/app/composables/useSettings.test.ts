@@ -66,11 +66,19 @@ describe('useSettings', () => {
         vi.useRealTimers();
         cookieStore.clear();
         stateStore.clear();
+        colorMode.preference = 'light';
         installNuxtStateStubs();
     });
 
-    afterEach(() => {
-        vi.useRealTimers();
+    afterEach(async () => {
+        try {
+            const { disposeSettingsOwner } = await import('@app/composables/useSettings');
+            disposeSettingsOwner();
+        } finally {
+            vi.useRealTimers();
+            vi.restoreAllMocks();
+            vi.unstubAllGlobals();
+        }
     });
 
     it('sanitizes invalid loaded locale to default', async () => {
@@ -125,16 +133,12 @@ describe('useSettings', () => {
                 startupUiScalePreference: 'large',
             }),
         });
-        try {
-            const { useSettings } = await import('@app/composables/useSettings');
-            const { isLoaded, settings } = useSettings();
+        const { useSettings } = await import('@app/composables/useSettings');
+        const { isLoaded, settings } = useSettings();
 
-            expect(isLoaded.value).toBe(false);
-            expect(settings.value.uiScale).toBe('large');
-            expect(mockGet).not.toHaveBeenCalled();
-        } finally {
-            Reflect.deleteProperty(globalThis, 'window');
-        }
+        expect(isLoaded.value).toBe(false);
+        expect(settings.value.uiScale).toBe('large');
+        expect(mockGet).not.toHaveBeenCalled();
     });
 
     it('holds pre-hydration intent until recovery and persists only that field', async () => {
@@ -308,8 +312,8 @@ describe('useSettings', () => {
             await vi.advanceTimersByTimeAsync(400);
             expect(mockSave).toHaveBeenCalledTimes(2);
         } finally {
-            vi.useRealTimers();
-            vi.unstubAllGlobals();
+            const { disposeSettingsOwner } = await import('@app/composables/useSettings');
+            disposeSettingsOwner();
         }
     });
 

@@ -2433,6 +2433,7 @@ export default {
             chooseName: 'Choose a new file name to save a copy.',
             noPendingEdits: 'There are no pending edits to save.',
             reopenFailed: 'The file was saved but could not reopen. Your edits are still open.',
+            savedLostRights: 'Saved. The access rights of this file could not be kept. It now has the access rights of its folder.',
             savedOtherKept: 'Saved. Another program changed the file meanwhile; its version was kept as {fileName}.',
             savedUnacknowledged: 'Saved. Recording the save failed; it is checked again on the next start.',
             savedUnadopted: 'Saved the copy, but could not switch this tab to it. This tab still uses the original file.',

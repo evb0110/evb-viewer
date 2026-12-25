@@ -17,16 +17,16 @@ import { dirname, join, posix, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { removeTemporaryDirectory, removeTemporaryDirectorySync } from '@tests/helpers/removeTemporaryDirectory';
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
+import { STAGED_WASM_TESTS } from '@scripts/ci/staged-wasm-tests.mjs';
 import { vitestProjects } from '../../../vitest.shared.config';
 
 const execFileAsync = promisify(execFile);
 
 const classifierPath = resolve(process.cwd(), 'scripts/ci/classify-changed-areas.mjs');
 const lanesTablePath = resolve(process.cwd(), 'scripts/ci/lanes.ts');
-const yieldSupersededPath = resolve(process.cwd(), 'scripts/ci/yield-superseded-main.mjs');
 const desktopIntegrationTestsPath = resolve(process.cwd(), 'desktop/scripts/needs-integration-tests.mjs');
 const pushDiffBasePath = resolve(process.cwd(), 'scripts/ci/push-diff-base.sh');
 const lanesModulePath = resolve(process.cwd(), 'scripts/electron-e2e-lanes.mjs');
@@ -41,20 +41,12 @@ interface IChangedAreaSelection {
     packaged_smoke: boolean;
     reusedBaseline?: { runId: string; attempt: string; wasmAttempt: string; commit: string } | null;
     rust_crates: string[];
-    rust_proved_shards: string[];
     rust_shards: IRustShard[];
     rust_catastrophe: boolean;
     desktop_crates: string[];
-    desktop_scope: 'none' | 'neutral' | 'full';
-    desktop_windows_exe: boolean;
+    complete_set: boolean;
     selected: string[];
-    verifiedTree: boolean;
     wasmCacheHit: boolean;
-}
-
-interface IProvedRust {
-    catastrophe: boolean;
-    rustShards: IRustShard[];
 }
 
 interface IElectronLane {
@@ -87,7 +79,6 @@ interface ILocalPrelandPlan {
 
 interface IRustShard {
     cache_key: string;
-    clippy: boolean;
     crates: string[];
     exclude: string[];
     needs_pdf_tools: boolean;
@@ -122,6 +113,7 @@ interface IDesktopNativeMatrixEntry {
 
 interface IChangedAreaClassifierModule {
     ALL_GATED_JOBS: readonly string[];
+    FULL_CI_LABEL: string;
     classifyChangedFiles: (
         files: string[] | null,
         options?: {
@@ -129,20 +121,15 @@ interface IChangedAreaClassifierModule {
             ref?: string;
             desktopFocus?: boolean;
             fileExists?: (file: string) => boolean;
-            readFile?: (file: string) => string | null;
-            readFileDiff?: ((file: string) => string | null) | undefined;
-            prBody?: string;
             prLabels?: readonly string[];
             lanes?: IElectronLane[];
-            provedRust?: IProvedRust | null;
             readCargoWorkspace?: () => { name: string; manifest_path: string; dependencies: { path?: string | null }[] }[];
             reusedBaseline?: { runId: string; attempt: string; wasmAttempt: string; commit: string } | null;
-            verifiedTree?: boolean;
             wasmCacheHit?: boolean;
         },
     ) => IChangedAreaSelection;
     expandBrowserIntegrationShardMatrix: (browserSpecs: readonly string[]) => number[];
-    expandDesktopNativeMatrix: (desktopSelected: boolean, desktopScope: 'none' | 'neutral' | 'full') => IDesktopNativeMatrixEntry[];
+    expandDesktopNativeMatrix: (desktopSelected: boolean, completeSet: boolean) => IDesktopNativeMatrixEntry[];
     expandSplitBrowserIntegrationShards: (browserSpecs: readonly string[]) => {
         esbuild: IBrowserShardEntry[];
         nuxt: IBrowserShardEntry[];
@@ -259,8 +246,8 @@ async function runClassifierForRangeAsync(
     options: {
         event?: string;
         includeWorktree?: boolean;
+        labels?: readonly string[];
         outputFile?: string;
-        provedRustJson?: string;
         ref?: string;
     } = {},
 ) {
@@ -271,13 +258,15 @@ async function runClassifierForRangeAsync(
     if (options.includeWorktree) {
         arguments_.push('--include-worktree');
     }
-    if (options.provedRustJson !== undefined) {
-        arguments_.push(`--proved-rust=${options.provedRustJson}`);
-    }
     const { stdout } = await execFileAsync(process.execPath, arguments_, {
         cwd: root,
         encoding: 'utf8',
-        env: { ...process.env, GITHUB_OUTPUT: options.outputFile, GITHUB_REF: options.ref ?? '' },
+        env: {
+            ...process.env,
+            GITHUB_OUTPUT: options.outputFile,
+            GITHUB_REF: options.ref ?? '',
+            PR_LABELS_JSON: JSON.stringify(options.labels ?? []),
+        },
     });
     return JSON.parse(stdout) as IChangedAreaSelection & { files: string[] | null };
 }
@@ -288,37 +277,6 @@ async function runLocalClassifierAsync(args: string[], cwd = process.cwd()) {
         encoding: 'utf8',
     });
     return JSON.parse(stdout) as ILocalPrelandPlan & { files: string[] | null };
-}
-
-function runClassifierForRange(
-    root: string,
-    base: string,
-    head: string,
-    options: {
-        event?: string;
-        includeWorktree?: boolean;
-        outputFile?: string;
-        provedRustJson?: string;
-        ref?: string;
-    } = {},
-) {
-    const arguments_ = [classifierPath, `--base=${base}`, `--head=${head}`];
-    if (options.event) {
-        arguments_.push(`--event=${options.event}`);
-    }
-    if (options.includeWorktree) {
-        arguments_.push('--include-worktree');
-    }
-    if (options.provedRustJson !== undefined) {
-        arguments_.push(`--proved-rust=${options.provedRustJson}`);
-    }
-    const result = spawnSync(process.execPath, arguments_, {
-        cwd: root,
-        encoding: 'utf8',
-        env: { ...process.env, GITHUB_OUTPUT: options.outputFile, GITHUB_REF: options.ref ?? '' },
-    });
-    expect(result.status, result.stderr).toBe(0);
-    return JSON.parse(result.stdout) as IChangedAreaSelection & { files: string[] | null };
 }
 
 function runLocalClassifier(args: string[], cwd = process.cwd()) {
@@ -342,6 +300,7 @@ async function runPushDiffBase(root: string, before: string, head: string, extra
 
 const {
     ALL_GATED_JOBS,
+    FULL_CI_LABEL,
     classifyChangedFiles,
     expandBrowserIntegrationShardMatrix,
     expandDesktopNativeMatrix,
@@ -356,28 +315,6 @@ const {
 const { needsDesktopIntegrationTestsForOs } = (await import(pathToFileURL(desktopIntegrationTestsPath).href)) as {
     needsDesktopIntegrationTestsForOs: (desktopDir: string, runnerOs: string) => boolean;
 };
-const { evaluateSupersededMainYield, watchAndYieldSupersededMain } = (await import(pathToFileURL(yieldSupersededPath).href)) as {
-    evaluateSupersededMainYield: (input: {
-        eventName: string;
-        ref: string;
-        currentRunId: number;
-        jobs: readonly { name?: string; status?: string; conclusion?: string | null }[];
-        mainPushRuns: readonly { id?: number; status?: string; event?: string; head_branch?: string }[];
-    }) => { action: string; reason: string; failedJobs?: string[]; supersededByRunId?: number };
-    watchAndYieldSupersededMain: (options: {
-        repo: string;
-        eventName: string;
-        ref: string;
-        currentRunId: number;
-        pollIntervalMs?: number;
-        maxWatchMs?: number;
-        apiJson?: (endpoint: string) => unknown;
-        cancelRun?: (repo: string, runId: number) => void;
-        nowFn?: () => number;
-        sleepFn?: (ms: number) => Promise<unknown>;
-        stderr?: { write: (chunk: string) => unknown };
-    }) => Promise<{ yielded: boolean; reason: string; failedJobs?: string[]; supersededByRunId?: number }>;
-};
 const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
     CI_LANES: readonly {
         id: string;
@@ -388,6 +325,7 @@ const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
         reason: string;
     }[];
     CI_POLICY_MODE: 'desktop-focus' | 'full';
+    listAfterMergeLaneIds: () => string[];
     listDeclaredWorkflowJobIds: (file: 'ci.yml' | 'platform-breakpoint.yml' | 'ci-nightly.yml') => string[];
     selectBreakpointJobs: (mode?: 'desktop-focus' | 'full') => string[];
     selectBreakpointLanes: (mode?: 'desktop-focus' | 'full') => readonly { id: string }[];
@@ -407,7 +345,7 @@ const { expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes } = (await imp
 )) as IElectronLanesModule;
 const REQUIRED_LANES = listRequiredElectronE2ELanes();
 const ALL_LANES = REQUIRED_LANES.map((lane) => lane.name).sort();
-const BASE_JOBS = ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm'];
+const BASE_JOBS = ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'unit_wasm', 'build_wasm'];
 const BROWSER_AND_ELECTRON_JOBS = [...BASE_JOBS, 'strict_build', 'browser_integration', 'electron_e2e'];
 const ELECTRON_HELPER_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'browser_integration', 'electron_e2e'];
 const PRODUCT_JOBS = [
@@ -422,6 +360,8 @@ const DESKTOP_PRODUCT_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integrat
 const NATIVE_AND_ARTIFACT_JOBS = [...PRODUCT_JOBS.slice(0, -1), 'scan_cleanup_oracles', 'electron_e2e'];
 const ARTIFACT_JOBS = [...NATIVE_AND_ARTIFACT_JOBS];
 const NATIVE_RUNTIME_JOBS = NATIVE_AND_ARTIFACT_JOBS.toSpliced(BASE_JOBS.length, 0, 'rust');
+/** A pull request that asks for the complete set, so path routing shows every lane. */
+const COMPLETE_PR = { event: 'pull_request', prLabels: [FULL_CI_LABEL] };
 const RUST_PR = {
     event: 'pull_request',
     desktopFocus: false,
@@ -438,6 +378,7 @@ const RUST_PR = {
     ],
 };
 const ALL_JOBS = ['publication_policy', ...ALL_GATED_JOBS];
+const AFTER_MERGE_JOBS = lanesTable.listAfterMergeLaneIds();
 const LANDING_SPEC = 'tests/integration/browser/landingBrowserEntry.test.ts';
 const ALL_BROWSER_SPECS = runGit(process.cwd(), ['ls-files', 'tests/integration/browser'])
     .split('\n')
@@ -450,7 +391,7 @@ const BROWSER_TEST = 'tests/integration/browser/documentLifecycle.test.ts';
 
 describe('changed-area classifier', () => {
     it('selects Android build and emulator tests only for Android-specific paths while leaving shared/WASM coverage to nightly and release', () => {
-        const pr = { event: 'pull_request' };
+        const pr = COMPLETE_PR;
         for (const nonAndroidFile of [
             'app/app.vue',
             'app/platform/browser-api/rangePdf.worker.ts',
@@ -483,18 +424,11 @@ describe('changed-area classifier', () => {
             'publication_policy',
             'lint',
         ]);
-        expect(
-            classifyChangedFiles(['README.md'], { event: 'push', ref: 'refs/heads/main', verifiedTree: true, desktopFocus: false })
-                .selected,
-        ).toEqual(['publication_policy', 'build_wasm']);
-        expect(
-            classifyChangedFiles(['README.md'], { event: 'push', ref: 'refs/heads/main', verifiedTree: true, desktopFocus: true }).selected,
-        ).toEqual(['publication_policy']);
     });
 
     it('uses only lint and policy for documentation PRs', () => {
         const files = ['README.md', 'docs/architecture.md'];
-        const options = { event: 'pull_request' };
+        const options = COMPLETE_PR;
         expect(classifyChangedFiles(files, options)).toMatchObject({
             selected: ['publication_policy', 'lint'],
             docsOnly: true,
@@ -504,7 +438,7 @@ describe('changed-area classifier', () => {
         for (const extraFile of ['.github/workflows/ci-nightly.yml', '.husky/pre-commit', 'app/app.vue']) {
             expect(classifyChangedFiles([...files, extraFile], options)).toMatchObject({
                 docsOnly: false,
-                selected: expect.arrayContaining(['typecheck', 'unit_app', 'unit', 'build_wasm']),
+                selected: expect.arrayContaining(['typecheck', 'unit_app', 'unit', 'unit_wasm', 'build_wasm']),
             });
         }
         expect(selectLocalPrelandChecks(files)).toMatchObject({ unit_projects: [], needs_wasm: false });
@@ -517,20 +451,18 @@ describe('changed-area classifier', () => {
             'packages/i18n-core/localeDefinitions.ts',
             'packages/contracts/readerCommands.ts',
         ]) {
-            expect(classifyChangedFiles([path], { event: 'pull_request' }).selected).toContain('desktop_native');
+            expect(classifyChangedFiles([path], COMPLETE_PR).selected).toContain('desktop_native');
         }
     });
 
     it('rebuilds the native desktop when the assistant model manifest it embeds changes', () => {
-        const selected = classifyChangedFiles(['electron/features/agent/t3ModelManifest.json'], { event: 'pull_request' }).selected;
+        const selected = classifyChangedFiles(['electron/features/agent/t3ModelManifest.json'], COMPLETE_PR).selected;
         expect(selected).toContain('desktop_native');
-        expect(classifyChangedFiles(['electron/features/agent/assistantService.ts'], { event: 'pull_request' }).selected).not.toContain(
-            'desktop_native',
-        );
+        expect(classifyChangedFiles(['electron/features/agent/assistantService.ts'], COMPLETE_PR).selected).not.toContain('desktop_native');
     });
 
     it('runs only desktop_native for a desktop/-only change and adds it to a mixed change', () => {
-        const pr = { event: 'pull_request' };
+        const pr = COMPLETE_PR;
         const desktopFiles = [
             'desktop/src/main.rs',
             'desktop/Cargo.toml',
@@ -567,7 +499,7 @@ describe('changed-area classifier', () => {
     it('runs lint and unit for the lint plugin and desktop gates for the desktop WASM manifest', () => {
         const lintPlugin = 'oxlint-plugin-invariants.mjs';
         const desktopManifest = 'scripts/desktopWasmManifest.mjs';
-        const options = { event: 'pull_request' };
+        const options = COMPLETE_PR;
         expect(classifyChangedFiles([lintPlugin], options)).toMatchObject({ selected: BASE_JOBS, lanes: [], browser_specs: [] });
         expect(selectLocalPrelandChecks([lintPlugin]).unit_projects).toEqual(['unit-scripts', 'unit-policy']);
         expect(classifyChangedFiles([desktopManifest], options)).toMatchObject({
@@ -584,7 +516,7 @@ describe('changed-area classifier', () => {
     });
 
     it('selects browser integration and all Electron lanes for app changes', () => {
-        const selection = classifyChangedFiles(['app/app.vue'], { event: 'pull_request' });
+        const selection = classifyChangedFiles(['app/app.vue'], COMPLETE_PR);
         expect(selection.selected).toEqual(BROWSER_AND_ELECTRON_JOBS);
         expect(selection.lanes).toEqual(ALL_LANES);
     });
@@ -607,7 +539,7 @@ describe('changed-area classifier', () => {
             expect(selection.lanes, file).toEqual(ALL_LANES);
         }
 
-        const contractsSelection = classifyChangedFiles(['packages/contracts/electronApiDocuments.ts'], { event: 'pull_request' });
+        const contractsSelection = classifyChangedFiles(['packages/contracts/electronApiDocuments.ts'], COMPLETE_PR);
         expect(contractsSelection.selected).toContain('rust');
         expect(contractsSelection.selected).toContain('scan_cleanup_catastrophe');
         expect(contractsSelection.selected).toContain('landing');
@@ -616,17 +548,17 @@ describe('changed-area classifier', () => {
     });
 
     it.each([BOOKMARK_CONTINUATION_SPEC, 'tests/integration/native/ocrTextLayerReaders.test.ts'])(
-        'selects the native PDF suite, strict build and WASM for the reviewed test %s',
+        'selects the native PDF suite and WASM for the reviewed test %s',
         (file) => {
-            expect(classifyChangedFiles([file, 'docs/testing.md'], { event: 'pull_request' })).toMatchObject({
-                selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration'],
+            expect(classifyChangedFiles([file, 'docs/testing.md'], COMPLETE_PR)).toMatchObject({
+                selected: [...BASE_JOBS, 'native_pdf_integration'],
                 lanes: [],
                 browser_specs: [],
             });
             expect(selectLocalPrelandChecks([file])).toMatchObject({
                 unit_projects: ['integration-wasm'],
                 needs_wasm: true,
-                needs_desktop_build: true,
+                needs_desktop_build: false,
                 needs_native_integration: true,
                 required_host_gates: [],
             });
@@ -655,7 +587,7 @@ describe('changed-area classifier', () => {
                 selected: expect.arrayContaining(['rust', 'scan_cleanup_catastrophe']),
             });
             // On the real workspace graph, editing pdf-page-ops pulls only {evb-engine, evb-pdf-page-ops, evb-scan-job}.
-            const realPdfPageOps = classifyChangedFiles(['native/pdf-page-ops/src/lib.rs'], { event: 'pull_request' });
+            const realPdfPageOps = classifyChangedFiles(['native/pdf-page-ops/src/lib.rs'], COMPLETE_PR);
             expect(realPdfPageOps).toMatchObject({
                 rust_crates: ['evb-engine', 'evb-pdf-page-ops', 'evb-scan-job'],
                 rust_catastrophe: false,
@@ -696,7 +628,7 @@ describe('changed-area classifier', () => {
     it('keeps the real Windows witnesses when edited by themselves', () => {
         const processWitness = 'tests/unit/electron/utils/nativeChildProcess.test.ts';
         const sharingWitness = 'tests/integration/native/windowsAtomicPdfReplacement.test.ts';
-        expect(classifyChangedFiles([BOOKMARK_CONTINUATION_SPEC, processWitness], { event: 'pull_request' }).selected).toContain(
+        expect(classifyChangedFiles([BOOKMARK_CONTINUATION_SPEC, processWitness], COMPLETE_PR).selected).toContain(
             'windows_atomic_pdf_replacement',
         );
         expect(selectLocalPrelandChecks([processWitness])).toMatchObject({
@@ -705,8 +637,8 @@ describe('changed-area classifier', () => {
             browser_specs: [],
             required_host_gates: [{ host: 'windows', gates: ['windows_atomic_pdf_replacement'] }],
         });
-        expect(classifyChangedFiles([sharingWitness], { event: 'pull_request' })).toMatchObject({
-            selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement'],
+        expect(classifyChangedFiles([sharingWitness], COMPLETE_PR)).toMatchObject({
+            selected: [...BASE_JOBS, 'native_pdf_integration', 'windows_atomic_pdf_replacement'],
             lanes: [],
             browser_specs: [],
         });
@@ -720,7 +652,7 @@ describe('changed-area classifier', () => {
             lanes: ['e2e-save', 'e2e-smoke'],
             browser_specs: [extraBrowserSpec, OPTIMIZE_BROWSER_SPEC],
         };
-        expect(classifyChangedFiles(files, { event: 'pull_request' })).toMatchObject(expected);
+        expect(classifyChangedFiles(files, COMPLETE_PR)).toMatchObject(expected);
         expect(selectLocalPrelandChecks(files)).toMatchObject({
             electron_lanes: expected.lanes,
             browser_specs: expected.browser_specs,
@@ -730,16 +662,16 @@ describe('changed-area classifier', () => {
     it('keeps full browser coverage on push and dispatch and scopes a test-only PR', () => {
         expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], { event: 'push' }).browser_specs).toEqual(ALL_BROWSER_SPECS);
         expect(classifyChangedFiles([], { event: 'workflow_dispatch' }).browser_specs).toEqual(ALL_BROWSER_SPECS);
-        expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], { event: 'pull_request' }).browser_specs).toEqual([OPTIMIZE_BROWSER_SPEC]);
+        expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], COMPLETE_PR).browser_specs).toEqual([OPTIMIZE_BROWSER_SPEC]);
     });
 
     it.each([LANDING_SPEC, 'landing/nuxt.config.ts'])('runs Landing separately for a PR changing %s', (file) => {
-        const pr = classifyChangedFiles([file], { event: 'pull_request' });
+        const pr = classifyChangedFiles([file], COMPLETE_PR);
         expect(pr.selected).toContain('landing');
         expect(pr.selected).not.toContain('browser_integration');
         expect(pr).toMatchObject({ browser_specs: [] });
 
-        const mixed = classifyChangedFiles(['.github/workflows/ci.yml', file], { event: 'pull_request' });
+        const mixed = classifyChangedFiles(['.github/workflows/ci.yml', file], COMPLETE_PR);
         expect(mixed).toMatchObject({ browser_specs: ALL_BROWSER_SPECS });
     });
 
@@ -748,7 +680,7 @@ describe('changed-area classifier', () => {
         { name: 'Electron lane', options: { lanes: listRequiredElectronE2ELanes().filter((lane) => lane.name !== 'e2e-save') } },
     ])('widens both plans when a named $name is unavailable', ({ options }) => {
         const lanes = options.lanes?.map(({ name }) => name).sort() ?? ALL_LANES;
-        expect(classifyChangedFiles([OPTIMIZE_PREVIEW], { ...options, event: 'pull_request' })).toMatchObject({
+        expect(classifyChangedFiles([OPTIMIZE_PREVIEW], { ...options, ...COMPLETE_PR })).toMatchObject({
             selected: ALL_JOBS,
             lanes,
             browser_specs: ALL_BROWSER_SPECS,
@@ -821,7 +753,7 @@ describe('changed-area classifier', () => {
                         ] as const
                     ).map(async ([before, head]) => {
                         const [hosted, local] = await Promise.all([
-                            runClassifierForRangeAsync(root, before, head, { event: 'pull_request' }),
+                            runClassifierForRangeAsync(root, before, head, { event: 'pull_request', labels: COMPLETE_PR.prLabels }),
                             runLocalClassifierAsync([`--base=${before}`, `--head=${head}`], root),
                         ]);
                         expect(hosted).toMatchObject({
@@ -893,7 +825,7 @@ describe('changed-area classifier', () => {
         'scripts/check-electron-builder-asar-unpack.mjs',
         'scripts/check-electron-install.mjs',
     ])('selects the product gates and full real-app selection for %s', (file) => {
-        expect(classifyChangedFiles([file], { event: 'pull_request' })).toMatchObject({
+        expect(classifyChangedFiles([file], COMPLETE_PR)).toMatchObject({
             selected: PRODUCT_JOBS,
             lanes: ALL_LANES,
             browser_specs: ALL_BROWSER_SPECS,
@@ -906,7 +838,7 @@ describe('changed-area classifier', () => {
         'scripts/release/verifyPackagedCorePdfSmoke.ts',
         'scripts/release/assert-linux-glibc-baseline.mjs',
     ])('routes release packaging validator %s to strict_build + native_pdf_integration + packaged_smoke without browser/E2E', (file) => {
-        expect(classifyChangedFiles([file], { event: 'pull_request' })).toMatchObject({
+        expect(classifyChangedFiles([file], COMPLETE_PR)).toMatchObject({
             selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration'],
             lanes: [],
             browser_specs: [],
@@ -914,11 +846,9 @@ describe('changed-area classifier', () => {
         });
     });
 
-    it('routes scripts/release/windows-pe-dependencies.mjs to desktop_native (full) as well as strict_build + native_pdf_integration', () => {
-        expect(classifyChangedFiles(['scripts/release/windows-pe-dependencies.mjs'], { event: 'pull_request' })).toMatchObject({
+    it('routes scripts/release/windows-pe-dependencies.mjs to desktop_native as well as strict_build + native_pdf_integration', () => {
+        expect(classifyChangedFiles(['scripts/release/windows-pe-dependencies.mjs'], COMPLETE_PR)).toMatchObject({
             selected: [...BASE_JOBS, 'desktop_native', 'strict_build', 'native_pdf_integration'],
-            desktop_scope: 'full',
-            desktop_windows_exe: true,
             lanes: [],
             browser_specs: [],
             packaged_smoke: true,
@@ -931,7 +861,7 @@ describe('changed-area classifier', () => {
         'scripts/release/verify-release-mirror.mjs',
         'scripts/run-all-gates.mjs',
     ])('keeps release orchestration and gate runner script %s on baseline checks only', (file) => {
-        expect(classifyChangedFiles([file], { event: 'pull_request' })).toMatchObject({
+        expect(classifyChangedFiles([file], COMPLETE_PR)).toMatchObject({
             selected: BASE_JOBS,
             lanes: [],
             browser_specs: [],
@@ -939,9 +869,9 @@ describe('changed-area classifier', () => {
         });
     });
 
-    it('requests packaged smoke only for PR gates with packaging changes or an unavailable diff', () => {
+    it('requests packaged smoke for packaging changes or an unavailable diff, on a push as on a complete PR', () => {
         const packaging = 'app/platform/browser-api/engine.worker.ts';
-        const pullRequest = { event: 'pull_request' };
+        const pullRequest = COMPLETE_PR;
         expect(classifyChangedFiles(['electron/utils/printHandoff.ts'], pullRequest)).toMatchObject({
             selected: DESKTOP_PRODUCT_JOBS,
             lanes: ALL_LANES,
@@ -950,12 +880,13 @@ describe('changed-area classifier', () => {
         });
         expect(classifyChangedFiles(['unknown-folder/new-file.txt', packaging], pullRequest).packaged_smoke).toBe(true);
         expect(classifyChangedFiles(null, pullRequest).packaged_smoke).toBe(true);
-        expect(classifyChangedFiles([packaging], { event: 'push' }).packaged_smoke).toBe(false);
+        expect(classifyChangedFiles([packaging], { event: 'push' }).packaged_smoke).toBe(true);
+        expect(classifyChangedFiles([packaging], { event: 'pull_request', desktopFocus: true }).packaged_smoke).toBe(false);
     });
 
     it('scopes Electron E2E, native, WASM, and unit test helpers without dragging in Rust or Landing', () => {
         const e2eHelper = 'tests/e2e/electron/helpers/viewerCommittedSurfaceContract.ts';
-        expect(classifyChangedFiles(['app/app.vue', e2eHelper], { event: 'pull_request' })).toMatchObject({
+        expect(classifyChangedFiles(['app/app.vue', e2eHelper], COMPLETE_PR)).toMatchObject({
             selected: ELECTRON_HELPER_JOBS,
             lanes: ALL_LANES,
             browser_specs: ALL_BROWSER_SPECS,
@@ -970,33 +901,31 @@ describe('changed-area classifier', () => {
             needs_scan_cleanup_oracles: false,
         });
 
-        expect(classifyChangedFiles(['tests/e2e/electron/globalSetup.ts'], { event: 'pull_request' })).toMatchObject({
+        expect(classifyChangedFiles(['tests/e2e/electron/globalSetup.ts'], COMPLETE_PR)).toMatchObject({
             selected: [...BASE_JOBS, 'strict_build', 'electron_e2e'],
             lanes: ALL_LANES,
             browser_specs: [],
         });
 
-        expect(classifyChangedFiles(['tests/integration/native/desktopPdfRasterEngine.test.ts'], { event: 'pull_request' })).toMatchObject({
-            selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement'],
+        expect(classifyChangedFiles(['tests/integration/native/desktopPdfRasterEngine.test.ts'], COMPLETE_PR)).toMatchObject({
+            selected: [...BASE_JOBS, 'native_pdf_integration', 'windows_atomic_pdf_replacement'],
             lanes: [],
             browser_specs: [],
         });
 
-        expect(classifyChangedFiles(['tests/integration/wasm/browserWasmHostShim.ts'], { event: 'pull_request' })).toMatchObject({
+        expect(classifyChangedFiles(['tests/integration/wasm/browserWasmHostShim.ts'], COMPLETE_PR)).toMatchObject({
             selected: BASE_JOBS,
             lanes: [],
             browser_specs: [],
         });
 
-        expect(
-            classifyChangedFiles(['tests/unit/app/modules/workspace-shell/workspaceTestFixtures.ts'], { event: 'pull_request' }),
-        ).toMatchObject({
+        expect(classifyChangedFiles(['tests/unit/app/modules/workspace-shell/workspaceTestFixtures.ts'], COMPLETE_PR)).toMatchObject({
             selected: BASE_JOBS,
             lanes: [],
             browser_specs: [],
         });
 
-        expect(classifyChangedFiles(['tests/unit/app/platform/browserPlatformTestDoubles.ts'], { event: 'pull_request' })).toMatchObject({
+        expect(classifyChangedFiles(['tests/unit/app/platform/browserPlatformTestDoubles.ts'], COMPLETE_PR)).toMatchObject({
             selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'browser_integration'],
             lanes: [],
             browser_specs: ALL_BROWSER_SPECS,
@@ -1013,7 +942,7 @@ describe('changed-area classifier', () => {
             for (const match of source.matchAll(unitHelperRefPattern)) {
                 const rawTarget = `tests/unit/${match[1]}`;
                 const target = rawTarget.endsWith('.ts') ? rawTarget : `${rawTarget}.ts`;
-                const selection = classifyChangedFiles([target], { event: 'pull_request' });
+                const selection = classifyChangedFiles([target], COMPLETE_PR);
                 if (importer.startsWith('tests/integration/browser/')) {
                     expect(selection.selected, `${importer} imports ${target}`).toContain('browser_integration');
                 } else if (importer.startsWith('tests/integration/native/')) {
@@ -1120,7 +1049,7 @@ describe('changed-area classifier', () => {
         }
         expect(electronToSpecs.size).toBeGreaterThan(0);
         for (const [electronFile, specs] of electronToSpecs) {
-            const selection = classifyChangedFiles([electronFile], { event: 'pull_request' });
+            const selection = classifyChangedFiles([electronFile], COMPLETE_PR);
             expect(selection.selected, `${electronFile} is transitively imported by browser specs`).toContain('browser_integration');
             for (const spec of specs) {
                 expect(selection.browser_specs, `${electronFile} must run ${spec}`).toContain(spec);
@@ -1157,15 +1086,13 @@ describe('changed-area classifier', () => {
         );
         expect(sharedScanCleanupClosure.length).toBeGreaterThan(0);
         for (const sharedFile of sharedScanCleanupClosure) {
-            const selection = classifyChangedFiles([sharedFile], { event: 'pull_request' });
+            const selection = classifyChangedFiles([sharedFile], COMPLETE_PR);
             expect(selection.lanes, `${sharedFile} is imported outside scan-cleanup`).toEqual(ALL_LANES);
             expect(selection.browser_specs, `${sharedFile} is imported outside scan-cleanup`).toEqual(ALL_BROWSER_SPECS);
         }
 
         // 4. Scan-cleanup-only files under packages/scan-cleanup/ stay scoped to scan-cleanup lanes, specs, and oracles.
-        const scanCleanupOnly = classifyChangedFiles(['packages/scan-cleanup/core/formatScanCleanupOutputName.ts'], {
-            event: 'pull_request',
-        });
+        const scanCleanupOnly = classifyChangedFiles(['packages/scan-cleanup/core/formatScanCleanupOutputName.ts'], COMPLETE_PR);
         expect(scanCleanupOnly.selected).toEqual([
             ...BASE_JOBS,
             'strict_build',
@@ -1181,17 +1108,17 @@ describe('changed-area classifier', () => {
         ]);
 
         // 5. Desktop-only feature folders under electron/features/{ocr,scan-cleanup,djvu}/ stay scoped.
-        expect(classifyChangedFiles(['electron/features/ocr/main/ocrWorker.ts'], { event: 'pull_request' })).toMatchObject({
+        expect(classifyChangedFiles(['electron/features/ocr/main/ocrWorker.ts'], COMPLETE_PR)).toMatchObject({
             selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'electron_e2e'],
             lanes: ['e2e-annotations', 'e2e-smoke'],
             browser_specs: [],
         });
-        expect(classifyChangedFiles(['electron/features/scan-cleanup/main/controller.ts'], { event: 'pull_request' })).toMatchObject({
+        expect(classifyChangedFiles(['electron/features/scan-cleanup/main/controller.ts'], COMPLETE_PR)).toMatchObject({
             selected: [...BASE_JOBS, 'strict_build', 'scan_cleanup_oracles', 'electron_e2e'],
             lanes: ['e2e-scan-cleanup', 'e2e-smoke'],
             browser_specs: [],
         });
-        expect(classifyChangedFiles(['electron/features/djvu/main/djvuConversion.ts'], { event: 'pull_request' })).toMatchObject({
+        expect(classifyChangedFiles(['electron/features/djvu/main/djvuConversion.ts'], COMPLETE_PR)).toMatchObject({
             selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'electron_e2e'],
             lanes: ['e2e-documents', 'e2e-smoke'],
             browser_specs: [],
@@ -1214,7 +1141,7 @@ describe('changed-area classifier', () => {
             'tsconfig.json',
             'tests/e2e/electron/nightly/large-pdf/largePdfAnnotationSaveShared.ts',
         ]) {
-            const selection = classifyChangedFiles([file], { event: 'pull_request' });
+            const selection = classifyChangedFiles([file], COMPLETE_PR);
             expect(selection.selected, file).toEqual(['publication_policy', ...ALL_GATED_JOBS]);
             expect(selection.lanes, file).toEqual(ALL_LANES);
         }
@@ -1237,8 +1164,16 @@ describe('changed-area classifier', () => {
             'scripts/ci/prune-main-caches.mjs',
             'scripts/ci/resolve-offload-e2e-plan.mjs',
         ]) {
-            const selection = classifyChangedFiles([file], { event: 'pull_request' });
-            expect(selection.selected, file).toEqual(['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm']);
+            const selection = classifyChangedFiles([file], COMPLETE_PR);
+            expect(selection.selected, file).toEqual([
+                'publication_policy',
+                'lint',
+                'typecheck',
+                'unit_app',
+                'unit',
+                'unit_wasm',
+                'build_wasm',
+            ]);
             expect(selection.lanes, file).toEqual([]);
             expect(selection.browser_specs, file).toEqual([]);
             expect(selection.fallback_reasons, file).toEqual([]);
@@ -1290,7 +1225,7 @@ describe('changed-area classifier', () => {
             'scripts/mutation/mutants.toml',
             'scripts/mutation/stryker.config.mjs',
         ]) {
-            const selection = classifyChangedFiles([file], { event: 'pull_request' });
+            const selection = classifyChangedFiles([file], COMPLETE_PR);
             expect(selection.selected, file).toEqual(BASE_JOBS);
             expect(selection.lanes, file).toEqual([]);
             expect(selection.browser_specs, file).toEqual([]);
@@ -1306,7 +1241,7 @@ describe('changed-area classifier', () => {
         }
 
         // Only the exact OCR corpus JSON file is narrowed; other scripts/fixtures/** files stay broad.
-        expect(classifyChangedFiles(['scripts/fixtures/scan-cleanup/fixture.pdf'], { event: 'pull_request' }).selected).toEqual(ALL_JOBS);
+        expect(classifyChangedFiles(['scripts/fixtures/scan-cleanup/fixture.pdf'], COMPLETE_PR).selected).toEqual(ALL_JOBS);
     });
 
     it.each([
@@ -1314,7 +1249,7 @@ describe('changed-area classifier', () => {
         'app/modules/pdf-viewer/runtime/rendering/usePdfPageRenderer.ts',
         'app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer.ts',
     ])('pins both e2e-documents and e2e-annotations for shared renderer %s', (file) => {
-        const selection = classifyChangedFiles([file], { event: 'pull_request' });
+        const selection = classifyChangedFiles([file], COMPLETE_PR);
         expect(selection.lanes).toEqual(expect.arrayContaining(['e2e-documents', 'e2e-annotations']));
         expect(selectLocalPrelandChecks([file]).electron_lanes).toEqual(expect.arrayContaining(['e2e-documents', 'e2e-annotations']));
     });
@@ -1355,32 +1290,26 @@ describe('changed-area classifier', () => {
         function makeNeeds(
             files: string[],
             event = 'pull_request',
-            verifiedTree = false,
-            provedRust: IProvedRust | null = null,
-            wasmCacheHit = false,
-            nativeCacheHit = false,
-            extraOptions: {
-                readFile?: (file: string) => string | null;
-                readFileDiff?: ((file: string) => string | null) | undefined;
-                prBody?: string;
-                prLabels?: readonly string[];
-                desktopFocus?: boolean;
-            } = {},
+            {
+                nativeCacheHit = false,
+                ...options
+            }: { wasmCacheHit?: boolean; nativeCacheHit?: boolean; prLabels?: readonly string[]; desktopFocus?: boolean } = {},
         ): IWorkflowNeeds {
             const selection = classifyChangedFiles(files, {
                 ...RUST_PR,
                 event,
-                provedRust,
-                verifiedTree,
-                wasmCacheHit,
-                ...extraOptions,
+                ...options,
             });
             const splitBrowser = expandSplitBrowserIntegrationShards(selection.browser_specs);
-            const strictBuildSelected = selection.selected.includes('strict_build');
+            const nativeBuildSelected = ['strict_build', 'native_pdf_integration', 'unit_wasm'].some((job) =>
+                selection.selected.includes(job),
+            );
             return {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
-                build_native_linux: { result: strictBuildSelected && !nativeCacheHit ? 'success' : 'skipped' },
-                desktop_native_windows_exe: { result: selection.desktop_windows_exe ? 'success' : 'skipped' },
+                build_native_linux: { result: nativeBuildSelected && !nativeCacheHit ? 'success' : 'skipped' },
+                desktop_native_windows_exe: {
+                    result: selection.complete_set && selection.selected.includes('desktop_native') ? 'success' : 'skipped',
+                },
                 browser_integration: { result: splitBrowser.nuxt.length > 0 ? 'success' : 'skipped' },
                 browser_integration_esbuild: { result: splitBrowser.esbuild.length > 0 ? 'success' : 'skipped' },
                 changed_areas: {
@@ -1390,7 +1319,7 @@ describe('changed-area classifier', () => {
                         docs_only: JSON.stringify(selection.docsOnly),
                         desktop_only: JSON.stringify(selection.desktopOnly ?? false),
                         desktop_focus: JSON.stringify(selection.desktopFocus ?? false),
-                        verified_tree: JSON.stringify(selection.verifiedTree),
+                        complete_set: JSON.stringify(selection.complete_set),
                         wasm_cache_hit: JSON.stringify(selection.wasmCacheHit),
                         native_cache_hit: JSON.stringify(nativeCacheHit),
                         lanes: JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes)),
@@ -1401,14 +1330,11 @@ describe('changed-area classifier', () => {
                         browser_nuxt_shards: JSON.stringify(splitBrowser.nuxt),
                         rust_crates: JSON.stringify(selection.rust_crates),
                         rust_shards: JSON.stringify(selection.rust_shards),
-                        rust_proved_shards: JSON.stringify(selection.rust_proved_shards),
                         rust_catastrophe: JSON.stringify(selection.rust_catastrophe),
                         desktop_crates: JSON.stringify(selection.desktop_crates),
-                        desktop_scope: selection.desktop_scope,
                         desktop_matrix: JSON.stringify(
-                            expandDesktopNativeMatrix(selection.selected.includes('desktop_native'), selection.desktop_scope),
+                            expandDesktopNativeMatrix(selection.selected.includes('desktop_native'), selection.complete_set),
                         ),
-                        desktop_windows_exe: JSON.stringify(selection.desktop_windows_exe),
                         unit_app_shards: JSON.stringify(expandUnitAppShardMatrix(selection.selected.includes('unit_app'))),
                     },
                 },
@@ -1470,47 +1396,57 @@ describe('changed-area classifier', () => {
             expect(jobs.typecheck?.needs).toBe('changed_areas');
             expect(jobs.build_native_linux?.needs).toBe('changed_areas');
             expect(jobs.strict_build?.needs).toEqual(['changed_areas', 'build_wasm', 'build_native_linux']);
-            expect(jobs.unit_app?.needs).toEqual(['changed_areas', 'build_wasm']);
-            expect(jobs.unit?.needs).toEqual(['changed_areas', 'build_wasm']);
+            expect(jobs.unit_app?.needs).toBe('changed_areas');
+            expect(jobs.unit?.needs).toBe('changed_areas');
+            expect(jobs.unit_wasm?.needs).toEqual(['changed_areas', 'build_wasm', 'build_native_linux']);
             expect(jobs.unit?.steps.some(({ name }) => name === 'Typecheck')).toBe(false);
             expect(jobs.unit_app?.steps.some(({ name }) => name === 'Install unit-test image dependency')).toBe(false);
             expect(jobs.unit_app?.steps.some(({ name }) => name === 'Build Electron bundle')).toBe(false);
             expect(jobs.electron_e2e?.needs).toEqual(['changed_areas', 'strict_build']);
-            expect(jobs.native_pdf_integration?.needs).toEqual(['changed_areas', 'strict_build']);
+            expect(jobs.native_pdf_integration?.needs).toEqual(['changed_areas', 'build_native_linux']);
             expect(jobs.windows_atomic_pdf_replacement?.needs).toBe('changed_areas');
             expect(jobs.browser_integration_esbuild?.needs).toEqual(['changed_areas', 'build_wasm']);
             expect(jobs.browser_integration?.needs).toEqual(['changed_areas', 'build_wasm', 'strict_build']);
         });
 
         it('validates Wave-1 build_native_linux and native_cache_hit fail-closed in requireWorkflowGates', () => {
-            const cacheHitNeeds = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, null, false, true);
+            const cacheHitNeeds = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', { nativeCacheHit: true });
             expect(cacheHitNeeds.build_native_linux).toEqual({ result: 'skipped' });
             expect(() => requireWorkflowGates(cacheHitNeeds, 'pull_request')).not.toThrow();
 
-            const cacheMissSkipNeeds = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, null, false, false);
+            const cacheMissSkipNeeds = makeNeeds([OPTIMIZE_PREVIEW]);
             cacheMissSkipNeeds.build_native_linux = { result: 'skipped' };
             expect(() => requireWorkflowGates(cacheMissSkipNeeds, 'pull_request')).toThrow('build_native_linux: skipped');
 
-            const failedNativeNeeds = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, null, false, false);
+            const failedNativeNeeds = makeNeeds([OPTIMIZE_PREVIEW]);
             failedNativeNeeds.build_native_linux = { result: 'failure' };
             expect(() => requireWorkflowGates(failedNativeNeeds, 'pull_request')).toThrow('build_native_linux: failure');
         });
 
-        it('wires unit_app as a single collapsed job with WASM transfer/cache restore and core+app+policy grouping', () => {
+        it('starts the unit jobs without waiting for a build and keeps the staged WASM tests in their own job', () => {
             const unitApp = jobs.unit_app!;
+            const unit = jobs.unit!;
+            const unitWasm = jobs.unit_wasm!;
             expect(unitApp.name).toBe('Unit App & Core');
-            expect(unitApp.strategy).toBeUndefined();
-            expect(unitApp.steps.find(({ name }) => name === 'Setup CI environment')?.with).toMatchObject({
-                'ubuntu-package-group': 'pdf',
-            });
-            expect(unitApp.steps.find(({ name }) => name === 'Verify and restore browser WASM')?.run).toContain(
-                'node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar',
+            expect(unitApp.needs).toBe('changed_areas');
+            expect(unit.needs).toBe('changed_areas');
+            expect(unitWasm.needs).toEqual(['changed_areas', 'build_wasm', 'build_native_linux']);
+            const runOf = (job: typeof unitApp, name: string) => job.steps.find((step) => step.name === name)?.run;
+            expect(runOf(unitApp, 'Unit app, core, and policy tests')).toBe(
+                'node scripts/ci/staged-wasm-tests.mjs without --project unit-core --project unit-app --project unit-policy',
             );
-            expect(unitApp.steps.find(({ name }) => name === 'Verify cached browser WASM')?.run).toContain(
-                'node scripts/ensure-wasm-artifacts.mjs --restore-only',
+            expect(runOf(unit, 'Unit electron and script tests')).toBe(
+                'node scripts/ci/staged-wasm-tests.mjs without --project unit-electron --project unit-scripts',
             );
-            const testStep = unitApp.steps.find(({ name }) => name === 'Unit app, core, and policy tests')!;
-            expect(testStep.run).toContain('pnpm exec vitest run --project unit-core --project unit-app --project unit-policy');
+            expect(runOf(unitWasm, 'Tests that load the staged browser WASM')).toBe('node scripts/ci/staged-wasm-tests.mjs only');
+        });
+
+        it('checks the desktop locale keys in the desktop lane, because a desktop-only change skips Lint', () => {
+            const step = jobs.desktop_native!.steps.find(({ run }) => run === 'node scripts/check-locales.mjs');
+            expect(step?.if).toBe("${{ matrix.mode == 'clippy' }}");
+            for (const completeSet of [false, true]) {
+                expect(expandDesktopNativeMatrix(true, completeSet).map(({ mode }) => mode)).toContain('clippy');
+            }
         });
 
         it('shards Rust clippy and nextest compilation with test-fast profile while preserving single-crate scoping', () => {
@@ -1522,12 +1458,9 @@ describe('changed-area classifier', () => {
             });
             const clippyStep = rustJob.steps.find(({ name }) => name === 'Rust formatting and clippy')!;
             const testStep = rustJob.steps.find(({ name }) => name === 'Rust tests')!;
-            expect(clippyStep.env).toEqual({
-                SHARD_CRATES: '${{ toJSON(matrix.crates) }}',
-                SHARD_EXCLUDE: '${{ toJSON(matrix.exclude) }}',
-                RUN_FMT: '${{ matrix.workspace_checks }}',
-                RUN_CLIPPY: '${{ matrix.clippy }}',
-            });
+            // The shard with workspace_checks lints every selected crate, not only its own.
+            expect(clippyStep.if).toContain('matrix.workspace_checks ||');
+            expect(clippyStep.env).toEqual({ RUST_CRATES: '${{ needs.changed_areas.outputs.rust_crates }}' });
             expect(testStep.env).toEqual({
                 SHARD_NAME: '${{ matrix.shard }}',
                 SHARD_CRATES: '${{ toJSON(matrix.crates) }}',
@@ -1550,22 +1483,37 @@ describe('changed-area classifier', () => {
 
             expect(expandRustShardMatrix(false, [])).toEqual([]);
             const fullShards = expandRustShardMatrix(true, []);
-            expect(fullShards.map(({ shard }) => shard)).toEqual(['scan-cleanup-lib', 'scan-cleanup-suite', 'pdf-page-ops', 'other']);
-            expect(fullShards.filter(({ workspace_checks }) => workspace_checks).map(({ shard }) => shard)).toEqual(['other']);
+            expect(fullShards.map(({ shard }) => shard)).toEqual([
+                'scan-cleanup-lib',
+                'scan-cleanup-suite',
+                'pdf-page-ops',
+                'engine',
+                'other',
+            ]);
+            // Every crate runs in exactly one place: the last shard excludes what the others name.
+            const { exclude, crates } = fullShards.at(-1)!;
+            expect(crates).toEqual([]);
+            expect([...exclude].sort()).toEqual([...new Set(fullShards.flatMap((entry) => entry.crates))].sort());
+            expect(fullShards.filter(({ workspace_checks }) => workspace_checks).map(({ shard }) => shard)).toEqual(['scan-cleanup-suite']);
             expect(fullShards.every(({ cache_key }) => cache_key === 'native-test-fast-v3')).toBe(true);
             expect(fullShards.filter(({ save_cache }) => save_cache).map(({ shard }) => shard)).toEqual(['other']);
             expect(fullShards.find(({ shard }) => shard === 'scan-cleanup-lib')).toMatchObject({
                 targets: 'lib',
-                clippy: false,
                 save_cache: false,
             });
             expect(fullShards.find(({ shard }) => shard === 'scan-cleanup-suite')).toMatchObject({
                 targets: 'suite-bins',
-                clippy: true,
                 save_cache: false,
             });
             expect(expandRustShardMatrix(true, ['evb-pdf-search'])).toMatchObject([
                 { shard: 'other', crates: ['evb-pdf-search'], exclude: [], workspace_checks: true },
+            ]);
+            expect(expandRustShardMatrix(true, ['evb-scan-job', 'evb-pdf-search'])).toMatchObject([
+                { shard: 'engine', crates: ['evb-scan-job'], workspace_checks: true },
+                { shard: 'other', crates: ['evb-pdf-search'], workspace_checks: false },
+            ]);
+            expect(expandRustShardMatrix(true, ['evb-engine'])).toMatchObject([
+                { shard: 'engine', crates: ['evb-engine'], workspace_checks: true },
             ]);
             expect(
                 expandRustShardMatrix(true, ['evb-scan-cleanup']).map(({ shard, workspace_checks }) => ({ shard, workspace_checks })),
@@ -1579,14 +1527,14 @@ describe('changed-area classifier', () => {
         });
 
         it('runs the packaged smoke after restoring build and OCR inputs, keyed to the classifier output', () => {
-            const steps = jobs.native_pdf_integration!.steps;
+            const steps = jobs.strict_build!.steps;
             const setupStep = steps.find(({ name }) => name === 'Setup CI environment');
-            expect(setupStep?.with).toMatchObject({ 'stage-tessdata': 'true' });
+            expect(setupStep?.with).toMatchObject({ 'stage-tessdata': '${{ needs.changed_areas.outputs.packaged_smoke }}' });
             const smokeIndex = steps.findIndex(({ name }) => name === 'Smoke test unpacked Linux app');
             expect(steps[smokeIndex]?.if).toBe("${{ needs.changed_areas.outputs.packaged_smoke == 'true' }}");
             expect(jobs.changed_areas?.outputs?.packaged_smoke).toBe('${{ steps.classify.outputs.packaged_smoke }}');
             expect(steps.slice(0, smokeIndex).map(({ name }) => name)).toEqual(
-                expect.arrayContaining(['Setup CI environment', 'Unpack build']),
+                expect.arrayContaining(['Setup CI environment', 'Strict build']),
             );
         });
 
@@ -1638,10 +1586,6 @@ describe('changed-area classifier', () => {
             const electronStep = jobs.electron_e2e!.steps.find(({ name }) => name === 'Electron E2E ${{ matrix.label }}')!;
             expect(electronStep.env).toMatchObject({ EVB_REQUIRE_PASS_PER_FILE: '1' });
             expect(electronStep.run).toContain('exec bash scripts/test-electron-e2e-headless.sh');
-            expect(jobs.unit!.steps.find(({ name }) => name === 'Unit electron and script tests')).toMatchObject({
-                env: { EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS: '1' },
-                run: 'pnpm exec vitest run --project integration-wasm --project unit-electron --project unit-scripts',
-            });
             const strokeUpload = jobs.scan_cleanup_oracles!.steps.find(({ name }) => name === 'Upload stroke-weight eval report')!;
             expect(strokeUpload.if).toBeUndefined();
             expect(strokeUpload.with).toMatchObject({
@@ -1774,11 +1718,10 @@ describe('changed-area classifier', () => {
             { event: 'push', files: ['docs/testing.md'] },
             { event: 'pull_request', files: ['desktop/src/main.rs', 'desktop/Cargo.lock'] },
             { event: 'pull_request', files: ['desktop/src/main.rs', 'app/app.vue'] },
-            { event: 'push', files: [], verifiedTree: true },
-            { event: 'push', files: ['native/pdf-search/src/lib.rs'], verifiedTree: true },
+            { event: 'push', files: ['native/pdf-search/src/lib.rs'] },
             { event: 'workflow_dispatch', files: [] },
-        ])('allows selected successes and applicable skips for $event', ({ event, files, verifiedTree }) => {
-            expect(() => requireWorkflowGates(makeNeeds(files, event, verifiedTree), event)).not.toThrow();
+        ])('allows selected successes and applicable skips for $event', ({ event, files }) => {
+            expect(() => requireWorkflowGates(makeNeeds(files, event), event)).not.toThrow();
         });
 
         it('requires the documentation-only decision before accepting a lint-only selection', () => {
@@ -1860,287 +1803,90 @@ describe('changed-area classifier', () => {
             mixedNeeds.changed_areas.outputs.desktop_only = 'true';
             expect(() => requireWorkflowGates(mixedNeeds, 'pull_request')).toThrow('Incomplete changed-area job selection');
 
-            // Verified-tree main push may bypass no-op build_wasm when release WASM caches hit.
-            const verifiedWasmHit = makeNeeds(['desktop/src/main.rs'], 'push', true, null, true);
-            expect(JSON.parse(verifiedWasmHit.changed_areas.outputs.selected!)).toEqual(['publication_policy']);
-            expect(verifiedWasmHit.changed_areas.outputs.wasm_cache_hit).toBe('true');
-            expect(() => requireWorkflowGates(verifiedWasmHit, 'push')).not.toThrow();
-
-            // Platform-neutral desktop PR runs Linux full + Windows check without Windows exe unless opted in.
-            const neutralReader = () => 'pub fn pure_helper(x: i32) -> i32 { x + 1 }\n';
-            const neutralNeeds = makeNeeds(['desktop/src/assistant/attachments.rs'], 'pull_request', false, null, false, false, {
-                readFile: neutralReader,
-            });
-            expect(neutralNeeds.changed_areas.outputs.desktop_scope).toBe('neutral');
-            expect(neutralNeeds.changed_areas.outputs.desktop_windows_exe).toBe('false');
-            expect(neutralNeeds.desktop_native_windows_exe?.result).toBe('skipped');
-            expect(() => requireWorkflowGates(neutralNeeds, 'pull_request')).not.toThrow();
-
-            // Opt-in [windows-exe] requires desktop_native_windows_exe even on a neutral PR.
-            const optInNeeds = makeNeeds(['desktop/src/assistant/attachments.rs'], 'pull_request', false, null, false, false, {
-                readFile: neutralReader,
-                prLabels: ['windows-exe'],
-            });
-            expect(optInNeeds.changed_areas.outputs.desktop_scope).toBe('neutral');
-            expect(optInNeeds.changed_areas.outputs.desktop_windows_exe).toBe('true');
-            optInNeeds.desktop_native_windows_exe = { result: 'skipped' };
-            expect(() => requireWorkflowGates(optInNeeds, 'pull_request')).toThrow('desktop_native_windows_exe: skipped');
-
-            // Reject tampering: push cannot use neutral desktop_scope, and neutral PR cannot omit Windows check.
-            const badPushScope = makeNeeds(['desktop/src/assistant/attachments.rs'], 'push', false, null, false, false, {
-                readFile: neutralReader,
-            });
-            expect(badPushScope.changed_areas.outputs.desktop_scope).toBe('full');
-            expect(badPushScope.changed_areas.outputs.desktop_windows_exe).toBe('true');
-            badPushScope.changed_areas.outputs.desktop_scope = 'neutral';
-            expect(() => requireWorkflowGates(badPushScope, 'push')).toThrow('Invalid desktop_native scope selection');
-
-            const tamperedMatrix = makeNeeds(['desktop/src/assistant/attachments.rs'], 'pull_request', false, null, false, false, {
-                readFile: neutralReader,
-            });
-            tamperedMatrix.changed_areas.outputs.desktop_matrix = JSON.stringify([expandDesktopNativeMatrix(true, 'neutral')[0]]);
-            expect(() => requireWorkflowGates(tamperedMatrix, 'pull_request')).toThrow('Invalid desktop_native matrix selection');
+            const tamperedMatrix = makeNeeds(['desktop/src/main.rs'], 'push');
+            tamperedMatrix.changed_areas.outputs.desktop_matrix = JSON.stringify(expandDesktopNativeMatrix(true, false));
+            expect(() => requireWorkflowGates(tamperedMatrix, 'push')).toThrow('Invalid desktop_native matrix selection');
         });
 
-        it('scopes desktop_native matrix across fixture changed-path lists, PR opt-ins, and main push', () => {
-            const neutralCode = 'pub fn pure_helper(x: i32) -> i32 { x + 1 }\n';
-            const fixtureFiles: Record<string, string | null> = {
-                'desktop/src/assistant/chat.rs': neutralCode,
-                'desktop/tests/ui_state.rs': neutralCode,
-                'desktop/src/cfg_windows.rs': '#[cfg(target_os = "windows")]\npub fn win() {}\n',
-                'desktop/src/cfg_macro.rs': 'pub fn is_win() -> bool { cfg!(windows) }\n',
-                'desktop/src/objc_bridge.rs': 'use objc2::runtime::AnyObject;\n',
-                'desktop/src/libc_call.rs': 'pub fn pid() -> i32 { unsafe { libc::getpid() } }\n',
-                'desktop/src/application/dock.rs': neutralCode,
-                'desktop/src/assistant/secrets/macos.rs': neutralCode,
-                'desktop/src/deleted.rs': null,
-            };
-            const readFixture = (file: string) => (file in fixtureFiles ? fixtureFiles[file]! : null);
+        describe('merge gate and complete set', () => {
+            const mergeGate = { desktopFocus: true };
 
-            // Platform-neutral PR: Linux tests + Linux clippy/fmt + Windows check in parallel, no Windows exe by default.
-            const neutralPr = classifyChangedFiles(['desktop/src/assistant/chat.rs', 'desktop/tests/ui_state.rs'], {
-                ...RUST_PR,
-                event: 'pull_request',
-                readFile: readFixture,
+            it('leaves only the declared after-merge jobs out of a pull request', () => {
+                const options = { ...RUST_PR, ...mergeGate };
+                for (const file of ['unknown-folder/new-file.txt', 'app/app.vue', 'electron-builder.yml', 'android/app/build.gradle']) {
+                    const complete = classifyChangedFiles([file], { ...options, prLabels: [FULL_CI_LABEL] });
+                    const reduced = classifyChangedFiles([file], options);
+                    expect(complete.complete_set, file).toBe(true);
+                    expect(reduced, file).toMatchObject({ complete_set: false, lanes: [], browser_specs: [], packaged_smoke: false });
+                    expect(reduced.selected, file).toEqual(complete.selected.filter((job) => !AFTER_MERGE_JOBS.includes(job)));
+                    expect(reduced.selected, file).toEqual(expect.arrayContaining(BASE_JOBS));
+                }
             });
-            expect(neutralPr.desktop_scope).toBe('neutral');
-            expect(neutralPr.desktop_windows_exe).toBe(false);
-            expect(expandDesktopNativeMatrix(true, neutralPr.desktop_scope)).toEqual([
-                {
-                    os: 'ubuntu-22.04',
-                    target: 'x86_64-unknown-linux-gnu',
-                    mode: 'tests',
-                    label: 'Desktop Native Tests (x86_64-unknown-linux-gnu)',
-                },
-                {
-                    os: 'ubuntu-22.04',
-                    target: 'x86_64-unknown-linux-gnu',
-                    mode: 'clippy',
-                    label: 'Desktop Native Clippy & Fmt (x86_64-unknown-linux-gnu)',
-                },
-                {
-                    os: 'windows-2025',
-                    target: 'x86_64-pc-windows-msvc',
-                    mode: 'check',
-                    label: 'Desktop Native Check (x86_64-pc-windows-msvc)',
-                },
-            ]);
 
-            // Opt-in via PR label or PR body marker enables Desktop Native Windows Exe.
-            for (const opt of [{ prLabels: ['windows-exe'] }, { prBody: 'Need D25 artifact [windows-exe] for bgk-win11 check.' }]) {
-                const winExePr = classifyChangedFiles(['desktop/src/assistant/chat.rs'], {
-                    ...RUST_PR,
-                    event: 'pull_request',
-                    readFile: readFixture,
-                    ...opt,
-                });
-                expect(winExePr.desktop_scope).toBe('neutral');
-                expect(winExePr.desktop_windows_exe).toBe(true);
-            }
-
-            // Opt-in via all-desktop-os label or body marker forces full 3-OS + Windows exe.
-            for (const opt of [{ prLabels: ['all-desktop-os'] }, { prBody: '[all-desktop-os]' }]) {
-                const fullOptIn = classifyChangedFiles(['desktop/src/assistant/chat.rs'], {
-                    ...RUST_PR,
-                    event: 'pull_request',
-                    readFile: readFixture,
-                    ...opt,
-                });
-                expect(fullOptIn.desktop_scope).toBe('full');
-                expect(fullOptIn.desktop_windows_exe).toBe(true);
-            }
-
-            // Platform-sensitive files fail open to full 3-OS + Windows exe.
-            for (const sensitivePath of [
-                'desktop/src/cfg_windows.rs',
-                'desktop/src/cfg_macro.rs',
-                'desktop/src/objc_bridge.rs',
-                'desktop/src/libc_call.rs',
-                'desktop/src/application/dock.rs',
-                'desktop/src/assistant/secrets/macos.rs',
-                'desktop/src/deleted.rs',
-                'desktop/Cargo.toml',
-                'desktop/Cargo.lock',
-                'desktop/build.rs',
-                'desktop/vendor/gpui_platform_linux/src/lib.rs',
-                'desktop/updater/src/lib.rs',
-                'desktop/scripts/build-payload.mjs',
-                'packages/i18n-core/index.ts',
-            ]) {
-                const fullPr = classifyChangedFiles([sensitivePath], {
-                    ...RUST_PR,
-                    event: 'pull_request',
-                    readFile: readFixture,
-                });
-                expect(fullPr.desktop_scope, sensitivePath).toBe('full');
-                expect(fullPr.desktop_windows_exe, sensitivePath).toBe(true);
-                expect(expandDesktopNativeMatrix(true, fullPr.desktop_scope)).toHaveLength(4);
-            }
-
-            // Under full mode, push to main and workflow_dispatch ALWAYS stay full 3-OS + Windows exe even for neutral files.
-            for (const event of ['push', 'workflow_dispatch'] as const) {
-                const nonPr = classifyChangedFiles(['desktop/src/assistant/chat.rs'], {
-                    ...RUST_PR,
-                    desktopFocus: false,
-                    event,
-                    readFile: readFixture,
-                });
-                expect(nonPr.desktop_scope, event).toBe('full');
-                expect(nonPr.desktop_windows_exe, event).toBe(true);
-            }
-            // Under desktop-focus (D45), neutral main push uses Linux full + Windows check while workflow_dispatch/schedule stay full.
-            const neutralMainFocus = classifyChangedFiles(['desktop/src/assistant/chat.rs'], {
-                ...RUST_PR,
-                desktopFocus: true,
-                event: 'push',
-                readFile: readFixture,
+            it.each(['push', 'workflow_dispatch', 'schedule', ''])('never reduces the selection for event "%s"', (event) => {
+                for (const files of [
+                    null,
+                    ['unknown-folder/new-file.txt'],
+                    ['app/app.vue'],
+                    ['desktop/src/main.rs'],
+                    ['native/pdf-page-ops/src/lib.rs'],
+                    ['README.md'],
+                ]) {
+                    const focused = classifyChangedFiles(files, { event, desktopFocus: true });
+                    const full = classifyChangedFiles(files, { event, desktopFocus: false });
+                    expect(focused.complete_set, String(files)).toBe(true);
+                    expect(focused.selected, String(files)).toEqual(full.selected);
+                    expect(focused.lanes, String(files)).toEqual(full.lanes);
+                    expect(focused.browser_specs, String(files)).toEqual(full.browser_specs);
+                }
             });
-            expect(neutralMainFocus.desktop_scope).toBe('neutral');
-            expect(neutralMainFocus.desktop_windows_exe).toBe(false);
-            for (const fullEvent of ['workflow_dispatch', 'schedule'] as const) {
-                const fullFocus = classifyChangedFiles(['desktop/src/assistant/chat.rs'], {
-                    ...RUST_PR,
-                    desktopFocus: true,
-                    event: fullEvent,
-                    readFile: readFixture,
-                });
-                expect(fullFocus.desktop_scope, fullEvent).toBe('full');
-                expect(fullFocus.desktop_windows_exe, fullEvent).toBe(true);
-            }
-        });
 
-        it('matches runtime cfg!(...) per diff hunk while escalating compile-time #[cfg(...)] whole-file and failing open', () => {
-            const uiWithRuntimeCfg = [
-                'pub fn menu_dropdown_height(viewport_height: f32) -> f32 {',
-                '    viewport_height - 48.0',
-                '}',
-                'pub fn macos_only_helper(base: f32) -> f32 {',
-                '    base + 4.0',
-                '}',
-                "pub fn shortcut_label() -> &'static str {",
-                '    if cfg!(target_os = "macos") {',
-                '        let _ = macos_only_helper(12.0);',
-                '        "Cmd+K"',
-                '    } else {',
-                '        "Ctrl+K"',
-                '    }',
-                '}',
-            ].join('\n');
-            const compileTimeCfgFile = [
-                'pub fn shared_helper() -> i32 { 1 }',
-                '#[cfg(target_os = "macos")]',
-                'pub fn mac_titlebar() {}',
-            ].join('\n');
-            const files: Record<string, string> = {
-                'desktop/src/ui/menu_bar.rs': uiWithRuntimeCfg,
-                'desktop/src/viewport/scan.rs': uiWithRuntimeCfg,
-                'desktop/src/ui/mod.rs': compileTimeCfgFile,
-                'desktop/src/removed_cfg.rs': 'pub fn now_portable() -> i32 { 42 }\n',
-            };
-            const readFixture = (file: string) => files[file] ?? null;
-
-            // 1. #2790/#2795 shape: file contains unrelated runtime cfg!(target_os = "macos"),
-            //    diff hunk edits layout math elsewhere -> stays neutral (both cfg! branches compile on Linux + Windows check).
-            const unrelatedUiEdit = classifyChangedFiles(['desktop/src/ui/menu_bar.rs'], {
-                ...RUST_PR,
-                desktopFocus: true,
-                event: 'pull_request',
-                readFile: readFixture,
-                readFileDiff: () =>
-                    '@@ -1,3 +1,3 @@\n pub fn menu_dropdown_height(viewport_height: f32) -> f32 {\n-    viewport_height - 40.0\n+    viewport_height - 48.0\n }\n',
+            it('accepts a reduced set on a pull request only, so a green push run always proves the complete set', () => {
+                for (const files of [['app/app.vue'], ['desktop/src/main.rs'], ['unknown-folder/new-file.txt']]) {
+                    const reduced = makeNeeds(files, 'pull_request', mergeGate);
+                    expect(reduced.changed_areas.outputs.complete_set).toBe('false');
+                    expect(() => requireWorkflowGates(reduced, 'pull_request')).not.toThrow();
+                    for (const event of ['push', 'workflow_dispatch', 'schedule', 'merge_group', '']) {
+                        expect(() => requireWorkflowGates(reduced, event), event).toThrow();
+                    }
+                    expect(() => requireWorkflowGates(reduced, 'push')).toThrow('Only a pull request under desktop-focus');
+                }
             });
-            expect(unrelatedUiEdit.desktop_scope).toBe('neutral');
-            expect(unrelatedUiEdit.desktop_windows_exe).toBe(false);
 
-            // 2. #2793 shape: diff hunk itself adds or modifies a runtime cfg!(...) branch -> escalates to full 3-OS.
-            const runtimeCfgHunk = classifyChangedFiles(['desktop/src/viewport/scan.rs'], {
-                ...RUST_PR,
-                desktopFocus: true,
-                event: 'pull_request',
-                readFile: readFixture,
-                readFileDiff: () =>
-                    '@@ -10,4 +10,7 @@\n+    let expected_notch: f32 = if cfg!(target_os = "linux") {\n+        120.0\n+    } else if cfg!(windows) {\n+        120.0\n+    } else { 1.0 };\n',
+            it('rejects a selection whose declared size does not match its jobs', () => {
+                const undeclared = makeNeeds(['app/app.vue'], 'pull_request', mergeGate);
+                undeclared.changed_areas.outputs.complete_set = undefined;
+                expect(() => requireWorkflowGates(undeclared, 'pull_request')).toThrow('Invalid changed-area job selection');
+
+                const mislabelled = makeNeeds(['app/app.vue'], 'pull_request', { ...mergeGate, prLabels: [FULL_CI_LABEL] });
+                expect(() => requireWorkflowGates(mislabelled, 'pull_request')).not.toThrow();
+                mislabelled.changed_areas.outputs.complete_set = 'false';
+                expect(() => requireWorkflowGates(mislabelled, 'pull_request')).toThrow('Incomplete changed-area job selection');
             });
-            expect(runtimeCfgHunk.desktop_scope).toBe('full');
-            expect(runtimeCfgHunk.desktop_windows_exe).toBe(true);
 
-            // 3. Compile-time #[cfg(...)] file: escalates whole-file whether the hunk edits #[cfg(...)] directly or elsewhere in the file,
-            //    and removing a #[cfg(...)] block from a previously platform-gated file also escalates via the diff hunk.
-            const compileCfgDirectHunk = classifyChangedFiles(['desktop/src/ui/mod.rs'], {
-                ...RUST_PR,
-                desktopFocus: true,
-                event: 'pull_request',
-                readFile: readFixture,
-                readFileDiff: () =>
-                    '@@ -2,2 +2,2 @@\n #[cfg(target_os = "macos")]\n-pub fn mac_titlebar() {}\n+pub fn mac_titlebar() { /* updated */ }\n',
+            it('compiles for Windows and tests on Linux before merge, and runs every desktop platform after it', () => {
+                expect(expandDesktopNativeMatrix(true, false).map(({ label }) => label)).toEqual([
+                    'Desktop Native Tests (x86_64-unknown-linux-gnu)',
+                    'Desktop Native Clippy & Fmt (x86_64-unknown-linux-gnu)',
+                    'Desktop Native Check (x86_64-pc-windows-msvc)',
+                ]);
+                const complete = expandDesktopNativeMatrix(true, true);
+                expect(complete).toHaveLength(4);
+                expect(complete).toEqual(
+                    expect.arrayContaining([
+                        expect.objectContaining({ target: 'aarch64-apple-darwin', mode: 'full' }),
+                        expect.objectContaining({ target: 'x86_64-pc-windows-msvc', mode: 'full' }),
+                        expect.objectContaining({ target: 'x86_64-unknown-linux-gnu', mode: 'tests' }),
+                        expect.objectContaining({ target: 'x86_64-unknown-linux-gnu', mode: 'clippy' }),
+                    ]),
+                );
+                expect(expandDesktopNativeMatrix(false, true)).toEqual([]);
+                expect(jobs.desktop_native_windows_exe?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
             });
-            expect(compileCfgDirectHunk.desktop_scope).toBe('full');
-            expect(compileCfgDirectHunk.desktop_windows_exe).toBe(true);
 
-            const compileCfgOtherHunk = classifyChangedFiles(['desktop/src/ui/mod.rs'], {
-                ...RUST_PR,
-                desktopFocus: true,
-                event: 'pull_request',
-                readFile: readFixture,
-                readFileDiff: () => '@@ -1,1 +1,1 @@\n-pub fn shared_helper() -> i32 { 0 }\n+pub fn shared_helper() -> i32 { 1 }\n',
+            it('gives no job the right to cancel a run, so a slow failure on main ends as a failure', () => {
+                expect(Object.values(jobs).some((job) => job.permissions?.actions === 'write')).toBe(false);
             });
-            expect(compileCfgOtherHunk.desktop_scope).toBe('full');
-
-            const removedCompileCfg = classifyChangedFiles(['desktop/src/removed_cfg.rs'], {
-                ...RUST_PR,
-                desktopFocus: true,
-                event: 'pull_request',
-                readFile: readFixture,
-                readFileDiff: () => '@@ -1,3 +1,1 @@\n-#[cfg(windows)]\n-pub fn win_only() {}\n+pub fn now_portable() -> i32 { 42 }\n',
-            });
-            expect(removedCompileCfg.desktop_scope).toBe('full');
-
-            // 4. Edit inside a helper only called from a runtime cfg!(target_os = "macos") branch:
-            //    stays neutral on purpose (both branches still type-check on Linux clippy + Windows check;
-            //    runtime behavioral regressions on macOS are accepted D45 risk caught at the 2-hourly and pre-Nightly breakpoints).
-            const helperUnderRuntimeCfg = classifyChangedFiles(['desktop/src/ui/menu_bar.rs'], {
-                ...RUST_PR,
-                desktopFocus: true,
-                event: 'pull_request',
-                readFile: readFixture,
-                readFileDiff: () =>
-                    '@@ -4,3 +4,3 @@\n pub fn macos_only_helper(base: f32) -> f32 {\n-    base + 2.0\n+    base + 4.0\n }\n',
-            });
-            expect(helperUnderRuntimeCfg.desktop_scope).toBe('neutral');
-            expect(helperUnderRuntimeCfg.desktop_windows_exe).toBe(false);
-
-            // 5. Fail-open: when diff is unavailable (returns null or readFileDiff omitted), runtime cfg!(...) escalates to full.
-            for (const readFileDiff of [undefined, () => null]) {
-                const unavailableDiff = classifyChangedFiles(['desktop/src/ui/menu_bar.rs'], {
-                    ...RUST_PR,
-                    desktopFocus: true,
-                    event: 'pull_request',
-                    readFile: readFixture,
-                    readFileDiff,
-                });
-                expect(unavailableDiff.desktop_scope).toBe('full');
-                expect(unavailableDiff.desktop_windows_exe).toBe(true);
-            }
         });
 
         it('runs single-pass gates_ok on non-draft PRs and skips changed_areas and gates_ok on drafts', () => {
@@ -2151,7 +1897,10 @@ describe('changed-area classifier', () => {
             expect(ciWorkflow.concurrency.group).not.toContain("github.event_name == 'pull_request' && github.ref || github.run_id");
             expect(ciWorkflow.concurrency['cancel-in-progress']).toBe("${{ github.event_name == 'pull_request' }}");
             expect(jobs.publication_policy?.name).toBe('Publication Policy');
-            expect(gate.name).toBe('gates_ok');
+            // GitHub counts a skipped required check as passed, so a draft must not publish the required name.
+            expect(gate.name).toBe(
+                "${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'gates_ok (draft, not run)' || 'gates_ok' }}",
+            );
             expect(jobs.changed_areas?.if?.replace(/\s+/gu, ' ').trim()).toBe(
                 "${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}",
             );
@@ -2159,25 +1908,56 @@ describe('changed-area classifier', () => {
                 "${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}",
             );
             const nightly = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci-nightly.yml'), 'utf8')) as {
-                jobs: Record<string, { needs?: string[] }>;
+                jobs: Record<string, { needs?: string | string[]; steps?: { run?: string; with?: Record<string, string> }[] }>;
             };
-            expect(nightly.jobs.nightly_android_build).toBeDefined();
-            expect(nightly.jobs.nightly_android_e2e?.needs).toContain('nightly_android_build');
+            // The macOS build consumes the shared WASM build; a cold build inside it passed its time limit.
+            const macosBuild = nightly.jobs.electron_e2e_macos_build;
+            expect(macosBuild?.needs).toBe('nightly_browser_wasm');
+            expect(macosBuild?.steps?.filter((step) => step.with?.wasm !== undefined)).toEqual([]);
+            expect(macosBuild?.steps?.some((step) => step.run?.includes('run-wasm-transfer.mjs restore browser'))).toBe(true);
+            expect(nightly.jobs.nightly_browser_wasm?.steps?.find((step) => step.with?.wasm === 'true')?.with).toMatchObject({
+                'scan-simd-oracle': 'true',
+            });
+            expect(nightly.jobs.report?.needs).toContain('nightly_browser_wasm');
             expect(nightly.jobs.nightly_desktop_native_release).toBeDefined();
-            expect(nightly.jobs.report?.needs).toEqual(
-                expect.arrayContaining(['nightly_android_build', 'nightly_android_e2e', 'nightly_desktop_native_release']),
-            );
+            expect(nightly.jobs.report?.needs).toContain('nightly_desktop_native_release');
+            // Android runs once a day, in the daily full ci.yml run.
+            expect(Object.keys(nightly.jobs).filter((jobId) => jobId.includes('android'))).toEqual([]);
+            expect(jobs.android_build).toBeDefined();
+            expect(jobs.android_e2e).toBeDefined();
             const needs = makeNeeds([OPTIMIZE_PREVIEW]);
             needs.changed_areas.result = 'cancelled';
             expect(() => requireWorkflowGates(needs, 'pull_request')).toThrow('changed_areas: cancelled');
             expect(() => requireWorkflowGates(needs, 'push')).toThrow('changed_areas: cancelled');
         });
 
+        it('leaves nightly desktop Clippy and tests to the daily full CI run where that covers the target', () => {
+            const nightly = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci-nightly.yml'), 'utf8')) as {
+                jobs: {
+                    nightly_desktop_native_release: {
+                        steps: { name?: string; if?: string }[];
+                        strategy: { matrix: { include: { target: string; check?: boolean }[] } };
+                    };
+                };
+            };
+            const { steps, strategy } = nightly.jobs.nightly_desktop_native_release;
+            expect(strategy.matrix.include).toHaveLength(5);
+            expect(strategy.matrix.include.filter(({ check }) => check).map(({ target }) => target)).toEqual([
+                'aarch64-unknown-linux-gnu',
+                'aarch64-pc-windows-msvc',
+            ]);
+            for (const name of ['Clippy', 'Tests']) {
+                expect(steps.find((step) => step.name === name)?.if, name).toBe('${{ matrix.check == true }}');
+            }
+            expect(steps.find((step) => step.name === 'Release build')).toBeDefined();
+            expect(steps.find((step) => step.name === 'Release build')?.if).toBeUndefined();
+        });
+
         it.each(['skipped', 'cancelled', 'failure', 'missing'])(
             'rejects a selected unit_app, Electron, or catastrophe job with result %s',
             (result) => {
                 for (const [job, needs] of [
-                    ['unit_app', makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false)],
+                    ['unit_app', makeNeeds([OPTIMIZE_PREVIEW])],
                     ['electron_e2e', makeNeeds([OPTIMIZE_PREVIEW])],
                     ['scan_cleanup_catastrophe', makeNeeds(['native/Cargo.toml'])],
                 ] as const) {
@@ -2197,7 +1977,7 @@ describe('changed-area classifier', () => {
             expect(buildWasm.outputs).toMatchObject({ sha256: '${{ steps.pack.outputs.sha256 }}' });
             expect(buildWasm.steps.find(({ id }) => id === 'pack')?.run).toContain('sha256sum browser-wasm.tar');
             expect(buildWasm.steps.some(({ uses }) => uses?.startsWith('actions/attest-build-provenance@'))).toBe(false);
-            for (const jobName of ['unit_app', 'unit'] as const) {
+            for (const jobName of ['unit_wasm'] as const) {
                 const restoreStep = jobs[jobName]!.steps.find(({ name }) => name === 'Verify and restore browser WASM')!;
                 expect(restoreStep.env, jobName).toMatchObject({
                     EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.build_wasm.outputs.attempt }}',
@@ -2234,13 +2014,13 @@ describe('changed-area classifier', () => {
             expect(jobs.changed_areas?.outputs?.reused_baseline_commit).toBe('${{ steps.classify.outputs.reused_baseline_commit }}');
             expect(jobs.changed_areas?.outputs?.wasm_cache_hit).toBe('${{ steps.classify.outputs.wasm_cache_hit }}');
 
-            for (const jobName of ['unit_app', 'unit', 'strict_build', 'browser_integration_esbuild', 'browser_integration'] as const) {
+            for (const jobName of ['unit_wasm', 'strict_build', 'browser_integration_esbuild', 'browser_integration'] as const) {
                 const condition = jobs[jobName]?.if ?? '';
                 expect(condition, jobName).toContain("needs.build_wasm.result == 'skipped'");
                 expect(condition, jobName).toContain("needs.changed_areas.outputs.wasm_cache_hit == 'true'");
             }
             expect(jobs.windows_atomic_pdf_replacement?.if ?? '').not.toContain('needs.build_wasm');
-            for (const jobName of ['native_pdf_integration', 'scan_cleanup_oracles', 'electron_e2e'] as const) {
+            for (const jobName of ['scan_cleanup_oracles', 'electron_e2e'] as const) {
                 const condition = jobs[jobName]?.if ?? '';
                 expect(condition, jobName).toContain('!cancelled()');
                 expect(condition, jobName).toContain("needs.changed_areas.result == 'success'");
@@ -2275,18 +2055,12 @@ describe('changed-area classifier', () => {
             expect(reverifyStep.run).toContain('--verify-reused-baseline');
             expect(reverifyStep.run).toContain('--wasm-attempt "$REUSED_WASM_ATTEMPT"');
             const writeReceiptStep = gate.steps.find(({ name }) => name === 'Write exact-head CI receipt')!;
-            expect(writeReceiptStep.env).toMatchObject({
-                RUST_SHARDS_JSON: "${{ needs.rust.result == 'success' && needs.changed_areas.outputs.rust_shards || '[]' }}",
-            });
             expect(writeReceiptStep.run).toContain('scripts/ci/exact-head-receipt.mjs --write');
             expect(writeReceiptStep.run).toContain('--lanes-json "$lanes_json"');
             expect(writeReceiptStep.run).toContain('--browser-specs-json "$BROWSER_SPECS_JSON"');
-            expect(writeReceiptStep.run).toContain('--rust-shards-json "$RUST_SHARDS_JSON"');
-            expect(jobs.changed_areas?.outputs?.rust_proved_shards).toBe('${{ steps.classify.outputs.rust_proved_shards }}');
             const classifyStep = jobs.changed_areas!.steps.find(({ id }) => id === 'classify')!;
-            expect(classifyStep.run).toContain('push-diff-base.sh --proof-file "$proof_file"');
-            expect(classifyStep.run).toContain('exact-head-receipt.mjs --read-rust-proof');
-            expect(classifyStep.run).toContain('--proved-rust=$proved_rust_json');
+            expect(classifyStep.run).toContain('scripts/ci/push-diff-base.sh');
+            expect(jobs.changed_areas?.outputs?.complete_set).toBe('${{ steps.classify.outputs.complete_set }}');
             const uploadReceiptStep = gate.steps.find(({ name }) => name === 'Upload exact-head CI receipt')!;
             expect(uploadReceiptStep.with).toMatchObject({
                 name: 'ci-exact-head-receipt-attempt-${{ github.run_attempt }}',
@@ -2310,7 +2084,7 @@ describe('changed-area classifier', () => {
                     outputs: {
                         selected: JSON.stringify(selection.selected),
                         docs_only: JSON.stringify(selection.docsOnly),
-                        verified_tree: JSON.stringify(selection.verifiedTree),
+                        complete_set: 'true',
                         wasm_cache_hit: 'false',
                         native_cache_hit: 'false',
                         lanes: JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes)),
@@ -2321,7 +2095,6 @@ describe('changed-area classifier', () => {
                         browser_nuxt_shards: JSON.stringify(splitBrowser.nuxt),
                         rust_crates: JSON.stringify(selection.rust_crates),
                         rust_shards: JSON.stringify(selection.rust_shards),
-                        rust_proved_shards: JSON.stringify(selection.rust_proved_shards),
                         rust_catastrophe: JSON.stringify(selection.rust_catastrophe),
                         unit_app_shards: JSON.stringify(expandUnitAppShardMatrix(selection.selected.includes('unit_app'))),
                         reused_baseline_run_id: reusedBaseline.runId,
@@ -2334,11 +2107,11 @@ describe('changed-area classifier', () => {
             expect(() => requireWorkflowGates(reusedNeeds, 'pull_request')).not.toThrow();
 
             // PR WASM cache hit bypasses build_wasm cleanly even when windows_atomic_pdf_replacement is selected.
-            const wasmCacheHitNeeds = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, null, true);
+            const wasmCacheHitNeeds = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', { wasmCacheHit: true });
             expect(JSON.parse(wasmCacheHitNeeds.changed_areas.outputs.selected!)).not.toContain('build_wasm');
             expect(() => requireWorkflowGates(wasmCacheHitNeeds, 'pull_request')).not.toThrow();
             expect(() => requireWorkflowGates(wasmCacheHitNeeds, 'push')).toThrow('Incomplete changed-area job selection');
-            const electronWasmCacheHitNeeds = makeNeeds(['electron/main.ts'], 'pull_request', false, null, true);
+            const electronWasmCacheHitNeeds = makeNeeds(['electron/main.ts'], 'pull_request', { wasmCacheHit: true });
             expect(JSON.parse(electronWasmCacheHitNeeds.changed_areas.outputs.selected!)).toContain('windows_atomic_pdf_replacement');
             expect(JSON.parse(electronWasmCacheHitNeeds.changed_areas.outputs.selected!)).not.toContain('build_wasm');
             expect(() => requireWorkflowGates(electronWasmCacheHitNeeds, 'pull_request')).not.toThrow();
@@ -2406,7 +2179,7 @@ describe('changed-area classifier', () => {
                 value: '[{"shard":1,"projects":["unit-core","unit-app","unit-policy"]},{"shard":1,"projects":["unit-core","unit-app","unit-policy"]}]',
             },
         ])('rejects invalid workflow output $key=$value', ({ key, value }) => {
-            const needs = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false);
+            const needs = makeNeeds([OPTIMIZE_PREVIEW]);
             needs.changed_areas.outputs[key] = value;
             expect(() => requireWorkflowGates(needs, 'pull_request')).toThrow();
         });
@@ -2417,102 +2190,13 @@ describe('changed-area classifier', () => {
             expect(() => requireWorkflowGates(docsNeeds, 'pull_request')).toThrow('Invalid unit_app selection matrix');
         });
 
-        it('validates verified-tree Rust proof subsets and rejects inconsistent rust_shards or rust_proved_shards', () => {
-            const fullShards = expandRustShardMatrix(true, []);
-            const scanCleanupShards = expandRustShardMatrix(true, ['evb-scan-cleanup']);
-            const pdfPageOpsShards = expandRustShardMatrix(true, ['evb-pdf-page-ops']);
-
-            // Full closure proof skips both rust and scan_cleanup_catastrophe on verified-tree push.
-            const fullProved = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'push', true, {
-                rustShards: scanCleanupShards,
-                catastrophe: true,
-            });
-            expect(JSON.parse(fullProved.changed_areas.outputs.selected!)).toEqual(['publication_policy', 'build_wasm']);
-            expect(() => requireWorkflowGates(fullProved, 'push')).not.toThrow();
-
-            const fullShardsNoCatastrophe = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'push', true, {
-                rustShards: scanCleanupShards,
-                catastrophe: false,
-            });
-            expect(JSON.parse(fullShardsNoCatastrophe.changed_areas.outputs.selected!)).toEqual([
-                'publication_policy',
-                'build_wasm',
-                'scan_cleanup_catastrophe',
-            ]);
-            expect(() => requireWorkflowGates(fullShardsNoCatastrophe, 'push')).not.toThrow();
-
-            const partialWithCatastrophe = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'push', true, {
-                rustShards: scanCleanupShards.filter((s) => s.shard === 'scan-cleanup-lib'),
-                catastrophe: true,
-            });
-            expect(JSON.parse(partialWithCatastrophe.changed_areas.outputs.selected!)).toEqual([
-                'publication_policy',
-                'build_wasm',
-                'rust',
-            ]);
-            expect(() => requireWorkflowGates(partialWithCatastrophe, 'push')).not.toThrow();
-
-            // pdf-page-ops closure does not include evb-scan-cleanup, so catastrophe is not required.
-            const pdfPageOpsProved = makeNeeds(['native/pdf-page-ops/src/lib.rs'], 'push', true, {
-                rustShards: pdfPageOpsShards,
-                catastrophe: false,
-            });
-            expect(JSON.parse(pdfPageOpsProved.changed_areas.outputs.selected!)).toEqual(['publication_policy', 'build_wasm']);
-            expect(() => requireWorkflowGates(pdfPageOpsProved, 'push')).not.toThrow();
-
-            // Rejects missing remaining shard in rust_shards.
-            const missingShard = structuredClone(partialWithCatastrophe);
-            missingShard.changed_areas.outputs.rust_shards = JSON.stringify([fullShards.find((s) => s.shard === 'pdf-page-ops')]);
-            expect(() => requireWorkflowGates(missingShard, 'push')).toThrow('Invalid rust selection matrix');
-
-            // Rejects non-empty rust_shards when rust is unselected.
-            const extraShard = structuredClone(fullProved);
-            extraShard.changed_areas.outputs.rust_shards = JSON.stringify([fullShards[0]]);
-            expect(() => requireWorkflowGates(extraShard, 'push')).toThrow('Invalid rust selection matrix');
-
-            // Rejects partial rust_proved_shards when rust is unselected.
-            const incompleteProved = structuredClone(fullProved);
-            incompleteProved.changed_areas.outputs.rust_proved_shards = JSON.stringify(['scan-cleanup-lib']);
-            expect(() => requireWorkflowGates(incompleteProved, 'push')).toThrow('Invalid rust selection matrix');
-
-            // Rejects unknown or duplicate rust_proved_shards names.
-            const unknownProved = structuredClone(partialWithCatastrophe);
-            unknownProved.changed_areas.outputs.rust_proved_shards = JSON.stringify(['scan-cleanup-lib', 'bogus-shard']);
-            expect(() => requireWorkflowGates(unknownProved, 'push')).toThrow('Invalid rust selection matrix');
-
-            const duplicateProved = structuredClone(partialWithCatastrophe);
-            duplicateProved.changed_areas.outputs.rust_proved_shards = JSON.stringify(['scan-cleanup-lib', 'scan-cleanup-lib']);
-            expect(() => requireWorkflowGates(duplicateProved, 'push')).toThrow('Invalid rust selection matrix');
-
-            // Rejects non-empty rust_proved_shards on non-verified-tree PR runs.
-            const prWithProved = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'pull_request', false);
-            prWithProved.changed_areas.outputs.rust_proved_shards = JSON.stringify(['scan-cleanup-lib']);
-            expect(() => requireWorkflowGates(prWithProved, 'pull_request')).toThrow('Invalid rust selection matrix');
-
-            // Rejects extra non-verified-tree jobs (e.g. lint) on verified tree.
-            const extraJob = structuredClone(fullProved);
-            extraJob.changed_areas.outputs.selected = JSON.stringify(['publication_policy', 'lint', 'build_wasm']);
-            extraJob.lint = { result: 'success' };
-            expect(() => requireWorkflowGates(extraJob, 'push')).toThrow('Incomplete changed-area job selection');
-
-            // Rejects rust_catastrophe=true when scan_cleanup_catastrophe is omitted from selected on a verified tree.
-            const missingCatastrophe = structuredClone(fullProved);
-            missingCatastrophe.changed_areas.outputs.rust_catastrophe = 'true';
-            expect(() => requireWorkflowGates(missingCatastrophe, 'push')).toThrow('Incomplete changed-area job selection');
-
-            // Rejects non-boolean rust_catastrophe on a verified tree.
-            const invalidCatastrophe = structuredClone(fullProved);
-            invalidCatastrophe.changed_areas.outputs.rust_catastrophe = '';
-            expect(() => requireWorkflowGates(invalidCatastrophe, 'push')).toThrow('Incomplete changed-area job selection');
-        });
-
         it('passes the presentation selection from GITHUB_OUTPUT to the aggregate', () => {
             const root = mkdtempSync(join(tmpdir(), 'evb-changed-areas-output-'));
             try {
                 const outputFile = join(root, 'github-output');
                 const classified = spawnSync(process.execPath, [classifierPath, '--event=pull_request', `--file=${OPTIMIZE_PREVIEW}`], {
                     encoding: 'utf8',
-                    env: { ...process.env, GITHUB_OUTPUT: outputFile },
+                    env: { ...process.env, GITHUB_OUTPUT: outputFile, PR_LABELS_JSON: JSON.stringify([FULL_CI_LABEL]) },
                 });
                 expect(classified.status, classified.stderr).toBe(0);
                 expect(JSON.parse(classified.stdout)).toMatchObject({
@@ -2560,7 +2244,11 @@ describe('changed-area classifier', () => {
             writeFileSync(join(root, BROWSER_TEST), 'export const updated = true;\n');
             const head = await commitAllAsync(root, 'change real-app tests');
 
-            const classification = await runClassifierForRangeAsync(root, base, head, { event: 'pull_request', outputFile });
+            const classification = await runClassifierForRangeAsync(root, base, head, {
+                event: 'pull_request',
+                outputFile,
+                labels: [FULL_CI_LABEL],
+            });
 
             expect(classification.files).toEqual(expect.arrayContaining([removedElectronTest, removedBrowserTest]));
             const expectedSplitBrowser = expandSplitBrowserIntegrationShards(ALL_BROWSER_SPECS);
@@ -2569,7 +2257,7 @@ describe('changed-area classifier', () => {
                 'docs_only=false',
                 'desktop_only=false',
                 `desktop_focus=${JSON.stringify(lanesTable.CI_POLICY_MODE === 'desktop-focus')}`,
-                'verified_tree=false',
+                'complete_set=true',
                 'wasm_cache_hit=false',
                 `lanes=${JSON.stringify(expandElectronE2ELaneMatrix(['e2e-smoke']))}`,
                 'selected_lanes=["e2e-smoke"]',
@@ -2580,12 +2268,9 @@ describe('changed-area classifier', () => {
                 'packaged_smoke=false',
                 'rust_crates=[]',
                 'rust_shards=[]',
-                'rust_proved_shards=[]',
                 'rust_catastrophe=true',
                 'desktop_crates=[]',
-                'desktop_scope=none',
                 'desktop_matrix=[]',
-                'desktop_windows_exe=false',
                 `unit_app_shards=${JSON.stringify(expandUnitAppShardMatrix(true))}`,
                 'reused_baseline_run_id=',
                 'reused_baseline_attempt=',
@@ -2630,211 +2315,6 @@ describe('changed-area classifier', () => {
             );
             expect(classification.selected).toContain('scan_cleanup_oracles');
             expect(classification.selected).toContain('rust');
-            expect(classification.verifiedTree).toBe(false);
-        } finally {
-            await removeTemporaryDirectory(root);
-        }
-    });
-
-    it('runs only unproven affected Rust shards and catastrophe oracle on verified-tree pushes and blocks reuse on workspace changes', () => {
-        const fullShards = expandRustShardMatrix(true, []);
-        const scanCleanupClosure = ['evb-engine', 'evb-scan-cleanup', 'evb-scan-job'];
-        const scanCleanupShards = expandRustShardMatrix(true, scanCleanupClosure);
-        const pdfPageOpsClosure = ['evb-engine', 'evb-pdf-page-ops', 'evb-scan-job'];
-        const pdfPageOpsShards = expandRustShardMatrix(true, pdfPageOpsClosure);
-        const pdfSearchClosure = ['evb-engine', 'evb-pdf-search'];
-        const pdfSearchShards = expandRustShardMatrix(true, pdfSearchClosure);
-
-        // Proving the exact affected scan-cleanup closure + catastrophe skips both rust and scan_cleanup_catastrophe.
-        expect(
-            classifyChangedFiles(['native/scan-cleanup/src/lib.rs'], {
-                event: 'push',
-                desktopFocus: false,
-                verifiedTree: true,
-                provedRust: { rustShards: scanCleanupShards, catastrophe: true },
-            }),
-        ).toMatchObject({
-            selected: ['publication_policy', 'build_wasm'],
-            rust_crates: scanCleanupClosure,
-            rust_shards: [],
-            rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite', 'other'],
-            rust_catastrophe: false,
-            verifiedTree: true,
-        });
-
-        // Proving the closure without catastrophe skips rust and runs scan_cleanup_catastrophe.
-        expect(
-            classifyChangedFiles(['native/scan-cleanup/src/lib.rs'], {
-                event: 'push',
-                desktopFocus: false,
-                verifiedTree: true,
-                provedRust: { rustShards: scanCleanupShards, catastrophe: false },
-            }),
-        ).toMatchObject({
-            selected: ['publication_policy', 'build_wasm', 'scan_cleanup_catastrophe'],
-            rust_crates: scanCleanupClosure,
-            rust_shards: [],
-            rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite', 'other'],
-            rust_catastrophe: true,
-        });
-
-        // Partial scan-cleanup PR proof (missing `other` for evb-engine/evb-scan-job) runs only the missing shard.
-        expect(
-            classifyChangedFiles(['native/scan-cleanup/src/lib.rs'], {
-                event: 'push',
-                desktopFocus: false,
-                verifiedTree: true,
-                provedRust: { rustShards: scanCleanupShards.filter((s) => s.shard !== 'other'), catastrophe: true },
-            }),
-        ).toMatchObject({
-            selected: ['publication_policy', 'build_wasm', 'rust'],
-            rust_crates: scanCleanupClosure,
-            rust_shards: scanCleanupShards.filter((s) => s.shard === 'other'),
-            rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite'],
-            rust_catastrophe: false,
-        });
-
-        // Scoped pdf-page-ops closure proof skips both rust and catastrophe (evb-scan-cleanup is unaffected).
-        expect(
-            classifyChangedFiles(['native/pdf-page-ops/src/lib.rs'], {
-                event: 'push',
-                desktopFocus: false,
-                verifiedTree: true,
-                provedRust: { rustShards: pdfPageOpsShards, catastrophe: false },
-            }),
-        ).toMatchObject({
-            selected: ['publication_policy', 'build_wasm'],
-            rust_crates: pdfPageOpsClosure,
-            rust_shards: [],
-            rust_proved_shards: ['pdf-page-ops', 'other'],
-            rust_catastrophe: false,
-        });
-
-        // Proving the exact pdf-search closure skips rust and catastrophe; a mismatched shard reruns the closure.
-        expect(
-            classifyChangedFiles(['native/pdf-search/src/lib.rs'], {
-                event: 'push',
-                desktopFocus: false,
-                verifiedTree: true,
-                provedRust: { rustShards: pdfSearchShards, catastrophe: false },
-            }),
-        ).toMatchObject({
-            selected: ['publication_policy', 'build_wasm'],
-            rust_crates: pdfSearchClosure,
-            rust_shards: [],
-            rust_proved_shards: ['other'],
-            rust_catastrophe: false,
-        });
-
-        // A shard without workspace_checks: true does not satisfy required `other`.
-        expect(
-            classifyChangedFiles(['native/pdf-search/src/lib.rs'], {
-                event: 'push',
-                desktopFocus: false,
-                verifiedTree: true,
-                provedRust: {
-                    rustShards: pdfSearchShards.map((s) => (s.shard === 'other' ? { ...s, workspace_checks: false } : s)),
-                    catastrophe: false,
-                },
-            }),
-        ).toMatchObject({
-            selected: ['publication_policy', 'build_wasm', 'rust'],
-            rust_crates: pdfSearchClosure,
-            rust_shards: pdfSearchShards,
-            rust_proved_shards: [],
-            rust_catastrophe: false,
-        });
-
-        // Workspace/dependency files block BOTH Rust shard reuse and catastrophe reuse so main caches stay warm.
-        for (const workspaceFile of [
-            'native/Cargo.lock',
-            'native/Cargo.toml',
-            'rust-toolchain.toml',
-            'native/.config/nextest.toml',
-            'native/.cargo/config.toml',
-        ]) {
-            expect(
-                classifyChangedFiles(['native/scan-cleanup/src/lib.rs', workspaceFile], {
-                    event: 'push',
-                    desktopFocus: false,
-                    verifiedTree: true,
-                    provedRust: { rustShards: fullShards, catastrophe: true },
-                }),
-                workspaceFile,
-            ).toMatchObject({
-                selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
-                rust_crates: [],
-                rust_shards: fullShards,
-                rust_proved_shards: [],
-                rust_catastrophe: true,
-            });
-        }
-
-        // CLI --proved-rust integration on verified-tree push (temp repo without Cargo.toml fails closed to full matrix)
-        // and malformed JSON fail-closed fallback.
-        const root = createTempRepository();
-        try {
-            writeFileSync(join(root, 'README.md'), '# Fixture\n');
-            commitAll(root, 'add repository fixture');
-            const rustFile = 'native/scan-cleanup/src/lib.rs';
-            mkdirSync(resolve(root, rustFile, '..'), { recursive: true });
-            writeFileSync(join(root, rustFile), 'pub const CLEANUP: bool = true;\n');
-            const head = commitAll(root, 'change scan-cleanup');
-
-            expect(
-                runClassifierForRange(root, head, head, {
-                    event: 'push',
-                    provedRustJson: JSON.stringify({ rustShards: scanCleanupShards.filter((s) => s.shard !== 'other'), catastrophe: true }),
-                }),
-            ).toMatchObject({
-                selected: ['publication_policy', 'rust'],
-                rust_crates: [],
-                rust_shards: fullShards.filter((s) => s.shard === 'pdf-page-ops' || s.shard === 'other'),
-                rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite'],
-                rust_catastrophe: false,
-                verifiedTree: true,
-            });
-
-            expect(
-                runClassifierForRange(root, head, head, {
-                    event: 'push',
-                    provedRustJson: '{not-json',
-                }),
-            ).toMatchObject({
-                selected: ['publication_policy', 'rust', 'scan_cleanup_catastrophe'],
-                rust_crates: [],
-                rust_shards: fullShards,
-                rust_proved_shards: [],
-                rust_catastrophe: true,
-                verifiedTree: true,
-            });
-        } finally {
-            removeTemporaryDirectorySync(root);
-        }
-    });
-
-    it.concurrent('falls back to the full Rust suite for a verified merge when Cargo metadata is unavailable', async () => {
-        const root = await createTempRepositoryAsync();
-        try {
-            writeFileSync(join(root, 'README.md'), '# Fixture\n');
-            await commitAllAsync(root, 'add repository fixture');
-            const rustFile = 'native/pdf-search/src/lib.rs';
-            mkdirSync(resolve(root, rustFile, '..'), { recursive: true });
-            writeFileSync(join(root, rustFile), 'pub const SEARCH: bool = true;\n');
-            const head = await commitAllAsync(root, 'change a Rust leaf');
-
-            expect(await runClassifierForRangeAsync(root, head, head, { event: 'push' })).toMatchObject({
-                selected: ['publication_policy', 'rust', 'scan_cleanup_catastrophe'],
-                verifiedTree: true,
-                rust_crates: [],
-                rust_catastrophe: true,
-            });
-            expect(await runClassifierForRangeAsync(root, head, head, { event: 'push', ref: 'refs/heads/main' })).toMatchObject({
-                selected: ['publication_policy', 'rust', 'scan_cleanup_catastrophe'],
-                verifiedTree: true,
-                rust_crates: [],
-                rust_catastrophe: true,
-            });
         } finally {
             await removeTemporaryDirectory(root);
         }
@@ -2869,560 +2349,20 @@ describe('changed-area classifier', () => {
             }
         });
 
-        it('reuses a verified synthetic-merge main tree via exact-head-receipt.mjs and fails closed on mismatch or merge-rename coverage gaps', () => {
+        it.skipIf(process.platform === 'win32')('diffs from the newest ancestor whose own push run is green', () => {
             const root = createTempRepository();
             const fakeBin = join(root, '.fake-bin');
-            const writeReceiptZip = (zipPath: string, content: string) => {
-                const stageDir = mkdtempSync(join(root, '.zip-stage-'));
-                try {
-                    const entryPath = join(stageDir, 'ci-exact-head-receipt.json');
-                    writeFileSync(entryPath, content, 'utf8');
-                    rmSync(zipPath, { force: true });
-                    execFileSync('zip', ['-q', '-j', zipPath, entryPath]);
-                } finally {
-                    removeTemporaryDirectorySync(stageDir);
-                }
-            };
             try {
-                mkdirSync(fakeBin, { recursive: true });
-                mkdirSync(join(root, 'docs'), { recursive: true });
-                writeFileSync(join(root, 'docs/base.md'), '# Base\n', 'utf8');
-                const commonBase = commitAll(root, 'common base');
-
-                runGit(root, ['checkout', '-b', 'pr-branch']);
-                writeFileSync(join(root, 'docs/pr.md'), '# PR docs change\n', 'utf8');
-                const prHead = commitAll(root, 'pr docs commit');
-
-                runGit(root, ['checkout', '-']);
-                writeFileSync(join(root, 'docs/main.md'), '# Main moved forward\n', 'utf8');
-                const beforeSha = commitAll(root, 'main docs advance');
-
-                runGit(root, ['merge', '--no-ff', prHead, '-m', 'Merge docs PR']);
-                const headSha = runGit(root, ['rev-parse', 'HEAD']);
-                const headTreeSha = runGit(root, ['rev-parse', 'HEAD^{tree}']);
-                const prTreeSha = runGit(root, ['rev-parse', `${prHead}^{tree}`]);
-                expect(headTreeSha).not.toBe(prTreeSha);
-                expect(commonBase).not.toBe(beforeSha);
-
-                const zipPath = join(fakeBin, 'receipt.zip');
-                const ghStubPath = join(fakeBin, 'gh');
-                const writeGhStub = (currentBefore: string, currentHead: string, currentPrHead: string) => {
-                    writeFileSync(
-                        ghStubPath,
-                        `#!/usr/bin/env bash
-set -euo pipefail
-args="$*"
-if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"event=push"* ]]; then
-  echo "${currentBefore}"
-  exit 0
-fi
-if [[ "$args" == *"commits/${currentHead}/pulls"* ]]; then
-  echo "1"
-  exit 0
-fi
-if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"head_sha=${currentPrHead}"* ]]; then
-  echo "pull_request 77001 1"
-  exit 0
-fi
-if [[ "$args" == *"actions/runs/77001/attempts/1/jobs"* && "$args" == *"--jq"* ]]; then
-  echo "2"
-  exit 0
-fi
-if [[ "$args" == *"actions/runs/77001/attempts/1/jobs"* ]]; then
-  echo '{"jobs":[{"name":"Changed Area Detection (base:main)","conclusion":"success"},{"name":"gates_ok","conclusion":"success"}]}'
-  exit 0
-fi
-if [[ "$args" == *"actions/runs/77001/artifacts"* ]]; then
-  echo '{"artifacts":[{"id":9001,"name":"ci-exact-head-receipt-attempt-1","expired":false,"workflow_run":{"id":77001}}]}'
-  exit 0
-fi
-if [[ "$args" == *"actions/runs/77001"* ]]; then
-  echo '{"id":77001,"run_attempt":1,"status":"completed","conclusion":"success","event":"pull_request","head_sha":"${currentPrHead}","repository":{"id":55},"head_repository":{"id":55}}'
-  exit 0
-fi
-if [[ "$args" == *"actions/artifacts/9001/zip"* ]]; then
-  cat "${zipPath}"
-  exit 0
-fi
-exit 1
-`,
-                        'utf8',
-                    );
-                    chmodSync(ghStubPath, 0o755);
-                };
-                writeGhStub(beforeSha, headSha, prHead);
-
-                const receiptBase = {
-                    schemaVersion: 1,
-                    repository: 'evb0110/evb-viewer',
-                    workflow: 'ci.yml',
-                    event: 'pull_request',
-                    baseRef: 'main',
-                    baseSha: beforeSha,
-                    prHeadSha: prHead,
-                    testedCommitSha: 'f'.repeat(40),
-                    testedTreeSha: headTreeSha,
-                    runId: '77001',
-                    runAttempt: '1',
-                    gateMode: 'gates_ok',
-                    nodeVersion: '26.13.0',
-                    selectedJobs: ['publication_policy', 'lint'],
-                    passedJobs: ['publication_policy', 'lint'],
-                    lanes: [],
-                    browserSpecs: [],
-                    wasmProducerRunId: '',
-                    wasmProducerAttempt: '',
-                    createdAt: '2026-12-08T12:00:00.000Z',
-                };
-                const runWithStub = (currentBefore = beforeSha, currentHead = headSha) =>
-                    spawnSync('bash', [pushDiffBasePath, currentBefore, currentHead, 'ci.yml'], {
-                        cwd: root,
-                        encoding: 'utf8',
-                        env: {
-                            ...process.env,
-                            GITHUB_REPOSITORY: 'evb0110/evb-viewer',
-                            GITHUB_REF_NAME: 'main',
-                            PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-                        },
-                    });
-
-                writeReceiptZip(zipPath, JSON.stringify(receiptBase));
-                const okResult = runWithStub();
-                expect(okResult.status, okResult.stderr).toBe(0);
-                expect(okResult.stdout.trim()).toBe(headSha);
-
-                // Fails closed to beforeSha when receipt is draft_gates instead of gates_ok.
-                writeReceiptZip(zipPath, JSON.stringify({ ...receiptBase, gateMode: 'draft_gates' }));
-                const draftResult = runWithStub();
-                expect(draftResult.status, draftResult.stderr).toBe(0);
-                expect(draftResult.stdout.trim()).toBe(beforeSha);
-
-                // Fails closed to beforeSha when testedTreeSha differs from merged head tree.
-                writeReceiptZip(zipPath, JSON.stringify({ ...receiptBase, testedTreeSha: prTreeSha }));
-                const mismatchResult = runWithStub();
-                expect(mismatchResult.status, mismatchResult.stderr).toBe(0);
-                expect(mismatchResult.stdout.trim()).toBe(beforeSha);
-
-                // Scoped single-browser-spec synthetic merge reuses the applicable PR gate when receipt covers that spec.
-                mkdirSync(dirname(join(root, OPTIMIZE_BROWSER_SPEC)), { recursive: true });
-                writeFileSync(join(root, OPTIMIZE_BROWSER_SPEC), 'export const v = 1;\n', 'utf8');
-                commitAll(root, 'add scoped browser spec');
-
-                runGit(root, ['checkout', '-b', 'pr-scoped-browser']);
-                writeFileSync(join(root, OPTIMIZE_BROWSER_SPEC), 'export const v = 2;\n', 'utf8');
-                const scopedPrHead = commitAll(root, 'update scoped browser spec');
-
-                runGit(root, ['checkout', '-']);
-                writeFileSync(join(root, 'docs/concurrent.md'), '# Concurrent main edit\n', 'utf8');
-                const scopedBeforeSha = commitAll(root, 'concurrent main docs edit');
-
-                runGit(root, ['merge', '--no-ff', scopedPrHead, '-m', 'Merge scoped browser PR']);
-                const scopedHeadSha = runGit(root, ['rev-parse', 'HEAD']);
-                const scopedHeadTreeSha = runGit(root, ['rev-parse', 'HEAD^{tree}']);
-                writeGhStub(scopedBeforeSha, scopedHeadSha, scopedPrHead);
-                writeReceiptZip(
-                    zipPath,
-                    JSON.stringify({
-                        ...receiptBase,
-                        baseSha: scopedBeforeSha,
-                        prHeadSha: scopedPrHead,
-                        testedTreeSha: scopedHeadTreeSha,
-                        selectedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm', 'browser_integration'],
-                        passedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm', 'browser_integration'],
-                        lanes: [],
-                        browserSpecs: [OPTIMIZE_BROWSER_SPEC],
-                        wasmProducerRunId: '77001',
-                        wasmProducerAttempt: '1',
-                    }),
-                );
-                const scopedResult = runWithStub(scopedBeforeSha, scopedHeadSha);
-                expect(scopedResult.status, scopedResult.stderr).toBe(0);
-                expect(scopedResult.stdout.trim()).toBe(scopedHeadSha);
-
-                // Real Git 3-way merge-rename: main moves an electron-only file into app/ while PR edits the old path.
-                // Synthetic and merged trees match, but PR omitted browser_integration which push diff requires.
-                const electronFile = 'electron/features/documents/main/sample.ts';
-                const movedAppFile = 'app/sample.ts';
-                mkdirSync(dirname(join(root, electronFile)), { recursive: true });
-                writeFileSync(join(root, electronFile), 'export const value = 1;\nexport const extra = 2;\n', 'utf8');
-                commitAll(root, 'add desktop-only sample');
-
-                runGit(root, ['checkout', '-b', 'pr-rename-edit']);
-                writeFileSync(join(root, electronFile), 'export const value = 1;\nexport const extra = 3;\n', 'utf8');
-                const renamePrHead = commitAll(root, 'edit desktop-only sample');
-
-                runGit(root, ['checkout', '-']);
-                mkdirSync(dirname(join(root, movedAppFile)), { recursive: true });
-                runGit(root, ['mv', electronFile, movedAppFile]);
-                const renameBeforeSha = commitAll(root, 'move sample into app');
-
-                runGit(root, ['merge', '--no-ff', renamePrHead, '-m', 'Merge rename PR']);
-                const renameHeadSha = runGit(root, ['rev-parse', 'HEAD']);
-                const renameHeadTreeSha = runGit(root, ['rev-parse', 'HEAD^{tree}']);
-                writeGhStub(renameBeforeSha, renameHeadSha, renamePrHead);
-                writeReceiptZip(
-                    zipPath,
-                    JSON.stringify({
-                        ...receiptBase,
-                        baseSha: renameBeforeSha,
-                        prHeadSha: renamePrHead,
-                        testedTreeSha: renameHeadTreeSha,
-                        selectedJobs: [
-                            'publication_policy',
-                            'lint',
-                            'typecheck',
-                            'unit_app',
-                            'unit',
-                            'build_wasm',
-                            'strict_build',
-                            'native_pdf_integration',
-                            'windows_atomic_pdf_replacement',
-                            'electron_e2e',
-                        ],
-                        passedJobs: [
-                            'publication_policy',
-                            'lint',
-                            'typecheck',
-                            'unit_app',
-                            'unit',
-                            'build_wasm',
-                            'strict_build',
-                            'native_pdf_integration',
-                            'windows_atomic_pdf_replacement',
-                            'electron_e2e',
-                        ],
-                        lanes: ALL_LANES,
-                        browserSpecs: [],
-                        wasmProducerRunId: '77001',
-                        wasmProducerAttempt: '1',
-                    }),
-                );
-                const renameResult = runWithStub(renameBeforeSha, renameHeadSha);
-                expect(renameResult.status, renameResult.stderr).toBe(0);
-                expect(renameResult.stdout.trim()).toBe(renameBeforeSha);
-            } finally {
-                removeTemporaryDirectorySync(root);
-            }
-        });
-
-        it('accepts single-parent squash merges via matching PR receipt, writes --proof-file on PR reuse, and falls back on mismatch or ambiguity', () => {
-            const root = createTempRepository();
-            const fakeBin = join(root, '.fake-bin');
-            const writeReceiptZip = (zipPath: string, content: string) => {
-                const stageDir = mkdtempSync(join(root, '.zip-stage-'));
-                try {
-                    const entryPath = join(stageDir, 'ci-exact-head-receipt.json');
-                    writeFileSync(entryPath, content, 'utf8');
-                    rmSync(zipPath, { force: true });
-                    execFileSync('zip', ['-q', '-j', zipPath, entryPath]);
-                } finally {
-                    removeTemporaryDirectorySync(stageDir);
-                }
-            };
-            try {
-                mkdirSync(fakeBin, { recursive: true });
-                mkdirSync(join(root, 'docs'), { recursive: true });
-                writeFileSync(join(root, 'docs/base.md'), '# Base\n', 'utf8');
-                const beforeSha = commitAll(root, 'base docs');
-
-                // Single-parent squash merge commit on main; PR head SHA does not exist locally.
-                writeFileSync(join(root, 'docs/squash.md'), '# Squash PR\n', 'utf8');
-                const squashHeadSha = commitAll(root, 'squash PR into main');
-                const squashHeadTreeSha = runGit(root, ['rev-parse', 'HEAD^{tree}']);
-                const missingLocalPrHeadSha = 'a'.repeat(40);
-                expect(spawnSync('git', ['rev-parse', '--verify', '--quiet', `${squashHeadSha}^2`], { cwd: root }).status).not.toBe(0);
-
-                const zipPath = join(fakeBin, 'receipt.zip');
-                const pullsPayloadPath = join(fakeBin, 'pulls-slurped.json');
-                const ghStubPath = join(fakeBin, 'gh');
-                const writeSquashGhStub = (runsLine: string) => {
-                    writeFileSync(
-                        ghStubPath,
-                        `#!/usr/bin/env bash
-set -euo pipefail
-args="$*"
-if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"event=push"* ]]; then
-  echo "${beforeSha}"
-  exit 0
-fi
-if [[ "$args" == *"commits/${squashHeadSha}/pulls"* ]]; then
-  if [[ "$args" == *"--slurp"* && "$args" == *"--jq"* ]]; then
-    echo "cannot use --slurp with --jq" >&2
-    exit 1
-  fi
-  cat "${pullsPayloadPath}"
-  exit 0
-fi
-if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"head_sha=${missingLocalPrHeadSha}"* ]]; then
-  echo "${runsLine}"
-  exit 0
-fi
-if [[ "$args" == *"actions/runs/88001/attempts/2/jobs"* && "$args" == *"--jq"* ]]; then
-  echo "2"
-  exit 0
-fi
-if [[ "$args" == *"actions/runs/88001/attempts/2/jobs"* ]]; then
-  echo '{"jobs":[{"name":"Changed Area Detection (base:main)","conclusion":"success"},{"name":"gates_ok","conclusion":"success"}]}'
-  exit 0
-fi
-if [[ "$args" == *"actions/runs/88001/artifacts"* ]]; then
-  echo '{"artifacts":[{"id":9101,"name":"ci-exact-head-receipt-attempt-2","expired":false,"workflow_run":{"id":88001}}]}'
-  exit 0
-fi
-if [[ "$args" == *"actions/runs/88001"* ]]; then
-  echo '{"id":88001,"run_attempt":2,"status":"completed","conclusion":"success","event":"pull_request","head_sha":"${missingLocalPrHeadSha}","repository":{"id":55},"head_repository":{"id":55}}'
-  exit 0
-fi
-if [[ "$args" == *"actions/artifacts/9101/zip"* ]]; then
-  cat "${zipPath}"
-  exit 0
-fi
-exit 1
-`,
-                        'utf8',
-                    );
-                    chmodSync(ghStubPath, 0o755);
-                };
-                writeSquashGhStub('pull_request 88001 2');
-
-                const receiptV2 = {
-                    schemaVersion: 2,
-                    repository: 'evb0110/evb-viewer',
-                    workflow: 'ci.yml',
-                    event: 'pull_request',
-                    baseRef: 'main',
-                    baseSha: beforeSha,
-                    prHeadSha: missingLocalPrHeadSha,
-                    testedCommitSha: 'b'.repeat(40),
-                    testedTreeSha: squashHeadTreeSha,
-                    runId: '88001',
-                    runAttempt: '2',
-                    gateMode: 'gates_ok',
-                    nodeVersion: '26.13.0',
-                    selectedJobs: ['publication_policy', 'lint'],
-                    passedJobs: ['publication_policy', 'lint'],
-                    lanes: [],
-                    browserSpecs: [],
-                    rustShards: [],
-                    wasmProducerRunId: '',
-                    wasmProducerAttempt: '',
-                    createdAt: '2026-12-11T12:00:00.000Z',
-                };
-                const proofFile = join(root, 'push-proof');
-                const runSquash = (extraArgs: string[] = []) =>
-                    spawnSync('bash', [pushDiffBasePath, ...extraArgs, beforeSha, squashHeadSha, 'ci.yml'], {
-                        cwd: root,
-                        encoding: 'utf8',
-                        env: {
-                            ...process.env,
-                            GITHUB_REPOSITORY: 'evb0110/evb-viewer',
-                            GITHUB_REF_NAME: 'main',
-                            PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-                        },
-                    });
-
-                // Multi-page slurped response with one matching PR on page 2 and unrelated PR on page 1.
-                writeFileSync(
-                    pullsPayloadPath,
-                    JSON.stringify([
-                        [
-                            {
-                                merged_at: '2026-12-10T10:00:00Z',
-                                merge_commit_sha: '0'.repeat(40),
-                                base: { ref: 'main' },
-                                head: { sha: 'c'.repeat(40) },
-                            },
-                        ],
-                        [
-                            {
-                                merged_at: '2026-12-11T12:00:00Z',
-                                merge_commit_sha: squashHeadSha,
-                                base: { ref: 'main' },
-                                head: { sha: missingLocalPrHeadSha },
-                            },
-                        ],
-                    ]),
-                    'utf8',
-                );
-                writeReceiptZip(zipPath, JSON.stringify(receiptV2));
-
-                const squashOk = runSquash(['--proof-file', proofFile]);
-                expect(squashOk.status, squashOk.stderr).toBe(0);
-                expect(squashOk.stdout.trim()).toBe(squashHeadSha);
-                expect(readFileSync(proofFile, 'utf8').trim()).toBe(`88001 2 ${missingLocalPrHeadSha}`);
-
-                // --ancestor-only stays unchanged and clears/skips the proof file.
-                const ancestorOnly = runSquash(['--ancestor-only', '--proof-file', proofFile]);
-                expect(ancestorOnly.status, ancestorOnly.stderr).toBe(0);
-                expect(ancestorOnly.stdout.trim()).toBe(beforeSha);
-                expect(existsSync(proofFile)).toBe(false);
-
-                // Wrong testedTreeSha falls back to beforeSha and writes no proof file.
-                writeReceiptZip(zipPath, JSON.stringify({ ...receiptV2, testedTreeSha: 'd'.repeat(40) }));
-                const wrongTree = runSquash(['--proof-file', proofFile]);
-                expect(wrongTree.status, wrongTree.stderr).toBe(0);
-                expect(wrongTree.stdout.trim()).toBe(beforeSha);
-                expect(existsSync(proofFile)).toBe(false);
-
-                // Ambiguous 2 matching PRs fall back to beforeSha and write no proof file.
-                writeReceiptZip(zipPath, JSON.stringify(receiptV2));
-                writeFileSync(
-                    pullsPayloadPath,
-                    JSON.stringify([
-                        [
-                            {
-                                merged_at: '2026-12-11T12:00:00Z',
-                                merge_commit_sha: squashHeadSha,
-                                base: { ref: 'main' },
-                                head: { sha: missingLocalPrHeadSha },
-                            },
-                            {
-                                merged_at: '2026-12-11T12:01:00Z',
-                                merge_commit_sha: squashHeadSha,
-                                base: { ref: 'main' },
-                                head: { sha: 'e'.repeat(40) },
-                            },
-                        ],
-                    ]),
-                    'utf8',
-                );
-                const ambiguous = runSquash(['--proof-file', proofFile]);
-                expect(ambiguous.status, ambiguous.stderr).toBe(0);
-                expect(ambiguous.stdout.trim()).toBe(beforeSha);
-                expect(existsSync(proofFile)).toBe(false);
-
-                // Fast-forward 2-parent merge: PR run writes proof file, push run writes nothing.
-                runGit(root, ['checkout', '-b', 'ff-pr']);
-                writeFileSync(join(root, 'docs/ff.md'), '# FF PR\n', 'utf8');
-                const ffPrHead = commitAll(root, 'ff pr commit');
-                runGit(root, ['checkout', '-']);
-                runGit(root, ['merge', '--no-ff', ffPrHead, '-m', 'Merge ff pr']);
-                const ffMergeHead = runGit(root, ['rev-parse', 'HEAD']);
-
-                const writeFfGhStub = (runsLine: string) => {
-                    writeFileSync(
-                        ghStubPath,
-                        `#!/usr/bin/env bash
-set -euo pipefail
-args="$*"
-if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"event=push"* ]]; then
-  echo "${squashHeadSha}"
-  exit 0
-fi
-if [[ "$args" == *"commits/${ffMergeHead}/pulls"* ]]; then
-  echo "1"
-  exit 0
-fi
-if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"head_sha=${ffPrHead}"* ]]; then
-  echo "${runsLine}"
-  exit 0
-fi
-if [[ "$args" == *"actions/runs/99001/attempts/1/jobs"* && "$args" == *"--jq"* ]]; then
-  echo "2"
-  exit 0
-fi
-exit 1
-`,
-                        'utf8',
-                    );
-                    chmodSync(ghStubPath, 0o755);
-                };
-
-                writeFfGhStub('pull_request 99001 1');
-                const ffPrResult = spawnSync('bash', [pushDiffBasePath, '--proof-file', proofFile, squashHeadSha, ffMergeHead, 'ci.yml'], {
-                    cwd: root,
-                    encoding: 'utf8',
-                    env: {
-                        ...process.env,
-                        GITHUB_REPOSITORY: 'evb0110/evb-viewer',
-                        GITHUB_REF_NAME: 'main',
-                        PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-                    },
+                const commits = [1, 2, 3, 4].map((value) => {
+                    writeFileSync(join(root, 'file.txt'), `${value}\n`, 'utf8');
+                    return commitAll(root, `commit ${value}`);
                 });
-                expect(ffPrResult.status, ffPrResult.stderr).toBe(0);
-                expect(ffPrResult.stdout.trim()).toBe(ffMergeHead);
-                expect(readFileSync(proofFile, 'utf8').trim()).toBe(`99001 1 ${ffPrHead}`);
-
-                writeFfGhStub('push 99002 1');
-                const ffPushResult = spawnSync(
-                    'bash',
-                    [pushDiffBasePath, '--proof-file', proofFile, squashHeadSha, ffMergeHead, 'ci.yml'],
-                    {
-                        cwd: root,
-                        encoding: 'utf8',
-                        env: {
-                            ...process.env,
-                            GITHUB_REPOSITORY: 'evb0110/evb-viewer',
-                            GITHUB_REF_NAME: 'main',
-                            PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-                        },
-                    },
-                );
-                expect(ffPushResult.status, ffPushResult.stderr).toBe(0);
-                expect(ffPushResult.stdout.trim()).toBe(ffMergeHead);
-                expect(existsSync(proofFile)).toBe(false);
-            } finally {
-                removeTemporaryDirectorySync(root);
-            }
-        });
-
-        it('chains proofs across coalesced PR merges, writes only the last proof, and fails closed on intermediate Rust merges', () => {
-            const root = createTempRepository();
-            const fakeBin = mkdtempSync(join(tmpdir(), 'evb-chain-fake-bin-'));
-            try {
-                mkdirSync(join(root, 'docs'), { recursive: true });
-                writeFileSync(join(root, 'docs/base.md'), '# Base\n', 'utf8');
-                const greenBase = commitAll(root, 'green base');
-
-                // Coalesced merge 1 (docs-only PR, main push run was cancelled).
-                runGit(root, ['checkout', '-b', 'pr-one']);
-                writeFileSync(join(root, 'docs/one.md'), '# PR 1\n', 'utf8');
-                const prOneHead = commitAll(root, 'pr one');
-                runGit(root, ['checkout', '-']);
-                runGit(root, ['merge', '--no-ff', prOneHead, '-m', 'Merge PR 1']);
-                const mergeOne = runGit(root, ['rev-parse', 'HEAD']);
-
-                // Coalesced merge 2 (docs-only PR on top of merge 1).
-                runGit(root, ['checkout', '-b', 'pr-two']);
-                writeFileSync(join(root, 'docs/two.md'), '# PR 2\n', 'utf8');
-                const prTwoHead = commitAll(root, 'pr two');
-                runGit(root, ['checkout', '-']);
-                runGit(root, ['merge', '--no-ff', prTwoHead, '-m', 'Merge PR 2']);
-                const mergeTwo = runGit(root, ['rev-parse', 'HEAD']);
-
-                const proofFile = join(fakeBin, 'chain-proof');
-                const ghStubPath = join(fakeBin, 'gh');
-                const writeChainStub = (passingPush: string, merges: Array<{ mergeSha: string; prHead: string; runId: string }>) => {
-                    const pullCases = merges
-                        .map((m) => `if [[ "$args" == *"commits/${m.mergeSha}/pulls"* ]]; then echo "1"; exit 0; fi`)
-                        .join('\n');
-                    const runCases = merges
-                        .map((m) => `if [[ "$args" == *"head_sha=${m.prHead}"* ]]; then echo "pull_request ${m.runId} 1"; exit 0; fi`)
-                        .join('\n');
-                    const jobCases = merges
-                        .map((m) => `if [[ "$args" == *"actions/runs/${m.runId}/attempts/1/jobs"* ]]; then echo "2"; exit 0; fi`)
-                        .join('\n');
-                    writeFileSync(
-                        ghStubPath,
-                        `#!/usr/bin/env bash
-set -euo pipefail
-args="$*"
-if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"event=push"* ]]; then
-  echo "${passingPush}"
-  exit 0
-fi
-${pullCases}
-${runCases}
-${jobCases}
-exit 1
-`,
-                        'utf8',
-                    );
-                    chmodSync(ghStubPath, 0o755);
-                };
-
-                const runChain = (before: string, head: string) =>
-                    spawnSync('bash', [pushDiffBasePath, '--proof-file', proofFile, before, head, 'ci.yml'], {
+                const [oldGreen, green, red, head] = commits as [string, string, string, string];
+                mkdirSync(fakeBin);
+                const runBase = (ghScript: string) => {
+                    writeFileSync(join(fakeBin, 'gh'), `#!/usr/bin/env bash\n${ghScript}\n`, 'utf8');
+                    chmodSync(join(fakeBin, 'gh'), 0o755);
+                    const result = spawnSync('bash', [pushDiffBasePath, red, head, 'ci.yml'], {
                         cwd: root,
                         encoding: 'utf8',
                         env: {
@@ -3432,477 +2372,14 @@ exit 1
                             PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
                         },
                     });
-
-                writeChainStub(greenBase, [
-                    { mergeSha: mergeOne, prHead: prOneHead, runId: '88001' },
-                    { mergeSha: mergeTwo, prHead: prTwoHead, runId: '88002' },
-                ]);
-                const chained = runChain(mergeOne, mergeTwo);
-                expect(chained.status, chained.stderr).toBe(0);
-                expect(chained.stdout.trim()).toBe(mergeTwo);
-                expect(readFileSync(proofFile, 'utf8').trim()).toBe(`88002 1 ${prTwoHead}`);
-
-                // Fails closed to greenBase when an intermediate merge lacks proof.
-                writeChainStub(greenBase, [{ mergeSha: mergeTwo, prHead: prTwoHead, runId: '88002' }]);
-                const brokenLink = runChain(mergeOne, mergeTwo);
-                expect(brokenLink.status, brokenLink.stderr).toBe(0);
-                expect(brokenLink.stdout.trim()).toBe(greenBase);
-                expect(existsSync(proofFile)).toBe(false);
-
-                // Fails closed when an intermediate coalesced merge touched Rust.
-                runGit(root, ['checkout', '-b', 'pr-rust']);
-                mkdirSync(join(root, 'native/pdf-search/src'), { recursive: true });
-                writeFileSync(join(root, 'native/pdf-search/src/lib.rs'), 'pub const X: u8 = 1;\n', 'utf8');
-                const prRustHead = commitAll(root, 'pr rust');
-                runGit(root, ['checkout', '-']);
-                runGit(root, ['merge', '--no-ff', prRustHead, '-m', 'Merge Rust PR']);
-                const mergeRust = runGit(root, ['rev-parse', 'HEAD']);
-
-                runGit(root, ['checkout', '-b', 'pr-after-rust']);
-                writeFileSync(join(root, 'docs/after-rust.md'), '# After Rust\n', 'utf8');
-                const prAfterRustHead = commitAll(root, 'pr after rust');
-                runGit(root, ['checkout', '-']);
-                runGit(root, ['merge', '--no-ff', prAfterRustHead, '-m', 'Merge docs PR after Rust']);
-                const mergeAfterRust = runGit(root, ['rev-parse', 'HEAD']);
-
-                writeChainStub(mergeTwo, [
-                    { mergeSha: mergeRust, prHead: prRustHead, runId: '88003' },
-                    { mergeSha: mergeAfterRust, prHead: prAfterRustHead, runId: '88004' },
-                ]);
-                const rustIntermediate = runChain(mergeRust, mergeAfterRust);
-                expect(rustIntermediate.status, rustIntermediate.stderr).toBe(0);
-                expect(rustIntermediate.stdout.trim()).toBe(mergeTwo);
-                expect(existsSync(proofFile)).toBe(false);
-
-                // Prefix-advancing: proves earlier non-overlapping PR merges and stops at
-                // the first overlapping merge (both overlapping desktop/ and overlapping app/),
-                // so main tests only the unproved combined tail instead of re-running earlier PRs.
-                runGit(root, ['checkout', '-b', 'pr-desktop-1']);
-                mkdirSync(join(root, 'desktop/src'), { recursive: true });
-                writeFileSync(join(root, 'desktop/src/a.rs'), 'pub const A: u8 = 1;\n', 'utf8');
-                const prDesktop1Head = commitAll(root, 'pr desktop 1');
-                runGit(root, ['checkout', '-']);
-                runGit(root, ['merge', '--no-ff', prDesktop1Head, '-m', 'Merge desktop PR 1']);
-                const mergeDesktop1 = runGit(root, ['rev-parse', 'HEAD']);
-
-                // Second desktop PR branched BEFORE mergeDesktop1 (same-area overlap!).
-                runGit(root, ['checkout', '-b', 'pr-desktop-2', mergeAfterRust]);
-                mkdirSync(join(root, 'desktop/src'), { recursive: true });
-                writeFileSync(join(root, 'desktop/src/b.rs'), 'pub const B: u8 = 2;\n', 'utf8');
-                const prDesktop2Head = commitAll(root, 'pr desktop 2');
-                runGit(root, ['checkout', '-']);
-                runGit(root, ['merge', '--no-ff', prDesktop2Head, '-m', 'Merge overlapping desktop PR 2']);
-                const mergeDesktop2 = runGit(root, ['rev-parse', 'HEAD']);
-
-                writeChainStub(mergeAfterRust, [
-                    { mergeSha: mergeDesktop1, prHead: prDesktop1Head, runId: '88005' },
-                    { mergeSha: mergeDesktop2, prHead: prDesktop2Head, runId: '88006' },
-                ]);
-                const overlapDesktop = runChain(mergeDesktop1, mergeDesktop2);
-                expect(overlapDesktop.status, overlapDesktop.stderr).toBe(0);
-                // Advances past proved mergeDesktop1, stops at overlapping mergeDesktop2 so
-                // main diffs mergeDesktop1..mergeDesktop2 (testing the combined desktop tree).
-                expect(overlapDesktop.stdout.trim()).toBe(mergeDesktop1);
-                expect(existsSync(proofFile)).toBe(false);
-
-                // Same rule for app/: two overlapping app/ PRs must test the combined tree on main.
-                runGit(root, ['checkout', '-b', 'pr-app-1']);
-                mkdirSync(join(root, 'app'), { recursive: true });
-                writeFileSync(join(root, 'app/one.ts'), 'export const ONE = 1;\n', 'utf8');
-                const prApp1Head = commitAll(root, 'pr app 1');
-                runGit(root, ['checkout', '-']);
-                runGit(root, ['merge', '--no-ff', prApp1Head, '-m', 'Merge app PR 1']);
-                const mergeApp1 = runGit(root, ['rev-parse', 'HEAD']);
-
-                runGit(root, ['checkout', '-b', 'pr-app-2', mergeDesktop2]);
-                mkdirSync(join(root, 'app'), { recursive: true });
-                writeFileSync(join(root, 'app/two.ts'), 'export const TWO = 2;\n', 'utf8');
-                const prApp2Head = commitAll(root, 'pr app 2');
-                runGit(root, ['checkout', '-']);
-                runGit(root, ['merge', '--no-ff', prApp2Head, '-m', 'Merge overlapping app PR 2']);
-                const mergeApp2 = runGit(root, ['rev-parse', 'HEAD']);
-
-                writeChainStub(mergeDesktop2, [
-                    { mergeSha: mergeApp1, prHead: prApp1Head, runId: '88007' },
-                    { mergeSha: mergeApp2, prHead: prApp2Head, runId: '88008' },
-                ]);
-                const overlapApp = runChain(mergeApp1, mergeApp2);
-                expect(overlapApp.status, overlapApp.stderr).toBe(0);
-                expect(overlapApp.stdout.trim()).toBe(mergeApp1);
-                expect(existsSync(proofFile)).toBe(false);
-            } finally {
-                removeTemporaryDirectorySync(fakeBin);
-                removeTemporaryDirectorySync(root);
-            }
-        });
-
-        it('accepts strictly disjoint concurrent desktop/ and docs/ merges while failing closed on shared-domain or edited merges', () => {
-            const root = createTempRepository();
-            const fakeBin = mkdtempSync(join(tmpdir(), 'evb-disjoint-fake-bin-'));
-            const writeReceiptZip = (zipPath: string, content: string) => {
-                const stageDir = mkdtempSync(join(fakeBin, 'zip-stage-'));
-                try {
-                    const entryPath = join(stageDir, 'ci-exact-head-receipt.json');
-                    writeFileSync(entryPath, content, 'utf8');
-                    rmSync(zipPath, { force: true });
-                    execFileSync('zip', ['-q', '-j', zipPath, entryPath]);
-                } finally {
-                    removeTemporaryDirectorySync(stageDir);
-                }
-            };
-            try {
-                mkdirSync(join(root, 'docs'), { recursive: true });
-                mkdirSync(join(root, 'desktop/src'), { recursive: true });
-                mkdirSync(join(root, 'packages/i18n-core'), { recursive: true });
-                mkdirSync(dirname(join(root, OPTIMIZE_BROWSER_SPEC)), { recursive: true });
-                writeFileSync(join(root, 'docs/base.md'), '# Base\n', 'utf8');
-                writeFileSync(join(root, 'desktop/src/main.rs'), 'fn main() {}\n', 'utf8');
-                writeFileSync(join(root, 'packages/i18n-core/index.ts'), 'export const LOCALE = "en";\n', 'utf8');
-                writeFileSync(join(root, OPTIMIZE_BROWSER_SPEC), 'export const v = 1;\n', 'utf8');
-                const m1 = commitAll(root, 'initial baseline');
-                const defaultBranch = runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
-
-                const zipPath = join(fakeBin, 'receipt.zip');
-                const ghStubPath = join(fakeBin, 'gh');
-                const writeDisjointGhStub = (currentBefore: string, currentHead: string, currentPrHead: string) => {
-                    writeFileSync(
-                        ghStubPath,
-                        `#!/usr/bin/env bash
-set -euo pipefail
-args="$*"
-if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"event=push"* ]]; then
-  echo "${currentBefore}"
-  exit 0
-fi
-if [[ "$args" == *"commits/${currentHead}/pulls"* ]]; then
-  echo "1"
-  exit 0
-fi
-if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"head_sha=${currentPrHead}"* ]]; then
-  echo "pull_request 78001 1"
-  exit 0
-fi
-if [[ "$args" == *"actions/runs/78001/attempts/1/jobs"* && "$args" == *"--jq"* ]]; then
-  echo "2"
-  exit 0
-fi
-if [[ "$args" == *"actions/runs/78001/attempts/1/jobs"* ]]; then
-  echo '{"jobs":[{"name":"Changed Area Detection (base:main)","conclusion":"success"},{"name":"gates_ok","conclusion":"success"}]}'
-  exit 0
-fi
-if [[ "$args" == *"actions/runs/78001/artifacts"* ]]; then
-  echo '{"artifacts":[{"id":9201,"name":"ci-exact-head-receipt-attempt-1","expired":false,"workflow_run":{"id":78001}}]}'
-  exit 0
-fi
-if [[ "$args" == *"actions/runs/78001"* ]]; then
-  echo '{"id":78001,"run_attempt":1,"status":"completed","conclusion":"success","event":"pull_request","head_sha":"${currentPrHead}","repository":{"id":55},"head_repository":{"id":55}}'
-  exit 0
-fi
-if [[ "$args" == *"actions/artifacts/9201/zip"* ]]; then
-  cat "${zipPath}"
-  exit 0
-fi
-exit 1
-`,
-                        'utf8',
-                    );
-                    chmodSync(ghStubPath, 0o755);
+                    expect(result.status, result.stderr).toBe(0);
+                    return result.stdout.trim();
                 };
-                const runDisjoint = (currentBefore: string, currentHead: string) =>
-                    spawnSync('bash', [pushDiffBasePath, currentBefore, currentHead, 'ci.yml'], {
-                        cwd: root,
-                        encoding: 'utf8',
-                        env: {
-                            ...process.env,
-                            GITHUB_REPOSITORY: 'evb0110/evb-viewer',
-                            GITHUB_REF_NAME: 'main',
-                            PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-                        },
-                    });
-
-                // Case 1: Concurrent desktop/ commit on main + browser test PR tested against m1 -> accepted!
-                runGit(root, ['checkout', '-b', 'pr-browser-disjoint', m1]);
-                writeFileSync(join(root, OPTIMIZE_BROWSER_SPEC), 'export const v = 2;\n', 'utf8');
-                const prBrowserHead = commitAll(root, 'update browser spec');
-                const prBrowserTree = runGit(root, ['rev-parse', `${prBrowserHead}^{tree}`]);
-
-                runGit(root, ['checkout', defaultBranch]);
-                writeFileSync(join(root, 'desktop/src/main.rs'), 'fn main() { /* concurrent desktop change */ }\n', 'utf8');
-                const m2Desktop = commitAll(root, 'concurrent desktop commit');
-
-                runGit(root, ['merge', '--no-ff', prBrowserHead, '-m', 'Merge browser PR after desktop']);
-                const mergeDesktopAndBrowser = runGit(root, ['rev-parse', 'HEAD']);
-                writeDisjointGhStub(m2Desktop, mergeDesktopAndBrowser, prBrowserHead);
-                writeReceiptZip(
-                    zipPath,
-                    JSON.stringify({
-                        schemaVersion: 2,
-                        repository: 'evb0110/evb-viewer',
-                        workflow: 'ci.yml',
-                        event: 'pull_request',
-                        baseRef: 'main',
-                        baseSha: m1,
-                        prHeadSha: prBrowserHead,
-                        testedCommitSha: prBrowserHead,
-                        testedTreeSha: prBrowserTree,
-                        runId: '78001',
-                        runAttempt: '1',
-                        gateMode: 'gates_ok',
-                        nodeVersion: '26.13.0',
-                        selectedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm', 'browser_integration'],
-                        passedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm', 'browser_integration'],
-                        lanes: [],
-                        browserSpecs: [OPTIMIZE_BROWSER_SPEC],
-                        rustShards: [],
-                        wasmProducerRunId: '',
-                        wasmProducerAttempt: '',
-                        createdAt: '2026-12-21T10:00:00.000Z',
-                    }),
-                );
-                const desktopDisjointRes = runDisjoint(m2Desktop, mergeDesktopAndBrowser);
-                expect(desktopDisjointRes.status, desktopDisjointRes.stderr).toBe(0);
-                expect(desktopDisjointRes.stdout.trim()).toBe(mergeDesktopAndBrowser);
-
-                // Case 2: Concurrent desktop/ commit + PR touching desktop input (packages/i18n-core/) -> fails closed!
-                runGit(root, ['checkout', '-b', 'pr-i18n-input', m1]);
-                writeFileSync(join(root, 'packages/i18n-core/index.ts'), 'export const LOCALE = "fr";\n', 'utf8');
-                const prI18nHead = commitAll(root, 'update i18n-core');
-                const prI18nTree = runGit(root, ['rev-parse', `${prI18nHead}^{tree}`]);
-
-                runGit(root, ['checkout', defaultBranch]);
-                runGit(root, ['reset', '--hard', m2Desktop]);
-                runGit(root, ['merge', '--no-ff', prI18nHead, '-m', 'Merge i18n-core PR after desktop']);
-                const mergeDesktopAndI18n = runGit(root, ['rev-parse', 'HEAD']);
-                writeDisjointGhStub(m2Desktop, mergeDesktopAndI18n, prI18nHead);
-                writeReceiptZip(
-                    zipPath,
-                    JSON.stringify({
-                        schemaVersion: 2,
-                        repository: 'evb0110/evb-viewer',
-                        workflow: 'ci.yml',
-                        event: 'pull_request',
-                        baseRef: 'main',
-                        baseSha: m1,
-                        prHeadSha: prI18nHead,
-                        testedCommitSha: prI18nHead,
-                        testedTreeSha: prI18nTree,
-                        runId: '78001',
-                        runAttempt: '1',
-                        gateMode: 'gates_ok',
-                        nodeVersion: '26.13.0',
-                        selectedJobs: ALL_JOBS,
-                        passedJobs: ALL_JOBS,
-                        lanes: ALL_LANES,
-                        browserSpecs: ALL_BROWSER_SPECS,
-                        rustShards: [],
-                        wasmProducerRunId: '',
-                        wasmProducerAttempt: '',
-                        createdAt: '2026-12-21T10:00:00.000Z',
-                    }),
-                );
-                const desktopInputOverlapRes = runDisjoint(m2Desktop, mergeDesktopAndI18n);
-                expect(desktopInputOverlapRes.status, desktopInputOverlapRes.stderr).toBe(0);
-                expect(desktopInputOverlapRes.stdout.trim()).toBe(m2Desktop);
-
-                // Case 3: Concurrent docs/ commit on main + browser test PR -> accepted!
-                runGit(root, ['checkout', defaultBranch]);
-                runGit(root, ['reset', '--hard', m1]);
-                writeFileSync(join(root, 'docs/concurrent-note.md'), '# Note\n', 'utf8');
-                const m2Docs = commitAll(root, 'concurrent docs commit');
-                runGit(root, ['merge', '--no-ff', prBrowserHead, '-m', 'Merge browser PR after docs']);
-                const mergeDocsAndBrowser = runGit(root, ['rev-parse', 'HEAD']);
-                writeDisjointGhStub(m2Docs, mergeDocsAndBrowser, prBrowserHead);
-                writeReceiptZip(
-                    zipPath,
-                    JSON.stringify({
-                        schemaVersion: 2,
-                        repository: 'evb0110/evb-viewer',
-                        workflow: 'ci.yml',
-                        event: 'pull_request',
-                        baseRef: 'main',
-                        baseSha: m1,
-                        prHeadSha: prBrowserHead,
-                        testedCommitSha: prBrowserHead,
-                        testedTreeSha: prBrowserTree,
-                        runId: '78001',
-                        runAttempt: '1',
-                        gateMode: 'gates_ok',
-                        nodeVersion: '26.13.0',
-                        selectedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm', 'browser_integration'],
-                        passedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm', 'browser_integration'],
-                        lanes: [],
-                        browserSpecs: [OPTIMIZE_BROWSER_SPEC],
-                        rustShards: [],
-                        wasmProducerRunId: '',
-                        wasmProducerAttempt: '',
-                        createdAt: '2026-12-21T10:00:00.000Z',
-                    }),
-                );
-                const docsDisjointRes = runDisjoint(m2Docs, mergeDocsAndBrowser);
-                expect(docsDisjointRes.status, docsDisjointRes.stderr).toBe(0);
-                expect(docsDisjointRes.stdout.trim()).toBe(mergeDocsAndBrowser);
-
-                // Case 4: Extra manual edit snuck into merge commit -> fails closed!
-                runGit(root, ['checkout', defaultBranch]);
-                runGit(root, ['reset', '--hard', m2Docs]);
-                runGit(root, ['merge', '--no-ff', '--no-commit', prBrowserHead]);
-                writeFileSync(join(root, 'docs/sneaky.md'), '# Sneaky\n', 'utf8');
-                runGit(root, ['add', 'docs/sneaky.md']);
-                runGit(root, ['commit', '-m', 'Edited merge commit']);
-                const editedMerge = runGit(root, ['rev-parse', 'HEAD']);
-                writeDisjointGhStub(m2Docs, editedMerge, prBrowserHead);
-                const editedMergeRes = runDisjoint(m2Docs, editedMerge);
-                expect(editedMergeRes.status, editedMergeRes.stderr).toBe(0);
-                expect(editedMergeRes.stdout.trim()).toBe(m2Docs);
+                // The run of `red` failed or was replaced in the queue, so this run has to cover its changes too.
+                expect(runBase(`[[ "$*" == *"event=push"* ]] && printf '%s\\n' ${oldGreen} ${green}`)).toBe(green);
+                expect(runBase(`echo ${'f'.repeat(40)}`)).toBe('unavailable-push-base');
+                expect(runBase('exit 1')).toBe('unavailable-push-base');
             } finally {
-                removeTemporaryDirectorySync(fakeBin);
-                removeTemporaryDirectorySync(root);
-            }
-        });
-
-        it('refuses fast-forward PR reuse when a desktop PR only ran neutral Linux + Windows check so main runs full 3-OS + Windows exe', () => {
-            const root = createTempRepository();
-            const fakeBin = join(root, '.fake-bin');
-            try {
-                mkdirSync(fakeBin, { recursive: true });
-                mkdirSync(join(root, 'desktop/src/assistant'), { recursive: true });
-                writeFileSync(join(root, 'desktop/src/assistant/attachments.rs'), 'pub fn a() -> i32 { 1 }\n', 'utf8');
-                const m1 = commitAll(root, 'base desktop');
-
-                runGit(root, ['checkout', '-b', 'pr-neutral-desktop', m1]);
-                writeFileSync(join(root, 'desktop/src/assistant/attachments.rs'), 'pub fn a() -> i32 { 2 }\n', 'utf8');
-                const prHead = commitAll(root, 'neutral desktop edit');
-
-                runGit(root, ['checkout', '-']);
-                runGit(root, ['merge', '--no-ff', prHead, '-m', 'Merge neutral desktop PR']);
-                const headSha = runGit(root, ['rev-parse', 'HEAD']);
-
-                const ghStubPath = join(fakeBin, 'gh');
-                const writeStub = (jobsJson: string) => {
-                    writeFileSync(
-                        ghStubPath,
-                        `#!/usr/bin/env bash
-set -euo pipefail
-jq_expr=""
-args=("$@")
-for ((i=0; i<\${#args[@]}; i++)); do
-  if [ "\${args[$i]}" = "--jq" ] && [ $((i + 1)) -lt \${#args[@]} ]; then
-    jq_expr="\${args[$((i + 1))]}"
-  fi
-done
-joined="$*"
-if [[ "$joined" == *"actions/workflows/ci.yml/runs"* && "$joined" == *"event=push"* ]]; then
-  echo "${m1}"
-  exit 0
-fi
-if [[ "$joined" == *"commits/${headSha}/pulls"* ]]; then
-  echo "1"
-  exit 0
-fi
-if [[ "$joined" == *"actions/workflows/ci.yml/runs"* && "$joined" == *"head_sha=${prHead}"* ]]; then
-  echo "pull_request 79001 1"
-  exit 0
-fi
-if [[ "$joined" == *"actions/runs/79001/attempts/1/jobs"* ]]; then
-  if [ -n "$jq_expr" ]; then
-    jq -r "$jq_expr" <<< '${jobsJson}'
-  else
-    printf '%s\\n' '${jobsJson}'
-  fi
-  exit 0
-fi
-exit 1
-`,
-                        'utf8',
-                    );
-                    chmodSync(ghStubPath, 0o755);
-                };
-
-                const runCheck = (extraEnv: Record<string, string> = {}) =>
-                    spawnSync('bash', [pushDiffBasePath, m1, headSha, 'ci.yml'], {
-                        cwd: root,
-                        encoding: 'utf8',
-                        env: {
-                            ...process.env,
-                            GITHUB_REPOSITORY: 'evb0110/evb-viewer',
-                            GITHUB_REF_NAME: 'main',
-                            PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-                            ...extraEnv,
-                        },
-                    });
-
-                // Neutral PR (Linux full + Windows check only, no macOS / Windows full / Windows Exe):
-                // - In full mode (EVB_CI_DESKTOP_FOCUS=false): refused so main runs full 3-OS + Windows Exe.
-                // - In desktop-focus mode (D45): accepted because main push also runs neutral Linux + Windows check.
-                writeStub(
-                    JSON.stringify({
-                        jobs: [
-                            { name: 'Changed Area Detection (base:main)', conclusion: 'success' },
-                            { name: 'gates_ok', conclusion: 'success' },
-                            { name: 'Desktop Native (x86_64-unknown-linux-gnu)', conclusion: 'success' },
-                            { name: 'Desktop Native Check (x86_64-pc-windows-msvc)', conclusion: 'success' },
-                        ],
-                    }),
-                );
-                const partialFullModeRes = runCheck({ EVB_CI_DESKTOP_FOCUS: 'false' });
-                expect(partialFullModeRes.status, partialFullModeRes.stderr).toBe(0);
-                expect(partialFullModeRes.stdout.trim()).toBe(m1);
-
-                const partialFocusModeRes = runCheck({ EVB_CI_DESKTOP_FOCUS: 'true' });
-                expect(partialFocusModeRes.status, partialFocusModeRes.stderr).toBe(0);
-                expect(partialFocusModeRes.stdout.trim()).toBe(headSha);
-
-                // Neutral PR with split Linux Tests + Clippy & Fmt + Windows Check:
-                // - In full mode: refused; in desktop-focus mode: accepted.
-                // - If only one of Tests or Clippy & Fmt passed: refused even in desktop-focus mode.
-                writeStub(
-                    JSON.stringify({
-                        jobs: [
-                            { name: 'Changed Area Detection (base:main)', conclusion: 'success' },
-                            { name: 'gates_ok', conclusion: 'success' },
-                            { name: 'Desktop Native Tests (x86_64-unknown-linux-gnu)', conclusion: 'success' },
-                            { name: 'Desktop Native Clippy & Fmt (x86_64-unknown-linux-gnu)', conclusion: 'success' },
-                            { name: 'Desktop Native Check (x86_64-pc-windows-msvc)', conclusion: 'success' },
-                        ],
-                    }),
-                );
-                const splitFocusModeRes = runCheck({ EVB_CI_DESKTOP_FOCUS: 'true' });
-                expect(splitFocusModeRes.status, splitFocusModeRes.stderr).toBe(0);
-                expect(splitFocusModeRes.stdout.trim()).toBe(headSha);
-
-                writeStub(
-                    JSON.stringify({
-                        jobs: [
-                            { name: 'Changed Area Detection (base:main)', conclusion: 'success' },
-                            { name: 'gates_ok', conclusion: 'success' },
-                            { name: 'Desktop Native Tests (x86_64-unknown-linux-gnu)', conclusion: 'success' },
-                            { name: 'Desktop Native Check (x86_64-pc-windows-msvc)', conclusion: 'success' },
-                        ],
-                    }),
-                );
-                const missingClippyRes = runCheck({ EVB_CI_DESKTOP_FOCUS: 'true' });
-                expect(missingClippyRes.status, missingClippyRes.stderr).toBe(0);
-                expect(missingClippyRes.stdout.trim()).toBe(m1);
-
-                // Full 3-OS (split Linux + macOS + Windows) + Windows Exe PR -> accepted in full mode as well!
-                writeStub(
-                    JSON.stringify({
-                        jobs: [
-                            { name: 'Changed Area Detection (base:main)', conclusion: 'success' },
-                            { name: 'gates_ok', conclusion: 'success' },
-                            { name: 'Desktop Native Tests (x86_64-unknown-linux-gnu)', conclusion: 'success' },
-                            { name: 'Desktop Native Clippy & Fmt (x86_64-unknown-linux-gnu)', conclusion: 'success' },
-                            { name: 'Desktop Native (aarch64-apple-darwin)', conclusion: 'success' },
-                            { name: 'Desktop Native (x86_64-pc-windows-msvc)', conclusion: 'success' },
-                            { name: 'Desktop Native Windows Exe', conclusion: 'success' },
-                        ],
-                    }),
-                );
-                const fullRes = runCheck({ EVB_CI_DESKTOP_FOCUS: 'false' });
-                expect(fullRes.status, fullRes.stderr).toBe(0);
-                expect(fullRes.stdout.trim()).toBe(headSha);
-            } finally {
-                removeTemporaryDirectorySync(fakeBin);
                 removeTemporaryDirectorySync(root);
             }
         });
@@ -3945,7 +2422,11 @@ exit 1
                 .map((project) => ({
                     name: project.test!.name as string,
                     include: (project.test!.include ?? []) as string[],
-                    exclude: ('exclude' in project.test! ? (project.test!.exclude ?? []) : []) as string[],
+                    // CI runs the staged WASM tests in their own job, so its other
+                    // unit jobs load a config that leaves them out.
+                    exclude: (('exclude' in project.test! ? (project.test!.exclude ?? []) : []) as string[]).filter(
+                        (file) => !STAGED_WASM_TESTS.includes(file),
+                    ),
                 }));
             const trackedUnitTests = runGit(process.cwd(), ['ls-files', 'tests/unit'])
                 .split('\n')
@@ -4129,9 +2610,9 @@ exit 1
             });
         });
 
-        it('scopes per-push native/** edits to Rust + policy under DESKTOP_FOCUS while preserving Android/web/Electron on their own sources and daily full schedule runs', () => {
-            const prFocus = { event: 'pull_request', desktopFocus: true, readFile: () => 'fn helper() {}' };
-            const mainFocus = { event: 'push', ref: 'refs/heads/main', desktopFocus: true, readFile: () => 'fn helper() {}' };
+        it('scopes a native/** pull request to Rust and policy and runs its consumers on main', () => {
+            const prFocus = { event: 'pull_request', desktopFocus: true };
+            const mainFocus = { event: 'push', ref: 'refs/heads/main', desktopFocus: true };
 
             // Fixture list: pure native/** edits (engine, crates, Cargo.lock, rust-toolchain)
             // run Rust (+ catastrophe when scan-cleanup affected) and publication_policy only.
@@ -4165,28 +2646,13 @@ exit 1
                 }
 
                 const mainResult = classifyChangedFiles([nativeFile], mainFocus);
-                expect(mainResult.desktopFocus, nativeFile).toBe(true);
-                expect(mainResult.selected, nativeFile).toEqual(['publication_policy', 'rust', 'scan_cleanup_catastrophe']);
+                expect(mainResult.selected, nativeFile).toEqual(
+                    expect.arrayContaining(['rust', 'scan_cleanup_catastrophe', 'unit_wasm', 'strict_build', 'electron_e2e']),
+                );
             }
 
-            // Combined desktop/** + native/** keeps platform-neutral scoping on both PR and main under D45 desktop-focus,
-            // while platform-sensitive desktop files (or full mode) escalate to full 3-OS + Windows exe.
             const combinedPr = classifyChangedFiles(['desktop/src/viewer.rs', 'native/pdf-page-ops/src/incremental.rs'], prFocus);
             expect(combinedPr.selected).toEqual(['publication_policy', 'rust', 'desktop_native']);
-            expect(combinedPr.desktop_scope).toBe('neutral');
-            expect(combinedPr.desktop_windows_exe).toBe(false);
-
-            const combinedMain = classifyChangedFiles(['desktop/src/viewer.rs', 'native/pdf-page-ops/src/incremental.rs'], mainFocus);
-            expect(combinedMain.selected).toEqual(['publication_policy', 'rust', 'desktop_native', 'scan_cleanup_catastrophe']);
-            expect(combinedMain.desktop_scope).toBe('neutral');
-            expect(combinedMain.desktop_windows_exe).toBe(false);
-
-            const combinedPlatformMain = classifyChangedFiles(
-                ['desktop/vendor/gpui_platform_windows/src/lib.rs', 'native/pdf-page-ops/src/incremental.rs'],
-                mainFocus,
-            );
-            expect(combinedPlatformMain.desktop_scope).toBe('full');
-            expect(combinedPlatformMain.desktop_windows_exe).toBe(true);
 
             // Mixed native/** + touched TS script runs lint/typecheck/unit + rust without dragging in Android/web/Electron.
             const mixedNativeTs = classifyChangedFiles(['native/scan-job/src/lib.rs', 'scripts/verify.mjs'], prFocus);
@@ -4198,19 +2664,16 @@ exit 1
             expect(mixedNativeTs.selected).not.toContain('scan_cleanup_oracles');
             expect(mixedNativeTs.selected).not.toContain('android_build');
 
-            // Android, web/renderer, and Electron still run when their own sources change.
+            // Android, web/renderer, and Electron run on main when their own sources change.
             for (const androidFile of ['android/app/build.gradle', '.github/actions/setup-android/action.yml']) {
-                const androidRes = classifyChangedFiles([androidFile], prFocus);
+                const androidRes = classifyChangedFiles([androidFile], mainFocus);
                 expect(androidRes.selected, androidFile).toEqual(expect.arrayContaining(['build_wasm', 'android_build', 'android_e2e']));
             }
-            expect(classifyChangedFiles(['app/app.vue'], prFocus).selected).toEqual(
-                expect.arrayContaining(['strict_build', 'electron_e2e', 'browser_integration']),
-            );
-            expect(classifyChangedFiles(['app/app.vue'], prFocus).selected).not.toContain('android_build');
-            expect(classifyChangedFiles(['electron/main.ts'], prFocus).selected).toEqual(
-                expect.arrayContaining(['strict_build', 'electron_e2e']),
-            );
-            expect(classifyChangedFiles(['electron/main.ts'], prFocus).selected).not.toContain('android_build');
+            for (const file of ['app/app.vue', 'electron/main.ts']) {
+                const { selected } = classifyChangedFiles([file], mainFocus);
+                expect(selected, file).toEqual(expect.arrayContaining(['strict_build', 'electron_e2e']));
+                expect(selected, file).not.toContain('android_build');
+            }
 
             // Release/cache workflows and release actions stay on unit/lint baseline without triggering Android.
             for (const scopedWorkflow of [
@@ -4235,28 +2698,14 @@ exit 1
                 const full = classifyChangedFiles(null, { event: fullEvent, desktopFocus: true });
                 expect(full.desktopFocus).toBeUndefined();
                 expect(full.selected).toEqual([...ALL_GATED_JOBS]);
-                expect(full.desktop_scope).toBe('full');
-                expect(full.desktop_windows_exe).toBe(true);
+                expect(full.complete_set).toBe(true);
             }
-
-            // Verified-tree main push for native/** skips build_wasm under DESKTOP_FOCUS.
-            const verifiedNative = classifyChangedFiles(['native/pdf-page-ops/src/incremental.rs'], {
-                event: 'push',
-                ref: 'refs/heads/main',
-                desktopFocus: true,
-                verifiedTree: true,
-                provedRust: {
-                    rustShards: classifyChangedFiles(['native/pdf-page-ops/src/incremental.rs'], prFocus).rust_shards,
-                    catastrophe: false,
-                },
-            });
-            expect(verifiedNative.selected).toEqual(['publication_policy']);
 
             // requireWorkflowGates accepts native-only DESKTOP_FOCUS and rejects DESKTOP_FOCUS on schedule.
             const nativeFocusPr = classifyChangedFiles(['native/pdf-page-ops/src/incremental.rs'], prFocus);
             const focusOutputs = {
                 selected: JSON.stringify(nativeFocusPr.selected),
-                verified_tree: 'false',
+                complete_set: 'false',
                 docs_only: 'false',
                 desktop_only: 'false',
                 desktop_focus: 'true',
@@ -4266,11 +2715,8 @@ exit 1
                 browser_nuxt_shards: '[]',
                 rust_crates: JSON.stringify(nativeFocusPr.rust_crates),
                 rust_shards: JSON.stringify(nativeFocusPr.rust_shards),
-                rust_proved_shards: '[]',
                 rust_catastrophe: String(nativeFocusPr.rust_catastrophe),
                 desktop_crates: '[]',
-                desktop_scope: 'none',
-                desktop_windows_exe: 'false',
                 desktop_matrix: '[]',
                 wasm_cache_hit: 'false',
                 native_cache_hit: 'false',
@@ -4283,6 +2729,7 @@ exit 1
                     'typecheck',
                     'unit_app',
                     'unit',
+                    'unit_wasm',
                     'desktop_native',
                     'desktop_native_windows_exe',
                     'scan_cleanup_catastrophe',
@@ -4444,68 +2891,8 @@ exit 1
             expect(lanesTable.selectReleaseGateRequirements('nightly-next', 'desktop-focus').requirePlatformBreakpoint).toBe(true);
         });
 
-        it('maps fixture changed-path lists to expected lanes across PR, main push, breakpoint, daily schedule, and release triggers', () => {
-            const neutralCode = 'pub fn pure_ui() -> i32 { 42 }\n';
-            const files: Record<string, string | null> = {
-                'desktop/src/ui/panel.rs': neutralCode,
-                'desktop/src/win_only.rs': '#[cfg(windows)]\npub fn w() {}\n',
-                'desktop/src/mac_only.rs': '#[cfg(target_os = "macos")]\npub fn m() {}\n',
-            };
-            const readFixture = (file: string) => (file in files ? files[file]! : null);
-
-            // 1. Neutral desktop edit on PR and main push -> Linux full + Windows check only; macOS/Windows tests/exe deferred to breakpoint.
-            for (const event of ['pull_request', 'push'] as const) {
-                const res = classifyChangedFiles(['desktop/src/ui/panel.rs'], {
-                    event,
-                    desktopFocus: true,
-                    readFile: readFixture,
-                });
-                expect(res.selected, event).toEqual(['publication_policy', 'desktop_native']);
-                expect(res.desktop_scope, event).toBe('neutral');
-                expect(res.desktop_windows_exe, event).toBe(false);
-                expect(expandDesktopNativeMatrix(true, res.desktop_scope).map((e) => e.label)).toEqual([
-                    'Desktop Native Tests (x86_64-unknown-linux-gnu)',
-                    'Desktop Native Clippy & Fmt (x86_64-unknown-linux-gnu)',
-                    'Desktop Native Check (x86_64-pc-windows-msvc)',
-                ]);
-            }
-
-            // 2. Every platform-sensitive file class escalates to full 3-OS + Windows exe per push (PR & main).
-            for (const sensitivePath of [
-                'desktop/src/win_only.rs',
-                'desktop/src/mac_only.rs',
-                'desktop/vendor/gpui_platform_windows/src/window.rs',
-                'desktop/Cargo.toml',
-                'desktop/Cargo.lock',
-                'desktop/rust-toolchain.toml',
-                'desktop/scripts/hosted-macos/Window.swift',
-                'desktop/scripts/package.mjs',
-                'desktop/scripts/package-windows.mjs',
-                'desktop/scripts/windows-dll-policy.mjs',
-                'desktop/scripts/build-report.mjs',
-            ]) {
-                for (const event of ['pull_request', 'push'] as const) {
-                    const res = classifyChangedFiles([sensitivePath], {
-                        event,
-                        desktopFocus: true,
-                        readFile: readFixture,
-                    });
-                    expect(res.desktop_scope, `${event}:${sensitivePath}`).toBe('full');
-                    expect(res.desktop_windows_exe, `${event}:${sensitivePath}`).toBe(true);
-                }
-            }
-
-            // 3. Workflow edits fail open to full CI + full 3-OS desktop.
-            const wfRes = classifyChangedFiles(['.github/workflows/platform-breakpoint.yml'], {
-                event: 'pull_request',
-                desktopFocus: true,
-                readFile: readFixture,
-            });
-            expect(wfRes.selected).toEqual(ALL_JOBS);
-            expect(wfRes.desktop_scope).toBe('full');
-            expect(wfRes.desktop_windows_exe).toBe(true);
-
-            // 4. Readable GitHub Step Summary lists running lanes and deferred tiers.
+        it('summarizes the lanes that run now and those that run after the merge', () => {
+            // Readable GitHub Step Summary lists running lanes and deferred tiers.
             const tmpDir = mkdtempSync(join(tmpdir(), 'evb-lane-summary-'));
             try {
                 const summaryFile = join(tmpDir, 'summary.md');
@@ -4518,7 +2905,7 @@ exit 1
                 const ciSummary = readFileSync(summaryFile, 'utf8');
                 expect(ciSummary).toContain('CI Lane Selection');
                 expect(ciSummary).toContain('Running now');
-                expect(ciSummary).toContain('Deferred to later tiers');
+                expect(ciSummary).toContain('Runs later');
                 expect(ciSummary).toContain('desktop_native_linux_tests');
                 expect(ciSummary).toContain('desktop_native_linux_clippy');
                 expect(ciSummary).toContain('breakpoint');
@@ -4537,138 +2924,6 @@ exit 1
             } finally {
                 rmSync(tmpDir, { recursive: true, force: true });
             }
-        });
-
-        it('yields only doomed main push runs after a required job fails and a newer main push is queued', async () => {
-            const baseJobs = [
-                { name: 'Publication Policy', status: 'completed', conclusion: 'success' },
-                { name: 'Changed Area Detection', status: 'completed', conclusion: 'success' },
-                { name: 'Browser Integration (UI 1/4)', status: 'completed', conclusion: 'failure' },
-                { name: 'Android Build', status: 'in_progress', conclusion: null },
-                { name: 'Yield superseded failed main run', status: 'in_progress', conclusion: null },
-            ];
-            const queuedNewer = [
-                { id: 200, status: 'pending', event: 'push', head_branch: 'main' },
-                { id: 100, status: 'in_progress', event: 'push', head_branch: 'main' },
-            ];
-
-            // Never runs on pull_request, schedule, or non-main branches.
-            expect(
-                evaluateSupersededMainYield({
-                    eventName: 'pull_request',
-                    ref: 'refs/heads/main',
-                    currentRunId: 100,
-                    jobs: baseJobs,
-                    mainPushRuns: queuedNewer,
-                }),
-            ).toEqual({ action: 'stop', reason: 'not_main_push' });
-            expect(
-                evaluateSupersededMainYield({
-                    eventName: 'schedule',
-                    ref: 'refs/heads/main',
-                    currentRunId: 100,
-                    jobs: baseJobs,
-                    mainPushRuns: queuedNewer,
-                }),
-            ).toEqual({ action: 'stop', reason: 'not_main_push' });
-            expect(
-                evaluateSupersededMainYield({
-                    eventName: 'push',
-                    ref: 'refs/heads/feature',
-                    currentRunId: 100,
-                    jobs: baseJobs,
-                    mainPushRuns: queuedNewer,
-                }),
-            ).toEqual({ action: 'stop', reason: 'not_main_push' });
-
-            // Never yields a healthy in-progress main push even when a newer run is queued.
-            expect(
-                evaluateSupersededMainYield({
-                    eventName: 'push',
-                    ref: 'refs/heads/main',
-                    currentRunId: 100,
-                    jobs: baseJobs.map((j) => (j.name === 'Browser Integration (UI 1/4)' ? { ...j, conclusion: 'success' } : j)),
-                    mainPushRuns: queuedNewer,
-                }),
-            ).toEqual({ action: 'wait', reason: 'healthy_in_progress', failedJobs: [] });
-
-            // Never yields a failed main push when nothing newer is queued (preserves full diagnostics for latest main).
-            expect(
-                evaluateSupersededMainYield({
-                    eventName: 'push',
-                    ref: 'refs/heads/main',
-                    currentRunId: 100,
-                    jobs: baseJobs,
-                    mainPushRuns: [{ id: 100, status: 'in_progress', event: 'push', head_branch: 'main' }],
-                }),
-            ).toEqual({
-                action: 'wait',
-                reason: 'failed_but_latest_main',
-                failedJobs: ['Browser Integration (UI 1/4)'],
-            });
-
-            // Yields only after a required job has recorded failure AND a newer main push is queued.
-            expect(
-                evaluateSupersededMainYield({
-                    eventName: 'push',
-                    ref: 'refs/heads/main',
-                    currentRunId: 100,
-                    jobs: baseJobs,
-                    mainPushRuns: queuedNewer,
-                }),
-            ).toEqual({
-                action: 'yield',
-                reason: 'failed_and_superseded',
-                failedJobs: ['Browser Integration (UI 1/4)'],
-                supersededByRunId: 200,
-            });
-
-            // Watcher loop cancels exactly once after failure + queued newer run, and stays quiet on API errors.
-            let poll = 0;
-            let now = 0;
-            const cancelled: number[] = [];
-            const res = await watchAndYieldSupersededMain({
-                repo: 'evb0110/evb-viewer',
-                eventName: 'push',
-                ref: 'refs/heads/main',
-                currentRunId: 100,
-                pollIntervalMs: 1000,
-                maxWatchMs: 10_000,
-                nowFn: () => now,
-                sleepFn: async (ms) => {
-                    now += ms;
-                },
-                apiJson: (endpoint) => {
-                    if (endpoint.includes('/jobs')) {
-                        poll++;
-                        if (poll === 1) {
-                            throw new Error('transient 502');
-                        }
-                        return { jobs: baseJobs };
-                    }
-                    return { workflow_runs: poll >= 3 ? queuedNewer : [queuedNewer[1]] };
-                },
-                cancelRun: (_repo, runId) => {
-                    cancelled.push(runId);
-                },
-                stderr: { write: () => true },
-            });
-            expect(res).toEqual({
-                yielded: true,
-                reason: 'failed_and_superseded',
-                failedJobs: ['Browser Integration (UI 1/4)'],
-                supersededByRunId: 200,
-            });
-            expect(cancelled).toEqual([100]);
-
-            // Workflow invariant: yield_superseded_main runs ONLY on push to refs/heads/main and is isolated from gates_ok.
-            const ciDoc = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8')) as {
-                jobs: Record<string, { if?: string; needs?: string | string[]; permissions?: Record<string, string> }>;
-            };
-            expect(ciDoc.jobs.yield_superseded_main?.if).toContain("github.event_name == 'push'");
-            expect(ciDoc.jobs.yield_superseded_main?.if).toContain("github.ref == 'refs/heads/main'");
-            expect(ciDoc.jobs.yield_superseded_main?.permissions).toEqual({ actions: 'write', contents: 'read' });
-            expect(ciDoc.jobs.gates_ok?.needs).not.toContain('yield_superseded_main');
         });
 
         it('keeps sparse-checkout scripts to imports from scripts/ and the root files every checkout has', () => {

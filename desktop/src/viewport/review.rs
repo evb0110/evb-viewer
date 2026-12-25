@@ -890,6 +890,13 @@ impl Viewer {
                         // Only a caret or text that moved chooses this paragraph. Locking and
                         // unlocking all of them, or a blinking caret, chooses none.
                         let now = (field.read(cx).caret(), field.read(cx).text().to_owned());
+                        if field.read(cx).is_composing() {
+                            if viewer.review.active != Some(index) {
+                                viewer.review.active = Some(index);
+                                cx.notify();
+                            }
+                            return;
+                        }
                         if previous == now {
                             return;
                         }
@@ -3398,6 +3405,59 @@ pub(super) mod tests {
                 && t.title.as_ref() == text(cx, "textReview.applied")));
         });
 
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn review_does_not_record_uncommitted_ime_text(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("review-ime-history", cx);
+        let page = seeded_paragraphs_page(&["original text", "second paragraph"]);
+        view.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx)
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let field = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[0].clone());
+        let assert_original = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |viewer, cx| {
+                let draft = viewer.review_draft(&page, cx);
+                assert_eq!(draft.paragraphs[0].text, "original text");
+                assert!(draft.undo.is_empty());
+            });
+        };
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(Some(0..8), "漢字", None, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_original(cx);
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "", None, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_original(cx);
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(Some(0..8), "漢字", None, window, cx);
+                field.unmark_text(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            let draft = viewer.review_draft(&page, cx);
+            assert_eq!(draft.paragraphs[0].text, "漢字 text");
+            assert_eq!(draft.undo.len(), 1);
+        });
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.review_activate(Tool::Undo, window, cx);
+        });
+        cx.run_until_parked();
+        assert_original(cx);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
