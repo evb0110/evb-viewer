@@ -1,0 +1,29 @@
+desktop/updater/src/linux/system.rs
+  s_1f15482e47b125::t_730c4852c89add 5,12-13,56-58,63-74,76,80,86-87,94-109,119-121,434-443
+desktop/src/updates/linux.rs
+  s_1f15482e47b125::t_730c4852c89add 94-97,99,108,133-183,237,240,248,252-253,258-279
+desktop/updater/tests/selector/linux.rs
+  s_1f15482e47b125::t_730c4852c89add 404-426
+desktop/src/updates/tests/linux.rs
+  s_1f15482e47b125::t_730c4852c89add 29-39,152-204
+desktop/updater/src/linux.rs
+  s_1f15482e47b125::t_730c4852c89add 19-21
+docs/gpui-migration.md
+  s_1f15482e47b125::t_730c4852c89add 109
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "c8c97b0abcf61a822ee00f6487ea9d91f22cf203",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
