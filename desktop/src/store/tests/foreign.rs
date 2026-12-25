@@ -1429,9 +1429,15 @@ fn a_look_that_proves_nothing_costs_a_start_one_read() {
         let found = doc.judge_destination_to_show().unwrap();
         let read = hooks::take_read();
         hooks::clear();
-        println!("LOOK {case}: {read} bytes read, {found:?}");
-        assert_eq!(read, if case == "proven" { 0 } else { length }, "{case}");
-        let is_same = matches!(found, Destination::Same(_));
-        assert_eq!(is_same, case != "changed before the commit", "{case}");
+        outcomes.push((case, read / length, matches!(found, Destination::Same(_))));
     }
+    assert_eq!(
+        outcomes,
+        [
+            ("proven", 0, true),
+            ("no id", 1, true),
+            ("just changed", 1, true),
+            ("changed before the commit", 1, false),
+        ]
+    );
 }
