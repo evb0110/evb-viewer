@@ -29,7 +29,7 @@ use gpui::{
     MouseButton, ParentElement, Role, ScrollHandle, Styled, Window, div, prelude::*, px, svg,
 };
 use serde_json::json;
-use std::time::Instant;
+use std::{cell::Cell, time::Instant};
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -1094,6 +1094,9 @@ pub(super) struct Focuses {
     pub options: [FocusHandle; 3],
     action: FocusHandle,
     pub scroll: ScrollHandle,
+    /// The interface scale of the drawn matches. A search answers without a window, when the current
+    /// scale can be that of another one.
+    pub rows_scale: Cell<f32>,
 }
 
 impl Focuses {
@@ -1107,6 +1110,7 @@ impl Focuses {
             options: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
             action: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
+            rows_scale: Cell::new(1.0),
         }
     }
 }
@@ -1525,7 +1529,7 @@ impl Viewer {
         self.wheel.fence();
         // The painted match moved: the next rest reports it.
         self.rested = false;
-        self.reveal_rows(cx, |row, _| row == Row::Hit(index));
+        self.reveal_rows(|row, _| row == Row::Hit(index));
         self.record(
             json!({"event": "search-current", "index": index, "ordinal": ordinal,
             "page": page}),
@@ -1868,10 +1872,7 @@ impl Viewer {
                 if let Some(found) = self.found_mut() {
                     found.header = Some(page);
                 }
-                self.reveal_rows(
-                    cx,
-                    |row, _| matches!(row, Row::Page { page: p, .. } if p == page),
-                );
+                self.reveal_rows(|row, _| matches!(row, Row::Page { page: p, .. } if p == page));
                 cx.notify();
             }
         }
