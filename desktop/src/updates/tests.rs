@@ -4,6 +4,7 @@ use super::*;
 use base64::Engine as _;
 use evb_updater::fixture::FixtureConfig;
 use evb_updater::health::{CandidateHealth, LEGACY_MARKER_FILE};
+use evb_updater::successor::{Native, Place};
 use evb_updater::windows::{
     HANDOFF_FILE, Handoff, HandoffChannel, LAUNCHER_EXECUTABLE, LOCK_FILE, RESULT_FILE,
 };
@@ -1323,15 +1324,48 @@ fn publish_evb_viewer(server: &Server, native: bool) {
     );
 }
 
+/// What an EVB Viewer does after the system has started it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Start {
+    #[default]
+    Works,
+    /// The system does not start it at all.
+    Refused,
+    /// It ends, or hangs, before it has claimed its profile.
+    Silent,
+    /// It ends just after that.
+    Dies,
+}
+
 /// A computer on which EVB Viewer can be installed, run and started.
 #[derive(Default)]
 struct Computer {
     root: PathBuf,
-    installed: Mutex<Option<PathBuf>>,
+    /// EVB Viewer's profile.
+    profile: PathBuf,
+    installed: Mutex<Option<(ReleaseTag, Start)>>,
+    /// How an app starts that the setup installed.
+    setup: Mutex<Start>,
+    claim: Mutex<Option<StageLock>>,
     running: AtomicBool,
     broken_setup: AtomicBool,
-    broken_start: AtomicBool,
     starts: AtomicUsize,
+}
+
+impl Computer {
+    fn put(&self, version: &str, start: Start) {
+        let version = ReleaseTag::parse_version(version).unwrap();
+        *self.installed.lock().unwrap() = Some((version, start));
+    }
+
+    /// The start of an instance, as `application::Instance::claim` does it.
+    fn claim(&self) {
+        fs::create_dir_all(&self.profile).unwrap();
+        let lock = File::create(self.profile.join("native-instance.lock")).unwrap();
+        *self.claim.lock().unwrap() = Some(StageLock::try_lock(lock).unwrap());
+        let id = format!("start {}", self.starts.load(Ordering::SeqCst));
+        fs::write(self.profile.join("native-instance"), id).unwrap();
+    }
 }
 
 impl PublisherVerifier for Computer {
@@ -1340,12 +1374,16 @@ impl PublisherVerifier for Computer {
     }
 }
 
-impl evb_updater::successor::Place for Computer {
+impl Place for Computer {
     fn staging(&self) -> &Path {
         &self.root
     }
-    fn native(&self) -> Option<PathBuf> {
-        self.installed.lock().unwrap().clone()
+    fn native(&self) -> Option<Native> {
+        let installed = self.installed.lock().unwrap();
+        installed.as_ref().map(|(version, _)| Native {
+            app: "EVB Viewer".into(),
+            version: Some(version.clone()),
+        })
     }
     fn occupied(&self) -> Result<bool, String> {
         Ok(self.running.load(Ordering::SeqCst))
@@ -1355,16 +1393,23 @@ impl evb_updater::successor::Place for Computer {
         if self.broken_setup.load(Ordering::SeqCst) {
             return Err("the disk is full".into());
         }
-        let app = PathBuf::from("EVB Viewer");
-        *self.installed.lock().unwrap() = Some(app.clone());
-        Ok(app)
+        self.put(stage.tag().version(), *self.setup.lock().unwrap());
+        Ok("EVB Viewer".into())
     }
     fn launch(&self, app: &Path) -> Result<(), String> {
-        assert_eq!(Some(app.to_owned()), self.native());
-        if self.broken_start.load(Ordering::SeqCst) {
+        assert_eq!(app, Path::new("EVB Viewer"));
+        let start = self.installed.lock().unwrap().as_ref().unwrap().1;
+        if start == Start::Refused {
             return Err("it does not start".into());
         }
         self.starts.fetch_add(1, Ordering::SeqCst);
+        if start != Start::Silent {
+            self.claim();
+        }
+        if start == Start::Dies {
+            // A crash leaves the id.
+            self.claim.lock().unwrap().take();
+        }
         Ok(())
     }
 }
@@ -1383,6 +1428,7 @@ impl Moving {
         publish_evb_viewer(&server, native);
         let computer = Arc::new(Computer {
             root: probe.root.path().join("successor"),
+            profile: probe.root.path().join("EVB Viewer"),
             ..Computer::default()
         });
         let mut app = probe.start(&server, VERSION);
@@ -1391,6 +1437,8 @@ impl Moving {
             Ok(Arc::new(successor::Successor {
                 place: computer.clone(),
                 profile: probe.root.path().to_owned(),
+                target: computer.profile.clone(),
+                patience: std::time::Duration::from_millis(600),
             })),
         );
         Self {
@@ -1419,6 +1467,10 @@ impl Moving {
         self.app.finish(job.run())
     }
 
+    fn starts(&self) -> usize {
+        self.computer.starts.load(Ordering::SeqCst)
+    }
+
     fn handover(&self) -> bool {
         self.probe.root.path().join(HANDOVER_FILE).exists()
     }
@@ -1434,7 +1486,6 @@ impl Moving {
     fn stays(&self) {
         assert!(self.app.accepts_mutations());
         assert!(!self.handover());
-        assert_eq!(self.computer.starts.load(Ordering::SeqCst), 0);
         self.probe.uncharged();
     }
 }
@@ -1444,10 +1495,11 @@ fn next_installs_evb_viewer_hands_over_and_exits() {
     let mut moving = Moving::new(true);
     moving.ready();
     moving.stays();
+    assert_eq!(moving.starts(), 0);
     assert_eq!(moving.install(), Event::Exit);
     assert!(!moving.app.accepts_mutations());
     assert!(moving.handover());
-    assert_eq!(moving.computer.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(moving.starts(), 1);
     moving.probe.uncharged();
 }
 
@@ -1475,12 +1527,55 @@ fn next_updates_itself_before_it_moves() {
 
 #[test]
 fn an_installed_native_evb_viewer_is_only_started() {
+    for version in [SUCCESSOR, "0.1.701"] {
+        let mut moving = Moving::new(true);
+        moving.computer.put(version, Start::Works);
+        moving.ready();
+        assert_eq!(moving.install(), Event::Exit);
+        assert!(moving.handover());
+        assert_eq!(moving.starts(), 1);
+        assert!(!moving.downloaded());
+    }
+}
+
+#[test]
+fn an_older_native_evb_viewer_is_replaced_before_it_starts() {
     let mut moving = Moving::new(true);
-    *moving.computer.installed.lock().unwrap() = Some("EVB Viewer".into());
+    moving.computer.put("0.1.699", Start::Works);
     moving.ready();
+    assert!(moving.downloaded());
     assert_eq!(moving.install(), Event::Exit);
-    assert!(moving.handover());
-    assert!(!moving.downloaded());
+    assert_eq!(moving.starts(), 1);
+    let installed = moving.computer.native().unwrap().version;
+    assert_eq!(installed, Some(release(SUCCESSOR)));
+}
+
+#[test]
+fn an_installed_evb_viewer_that_does_not_run_is_installed_again() {
+    for start in [Start::Refused, Start::Silent, Start::Dies] {
+        let mut moving = Moving::new(true);
+        moving.computer.put(SUCCESSOR, start);
+        moving.ready();
+        assert!(!moving.downloaded());
+        assert_eq!(moving.install(), Event::Exit, "{start:?}");
+        assert!(moving.downloaded() && moving.handover());
+    }
+}
+
+#[test]
+fn next_stays_open_until_evb_viewer_runs() {
+    for start in [Start::Refused, Start::Silent, Start::Dies] {
+        let mut moving = Moving::new(true);
+        *moving.computer.setup.lock().unwrap() = start;
+        moving.ready();
+        let event = moving.install();
+        assert!(matches!(event, Event::InstallFailed(_)), "{start:?}");
+        moving.stays();
+        // The next try installs it again, and that one runs.
+        *moving.computer.setup.lock().unwrap() = Start::Works;
+        moving.ready();
+        assert_eq!(moving.install(), Event::Exit, "{start:?}");
+    }
 }
 
 #[test]
@@ -1492,6 +1587,12 @@ fn an_evb_viewer_that_runs_has_to_quit_first() {
     assert_eq!(moving.app.state(), &State::Ready(release(SUCCESSOR)));
     moving.stays();
     moving.computer.running.store(false, Ordering::SeqCst);
+    // The same, seen by its hold on its profile.
+    moving.computer.claim();
+    assert_eq!(moving.install(), Event::Occupied);
+    moving.stays();
+    assert_eq!(moving.starts(), 0);
+    moving.computer.claim.lock().unwrap().take();
     assert_eq!(moving.install(), Event::Exit);
 }
 
@@ -1503,11 +1604,6 @@ fn a_move_that_fails_leaves_next_as_it_was() {
     assert!(matches!(moving.install(), Event::InstallFailed(_)));
     moving.stays();
     moving.computer.broken_setup.store(false, Ordering::SeqCst);
-    moving.computer.broken_start.store(true, Ordering::SeqCst);
-    moving.ready();
-    assert!(matches!(moving.install(), Event::InstallFailed(_)));
-    moving.stays();
-    moving.computer.broken_start.store(false, Ordering::SeqCst);
     moving.ready();
     assert_eq!(moving.install(), Event::Exit);
 }

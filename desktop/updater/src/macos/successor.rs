@@ -14,8 +14,8 @@ use super::process::shipit_install_running;
 use super::signature::MacVerifier;
 use super::swap::{check_writable, classify, exchange, sync_dir, sync_exchange};
 use super::{Error, HELPER_EXECUTABLE, Reason, SCRATCH_DIR};
-use crate::successor::Place;
-use crate::{Identity, PublisherPolicy, PublisherVerifier, VerifiedStage};
+use crate::successor::{Native, Place};
+use crate::{Identity, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
 
 const APPLICATIONS: &str = "/Applications";
 
@@ -81,10 +81,13 @@ impl Place for Successor {
         &self.staging
     }
 
-    fn native(&self) -> Option<PathBuf> {
+    fn native(&self) -> Option<Native> {
         let helper = self.target.join("Contents/MacOS").join(HELPER_EXECUTABLE);
-        (helper.is_file() && is_product(&self.target, Identity::Stable))
-            .then(|| self.target.clone())
+        let info = bundle::info(&self.target).ok()?;
+        (helper.is_file() && info.identifier == Identity::Stable.bundle_id()).then(|| Native {
+            app: self.target.clone(),
+            version: ReleaseTag::parse_version(&info.version),
+        })
     }
 
     fn occupied(&self) -> Result<bool, String> {
@@ -179,18 +182,18 @@ fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
 
 pub(crate) fn remove_next(own: &Path) -> Result<bool, Error> {
     let name = app_name(Identity::Next);
-    let mut removed = false;
+    let mut gone = true;
     for dir in own.parent().into_iter().chain([Path::new(APPLICATIONS)]) {
-        removed |= remove_app(&dir.join(&name), Identity::Next)?;
+        gone &= remove_app(&dir.join(&name), Identity::Next)?;
     }
-    Ok(removed)
+    Ok(gone)
 }
 
 /// Takes the app out of sight first, so that a cut never leaves half an app
-/// under its name.
+/// under its name. Returns whether no such app is left there.
 fn remove_app(app: &Path, identity: Identity) -> Result<bool, Error> {
     let Some(parent) = app.parent() else {
-        return Ok(false);
+        return Ok(true);
     };
     let aside = parent.join(format!(".{}.removed", identity.bundle_id()));
     if exists(&aside) {
@@ -199,7 +202,10 @@ fn remove_app(app: &Path, identity: Identity) -> Result<bool, Error> {
     let is_dir = app
         .symlink_metadata()
         .is_ok_and(|metadata| metadata.is_dir());
-    if !is_dir || !is_product(app, identity) || !bundle_idle(app) {
+    if !is_dir || !is_product(app, identity) {
+        return Ok(true);
+    }
+    if !bundle_idle(app) {
         return Ok(false);
     }
     fs::rename(app, &aside)
@@ -298,17 +304,35 @@ mod tests {
     }
 
     #[test]
+    fn a_next_that_runs_is_still_there() {
+        let case = case();
+        let next = case.apps.join("EVB Viewer Next.app");
+        app(&next, "com.evb.viewer.next", "next");
+        let executable = next.join("Contents/MacOS/app");
+        fs::copy("/bin/sleep", &executable).unwrap();
+        let mut child = std::process::Command::new(&executable)
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let gone = remove_app(&next, Identity::Next);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!gone.unwrap());
+        assert_eq!(mark(&next), "next");
+    }
+
+    #[test]
     fn next_is_removed_only_under_its_own_identifier() {
         let case = case();
         let next = case.apps.join("EVB Viewer Next.app");
         app(&next, "org.example.other", "other");
-        assert!(!remove_app(&next, Identity::Next).unwrap());
+        assert!(remove_app(&next, Identity::Next).unwrap());
         assert_eq!(mark(&next), "other");
         fs::remove_dir_all(&next).unwrap();
         app(&next, "com.evb.viewer.next", "next");
         assert!(remove_app(&next, Identity::Next).unwrap());
         assert_eq!(fs::read_dir(&case.apps).unwrap().count(), 0);
-        assert!(!remove_app(&next, Identity::Next).unwrap());
+        assert!(remove_app(&next, Identity::Next).unwrap());
     }
 
     #[test]
@@ -322,6 +346,13 @@ mod tests {
         assert_eq!(place.target, target);
         assert_eq!(place.native(), None);
         fs::write(target.join("Contents/MacOS").join(HELPER_EXECUTABLE), "").unwrap();
-        assert_eq!(place.native(), Some(target));
+        let version = ReleaseTag::parse_version("0.1.700");
+        assert_eq!(
+            place.native(),
+            Some(Native {
+                app: target,
+                version
+            })
+        );
     }
 }

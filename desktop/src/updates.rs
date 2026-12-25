@@ -135,9 +135,14 @@ trait Installer: Send + Sync {
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
     ) -> Result<Release, String>;
-    /// The handoff to an app that is installed already and needs no download.
-    fn ready_made(&self) -> Option<Release> {
+    /// An app that is installed already and no older than `tag`, so that nothing
+    /// has to be downloaded.
+    fn ready_made(&self, _: &ReleaseTag) -> Option<PathBuf> {
         None
+    }
+    /// Starts such an app and waits until it really runs.
+    fn start(&self, _: &Path) -> Result<Release, String> {
+        Err("this app only starts itself".into())
     }
     /// Whether another app has to quit first.
     fn occupied(&self) -> Result<bool, String> {
@@ -555,7 +560,7 @@ impl Updates {
             attempt: attempt.clone(),
             staging,
             work: Box::new(move || {
-                if engine.installer.ready_made().is_some() {
+                if engine.installer.ready_made(&candidate.tag).is_some() {
                     return Ok(Done::Staged(candidate));
                 }
                 let mut switches = 0;
@@ -799,10 +804,41 @@ impl Updates {
                     Ok(true) => return Ok(Done::Occupied),
                     Err(reason) => return Ok(Done::Prepared(Err(reason))),
                 }
-                if let Some(release) = engine.installer.ready_made() {
-                    return Ok(Done::Prepared(Ok(release)));
-                }
                 let request = engine.request();
+                if let Some(app) = engine.installer.ready_made(&tag) {
+                    let reason = match engine.installer.start(&app) {
+                        Ok(release) => return Ok(Done::Prepared(Ok(release))),
+                        Err(reason) => reason,
+                    };
+                    // It is there and does not run. Install it again.
+                    log::warn!("the installed EVB Viewer is replaced: {reason}");
+                    match engine.installer.occupied() {
+                        Ok(false) => {}
+                        Ok(true) => return Ok(Done::Occupied),
+                        Err(reason) => return Ok(Done::Prepared(Err(reason))),
+                    }
+                    let candidate = match engine.updater.check(&request) {
+                        Ok(Selection::Available(candidate)) if candidate.tag == tag => candidate,
+                        Ok(selection) => return Ok(Done::Checked(Box::new(selection))),
+                        Err(refusal) => return Ok(Done::Kept(refusal)),
+                    };
+                    let staged = engine.updater.stage(
+                        &request,
+                        &candidate,
+                        engine.installer.dir(),
+                        engine.installer.verifier(),
+                        |_| {
+                            if attempt.strong_count() == 0 {
+                                ControlFlow::Break(())
+                            } else {
+                                ControlFlow::Continue(())
+                            }
+                        },
+                    );
+                    if let Err(refusal) = staged.map(drop) {
+                        return Ok(Done::Kept(refusal));
+                    }
+                }
                 let stage = match engine.updater.recheck(
                     &request,
                     engine.installer.dir(),
@@ -911,7 +947,12 @@ fn successor_installer(profile: PathBuf) -> Result<Arc<dyn Installer>, String> {
     #[cfg(any(windows, target_os = "macos"))]
     {
         let place = evb_updater::successor::beside_next()?;
-        Ok(Arc::new(successor::Successor { place, profile }))
+        Ok(Arc::new(successor::Successor {
+            place,
+            target: profile.with_file_name(Identity::Stable.product_name()),
+            profile,
+            patience: successor::PATIENCE,
+        }))
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {

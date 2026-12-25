@@ -7,19 +7,27 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{PublisherPolicy, PublisherVerifier, VerifiedStage};
+use crate::{PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
+
+/// An installed EVB Viewer that is the native app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Native {
+    pub app: PathBuf,
+    /// Its registered version, if it is one of ours.
+    pub version: Option<ReleaseTag>,
+}
 
 /// Where EVB Viewer belongs on this system.
 pub trait Place: PublisherVerifier + Send + Sync {
     /// The staging directory, apart from the one of Next's own updates.
     fn staging(&self) -> &Path;
-    /// An installed EVB Viewer that is already the native app.
-    fn native(&self) -> Option<PathBuf>;
+    fn native(&self) -> Option<Native>;
     /// Whether an EVB Viewer that runs is in the way.
     fn occupied(&self) -> Result<bool, String>;
     /// Installs the verified stage. Until this succeeds an EVB Viewer that was
     /// there before still works. Returns what [`Self::launch`] starts.
     fn install(&self, stage: &VerifiedStage, policy: &PublisherPolicy) -> Result<PathBuf, String>;
+    /// Only asks the system to start `app`. It says nothing about whether it runs.
     fn launch(&self, app: &Path) -> Result<(), String>;
 }
 
@@ -36,7 +44,8 @@ pub fn beside_next() -> Result<std::sync::Arc<dyn Place>, String> {
 
 /// Removes the EVB Viewer Next app from beside the running EVB Viewer. Its
 /// profile stays. Does nothing while Next runs or where the package manager
-/// owns it. Returns whether there was something to remove.
+/// owns it. Returns whether no such app of this user is left: a Next that runs
+/// is, and so is one whose uninstaller has only just started.
 pub fn remove_next() -> Result<bool, String> {
     #[cfg(windows)]
     {
@@ -48,7 +57,7 @@ pub fn remove_next() -> Result<bool, String> {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        Ok(false)
+        Ok(true)
     }
 }
 

@@ -20,8 +20,8 @@ use super::{
     AuthenticodeVerifier, InstallerExit, LAUNCHER_EXECUTABLE, NEXT_KEY, Platform, STABLE_KEY,
     Timeouts,
 };
-use crate::successor::{NEXT_CACHES, Place};
-use crate::{Identity, PublisherPolicy, PublisherVerifier, VerifiedStage};
+use crate::successor::{NEXT_CACHES, Native, Place};
+use crate::{Identity, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
 
 fn registry_text(root: HKEY, key: &str, value: &str) -> Option<String> {
     let wide = |text: &str| -> Vec<u16> { OsStr::new(text).encode_wide().chain([0]).collect() };
@@ -54,6 +54,12 @@ fn installed(root: HKEY, key: &str, identity: Identity) -> Option<PathBuf> {
     let dir = registry_text(root, &format!(r"Software\{key}"), "InstallLocation")?;
     let app = PathBuf::from(dir).join(identity.windows_executable());
     (app.is_absolute() && app.is_file()).then_some(app)
+}
+
+/// The setup records the version after it has replaced the files.
+fn version(root: HKEY, key: &str) -> Option<ReleaseTag> {
+    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{key}");
+    ReleaseTag::parse_version(&registry_text(root, &key, "DisplayVersion")?)
 }
 
 pub(crate) struct Successor {
@@ -91,12 +97,17 @@ impl Place for Successor {
         &self.staging
     }
 
-    fn native(&self) -> Option<PathBuf> {
+    fn native(&self) -> Option<Native> {
         [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
             .into_iter()
-            .filter_map(|root| installed(root, STABLE_KEY, Identity::Stable))
+            .filter_map(|root| {
+                Some(Native {
+                    app: installed(root, STABLE_KEY, Identity::Stable)?,
+                    version: version(root, STABLE_KEY),
+                })
+            })
             // The Electron app has the same name but no launcher.
-            .find(|app| app.with_file_name(LAUNCHER_EXECUTABLE).is_file())
+            .find(|native| native.app.with_file_name(LAUNCHER_EXECUTABLE).is_file())
     }
 
     /// The setup finds a running app by this name too, in any folder.
@@ -124,7 +135,8 @@ impl Place for Successor {
         }
         let app = self
             .native()
-            .ok_or("the setup finished but EVB Viewer is not there")?;
+            .ok_or("the setup finished but EVB Viewer is not there")?
+            .app;
         if let PublisherPolicy::WindowsAuthenticode { publisher } = policy {
             WindowsPlatform.verify_publisher(&app, publisher)?;
         }
@@ -140,10 +152,11 @@ impl Place for Successor {
 
 /// The uninstaller removes the program folder, its shortcuts and its registry
 /// keys. It leaves the profile, and an installation for all users is not ours
-/// to remove without asking.
+/// to remove without asking. It works on after this returns, so only the next
+/// call sees that the app is gone.
 pub(crate) fn remove_next() -> io::Result<bool> {
     let Some(app) = installed(HKEY_CURRENT_USER, NEXT_KEY, Identity::Next) else {
-        return Ok(false);
+        return Ok(true);
     };
     let uninstaller =
         app.with_file_name(format!("Uninstall {}.exe", Identity::Next.product_name()));
@@ -155,5 +168,5 @@ pub(crate) fn remove_next() -> io::Result<bool> {
         .args(["/currentuser", "/S"])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
-    Ok(true)
+    Ok(false)
 }

@@ -1,23 +1,52 @@
 //! EVB Viewer as an update of EVB Viewer Next. It installs beside Next while
 //! Next still runs, so until its first start nothing about Next has changed.
+//! Next quits only once that EVB Viewer has claimed its own profile.
 use super::*;
 use evb_updater::successor::Place;
 use std::fs;
+use std::time::{Duration, Instant};
+
+/// How long EVB Viewer has to start. The first start of a new app can wait for
+/// the system to check it.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 
 pub(super) struct Successor {
     pub(super) place: Arc<dyn Place>,
     pub(super) profile: PathBuf,
+    /// EVB Viewer's profile.
+    pub(super) target: PathBuf,
+    pub(super) patience: Duration,
 }
 
 impl Successor {
-    fn release(&self, app: PathBuf) -> Release {
-        let (place, handover) = (self.place.clone(), self.profile.join(HANDOVER_FILE));
-        Box::new(move || {
-            fs::write(&handover, "{}").map_err(|error| error.to_string())?;
-            place.launch(&app).inspect_err(|_| {
-                let _ = fs::remove_file(&handover);
-            })
-        })
+    /// EVB Viewer writes a new id here with every start, after it has taken the
+    /// lock on its profile (`application::Instance::claim`).
+    fn claimant(&self) -> Option<String> {
+        fs::read_to_string(self.target.join("native-instance")).ok()
+    }
+
+    fn holds_its_profile(&self) -> bool {
+        lock_held(&self.target.join("native-instance.lock"))
+    }
+
+    /// Whether another claim than `before` is there and stays for a moment. The
+    /// lock is only tried once the new id is there: a try before that could turn
+    /// away the very app this waits for.
+    fn comes_alive(&self, before: Option<&str>) -> bool {
+        let alive =
+            || self.claimant().is_some_and(|id| Some(&*id) != before) && self.holds_its_profile();
+        let start = Instant::now();
+        while start.elapsed() < self.patience {
+            if alive() {
+                std::thread::sleep(self.patience / 60);
+                if alive() {
+                    return true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
     }
 }
 
@@ -45,14 +74,47 @@ impl Installer for Successor {
         policy: &PublisherPolicy,
     ) -> Result<Release, String> {
         let app = self.place.install(&stage, policy)?;
-        Ok(self.release(app))
+        if self.ready_made(stage.tag()).is_none() {
+            return Err(format!(
+                "the setup finished but EVB Viewer {} is not there",
+                stage.tag().version()
+            ));
+        }
+        self.start(&app)
     }
 
-    fn ready_made(&self) -> Option<Release> {
-        self.place.native().map(|app| self.release(app))
+    fn ready_made(&self, tag: &ReleaseTag) -> Option<PathBuf> {
+        let native = self.place.native()?;
+        native
+            .version
+            .is_some_and(|version| version >= *tag)
+            .then_some(native.app)
     }
 
+    /// Runs while Next accepts no changes, away from its windows.
+    fn start(&self, app: &Path) -> Result<Release, String> {
+        let handover = self.profile.join(HANDOVER_FILE);
+        let before = self.claimant();
+        fs::write(&handover, "{}").map_err(|error| error.to_string())?;
+        let started = self.place.launch(app).and_then(|()| {
+            if self.comes_alive(before.as_deref()) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "EVB Viewer did not start within {} seconds",
+                    self.patience.as_secs()
+                ))
+            }
+        });
+        if let Err(reason) = started {
+            let _ = fs::remove_file(&handover);
+            return Err(reason);
+        }
+        Ok(Box::new(|| Ok(())))
+    }
+
+    /// An EVB Viewer that holds its profile would only bring its own window up.
     fn occupied(&self) -> Result<bool, String> {
-        self.place.occupied()
+        Ok(self.place.occupied()? || (self.claimant().is_some() && self.holds_its_profile()))
     }
 }
