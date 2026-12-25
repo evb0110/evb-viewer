@@ -74,6 +74,19 @@ fn raster_facts(page: &V) -> (Option<f64>, bool, Option<f64>) {
 }
 
 #[test]
+fn physical_raster_resolution_is_rounded_only_after_user_unit() {
+    let page = json!({
+        "userUnit": 2,
+        "rasterUses": [{
+            "kind": "image", "objectNumber": 1, "widthPx": 401, "heightPx": 401,
+            "bitsPerComponent": 8, "xPpi": 201, "yPpi": 201,
+            "placement": [143.9, 0, 0, 143.9, 0, 0],
+        }],
+    });
+    assert_eq!(raster_facts(&page), (Some(100.), false, None));
+}
+
+#[test]
 fn typescript_raster_inventory() {
     let cases: Vec<V> =
         serde_json::from_str(include_str!("../../protocol-fixtures/scan-rasters.json")).unwrap();
