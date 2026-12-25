@@ -124,7 +124,7 @@ impl Seed {
 
 /// What a restored tab says about the unsaved changes of its file, which are in `kept`.
 pub(super) fn restore_notice(
-    key: &str,
+    key: &'static str,
     kept: &Path,
     file_name: &str,
     has_file: bool,
