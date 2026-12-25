@@ -2642,7 +2642,7 @@ export default {
             inkTooShort: 'Draw a longer stroke.',
             inkTooComplex: 'This drawing is too complex. Split it into separate strokes.',
             markupFragments: 'This highlight covers too many text fragments (maximum {limit}). Split it into smaller highlights.',
-            imageFormat: 'Choose a PNG, JPEG, WebP, TIFF, GIF, BMP or SVG image.',
+            imageFormat: 'Choose a PNG, JPEG, WebP, TIFF, GIF, BMP, ICO or SVG image.',
             imageTooLarge: 'This image is too large to place.',
             imageHtml: 'This SVG contains HTML text that cannot be placed. Export it as a PNG image.',
             imageBytesMissing: 'The image data is no longer available. The image remains unsaved.',

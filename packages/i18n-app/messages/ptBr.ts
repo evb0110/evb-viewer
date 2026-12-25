@@ -2693,7 +2693,7 @@ export default {
             inkTooShort: 'Faça um traço mais longo.',
             inkTooComplex: 'Este desenho é complexo demais. Divida-o em traços separados.',
             markupFragments: 'Este destaque abrange fragmentos de texto demais (máximo: {limit}). Divida-o em destaques menores.',
-            imageFormat: 'Escolha uma imagem PNG, JPEG, WebP, TIFF, GIF, BMP ou SVG.',
+            imageFormat: 'Escolha uma imagem PNG, JPEG, WebP, TIFF, GIF, BMP, ICO ou SVG.',
             imageTooLarge: 'Esta imagem é grande demais para ser inserida.',
             imageHtml: 'Este SVG contém texto HTML que não pode ser inserido. Exporte-o como imagem PNG.',
             imageBytesMissing: 'Os dados da imagem não estão mais disponíveis. A imagem continua sem ser salva.',
