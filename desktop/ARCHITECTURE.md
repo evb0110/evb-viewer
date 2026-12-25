@@ -18,6 +18,7 @@ A save can change the bytes both panes read while the user continues editing.
 | Lifetime | Owner and entry point |
 |---|---|
 | Process activation | `application::Instance` arbitrates the instance. `application::Workspace` orders the open queue. `application::grant::Grant` carries admitted file access into the open. |
+| A start that takes long | `application::getting_ready` runs this program again to show the progress until the first window is there. It cannot fail or delay the start. Report slow work before the first window through `getting_ready::document`. |
 | The file about to be opened | `application::ahead::Ahead` holds one file while the mouse rests on its Recent row or its button is down. It opens through `open_granted` like every queued file, so `Readers::find` hands the click its reader. Dropping the file stops its engine. |
 | Across windows | `workspace::session::Session` registers documents weakly, holds the reader registry, routes to the front window and owns recent history, closed tabs, restore and quit coordination. |
 | Window | `workspace::window::WorkspaceWindow` hosts viewers, handles focus, transfer and close. Change panes and tab order through `workspace::model::Model` and its `layout::Node` split tree. |
