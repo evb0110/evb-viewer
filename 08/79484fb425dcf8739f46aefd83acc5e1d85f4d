@@ -1,0 +1,21 @@
+native/ocr-policy/tests/single_letters.rs
+  s_11d535c4810d16::t_a97fc071bae1bb 81,90-92
+native/ocr-policy/src/fusion/lookalike.rs
+  s_11d535c4810d16::t_a97fc071bae1bb 51-53,65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "0879484fb425dcf8739f46aefd83acc5e1d85f4d",
+  "prompts": {},
+  "sessions": {
+    "s_11d535c4810d16": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "da9e28ce-89ee-423b-9aa8-2668d1704d0c",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
