@@ -506,6 +506,7 @@ const DELTA: &[u8] = b"\n% materialized edit\n%%EOF\n";
 fn recovered_working_copy() -> (PathBuf, PilotEdit) {
     use crate::store::directory::MutationResult;
     use std::fs;
+    super::NO_SIGNATURE.set(true);
     let root = store::testing::scratch("recovered-publication");
     let source = root.join("source.pdf");
     fs::write(&source, ORIGINAL).unwrap();
@@ -3254,6 +3255,7 @@ fn cr2_reducing_imported_outline_cannot_undo_to_unsaveable_depth() {
 
 /// An adopted result over a small file: one undoable file entry, without the engine.
 fn with_file_entry(root: &std::path::Path) -> PilotEdit {
+    super::NO_SIGNATURE.set(true);
     let path = root.join("source.pdf");
     std::fs::write(&path, ORIGINAL).unwrap();
     let revision = engine::file_revision(&path).unwrap();
@@ -3701,6 +3703,7 @@ fn undo_without_its_revision_is_refused_and_keeps_the_timeline() {
 #[test]
 fn recovered_metadata_waits_until_the_catalog_can_be_read() {
     use crate::history::metadata::{Metadata, Opening, normalize};
+    super::NO_SIGNATURE.set(true);
     let root = store::testing::scratch("metadata-waits");
     let source = root.join("open.pdf");
     std::fs::write(&source, b"%PDF-1.7\nthe opened version\n").unwrap();

@@ -2590,6 +2590,7 @@ export default {
             incompleteOriginal:
                 'Esse arquivo está danificado e ainda pode conter páginas que faltam aqui. Escolha outro nome. Suas alterações continuam abertas aqui.',
             reservedTarget: 'Não é possível salvar o arquivo nesse local. Escolha outra pasta. Suas alterações continuam abertas aqui.',
+            signatureUnknown: 'Não é possível saber se este arquivo está assinado. Escolha outro nome e o original ficará como está.',
             chooseName: 'Escolha um novo nome de arquivo para salvar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para salvar.',
             reopenFailed: 'O arquivo foi salvo, mas não foi possível reabri-lo. Suas alterações continuam abertas aqui.',
