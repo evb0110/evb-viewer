@@ -68,7 +68,7 @@ pub enum Original {
 
 impl Original {
     /// Reads the whole file. One that cannot be read counts as different, so it is kept.
-    fn is_at(&self, path: &Path) -> bool {
+    pub(super) fn is_at(&self, path: &Path) -> bool {
         let same = (|| {
             let length = fs::metadata(path)?.len();
             match self {
@@ -84,7 +84,7 @@ impl Original {
         })
     }
 
-    fn of_version(version: Option<&str>) -> Option<Self> {
+    pub(super) fn of_version(version: Option<&str>) -> Option<Self> {
         version
             .and_then(witness::content_fact)
             .map(|content| Self::Content(content.into()))

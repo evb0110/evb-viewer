@@ -957,6 +957,13 @@ export default {
         confirmCloseWindowDirtyTitle: '¿Cerrar ventana con cambios sin guardar?',
         confirmCloseWindowDirtyDescription: 'Hay cambios sin guardar. Guárdelos antes de cerrar la ventana, descártelos o cancele.',
         discardChanges: 'Descartar cambios',
+        stopOcrTitle: '¿Detener el reconocimiento de texto en {name}?',
+        stopCleanupTitle: '¿Detener la limpieza de {name}?',
+        jobPagesDone: '{done} de {total} páginas están listas.',
+        closeStopsOcr: 'Al cerrar se detiene el OCR.',
+        closeStopsCleanup: 'Al cerrar se detiene la limpieza.',
+        keepJobRunning: 'Seguir',
+        closeAndStopJob: 'Cerrar y detener',
         transferErrors: {
             targetWindowsUnavailable: 'No se pudieron listar las otras ventanas.',
             sourceChanged: 'El documento cambió mientras se movía la pestaña.',
@@ -1074,6 +1081,24 @@ export default {
         annotations: 'Anotaciones',
         select: 'Seleccionar',
         searchAnnotations: 'Buscar anotaciones, texto, autor, página...',
+        copyOrSave: 'Copiar o guardar anotaciones',
+        copyAll: 'Copiar todo',
+        copyShown: plural({
+            one: 'Copiar {count} mostrada',
+            other: 'Copiar {count} mostradas',
+        }),
+        saveAsText: 'Guardar como texto…',
+        saveAsWord: 'Guardar como Word…',
+        copied: plural({
+            one: '{count} anotación copiada',
+            other: '{count} anotaciones copiadas',
+        }),
+        saved: 'Anotaciones guardadas',
+        onPage: 'p. {page}',
+        onPrintedPage: 'p. {printed} (página {page} del PDF)',
+        noMarkedText: '[sin texto bajo esta marca]',
+        unreadMarkedText: '[no se pudo leer el texto de esta página]',
+        unreadMarks: 'Marcas cuyo texto no se pudo leer: {count}.',
         openNote: 'Abrir nota',
         delete: 'Eliminar',
         inventoryIncompleteTitle: 'Lista de anotaciones incompleta',
@@ -1295,6 +1320,13 @@ export default {
         exportDocx: 'Exportar DOCX',
         start: 'Iniciar OCR',
         cancel: 'Cancelar OCR',
+        stillRunning: {
+            title: 'El OCR sigue en curso',
+            pages: 'Este cambio inutiliza el resultado del OCR.',
+            save: 'Guardar ahora inutiliza el resultado del OCR.',
+            wait: 'Esperar al OCR',
+            stop: 'Detener el OCR y continuar',
+        },
         copyLogs: 'Copiar registros',
         logsCopied: 'Registros copiados',
         logsCopyFailed: 'No se pudieron copiar los registros',
@@ -1835,6 +1867,10 @@ export default {
             one: 'Se omitió {count} archivo no compatible.',
             other: 'Se omitieron {count} archivos no compatibles.',
         }),
+        notAdded: plural({
+            one: 'No se pudo añadir {count} archivo. Abra la aplicación e inténtelo de nuevo.',
+            other: 'No se pudieron añadir {count} archivos. Abra la aplicación e inténtelo de nuevo.',
+        }),
         discardPending: 'Descartar resultado pendiente',
         leaveWhileRunning: 'Cancele la combinación o espere a que termine.',
         matchImagePageWidths: 'Igualar el ancho de las páginas de imagen',
@@ -1977,6 +2013,9 @@ export default {
         deleteSquiggly: 'Eliminar subrayado ondulado',
         openPopUpNote: 'Abrir nota emergente',
         copyTextToClipboard: 'Copiar texto al portapapeles',
+        copyWithPageNumber: 'Copiar con número de página',
+        citedPage: '(p. {page})',
+        citedPages: '(pp. {first}-{last})',
         copySelectionToClipboard: 'Copiar selección al portapapeles',
         markupSelection: 'Marcar selección',
         highlight: 'Resaltar',
@@ -2005,7 +2044,11 @@ export default {
         pageRange: 'Rango de páginas',
         style: 'Estilo',
         prefix: 'Prefijo',
+        printedAs: 'Número impreso en la página visible',
         startAt: 'Comenzar en',
+        startsTooEarly: 'La página {page} solo puede llevar el número {number} si el rango empieza en la página {first} o después.',
+        startsTooHigh:
+            'La página {page} no puede llevar el número {number}: la numeración empezaría en {start}, pero este estilo empieza como máximo en {max}.',
         startAdjusted: 'El valor inicial se ha ajustado a {value} para este estilo de numeración.',
         clear: 'Borrar',
         applyNumbering: 'Aplicar numeración',
@@ -2471,6 +2514,8 @@ export default {
             chooseName: 'Elige un nuevo nombre de archivo para guardar una copia.',
             noPendingEdits: 'No hay cambios pendientes de guardar.',
             reopenFailed: 'Se guardó el archivo, pero no se pudo volver a abrir. Tus cambios siguen disponibles en el editor.',
+            savedWithoutRecovered:
+                'Guardado, salvo los cambios recuperados en los marcadores, las etiquetas de página o la página inicial. No se pudo leer por completo este PDF. Esos cambios se conservan y se volverán a intentar en el próximo inicio.',
             savedLostRights:
                 'Guardado. No se pudieron conservar los derechos de acceso de este archivo. Ahora tiene los derechos de acceso de su carpeta.',
             savedOtherKept: 'Guardado. Otro programa modificó el archivo mientras tanto; su versión se conservó como {fileName}.',
@@ -2649,6 +2694,11 @@ export default {
                 'No se pudieron volver a abrir las pestañas de tu última sesión. Se conservaron sus datos de recuperación.',
             documentLeftOut: 'No se pudo recuperar un documento de una sesión anterior. Sus archivos se conservan en {path}.',
             windowLeftOut: 'No se pudieron volver a abrir las pestañas de una ventana anterior. Sus datos se conservan en {path}.',
+            folderLeftOut: 'No se pudieron leer algunos datos de recuperación de sesiones anteriores. Se conservan en {path}.',
+            protectionLeftOut:
+                'El registro que protege un archivo firmado estaba dañado. Al guardar ese documento, EVB Viewer pedirá un archivo nuevo. El registro se conserva en {path}.',
+            secretsNotCarried:
+                'No se pueden leer los secretos del asistente que guardó la versión anterior. Vuelve a introducirlos en Ajustes para: {accounts}.',
             graphicsDriverFailed:
                 'El controlador de gráficos ha fallado y la aplicación ahora dibuja sin él. Tus documentos no se ven afectados, pero el desplazamiento puede ser más lento. Actualizar el controlador de gráficos suele ayudar.',
             documentNotReopenedTitle: 'Documento no reabierto',
@@ -2679,6 +2729,11 @@ export default {
             description: 'La aplicación encontró un error inesperado y puede que no funcione correctamente hasta que se recargue.',
             startupTitle: 'Error al iniciar la aplicación',
             startupDescription: 'La aplicación no pudo terminar de iniciarse. Recárgala e inténtalo de nuevo.',
+            startupOtherComputer:
+                'Este perfil figura como abierto en otro equipo, «{name}». Si EVB Viewer sigue abierto allí, ciérralo primero. Usar el perfil en dos equipos a la vez puede dañar el trabajo guardado.',
+            startupSameNameComputer:
+                'Este perfil figura como abierto, posiblemente en otro equipo con el mismo nombre que este. Si EVB Viewer sigue abierto allí, ciérralo primero. Usar el perfil en dos equipos a la vez puede dañar el trabajo guardado.',
+            startupOpenAnyway: 'Abrir de todos modos',
             cannotDraw:
                 'La aplicación no pudo dibujar su ventana, ni con el controlador de gráficos ni sin él. Reinicia el ordenador. Si eso no ayuda, instala el controlador de gráficos más reciente y las actualizaciones de Windows, y vuelve a abrir la aplicación.',
             reload: 'Recargar aplicación',
