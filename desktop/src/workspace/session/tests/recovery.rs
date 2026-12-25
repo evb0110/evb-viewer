@@ -435,8 +435,8 @@ fn protection_comes_back_by_itself_after_a_refused_draft(cx: &mut TestAppContext
     let root = crate::store::testing::scratch("draft-retry");
     let disk = Disk::open(&root, cx);
     // A file in the place of the store's folder refuses every write, as a full disk does.
-    let (folder, away) = (root.join("store"), root.join("store-away"));
-    std::fs::rename(&folder, &away).unwrap();
+    let folder = root.join("store");
+    assert!(!folder.exists(), "the first write makes it");
     std::fs::write(&folder, b"").unwrap();
     let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
     note.text = "Not protected yet".into();
@@ -451,7 +451,6 @@ fn protection_comes_back_by_itself_after_a_refused_draft(cx: &mut TestAppContext
     assert!(cx.read(|cx| shared.read(cx).recovery_failure().is_some()));
 
     std::fs::remove_file(&folder).unwrap();
-    std::fs::rename(&away, &folder).unwrap();
     cx.executor().advance_clock(Duration::from_secs(31));
     cx.run_until_parked();
     cx.read(|cx| {

@@ -59,6 +59,9 @@ pub struct TabState {
     pub requires_save_as_on_first_save: Option<bool>,
     #[serde(default)]
     pub is_djvu: bool,
+    /// Whether the document opened as a decrypted copy, so a Save removes its protection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was_encrypted: Option<bool>,
     pub current_page: Option<u64>,
     pub zoom: Option<f64>,
     pub zoom_mode: Option<String>,
