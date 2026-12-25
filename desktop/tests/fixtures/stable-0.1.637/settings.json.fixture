@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "authorName": "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR\ud83d",
+  "theme": "dark",
+  "locale": "de",
+  "defaultZoomPreset": "fit-width",
+  "defaultViewMode": "single",
+  "defaultContinuousScroll": true,
+  "rememberDocumentView": false,
+  "equalizePageWidths": false,
+  "defaultAnnotationColor": "#ffd400",
+  "uiScale": "auto",
+  "tabMemoryPolicy": "conservative",
+  "performanceMode": "auto",
+  "optimizePdfOnSaveAs": false,
+  "assistantPanelEnabled": false,
+  "agentMcpEnabled": false,
+  "clientDiagnosticsPreference": "denied",
+  "usageCountEnabled": false
+}

@@ -1461,6 +1461,10 @@ fn spellings(from: &Path, to: &Path, names: &mut Names) -> io::Result<()> {
             kept_notices::normalize_key(from),
             kept_notices::normalize_key(to),
         ),
+        (
+            kept_notices::earlier_key(from),
+            kept_notices::normalize_key(to),
+        ),
     ] {
         names.entry(quoted(&from)).or_insert_with(|| quoted(&to));
     }
