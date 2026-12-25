@@ -234,7 +234,12 @@ jobs:
           for _ in 1 2 3 4 5 6 7 8 9 10; do nc -z 127.0.0.1 4450 && break; sleep 1; done
           mount_smbfs -N -o nobrowse "//guest@127.0.0.1:4450/review" "$at/mount" || { tail -40 "$at"/run/log*; echo "NO VOLUME samba"; exit 1; }
           mount | grep smbfs
-          mkdir -p "$at/mount/review"
+          # Samba cannot create a folder on macOS: its own rename of a temporary one fails. They are made at the server.
+          for root in review old; do for as in false true; do
+            for point in untouched s4-checked s4-replaced s5-before-acknowledge; do mkdir -p "$at/data/$root/$as-$point"; done
+            for run in 0 1 2; do mkdir -p "$at/data/$root/repeat-$as-$run"; done
+          done; done
+          touch "$at/mount/review/written" && ls -l "$at/mount/review" || { tail -40 "$at"/run/log*; exit 1; }
           python3 - "$at/mount/review" <<'PY' | tee "$RUNNER_TEMP/logs/samba.txt"
           import errno, fcntl, os, sys
           def tell(name, call):
@@ -251,7 +256,6 @@ jobs:
           PY
           echo "EVB_REVIEW_VOLUMES=$EVB_REVIEW_VOLUMES;samba=$at/mount/review" >> "$GITHUB_ENV"
           # The program without the repair, on the same share. Its failure is the expected answer.
-          mkdir -p "$at/mount/old"
           if [ -x "$RUNNER_TEMP/old/review-tests" ]; then
             EVB_REVIEW_VOLUMES="samba=$at/mount/old" "$RUNNER_TEMP/old/review-tests" review_saves_on_volumes --nocapture --test-threads=1 2>&1 | tail -80 | sed 's/^/BEFORE THE REPAIR: /' | tee -a "$RUNNER_TEMP/logs/samba.txt" || true
           fi
@@ -289,6 +293,7 @@ jobs:
           set -o pipefail; bad=0
           IFS=';' read -ra all <<< "$EVB_REVIEW_VOLUMES"
           for volume in "${all[@]}"; do
+            [ "${volume%%=*}" = samba ] && continue # The tests make folders of their own.
             mkdir -p "${volume#*=}/exports"
             # A volume that never swaps cannot lose a file in a swap.
             skip=""; [ "$RUNNER_OS" = macOS ] && [ "${volume%%=*}" != own-disk ] && skip="--skip an_export_whose_swap_lost"
