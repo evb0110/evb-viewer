@@ -836,13 +836,13 @@ impl WorkspaceWindow {
     }
 
     /// Brings the Combine page to the front: the active one, else another open one, else one in an empty tab, else in a new tab.
-    /// `idle` passes over a page that is making a PDF, as its list is closed.
-    fn show_combine_page(
+    /// `idle` passes over a page that is making a PDF, as its list is closed. Returns its tab.
+    pub(super) fn show_combine_page(
         &mut self,
         idle: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<Viewer>> {
+    ) -> Option<String> {
         let tabs = self.model.tabs();
         let active = self.model.active_tab().cloned();
         let open = active.iter().chain(&tabs).find(|tab| {
@@ -851,45 +851,28 @@ impl WorkspaceWindow {
         });
         if let Some(tab) = open {
             self.activate(tab, window, cx);
-            return self.tabs.get(tab).cloned();
+            return Some(tab.clone());
         }
-        let viewer = if let Some(viewer) = self.active_viewer().cloned()
-            && viewer.read(cx).vacant()
-        {
-            viewer
-        } else {
-            let tab = tabs
-                .into_iter()
-                .find(|tab| self.tabs[tab].read(cx).vacant())
-                .unwrap_or_else(|| self.add(Seed::blank(), false, window, cx));
-            self.activate(&tab, window, cx);
-            self.tabs.get(&tab).cloned()?
+        let vacant = |tab: &String| {
+            self.interactive_viewer(tab)
+                .is_some_and(|viewer| viewer.read(cx).vacant())
         };
+        let tab = active
+            .filter(vacant)
+            .or_else(|| tabs.into_iter().find(vacant))
+            .unwrap_or_else(|| self.add(Seed::blank(), false, window, cx));
+        self.activate(&tab, window, cx);
+        let viewer = self.tabs.get(&tab)?;
         viewer.update(cx, |viewer, cx| viewer.open_combine_page(window, cx));
-        Some(viewer)
+        Some(tab)
     }
 
-    /// The tab of `list` while that is a Combine list that takes files.
-    pub(super) fn combine_tab(&self, list: &Entity<Viewer>, cx: &App) -> Option<String> {
-        let viewer = list.read(cx);
-        if !viewer.is_combine_page() || viewer.combine_busy() {
-            return None;
-        }
-        self.tabs
-            .iter()
-            .find_map(|(tab, viewer)| (viewer == list).then(|| tab.clone()))
-    }
-
-    /// Adds files to the Combine list and shows it. Returns the list.
-    pub(super) fn combine_files(
-        &mut self,
-        paths: Vec<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<Viewer>> {
-        let viewer = self.show_combine_page(true, window, cx)?;
-        viewer.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
-        Some(viewer)
+    /// The Combine list in `tab` while it takes files.
+    pub(super) fn combine_list(&self, tab: &str, cx: &App) -> Option<&Entity<Viewer>> {
+        self.tabs.get(tab).filter(|viewer| {
+            let viewer = viewer.read(cx);
+            viewer.is_combine_page() && !viewer.combine_busy()
+        })
     }
 
     /// Adds a tab. `placed`: the model already names it (a restored graph).
@@ -1038,7 +1021,7 @@ impl WorkspaceWindow {
         }
     }
 
-    fn moving(&self, tab: &str) -> bool {
+    pub(super) fn moving(&self, tab: &str) -> bool {
         self.outgoing.contains_key(tab) || self.incoming.contains_key(tab)
     }
 
@@ -3851,6 +3834,7 @@ impl WorkspaceWindow {
         if self.outgoing.remove(tab).is_none() {
             return false;
         }
+        session::add_held_to_combine(tab, cx);
         if !ok {
             self.merge = None;
             self.sync_chrome(window, cx);
@@ -3893,6 +3877,7 @@ impl WorkspaceWindow {
         let Some(incoming) = self.incoming.remove(tab) else {
             return;
         };
+        session::add_held_to_combine(tab, cx);
         if let Some(viewer) = self.tabs.remove(tab) {
             self.activation_order.retain(|id| id != tab);
             self.subscriptions.remove(tab);

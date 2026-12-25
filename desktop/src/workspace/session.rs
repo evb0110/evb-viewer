@@ -272,8 +272,11 @@ pub struct Session {
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
-    /// The Combine list that takes a selection from Explorer, and when its last picture came.
-    combining: Option<(WeakEntity<crate::viewport::Viewer>, Instant)>,
+    /// The tab whose Combine list takes a selection from Explorer, and when its last picture came.
+    /// A tab keeps its id in another window.
+    combining: Option<(String, Instant)>,
+    /// Files for the Combine list of a tab that is moving, until one window owns the tab.
+    held: Vec<(String, Vec<PathBuf>)>,
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
     pub options: Options,
@@ -332,6 +335,7 @@ pub fn install(
         closed_tabs: Vec::new(),
         front: None,
         combining: None,
+        held: Vec::new(),
         stable_import: None,
         options,
         size,
@@ -864,19 +868,12 @@ pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
     with_front_window(cx, move |cx| {
         let now = cx.background_executor().now();
         let part = paths.len() == 1;
-        let list = part
+        let receiving = part
             .then(|| cx.global_mut::<Session>().combining.take())
             .flatten()
             .filter(|(_, last)| now.saturating_duration_since(*last) < COMBINE_PAUSE)
-            .and_then(|(list, _)| list.upgrade());
-        let receiving = list.and_then(|list| {
-            let (handle, tab) = workspaces(cx).into_iter().find_map(|handle| {
-                let tab = handle.read(cx).ok()?.combine_tab(&list, cx)?;
-                Some((handle, tab))
-            })?;
-            Some((handle, tab, list))
-        });
-        let list = if let Some((handle, tab, list)) = receiving {
+            .and_then(|(tab, _)| Some((combine_list(&tab, cx)?.0, tab)));
+        let tab = if let Some((handle, tab)) = receiving {
             // The user may have gone to another tab or window of ours meanwhile.
             if cx.active_window().is_none() {
                 let _ = handle.update(cx, |workspace, window, cx| {
@@ -884,20 +881,57 @@ pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
                     workspace.activate_tab(&tab, window, cx);
                 });
             }
-            list.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
-            Some(list)
+            Some(tab)
         } else {
             front(cx).and_then(|handle| {
                 handle
                     .update(cx, |workspace, window, cx| {
                         activate_if_inactive(window);
-                        workspace.combine_files(paths, window, cx)
+                        workspace.show_combine_page(true, window, cx)
                     })
                     .ok()?
             })
         };
+        let Some(tab) = tab else { return };
         if part {
-            cx.global_mut::<Session>().combining = list.map(|list| (list.downgrade(), now));
+            cx.global_mut::<Session>().combining = Some((tab.clone(), now));
+        }
+        add_to_combine(tab, paths, cx);
+    });
+}
+
+/// The Combine list in `tab` while it takes files, and a window that has it.
+fn combine_list(tab: &str, cx: &App) -> Option<(WorkspaceHandle, Entity<crate::viewport::Viewer>)> {
+    workspaces(cx).into_iter().find_map(|handle| {
+        let list = handle.read(cx).ok()?.combine_list(tab, cx)?.clone();
+        Some((handle, list))
+    })
+}
+
+/// A moving tab is in two windows and only one of them stays, so its files wait for the outcome.
+fn add_to_combine(tab: String, paths: Vec<PathBuf>, cx: &mut App) {
+    let moving = workspaces(cx).into_iter().any(|handle| {
+        handle
+            .read(cx)
+            .is_ok_and(|workspace| workspace.moving(&tab))
+    });
+    if moving {
+        cx.global_mut::<Session>().held.push((tab, paths));
+    } else if let Some((_, list)) = combine_list(&tab, cx) {
+        list.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
+    } else {
+        combine(paths, cx);
+    }
+}
+
+/// Adds the files that waited for the move of `tab`, once both windows have settled it.
+pub(super) fn add_held_to_combine(tab: &str, cx: &mut App) {
+    let tab = tab.to_owned();
+    cx.defer(move |cx| {
+        let held = &mut cx.global_mut::<Session>().held;
+        let waited: Vec<_> = held.extract_if(.., |(of, _)| *of == tab).collect();
+        for (tab, paths) in waited {
+            add_to_combine(tab, paths, cx);
         }
     });
 }

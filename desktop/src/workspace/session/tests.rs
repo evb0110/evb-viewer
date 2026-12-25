@@ -11337,6 +11337,102 @@ fn a_moved_combine_tab_keeps_its_files(cx: &mut gpui::TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Explorer sends its files while the tab with their list moves. The move gets no answer, fails,
+/// then succeeds: each time every file is in the one list that stays.
+#[gpui::test]
+fn files_that_come_while_their_combine_tab_moves_are_kept(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("move-combine-arrivals");
+    let (sender, writes) = mpsc::channel();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            failed: Default::default(),
+            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+        });
+        window::open(options, vec![Seed::blank(), Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let source = cx.read(|cx| workspaces(cx)[0]);
+    let send = |names: &[&str], cx: &mut gpui::TestAppContext| {
+        let paths = names
+            .iter()
+            .map(|name| {
+                let path = root.join(name);
+                std::fs::write(&path, b"picture").unwrap();
+                path
+            })
+            .collect();
+        cx.update(|cx| combine(paths, cx));
+        cx.run_until_parked();
+    };
+    let lists = |cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            let mut lists = Vec::new();
+            for handle in workspaces(cx) {
+                for (.., viewer) in handle.read(cx).unwrap().agent_tabs().1 {
+                    let names = viewer.read(cx).combine_names_for_test();
+                    if !names.is_empty() {
+                        lists.push((handle, names));
+                    }
+                }
+            }
+            lists
+        })
+    };
+
+    let mut sent = Vec::new();
+    for (answer, first, [one, two, three]) in [
+        (None, "10.png", ["11.png", "12.png", "13.png"]),
+        (Some(false), "20.png", ["21.png", "22.png", "23.png"]),
+        (Some(true), "30.png", ["31.png", "32.png", "33.png"]),
+    ] {
+        send(&[first], cx);
+        source
+            .update(cx, |workspace, window, cx| {
+                let tab = workspace.agent_tabs().0.unwrap().clone();
+                workspace.transfer(&tab, window::Target::NewWindow, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let receipt = writes
+            .try_iter()
+            .find_map(|job| match job {
+                Job::Write { written, .. } => written,
+                Job::Remove { .. } | Job::Barrier(_) => None,
+            })
+            .expect("destination checkpoint");
+        send(&[one], cx);
+        send(&[two, three], cx);
+        match answer {
+            Some(success) => receipt.send(success).unwrap(),
+            None => cx
+                .executor()
+                .advance_clock(std::time::Duration::from_secs(13)),
+        }
+        cx.run_until_parked();
+        sent.extend([first, one, two, three].map(str::to_owned));
+        let found = lists(cx);
+        assert_eq!(found.len(), 1, "{answer:?}: {found:?}");
+        assert_eq!(found[0].1, sent, "{answer:?}");
+        assert_eq!(found[0].0 == source, answer != Some(true), "{answer:?}");
+    }
+
+    // The rest of the selection follows the tab, though the user is back in the first window.
+    source
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    send(&["34.png"], cx);
+    sent.push("34.png".into());
+    let found = lists(cx);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].1, sent);
+    assert!(found[0].0 != source);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[gpui::test]
 fn moved_settings_and_task_manager_tabs_stay_what_they_are(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("move-tool-pages", &["one.pdf"], cx);
