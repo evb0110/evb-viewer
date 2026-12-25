@@ -990,6 +990,108 @@ fn a_tool_that_ends_gives_back_the_pointer_the_reader_chose(cx: &mut gpui::TestA
     let _ = fs::remove_dir_all(dir);
 }
 
+/// One use of the page at a time: what the reader chooses ends what was on.
+#[gpui::test]
+fn only_one_mode_takes_the_presses_on_a_page(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{
+        catalog::Command,
+        commands::{Action, Origin},
+    };
+    const NOTHING: (bool, bool, bool) = (false, false, false);
+    let hand = Action::Reader(Command::DragMode).descriptor().0;
+    let (dir, view, cx) = editable_tab("one-mode", cx);
+    toolbar(&view, cx);
+    let choose = |action: Action, cx: &mut VisualTestContext| {
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.dispatch(action, Origin::Menu, None, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    // A tool, Zoom to Area, Capture.
+    let on = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            (
+                viewer.editor.tool.is_some(),
+                viewer.area_armed,
+                viewer.capture.active(),
+            )
+        })
+    };
+    let capture = Action::Reader(Command::CaptureRegion);
+    choose(Action::Reader(Command::DragMode), cx);
+    for tool in MOUSE_TOOLS.map(Tool::action) {
+        for (action, expected) in [
+            (tool, (true, false, false)),
+            (Action::ZoomToArea, (false, true, false)),
+            (tool, (true, false, false)),
+            (capture, (false, false, true)),
+            (tool, (true, false, false)),
+            (capture, (false, false, true)),
+            (Action::ZoomToArea, (false, true, false)),
+            (capture, (false, false, true)),
+        ] {
+            choose(action, cx);
+            assert_eq!(on(cx), expected, "{tool:?}, then {action:?}");
+        }
+        choose(Action::Reader(Command::DragMode), cx);
+        assert_eq!(on(cx), NOTHING);
+
+        // With the tool on, Zoom to Area zooms once. Nothing is placed or drawn.
+        choose(tool, cx);
+        choose(Action::ZoomToArea, cx);
+        let count = |cx: &mut VisualTestContext| {
+            cx.read(|cx| view.read(cx).edit_snapshot().unwrap().1.live().count())
+        };
+        let (before, zoom) = (count(cx), cx.read(|cx| view.read(cx).zoom));
+        let from = at(&view, cx, 0.3, 0.1);
+        let to = from + point(px(120.), px(90.));
+        cx.simulate_mouse_down(from, Left, Modifiers::none());
+        cx.simulate_mouse_move(to, Left, Modifiers::none());
+        cx.simulate_mouse_up(to, Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_ne!(view.read(cx).zoom, zoom, "{tool:?}");
+            assert!(!view.read(cx).editor.composing());
+        });
+        assert_eq!(count(cx), before);
+        assert_eq!(on(cx), NOTHING, "one use");
+        assert_eq!(marked(&view, cx), hand);
+        choose(Action::Reader(Command::FitWidth), cx);
+    }
+    // Crop draws its own area, and scan cleanup has its own tools.
+    for other in [Command::Crop, Command::ScanCleanup] {
+        for mode in [Action::Reader(Command::QuickNote), Action::ZoomToArea] {
+            choose(mode, cx);
+            assert_ne!(on(cx), NOTHING);
+            choose(Action::Reader(other), cx);
+            assert_eq!(on(cx), NOTHING, "{mode:?}, then {other:?}");
+            view.update_in(cx, |viewer, window, cx| {
+                if viewer.scan_open() {
+                    viewer.toggle_scan(window, cx);
+                }
+                viewer.dismiss(window, cx);
+            });
+            cx.run_until_parked();
+        }
+    }
+    // So does a picture, and the Hand is there again when it is given up.
+    choose(Action::ZoomToArea, cx);
+    let mut png = Vec::new();
+    image::RgbaImage::new(40, 20)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Note, cx));
+    view.update_in(cx, |viewer, _, cx| {
+        viewer.place_image(png, cx);
+        assert!(viewer.editor.image.is_some());
+    });
+    assert_eq!(on(cx), NOTHING);
+    view.update_in(cx, |viewer, _, cx| viewer.finish_image(false, cx));
+    assert_eq!(marked(&view, cx), hand);
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn the_whole_toolbar_height_presses_a_button_and_only_there(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("toolbar-height", cx);

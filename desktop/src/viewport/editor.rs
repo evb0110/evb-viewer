@@ -897,9 +897,12 @@ impl Viewer {
         cx.notify();
     }
 
-    /// The tool is done: the pointer that was on before it comes back, the Hand or Text selection.
-    /// With something selected the reader goes on with that, so Text selection stays.
+    /// The tool or Zoom to Area is done: the pointer that was on before comes back, the Hand or
+    /// Text selection. With something selected the reader goes on with that, so Text selection
+    /// stays. Whatever takes the presses on the page next calls this first: only one does at a time.
     pub(super) fn end_tool(&mut self) {
+        self.drag = None;
+        self.area_armed = false;
         if self.editor.busy() {
             return;
         }
@@ -909,11 +912,34 @@ impl Viewer {
         self.editor.disarm();
     }
 
+    /// The reader chose the Hand or Text selection.
+    pub(super) fn choose_pointer(&mut self, hand: bool, cx: &mut Context<Self>) {
+        self.cancel_capture(cx);
+        self.end_tool();
+        self.hand = hand;
+        if hand && let Some(doc) = &mut self.document {
+            doc.text.clear();
+        }
+        cx.notify();
+    }
+
+    /// Zooms to the next area dragged on a page, or calls that off.
+    pub(super) fn toggle_area(&mut self, cx: &mut Context<Self>) {
+        let on = !self.area_armed;
+        if on && self.editor.tool.is_some() && self.editor.busy() {
+            return;
+        }
+        self.end_tool();
+        self.area_armed = on;
+        cx.notify();
+    }
+
     /// Arms `tool` for the next press on a page, or ends it when its button is marked as on.
     pub(super) fn arm(&mut self, tool: Tool, cx: &mut Context<Self>) {
         if self.editor.busy() || !self.can_annotate() {
             return;
         }
+        self.cancel_capture(cx);
         self.drag = None;
         self.area_armed = false;
         if self.tool_in_hand(cx) == Some(tool) {

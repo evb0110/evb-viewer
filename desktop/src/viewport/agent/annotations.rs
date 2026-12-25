@@ -599,7 +599,7 @@ impl Viewer {
                 };
                 match tool {
                     None => {
-                        if self.editor.tool.is_some() {
+                        if self.editor.tool.is_some() || self.area_armed {
                             self.end_tool();
                             cx.notify();
                         }

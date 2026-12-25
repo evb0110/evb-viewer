@@ -2551,15 +2551,7 @@ impl Viewer {
                 );
             }
             Reader(DragMode | TextSelect) => {
-                self.hand = action == Reader(DragMode);
-                self.drag = None;
-                self.area_armed = false;
-                self.editor.disarm();
-                if self.hand
-                    && let Some(doc) = &mut self.document
-                {
-                    doc.text.clear();
-                }
+                self.choose_pointer(action == Reader(DragMode), cx);
             }
             SelectAll => {
                 // In the query field, Select All is the field's own.
@@ -2585,7 +2577,7 @@ impl Viewer {
                 }
             }
             Find => self.focus_search(window, cx),
-            ZoomToArea => self.area_armed = !self.area_armed,
+            ZoomToArea => self.toggle_area(cx),
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
                 self.command_zoom(
@@ -2711,6 +2703,7 @@ impl Viewer {
             }
             Reader(OptimizePdfForInteraction) => self.optimize_open(window, cx),
             Reader(Crop) => {
+                self.end_tool();
                 let targets = pages.unwrap_or_else(|| self.page_targets());
                 let dialog = crop::CropDialog::new(targets, self.page, self.pages());
                 self.show_panel(Panel::Crop(dialog), window, cx);

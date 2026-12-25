@@ -565,6 +565,7 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
+        self.end_tool();
         let focus = self.scan.focus.take().unwrap_or_else(|| cx.focus_handle());
         self.scan.rail.stretched.clear();
         self.retire_stretched();

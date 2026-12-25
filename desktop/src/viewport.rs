@@ -2929,8 +2929,6 @@ impl Viewer {
                 }
                 self.end_tool();
                 self.dismiss_note_tooltip(cx);
-                self.area_armed = false;
-                self.drag = None;
                 self.entry.clear();
                 if let Some(document) = &mut self.document {
                     document.text.clear();

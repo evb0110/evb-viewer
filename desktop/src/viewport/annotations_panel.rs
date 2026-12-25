@@ -274,7 +274,7 @@ impl Viewer {
                 let is_active = if let Some(tool) = tool {
                     current_tool == Some(tool)
                 } else {
-                    current_tool.is_none() && !self.hand
+                    current_tool.is_none() && !self.hand && !self.area_armed
                 };
                 let disabled = tool.is_some() && !can_annotate;
                 let label = labels.text(label_key).to_owned();
@@ -303,12 +303,8 @@ impl Viewer {
                                     }
                                     viewer.arm(t, cx);
                                 } else {
-                                    viewer.hand = false;
-                                    viewer.drag = None;
-                                    viewer.area_armed = false;
-                                    viewer.editor.disarm();
+                                    viewer.choose_pointer(false, cx);
                                     viewer.record(json!({"event": "tool", "tool": "None"}));
-                                    cx.notify();
                                 }
                                 let target = viewer.focus_handle(cx);
                                 window.focus(&target, cx);

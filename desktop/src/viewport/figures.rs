@@ -664,9 +664,9 @@ impl Viewer {
         if let Some(doc) = &mut self.document {
             doc.text.clear();
         }
-        self.editor.tool = None;
         self.editor.select(None);
         self.editor.image = Some(image);
+        self.end_tool();
         self.sync_loading_delays(cx);
         self.record(json!({"event":"image-draft","page":request.page_index+1}));
         if self.editor.picture_left {
