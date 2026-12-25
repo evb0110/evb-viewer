@@ -1,0 +1,109 @@
+desktop/src/layout.rs
+  s_96299d99ffc43a::t_f8918782200ee4 878-879
+desktop/src/assistant/providers/store.rs
+  s_96299d99ffc43a::t_f8918782200ee4 124
+desktop/scripts/old-reader/notices.mjs
+  s_96299d99ffc43a::t_f8918782200ee4 1-11
+desktop/src/store/kept_notices.rs
+  s_96299d99ffc43a::t_f8918782200ee4 3-4,7-14,32-33,54-64,71-73,75-82,85,87,89-94,96-257,261-306,312,326,336-358,361-415,417-447,457-459,461-473,487-505,507,518-519,521-526,538-540,542-545,558,563-565,632,634-635,638-639,641-717
+packages/i18n-app/messages/it.ts
+  s_96299d99ffc43a::t_f8918782200ee4 2581-2582,2816-2819
+desktop/src/profile_inspect.rs
+  s_96299d99ffc43a::t_f8918782200ee4 716
+desktop/src/application/grant.rs
+  s_96299d99ffc43a::t_f8918782200ee4 4-8,33-37
+desktop/src/store/signed.rs
+  s_96299d99ffc43a::t_f8918782200ee4 99-100
+desktop/src/store/publication.rs
+  s_96299d99ffc43a::t_f8918782200ee4 14,269-293
+desktop/tests/fixtures/stable-0.1.637/settings.json.fixture
+  s_96299d99ffc43a::t_f8918782200ee4 1-20
+desktop/src/application/startup.rs
+  s_96299d99ffc43a::t_f8918782200ee4 39,416-417
+desktop/scripts/old-reader/generated/notices.mjs
+  s_96299d99ffc43a::t_f8918782200ee4 1-318
+desktop/src/workspace/recent.rs
+  s_96299d99ffc43a::t_f8918782200ee4 14,18,69-73,78-90,134,136,138-142,144-148,167-169,180,183-191,193-198,232,1706-1859
+docs/release-channels.md
+  s_96299d99ffc43a::t_f8918782200ee4 142-145
+.oxlintrc.json
+  s_96299d99ffc43a::t_f8918782200ee4 17
+packages/i18n-app/messages/fr.ts
+  s_96299d99ffc43a::t_f8918782200ee4 2597-2598,2832-2835
+packages/i18n-app/messages/nl.ts
+  s_96299d99ffc43a::t_f8918782200ee4 2586-2587,2819-2822
+packages/i18n-app/messages/pt.ts
+  s_96299d99ffc43a::t_f8918782200ee4 2593-2594,2822-2825
+desktop/src/store/installed/tests/way_back.rs
+  s_96299d99ffc43a::t_b148ef5aebead6 472
+desktop/src/store/installed/left_out.rs
+  ai_agent 14-16,30,33,73-81,249-261,324,334-335,337-338,340,342-344,519-521,569,571-573,762-764,824-825,838,849-859,885-886,919-928,933-934,959-964
+packages/i18n-app/messages/de.ts
+  s_96299d99ffc43a::t_f8918782200ee4 2609-2610,2859-2862
+desktop/src/bounded_json.rs
+  s_96299d99ffc43a::t_f8918782200ee4 1-6,48-167,169-214,218,221,224-225,269-308
+desktop/src/scan/preferences.rs
+  s_96299d99ffc43a::t_f8918782200ee4 182-183,191-194,449-455,475-493,1523-1581
+desktop/src/viewport/controls/view.rs
+  s_96299d99ffc43a::t_f8918782200ee4 5,3087,3197-3198,4000,4003-4004,4009-4010
+desktop/src/shell/settings.rs
+  s_96299d99ffc43a::t_f8918782200ee4 798,974-975,978-980,1010,1706-1741
+desktop/src/stable_import.rs
+  s_96299d99ffc43a::t_f8918782200ee4 16,313,734,738-741,1178,1216,1223-1228,1339,1632,2936-2937,2943-2949,3116-3147
+desktop/src/workspace/checkpoint.rs
+  s_96299d99ffc43a::t_f8918782200ee4 26,79-83,181,977-995
+desktop/src/workspace/window.rs
+  s_96299d99ffc43a::t_f8918782200ee4 32,2348,2419-2424,2431-2432,2434-2435
+desktop/src/workspace/session/tests/unknown_place.rs
+  s_96299d99ffc43a::t_f8918782200ee4 1-260
+desktop/scripts/old-reader/freeze.mjs
+  ai_agent 7,12,19-20,30-46,60
+desktop/src/workspace/session/tests.rs
+  s_96299d99ffc43a::t_f8918782200ee4 13,1822-1876
+desktop/src/store/installed/tests.rs
+  s_96299d99ffc43a::t_f8918782200ee4 767-874,1519-1542
+desktop/src/viewport/tab.rs
+  s_96299d99ffc43a::t_f8918782200ee4 11,559-560,594
+packages/i18n-app/messages/es.ts
+  s_96299d99ffc43a::t_f8918782200ee4 2575-2576,2803-2806
+desktop/src/store/kept_notices/stable_tests.rs
+  s_96299d99ffc43a::t_f8918782200ee4 1-419
+packages/i18n-app/messages/ptBr.ts
+  s_96299d99ffc43a::t_f8918782200ee4 2588-2589,2818-2821
+desktop/src/store/manifest.rs
+  ai_agent 6,362-364,387,392-403,463-467,550-552,554-556,558,561-563,608-611,615,624-628,632-637,642,646-662,790-794
+packages/i18n-app/messages/ru.ts
+  s_96299d99ffc43a::t_f8918782200ee4 2644-2645,2870-2873
+desktop/src/store/installed/inspection.rs
+  s_96299d99ffc43a::t_f8918782200ee4 4,75-76,392,439-450
+desktop/tests/fixtures/stable-0.1.637/recentFiles.json.fixture
+  s_96299d99ffc43a::t_f8918782200ee4 1-86
+packages/i18n-app/messages/en.ts
+  s_96299d99ffc43a::t_f8918782200ee4 2547-2548,2763-2766
+desktop/src/store/installed/next.rs
+  s_96299d99ffc43a::t_f8918782200ee4 1428-1431
+desktop/tests/fixtures/stable-0.1.637/kept-original-notices.json.fixture
+  s_96299d99ffc43a::t_f8918782200ee4 1
+desktop/tests/fixtures/stable-0.1.637/scan-cleanup-settings.json.fixture
+  s_96299d99ffc43a::t_f8918782200ee4 1-36
+desktop/src/workspace/session.rs
+  ai_agent 2513,2518-2526
+desktop/src/scan/completed.rs
+  s_96299d99ffc43a::t_f8918782200ee4 401
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "39646dad70d7acbb92decc3e05009fe42107f2e5",
+  "prompts": {},
+  "sessions": {
+    "s_96299d99ffc43a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "98d77531-6534-4fc9-baf6-88b903f9a0a2",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
