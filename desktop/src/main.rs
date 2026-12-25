@@ -313,6 +313,8 @@ fn main() {
         crash_report::record_panic(info.location());
         app_log::record_panic(info);
         default_hook(info);
+        #[cfg(windows)]
+        application::graphics::report_panic(info);
         std::process::exit(70);
     }));
     tiles::return_freed_buffers();

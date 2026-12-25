@@ -337,7 +337,8 @@ impl Session {
     }
 
     /// Filters one raw reply: `None` when the session no longer wants it.
-    /// An error means the process ended or broke the protocol, and it is gone.
+    /// An error means the process ended or broke the protocol. The session is
+    /// then without one, and the next use starts another.
     pub fn accept(
         &mut self,
         epoch: u64,
@@ -384,9 +385,8 @@ impl Session {
                 crate::crash_report::record_engine("view", error, None)
             }
             Err(error) => {
-                if let Some(mut process) = self.process.take() {
-                    process.report_failure("view", error);
-                    let _ = process.kill();
+                if let Some(process) = self.process.take() {
+                    process.fail(error);
                 }
             }
             Ok(_) => {}

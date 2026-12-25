@@ -1126,9 +1126,24 @@ impl ViewProcess {
         Ok(self.stdin.flush()?)
     }
 
-    /// See [`Engine::report_failure`].
-    pub fn report_failure(&mut self, work: &str, error: &Error) {
-        self.engine.report_failure(work, error);
+    /// Ends a process that failed, and reports a crash. A process that closed
+    /// its pipe is ending by itself. How it ended is awaited on a thread, as
+    /// the caller may draw the window.
+    pub fn fail(mut self, error: &Error) {
+        let error = error.clone();
+        let exited = error.code == "exited";
+        let mut end = move || {
+            self.engine.report_failure("view", &error);
+            let _ = self.engine.kill();
+        };
+        if exited {
+            // Without a thread the process is dropped, which kills it.
+            let _ = thread::Builder::new()
+                .name("evb-view-failed".into())
+                .spawn(end);
+        } else {
+            end();
+        }
     }
 
     /// Kills the process and returns once it is gone.
@@ -1205,6 +1220,30 @@ mod tests {
         let scratch = Scratch::create().unwrap();
         let mode = fs::metadata(scratch.path()).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    /// The caller draws the window, so it must not wait for the process.
+    #[cfg(unix)]
+    #[test]
+    fn a_view_process_that_closed_its_pipe_is_ended_without_holding_the_caller() {
+        let mut child = Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as libc::pid_t;
+        let process = ViewProcess {
+            stdin: BufWriter::new(child.stdin.take().unwrap()),
+            engine: Engine { child },
+        };
+        let start = Instant::now();
+        process.fail(&Error::new("exited", "closed"));
+        assert!(start.elapsed() < CRASH_TIMEOUT / 2);
+        // SAFETY: signal 0 only asks whether the process is there.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[cfg(unix)]

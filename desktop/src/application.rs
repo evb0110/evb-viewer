@@ -650,7 +650,7 @@ pub fn run(
     #[cfg(target_os = "macos")]
     match_stable_font_smoothing();
     #[cfg(windows)]
-    let driver_failed = graphics::prepare(profile.as_deref());
+    let driver_failed = graphics::prepare(profile.as_deref(), &settings.active.strings);
     let app = gpui_platform::application().with_assets(crate::ui::Assets);
     let mut reopen = tx.clone();
     app.on_open_urls(move |urls| {
