@@ -1,0 +1,19 @@
+desktop/src/viewport/export.rs
+  s_69a1e63d3cb444::t_d0dd7308413742 1889-1891
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "dbe555cdbe3ee3473bdda2f29abf34183eea31be",
+  "prompts": {},
+  "sessions": {
+    "s_69a1e63d3cb444": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3f07b00d-f213-4f26-b17d-51fd88b515f9",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
