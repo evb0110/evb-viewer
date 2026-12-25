@@ -1478,15 +1478,19 @@ type Change = fn(&Path) -> io::Result<()>;
 /// Another program writes into the replaced file while its bytes are checked, at each check of the export.
 #[test]
 fn a_replaced_file_written_during_its_check_is_kept() {
-    // Longer, as long with another time, and as long with the old time: only the last change tells that one.
-    let changes: [(Change, bool); 5] = [
-        (|path| fs::write(path, b"other's, longer"), true),
-        (|path| fs::write(path, b"other's, longer"), false),
-        (|path| fs::write(path, b"other's!"), true),
-        (|path| fs::write(path, b"other's!"), false),
-        (|path| change_unseen(path, b"other's!"), true),
+    let told = || {};
+    let not_told = || testing::on("change-time", || Err(io::Error::other(drill::Forced)));
+    // Longer, as long with another time, and as long with the old time: only the last change tells that one,
+    // also where the clock is still in the step of the rename.
+    let changes: [(Change, fn()); 6] = [
+        (|path| fs::write(path, b"other's, longer"), told),
+        (|path| fs::write(path, b"other's, longer"), not_told),
+        (|path| fs::write(path, b"other's!"), told),
+        (|path| fs::write(path, b"other's!"), not_told),
+        (|path| change_unseen(path, b"other's!"), told),
+        (|path| change_unseen(path, b"other's!"), testing::slow_clock),
     ];
-    for (change, has_change_time) in changes {
+    for (number, (change, change_time)) in changes.into_iter().enumerate() {
         let mut changed_at = 0;
         for at in 1..=8 {
             let b = Batch::new();
@@ -1497,9 +1501,7 @@ fn a_replaced_file_written_during_its_check_is_kept() {
             old.set_modified(std::time::SystemTime::now() - hour)
                 .unwrap();
             drop(old);
-            if !has_change_time {
-                testing::on("change-time", || Err(io::Error::other(drill::Forced)));
-            }
+            change_time();
             let chosen = b.select("book.docx");
             std::thread::sleep(std::time::Duration::from_millis(20));
             let folder = path.parent().unwrap().to_owned();
@@ -1525,7 +1527,10 @@ fn a_replaced_file_written_during_its_check_is_kept() {
                 continue;
             };
             changed_at += 1;
-            assert!(matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported));
+            assert!(
+                matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported),
+                "change {number} at check {at}: {result:?}"
+            );
             assert_eq!(fs::read(b.path("book (original).docx")).unwrap(), bytes);
         }
         assert!(changed_at > 0);

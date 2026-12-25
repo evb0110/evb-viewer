@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 pub const BLOCK_BYTES: usize = 64 * 1024;
 const READ_BYTES: usize = 64 * BLOCK_BYTES;
@@ -117,8 +118,9 @@ pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
 /// What `read` finds in the file at `path`, given its length. `None` where the file changes while it is read, or
 /// the path names another one by then: who deletes a file by its bytes must keep it. A sync program can mark a
 /// file without changing it, and a volume can show the time of a rename late, so a file of the same length is
-/// read again. Two undisturbed reads must always find the same. The clock of a volume moves in steps, some
-/// milliseconds on a local disk, so a write during the first read can leave every time as it was.
+/// read again. Two undisturbed reads must always find the same. A write in the step of the clock in which the
+/// file was last changed leaves every time as it was, so the second read starts in a later step: a write during
+/// the first one shows in the bytes, and one during the second in the times.
 pub fn read_unchanged<T: PartialEq>(
     path: &Path,
     read: impl FnMut(&mut File, u64) -> io::Result<T>,
@@ -126,15 +128,23 @@ pub fn read_unchanged<T: PartialEq>(
     Ok(read_approved(path, read)?.map(|(found, _)| found))
 }
 
+/// Longer than a step of the clock that times the files of a volume: up to 15.6 ms on Windows, 10 on Linux.
+const CLOCK_STEP: Duration = Duration::from_millis(20);
+
 /// As `read_unchanged`, with the `approval` of the file that was read.
 pub fn read_approved<T: PartialEq>(
     path: &Path,
     mut read: impl FnMut(&mut File, u64) -> io::Result<T>,
 ) -> io::Result<Option<(T, String)>> {
     let mut first = None;
+    let mut last_look: Option<Instant> = None;
     for _ in 0..3 {
+        if let Some(look) = last_look {
+            std::thread::sleep(CLOCK_STEP.saturating_sub(look.elapsed()));
+        }
         let mut file = File::open(path)?;
         let before = stat(&file)?;
+        last_look = Some(Instant::now());
         let approved = approval_of(&file, &before);
         let found = read(&mut file, before.size)?;
         super::drill::point("content-read")?;
