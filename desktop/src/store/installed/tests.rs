@@ -1158,6 +1158,12 @@ fn unchanged_document(copy: &Copy, id: &str) -> PathBuf {
     source
 }
 
+/// The notice that names `place` as one with work in it.
+fn work_kept_in(place: &Path) -> String {
+    let strings = crate::shell::catalog::Strings::new(0);
+    left_out::notice(&strings, "errors.workspace.storeLeftOut", place)
+}
+
 fn told_folders(copy: &Copy) -> Vec<String> {
     let strings = crate::shell::catalog::Strings::new(0);
     left_out::untold(&copy.root).notices(&copy.root, &strings)
@@ -1442,9 +1448,7 @@ fn a_replaced_store_with_the_only_copy_of_a_saved_file_is_named() {
         if is_in_the_file {
             continue;
         }
-        assert_eq!(notices.len(), 1, "{file}: {notices:?}");
-        assert!(notices[0].contains(kept.to_str().unwrap()), "{notices:?}");
-        assert!(notices[0].starts_with("Work from"), "{notices:?}");
+        assert_eq!(notices, [work_kept_in(&kept)], "{file}");
         left_out::untold(&copy.root).told(&copy.root).unwrap();
         copy.start().unwrap();
         assert!(left_out::untold(&copy.root).is_empty(), "{file}");
@@ -1615,9 +1619,7 @@ fn a_place_nobody_was_told_about_outlives_the_store_that_names_it() {
     copy.start().unwrap();
     assert_eq!(replaced(&copy).len(), 2);
     let notices = told_folders(&copy);
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains(kept.to_str().unwrap()), "{notices:?}");
-    assert!(notices[0].starts_with("Work from"), "{notices:?}");
+    assert_eq!(notices, [work_kept_in(&kept)]);
     left_out::untold(&copy.root).told(&copy.root).unwrap();
     copy.start().unwrap();
     assert!(left_out::untold(&copy.root).is_empty());
@@ -1652,8 +1654,7 @@ fn a_replaced_store_whose_documents_cannot_be_listed_is_named() {
     hooks::clear();
     let kept = replaced(&copy).remove(0);
     let notices = told_folders(&copy);
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains(kept.to_str().unwrap()), "{notices:?}");
+    assert_eq!(notices, [work_kept_in(&kept)]);
 }
 
 #[test]
