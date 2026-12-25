@@ -1,0 +1,74 @@
+packages/i18n-app/messages/es.ts
+  s_b6831f39ed218e::t_75f911038ea956 2022,2026,2397,2405-2408,2498,2552,2567,2579,2589
+desktop/src/viewport/controls/view.rs
+  s_b6831f39ed218e::t_92bdf535797095 2588-2589
+desktop/src/shell/catalog.rs
+  s_b6831f39ed218e::t_888bba75723806 639-641
+  s_b6831f39ed218e::t_92bdf535797095 44-45,54-55,71-75,595-598,631-638,642-645
+tests/integration/browser/documentReadingViewUi.test.ts
+  s_b6831f39ed218e::t_92bdf535797095 427
+desktop/src/workspace/session/tests.rs
+  s_b6831f39ed218e::t_92bdf535797095 371,4167
+desktop/src/viewport/controls/crop/selection.rs
+  s_b6831f39ed218e::t_888bba75723806 410-412
+packages/i18n-app/messages/pt.ts
+  s_b6831f39ed218e::t_75f911038ea956 2033,2037,2414-2416,2419,2423-2427,2464,2531-2532,2568,2572,2574,2578-2579,2587,2599,2603-2607,2609-2612
+  s_b6831f39ed218e::t_92bdf535797095 2517
+tests/e2e/electron/nightly/large-pdf/largePdfAnnotationSave.e2e.test.ts
+  s_b6831f39ed218e::t_92bdf535797095 216
+tests/e2e/electron/annotations/unsavedWorkAnnotationRecovery.e2e.test.ts
+  s_b6831f39ed218e::t_92bdf535797095 609
+packages/i18n-app/messages/ptBr.ts
+  s_b6831f39ed218e::t_92bdf535797095 2513
+  s_b6831f39ed218e::t_75f911038ea956 2030,2034,2410-2412,2415,2419-2423,2460,2527-2528,2562,2566,2568,2572-2573,2581,2593,2597-2601,2604-2607
+tests/e2e/electron/save/savePipeline.e2e.test.ts
+  s_b6831f39ed218e::t_92bdf535797095 441,554
+tests/unit/app/modules/pdf-viewer/runtime/sessions/pdfViewportSessionBehavior.test.ts
+  s_b6831f39ed218e::t_92bdf535797095 754
+packages/i18n-app/messages/it.ts
+  s_b6831f39ed218e::t_75f911038ea956 2030,2034,2404,2412-2415,2507,2521-2522,2561,2576,2588,2599
+tests/e2e/electron/save/compactPageLabelsStructuralOperations.e2e.test.ts
+  s_b6831f39ed218e::t_92bdf535797095 396,432
+desktop/src/viewport/health.rs
+  s_b6831f39ed218e::t_92bdf535797095 464,470
+desktop/src/viewport/pages.rs
+  s_b6831f39ed218e::t_92bdf535797095 351-354,356-377,380,614,928-942
+packages/i18n-app/messages/en.ts
+  s_b6831f39ed218e::t_75f911038ea956 402,730,1348,1389-1390,2004,2008,2298,2372-2374,2377,2381-2385,2421,2467,2481-2482,2515,2519,2521,2524-2525,2533,2545,2549-2553,2555-2558,2577-2578,2580-2581,2584,2586-2587,2602,2624
+packages/i18n-app/messages/fr.ts
+  s_b6831f39ed218e::t_888bba75723806 2528-2529
+  s_b6831f39ed218e::t_75f911038ea956 2039,2043,2423-2425,2432-2436,2474,2543-2544,2580,2584,2586,2589,2598,2611,2615-2619,2621-2624
+packages/i18n-app/messages/ru.ts
+  s_b6831f39ed218e::t_75f911038ea956 2072,2076,2459,2467-2470,2558,2626,2639,2649
+tests/unit/app/modules/document-viewer/page-source-renderer/documentPageSourcePresentationLifecycle.test.ts
+  s_b6831f39ed218e::t_92bdf535797095 112,326,331
+desktop/src/viewport/editor/save_tests.rs
+  s_b6831f39ed218e::t_888bba75723806 182-208
+packages/i18n-app/messages/nl.ts
+  s_b6831f39ed218e::t_75f911038ea956 2032,2036,2408,2416-2419,2511,2526-2527,2566,2573,2581,2593,2597-2601,2603-2606
+tests/e2e/electron/smoke/blockingPdfSaveSmoke.e2e.test.ts
+  s_b6831f39ed218e::t_92bdf535797095 170-171
+packages/i18n-app/messages/de.ts
+  s_b6831f39ed218e::t_888bba75723806 2433-2434,2537-2538
+  s_b6831f39ed218e::t_75f911038ea956 2046,2050,2425,2435-2437,2553-2554,2598,2604-2605,2613,2627,2638
+tests/integration/browser/documentAnnotationsUi.test.ts
+  s_b6831f39ed218e::t_92bdf535797095 262
+desktop/src/viewport/editor.rs
+  s_b6831f39ed218e::t_92bdf535797095 379-382,1683
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "39494a1f6f4084a272a0d2b9a2f9baaa798cd62a",
+  "prompts": {},
+  "sessions": {
+    "s_b6831f39ed218e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b8bd2e03-015d-45d8-a30b-867ffe64bf4c",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
