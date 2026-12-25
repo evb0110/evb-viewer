@@ -2846,6 +2846,10 @@ export default {
         settings: {
             load: 'Não foi possível carregar as configurações',
             save: 'Não foi possível salvar as configurações. Tente novamente.',
+            refusalNotKeptTitle: 'Uma escolha de privacidade não foi salva',
+            refusalNotKept:
+                'Você desativou os relatórios de erros ou a contagem de uso, mas não foi possível salvar essa escolha. Na próxima inicialização, isso pode estar ativado de novo. Verifique as permissões de gravação e o espaço livre em disco e tente novamente.',
+            quitAnyway: 'Sair mesmo assim',
             storageFull: 'O armazenamento está cheio. Libere espaço e tente novamente.',
             storageUnavailable: 'O acesso ao armazenamento está bloqueado. Permita o acesso e tente novamente.',
             recovered:
