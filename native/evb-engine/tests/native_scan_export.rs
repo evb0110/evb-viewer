@@ -1279,45 +1279,53 @@ fn a_scan_above_every_limit_is_refused_and_not_made_smaller() {
     }
 }
 
-/// Temporary: what the renderer does with such pages.
+/// Color at 600 dpi on A4 is above the 64 MiB a JPEG may be copied with.
 #[test]
-fn zz_probe() {
+fn a_large_jpeg_scan_is_drawn_on_its_own_grid() {
     let dir = Scratch::new();
-    for (name, side, bits, channels, rotation, format) in [
-        ("a", 9_500, 8, 3, 90, "png"),
-        ("b", 9_500, 8, 3, 90, "jpeg"),
-        ("c", 9_500, 16, 3, 0, "jpeg"),
-    ] {
-        let row = vec![100u8; side as usize * channels as usize * bits as usize / 8];
-        let data = deflate_rows(side as usize, |_| row.clone());
-        let input = save(
-            &dir.0,
-            &format!("{name}.pdf"),
-            &scan_pdf(
-                side,
-                side,
-                bits,
-                channels,
-                600.,
-                rotation,
-                "",
-                "",
-                "",
-                "/Filter /FlateDecode",
-                &data,
-                &[],
-            ),
-        );
-        let e = event(
-            &dir.0,
-            name,
-            std::slice::from_ref(&input),
-            "image-export",
-            json!({"source":"pdf","format":format,"desktop":true}),
-            2048,
-        );
-        eprintln!("PROBE {name} {format}: {e}");
+    let (w, h) = (4960u16, 7016u16);
+    let mut pixels = Vec::with_capacity(usize::from(w) * usize::from(h) * 3);
+    for y in 0..u32::from(h) {
+        for x in 0..u32::from(w) {
+            pixels.extend_from_slice(&[(x / 32) as u8, (y / 32) as u8, 90]);
+        }
     }
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 95)
+        .encode(&pixels, w, h, jpeg_encoder::ColorType::Rgb)
+        .unwrap();
+    let input = save(
+        &dir.0,
+        "large-jpeg.pdf",
+        &scan_pdf(
+            w.into(),
+            h.into(),
+            8,
+            3,
+            600.,
+            0,
+            "",
+            "",
+            "",
+            "/Filter /DCTDecode",
+            &jpeg,
+            &[],
+        ),
+    );
+    let out = export(&dir.0, "large-jpeg", &input, "png");
+    let (info, density, raw) = png(&out);
+    assert_eq!(
+        (info.width, info.height, info.color_type),
+        (w.into(), h.into(), png::ColorType::Rgb)
+    );
+    assert_png_density(density, 600.);
+    let off = raw
+        .iter()
+        .zip(&pixels)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(raw.len() == pixels.len() && off <= 8, "{off}");
 }
 
 #[test]

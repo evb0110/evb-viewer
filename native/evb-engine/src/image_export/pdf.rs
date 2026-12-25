@@ -39,7 +39,7 @@ fn too_large(message: impl Into<String>) -> Box<dyn std::error::Error> {
 fn scan_too_large(page: u32, grid: &ScanGrid, bits: u8) -> String {
     format!(
         "Page {page} is one scan of {} x {} pixels with {bits} bits per color. That is too large \
-         to export without losing pixels or colors. Export this page as JPEG, or leave it out.",
+         to export without losing pixels or colors. Leave this page out to export the others.",
         grid.width, grid.height
     )
 }
