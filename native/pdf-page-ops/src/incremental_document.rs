@@ -402,16 +402,24 @@ impl IncrementalDocument {
             if let Some(source) = structural {
                 let mut transient = stream.clone();
                 transient.set_content(source.raw_stream(object_id, max_bytes)?);
-                return Ok(
-                    if transient.filters().is_ok_and(|filters| !filters.is_empty()) {
-                        decompressed_stream_with_limit(&transient, max_bytes).ok()
-                    } else {
-                        Some(transient.content)
-                    },
-                );
+                return Ok(self.decoded_base_stream(&transient, max_bytes));
             }
         }
-        Ok(plain_stream_with_limit(stream, max_bytes).ok())
+        Ok(self.decoded_base_stream(stream, max_bytes))
+    }
+
+    /// The decoded bytes of `stream`, whose `/Filter` may be an indirect object.
+    /// `None` when they cannot be decoded: never its still encoded bytes.
+    fn decoded_base_stream(&self, stream: &Stream, max_bytes: usize) -> Option<Vec<u8>> {
+        let filtered = stream.dict.get(b"Filter").is_ok_and(|filter| {
+            !filter.is_null() && !matches!(filter, Object::Array(items) if items.is_empty())
+        });
+        if filtered {
+            decompressed_stream_with_limit_in_document(&self.previous_document, stream, max_bytes)
+        } else {
+            plain_stream_with_limit(stream, max_bytes)
+        }
+        .ok()
     }
 
     pub(crate) fn materialize_base_stream(
@@ -683,6 +691,50 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn a_base_stream_with_an_indirect_filter_is_decoded_or_unreadable() {
+        struct InFile(Vec<u8>);
+        impl RawStreamSource for InFile {
+            fn raw_stream(&self, _: ObjectId, _: usize) -> Result<Vec<u8>> {
+                Ok(self.0.clone())
+            }
+        }
+        let plain = b"BT /F1 12 Tf (words) Tj ET ".repeat(20);
+        let mut packed = Stream::new(dictionary! {}, plain.clone());
+        packed.compress().unwrap();
+        let packed = packed.content;
+        assert_ne!(packed, plain);
+
+        let mut document = Document::with_version("1.4");
+        let name = document.add_object(Object::Name(b"FlateDecode".to_vec()));
+        let missing = Object::Reference((99, 0));
+        let filters = [
+            (Object::Reference(name), Some(plain.clone())),
+            (
+                Object::Array(vec![Object::Reference(name)]),
+                Some(plain.clone()),
+            ),
+            (Object::Name(b"FlateDecode".to_vec()), Some(plain)),
+            (Object::Array(Vec::new()), Some(packed.clone())),
+            (missing, None),
+        ];
+        for (filter, expected) in filters {
+            let mut document = document.clone();
+            let stream = Stream::new(dictionary! {"Filter" => filter.clone()}, packed.clone());
+            let id = document.add_object(stream);
+            let mut incremental = IncrementalDocument::from_document(document, 0, None);
+            let read = |incremental: &IncrementalDocument| {
+                let source = InFile(packed.clone());
+                incremental
+                    .read_base_stream_bounded(Some(&source), id, 4096)
+                    .unwrap()
+            };
+            assert_eq!(read(&incremental), expected, "held, {filter:?}");
+            incremental.unavailable_base_streams.insert(id);
+            assert_eq!(read(&incremental), expected, "in the file, {filter:?}");
+        }
     }
 
     #[test]
