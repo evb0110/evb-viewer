@@ -20,6 +20,10 @@ interface IDirection {
     readonly reader?: TAdapter;
 }
 
+/** When the native app comes a minute after the last change of the user's file: to write the work, or to take it back. */
+type TLate = 'writer' | 'return';
+const letTimePass = (sandbox: TSandbox) => writeFile(join(sandbox.root, 'late'), '');
+
 const APPROVAL = 'evbBaselineApproval';
 const isManifest = (path: string) => path.startsWith(`${STORE}/documents/`) && path.endsWith('/manifest.json');
 const notedSchema = v.looseObject({ baseline: v.string(), [APPROVAL]: v.pipe(v.string(), v.regex(/^file-v2:\S+ changed-v1:\d+$/u)) });
@@ -68,7 +72,13 @@ export function checkTakenBack(before: TStored, after: TStored, writer: 'legacy'
  * The reader's app stores the work it took over, after Cancel in every open editor if `mode` says so. The writer's app
  * then takes it back and must show the same work without changing a file, apart from the note of `checkTakenBack`.
  */
-async function handBack(clone: TSandbox, name: TWorkScenario, mode: 'claim' | 'cancel', { reader, writer }: IDirection, isLate: boolean) {
+async function handBack(
+    clone: TSandbox,
+    name: TWorkScenario,
+    mode: 'claim' | 'cancel',
+    { reader, writer }: IDirection,
+    late: TLate | null,
+) {
     const cancelled = mode === 'cancel';
     const before = await readProfile(clone);
     const claim = await readFixture(clone, mode, reader);
@@ -76,15 +86,15 @@ async function handBack(clone: TSandbox, name: TWorkScenario, mode: 'claim' | 'c
     const stored = await readStored(clone);
     checkStored(before, claimed, cancelled);
     checkObservation(name, claim, claimed.files, { work: { readers: [claim.reader], cancelled } });
-    if (isLate) {
-        await writeFile(join(clone.root, 'late'), '');
+    if (late === 'return') {
+        await letTimePass(clone);
     }
     const returned = await readFixture(clone, 'recover', writer);
     const back = await readStored(clone);
     const older = typeof writer === 'object' && 'release' in writer;
     checkObservation(name, returned, back.files, { work: { readers: [claim.reader, returned.reader], cancelled, older } });
     const noted = checkTakenBack(stored, back, returned.reader);
-    if (!isLate) {
+    if (late !== 'return') {
         return { claim, returned, noted };
     }
     const hasCopy = [...stored.manifests.values()].some((text) => v.is(v.looseObject({ current: v.looseObject({}) }), JSON.parse(text)));
@@ -102,8 +112,7 @@ async function handBack(clone: TSandbox, name: TWorkScenario, mode: 'claim' | 'c
  */
 const LATE: ReadonlySet<TScenario> = new Set(['draft-saved-crash', 'draft-recognized-crash']);
 
-/** `isLate`: the native app takes the work back a minute after its file was last changed. */
-export async function runScenario(root: string, name: TScenario, direction: IDirection, isLate = false) {
+export async function runScenario(root: string, name: TScenario, direction: IDirection, late: TLate | null = null) {
     await mkdir(root);
     const fixture = await createSandbox(join(root, 'fixture'));
     const clone = await createSandbox(join(root, 'clone'));
@@ -113,6 +122,9 @@ export async function runScenario(root: string, name: TScenario, direction: IDir
     }
     if (savedAs) {
         await mkdir(join(fixture.external, 'later'));
+    }
+    if (late === 'writer') {
+        await letTimePass(fixture);
     }
     const writer = await writeFixture(fixture, name, direction.writer);
     const source = await snapshot(fixture);
@@ -159,14 +171,14 @@ export async function runScenario(root: string, name: TScenario, direction: IDir
         if (!isWorkScenario(name)) {
             return { ...evidence, reread, status: 'pass' };
         }
-        const handedBack = await handBack(clone, name, 'claim', direction, isLate);
+        const handedBack = await handBack(clone, name, 'claim', direction, late);
         if (!canCancel(name)) {
             return { ...evidence, reread, ...handedBack, status: 'pass' };
         }
         await mkdir(join(root, 'cancel'));
         const second = await createSandbox(join(root, 'cancel', 'clone'));
         await cloneProfile(fixture, second);
-        const cancelled = await handBack(second, name, 'cancel', direction, isLate);
+        const cancelled = await handBack(second, name, 'cancel', direction, late);
         return { ...evidence, reread, ...handedBack, cancelled, status: 'pass' };
     } finally {
         assert.deepEqual(await snapshot(fixture), source, 'Original fixture changed');
@@ -214,8 +226,8 @@ export async function runRoundtrip(options: {
                 continue;
             }
             const hasLateRun = LATE.has(scenario) && isTestBinary(direction.writer);
-            for (const late of hasLateRun ? [false, true] : [false]) {
-                const root = join(work, `${label}-${scenario}${late ? '-late' : ''}`);
+            for (const late of hasLateRun ? ([null, 'writer', 'return'] as const) : [null]) {
+                const root = join(work, `${label}-${scenario}${late ? `-late-${late}` : ''}`);
                 try {
                     const run = await runScenario(root, scenario, direction, late);
                     runs.push({ scenario, label, root, late, ...run });
@@ -258,7 +270,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
     });
     for (const run of report.runs) {
         process.stdout.write(
-            `${run.status} ${run.label} ${run.scenario}${run.late ? ' late' : ''}${'error' in run ? ' ' + run.error : ''}\n`,
+            `${run.status} ${run.label} ${run.scenario}${run.late ? ` late ${run.late}` : ''}${'error' in run ? ' ' + run.error : ''}\n`,
         );
     }
     process.stdout.write(`U2 ${report.u2}\n${join(workDir, 'report.json')}\n`);
