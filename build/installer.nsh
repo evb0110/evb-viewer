@@ -45,9 +45,11 @@
 ; Anything else in an old folder belongs to the user and moves back to where it
 ; was. If it cannot, the old folder stays, in the record and in the log.
 ;
-; Should a power cut stop this, an entry runs setup again at the next sign-in.
-; Windows keeps an entry whose name starts with "!" until its command has ended,
-; so a second cut is covered too.
+; Should a power cut stop this for one user, an entry runs setup again at the next
+; sign-in. Windows keeps an entry whose name starts with "!" until its command has
+; ended, so a second cut is covered too. For all users the entry would run with
+; administrator rights without a question, so there is none: the record stays, and
+; the next setup that somebody starts repairs first.
 ;
 ; The record: Folder and Aside are the replacement under way, OldApp and NewApp
 ; the fingerprints of the two versions: the names and sizes of all shipped files,
@@ -72,9 +74,8 @@
 !define EVB_BACK_KEY "${EVB_REPAIR_KEY}\Back"
 !define EVB_REPAIR_ENTRY "!${APP_GUID}-setup"
 !define EVB_REPAIR_ARGUMENTS "--evb-repair --updated /S"
-; Per user, but it repairs an installation for all users after the usual question.
+; Earlier test builds wrote this one, and the entry above for all users.
 !define EVB_ASK_ENTRY "${EVB_REPAIR_ENTRY}-all"
-!define EVB_OWN_FOLDER "$PROGRAMFILES64\${APP_FILENAME}.setup-"
 !define EVB_USER_MUTEX "${APP_GUID}-user"
 ; The Explorer command on pictures of the Electron app and the native one.
 !define EVB_COMBINE_KEY "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf"
@@ -180,27 +181,22 @@
   !endif
 !macroend
 
-!macro evbForgetRepair
+!macro evbForgetEntries
   DeleteRegValue SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"
+  ${if} $installMode == "all"
+    DeleteRegValue HKCU "${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"
+    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Setup
+  ${endIf}
+!macroend
+
+!macro evbForgetRepair
+  !insertmacro evbForgetEntries
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Setup
-  ${if} $installMode == "all"
-    DeleteRegValue HKCU "${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"
-  ${endIf}
   !insertmacro evbClearFolders
   ; Until here it tells which folder is cleared first, also after a cut.
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
-  !ifndef BUILD_UNINSTALLER
-    ; A repair cannot delete its own setup file. Windows does at the next start.
-    !insertmacro evbOwnSetup $R3
-    ${if} $R3 == "true"
-      Delete /REBOOTOK "$EXEPATH"
-      RMDir /REBOOTOK "$EXEDIR"
-      SetRebootFlag false
-    ${endIf}
-  !endif
   !insertmacro evbDropEmptyKey SHELL_CONTEXT "${EVB_REPAIR_KEY}"
   !insertmacro evbFlushRegistry
 !macroend
@@ -214,33 +210,6 @@
   StrCpy $R0 $R0 $R2
   ${if} $R0 == $R1
     DeleteRegKey ${ROOT} "${EVB_COMBINE_KEY}"
-  ${endIf}
-!macroend
-
-; Is this the copy that setup made for a repair for all users?
-!macro evbOwnSetup RESULT
-  StrCpy ${RESULT} "false"
-  ${if} $installMode == "all"
-    StrLen $R4 "${EVB_OWN_FOLDER}"
-    StrCpy $R4 $EXEDIR $R4
-    ${if} $R4 == "${EVB_OWN_FOLDER}"
-      ClearErrors
-      ReadRegStr $R4 SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$EXEDIR"
-      ${ifNot} ${errors}
-        StrCpy ${RESULT} "true"
-      ${endIf}
-    ${endIf}
-  ${endIf}
-!macroend
-
-; Sets VAR to "false" if somebody other than an administrator can replace PATH.
-!macro evbProtect VAR PATH
-  Push "${PATH}"
-  Call evbProtected
-  Pop $R3
-  ${if} $R3 != "true"
-    DetailPrint "Others can replace ${PATH}"
-    StrCpy ${VAR} "false"
   ${endIf}
 !macroend
 
@@ -447,8 +416,7 @@
       ${if} $R0 == $R4
         StrCpy $R5 "true"
       ${endIf}
-      ${if} $R3 != $EXEDIR
-      ${andIf} $R5 == $evbClearFirst
+      ${if} $R5 == $evbClearFirst
         ReadRegStr $evbClearHome SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$R3"
         StrCpy $evbClearFrom $R3
         ReadRegStr $R0 SHELL_CONTEXT "${EVB_BACK_KEY}" "$R3"
@@ -527,14 +495,12 @@
     Var evbProven
     Var evbHidden
     Var evbUnproven
-    Var evbSetup
     Var evbStage
     Var evbAside
     Var evbOldFolder
     Var evbOldElsewhere
     Var evbUserFolder
     Var evbUser
-    Var evbArmed
 
     Function evbFlushFolder
       Exch $R0
@@ -766,21 +732,6 @@
     ; evbRemoveOther reads the result of the uninstaller itself.
     !pragma warning disable 6010
 
-    ; Takes a pointer to a SID, returns "true" for SYSTEM, Administrators and
-    ; TrustedInstaller.
-    Function evbTrusted
-      Exch $R0
-      System::Call 'advapi32::ConvertSidToStringSid(p R0, *t .R0) i'
-      ${if} $R0 == "S-1-5-18"
-      ${orIf} $R0 == "S-1-5-32-544"
-      ${orIf} $R0 == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
-        StrCpy $R0 "true"
-      ${else}
-        StrCpy $R0 "false"
-      ${endIf}
-      Exch $R0
-    FunctionEnd
-
     ; Takes a path, returns where it really is, or "" if it does not exist.
     Function evbRealPath
       Exch $R0
@@ -803,140 +754,6 @@
       Pop $R2
       Pop $R1
       Exch $R0
-    FunctionEnd
-
-    ; Takes a path, returns "true" if only administrators can change it and every
-    ; folder above it. What cannot be read, and a path through a link, is "false".
-    Function evbProtected
-      Exch $R0
-      Push $R1
-      Push $R2
-      Push $R3
-      Push $R4
-      Push $R5
-      Push $R6
-      Push $R7
-      Push $R8
-      Push $R9
-
-      StrCpy $R9 "false"
-      Push $R0
-      Call evbRealPath
-      Pop $R1
-      ${if} $R1 != ""
-      ${andIf} $R1 == $R0
-        StrCpy $R9 "true"
-      ${endIf}
-      ${DoWhile} $R9 == "true"
-        ; Owner and list of rights of a file object.
-        StrCpy $R9 "false"
-        System::Call 'advapi32::GetNamedSecurityInfo(t R0, i 1, i 5, *p .R1, p 0, *p .R2, p 0, *p .R3) i .R4'
-        ${if} $R4 != 0
-          ${ExitDo}
-        ${endIf}
-        Push $R1
-        Call evbTrusted
-        Pop $R1
-        ; Without a list, everybody has every right.
-        ${if} $R2 != 0
-          StrCpy $R9 $R1
-          System::Call '*$R2(&i2, &i2, &i2 .R5)'
-        ${else}
-          StrCpy $R5 0
-        ${endIf}
-        StrCpy $R6 0
-        ${DoWhile} $R6 < $R5
-          System::Call 'advapi32::GetAce(p R2, i R6, *p .R7) i .R4'
-          ${if} $R4 = 0
-            StrCpy $R9 "false"
-            ${ExitDo}
-          ${endIf}
-          System::Call '*$R7(&i1 .R4, &i1 .R8, &i2, i .R1)'
-          ; Skipped: 1 forbids something, and flag 8 is only for what is inside.
-          IntOp $R8 $R8 & 8
-          ${if} $R4 != 1
-          ${andIf} $R8 = 0
-            ; Every right to write, delete or take over. Windows lets everybody
-            ; create a folder (4) in the root of a drive, which replaces nothing.
-            StrLen $R8 $R0
-            ${if} $R8 = 3
-              IntOp $R1 $R1 & 0x500D0152
-            ${else}
-              IntOp $R1 $R1 & 0x500D0156
-            ${endIf}
-            ${if} $R4 != 0
-              StrCpy $R9 "false"
-            ${elseif} $R1 != 0
-              IntOp $R7 $R7 + 8
-              Push $R7
-              Call evbTrusted
-              Pop $R1
-              ${if} $R1 != "true"
-                StrCpy $R9 "false"
-              ${endIf}
-            ${endIf}
-          ${endIf}
-          IntOp $R6 $R6 + 1
-        ${Loop}
-        System::Call 'kernel32::LocalFree(p R3)'
-
-        StrLen $R8 $R0
-        ${if} $R8 <= 3
-          ${ExitDo}
-        ${endIf}
-        Push $R0
-        Call GetFileParent
-        Pop $R0
-        StrLen $R8 $R0
-        ${if} $R8 = 2
-          StrCpy $R0 "$R0\"
-        ${endIf}
-      ${Loop}
-      StrCpy $R0 $R9
-
-      Pop $R9
-      Pop $R8
-      Pop $R7
-      Pop $R6
-      Pop $R5
-      Pop $R4
-      Pop $R3
-      Pop $R2
-      Pop $R1
-      Exch $R0
-    FunctionEnd
-
-    ; Sets $evbArmed to "false" if others can change a folder that a repair clears
-    ; or moves files back to, or the uninstaller it would run.
-    Function evbProtectRecord
-      Push $R0
-      Push $R1
-      Push $R2
-      Push $R3
-      ReadRegStr $R1 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
-      ${if} ${FileExists} "$R1\${UNINSTALL_FILENAME}"
-        !insertmacro evbProtect $evbArmed "$R1\${UNINSTALL_FILENAME}"
-      ${endIf}
-      StrCpy $R0 0
-      ${Do}
-        EnumRegValue $R1 SHELL_CONTEXT "${EVB_FOLDERS_KEY}" $R0
-        ${if} $R1 == ""
-          ${ExitDo}
-        ${endIf}
-        IntOp $R0 $R0 + 1
-        ReadRegStr $R2 SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$R1"
-        ${if} ${FileExists} "$R1\*.*"
-          !insertmacro evbProtect $evbArmed "$R1"
-          ${if} $R2 != ""
-          ${andIf} ${FileExists} "$R2\*.*"
-            !insertmacro evbProtect $evbArmed "$R2"
-          ${endIf}
-        ${endIf}
-      ${Loop}
-      Pop $R3
-      Pop $R2
-      Pop $R1
-      Pop $R0
     FunctionEnd
 
     ; Returns the SID of the user this setup runs as, and above it on the stack
@@ -1131,33 +948,11 @@
     StrCpy $evbRepair "true"
   ${endIf}
 
+  ${if} $installMode == "all"
+    !insertmacro evbForgetEntries
+  ${endIf}
   ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
   ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
-  !insertmacro evbOwnSetup $R2
-  ${if} $evbRepair == "true"
-  ${andIf} $R2 == "true"
-    ; Windows started this without a question. That is right only as long as nobody
-    ; else can have a hand in it. Otherwise the next setup finishes.
-    StrCpy $evbArmed "true"
-    ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Setup
-    ${StdUtils.HashFile} $R3 "SHA2-256" "$EXEPATH"
-    ${if} $R3 != $R4
-      StrCpy $evbArmed "false"
-    ${endIf}
-    !insertmacro evbProtect $evbArmed "$EXEPATH"
-    ${if} ${FileExists} "$R0\*.*"
-      !insertmacro evbProtect $evbArmed "$R0"
-    ${endIf}
-    ${if} ${FileExists} "$R1\*.*"
-      !insertmacro evbProtect $evbArmed "$R1"
-    ${endIf}
-    Call evbProtectRecord
-    ${if} $evbArmed == "false"
-      SetErrorLevel 2
-      Quit
-    ${endIf}
-  ${endIf}
-
   ; Finish or undo what an interrupted setup has left.
   !insertmacro evbProve "$R0"
   ${if} $R0 != ""
@@ -1208,24 +1003,22 @@
   ${endIf}
 
   ReadRegStr $evbOldFolder SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
-  ; Who started this setup, and does this person have a version of their own? A
-  ; repair can run for somebody else and keeps the record.
+  ; Who started this setup, and does this person have a version of their own?
+  ; The record of another person stays.
   StrCpy $evbUser ""
   StrCpy $evbUserFolder ""
   ${if} $installMode == "all"
     ReadRegStr $evbUser SHELL_CONTEXT "${EVB_REPAIR_KEY}" User
-    ${if} $evbRepair == "false"
-      Call evbPersonSid
-      Pop $R0
-      ${if} $R0 != ""
-        ReadRegStr $evbUserFolder HKU "$R0\${INSTALL_REGISTRY_KEY}" InstallLocation
-        EnumRegValue $R1 HKU "$R0\${EVB_FOLDERS_KEY}" 0
-        ${if} $evbUserFolder != ""
-        ${orIf} $R1 != ""
-          StrCpy $evbUser $R0
-        ${elseif} $evbUser == $R0
-          StrCpy $evbUser ""
-        ${endIf}
+    Call evbPersonSid
+    Pop $R0
+    ${if} $R0 != ""
+      ReadRegStr $evbUserFolder HKU "$R0\${INSTALL_REGISTRY_KEY}" InstallLocation
+      EnumRegValue $R1 HKU "$R0\${EVB_FOLDERS_KEY}" 0
+      ${if} $evbUserFolder != ""
+      ${orIf} $R1 != ""
+        StrCpy $evbUser $R0
+      ${elseif} $evbUser == $R0
+        StrCpy $evbUser ""
       ${endIf}
     ${endIf}
   ${endIf}
@@ -1291,18 +1084,18 @@
 !macroend
 
 ; Windows ignores an entry of 260 characters or more.
-!macro evbArm ROOT ENTRY FILE SCOPE
-  StrCpy $R2 '"${FILE}" ${EVB_REPAIR_ARGUMENTS} ${SCOPE}'
+!macro evbArm
+  StrCpy $R2 '"$EXEPATH" ${EVB_REPAIR_ARGUMENTS} /currentuser'
   StrLen $R3 $R2
   ${if} $R3 >= 260
-    GetFullPathName /SHORT $R2 "${FILE}"
-    StrCpy $R2 '"$R2" ${EVB_REPAIR_ARGUMENTS} ${SCOPE}'
+    GetFullPathName /SHORT $R2 "$EXEPATH"
+    StrCpy $R2 '"$R2" ${EVB_REPAIR_ARGUMENTS} /currentuser'
     StrLen $R3 $R2
   ${endIf}
   ${if} $R3 < 260
-    WriteRegStr ${ROOT} "${EVB_RUN_ONCE}" "${ENTRY}" "$R2"
+    WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}" "$R2"
   ${endIf}
-  ReadRegStr $R1 ${ROOT} "${EVB_RUN_ONCE}" "${ENTRY}"
+  ReadRegStr $R1 SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"
   ${if} $R1 != $R2
     StrCpy $evbFlushed "false"
   ${endIf}
@@ -1336,17 +1129,6 @@
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
   !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbStage" ""
-  ; Windows starts a repair for all users with administrator rights and without a
-  ; question. It must not start a file that others can replace, so setup copies
-  ; itself to where only administrators can write. The clearing knows the name.
-  StrCpy $evbSetup "$EXEPATH"
-  !insertmacro evbOwnSetup $R0
-  ${if} $installMode == "all"
-  ${andIf} $R0 == "false"
-    StrCpy $R2 "$PROGRAMFILES64\${APP_FILENAME}.setup-$evbSuffix"
-    StrCpy $evbSetup "$R2\evb-update-launcher.exe"
-    !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$R2" ""
-  ${endIf}
   ${if} $evbUser != ""
     !insertmacro evbRecord "${EVB_REPAIR_KEY}" User "$evbUser"
   ${elseif} $installMode == "all"
@@ -1355,26 +1137,6 @@
   !insertmacro evbFlushRegistry
   ${if} $evbFlushed == "false"
     Goto evbNotArmed
-  ${endIf}
-
-  ${if} $evbSetup != $EXEPATH
-    ; Both calls fail if the name exists.
-    System::Call 'kernel32::CreateDirectory(t R2, p 0) i .R0'
-    ${if} $R0 = 0
-      DeleteRegValue SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$R2"
-      Goto evbNotArmed
-    ${endIf}
-    StrCpy $R1 "$evbSetup"
-    System::Call 'kernel32::CopyFile(t "$EXEPATH", t R1, i 1) i .R0'
-    ${if} $R0 = 0
-      Goto evbNotArmed
-    ${endIf}
-    ; A download keeps its mark, and Windows would ask about the copy.
-    System::Call 'kernel32::DeleteFile(t "$evbSetup:Zone.Identifier")'
-    !insertmacro evbFlushFile "$evbSetup"
-    ${if} $evbFlushed == "false"
-      Goto evbNotArmed
-    ${endIf}
   ${endIf}
 
   !ifdef COMPRESS
@@ -1432,49 +1194,8 @@
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" NewApp "$R1"
 
   ; Without a repair on the disk, an installed version is not touched.
-  ${if} $installMode == "all"
-    ; Nothing starts with administrator rights by itself unless only administrators
-    ; can replace the setup, the app and every folder above them.
-    StrCpy $evbArmed "true"
-    ${StdUtils.HashFile} $R1 "SHA2-256" "$EXEPATH"
-    ${StdUtils.HashFile} $R2 "SHA2-256" "$evbSetup"
-    StrLen $R3 $R1
-    ${if} $R3 != 64
-    ${orIf} $R1 != $R2
-      StrCpy $evbArmed "false"
-    ${endIf}
-    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Setup "$R1"
-    !insertmacro evbProtect $evbArmed "$evbSetup"
-    !insertmacro evbProtect $evbArmed "$evbStage\${UNINSTALL_FILENAME}"
-    ${if} ${FileExists} "$INSTDIR\*.*"
-      !insertmacro evbProtect $evbArmed "$INSTDIR"
-    ${endIf}
-    ${if} $evbOldFolder != ""
-    ${andIf} ${FileExists} "$evbOldFolder\${UNINSTALL_FILENAME}"
-      !insertmacro evbProtect $evbArmed "$evbOldFolder\${UNINSTALL_FILENAME}"
-    ${endIf}
-    Call evbProtectRecord
-    ${if} $evbArmed == "true"
-      !insertmacro evbArm SHELL_CONTEXT "${EVB_REPAIR_ENTRY}" "$evbSetup" "/allusers"
-      DeleteRegValue HKCU "${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"
-    ${else}
-      ; The record stays, and a setup finishes or undoes the change after the usual
-      ; question. If the person at the computer is the one who confirmed, it starts
-      ; at the next sign-in. The registry of anybody else is not changed.
-      DeleteRegValue SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"
-      Call evbOwnSid
-      Pop $R0
-      Pop $R0
-      Call evbPersonSid
-      Pop $R1
-      ${if} $R0 != ""
-      ${andIf} $R0 == $R1
-        !insertmacro evbArm HKCU "${EVB_ASK_ENTRY}" "$EXEPATH" "/allusers"
-        !insertmacro evbFlushKey 0x80000001 "Software"
-      ${endIf}
-    ${endIf}
-  ${else}
-    !insertmacro evbArm SHELL_CONTEXT "${EVB_REPAIR_ENTRY}" "$evbSetup" "/currentuser"
+  ${if} $installMode != "all"
+    !insertmacro evbArm
   ${endIf}
   !insertmacro evbFlushRegistry
   ${if} $evbFlushed == "false"
@@ -1618,7 +1339,7 @@
 !macroend
 
 ; The record and the old version go only when everything they protect is on the
-; disk. Otherwise the repair finishes at the next sign-in.
+; disk. Otherwise the repair finishes at the next sign-in, or with the next setup.
 !macro customAfterReplace
   StrCpy $evbFlushed "true"
   !insertmacro evbFlushFile "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
@@ -1640,10 +1361,12 @@
   ${if} $evbFlushed == "true"
   ${andIf} $evbProven == "true"
     ${if} $evbUser != ""
-    ${andIf} ${FileExists} "$evbSetup"
+    ${andIf} ${FileExists} "$EXEPATH"
       ; Explorer starts it with the rights of the person at the computer. Before
       ; the desktop is there it runs with those of setup, and does nothing.
-      ${StdUtils.ExecShellAsUser} $R0 "$evbSetup" "open" "--evb-user --updated /S"
+      ; The person has just started it, so Windows need not ask about it again.
+      System::Call 'kernel32::DeleteFile(t "$EXEPATH:Zone.Identifier")'
+      ${StdUtils.ExecShellAsUser} $R0 "$EXEPATH" "open" "--evb-user --updated /S"
       ; It takes a moment to start and must end before the app does.
       StrCpy $R1 0
       StrCpy $R2 "false"

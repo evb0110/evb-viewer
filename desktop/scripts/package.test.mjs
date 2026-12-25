@@ -167,7 +167,7 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
             'Call evbCheckPackage',
             '${if} $R0 != "true"\n    Goto evbUnpackFailed',
             'evbRecord "${EVB_REPAIR_KEY}" NewApp "$R1"',
-            'evbArm SHELL_CONTEXT "${EVB_REPAIR_ENTRY}" "$evbSetup" "/currentuser"',
+            '${if} $installMode != "all"\n    !insertmacro evbArm\n',
             '!insertmacro evbFlushRegistry',
             '${if} $evbFlushed == "false"',
             'Goto evbNotArmed',
@@ -201,7 +201,6 @@ test('setup and the uninstaller delete nothing but shipped names, and a user fil
             [...text.matchAll(/^\s*(Delete .*)/gmu)].map(([, line]) => [name, line]),
         );
         assert.deepEqual(deletions, [
-            ['evbForgetRepair', 'Delete /REBOOTOK "$EXEPATH"'],
             ['evbClearFunctions', 'Delete "$evbClearFrom\\$R3"'],
             // The file of Windows' own making that proves the disk is written.
             ['evbClearFunctions', 'Delete "$R0"'],
@@ -318,31 +317,23 @@ test('setup reads its whole record back before it moves anything, and keeps olde
     }
 });
 
-test('Windows starts an all-users repair only from a folder of administrators', () => {
+test('nothing starts by itself with administrator rights', () => {
     for (const macros of setupMacros()) {
-        inOrder(macros.customReplace, [
-            '${if} $installMode == "all"',
-            '$PROGRAMFILES64\\${APP_FILENAME}.setup-$evbSuffix',
-            'evbRecord "${EVB_FOLDERS_KEY}" "$R2"',
-            'kernel32::CreateDirectory(t R2',
-            '${if} $R0 = 0',
-            'Goto evbNotArmed',
-            'kernel32::CopyFile(t "$EXEPATH", t R1, i 1) i .R0',
-            '${if} $R0 = 0\n      Goto evbNotArmed',
-            'evbFlushFile "$evbSetup"',
-            'Nsis7z::Extract',
-            '${orIf} $R1 != $R2\n      StrCpy $evbArmed "false"',
-            'evbProtect $evbArmed "$evbSetup"',
-            'evbProtect $evbArmed "$evbStage',
-            'evbProtect $evbArmed "$INSTDIR"',
-            'Call evbProtectRecord',
-            '${if} $evbArmed == "true"',
-            'evbArm SHELL_CONTEXT "${EVB_REPAIR_ENTRY}" "$evbSetup" "/allusers"',
-            '${else}',
-            'DeleteRegValue SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"',
-            'Call evbPersonSid',
-            '${andIf} $R0 == $R1',
-            'evbArm HKCU "${EVB_ASK_ENTRY}" "$EXEPATH" "/allusers"',
+        const script = Object.values(macros).join('\n');
+        const entries = script.split('\n').filter((line) => /WriteReg.*EVB_(RUN_ONCE|REPAIR_ENTRY|ASK_ENTRY)/u.test(line));
+        assert.deepEqual(
+            entries.map((line) => line.trim()),
+            ['WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}" "$R2"'],
+        );
+        assert.match(macros.evbArm, /EVB_REPAIR_ARGUMENTS\} \/currentuser/u);
+        // An entry that an earlier build left goes before anything else happens.
+        inOrder(macros.customSectionStart, [
+            '${if} $installMode == "all"\n    !insertmacro evbForgetEntries',
+            'ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder',
+        ]);
+        inOrder(macros.evbForgetEntries, [
+            'SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"',
+            'HKCU "${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"',
         ]);
     }
 });
@@ -366,7 +357,7 @@ test('setup for all users leaves the version of a person to that person', () => 
     for (const macros of setupMacros()) {
         assert.doesNotMatch(macros.customReplace, /HKEY_CURRENT_USER|HKCU "\$\{(UN)?INSTALL_/u);
         inOrder(macros.customSectionStart, [
-            '${if} $evbRepair == "false"\n      Call evbPersonSid',
+            'Call evbPersonSid',
             'ReadRegStr $evbUserFolder HKU "$R0',
             'StrCpy $INSTDIR "$PROGRAMFILES64\\${APP_FILENAME}"',
         ]);
@@ -394,7 +385,7 @@ test('the folder just set aside is cleared before an older one', () => {
             'ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside',
             'StrCpy $evbClearFirst "true"',
             'StrCpy $evbClearFirst "false"',
-            '${andIf} $R5 == $evbClearFirst',
+            '${if} $R5 == $evbClearFirst',
         ]);
         inOrder(macros.evbForgetRepair, ['!insertmacro evbClearFolders', 'DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside']);
     }
@@ -404,8 +395,6 @@ test('a repair restores a moved folder and respects a removal', () => {
     for (const macros of setupMacros()) {
         inOrder(macros.customSectionStart, [
             '"--evb-repair"',
-            'evbProtect $evbArmed "$EXEPATH"',
-            'Quit',
             'Rename "$R1" "$R0"',
             '!insertmacro evbProve "$R0"',
             '${if} $evbProven == "true"\n    !insertmacro evbClearFolders',
