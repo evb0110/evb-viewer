@@ -474,12 +474,14 @@ impl Layer {
         Some(query)
     }
 
-    /// Answers a DjVu page's text read, as its view session would.
+    /// Reads a DjVu page's text anew and answers, as its view session would.
     #[cfg(test)]
     pub fn answer_djvu_for_test(&mut self, number: usize, value: Value) {
+        if let Some(page) = self.pages.get_mut(&number) {
+            page.state = State::Waiting;
+        }
         self.pending = Some((1, number, Read::Text));
         self.receive(
-            1,
             1,
             PageData::decode(json!({"op": "page-text", "value": value})),
         );
@@ -513,17 +515,30 @@ impl Layer {
         }
     }
 
-    /// The session has already checked the process epoch. The current plan
-    /// can have advanced without sending a new request during this read.
+    /// Whether `page` still waits for `read`. A page that left the view during
+    /// the read and came back starts over, so its cursors no longer match.
+    fn owes(page: &Page, read: Read) -> bool {
+        match read {
+            Read::Text => matches!(page.state, State::Waiting),
+            Read::Structure => page.structure.is_none(),
+            Read::Annotations { start, notes: true } => page.next_index == Some(start),
+            Read::Annotations {
+                start,
+                notes: false,
+            } => page.link_index == Some(start),
+            Read::Resolve(link) => page.links.get(link).is_some_and(|link| {
+                matches!(link.target, Target::Reference(..) | Target::Named(_))
+            }),
+        }
+    }
+
+    /// The session has already checked the process epoch. The view can have
+    /// scrolled during this read: a page that still waits for it keeps the
+    /// answer, as asking again would hold back the tiles that scrolled in.
     /// Returns the page whose text arrived.
-    pub fn receive(
-        &mut self,
-        generation: u64,
-        current: u64,
-        data: Option<PageData>,
-    ) -> Option<usize> {
+    pub fn receive(&mut self, generation: u64, data: Option<PageData>) -> Option<usize> {
         let (sent, number, read) = self.pending.take()?;
-        if sent != generation || sent != current {
+        if sent != generation {
             return None;
         }
         if matches!(read, Read::Text) && self.missing().any(|missing| missing == number) {
@@ -544,7 +559,7 @@ impl Layer {
             }
             return None;
         }
-        if !self.pages.contains_key(&number) {
+        if !(self.pages.get(&number)).is_some_and(|page| Self::owes(page, read)) {
             return None;
         }
         match (read, data) {
@@ -1318,9 +1333,10 @@ impl Layer {
 
     pub fn paint(&self, window: &mut Window, marks: &[Mark]) {
         for mark in marks {
-            if let Some(quads) = self.mark_quads(mark) {
-                let color = if mark.current { CURRENT_MARK } else { MARK };
-                self.paint_quads(window, mark.page, &quads, color);
+            if let Some(quads) = self.mark_quads(mark)
+                && let Some(page) = self.pages.get(&mark.page)
+            {
+                paint_mark(window, page.placement, &quads, mark.current);
             }
         }
         for (number, selection) in self.visible_selected() {
@@ -1582,6 +1598,21 @@ fn bounds_of(quads: &[[f64; 8]], matrix: [f64; 6], scale: f32) -> Option<accessk
 /// The search match colours: the current one and the others in the window.
 const CURRENT_MARK: u32 = 0xff8c0090;
 const MARK: u32 = 0xffd23f5c;
+
+/// A search match, on a page of the layer or on a picture that outlives its page's text.
+pub(crate) fn paint_mark(
+    window: &mut Window,
+    placement: Placement,
+    quads: &[[f64; 8]],
+    current: bool,
+) {
+    paint_at(
+        window,
+        placement,
+        quads,
+        if current { CURRENT_MARK } else { MARK },
+    );
+}
 
 /// Fills page-space quads on a placed page, clipped to the page.
 fn paint_at(window: &mut Window, placement: Placement, quads: &[[f64; 8]], color: u32) {

@@ -87,6 +87,8 @@ pub struct SharedDocument {
     /// Set while the most recent save attempt on this document failed (C5).
     pub failed_save: Option<FailedSave>,
     pub requires_save_as: bool,
+    /// The document is a repaired copy that may lack pages of its damaged file.
+    pub pages_missing: bool,
     views: usize,
     notes: NoteDrafts,
     pictures: Vec<std::sync::Weak<()>>,
@@ -157,6 +159,7 @@ impl SharedDocument {
                 published_destination: true,
                 directory: None,
                 requires_save_as: false,
+                pages_missing: false,
                 working: None,
                 version: None,
             },
@@ -183,6 +186,7 @@ impl SharedDocument {
             working: projection.working.map(std::sync::Arc::new),
             version: projection.version,
             requires_save_as: projection.requires_save_as,
+            pages_missing: projection.pages_missing,
             protected: edits.as_ref().is_some_and(PilotEdit::opened_decrypted),
             edits,
             generation: 0,
@@ -470,6 +474,7 @@ impl SharedDocument {
         self.published_destination = projection.published_destination;
         self.directory = projection.directory;
         self.requires_save_as = projection.requires_save_as;
+        self.pages_missing = projection.pages_missing;
         self.working = projection.working.map(std::sync::Arc::new);
         self.version = projection.version;
     }
@@ -1038,6 +1043,7 @@ impl SharedDocument {
         let save_as = matches!(intent, Some(FailedSave::SaveAs { .. }));
         let kept_originals = std::mem::take(&mut done.kept_originals);
         let receipt = done.take_receipt();
+        let left_out = done.left_out.take();
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
@@ -1079,6 +1085,9 @@ impl SharedDocument {
             self.refresh_previews(cx);
         }
         session::remember_kept_originals(kept_originals, cx);
+        if let Some(copy) = left_out {
+            session::add_unsaved_copy_notice(copy, cx);
+        }
         cx.notify();
         result
     }

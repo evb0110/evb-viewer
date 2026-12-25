@@ -472,6 +472,16 @@ pub fn same(left: Option<&str>, right: Option<&str>) -> bool {
     !left.is_empty() && left == other(right)
 }
 
+/// Device and file id of the `file-v2` fact in `witness`, when the file system gives one.
+pub fn file_id(witness: &str) -> Option<(u64, u64)> {
+    let fact = witness
+        .split(' ')
+        .find_map(|fact| fact.strip_prefix("file-v2:"))?;
+    let mut ids = fact.rsplit(':').map(|id| id.parse().ok());
+    let (ino, dev) = (ids.next()??, ids.next()??);
+    (ino != 0).then_some((dev, ino))
+}
+
 /// `renumbered`: two `file-v2` facts that differ in the file id alone, as a rename on FAT32 under Windows does.
 pub fn renumbered(left: Option<&str>, right: Option<&str>) -> bool {
     let (Some(left), Some(right)) = (left, right) else {
@@ -568,6 +578,9 @@ mod tests {
             Some("file-v2:3:1:2:3"),
             Some("file-v2:3:1:9:3")
         ));
+        assert_eq!(file_id("content-v2:3:abc file-v2:3:1:2:4"), Some((2, 4)));
+        assert_eq!(file_id("file-v2:3:1:2:0"), None);
+        assert_eq!(file_id(content), None);
         let moved = |right| same_version(Some("file-v2:3:1:2:3"), Some(right));
         assert!(moved("file-v2:3:1:9:3") && moved("file-v2:3:1:2:4") && moved("file-v2:3:1:9:4"));
         assert!(moved("file-v2:3:1:9:4 content-v2:3:abc"));
