@@ -1,5 +1,6 @@
 use super::{Chosen, inspection, next::*, prepare_in, resolve, space, tests::kill_child_at};
 use crate::{
+    output::{Cut, Recovered},
     stable_import,
     store::{
         Store,
@@ -112,8 +113,16 @@ impl Pair {
     }
 
     fn run_with(&self, free: fn(&Path) -> io::Result<u64>) -> io::Result<Option<Notice>> {
+        self.run_exports(free, &mut Recovered::default())
+    }
+
+    fn run_exports(
+        &self,
+        free: fn(&Path) -> io::Result<u64>,
+        exports: &mut Recovered,
+    ) -> io::Result<Option<Notice>> {
         let mut chosen = Chosen::find_in(&self.profile, None, &self.state)?;
-        run_in(&self.next, &self.profile, &mut chosen, free)
+        run_in(&self.next, &self.profile, &mut chosen, free, exports)
     }
 
     fn refused(&self) -> Vec<String> {
@@ -946,6 +955,168 @@ fn a_running_next_is_left_alone() {
     drop(lock);
     assert!(pair.run().unwrap());
     pair.assert_moved(&before);
+}
+
+/// The two places where Next records an export: its store, and its profile for the log.
+const RECORDS: [&str; 2] = ["document-store", ""];
+
+#[test]
+fn an_export_that_was_cut_in_next_is_settled_when_its_work_moves() {
+    for at in Cut::POINTS {
+        for place in RECORDS {
+            let pair = Pair::filled();
+            let before = files(&pair.next);
+            let cut = Cut::new(pair.base.join("out"), &pair.next.join(place), at);
+            assert!(pair.run().unwrap(), "{at} in {place:?}");
+            assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
+            pair.assert_moved(&before);
+            assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
+        }
+    }
+}
+
+/// The last versions of Next write records without the contents of the files.
+#[test]
+fn a_cut_export_of_an_older_next_is_settled_too() {
+    for at in Cut::POINTS {
+        for place in RECORDS {
+            let pair = Pair::filled();
+            let before = files(&pair.next);
+            let store = pair.next.join(place);
+            let cut = Cut::new(pair.base.join("out"), &store, at);
+            cut.forget_contents(&store);
+            assert!(pair.run().unwrap(), "{at} in {place:?}");
+            assert_eq!(cut.files(), cut.settled_without_contents(), "{at}");
+            pair.assert_moved(&before);
+        }
+    }
+}
+
+/// The record goes with the folder that is set aside. The user is told where that is, and every
+/// start tries again.
+#[test]
+fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
+    for at in Cut::POINTS {
+        for place in RECORDS {
+            let pair = Pair::filled();
+            let store = pair.next.join(place);
+            let cut = Cut::new(pair.base.join("out"), &store, at);
+            cut.unplug();
+            let mut exports = Recovered::default();
+            let notice = pair.run_exports(space::available, &mut exports).unwrap();
+            let aside = pair.asides()[0].clone();
+            assert_eq!(notice, Some(Notice::Moved(vec![aside.clone()])), "{at}");
+            acknowledge(&pair.profile);
+            assert_eq!(exports.problems.len(), 1, "{at}");
+            let strings = crate::shell::catalog::Strings::default();
+            assert_eq!(exports.notices(&strings).len(), 1);
+            exports.told();
+            assert!(!pair.next.exists());
+            let left = match place {
+                "" => "export-recovery",
+                _ => "document-store/export-recovery",
+            };
+            assert_eq!(pair.records()[0]["left"], json!([left]));
+            let store = aside.join(place);
+            for _ in 0..2 {
+                let mut exports = Recovered::default();
+                let notice = pair.run_exports(space::available, &mut exports).unwrap();
+                assert_eq!(notice, None);
+                assert_eq!(exports.problems.len(), 1, "{at}");
+                // Told already, although the record has another place now.
+                assert!(exports.notices(&strings).is_empty());
+                assert!(Cut::record(&store).unwrap().is_file());
+            }
+            cut.plug();
+            for told in [1, 0] {
+                let mut exports = Recovered::default();
+                pair.run_exports(space::available, &mut exports).unwrap();
+                assert_eq!(exports.notices(&strings).len(), told, "{at}");
+                assert!(exports.problems.is_empty(), "{:?}", exports.problems);
+                assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
+                assert_eq!(Cut::record(&store), None);
+            }
+        }
+    }
+}
+
+/// As a file that another program holds open does.
+#[test]
+fn an_export_that_fails_to_settle_does_not_hold_the_work_back() {
+    let pair = Pair::filled();
+    let store = pair.next.join("document-store");
+    let cut = Cut::new(pair.base.join("out"), &store, "export-installed");
+    hooks::on("export-restore", || {
+        Err(io::ErrorKind::PermissionDenied.into())
+    });
+    let mut exports = Recovered::default();
+    let notice = pair.run_exports(space::available, &mut exports).unwrap();
+    hooks::clear();
+    assert!(matches!(notice, Some(Notice::Moved(_))), "{notice:?}");
+    assert_eq!(exports.problems.len(), 1);
+    assert_ne!(cut.files(), cut.settled());
+    pair.run().unwrap();
+    assert_eq!(cut.files(), cut.settled());
+}
+
+/// The record of a kept original is gone with the settling, so it is told although nothing moved.
+#[test]
+fn a_kept_original_of_next_is_told_also_when_the_import_fails() {
+    let pair = Pair::filled();
+    let store = pair.next.join("document-store");
+    let out = pair.base.join("out");
+    Cut::new(out.clone(), &store, "export-installed");
+    fs::write(out.join("other"), b"third party").unwrap();
+    fs::rename(out.join("other"), out.join("old.tif")).unwrap();
+    hooks::on("next-files", || Err(io::ErrorKind::StorageFull.into()));
+    let mut exports = Recovered::default();
+    pair.run_exports(space::available, &mut exports)
+        .unwrap_err();
+    hooks::clear();
+    assert_eq!(exports.kept.len(), 1);
+    assert_eq!(fs::read(&exports.kept[0].copy).unwrap(), b"old");
+    assert_eq!(fs::read(out.join("old.tif")).unwrap(), b"third party");
+    let mut exports = Recovered::default();
+    pair.run_exports(space::available, &mut exports).unwrap();
+    assert!(exports.kept.is_empty() && exports.problems.is_empty());
+}
+
+#[test]
+fn a_cut_export_waits_while_next_runs() {
+    for at in Cut::POINTS {
+        let pair = Pair::filled();
+        let store = pair.next.join("document-store");
+        let cut = Cut::new(pair.base.join("out"), &store, at);
+        let lock = File::create(pair.next.join("native-instance.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let (before, exported) = (files(&pair.next), cut.files());
+        let mut exports = Recovered::default();
+        let notice = pair.run_exports(space::available, &mut exports).unwrap();
+        assert_eq!(notice, Some(Notice::Later));
+        assert!(exports.kept.is_empty() && exports.problems.is_empty());
+        assert_eq!((files(&pair.next), cut.files()), (before, exported), "{at}");
+        drop(lock);
+        assert!(pair.run().unwrap());
+        assert_eq!(cut.files(), cut.settled(), "{at}");
+    }
+}
+
+/// The record that a backup brings back is of an export that was settled long ago.
+#[test]
+fn a_backup_of_next_with_a_cut_export_brings_nothing_twice() {
+    for at in Cut::POINTS {
+        let pair = Pair::filled();
+        let store = pair.next.join("document-store");
+        let cut = Cut::new(pair.base.join("out"), &store, at);
+        let backup = pair.base.join("backup");
+        copy_tree(&pair.next, &backup);
+        assert!(pair.run().unwrap());
+        let work = work_in(&pair.root);
+        copy_tree(&backup, &pair.next);
+        assert!(!pair.run().unwrap(), "{at}");
+        assert_eq!(work_in(&pair.root), work, "{at}");
+        assert_eq!(cut.files(), cut.settled(), "{at}");
+    }
 }
 
 #[test]
@@ -2010,7 +2181,9 @@ fn behind_a_link_the_work_of_both_apps_opens_from_one_store() {
         let before = files(&pair.next);
         let mut chosen =
             Chosen::find_in(&pair.profile, Some(spelled.clone()), &pair.state).unwrap();
-        let notice = run_in(&pair.next, &pair.profile, &mut chosen, space::available).unwrap();
+        let mut exports = Recovered::default();
+        let free = space::available;
+        let notice = run_in(&pair.next, &pair.profile, &mut chosen, free, &mut exports).unwrap();
         assert!(matches!(notice, Some(Notice::Moved(_))), "{notice:?}");
         acknowledge(&pair.profile);
         pair.assert_moved(&before);
