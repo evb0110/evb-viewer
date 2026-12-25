@@ -24,9 +24,7 @@ pub fn current() -> Option<FileTypes> {
 pub fn default_extension(suggested_name: &str) -> Option<&str> {
     let extension = std::path::Path::new(suggested_name).extension()?.to_str()?;
     // The rest of a title, as in "Vol. 3", is no ending.
-    extension
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric())
+    (!extension.is_empty() && extension.bytes().all(|byte| byte.is_ascii_alphanumeric()))
         .then_some(extension)
 }
 
