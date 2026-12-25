@@ -2763,7 +2763,7 @@ impl Viewer {
                 }
                 Panel::Output(_) => return self.output_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),
-                Panel::Unprotected(_) => 4,
+                Panel::Unprotected(notice) => notice.len(),
                 Panel::Optimize(_) => return self.optimize_key(event, window, cx),
                 Panel::MoreTools(_) => return self.more_tools_key(event, window, cx),
                 Panel::Ocr(_) => unreachable!("handled above"),

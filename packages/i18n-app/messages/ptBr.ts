@@ -2213,6 +2213,8 @@ export default {
         authorDescription: 'Exibido como autor em notas adesivas e comentários.',
         suppressUnencryptedSaveNotice: 'Não avisar antes de remover a proteção por senha do PDF',
         suppressUnencryptedSaveNoticeDescription: 'O PDF salvo não exigirá a senha original.',
+        warnBeforeUnprotectedSave: 'Avisar antes de salvar um PDF sem a senha',
+        warnBeforeUnprotectedSaveDescription: 'O aplicativo não consegue manter a proteção por senha ao salvar.',
         penTablet: 'Mesa digitalizadora',
         penPressure: 'Pressão da caneta',
         penPressureOff: 'Desligada',
@@ -2256,11 +2258,12 @@ export default {
         updates: 'Atualizações',
         checkForUpdates: 'Verificar atualizações',
         assistantPanel: 'EVB Assistant',
-        assistantPanelDescription: 'Ative a barra lateral do assistente no aplicativo para perguntas sobre documentos.',
-        assistantPanelToggle: 'Ativar assistente',
+        assistantPanelDescription:
+            'Faça perguntas sobre o documento aberto. Precisa do Codex, Claude ou Pi neste computador e da sua própria conta, que paga pelo uso. As páginas necessárias para uma resposta são enviadas a esse provedor. Todo o restante do EVB Viewer funciona sem ele.',
+        assistantPanelToggle: 'Mostrar o assistente',
         assistantPanelStatusEnabled: 'Painel do assistente disponível',
         assistantPanelStatusDisabled: 'Painel do assistente oculto',
-        agentMcp: 'Servidor MCP Externo',
+        agentMcp: 'Permitir que outros aplicativos de IA usem o EVB Viewer (MCP)',
         agentMcpDescription:
             'Exponha as ferramentas do EVB Viewer para agentes externos como Codex, Claude Code ou Cursor neste computador.',
         agentMcpEnable: 'Ativar',
@@ -2523,11 +2526,12 @@ export default {
             nativeFailure: 'O mecanismo PDF não conseguiu aplicar as alterações. Suas edições continuam abertas aqui.',
             tooLargeForEdit:
                 'Este PDF é grande demais para o EVB Viewer adicionar esta edição. Suas alterações continuam abertas aqui, mas "Salvar como" e "Reparar PDF e salvar" têm o mesmo limite, então nenhuma forma de salvar consegue gravá-las neste arquivo.',
-            unencryptedTitle: 'Salvar sem proteção por senha?',
+            unencryptedTitle: 'Salvar sem a senha?',
             unencryptedDescription:
-                'Este PDF foi aberto com uma senha ou restrições do documento. Ao salvá-lo, será criada uma cópia sem criptografia e sem proteção por senha, e as restrições de impressão, cópia e modificação do documento não serão mantidas.',
-            unencryptedDontShowAgain: 'Não mostrar este aviso novamente',
-            unencryptedContinue: 'Continuar',
+                'Este PDF está protegido. O aplicativo não consegue manter essa proteção. Qualquer pessoa poderá abrir, imprimir e copiar o arquivo salvo.',
+            unencryptedDontShowAgain: 'Não perguntar novamente',
+            unencryptedContinue: 'Salvar sem senha',
+            unencryptedSaveCopy: 'Salvar uma cópia…',
         },
         export: {
             documentChanged: 'O documento mudou antes da exportação. Nada foi gravado. Reabra-o e tente novamente.',

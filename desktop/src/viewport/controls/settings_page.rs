@@ -1715,8 +1715,8 @@ impl Viewer {
         let save_title = t("settings.pdfSaveAs");
         let opt_label = t("settings.optimizePdfOnSaveAs");
         let opt_desc = t("settings.optimizePdfOnSaveAsDescription");
-        let unenc_label = t("settings.suppressUnencryptedSaveNotice");
-        let unenc_desc = t("settings.suppressUnencryptedSaveNoticeDescription");
+        let unenc_label = t("settings.warnBeforeUnprotectedSave");
+        let unenc_desc = t("settings.warnBeforeUnprotectedSaveDescription");
         if matches_query(
             &query,
             &[
@@ -1744,8 +1744,8 @@ impl Viewer {
             );
             let unencrypted = switch_with_help(
                 ui::Switch::new(
-                    "settings-suppress-unencrypted",
-                    active.suppress_unencrypted_save_notice,
+                    "settings-warn-unprotected-save",
+                    !active.suppress_unencrypted_save_notice,
                 )
                 .size(SwitchSize::Sm)
                 .label(unenc_label)
@@ -1753,7 +1753,7 @@ impl Viewer {
                 .on_change(move |checked, _, cx| {
                     if can_edit_settings(cx) {
                         Settings::set_preference(
-                            PreferenceEdit::SuppressUnencryptedSaveNotice(checked),
+                            PreferenceEdit::SuppressUnencryptedSaveNotice(!checked),
                             cx,
                         );
                     }
@@ -2835,6 +2835,23 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_password_warning_is_on_until_it_is_turned_off(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("password-warning", cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(3000.)));
+        open_on_empty_tab(&view, cx);
+        for suppressed in [false, true, false] {
+            assert_eq!(
+                cx.update(|_, cx| cx.global::<Settings>().suppresses_unencrypted_notice()),
+                suppressed
+            );
+            let switch = cx.debug_bounds("settings-warn-unprotected-save").unwrap();
+            cx.simulate_click(switch.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn about_section_shows_nightly_badge_and_omits_sentry(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("about-nightly", cx);
         cx.simulate_resize(gpui::size(px(1024.), px(900.)));
@@ -3020,8 +3037,8 @@ mod tests {
             "settings.pdfSaveAs",
             "settings.optimizePdfOnSaveAs",
             "settings.optimizePdfOnSaveAsDescription",
-            "settings.suppressUnencryptedSaveNotice",
-            "settings.suppressUnencryptedSaveNoticeDescription",
+            "settings.warnBeforeUnprotectedSave",
+            "settings.warnBeforeUnprotectedSaveDescription",
             "settings.privacy",
             "settings.usageCount",
             "settings.usageCountDescription",
