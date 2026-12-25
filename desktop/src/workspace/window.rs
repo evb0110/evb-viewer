@@ -2336,6 +2336,7 @@ impl WorkspaceWindow {
         technical: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        crate::application::update::file_card_shown(key, cx);
         let strings = &cx.global::<Settings>().active.strings;
         let title = strings.text("errors.file.open");
         // Opening the same file again cannot make it smaller.
@@ -5576,6 +5577,16 @@ impl Render for WorkspaceWindow {
         let root = div()
             .id("workspace")
             .relative()
+            .when(crate::application::update::card_unpainted(cx), |root| {
+                root.child(
+                    canvas(
+                        |_, _, _| (),
+                        |_, (), _, cx| crate::application::update::page_ready(cx),
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            })
             .key_context("Workspace")
             .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
