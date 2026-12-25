@@ -281,7 +281,7 @@ mod tests {
                 applications.join("Utilities").join(&name),
                 applications.join("Old").join(&stable),
                 applications.join("My viewer.app"),
-                Path::new("/Users/Shared").join(&name),
+                Path::new("/Users/example/Applications").join(&name),
             ] {
                 assert!(!offered(elsewhere.clone()), "{}", elsewhere.display());
             }
