@@ -38,6 +38,28 @@ const MAX_RENDER_DPI: u32 = 1_200;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+/// The per-page request and its embedded-image cap.
+fn page_render_request(extraction: f64, measured: Option<f64>, _explicit: bool) -> (f64, f64) {
+    (extraction, policy_raster::page_dpi(extraction, measured))
+}
+
+#[test]
+fn unmeasured_ocr_page_dpi_does_not_depend_on_other_pages() {
+    // A low-density sibling (or a very high-density sibling) must not set
+    // the resolution of a page without an embedded-raster measurement.
+    for sibling_dpi in [96., 1200.] {
+        let from_sibling = policy_raster::extraction_dpi(Some(sibling_dpi));
+        assert_eq!(page_render_request(from_sibling, None, false), (300., 300.));
+    }
+    // A resumed job without the sibling, explicit choice, and measured page.
+    assert_eq!(
+        page_render_request(policy_raster::extraction_dpi(None), None, false),
+        (300., 300.)
+    );
+    assert_eq!(page_render_request(200., None, true), (200., 200.));
+    assert_eq!(page_render_request(600., Some(96.4), false), (600., 96.4));
+}
+
 /// Thread budget of one page recognized on the calling thread. `evb-ml`
 /// data-parallel loops would otherwise fan out on the process-wide Rayon pool,
 /// so one worker would still run a recognition thread per core.
@@ -452,9 +474,10 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         let mut page_errors: BTreeMap<usize, String> = BTreeMap::new();
 
         let prepare_page = |pdf: &mut OcrPdfSession<'_, _>, page: &PolicyPageRequest| {
-            let requested_page_dpi = policy_raster::page_dpi(
+            let (extraction_dpi, requested_page_dpi) = page_render_request(
                 extraction_dpi,
                 source_dpi_by_page.get(&page.page_number).copied(),
+                options.render_dpi.is_some(),
             );
             let mut init_diags = Vec::new();
             if requested_page_dpi < extraction_dpi {
