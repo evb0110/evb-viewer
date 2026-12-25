@@ -1723,6 +1723,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "evb-updater",
+ "libc",
  "rcgen",
  "rustls",
  "rustls-webpki",

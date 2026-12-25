@@ -1,7 +1,7 @@
 //! The app's half against real pipes and processes. `/bin/sh` stands in for
 //! pkexec and for the user's half of the helper.
 use super::*;
-use crate::updates::linux::{Handoff, Linux, packaged};
+use crate::updates::linux::{Handoff, Linux, packaged, send};
 use evb_updater::Identity;
 use evb_updater::linux::Request;
 use std::time::{Duration, Instant};
@@ -94,6 +94,13 @@ fn every_refusal_keeps_the_running_version_and_its_reason() {
             pkexec("No authentication agent found.", 127),
             Some(Problem::NoPasswordDialog),
         ),
+        (
+            // Something it left behind holds its pipe.
+            format!("sleep 60 >&- &\n{}", pkexec("Not authorized", 127)),
+            Some(Problem::NotAuthorized),
+        ),
+        // It says no more, but does not end.
+        ("exec >&-\nexec sleep 60\n".into(), None),
         (helper("busy"), Some(Problem::Busy)),
         (helper("dependencies"), Some(Problem::Dependencies)),
         (helper("no-space"), Some(Problem::NoSpace)),
@@ -106,7 +113,9 @@ fn every_refusal_keeps_the_running_version_and_its_reason() {
         let mut app = start(&probe, &server, &script);
         let ticket = app.begin_install().unwrap();
         let job = preserved(&mut app, ticket);
+        let asked = Instant::now();
         let event = app.finish(job.run());
+        assert!(asked.elapsed() < Duration::from_secs(30), "{script}");
         match expected {
             Some(expected) => {
                 assert!(
@@ -308,6 +317,33 @@ fn cancelling_ends_the_password_dialog_and_never_commits() {
     let process = Path::new("/proc").join(fs::read_to_string(&pid).unwrap().trim());
     eventually("the dialog stayed", || !process.exists());
     probe.uncharged();
+}
+
+/// Root's half cannot be killed. While it is busy with dpkg it reads nothing,
+/// and the closed pipe is all that tells it.
+#[test]
+fn cancelling_lets_go_of_an_installer_that_does_not_read() {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut installer = Command::new("sleep")
+        .arg("60")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pipe = installer.stdin.take().unwrap();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let asked = cancelled.clone();
+    let more_than_fits = std::io::repeat(0).take(4 * 1024 * 1024);
+    let sending =
+        std::thread::spawn(move || send(pipe, more_than_fits, || asked.load(Ordering::Relaxed)));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!sending.is_finished());
+    cancelled.store(true, Ordering::Relaxed);
+    eventually("the pipe stayed open", || sending.is_finished());
+    assert!(sending.join().unwrap().is_err());
+    installer.kill().unwrap();
+    installer.wait().unwrap();
 }
 
 /// The waiter gave up, and a person opens the app while the package is still

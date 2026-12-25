@@ -15,6 +15,10 @@
 //! - says `ready`, answers [`COMMIT`] with `committed` and installs only after
 //!   the app exited, in a system unit of its own that a logout does not end.
 //!
+//! Until it is ready the installer also ends when the app lets go of its input,
+//! and every tool it asks has a limit. A tool that changes packages is never
+//! ended, only no longer waited for.
+//!
 //! No service stays behind. The user's half of the restart is
 //! `evb-update-helper --relaunch`. It says `ready` once it holds
 //! [`HANDOFF_LOCK_FILE`] and the room for the result, and the app commits only
@@ -106,7 +110,8 @@ pub struct Installed {
 /// dpkg and apt, as far as the helper uses them. Errors carry their output.
 pub trait Packages {
     fn installed(&self) -> Result<Option<Installed>, String>;
-    /// Waits for no one, but finishes what an interrupted dpkg left undone.
+    /// Waits for no other installation, but finishes what an interrupted dpkg
+    /// left undone.
     fn settle(&self) -> Result<(), String>;
     fn fields(&self, deb: &Path) -> Result<Fields, String>;
     /// Free space where the package unpacks, if it can be told.
