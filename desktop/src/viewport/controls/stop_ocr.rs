@@ -5,7 +5,10 @@ use crate::{
     ocr::session::Status,
     pilot_edit::PageOp,
     viewport::{TabEvent, Viewer, editor::SaveAsReceipt},
-    workspace::close::Job,
+    workspace::{
+        close::{Job, JobKind},
+        document::FailedSave,
+    },
 };
 use gpui::{Context, Window};
 
@@ -17,6 +20,8 @@ pub(in crate::viewport) enum AfterOcr {
     Equalize,
     Optimize,
     Save(Saving, Option<SaveAsReceipt>),
+    /// A save whose destination is chosen already.
+    Publish(FailedSave, Option<SaveAsReceipt>),
 }
 
 pub(in crate::viewport) struct StopOcrDialog {
@@ -31,7 +36,9 @@ impl StopOcrDialog {
     /// The catalog key of what the waiting action does to the result.
     pub(super) fn reason(&self) -> &'static str {
         match self.after {
-            AfterOcr::Save(..) | AfterOcr::Optimize => "ocr.stillRunning.save",
+            AfterOcr::Save(..) | AfterOcr::Publish(..) | AfterOcr::Optimize => {
+                "ocr.stillRunning.save"
+            }
             AfterOcr::Pages(..) | AfterOcr::WhiteboardPage | AfterOcr::Equalize => {
                 "ocr.stillRunning.pages"
             }
@@ -48,21 +55,20 @@ impl Viewer {
         })
     }
 
-    /// The job this document runs now.
-    fn job_now(&self, cx: &gpui::App) -> Option<Job> {
-        let (job, _) = self.shared()?.read(cx).running_job()?;
-        Some(job)
+    /// The OCR run of this document now.
+    fn ocr_now(&self, cx: &gpui::App) -> Option<Job> {
+        let jobs = self.shared()?.read(cx).running_jobs();
+        jobs.into_iter()
+            .map(|(job, _)| job)
+            .find(|job| job.kind == JobKind::Ocr)
     }
 
     /// OCR reads this document, and the question of the close under way did not name that run: it
     /// began later, or the document stays open in another pane.
-    pub(super) fn save_stops_unnamed_ocr(&self, cx: &gpui::App) -> bool {
-        let named = self
-            .controls
-            .closing
-            .as_ref()
-            .and_then(|(_, changes)| changes.job);
-        self.ocr_reading(cx) && (named.is_none() || named != self.job_now(cx))
+    pub(in crate::viewport) fn save_stops_unnamed_ocr(&self, cx: &gpui::App) -> bool {
+        let closing = self.controls.closing.as_ref();
+        let named = |run| closing.is_some_and(|(_, changes)| changes.jobs.contains(&run));
+        self.ocr_reading(cx) && !self.ocr_now(cx).is_some_and(named)
     }
 
     /// Asks through the window, which an action started without one cannot reach.
@@ -80,7 +86,7 @@ impl Viewer {
             .dialog
             .take_if(|dialog| matches!(dialog.panel, Panel::Equalize(_) | Panel::Optimize(_)))
             .map(Box::new);
-        let run = self.job_now(cx);
+        let run = self.ocr_now(cx);
         self.show_panel(
             Panel::StopOcr(StopOcrDialog { after, run, under }),
             window,
@@ -91,7 +97,7 @@ impl Viewer {
     /// OCR goes on. A close that waited for the Save ends as a cancelled one.
     pub(super) fn stop_ocr_cancelled(&mut self, question: StopOcrDialog, cx: &mut Context<Self>) {
         self.controls.dialog = question.under.map(|dialog| *dialog);
-        if matches!(question.after, AfterOcr::Save(..)) {
+        if matches!(question.after, AfterOcr::Save(..) | AfterOcr::Publish(..)) {
             self.settle_close(false, cx);
         }
     }
@@ -115,7 +121,7 @@ impl Viewer {
         }
         self.controls.dialog = question.under.map(|dialog| *dialog);
         if question.run.is_some()
-            && question.run == self.job_now(cx)
+            && question.run == self.ocr_now(cx)
             && let Some(shared) = self.shared().cloned()
         {
             shared.update(cx, |shared, cx| shared.cancel_ocr(cx));
@@ -128,6 +134,7 @@ impl Viewer {
             AfterOcr::Save(saving, receipt) => {
                 self.save_guarded_with_receipt(saving, receipt, window, cx)
             }
+            AfterOcr::Publish(intent, receipt) => self.publish_with_receipt(intent, receipt, cx),
         }
         cx.notify();
     }
@@ -135,7 +142,7 @@ impl Viewer {
     /// The question's title and text.
     pub(super) fn stop_ocr_copy(&self, dialog: &StopOcrDialog, cx: &gpui::App) -> (String, String) {
         let reason = text(cx, dialog.reason());
-        let body = match self.job_pages_done(cx) {
+        let body = match self.ocr_pages_done(cx) {
             Some(done) => format!("{reason} {done}"),
             None => reason,
         };
@@ -279,6 +286,128 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// One question names both jobs, and an answer about one is no answer about the other.
+    #[gpui::test]
+    fn closing_during_ocr_and_cleanup_names_both(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-and-cleanup-close", cx);
+        read_text(&view, cx);
+        let close = |answers: &Confirmations, cx: &mut VisualTestContext| {
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.may_close(Scope::Tab, false, answers, window, cx)
+            })
+        };
+        let body = |cx: &mut VisualTestContext| {
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let Panel::ConfirmClose { changes, .. } =
+                    &viewer.controls.dialog.as_ref().unwrap().panel
+                else {
+                    panic!("the question is open");
+                };
+                (viewer.confirm_stop_copy(changes, cx).1, changes.clone())
+            })
+        };
+        let mut answers = Confirmations::default();
+        assert_eq!(close(&answers, cx), Decision::Prompted);
+        let (one, changes) = body(cx);
+        assert_eq!(one, "120 of 500 pages are done. Closing stops OCR.");
+        answers.record(&changes);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().unwrap().clone();
+            shared.update(cx, |shared, _| {
+                shared.scan.begin_run(vec![1], Default::default());
+            });
+        });
+        assert_eq!(close(&answers, cx), Decision::Prompted);
+        let (both, changes) = body(cx);
+        assert_eq!(
+            both,
+            "120 of 500 pages are done. Closing stops OCR. \
+             0 of 1 pages are done. Closing stops the cleanup."
+        );
+        answers.record(&changes);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(close(&answers, cx), Decision::Ready);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// OCR began in another pane while the file picker was open: the chosen destination waits for
+    /// the answer.
+    #[gpui::test]
+    fn ocr_begun_during_the_file_picker_is_asked_about(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-during-picker", cx);
+        let copy = dir.join("copy.pdf");
+        let choose = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.save_guarded(Saving::SaveAs, window, cx)
+            });
+            cx.run_until_parked();
+            assert!(cx.did_prompt_for_new_path(), "no OCR runs yet");
+            read_text(&view, cx);
+            cx.simulate_new_path_selection(|_| Some(copy.clone()));
+            cx.run_until_parked();
+            view.update_in(cx, |viewer, window, cx| viewer.show_stop_ocr(window, cx));
+            assert!(asking(&view, cx));
+            cx.read(|cx| assert_eq!(view.read(cx).editor.last_publish_target, None));
+        };
+        choose(cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(untouched(&view, cx));
+        cx.read(|cx| assert_eq!(view.read(cx).editor.last_publish_target, None));
+
+        // The run ends by itself.
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().unwrap().clone();
+            shared.update(cx, |shared, _| shared.ocr.status = Status::Idle);
+        });
+        choose(cx);
+        next_run(&view, cx);
+        click("dialog-button-1", cx);
+        assert!(untouched(&view, cx), "the newer run goes on");
+        view.update_in(cx, |viewer, window, cx| viewer.show_stop_ocr(window, cx));
+        assert!(asking(&view, cx), "it has its own question");
+        click("dialog-button-1", cx);
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.ocr_reading(cx));
+            assert_eq!(viewer.editor.last_publish_target, Some(Some(copy.clone())));
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_begun_during_the_unprotected_warning_is_asked_about(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-during-warning", cx);
+        highlight(&view, cx);
+        view.update_in(cx, |viewer, window, cx| {
+            let shared = viewer.shared().unwrap().clone();
+            shared.update(cx, |shared, _| shared.protected = true);
+            viewer.save_guarded(Saving::Save, window, cx);
+            assert_eq!(viewer.unprotected_rows()[2], "continue");
+        });
+        read_text(&view, cx);
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.unprotected_row(2, window, cx);
+        });
+        assert!(asking(&view, cx));
+        assert!(untouched(&view, cx));
+        cx.read(|cx| assert_eq!(view.read(cx).editor.last_publish_target, None));
+        click("dialog-button-1", cx);
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.ocr_reading(cx));
+            assert_eq!(viewer.editor.last_publish_target, Some(None));
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn a_save_on_close_asks_about_a_run_the_close_did_not_name(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("ocr-save-on-close", cx);
@@ -293,13 +422,13 @@ mod tests {
         });
         highlight(&view, cx);
         read_text(&view, cx);
-        let earlier = cx.read(|cx| view.read(cx).job_now(cx));
+        let earlier = cx.read(|cx| view.read(cx).ocr_now(cx));
         next_run(&view, cx);
         // Another pane keeps the document, so the close named no run. Or it named an earlier one.
-        for job in [None, earlier] {
+        for named in [None, earlier] {
             view.update_in(cx, |viewer, window, cx| {
                 let changes = Changes {
-                    job,
+                    jobs: named.into_iter().collect(),
                     ..Default::default()
                 };
                 viewer.save_and_close(Scope::Tab, changes, window, cx);

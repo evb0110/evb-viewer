@@ -5,7 +5,7 @@ mod label;
 mod note;
 #[cfg(test)]
 mod save_tests;
-use super::{Document, Error, PageBox, PilotEdit, Viewer};
+use super::{Document, Error, PageBox, PilotEdit, Viewer, controls::AfterOcr};
 use crate::{
     field::Field,
     pilot_edit::{AnnotationEdit, NoteDraft, StepTicket},
@@ -1833,7 +1833,7 @@ impl Viewer {
         self.publish_with_receipt(intent, None, cx);
     }
 
-    fn publish_with_receipt(
+    pub(super) fn publish_with_receipt(
         &mut self,
         intent: FailedSave,
         mut receipt: Option<SaveAsReceipt>,
@@ -1860,6 +1860,10 @@ impl Viewer {
             self.settle_close(true, cx);
             cx.notify();
             return;
+        }
+        // OCR can have begun in another pane while the reader chose the destination.
+        if self.save_stops_unnamed_ocr(cx) {
+            return self.ask_after_ocr(AfterOcr::Publish(intent, receipt), cx);
         }
         let (revision, pages): (&str, std::sync::Arc<[PageBox]>) = match &self.document {
             Some(doc) => (&doc.revision, doc.pages.as_slice().into()),

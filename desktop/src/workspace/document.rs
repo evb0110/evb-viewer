@@ -243,31 +243,33 @@ impl SharedDocument {
             || self.scan.run.is_some()
     }
 
-    /// The long job that closing the document would stop, and the pages it has done of how many
-    /// once it counts them. Guesses made in advance, such as box detection, are not one.
-    pub fn running_job(&self) -> Option<(Job, Option<(u32, u32)>)> {
+    /// The long jobs that closing the document would stop, and the pages each has done of how many
+    /// once it counts them. Guesses made in advance, such as box detection, are not among them.
+    pub fn running_jobs(&self) -> Vec<(Job, Option<(u32, u32)>)> {
         use crate::ocr::{run::Phase, session::Status};
         let job = |kind, run| Job {
             document: self.key,
             kind,
             run,
         };
-        if self.ocr.active() && !self.ocr.stopping {
+        let ocr = (self.ocr.active() && !self.ocr.stopping).then(|| {
             let pages = match self.ocr.status {
                 Status::Running(Phase::Processing { done, total }) => Some((done, total)),
                 _ => None,
             };
-            return Some((job(JobKind::Ocr, self.ocr.generation), pages));
-        }
-        if let Some(run) = self.scan.run.as_ref().filter(|run| !run.stop.stopped()) {
-            return Some((
+            (job(JobKind::Ocr, self.ocr.generation), pages)
+        });
+        let cleanup = match self.scan.run.as_ref().filter(|run| !run.stop.stopped()) {
+            Some(run) => Some((
                 job(JobKind::Cleanup, run.serial),
                 run.converts().then_some((run.done, run.total)),
-            ));
-        }
-        self.scan
-            .has_queued_run()
-            .then(|| (job(JobKind::Cleanup, 0), None))
+            )),
+            None => self
+                .scan
+                .has_queued_run()
+                .then(|| (job(JobKind::Cleanup, 0), None)),
+        };
+        ocr.into_iter().chain(cleanup).collect()
     }
 
     pub fn importing_annotations(&self) -> bool {

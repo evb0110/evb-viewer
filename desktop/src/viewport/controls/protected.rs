@@ -646,7 +646,8 @@ impl Viewer {
                     Settings::suppress_unencrypted_notice(cx);
                 }
                 self.record(json!({"event": "unprotected-accepted", "dontShow": dont_show}));
-                self.run_save(saving, receipt, cx);
+                // OCR can have begun in another pane while this question was open.
+                self.save_guarded_with_receipt(saving, receipt, window, cx);
             }
             _ => self.dismiss(window, cx),
         }
