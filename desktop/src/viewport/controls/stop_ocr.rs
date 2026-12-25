@@ -395,6 +395,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The Assistant is refused before the question, so no step of its waits behind it as the reader's.
+    #[gpui::test]
+    fn an_agents_undo_during_ocr_is_refused_without_a_question(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-agent-undo", cx);
+        change_bytes(&dir, &view, cx);
+        view.update_in(cx, |viewer, _, cx| viewer.history(false, cx));
+        read_text(&view, cx);
+        let run = view.update_in(cx, |viewer, window, cx| {
+            viewer.agent_action("history.undo", &Default::default(), false, window, cx)
+        });
+        let Ok(crate::viewport::agent::Run::Done(answer)) = run else {
+            panic!("refused at once");
+        };
+        assert_eq!(answer["reason"], "document-busy");
+        view.update_in(cx, |viewer, window, cx| viewer.show_stop_ocr(window, cx));
+        assert!(!asking(&view, cx) && untouched(&view, cx));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn an_undo_that_waited_does_not_take_a_newer_change(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("ocr-undo-late", cx);

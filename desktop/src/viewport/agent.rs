@@ -478,7 +478,7 @@ impl Viewer {
                 };
                 if !shared.read(cx).paging {
                     let answer = answer(self, cx)?;
-                    shared.update(cx, |document, _| document.changed_by_agent(read));
+                    shared.update(cx, |document, cx| document.changed_by_agent(read, cx));
                     return done(answer);
                 }
                 // The step changes the bytes: a worker does it, and the document records whose it is

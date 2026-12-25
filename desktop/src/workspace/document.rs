@@ -213,6 +213,7 @@ impl SharedDocument {
             requires_save_as: projection.requires_save_as,
             pages_missing: projection.pages_missing,
             protected: edits.as_ref().is_some_and(PilotEdit::opened_decrypted),
+            unsaved_pages: Self::recovered_removals(edits.as_ref()),
             edits,
             generation: 0,
             saving: false,
@@ -240,7 +241,6 @@ impl SharedDocument {
             paging: false,
             moves: Vec::new(),
             forgotten: 0,
-            unsaved_pages: Vec::new(),
             agent_step: None,
             unprotected_ok: false,
         }
@@ -1006,6 +1006,7 @@ impl SharedDocument {
                 }
             }
         }
+        edits.set_removed_by_assistant(self.agent_removals().iter().map(|(_, pages)| pages).sum());
         let revision = self.revision.clone();
         let notes = wanted.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);

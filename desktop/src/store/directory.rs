@@ -999,6 +999,17 @@ impl DocumentDirectory {
         self.commit(next)
     }
 
+    /// Records how many pages the Assistant took out of the unsaved work, until a Save publishes it.
+    pub fn note_removed_by_assistant(&mut self, pages: u32) -> Result<(), StoreError> {
+        if self.manifest.removed_by_assistant() == pages {
+            return Ok(());
+        }
+        self.admit()?;
+        let mut next = self.manifest.clone();
+        next.note_removed_by_assistant(pages);
+        self.commit(next)
+    }
+
     /// What each kept revision takes on the disk, by id. Revisions in one file share its bytes: the
     /// shortest takes its length, each longer one what it adds.
     pub fn revision_bytes(&self) -> BTreeMap<u64, u64> {

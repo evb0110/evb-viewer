@@ -143,6 +143,21 @@ impl Assistant {
         self.instances.iter().flatten().find(|i| i.id == id)
     }
 
+    /// How to sign in, if the last check of `instance` found no login. A question would only fail.
+    pub fn sign_in_needed(
+        &self,
+        instance: &Instance,
+        strings: &crate::shell::catalog::Strings,
+    ) -> Option<String> {
+        if let None | Some(Catalog::Checking) = self.catalogs.get(&instance.id) {
+            return None;
+        }
+        self.statuses
+            .get(&instance.id)
+            .filter(|status| status.auth == Auth::SignedOut)
+            .map(|status| status.sign_in_message(instance, strings))
+    }
+
     /// Drops what was read of the fields that are secret no more. True if the instance has others.
     fn forget_dropped(&mut self, id: &str) -> bool {
         let instance = self.instances.iter().flatten().find(|i| i.id == id);

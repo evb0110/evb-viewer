@@ -528,7 +528,7 @@ fn a_conversation_discarded_while_its_provider_starts_sends_nothing() {
         rig.settle(&key);
         assert!(rig.last(&key).ends_with("you said: kept"), "case {case}");
         let kept = rig.chats.get(&key).unwrap().process_id().unwrap();
-        // Both providers were started; only the new chat's one stays.
+        // Only the new chat's provider stays.
         let launched = |rig: &Rig| -> Vec<u32> {
             let records = rig.records();
             let launches = records.iter().filter(|r| r["mode"].is_string());
@@ -536,8 +536,10 @@ fn a_conversation_discarded_while_its_provider_starts_sends_nothing() {
                 .map(|r| r["pid"].as_u64().unwrap() as u32)
                 .collect()
         };
+        // The end of the app also stops a start before its provider can run.
+        let expected = if case == 3 { 1 } else { 2 };
         let deadline = Instant::now() + Duration::from_secs(20);
-        while launched(&rig).len() < 2 {
+        while launched(&rig).len() < expected {
             assert!(Instant::now() < deadline, "case {case}: one start only");
             std::thread::sleep(Duration::from_millis(5));
         }

@@ -7,7 +7,7 @@
 //! clamping share one implementation across Next.
 use super::{
     provider_icon::{instance_badge, render_provider_icon},
-    selected_instance, text,
+    selected_instance, sign_in_needed, text,
 };
 use crate::{
     assistant::{
@@ -878,8 +878,10 @@ fn provider_rail_tooltip(instance: &Instance, has_models: bool, cx: &App) -> Str
         return instance.label();
     }
     let catalog = cx.global::<Assistant>().catalogs.get(&instance.id);
+    let signed_out = sign_in_needed(instance, cx);
     let (state_key, detail) = match catalog {
         Some(Catalog::Checking) => ("assistant.stateChecking", None),
+        _ if signed_out.is_some() => ("assistant.statusNotAuthenticated", signed_out.as_deref()),
         Some(Catalog::Failed(why)) => ("assistant.stateError", Some(why.as_str())),
         Some(Catalog::Ready(_)) => ("assistant.stateReady", None),
         None => ("assistant.stateChecking", None),

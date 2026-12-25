@@ -1,7 +1,10 @@
 //! Composer input, preset chips, pasted image attachments + lightbox, and
 //! send/stop dispatch matching Stable's `AssistantComposer.vue` and
 //! `AgentAssistantPanel.vue`.
-use super::{Pasted, SendMessage, Target, focus_composer, key_of, picker, selected_instance, text};
+use super::{
+    Pasted, SendMessage, Target, focus_composer, key_of, picker, selected_instance, sign_in_needed,
+    text,
+};
 use crate::{
     assistant::{
         attachments,
@@ -79,7 +82,9 @@ pub(super) fn deliver(
     let Some((key, guard)) = key_of(target, cx) else {
         return false;
     };
-    let Some(instance) = selected_instance(&target.owner, cx) else {
+    let Some(instance) =
+        selected_instance(&target.owner, cx).filter(|i| sign_in_needed(i, cx).is_none())
+    else {
         return false;
     };
     let window_id = window.window_handle().window_id().as_u64();
@@ -363,7 +368,11 @@ pub(super) fn render_presets(
     row.into_any_element()
 }
 
-fn provider_disabled_reason(owner: &DocumentTab, has_document: bool, cx: &App) -> Option<String> {
+pub(super) fn provider_disabled_reason(
+    owner: &DocumentTab,
+    has_document: bool,
+    cx: &App,
+) -> Option<String> {
     if !has_document {
         return Some(text(cx, "assistant.noDocumentDescription"));
     }
@@ -372,6 +381,9 @@ fn provider_disabled_reason(owner: &DocumentTab, has_document: bool, cx: &App) -
     };
     if !instance.enabled {
         return Some(text(cx, "assistant.instanceDisabled"));
+    }
+    if sign_in_needed(&instance, cx).is_some() {
+        return Some(text(cx, "assistant.signInRequired"));
     }
     None
 }

@@ -98,7 +98,7 @@ impl Case<'_> {
                 let read = document.generation;
                 document.commit_pages_for_test(PageMap::delete(3, &[1]).unwrap(), vec![], cx);
                 if by_agent {
-                    document.changed_by_agent(read);
+                    document.changed_by_agent(read, cx);
                 }
             });
         });
