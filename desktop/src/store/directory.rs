@@ -942,6 +942,23 @@ impl DocumentDirectory {
         Some(self.leases.acquire(&self.dir, &copy.file, copy.length))
     }
 
+    /// The store's copy of the bytes an interrupted Save may have left at the destination. Its record stays
+    /// until the next Save or a Discard settles it.
+    pub fn unsettled_copy(&self) -> Option<ReadLease> {
+        let manifest = &self.manifest;
+        let pending = manifest.pending_publish.as_ref()?;
+        let staged = pending.witness.as_deref()?;
+        if !self.is_destination(Path::new(&pending.destination)) {
+            return None;
+        }
+        let copy = manifest
+            .current
+            .iter()
+            .chain(manifest.history.iter().filter_map(HistoryRevision::as_file))
+            .find(|revision| witness::same(revision.witness.as_deref(), Some(staged)))?;
+        Some(self.leases.acquire(&self.dir, &copy.file, copy.length))
+    }
+
     /// What is known of the bytes the destination held when it was opened or last saved.
     fn original(&self) -> Option<publication::Original> {
         use publication::Original;
@@ -1586,6 +1603,9 @@ impl DocumentDirectory {
                     .cloned()
             })
             .flatten();
+        // The document went on from a Save reported as failed, by Undo or another change. The version it
+        // replaced may be in no file but this store, which a Discard deletes: it stays beside the file.
+        let keep_replaced = discard || history_pending.is_some();
         let expected_source = (pending.is_some()
             && pending_witness
                 .as_deref()
@@ -1626,7 +1646,7 @@ impl DocumentDirectory {
                     (Some((_, length)), true) => Some((*length, &mut expected)),
                     _ => None,
                 };
-            publication::settle(record, baseline, original, discard, expected).ok()
+            publication::settle(record, baseline, original, keep_replaced, expected).ok()
         };
         let mut kept_originals = Vec::new();
         let mut left = Vec::new();
@@ -1911,7 +1931,15 @@ impl DocumentDirectory {
             DraftsAfter::Clear | DraftsAfter::Replace(Value::Null) => Ok(None),
             DraftsAfter::Replace(value) => {
                 let name = format!("drafts-{}.json", fsio::random_uuid());
-                fsio::write_atomic(&self.dir.join(&name), &serde_json::to_vec(&value)?)?;
+                let (path, bytes) = (self.dir.join(&name), serde_json::to_vec(&value)?);
+                if let Err(error) = fsio::write_atomic(&path, &bytes) {
+                    // As with `commit_change`: a file that landed counts although the folder did not sync.
+                    if fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
+                        let _ = fsio::remove(&path);
+                        return Err(error.into());
+                    }
+                    log::warn!("Unsaved edits were written with a sync error: {error}");
+                }
                 Ok(Some(name))
             }
         }

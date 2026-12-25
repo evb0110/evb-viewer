@@ -10,7 +10,7 @@ use crate::{
         directory::{DraftsAfter, RestoreResult},
     },
 };
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 pub enum Step {
     /// Done; false when there was nothing to undo or redo.
@@ -159,7 +159,12 @@ impl StepTicket {
             return Err(busy());
         }
         if shared.destination_by_content(document)?.is_none()
-            && document.snapshot().destination.is_some()
+            && let Some(destination) = &document.snapshot().destination
+            // The document's own Save that was reported as failed, or not recorded. The step does not
+            // settle it: that would remove the file it replaced, which a Discard still has to keep.
+            && document
+                .unsettled_copy()
+                .is_none_or(|copy| super::holds_copy(Path::new(destination), &copy).is_none())
         {
             return Err(Error::new(
                 "file-changed",

@@ -2328,6 +2328,160 @@ fn undo_before_a_committed_result_is_recorded_can_be_tried_again() {
     assert!(edits.can_undo() && edits.can_redo());
 }
 
+/// A Save can fail before or after its bytes took the name, or land without being recorded. Undo then works
+/// on, a Discard after it leaves every version the file ever had, and another Save writes the undone bytes.
+#[test]
+fn undo_after_an_interrupted_save_loses_no_version() {
+    use crate::history::ledger::Direction;
+    use crate::store::drill::{Forced, testing};
+    let changed = [ORIGINAL, b"% searchable\n"].concat();
+    for (points, installed) in [
+        (&["s4-exchange", "s4-displaced"][..], false),
+        (&["s4-exchanged"], false),
+        (&["s4-exchange", "move-linked"], true),
+        (&["s4-replaced"], true),
+    ] {
+        if cfg!(windows) && points == ["s4-exchanged"] {
+            continue;
+        }
+        for shared in [true, false] {
+            for discard in [true, false] {
+                let case = format!("{points:?}, shared: {shared}, discard: {discard}");
+                let root = tempfile::tempdir().unwrap();
+                store::fsio::NO_CLONE.set(!shared);
+                let mut edits = with_file_entry(root.path());
+                let files = || {
+                    let mut names = store::fsio::list(root.path()).unwrap();
+                    names.retain(|name| name != "store" && name != "candidate.pdf");
+                    names.sort();
+                    names
+                        .into_iter()
+                        .map(|name| (name.clone(), std::fs::read(root.path().join(name)).unwrap()))
+                        .collect::<Vec<_>>()
+                };
+                for point in points {
+                    testing::on(point, || Err(std::io::Error::other(Forced)));
+                }
+                let failed = edits.save(None, "", &[]);
+                testing::clear();
+                store::fsio::NO_CLONE.set(false);
+                assert_eq!(failed.unwrap_err().code, "publication", "{case}");
+
+                assert_eq!(edits.step(Direction::Undo, false), Ok(true), "{case}");
+                assert!(edits.can_redo(), "{case}");
+                if let Some(working) = edits.working() {
+                    assert_eq!(std::fs::read(&working.path).unwrap(), ORIGINAL, "{case}");
+                }
+                if discard {
+                    edits.retire(true).unwrap();
+                    let expected = if installed {
+                        named(&[
+                            ("source (original).pdf", ORIGINAL),
+                            ("source.pdf", &changed),
+                        ])
+                    } else {
+                        named(&[("source.pdf", ORIGINAL)])
+                    };
+                    assert_eq!(files(), expected, "{case}");
+                    continue;
+                }
+                if edits.dirty() {
+                    edits.save(None, "", &[]).unwrap();
+                }
+                let kept = [("source (original).pdf", ORIGINAL)];
+                let kept = if installed { &kept[..] } else { &[] };
+                let with = |bytes| named(&[kept, &[("source.pdf", bytes)]].concat());
+                assert_eq!(files(), with(ORIGINAL), "{case}");
+                // The version the failed Save wrote is still one step away.
+                assert_eq!(edits.step(Direction::Redo, false), Ok(true), "{case}");
+                edits.save(None, "", &[]).unwrap();
+                assert_eq!(files(), with(&changed), "{case}");
+            }
+        }
+    }
+}
+
+/// The settling of the first Save must not remove the version it replaced while a Discard can still follow:
+/// after Undo, another Save can fail too, or the app can crash.
+#[test]
+fn a_discard_after_undo_and_a_second_failure_keeps_the_original() {
+    use crate::history::ledger::Direction;
+    use crate::store::drill::{Forced, testing};
+    let changed = [ORIGINAL, b"% searchable\n"].concat();
+    let fail = |point: &str| testing::on(point, || Err(std::io::Error::other(Forced)));
+    for crash in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let mut edits = with_file_entry(root.path());
+        fail("s4-replaced");
+        edits.save(None, "", &[]).unwrap_err();
+        testing::clear();
+        assert!(edits.step(Direction::Undo, false).unwrap());
+        if crash {
+            let id = edits.directory_id().unwrap();
+            drop(edits);
+            let store = Store::open(&root.path().join("store")).unwrap();
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            directory.remove().unwrap();
+        } else {
+            fail("s3-copied");
+            edits.save(None, "", &[]).unwrap_err();
+            testing::clear();
+            edits.retire(true).unwrap();
+        }
+        let read = |name: &str| std::fs::read(root.path().join(name)).ok();
+        assert_eq!(
+            read("source.pdf").as_ref(),
+            Some(&changed),
+            "crash: {crash}"
+        );
+        assert_eq!(
+            read("source (original).pdf").as_deref(),
+            Some(ORIGINAL),
+            "crash: {crash}"
+        );
+    }
+}
+
+/// A Save that landed but could not be recorded is the document's own: Undo goes on. Once another program
+/// writes over it, even with the same size and time, Undo is refused.
+#[test]
+fn undo_knows_an_unrecorded_save_from_another_programs_file() {
+    use crate::history::ledger::Direction;
+    use crate::store::drill::{Forced, testing};
+    let changed = [ORIGINAL, b"% searchable\n"].concat();
+    for foreign in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let mut edits = with_file_entry(root.path());
+        testing::on("s4-replaced", || {
+            testing::on("commit", || Err(std::io::Error::other(Forced)));
+            Ok(())
+        });
+        let saved = edits.save(None, "", &[]);
+        testing::clear();
+        assert_eq!(saved.unwrap(), Saved::Unacknowledged);
+        let path = root.path().join("source.pdf");
+        assert_eq!(std::fs::read(&path).unwrap(), changed);
+        if foreign {
+            let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+            let mut other = changed.clone();
+            other[10] ^= 1;
+            std::fs::write(&path, &other).unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(modified).unwrap();
+            drop(file);
+            let error = edits.step(Direction::Undo, false).unwrap_err();
+            assert_eq!(error.code, "file-changed");
+            assert!(edits.can_undo());
+            assert_eq!(std::fs::read(&path).unwrap(), other);
+        } else {
+            assert!(edits.step(Direction::Undo, false).unwrap());
+            assert!(edits.dirty() && edits.can_redo());
+            edits.save(None, "", &[]).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
+        }
+    }
+}
+
 /// Each kept file is counted once, as the store has it, for the bound on what Undo may take.
 #[test]
 fn the_history_knows_what_its_revisions_take() {
@@ -2346,6 +2500,8 @@ fn undo_without_its_revision_is_refused_and_keeps_the_timeline() {
     use crate::history::ledger::Direction;
     let root = tempfile::tempdir().unwrap();
     let mut edits = with_file_entry(root.path());
+    // Until a Save, the store keeps the copy of what the file holds, whatever the history names.
+    edits.save(None, "", &[]).unwrap();
     edits
         .document
         .directory

@@ -3927,10 +3927,12 @@ fn a_crash_during_undo_across_a_save_leaves_one_whole_side() {
     use crate::history::ledger::Direction;
     use crate::store::directory::DocumentDirectory;
     use crate::store::drill::{Forced, testing};
-    // The step writes the drafts file, then the manifest: each is one atomic write.
+    // The step writes the drafts file, then the manifest: each is one atomic write, and one that landed
+    // counts although its folder did not sync.
     for (point, nth, landed) in [
+        ("manifest-temp-written", 1, false),
         ("commit", 1, false),
-        ("atomic-directory-sync", 1, false),
+        ("atomic-directory-sync", 1, true),
         ("atomic-directory-sync", 2, true),
         ("s6-before-release", 1, true),
     ] {
@@ -4001,6 +4003,49 @@ fn a_crash_during_undo_across_a_save_leaves_one_whole_side() {
             if landed { [2] } else { [1] },
             "{point}: the first highlight, once, and not the undone one"
         );
+    }
+}
+
+/// A Save with later edits took the file's name and then failed. Undo and Redo go on over it, and a Discard
+/// leaves both the version it wrote and the one it replaced.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_failed_save_then_undo_then_discard_keeps_every_version() {
+    use crate::history::ledger::Direction;
+    use crate::store::drill::{Forced, testing};
+    for shared in [true, false] {
+        crate::store::fsio::NO_CLONE.set(!shared);
+        let mut check = check(&format!("failed-undo-discard-{shared}"), 3);
+        run(&mut check, PageOp::Delete { pages: vec![1] }).unwrap();
+        reread(&mut check);
+        highlight(&mut check, 1);
+        let pages = boxes(&check);
+        testing::on("s4-replaced", || Err(std::io::Error::other(Forced)));
+        let failed = check.edits.save(None, &check.revision, &pages);
+        testing::clear();
+        crate::store::fsio::NO_CLONE.set(false);
+        assert_eq!(failed.unwrap_err().code, "publication");
+        assert_eq!(numbers(&check.source), ["1", "3"]);
+        assert_eq!(highlighted(&check.source), [1]);
+        reread(&mut check);
+
+        // The highlight, then the deletion.
+        while check.edits.can_undo() {
+            assert!(check.edits.step(Direction::Undo, false).unwrap());
+        }
+        assert_eq!(fs::read(current(&check)).unwrap(), check.original);
+        assert!(check.edits.step(Direction::Redo, false).unwrap());
+        assert_eq!(numbers(&current(&check)), ["1", "3"]);
+        assert!(check.edits.step(Direction::Undo, false).unwrap());
+
+        let written = fs::read(&check.source).unwrap();
+        check.edits.retire(true).unwrap();
+        assert_eq!(fs::read(&check.source).unwrap(), written);
+        let name = check.source.file_stem().unwrap().to_str().unwrap();
+        let kept = check
+            .source
+            .with_file_name(format!("{name} (original).pdf"));
+        assert_eq!(fs::read(kept).unwrap(), check.original);
     }
 }
 
