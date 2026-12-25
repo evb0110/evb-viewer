@@ -226,7 +226,7 @@ describe('browser document lifecycle UI', () => {
                     exact: true,
                 });
                 const consent = page.getByRole('switch', {
-                    name: 'Send privacy-sanitized error diagnostics',
+                    name: 'Send error reports without personal data',
                     exact: true,
                 });
                 expect(await consent.isChecked()).toBe(false);

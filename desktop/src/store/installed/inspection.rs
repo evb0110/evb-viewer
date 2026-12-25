@@ -120,7 +120,7 @@ fn is_json_record(name: &str) -> bool {
 }
 
 /// Whether a directory without a manifest holds a revision or a draft.
-fn holds_work(dir: &Path) -> io::Result<bool> {
+pub(super) fn holds_work(dir: &Path) -> io::Result<bool> {
     Ok(fsio::list(dir)?.iter().any(|name| {
         let base = interrupted_write(name).unwrap_or(name);
         manifest::is_revision_file(base) || manifest::is_drafts_file(base)
@@ -147,7 +147,9 @@ pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
     let manifest =
         manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
     Ok(manifest.is_unedited_prepared_open()
-        || (!manifest.is_dirty() && manifest.destination.is_some()))
+        || (!manifest.is_dirty()
+            && manifest.destination.is_some()
+            && manifest.taken_file().is_none()))
 }
 
 pub(super) fn window(path: &Path) -> io::Result<(Stored, u64)> {
@@ -242,7 +244,7 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
     Ok(())
 }
 
-fn document(dir: &Path) -> io::Result<()> {
+pub(super) fn document(dir: &Path) -> io::Result<()> {
     let names = files(dir)?;
     for name in &names {
         let base = interrupted_write(name).unwrap_or(name);

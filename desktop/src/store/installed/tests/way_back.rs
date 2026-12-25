@@ -9,8 +9,11 @@ use crate::{
     crash_report::Consent,
     layout::{Affinity, Anchor},
     scan::{
-        preferences::{self, GeneralPatch},
-        settings::{Alignment, Binarization, Despeckle, ReadingOrder},
+        preferences::{self, DocumentWrite, FileId, GeneralPatch},
+        settings::{
+            Alignment, Binarization, Despeckle, LayoutMode, Options, OutputMode, PageLayout,
+            PageOverride, PictureZoneLayer, ReadingOrder,
+        },
     },
     shell::{
         catalog::{LANGUAGES, Strings},
@@ -120,6 +123,17 @@ fn work_without_a_manifest_outlives_the_way_back() {
     for place in places {
         assert!(place.is_dir());
     }
+}
+
+#[test]
+fn a_store_whose_only_work_was_put_away_still_holds_work() {
+    let copy = Copy::new();
+    unfinished(&copy, "work", &["r2.pdf"]);
+    copy.window("one", &["work"]);
+    copy.start().unwrap();
+    fs::remove_file(copy.root.join("workspaces/one.json")).unwrap();
+    assert!(place_of(&copy, "work").starts_with(copy.root.join("left-out")));
+    assert!(work_inside(&copy.root).unwrap().is_some());
 }
 
 #[test]
@@ -356,7 +370,46 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
             auto_dewarp_depth: Some([None, Some(0.5), Some(4.)][pick(3)]),
             skip_blank_pages: Some(odd),
         };
-        preferences::update_patch(&copy.profile, &patch, 1.).unwrap();
+        let now = preferences::now_ms();
+        preferences::update_patch(&copy.profile, &patch, now).unwrap();
+        // The choices of one document, with every field a page can have.
+        let area = json!({"rotationDegrees": 90, "xNormalized": 0.1, "yNormalized": 0.2,
+            "widthNormalized": 0.5, "heightNormalized": 0.6});
+        let zone = json!({"rotationDegrees": 90, "points": [{"xNormalized": 0.1, "yNormalized": 0.1},
+            {"xNormalized": 0.4, "yNormalized": 0.1}, {"xNormalized": 0.4, "yNormalized": 0.5}]});
+        let alignment = Alignment::ALL[pick(Alignment::ALL.len())];
+        let margins = json!({"leftMm": 1.5, "topMm": 2.0, "rightMm": 0.0, "bottomMm": 100.0});
+        let page: PageOverride = serde_json::from_value(json!({
+            "rotationDegrees": 90,
+            "layoutOverride": PageLayout::ALL[pick(PageLayout::ALL.len())],
+            "excluded": odd,
+            "manualSplit": {"xNormalized": 0.494, "rotationDegrees": 90},
+            "manualSkewDegrees": if odd { 15.0 } else { -15.0 },
+            "outputModeOverride": OutputMode::ALL[pick(OutputMode::ALL.len())],
+            "manualContentBoxes": {"full": area, "left": area, "right": area},
+            "manualZones": {"fill": [zone], "picture": [{"polygon": zone,
+                "layer": PictureZoneLayer::ALL[pick(PictureZoneLayer::ALL.len())]}]},
+            "marginsMm": margins,
+            "placementOverrides": {"full": alignment, "left": alignment, "right": alignment},
+        }))
+        .unwrap();
+        let mut options = Options {
+            margins_mm: serde_json::from_value(margins).unwrap(),
+            layout_mode: LayoutMode::ALL[pick(LayoutMode::ALL.len())],
+            output_mode: OutputMode::ALL[pick(OutputMode::ALL.len())],
+            ..Default::default()
+        };
+        options.page_overrides.insert(3, page);
+        options.page_override_defaults.manual_skew_degrees = Some(1.5);
+        let document = DocumentWrite {
+            path: book.clone(),
+            file: FileId::of(&book).unwrap(),
+            sha256: None,
+            options,
+            base: None,
+        };
+        let stored = preferences::write_document(&copy.profile, &document, now).unwrap();
+        assert!(stored.is_ok());
 
         let memory = secrets::double::Memory::new();
         let secret_store = secrets::Store::open(&copy.profile, Box::new(memory));

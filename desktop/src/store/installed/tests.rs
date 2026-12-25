@@ -29,7 +29,20 @@ struct Copy {
 
 impl Copy {
     fn new() -> Self {
-        let base = scratch("activation");
+        Self::at(scratch("activation"))
+    }
+
+    /// And the link to its profile. The app resolves every link before it opens
+    /// a profile, also the one that leads to the temporary folder on macOS.
+    #[cfg(unix)]
+    fn behind_a_link() -> (Self, PathBuf) {
+        let copy = Self::at(fs::canonicalize(scratch("activation")).unwrap());
+        let spelled = copy.base.join("linked");
+        std::os::unix::fs::symlink(&copy.profile, &spelled).unwrap();
+        (copy, spelled)
+    }
+
+    fn at(base: PathBuf) -> Self {
         let profile = base.join("EVB Viewer");
         fs::create_dir(&profile).unwrap();
         let state = base.join("evb-viewer-state");
@@ -53,14 +66,18 @@ impl Copy {
     }
 
     fn start(&self) -> io::Result<(BTreeSet<String>, Option<Activation>)> {
-        let (root, refused, activation) = prepare_in(
+        let prepared = self.prepare(None)?;
+        assert_eq!(prepared.root, self.root);
+        Ok((prepared.refused, prepared.activation))
+    }
+
+    fn prepare(&self, spelled: Option<PathBuf>) -> io::Result<Prepared> {
+        prepare_in(
             &self.profile,
-            &self.state,
+            Chosen::find_in(&self.profile, spelled, &self.state)?,
             &ReleaseTag::parse_version(VERSION).unwrap(),
             space::available,
-        )?;
-        assert_eq!(root, self.root);
-        Ok((refused, activation))
+        )
     }
 
     /// The app starts, and only `id` is left alone: opening it changes nothing in its directory.
@@ -154,11 +171,271 @@ fn no_space_or_unavailable_volume_prevents_an_intent_and_state_creation() {
         (full, io::ErrorKind::StorageFull),
         (denied, io::ErrorKind::PermissionDenied),
     ] {
-        let result = prepare_in(&copy.profile, &copy.state, &build, free);
+        let chosen = Chosen::find_in(&copy.profile, None, &copy.state).unwrap();
+        let result = prepare_in(&copy.profile, chosen, &build, free);
         assert_eq!(result.err().unwrap().kind(), kind);
         assert!(!copy.record.exists());
         assert!(!copy.state.exists());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_profile_behind_a_link_opens_the_store_that_holds_the_work() {
+    let (mut copy, spelled) = Copy::behind_a_link();
+    let start = |copy: &Copy| copy.prepare(Some(spelled.clone())).unwrap().root;
+    let resolved = copy.root.clone();
+    let electron = resolve(&spelled, &copy.state).unwrap();
+    assert_ne!(resolved, electron);
+    let notices = |root: &Path| {
+        let strings = crate::shell::catalog::Strings::new(0);
+        left_out::untold(root).notices(root, &strings)
+    };
+    let used = |document: &Path, hour: u64| {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + hour * 3600);
+        for path in [document.join("manifest.json"), document.to_owned()] {
+            fs::File::open(path).unwrap().set_modified(at).unwrap();
+        }
+    };
+    // Nothing anywhere: the name both apps share.
+    assert_eq!(start(&copy), electron);
+    // Only an earlier native build left work.
+    let old = copy.document("old");
+    assert_eq!(start(&copy), resolved);
+    assert!(notices(&resolved).is_empty());
+    // Both hold work: the newer one opens, and the other is named once.
+    copy.root = electron.clone();
+    let new = copy.document("new");
+    used(&old, 1);
+    used(&new, 2);
+    let before = fs::read(old.join("r2.pdf")).unwrap();
+    assert_eq!(start(&copy), electron);
+    let told = notices(&electron);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains(resolved.to_str().unwrap()), "{told:?}");
+    left_out::untold(&electron).told(&electron).unwrap();
+    assert_eq!(start(&copy), electron);
+    assert!(notices(&electron).is_empty());
+    assert_eq!(fs::read(old.join("r2.pdf")).unwrap(), before);
+    used(&old, 3);
+    assert_eq!(start(&copy), resolved);
+    assert!(notices(&resolved)[0].contains(electron.to_str().unwrap()));
+    assert!(new.join("manifest.json").exists());
+    // One that cannot be examined is named too, and stops nothing.
+    let marker = resolved.parent().unwrap().join(OWNER);
+    fs::write(&marker, br#"{"namespace":"other","userDataPath":"/"}"#).unwrap();
+    fs::remove_dir_all(electron.join("left-out")).unwrap();
+    assert_eq!(start(&copy), electron);
+    assert_eq!(notices(&electron).len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_that_holds_only_window_records_is_not_left_out() {
+    let (mut copy, spelled) = Copy::behind_a_link();
+    let start = |copy: &Copy| copy.prepare(Some(spelled.clone())).unwrap().root;
+    let resolved = copy.root.clone();
+    let electron = resolve(&spelled, &copy.state).unwrap();
+    let windows = resolved.join("workspaces");
+    // A window without a document, and a write that a crash cut short, are no work.
+    copy.window("empty", &[]);
+    fs::write(windows.join("cut.json.1.tmp"), b"{").unwrap();
+    assert_eq!(start(&copy), electron);
+    // A PDF nobody edited has no document directory: only the window names it.
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&fs::read(windows.join("empty.json")).unwrap()).unwrap();
+    record["layout"]["checkpoint"]["tabs"] =
+        json!([{"tabId": "tab", "fileName": "same.pdf", "sourceRef": "/same.pdf"}]);
+    fs::write(windows.join("clean.json"), record.to_string()).unwrap();
+    assert_eq!(start(&copy), resolved);
+    // The other name holds work too: one opens, and the other is named.
+    copy.root = electron.clone();
+    copy.window("shown", &["gone"]);
+    let root = start(&copy);
+    let strings = crate::shell::catalog::Strings::new(0);
+    let notices = left_out::untold(&root).notices(&root, &strings);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    // One that cannot be read is kept as evidence, so its store is found as well.
+    fs::remove_dir_all(electron).unwrap();
+    fs::write(windows.join("clean.json"), b"damaged").unwrap();
+    assert_eq!(start(&copy), resolved);
+}
+
+#[cfg(unix)]
+fn mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Starts, expects the store `opened`, and returns whether the start names `left`, and only that.
+#[cfg(unix)]
+fn opens_and_names(copy: &Copy, spelled: &Path, opened: &Path, left: &Path) -> bool {
+    let root = copy.prepare(Some(spelled.to_owned())).unwrap().root;
+    assert_eq!(root, opened);
+    let untold = left_out::untold(&root);
+    let notices = untold.notices(&root, &crate::shell::catalog::Strings::new(0));
+    untold.told(&root).unwrap();
+    match &notices[..] {
+        [] => false,
+        [notice] => {
+            let place = format!("\u{2068}{}\u{2069}", left.display());
+            assert!(notice.contains(&place), "{notice}");
+            true
+        }
+        _ => panic!("{notices:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_whose_folder_or_owner_record_is_refused_does_not_stop_the_start() {
+    let (mut copy, spelled) = Copy::behind_a_link();
+    let resolved = copy.root.clone();
+    copy.document("old");
+    let electron = resolve(&spelled, &copy.state).unwrap();
+    copy.root = electron.clone();
+    copy.document("new");
+    let folder = electron.parent().unwrap();
+    let marker = folder.join(OWNER);
+    let label = folder.file_name().unwrap().to_str().unwrap();
+    let owner = json!({"namespace": label.strip_prefix("evb-viewer-").unwrap(),
+        "userDataPath": spelled.to_str().unwrap()});
+    fs::write(&marker, owner.to_string()).unwrap();
+    mode(&marker, 0o000);
+    if fs::read(&marker).is_ok() {
+        return; // Root reads everything.
+    }
+    mode(&marker, 0o600);
+    let before = copy.files();
+    let start = || copy.prepare(Some(spelled.clone())).unwrap().root;
+    let named = || opens_and_names(&copy, &spelled, &resolved, &electron);
+    // The last one can be entered, and its folders be read, but not be listed.
+    for (place, refused, open) in [
+        (folder, 0o000, 0o700),
+        (&marker, 0o000, 0o600),
+        (&electron, 0o311, 0o700),
+    ] {
+        assert_eq!(start(), electron);
+        mode(place, refused);
+        assert!(named() && named(), "{place:?}");
+        mode(place, open);
+        assert_eq!(copy.files(), before);
+    }
+    // Without any other work the app starts as well.
+    fs::remove_dir_all(resolved.parent().unwrap()).unwrap();
+    mode(folder, 0o000);
+    assert!(named() && named());
+    mode(folder, 0o700);
+    assert_eq!(start(), electron);
+    assert_eq!(copy.files(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_store_that_an_earlier_start_set_aside_is_named_by_its_own_place() {
+    let (mut copy, spelled) = Copy::behind_a_link();
+    let resolved = copy.root.clone();
+    let electron = resolve(&spelled, &copy.state).unwrap();
+    copy.root = electron.clone();
+    copy.document("new");
+    mode(&electron, 0o000);
+    if fs::read_dir(&electron).is_ok() {
+        return; // Root reads everything.
+    }
+    let start = |copy: &Copy| copy.prepare(Some(spelled.clone())).unwrap().root;
+    assert_eq!(start(&copy), electron);
+    let aside = left_out::stores_aside(&electron).unwrap().remove(0);
+    copy.root = resolved.clone();
+    let newer = copy.document("newer").join("manifest.json");
+    let later = SystemTime::now() + Duration::from_secs(3600);
+    fs::File::open(newer).unwrap().set_modified(later).unwrap();
+    let named = || opens_and_names(&copy, &spelled, &resolved, &aside);
+    // First with the empty store that took its place, then without one.
+    assert!(named());
+    fs::remove_dir_all(&electron).unwrap();
+    assert!(named());
+    mode(&aside, 0o755);
+    assert!(named() && !named());
+    assert!(aside.join("documents/new/manifest.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn of_two_stores_the_one_that_cannot_be_read_does_not_stop_the_start() {
+    let (mut copy, spelled) = Copy::behind_a_link();
+    let start = |copy: &Copy| copy.prepare(Some(spelled.clone())).unwrap().root;
+    let resolved = copy.root.clone();
+    let old = copy.document("old");
+    let electron = resolve(&spelled, &copy.state).unwrap();
+    copy.root = electron.clone();
+    copy.document("new");
+    mode(&electron, 0o000);
+    if fs::read_dir(&electron).is_ok() {
+        mode(&electron, 0o755);
+        return; // Root reads everything.
+    }
+    let strings = crate::shell::catalog::Strings::new(0);
+    let named = || opens_and_names(&copy, &spelled, &resolved, &electron);
+    // The other one opens, and this one is named at every start.
+    assert!(named() && named());
+    // Its work is newer than the last start could know: it opens as soon as it can be read.
+    mode(&electron, 0o755);
+    let before = copy.files();
+    assert!(
+        before
+            .keys()
+            .any(|file| file.ends_with("new/manifest.json"))
+    );
+    assert_eq!(start(&copy), electron);
+    // With newer work in the other one, it is named once more.
+    mode(&electron, 0o000);
+    assert!(named());
+    mode(&electron, 0o755);
+    let later = SystemTime::now() + Duration::from_secs(3600);
+    fs::File::open(old.join("manifest.json"))
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    assert!(named() && !named());
+    assert_eq!(copy.files(), before);
+    mode(&electron, 0o000);
+    // The only store with work was set aside. Its work still counts beside older work.
+    let hidden = copy.base.join("hidden");
+    fs::rename(&resolved, &hidden).unwrap();
+    assert_eq!(start(&copy), electron);
+    fs::rename(&hidden, &resolved).unwrap();
+    let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for path in [old.join("manifest.json"), old] {
+        fs::File::open(path)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+    }
+    assert_eq!(start(&copy), electron);
+    let notices = left_out::untold(&electron).notices(&electron, &strings);
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    for aside in left_out::stores_aside(&electron).unwrap() {
+        mode(&aside, 0o755);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_changed_profile_link_does_not_open_a_store_twice() {
+    use std::os::unix::fs::symlink;
+    let (mut copy, spelled) = Copy::behind_a_link();
+    let running = copy.prepare(Some(spelled.clone())).unwrap();
+    // The user moves the profile while the app runs.
+    let moved = copy.base.join("moved");
+    fs::create_dir(&moved).unwrap();
+    fs::remove_file(&spelled).unwrap();
+    symlink(&moved, &spelled).unwrap();
+    copy.profile = moved;
+    let refused = copy.prepare(Some(spelled.clone())).err().unwrap();
+    assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+    let root = running.root.clone();
+    drop(running);
+    assert_eq!(copy.prepare(Some(spelled)).unwrap().root, root);
 }
 
 #[test]
@@ -219,8 +496,9 @@ fn an_interrupted_create_or_a_changed_source_does_not_stop_the_start() {
 }
 
 /// A backup, a sync program or a move to another computer keeps the bytes, size and time of a PDF, but not
-/// its device and file id. The predecessor restores the unsaved changes then, and so does this app; a file
-/// with another size or time is still left alone.
+/// its device and file id. The predecessor restores the unsaved changes then, and so does this app. As it
+/// wrote nothing down about the bytes, the file counts as changed and Save asks. A file with another size or
+/// time is still left alone.
 #[test]
 fn a_draft_comes_back_on_a_pdf_that_only_got_another_device_or_file_id() {
     for (case, opens) in [
@@ -285,11 +563,11 @@ fn a_draft_comes_back_on_a_pdf_that_only_got_another_device_or_file_id() {
         let (edits, _) =
             crate::pilot_edit::PilotEdit::recover(source, &store, directory, "tab", |_| None)
                 .unwrap();
-        assert!(edits.dirty() && !edits.changed_since_crash(), "{case}");
+        assert!(edits.dirty() && edits.changed_since_crash(), "{case}");
         drop(edits);
         // The next Save compares the PDF with this.
         let found = manifest::decode_bytes(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
-        assert_eq!(found.baseline, Some(fact), "{case}");
+        assert_eq!(found.baseline, Some(parts.join(":")), "{case}");
     }
 }
 
@@ -569,6 +847,38 @@ fn a_window_naming_a_directory_that_is_gone_carries_the_rest_over() {
 }
 
 #[test]
+fn an_unusable_activation_record_is_set_aside_and_never_stops_a_start() {
+    let copy = Copy::new();
+    copy.document("book");
+    copy.window("one", &["book"]);
+    let folder = copy.record.parent().unwrap();
+    fs::create_dir_all(folder).unwrap();
+    let aside = || {
+        let mut kept = Vec::new();
+        for name in fsio::list(folder).unwrap() {
+            if name.ends_with(".corrupt") {
+                kept.push(folder.join(name));
+            }
+        }
+        kept
+    };
+    for damaged in [&b""[..], b"\0\0\0\0", br#"{"schema":9}"#] {
+        fs::write(&copy.record, damaged).unwrap();
+        copy.open().unwrap().unwrap().ready(1).unwrap();
+        let receipt: Receipt = serde_json::from_slice(&fs::read(&copy.record).unwrap()).unwrap();
+        assert_eq!(receipt.restored_documents, Some(1));
+        let kept = aside();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read(&kept[0]).unwrap(), damaged);
+        fs::remove_file(&kept[0]).unwrap();
+    }
+    fs::remove_file(&copy.record).unwrap();
+    fs::create_dir(&copy.record).unwrap();
+    copy.open().unwrap().unwrap().ready(1).unwrap();
+    assert!(copy.record.is_file() && aside()[0].is_dir());
+}
+
+#[test]
 fn a_foreign_file_in_the_store_is_skipped_and_kept() {
     let copy = Copy::new();
     copy.document("book");
@@ -720,26 +1030,24 @@ fn activation_child() {
     let Some(base) = std::env::var_os(CHILD_ENV).map(PathBuf::from) else {
         return;
     };
-    let (_, _, pending) = prepare_in(
-        &base.join("EVB Viewer"),
-        &base.join("evb-viewer-state"),
+    let profile = base.join("EVB Viewer");
+    let chosen = Chosen::find_in(&profile, None, &base.join("evb-viewer-state")).unwrap();
+    let prepared = prepare_in(
+        &profile,
+        chosen,
         &ReleaseTag::parse_version(VERSION).unwrap(),
         space::available,
     )
     .unwrap();
-    pending.unwrap().ready(2).unwrap();
+    prepared.activation.unwrap().ready(2).unwrap();
 }
 
-/// The start of a child process on `copy`, killed when it reaches `stage`.
-fn kill_at(copy: &Copy, stage: &str) {
-    let marker = copy.base.join("reached");
+/// Runs `test` of this binary on `base` and kills it for real at `stage`.
+pub(super) fn kill_child_at(test: &str, env: &str, base: &Path, stage: &str) {
+    let marker = base.join("reached");
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "store::installed::tests::activation_child",
-            "--exact",
-            "--test-threads=1",
-        ])
-        .env(CHILD_ENV, &copy.base)
+        .args([test, "--exact", "--test-threads=1"])
+        .env(env, base)
         .env(hooks::PAUSE_ENV, stage)
         .env(hooks::MARKER_ENV, &marker)
         .spawn()
@@ -756,6 +1064,17 @@ fn kill_at(copy: &Copy, stage: &str) {
     }
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
+    fs::remove_file(marker).unwrap();
+}
+
+/// The start of a child process on `copy`, killed when it reaches `stage`.
+fn kill_at(copy: &Copy, stage: &str) {
+    kill_child_at(
+        "store::installed::tests::activation_child",
+        CHILD_ENV,
+        &copy.base,
+        stage,
+    );
     eprintln!("activation: killed child at {stage}");
 }
 
@@ -1162,4 +1481,21 @@ fn a_copy_of_unsaved_changes_is_whole_and_named_until_the_reader_closes_it() {
     );
     assert_eq!(due(), [third]);
     assert_eq!(left_out::name_again(&copy.root, "book").unwrap(), None);
+}
+
+/// A Mac share that knows no full sync: the copy of an earlier start is found again, not made once more.
+#[cfg(unix)]
+#[test]
+fn a_share_without_a_full_sync_gets_no_second_copy_of_left_out_changes() {
+    use crate::store::drill::testing;
+    let copy = Copy::new();
+    copy.document("book");
+    let drafts = copy.base.join("drafts-1.json");
+    fs::write(&drafts, b"unsaved").unwrap();
+    testing::full_sync_answers(testing::ENOTSUP);
+    let keep = || left_out::keep_changes(&copy.root, "book", "drafts-1.json", &drafts).unwrap();
+    let (first, second) = (keep(), keep());
+    testing::clear();
+    assert_eq!(first, second);
+    assert_eq!(fs::read(first).unwrap(), b"unsaved");
 }
