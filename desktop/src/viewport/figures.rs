@@ -1147,6 +1147,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[gpui::test]
+    fn a_late_picture_receipt_does_not_hide_the_current_original(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("late-picture", cx);
+        let picture: Entity = serde_json::from_value(json!({
+            "kind": "placed-image", "identity": {"id": "picture", "pdfRef": "15 0 R"}, "pageIndex": 0,
+            "revision": 1, "persistedRevision": 1, "deleted": false, "rotation": 0,
+            "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2},
+            "image": {"objectNumber": 12, "generationNumber": 0, "byteLength": 8, "sha256": "ab"}
+        })).unwrap();
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.import(vec![picture.clone()], "rev-1").unwrap();
+            assert!(edits.move_by("picture", 0.3, 0.).unwrap());
+            viewer.commit_edits(edits, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            assert!(doc.changed_pages.is_empty());
+            let id = doc.id;
+            let key = raster_key(&picture.fields["image"]).unwrap();
+            doc.pictures.get_mut().reading = 1;
+            let pixels = || RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 2))]);
+            viewer.picture_read(id.wrapping_sub(1), key.clone(), Ok(pixels()), cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(
+                doc.changed_pages.is_empty(),
+                "unrelated receipt must not hide the current original"
+            );
+            assert_eq!(doc.pictures.borrow().reading, 1);
+            viewer.picture_read(id, key, Ok(pixels()), cx);
+            assert_eq!(
+                viewer.document.as_ref().unwrap().changed_pages[&1].0["edits"]["entries"],
+                json!([{"action": "delete", "id": "15R"}])
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Select All in a document full of pictures reads only those in sight, a few at a time.
     #[gpui::test]
     fn selecting_every_picture_reads_only_the_shown_ones(cx: &mut gpui::TestAppContext) {
