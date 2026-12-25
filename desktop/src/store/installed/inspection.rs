@@ -1,7 +1,7 @@
 //! Validate the whole store before DocumentDirectory::open may truncate an
 //! append, retire an orphan, or settle an interrupted publication. A document
 //! that fails is refused alone: the session opens without touching its files.
-use super::left_out::Notice;
+use super::left_out::{self, Notice};
 use crate::{
     pilot_edit::recovery,
     store::{
@@ -64,6 +64,8 @@ pub(super) struct Checked {
     pub write_budget: u64,
     /// Documents this session must not open, by id.
     pub refused: BTreeSet<String>,
+    /// Documents whose PDF has another size or time than their drafts were made on.
+    pub changed: BTreeSet<String>,
     /// Documents without a manifest that no cleanup may take. `Notice::Due` names an unproved one.
     pub left_out: BTreeMap<String, Notice>,
     /// Window records that cannot be read.
@@ -72,6 +74,8 @@ pub(super) struct Checked {
     pub unread_folders: Vec<PathBuf>,
     /// Documents whose signed-original record cannot be read, and the original each one protects.
     pub unread_originals: BTreeMap<String, PathBuf>,
+    /// The publishes of each document to a place that cannot be told, which may have left a version of the file.
+    pub publishes: BTreeMap<String, Vec<String>>,
     /// Document directories without a manifest.
     pub unclaimed: BTreeSet<String>,
     /// Documents a window names.
@@ -297,7 +301,9 @@ fn taken_copy(dir: &Path, manifest: &manifest::Manifest) -> Option<PathBuf> {
     (witness::content_of_path(&path, length).ok()? == content).then_some(path)
 }
 
-pub(super) fn document(dir: &Path) -> io::Result<()> {
+/// Whether the PDF its drafts were made on is still there, as far as size and time tell. Only
+/// `PilotEdit::recover` decides whether they fit another one; when they do not, it leaves the directory as it is.
+pub(super) fn document(dir: &Path) -> io::Result<bool> {
     let names = files(dir)?;
     for name in &names {
         if !is_known_file(name) {
@@ -307,7 +313,7 @@ pub(super) fn document(dir: &Path) -> io::Result<()> {
     if !names.iter().any(|name| name == MANIFEST_NAME) {
         // A create can die before its first manifest, after its first revision.
         // Nothing claims this directory, and recovery skips it.
-        return Ok(());
+        return Ok(true);
     }
     let manifest =
         manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
@@ -348,13 +354,12 @@ pub(super) fn document(dir: &Path) -> io::Result<()> {
         let copy = taken_copy(dir, &manifest);
         if current.is_none() && copy.is_none() {
             let path = destination.ok_or_else(|| fsio::invalid("draft has no source"))?;
-            let baseline = manifest.baseline.as_deref();
-            let fact =
-                witness::file_witness(path, baseline.and_then(witness::content_fact).is_some())?;
-            if !witness::same(fact.as_deref(), baseline)
-                && !witness::same_version(fact.as_deref(), baseline)
-            {
-                return Err(fsio::invalid("draft source has changed"));
+            // Reading all of it could hold up the first window, so nothing is compared here.
+            fs::File::open(path)?;
+            let fact = witness::path_fact(path)?;
+            if !witness::same_version(fact.as_deref(), manifest.baseline.as_deref()) {
+                // Its pages say nothing about the drafts.
+                return Ok(false);
             }
         }
         let view = current.map(|revision| dir.join(&revision.file)).or(copy);
@@ -365,7 +370,7 @@ pub(super) fn document(dir: &Path) -> io::Result<()> {
         recovery::decode(&drafts, dir, &manifest, "unclaimed", recovery::pages(view))
             .map_err(fsio::invalid)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The file a document protects with its signed-original record.
@@ -384,10 +389,12 @@ pub(super) fn inspect(root: &Path) -> Checked {
         checkpoints: 0,
         write_budget: 2 * 4096,
         refused: BTreeSet::new(),
+        changed: BTreeSet::new(),
         left_out: BTreeMap::new(),
         unread_windows: Vec::new(),
         unread_folders: Vec::new(),
         unread_originals: BTreeMap::new(),
+        publishes: BTreeMap::new(),
         unclaimed: BTreeSet::new(),
         named: BTreeSet::new(),
         patience: Patience::default(),
@@ -430,9 +437,28 @@ pub(super) fn inspect(root: &Path) -> Checked {
             stderr_line!("evb-viewer-next: recovery skips a file it does not know: {id:?}");
             continue;
         }
-        if let Err(error) = document(&dir) {
-            stderr_line!("evb-viewer-next: recovery leaves document {id} as it is: {error}");
-            checked.refused.insert(id.clone());
+        match document(&dir) {
+            Ok(true) => {}
+            Ok(false) => {
+                checked.changed.insert(id.clone());
+            }
+            Err(error) => {
+                stderr_line!("evb-viewer-next: recovery leaves document {id} as it is: {error}");
+                checked.refused.insert(id.clone());
+            }
+        }
+        let publishes = read(&dir.join(MANIFEST_NAME))
+            .map(|bytes| manifest::unplaced_publishes(&bytes))
+            .unwrap_or_default();
+        for (destination, temp) in publishes {
+            if publication::may_have_left(&destination, temp.as_deref()) {
+                let publish = left_out::publish(&destination, temp.as_deref());
+                checked
+                    .publishes
+                    .entry(id.clone())
+                    .or_default()
+                    .push(publish);
+            }
         }
         // A directory that cannot be read can have a manifest.
         if dir.join(MANIFEST_NAME).try_exists().unwrap_or(true) {

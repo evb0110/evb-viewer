@@ -19,6 +19,7 @@ export NEEDRESTART_MODE=l
 # Format: "<group>:<space-separated apt-install.sh package or flag arguments>"
 UBUNTU_PACKAGE_GROUPS=(
     'pdf:poppler-utils qpdf'
+    'desktop-engine:djvulibre-bin poppler-utils qpdf libfontconfig1 libxkbcommon-x11-0'
     'pdf-ffmpeg:poppler-utils qpdf ffmpeg'
     'pdf-imagemagick:poppler-utils qpdf imagemagick'
     'pdf-poppler:poppler-utils'

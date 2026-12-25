@@ -758,7 +758,7 @@ export default {
         resetProviderTitle: 'Anbieter zurücksetzen',
         resetProviderConfirm: '{name} auf die Standardeinstellungen zurücksetzen?',
         deleteProviderTitle: 'Anbieter löschen',
-        deleteProviderConfirm: 'Anbieterinstanz {name} entfernen?',
+        deleteProviderConfirm: 'Anbieterinstanz {name} entfernen? Ihre Unterhaltungen in dieser App werden ebenfalls entfernt.',
         accentColor: 'Akzentfarbe',
         clearAccentColor: 'Farbe entfernen',
         runtime: 'Laufzeitumgebung',
@@ -2446,7 +2446,8 @@ export default {
             'Das Update konnte nicht heruntergeladen werden, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut.',
         downloadStorageFailed:
             'Das Update konnte nicht gespeichert werden, Ihre aktuelle Version funktioniert aber weiter: Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
-        installFailed: 'Das Update konnte nicht installiert werden. Laden Sie die Version manuell herunter.',
+        installFailed:
+            'Das Update konnte nicht installiert werden, Ihre aktuelle Version funktioniert aber weiter. Suchen Sie nach Updates und versuchen Sie es erneut. Klappt es wieder nicht, installieren Sie die Version selbst von der Website.',
         installNotConfirmed:
             'Nach Anforderung des Updates wurde eine andere Version gestartet. Die Installation ist nicht bestätigt. Versuchen Sie die Aktualisierung erneut oder laden Sie die Version manuell herunter.',
         installPermissionDenied:
@@ -2456,10 +2457,38 @@ export default {
             'Das Update wurde nicht installiert, weil das Passwort nicht akzeptiert oder der Dialog geschlossen wurde. Ihre aktuelle Version funktioniert weiter: Versuchen Sie es erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         noPasswordDialog:
             'Dieses System hat keinen Dialog, der nach dem Administratorpasswort fragen kann, Ihre aktuelle Version funktioniert aber weiter: Laden Sie die neue Version herunter und installieren Sie sie selbst.',
+        stillInstalling:
+            'Das letzte Update ist nicht abgeschlossen: Ihr System installiert es noch. Warten Sie einige Minuten und öffnen Sie die App dann erneut. Wenn das nicht endet, starten Sie den Computer neu.',
+        installIncomplete:
+            'Das Update ist auf halbem Weg stehen geblieben, daher lässt sich die App vielleicht nicht mehr öffnen. Wenn die Festplatte voll ist, schaffen Sie Platz. Öffnen Sie dann ein Terminal und führen Sie „sudo dpkg --configure -a“ aus. Lässt sich die App immer noch nicht öffnen, installieren Sie sie erneut von der Website.',
         packagesBusy:
             'Ein anderes Programm installiert gerade Software, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         dependenciesMissing:
             'Das System konnte die für dieses Update benötigten Pakete nicht bereitstellen, Ihre aktuelle Version funktioniert aber weiter: Aktualisieren Sie Ihr System und versuchen Sie es erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
+        installNeedsAdministrator:
+            'Nur ein Administrator kann die App in diesem Ordner ändern, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator, das Update zu installieren, oder laden Sie die neue Version herunter und legen Sie sie in den Ordner „Programme“ in Ihrem Benutzerordner. Dort kann sie sich selbst aktualisieren.',
+        installNeedsAdministratorWindows:
+            'Nur ein Administrator kann diese App ändern, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator, das Update zu installieren, oder laden Sie die neue Version herunter und installieren Sie sie nur für sich selbst.',
+        installMisplaced:
+            'Die App kann sich an ihrem jetzigen Ort nicht selbst aktualisieren, Ihre aktuelle Version funktioniert aber weiter: Beenden Sie die App, bewegen Sie sie in den Ordner „Programme“ und öffnen Sie sie dort.',
+        installUpdateFolder:
+            'EVB Viewer darf nicht in den Ordner schreiben, in dem es Updates ablegt, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator um Zugriff auf diesen Ordner, oder laden Sie die neue Version herunter und installieren Sie sie selbst.',
+        installStillRunning:
+            'Die App war noch nicht vollständig beendet, deshalb wurde das Update nicht installiert. Ihre aktuelle Version funktioniert weiter: Versuchen Sie es erneut und starten Sie den Computer neu, falls es wieder passiert.',
+        installUnverified:
+            'Das Update konnte nicht überprüft werden und wurde deshalb nicht installiert, Ihre aktuelle Version funktioniert aber weiter: Suchen Sie erneut nach Updates.',
+        installChanged:
+            'Inzwischen wurde eine andere Version veröffentlicht oder installiert, Ihre aktuelle Version funktioniert aber weiter: Suchen Sie erneut nach Updates.',
+        installDidNotStart:
+            'Die neue Version ist nicht gestartet, Ihre aktuelle Version funktioniert aber weiter: Starten Sie den Computer neu und suchen Sie dann erneut nach Updates.',
+        copyKept:
+            'Ein früherer Wechsel zu EVB Viewer hat eine Kopie der App hinterlassen: {path}. Ihre aktuelle Version funktioniert weiter: Verschieben Sie diese Kopie in einen anderen Ordner oder löschen Sie sie, und suchen Sie dann erneut nach Updates.',
+        installInterrupted:
+            'Ein früheres Update wurde nicht abgeschlossen, Ihre aktuelle Version funktioniert aber weiter: Beenden Sie die App, öffnen Sie sie erneut und suchen Sie nach Updates.',
+        installRestartComputer:
+            'Das Update ist erst nach einem Neustart vollständig: Starten Sie den Computer neu und öffnen Sie dann die App erneut.',
+        installSuppressed:
+            'Diese Version konnte mehrmals nicht installiert werden, Ihre aktuelle Version funktioniert aber weiter: Warten Sie auf die nächste Version.',
         installPreparationFailed: 'Das Update konnte nicht für die Installation vorbereitet werden. Versuchen Sie es später erneut.',
         storeUpdates: 'Updates für diese Version werden über Microsoft Store bereitgestellt.',
         signedBuildRequired: 'Updates erfordern eine signierte, verpackte Anwendungsversion.',
@@ -2584,6 +2613,10 @@ export default {
                 'Ein anderes Programm hat dieses PDF geändert, nachdem EVB Viewer mit dem Speichern begonnen hatte, währenddessen oder später; daher wurde die Fassung von direkt vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist dieses PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
             failedSaveKeptOriginal:
                 'Das Speichern dieses PDFs ist fehlgeschlagen, nachdem die Datei bereits ersetzt worden war; daher wurde die Fassung von vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist dieses PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
+            earlierVersionKept:
+                'Eine frühere Fassung dieses PDFs wurde daneben als {path} aufbewahrt. Ist dieses PDF richtig, können Sie {path} löschen. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
+            unclearVersionKept:
+                'Eine frühere Fassung dieses PDFs oder eines PDFs, dessen Name sich nur in der Groß- und Kleinschreibung unterscheidet, wurde als {path} aufbewahrt. Vergleichen Sie die Dateien, bevor Sie {path} löschen. Dieser Hinweis erscheint bei jedem Öffnen eines der beiden PDFs erneut, bis Sie ihn schließen.',
             browserStorageTitle: 'Browserspeicher ist nicht verfügbar',
             browserStorageDescription: '„{name}“ ist im Arbeitsspeicher geöffnet, erscheint nach dem Neuladen aber nicht wieder.',
             xfaFormUnsupportedTitle: 'XFA-Formular nicht unterstützt',
@@ -2830,6 +2863,10 @@ export default {
                 'Ein Teil der Arbeit aus einer früheren Sitzung liegt in einem anderen Ordner. Die App hat ihn nicht geöffnet. Er bleibt erhalten in {path}.',
             folderLeftOut:
                 'Einige Wiederherstellungsdaten aus früheren Sitzungen konnten nicht gelesen werden. Sie liegen weiterhin in {path}.',
+            keptOriginalsLeftOut:
+                'Die Liste früherer PDF-Fassungen, die neben Ihren Dateien aufbewahrt wurden, war beschädigt. Die darin genannten Fassungen können noch vorhanden sein. Die beschädigte Liste liegt in {path}.',
+            versionLeftBehind:
+                'Ein Speichervorgang wurde in einer früheren Sitzung unterbrochen. Die Fassung der Datei von davor kann noch im Ordner {path} liegen, in einer versteckten Datei mit .evb-replaced, .bak oder .tmp im Namen. Die App konnte nicht feststellen, zu welcher Datei sie gehört.',
             protectionLeftOut:
                 'Der Eintrag, der eine signierte Datei schützt, war beschädigt. Beim Speichern dieses Dokuments fragt EVB Viewer nach einer neuen Datei. Der Eintrag liegt in {path}.',
             secretsNotCarried:
@@ -2849,8 +2886,10 @@ export default {
                 'Die ungespeicherten Änderungen an {fileName} liegen in einer Arbeitskopie, die auf diesem Computer fehlt oder nicht gelesen werden konnte, daher wurde das Dokument im zuletzt gespeicherten Stand geöffnet. Die Änderungen bleiben erhalten, falls die Arbeitskopie bei einem späteren Start gefunden wird.',
             changedWhileClosedDescription:
                 '{fileName} wurde geändert, während die App geschlossen war. Ihre ungespeicherten Änderungen werden in der neuen Version angezeigt. Prüfen Sie, ob sie an der richtigen Stelle sind, und verwenden Sie dann „Speichern unter“.',
+            earlierVersionShownDescription:
+                '{fileName} wurde geändert, während die App geschlossen war. Sie sehen die frühere Version mit Ihren ungespeicherten Änderungen, nicht die neue Datei. Um Ihre Änderungen zu behalten, verwenden Sie „Speichern unter“.',
             changesDoNotFitDescription:
-                '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen passen nicht zu den Seiten. Sie werden deshalb nicht angezeigt, bleiben aber erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
+                '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen konnten den Seiten nicht zugeordnet werden. Sie werden deshalb nicht angezeigt, bleiben aber in {path} erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
         },
         settings: {
             load: 'Einstellungen konnten nicht geladen werden',

@@ -1,6 +1,7 @@
 use super::{Chosen, inspection, next::*, prepare_in, resolve, space, tests::kill_child_at};
 use crate::{
     output::{Cut, Recovered},
+    pilot_edit::{PilotEdit, Unrecovered},
     stable_import,
     store::{
         Store,
@@ -125,11 +126,28 @@ impl Pair {
         run_in(&self.next, &self.profile, &mut chosen, free, exports)
     }
 
+    /// The documents that do not simply open: the start leaves them out, or their file is another version.
     fn refused(&self) -> Vec<String> {
-        inspection::inspect(&self.root)
-            .refused
-            .into_iter()
-            .collect()
+        let checked = inspection::inspect(&self.root);
+        checked.refused.union(&checked.changed).cloned().collect()
+    }
+
+    /// What recovery answers for the draft of the whiteboard.
+    fn recover_board(&self) -> Result<(), Unrecovered> {
+        let store = Store {
+            root: self.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let page = |index| {
+            (index < 3).then_some(crate::layout::PageBox {
+                view_box: [0., 0., 600., 800.],
+                rotation: 0,
+                user_unit: 1.,
+            })
+        };
+        let directory = DocumentDirectory::open(&store, "board").unwrap();
+        PilotEdit::recover(self.board(), &store, directory, "tab", page).map(drop)
     }
 
     fn board(&self) -> PathBuf {
@@ -382,6 +400,39 @@ fn a_failure_at_any_step_leaves_the_work_with_one_owner_and_the_next_start_compl
         pair.run().unwrap();
         pair.assert_moved(&before);
     }
+}
+
+/// A child that another thread forks shares the open files until its exec, and with them the lock. The start
+/// after a failed one must not take that for a running Next.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_after_a_failed_one_is_free_while_a_forked_child_shares_the_lock() {
+    use std::{
+        cell::RefCell,
+        os::fd::{BorrowedFd, OwnedFd},
+        rc::Rc,
+    };
+    let pair = Pair::filled();
+    let before = files(&pair.next);
+    let shared = Rc::new(RefCell::new(Vec::<OwnedFd>::new()));
+    let (lock, child) = (pair.next.join("native-instance.lock"), shared.clone());
+    hooks::on("next-staged", move || {
+        for entry in fs::read_dir("/proc/self/fd")? {
+            let entry = entry?.path();
+            if fs::read_link(&entry).is_ok_and(|path| path == lock) {
+                let fd = entry.file_name().unwrap().to_str().unwrap();
+                // SAFETY: the import that runs this hook keeps the file open.
+                let fd = unsafe { BorrowedFd::borrow_raw(fd.parse().unwrap()) };
+                child.borrow_mut().push(fd.try_clone_to_owned()?);
+            }
+        }
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    assert!(pair.run().is_err());
+    hooks::clear();
+    assert!(!shared.borrow().is_empty());
+    assert!(pair.run().unwrap());
+    pair.assert_moved(&before);
 }
 
 #[test]
@@ -809,6 +860,56 @@ fn every_file_of_next_is_carried_or_named_or_only_its_own() {
     assert_eq!(left, named.into_iter().collect());
     take_models_from(&pair.next, &pair.profile).unwrap();
     assert_eq!(files(&aside), before);
+}
+
+/// Older versions of Next stored previews of protected PDFs too, and no name tells which.
+#[test]
+fn only_the_previews_leave_the_profile_that_was_set_aside() {
+    let pair = Pair::filled();
+    let cache = |name: &str| pair.next.join("preview-cache").join(name);
+    // The user's own files among the previews, and beside them.
+    write(&cache("notes.txt"), b"mine");
+    write(&cache("my folder/page.jpg"), b"mine");
+    write(&pair.next.join("later-folder/note.txt"), b"mine");
+    let (book, visited) = ("ab".repeat(32), "cd".repeat(32));
+    for name in [
+        "invoice.pdf",
+        "p000001 copy.jpg",
+        "p1.jpg",
+        "p000001.jpg.tmp",
+        "meta.json.bak",
+        "notes/p000001.jpg",
+    ] {
+        write(&cache(&format!("{visited}/{name}")), b"mine");
+    }
+    let kept = files(&pair.next);
+    let id = "0b9f6c1e-52a4-4d1f-9a57-3f0c2e8d7a61";
+    for name in ["meta.json", "p000001.jpg", "p1234567.jpg"] {
+        for folder in [&book, &visited] {
+            write(&cache(&format!("{folder}/{name}")), b"a protected page");
+            write(&cache(&format!("{folder}/{name}.{id}.tmp")), b"a part");
+        }
+    }
+    pair.run_with(space::available).unwrap();
+    let aside = pair.asides()[0].clone();
+    // A later start, which moves nothing.
+    remove_previews_beside(&pair.next, &pair.profile).unwrap();
+    assert_eq!(files(&aside), kept);
+    assert!(!aside.join("preview-cache").join(&book).exists(), "empty");
+}
+
+/// The folder of the previews can be a link to another drive with files of the user.
+#[cfg(unix)]
+#[test]
+fn a_link_among_the_set_aside_files_is_not_followed() {
+    let pair = Pair::filled();
+    let elsewhere = pair.base.join("elsewhere");
+    let page = elsewhere.join("ab".repeat(32)).join("p000001.jpg");
+    write(&page, b"not ours");
+    std::os::unix::fs::symlink(&elsewhere, pair.next.join("preview-cache")).unwrap();
+    pair.run_with(space::available).unwrap();
+    remove_previews_beside(&pair.next, &pair.profile).unwrap();
+    assert!(page.is_file());
 }
 
 #[test]
@@ -1739,10 +1840,15 @@ fn a_draft_opens_on_no_whiteboard_of_another_size_or_date() {
     let date = fs::metadata(&board).unwrap().modified().unwrap();
     put(&board, DRAWN, date);
     assert!(pair.refused().is_empty());
+    assert_eq!(pair.recover_board(), Ok(()));
+    let stored = work_in(&pair.root);
     put(&board, DRAWN, date - Duration::from_secs(2));
     assert_eq!(pair.refused(), ["board"]);
+    assert_eq!(pair.recover_board(), Err(Unrecovered::OtherPages));
     put(&board, b"%PDF-1.7 drawn by hand, and more", date);
     assert_eq!(pair.refused(), ["board"]);
+    assert_eq!(pair.recover_board(), Err(Unrecovered::OtherPages));
+    assert_eq!(work_in(&pair.root), stored);
 }
 
 /// Recovery compares the identity of a large file with the journal, and a copy has another one.

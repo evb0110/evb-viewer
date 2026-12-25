@@ -1635,6 +1635,7 @@ extern "C-unwind" fn on_screen_parameters_change(this: &AnyObject, _: Sel, _: *m
 
     extern "C" fn on_screen_parameters_change(context: *mut c_void) {
         let platform = unsafe { &*(context as *const MacPlatform) };
+        MacWindow::limit_min_sizes(platform.1);
         let callback = platform.0.lock().on_displays_changed.take();
         if let Some(mut callback) = callback {
             callback();

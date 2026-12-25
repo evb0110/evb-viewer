@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 2,
+  "settings": {
+    "preserveOriginalQuality": false,
+    "binarization": "wolf",
+    "normalizeIllumination": true,
+    "readingOrder": "ltr",
+    "thickness": 0,
+    "crop": true,
+    "matchPageSize": true,
+    "pageAlignment": "ink",
+    "marginsMm": {
+      "leftMm": 5,
+      "topMm": 5,
+      "rightMm": 5,
+      "bottomMm": 5
+    },
+    "despeckleLevel": "off",
+    "autoDewarp": false,
+    "skipBlankPages": false
+  },
+  "documentOverrides": {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+      "lastUsedAtMs": 1798209665791,
+      "overrides": {
+        "3": {
+          "rotationDegrees": 90,
+          "layoutOverride": "auto",
+          "excluded": true,
+          "manualSplit": null
+        }
+      },
+      "layoutMode": "force-single"
+    }
+  }
+}

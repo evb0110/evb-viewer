@@ -750,7 +750,7 @@ export default {
         resetProviderTitle: 'Ripristina provider',
         resetProviderConfirm: 'Ripristinare {name} alle impostazioni predefinite?',
         deleteProviderTitle: 'Elimina provider',
-        deleteProviderConfirm: 'Rimuovere l’istanza del provider {name}?',
+        deleteProviderConfirm: 'Rimuovere l’istanza del provider {name}? Verranno rimosse anche le sue conversazioni in questa app.',
         accentColor: 'Colore accento',
         clearAccentColor: 'Rimuovi colore',
         runtime: 'Runtime',
@@ -2423,7 +2423,8 @@ export default {
             'Non è stato possibile scaricare l’aggiornamento, ma la versione attuale continua a funzionare: riprova tra qualche minuto.',
         downloadStorageFailed:
             'Non è stato possibile salvare l’aggiornamento, ma la versione attuale continua a funzionare: libera spazio su disco e riprova.',
-        installFailed: 'Non è stato possibile installare l’aggiornamento. Scarica la versione manualmente.',
+        installFailed:
+            'Non è stato possibile installare l’aggiornamento, ma la versione attuale continua a funzionare. Cerca gli aggiornamenti e riprova. Se non riesce di nuovo, installa tu stesso la versione dal sito web.',
         installNotConfirmed:
             'Dopo la richiesta di aggiornamento è stata avviata una versione diversa. L’installazione non è stata confermata. Riprova ad aggiornare o scarica la versione manualmente.',
         installPermissionDenied:
@@ -2433,10 +2434,37 @@ export default {
             'L’aggiornamento non è stato installato perché la password non è stata accettata o la sua finestra è stata chiusa. La versione attuale continua a funzionare: riprova, oppure scarica la versione e installala manualmente.',
         noPasswordDialog:
             'Questo sistema non ha una finestra che possa chiedere la password di amministratore, ma la versione attuale continua a funzionare: scarica la nuova versione e installala manualmente.',
+        stillInstalling:
+            'L’ultimo aggiornamento non è terminato: il sistema lo sta ancora installando. Attendi qualche minuto, poi riapri l’app. Se non termina, riavvia il computer.',
+        installIncomplete:
+            'L’aggiornamento si è fermato a metà, quindi l’app potrebbe non aprirsi più. Se il disco è pieno, libera spazio. Poi apri un terminale ed esegui “sudo dpkg --configure -a”. Se l’app continua a non aprirsi, installala di nuovo dal sito web.',
         packagesBusy:
             'Un altro programma sta installando software in questo momento, ma la versione attuale continua a funzionare: riprova tra qualche minuto, oppure scarica la versione e installala manualmente.',
         dependenciesMissing:
             'Il sistema non ha potuto fornire i pacchetti necessari per questo aggiornamento, ma la versione attuale continua a funzionare: aggiorna il sistema e riprova, oppure scarica la versione e installala manualmente.',
+        installNeedsAdministrator:
+            'Solo un amministratore può modificare l’app in questa cartella, ma la versione attuale continua a funzionare: chiedi a un amministratore di installare l’aggiornamento, oppure scarica la nuova versione e mettila nella cartella Applicazioni all’interno della tua cartella Inizio, dove può aggiornarsi da sola.',
+        installNeedsAdministratorWindows:
+            'Solo un amministratore può modificare questa app, ma la versione attuale continua a funzionare: chiedi a un amministratore di installare l’aggiornamento, oppure scarica la nuova versione e installala solo per te.',
+        installMisplaced:
+            'L’app non può aggiornarsi dalla posizione in cui si trova ora, ma la versione attuale continua a funzionare: chiudila, spostala nella cartella Applicazioni e aprila da lì.',
+        installUpdateFolder:
+            'EVB Viewer non può scrivere nella cartella in cui conserva gli aggiornamenti, ma la versione attuale continua a funzionare: chiedi a un amministratore di darti accesso a quella cartella, oppure scarica la nuova versione e installala manualmente.',
+        installStillRunning:
+            'L’app non si era chiusa del tutto, quindi l’aggiornamento non è stato installato, ma la versione attuale continua a funzionare: riprova, e riavvia il computer se succede di nuovo.',
+        installUnverified:
+            'Non è stato possibile verificare l’aggiornamento, quindi non è stato installato, ma la versione attuale continua a funzionare: cerca di nuovo gli aggiornamenti.',
+        installChanged:
+            'Nel frattempo è stata pubblicata o installata un’altra versione, ma la versione attuale continua a funzionare: cerca di nuovo gli aggiornamenti.',
+        installDidNotStart:
+            'La nuova versione non si è avviata, ma la versione attuale continua a funzionare: riavvia il computer, poi cerca di nuovo gli aggiornamenti.',
+        copyKept:
+            'Un passaggio precedente a EVB Viewer ha lasciato una copia dell’app in {path}. La versione attuale continua a funzionare: sposta la copia in un’altra cartella o eliminala, poi cerca di nuovo gli aggiornamenti.',
+        installInterrupted:
+            'Un aggiornamento precedente non è stato completato, ma la versione attuale continua a funzionare: chiudi l’app, riaprila e cerca gli aggiornamenti.',
+        installRestartComputer: 'L’aggiornamento sarà completo solo dopo un riavvio: riavvia il computer, poi riapri l’app.',
+        installSuppressed:
+            'Non è stato possibile installare questa versione dopo vari tentativi, ma la versione attuale continua a funzionare: attendi la prossima versione.',
         installPreparationFailed: 'Non è stato possibile preparare l’aggiornamento per l’installazione. Riprova più tardi.',
         storeUpdates: 'Gli aggiornamenti di questa versione vengono distribuiti tramite Microsoft Store.',
         signedBuildRequired: 'Gli aggiornamenti richiedono una versione dell’applicazione distribuita e firmata.',
@@ -2557,6 +2585,10 @@ export default {
                 'Un altro programma ha modificato questo PDF dopo che EVB Viewer aveva iniziato a salvarlo, durante il salvataggio o in seguito, quindi la versione di subito prima del salvataggio è stata conservata accanto come {path}. Confronta i due file e tieni quello che ti serve: se questo PDF è corretto, elimina {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non lo chiudi.',
             failedSaveKeptOriginal:
                 'Il salvataggio di questo PDF non è riuscito dopo che il file era già stato sostituito, quindi la versione precedente al salvataggio è stata conservata accanto come {path}. Confronta i due file e tieni quello che ti serve: se questo PDF è corretto, elimina {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non lo chiudi.',
+            earlierVersionKept:
+                'Una versione precedente di questo PDF è stata conservata accanto come {path}. Se questo PDF è corretto, puoi eliminare {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non lo chiudi.',
+            unclearVersionKept:
+                'Una versione precedente di questo PDF, o di un altro il cui nome differisce solo per le maiuscole, è stata conservata come {path}. Confronta i file prima di eliminare {path}. Questo avviso ricompare a ogni apertura di uno dei due PDF finché non lo chiudi.',
             browserStorageTitle: 'Lo spazio di archiviazione del browser non è disponibile',
             browserStorageDescription: '«{name}» è aperto in memoria, ma non riapparirà dopo il ricaricamento.',
             xfaFormUnsupportedTitle: 'Modulo XFA non supportato',
@@ -2788,6 +2820,10 @@ export default {
             storeLeftOut:
                 'Parte del lavoro di una sessione precedente si trova in un’altra cartella. L’app non l’ha aperta. È conservata in {path}.',
             folderLeftOut: 'Non è stato possibile leggere alcuni dati di recupero di sessioni precedenti. Sono conservati in {path}.',
+            keptOriginalsLeftOut:
+                'L’elenco delle versioni precedenti dei PDF conservate accanto ai tuoi file era danneggiato. Le versioni che indicava possono essere ancora lì. L’elenco danneggiato è conservato in {path}.',
+            versionLeftBehind:
+                'Un salvataggio è stato interrotto in una sessione precedente. La versione del file di prima del salvataggio può essere ancora nella cartella {path}, in un file nascosto con .evb-replaced, .bak o .tmp nel nome. L’app non ha potuto stabilire a quale file appartiene.',
             protectionLeftOut:
                 'Il record che protegge un file firmato era danneggiato. Quando salverai quel documento, EVB Viewer chiederà un nuovo file. Il record è conservato in {path}.',
             secretsNotCarried:
@@ -2807,8 +2843,10 @@ export default {
                 'Le modifiche non salvate a {fileName} sono in una copia di lavoro che manca o non è leggibile su questo computer, quindi il documento è stato aperto com’era all’ultimo salvataggio. Vengono conservate nel caso in cui la copia di lavoro venga trovata a un avvio successivo.',
             changedWhileClosedDescription:
                 '{fileName} è cambiato mentre l’app era chiusa. Le modifiche non salvate sono mostrate sulla nuova versione. Controlla che siano nel punto giusto, poi usa «Salva con nome».',
+            earlierVersionShownDescription:
+                '{fileName} è cambiato mentre l’app era chiusa. Vedi la versione precedente con le modifiche non salvate, non il nuovo file. Per conservare le modifiche, usa «Salva con nome».',
             changesDoNotFitDescription:
-                '{fileName} è cambiato mentre l’app era chiusa e le modifiche non salvate non corrispondono alle sue pagine, quindi non sono mostrate. Vengono conservate. Per recuperarle, rimetti al suo posto la versione precedente del file e riavvia l’app.',
+                '{fileName} è cambiato mentre l’app era chiusa e non è stato possibile associare le modifiche non salvate alle sue pagine, quindi non sono mostrate. Sono conservate in {path}. Per recuperarle, rimetti al suo posto la versione precedente del file e riavvia l’app.',
         },
         settings: {
             load: 'Impossibile caricare le impostazioni',

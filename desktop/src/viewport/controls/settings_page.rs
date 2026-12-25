@@ -2031,7 +2031,7 @@ impl Viewer {
                 &[&updates_title, &check_updates_label, &t("updates.channel")],
             )
         {
-            let offer = update::offer(cx).0;
+            let offer = update::offer(cx);
             let checking = update::is_checking(cx);
             let downloading = update::is_downloading(cx);
             let panel_status = update::panel_status(cx);

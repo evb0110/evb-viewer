@@ -85,6 +85,11 @@ pub mod testing {
         static HOOKS: RefCell<HashMap<String, Hook>> = RefCell::new(HashMap::new());
         static SEEN: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
         static CLOCK_STANDS: Cell<bool> = const { Cell::new(false) };
+        static READ: Cell<u64> = const { Cell::new(0) };
+        static HAS_NO_IDS: Cell<bool> = const { Cell::new(false) };
+        static NAME_LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
+        static LATER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+        static CLOCK_IS_SLOW: Cell<bool> = const { Cell::new(false) };
     }
 
     /// A volume that answers a swap with success, but renames the staged file over `target`.
@@ -148,10 +153,62 @@ pub mod testing {
         CLOCK_STANDS.set(true);
     }
 
+    /// The volume gives its files no id, until `clear`.
+    pub fn no_file_ids() {
+        HAS_NO_IDS.set(true);
+    }
+
+    /// The volume takes no name of more bytes, as an encrypted home folder, until `clear`.
+    pub fn names_up_to(bytes: usize) {
+        NAME_LIMIT.set(bytes);
+    }
+
+    pub fn takes_name(path: &std::path::Path) -> io::Result<()> {
+        let name = path.file_name().unwrap_or_default();
+        if name.len() > NAME_LIMIT.get() {
+            return Err(io::ErrorKind::InvalidFilename.into());
+        }
+        Ok(())
+    }
+
+    pub fn file_id(told: u64) -> u64 {
+        if HAS_NO_IDS.get() { 0 } else { told }
+    }
+
+    /// Every file of this test was last changed at least a minute ago, until `clear`.
+    pub fn let_time_pass() {
+        LATER.set(Duration::from_secs(60));
+    }
+
+    /// How much later it is than the clock says.
+    pub fn later() -> Duration {
+        LATER.get()
+    }
+
+    pub fn count_read(bytes: u64) {
+        READ.set(READ.get() + bytes);
+    }
+
+    /// The bytes of documents this thread has read to judge them, since the last call.
+    pub fn take_read() -> u64 {
+        READ.replace(0)
+    }
+
+    /// The volume's clock moves in steps of 10 ms, until `clear`.
+    pub fn slow_clock() {
+        CLOCK_IS_SLOW.set(true);
+    }
+
     /// The change time a file shows by this clock.
-    pub fn clock<T: Default>(told: T) -> T {
+    pub fn clock(told: i128) -> i128 {
+        // The system tells the time in units of 100 ns on Windows, of 1 ns elsewhere.
+        const STEP: i128 = if cfg!(windows) { 100_000 } else { 10_000_000 };
         if CLOCK_STANDS.get() {
-            T::default()
+            // No whole second: those stand for a slower clock.
+            1
+        } else if CLOCK_IS_SLOW.get() {
+            // No whole second here either.
+            told - told % STEP + 1
         } else {
             told
         }
@@ -159,6 +216,10 @@ pub mod testing {
 
     pub fn clear() {
         CLOCK_STANDS.set(false);
+        HAS_NO_IDS.set(false);
+        NAME_LIMIT.set(usize::MAX);
+        LATER.set(Duration::ZERO);
+        CLOCK_IS_SLOW.set(false);
         HOOKS.with(|hooks| hooks.borrow_mut().clear());
         SEEN.with(|seen| seen.borrow_mut().clear());
     }

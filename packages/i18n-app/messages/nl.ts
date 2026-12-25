@@ -750,7 +750,7 @@ export default {
         resetProviderTitle: 'Provider herstellen',
         resetProviderConfirm: '{name} herstellen naar de standaardinstellingen?',
         deleteProviderTitle: 'Provider verwijderen',
-        deleteProviderConfirm: 'Providerinstantie {name} verwijderen?',
+        deleteProviderConfirm: 'Providerinstantie {name} verwijderen? De gesprekken ervan in deze app worden ook verwijderd.',
         accentColor: 'Accentkleur',
         clearAccentColor: 'Kleur wissen',
         runtime: 'Runtime',
@@ -2427,7 +2427,8 @@ export default {
             'De update kon niet worden gedownload, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
         downloadStorageFailed:
             'De update kon niet worden opgeslagen, maar uw huidige versie blijft werken: maak schijfruimte vrij en probeer het opnieuw.',
-        installFailed: 'De update kon niet worden geïnstalleerd. Download de versie handmatig.',
+        installFailed:
+            'De update kon niet worden geïnstalleerd, maar uw huidige versie blijft werken. Zoek naar updates en probeer het opnieuw. Lukt het weer niet, installeer de versie dan zelf vanaf de website.',
         installNotConfirmed:
             'Na het aanvragen van de update is een andere versie gestart. De installatie is niet bevestigd. Probeer opnieuw bij te werken of download de versie handmatig.',
         installPermissionDenied:
@@ -2437,10 +2438,37 @@ export default {
             'De update is niet geïnstalleerd omdat het wachtwoord niet is geaccepteerd of het venster ervan is gesloten. Uw huidige versie blijft werken: probeer het opnieuw, of download de versie en installeer deze zelf.',
         noPasswordDialog:
             'Dit systeem heeft geen venster dat om het beheerderswachtwoord kan vragen, maar uw huidige versie blijft werken: download de nieuwe versie en installeer deze zelf.',
+        stillInstalling:
+            'De laatste update is niet voltooid: uw systeem is deze nog aan het installeren. Wacht een paar minuten en open de app dan opnieuw. Als dit niet eindigt, start u de computer opnieuw op.',
+        installIncomplete:
+            'De update is halverwege gestopt, dus de app gaat misschien niet meer open. Maak ruimte vrij als de schijf vol is. Open daarna een terminal en voer “sudo dpkg --configure -a” uit. Gaat de app nog steeds niet open, installeer deze dan opnieuw vanaf de website.',
         packagesBusy:
             'Een ander programma is op dit moment software aan het installeren, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw, of download de versie en installeer deze zelf.',
         dependenciesMissing:
             'Het systeem kon de pakketten voor deze update niet leveren, maar uw huidige versie blijft werken: werk uw systeem bij en probeer het opnieuw, of download de versie en installeer deze zelf.',
+        installNeedsAdministrator:
+            'Alleen een beheerder kan de app in deze map wijzigen, maar uw huidige versie blijft werken: vraag een beheerder de update te installeren, of download de nieuwe versie en zet deze in de map Apps in uw thuismap, waar de app zichzelf kan bijwerken.',
+        installNeedsAdministratorWindows:
+            'Alleen een beheerder kan deze app wijzigen, maar uw huidige versie blijft werken: vraag een beheerder de update te installeren, of download de nieuwe versie en installeer deze alleen voor uzelf.',
+        installMisplaced:
+            'De app kan zichzelf niet bijwerken vanaf de plek waar deze nu staat, maar uw huidige versie blijft werken: sluit de app, verplaats deze naar de map Apps en open de app daar.',
+        installUpdateFolder:
+            'EVB Viewer mag niet schrijven in de map waarin updates worden bewaard, maar uw huidige versie blijft werken: vraag een beheerder om toegang tot die map, of download de nieuwe versie en installeer deze zelf.',
+        installStillRunning:
+            'De app was nog niet helemaal afgesloten, dus de update is niet geïnstalleerd, maar uw huidige versie blijft werken: probeer het opnieuw en start uw computer opnieuw op als het nog een keer gebeurt.',
+        installUnverified:
+            'De update kon niet worden gecontroleerd en is daarom niet geïnstalleerd, maar uw huidige versie blijft werken: zoek opnieuw naar updates.',
+        installChanged:
+            'Er is intussen een andere versie uitgebracht of geïnstalleerd, maar uw huidige versie blijft werken: zoek opnieuw naar updates.',
+        installDidNotStart:
+            'De nieuwe versie is niet gestart, maar uw huidige versie blijft werken: start uw computer opnieuw op en zoek daarna opnieuw naar updates.',
+        copyKept:
+            'Een eerdere overstap naar EVB Viewer heeft een kopie van de app achtergelaten in {path}. Uw huidige versie blijft werken: verplaats die kopie naar een andere map of verwijder deze en zoek daarna opnieuw naar updates.',
+        installInterrupted:
+            'Een eerdere update is niet voltooid, maar uw huidige versie blijft werken: sluit de app, open deze opnieuw en zoek naar updates.',
+        installRestartComputer: 'De update is pas voltooid na opnieuw opstarten: start uw computer opnieuw op en open daarna de app weer.',
+        installSuppressed:
+            'Deze versie kon na meerdere pogingen niet worden geïnstalleerd, maar uw huidige versie blijft werken: wacht op de volgende versie.',
         installPreparationFailed: 'De update kon niet worden voorbereid voor installatie. Probeer het later opnieuw.',
         storeUpdates: 'Updates voor deze versie worden geleverd via Microsoft Store.',
         signedBuildRequired: 'Updates vereisen een ondertekende, verpakte applicatieversie.',
@@ -2562,6 +2590,10 @@ export default {
                 'Een ander programma heeft deze PDF gewijzigd nadat EVB Viewer hem begon op te slaan, tijdens het opslaan of later, daarom is de versie van vlak voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze PDF juist, verwijder dan {path}. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
             failedSaveKeptOriginal:
                 'Het opslaan van deze PDF is mislukt nadat het bestand al was vervangen, daarom is de versie van voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze PDF juist, verwijder dan {path}. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
+            earlierVersionKept:
+                'Een eerdere versie van deze PDF is ernaast bewaard als {path}. Is deze PDF juist, dan kunt u {path} verwijderen. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
+            unclearVersionKept:
+                'Een eerdere versie van deze PDF, of van een PDF waarvan de naam alleen in hoofdletters verschilt, is bewaard als {path}. Vergelijk de bestanden voordat u {path} verwijdert. Deze melding komt bij elke opening van een van beide PDF’s terug totdat u die sluit.',
             browserStorageTitle: 'Browseropslag is niet beschikbaar',
             browserStorageDescription: '‘{name}’ is in het geheugen geopend, maar verschijnt niet opnieuw na herladen.',
             xfaFormUnsupportedTitle: 'XFA-formulier niet ondersteund',
@@ -2791,6 +2823,10 @@ export default {
             storeLeftOut:
                 'Een deel van het werk uit een eerdere sessie staat in een andere map. De app heeft het niet geopend. Het is bewaard in {path}.',
             folderLeftOut: 'Sommige herstelgegevens uit eerdere sessies konden niet worden gelezen. Ze zijn bewaard in {path}.',
+            keptOriginalsLeftOut:
+                'De lijst met eerdere PDF-versies die naast uw bestanden zijn bewaard, was beschadigd. De versies in die lijst kunnen er nog zijn. De beschadigde lijst is bewaard in {path}.',
+            versionLeftBehind:
+                'Het opslaan is in een eerdere sessie onderbroken. De versie van het bestand van vóór dat opslaan kan nog in de map {path} staan, in een verborgen bestand met .evb-replaced, .bak of .tmp in de naam. De app kon niet bepalen bij welk bestand die hoort.',
             protectionLeftOut:
                 'De registratie die een ondertekend bestand beschermt, was beschadigd. Bij het opslaan van dat document vraagt EVB Viewer om een nieuw bestand. De registratie is bewaard in {path}.',
             secretsNotCarried:
@@ -2810,8 +2846,10 @@ export default {
                 'De niet-opgeslagen wijzigingen in {fileName} staan in een werkkopie die op deze computer ontbreekt of niet kon worden gelezen, dus het document is geopend zoals het het laatst is opgeslagen. De wijzigingen blijven bewaard voor het geval de werkkopie bij een latere start wordt gevonden.',
             changedWhileClosedDescription:
                 '{fileName} is gewijzigd terwijl de app gesloten was. Uw niet-opgeslagen wijzigingen staan op de nieuwe versie. Controleer of ze op de juiste plaats staan en gebruik daarna ‘Opslaan als’.',
+            earlierVersionShownDescription:
+                '{fileName} is gewijzigd terwijl de app gesloten was. U ziet de eerdere versie met uw niet-opgeslagen wijzigingen, niet het nieuwe bestand. Gebruik ‘Opslaan als’ om uw wijzigingen te behouden.',
             changesDoNotFitDescription:
-                '{fileName} is gewijzigd terwijl de app gesloten was en uw niet-opgeslagen wijzigingen passen niet op de pagina’s, dus ze worden niet getoond. Ze blijven bewaard. Zet de eerdere versie van het bestand terug en start de app opnieuw om ze terug te krijgen.',
+                '{fileName} is gewijzigd terwijl de app gesloten was en uw niet-opgeslagen wijzigingen konden niet aan de pagina’s worden gekoppeld, dus ze worden niet getoond. Ze worden bewaard in {path}. Zet de eerdere versie van het bestand terug en start de app opnieuw om ze terug te krijgen.',
         },
         settings: {
             load: 'Instellingen konden niet worden geladen',

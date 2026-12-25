@@ -174,7 +174,7 @@ export default {
         resetProviderTitle: 'Reset provider',
         resetProviderConfirm: 'Reset {name} to its default settings?',
         deleteProviderTitle: 'Delete provider',
-        deleteProviderConfirm: 'Remove the {name} provider instance?',
+        deleteProviderConfirm: 'Remove the {name} provider instance? Its conversations in this app are removed too.',
         accentColor: 'Accent color',
         clearAccentColor: 'Clear color',
         runtime: 'Runtime',
@@ -2391,7 +2391,8 @@ export default {
         downloadFailed: 'The update could not be downloaded, but your current version keeps working: try again in a few minutes.',
         downloadStorageFailed:
             'The update could not be saved, but your current version keeps working: free up some disk space and try again.',
-        installFailed: 'The update could not be installed. Download the release manually.',
+        installFailed:
+            'The update could not be installed, but your current version keeps working. Check for updates and try again. If that fails too, install the version from the website yourself.',
         installNotConfirmed:
             'A different version started after the update was requested. Installation has not been confirmed. Try updating again or download the release manually.',
         installPermissionDenied:
@@ -2401,10 +2402,37 @@ export default {
             'The update was not installed because the password was not accepted or its dialog was closed. Your current version keeps working: try again, or download the version and install it yourself.',
         noPasswordDialog:
             'This system has no dialog that could ask for the administrator password, but your current version keeps working: download the new version and install it yourself.',
+        stillInstalling:
+            'The last update is not finished: your system is still installing it. Wait a few minutes, then open the app again. If this does not end, restart the computer.',
+        installIncomplete:
+            'The update stopped halfway, so the app may not open any more. If the disk is full, free up some space. Then open a terminal and run “sudo dpkg --configure -a”. If the app still does not open, install it again from the website.',
         packagesBusy:
             'Another program is installing software right now, but your current version keeps working: try again in a few minutes, or download the version and install it yourself.',
         dependenciesMissing:
             'The system could not provide the packages this update needs, but your current version keeps working: update your system and try again, or download the version and install it yourself.',
+        installNeedsAdministrator:
+            'Only an administrator can change the app in this folder, but your current version keeps working: ask an administrator to install the update, or download the new version and put it in the Applications folder inside your home folder, where it can update itself.',
+        installNeedsAdministratorWindows:
+            'Only an administrator can change this app, but your current version keeps working: ask an administrator to install the update, or download the new version and install it only for yourself.',
+        installMisplaced:
+            'The app cannot update itself from the place where it is now, but your current version keeps working: quit it, move it to the Applications folder and open it from there.',
+        installUpdateFolder:
+            'EVB Viewer may not write to the folder where it keeps updates, but your current version keeps working: ask an administrator to give you access to that folder, or download the new version and install it yourself.',
+        installStillRunning:
+            'The app had not closed completely, so the update was not installed, but your current version keeps working: try again, and restart your computer if it happens again.',
+        installUnverified:
+            'The update could not be verified, so it was not installed, but your current version keeps working: check for updates again.',
+        installChanged:
+            'Another version has been released or installed in the meantime, but your current version keeps working: check for updates again.',
+        installDidNotStart:
+            'The new version did not start, but your current version keeps working: restart your computer, then check for updates again.',
+        copyKept:
+            'An earlier move to EVB Viewer left a copy of the app at {path}. Your current version keeps working: move that copy to another folder or delete it, then check for updates again.',
+        installInterrupted:
+            'An earlier update was not finished, but your current version keeps working: quit the app, open it again and check for updates.',
+        installRestartComputer: 'The update is only complete after a restart: restart your computer, then open the app again.',
+        installSuppressed:
+            'This version could not be installed several times, but your current version keeps working: wait for the next version.',
         installPreparationFailed: 'The update could not be prepared for installation. Try again later.',
         storeUpdates: 'Updates for this build are delivered by Microsoft Store.',
         signedBuildRequired: 'Updates require a signed packaged build.',
@@ -2523,6 +2551,10 @@ export default {
                 'Another program changed this PDF after EVB Viewer began saving it, during the save or later, so the version from just before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
             failedSaveKeptOriginal:
                 'A save of this PDF failed after the file had already been replaced, so the version from before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
+            earlierVersionKept:
+                'An earlier version of this PDF was kept next to it as {path}. If this PDF is right, you can delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
+            unclearVersionKept:
+                'An earlier version of this PDF, or of one whose name differs from it only in capital letters, was kept as {path}. Compare the files before you delete {path}. This notice comes back each time you open either PDF until you dismiss it.',
             browserStorageTitle: 'Browser storage is unavailable',
             browserStorageDescription: '“{name}” is open in memory, but it will not reappear after reload.',
             xfaFormUnsupportedTitle: 'XFA form not supported',
@@ -2735,6 +2767,10 @@ export default {
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
             storeLeftOut: 'Some work from an earlier session is in another folder. The app did not open it. It is kept in {path}.',
             folderLeftOut: 'Some recovery data from earlier sessions could not be read. It is kept in {path}.',
+            keptOriginalsLeftOut:
+                'The list of earlier PDF versions kept beside your files was damaged. Versions it named may still be there. The damaged list is kept in {path}.',
+            versionLeftBehind:
+                'A save was interrupted in an earlier session. The version of the file from before that save may still be in the folder {path}, in a hidden file with .evb-replaced, .bak or .tmp in its name. The app could not tell which file it belongs to.',
             protectionLeftOut:
                 'The record that protects a signed file was damaged. EVB Viewer will ask for a new file when you save that document. The record is kept in {path}.',
             secretsNotCarried:
@@ -2754,8 +2790,10 @@ export default {
                 'The unsaved changes to {fileName} are in a working copy that is missing or could not be read on this computer, so the document opened as last saved. They are kept for a later start that finds the working copy.',
             changedWhileClosedDescription:
                 '{fileName} changed while the app was closed. Your unsaved changes are shown on the new version. Check that they are in the right place, then use Save As.',
+            earlierVersionShownDescription:
+                '{fileName} changed while the app was closed. You see the earlier version with your unsaved changes, not the new file. To keep your changes, use Save As.',
             changesDoNotFitDescription:
-                '{fileName} changed while the app was closed, and your unsaved changes do not fit its pages, so they are not shown. They are kept. To get them back, put the earlier version of the file in its place and restart the app.',
+                '{fileName} changed while the app was closed, and your unsaved changes could not be matched to its pages, so they are not shown. They are kept in {path}. To get them back, put the earlier version of the file in its place and restart the app.',
         },
         settings: {
             load: 'Could not load the settings',

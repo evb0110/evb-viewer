@@ -752,7 +752,7 @@ export default {
         resetProviderTitle: 'Redefinir provedor',
         resetProviderConfirm: 'Redefinir {name} para as configurações padrão?',
         deleteProviderTitle: 'Excluir provedor',
-        deleteProviderConfirm: 'Remover a instância de provedor {name}?',
+        deleteProviderConfirm: 'Remover a instância de provedor {name}? As conversas dela neste aplicativo também serão removidas.',
         accentColor: 'Cor de destaque',
         clearAccentColor: 'Limpar cor',
         runtime: 'Execução',
@@ -2430,7 +2430,8 @@ export default {
             'Não foi possível baixar a atualização, mas sua versão atual continua funcionando: tente novamente em alguns minutos.',
         downloadStorageFailed:
             'Não foi possível salvar a atualização, mas sua versão atual continua funcionando: libere espaço em disco e tente novamente.',
-        installFailed: 'Não foi possível instalar a atualização. Baixe a versão manualmente.',
+        installFailed:
+            'Não foi possível instalar a atualização, mas sua versão atual continua funcionando. Busque atualizações e tente novamente. Se falhar outra vez, instale você mesmo a versão do site.',
         installNotConfirmed:
             'Depois de solicitar a atualização, uma versão diferente foi iniciada. A instalação não foi confirmada. Tente atualizar novamente ou baixe a versão manualmente.',
         installPermissionDenied:
@@ -2440,10 +2441,38 @@ export default {
             'A atualização não foi instalada porque a senha não foi aceita ou a janela dela foi fechada. Sua versão atual continua funcionando: tente novamente ou baixe a versão e instale-a manualmente.',
         noPasswordDialog:
             'Este sistema não tem uma janela que possa pedir a senha de administrador, mas sua versão atual continua funcionando: baixe a nova versão e instale-a manualmente.',
+        stillInstalling:
+            'A última atualização não terminou: seu sistema ainda a está instalando. Aguarde alguns minutos e abra o aplicativo novamente. Se não terminar, reinicie o computador.',
+        installIncomplete:
+            'A atualização parou no meio, então o aplicativo pode não abrir mais. Se o disco estiver cheio, libere espaço. Depois abra um terminal e execute “sudo dpkg --configure -a”. Se o aplicativo ainda não abrir, instale-o novamente pelo site.',
         packagesBusy:
             'Outro programa está instalando software neste momento, mas sua versão atual continua funcionando: tente novamente em alguns minutos ou baixe a versão e instale-a manualmente.',
         dependenciesMissing:
             'O sistema não conseguiu fornecer os pacotes de que esta atualização precisa, mas sua versão atual continua funcionando: atualize o sistema e tente novamente, ou baixe a versão e instale-a manualmente.',
+        installNeedsAdministrator:
+            'Só um administrador pode alterar o aplicativo nesta pasta, mas sua versão atual continua funcionando: peça a um administrador para instalar a atualização, ou baixe a nova versão e coloque-a na pasta Aplicativos dentro da sua pasta pessoal, onde ela pode se atualizar sozinha.',
+        installNeedsAdministratorWindows:
+            'Só um administrador pode alterar este aplicativo, mas sua versão atual continua funcionando: peça a um administrador para instalar a atualização, ou baixe a nova versão e instale-a somente para você.',
+        installMisplaced:
+            'O aplicativo não consegue se atualizar no local em que está agora, mas sua versão atual continua funcionando: feche-o, mova-o para a pasta Aplicativos e abra-o de lá.',
+        installUpdateFolder:
+            'O EVB Viewer não pode gravar na pasta em que guarda as atualizações, mas sua versão atual continua funcionando: peça a um administrador acesso a essa pasta, ou baixe a nova versão e instale-a manualmente.',
+        installStillRunning:
+            'O aplicativo não tinha fechado por completo, por isso a atualização não foi instalada, mas sua versão atual continua funcionando: tente novamente e reinicie o computador se acontecer de novo.',
+        installUnverified:
+            'Não foi possível verificar a atualização, por isso ela não foi instalada, mas sua versão atual continua funcionando: busque atualizações novamente.',
+        installChanged:
+            'Outra versão foi publicada ou instalada nesse meio-tempo, mas sua versão atual continua funcionando: busque atualizações novamente.',
+        installDidNotStart:
+            'A nova versão não abriu, mas sua versão atual continua funcionando: reinicie o computador e depois busque atualizações novamente.',
+        copyKept:
+            'Uma mudança anterior para o EVB Viewer deixou uma cópia do aplicativo em {path}. Sua versão atual continua funcionando: mova essa cópia para outra pasta ou exclua-a e busque atualizações novamente.',
+        installInterrupted:
+            'Uma atualização anterior não foi concluída, mas sua versão atual continua funcionando: feche o aplicativo, abra-o novamente e busque atualizações.',
+        installRestartComputer:
+            'A atualização só fica completa depois de reiniciar: reinicie o computador e depois abra o aplicativo novamente.',
+        installSuppressed:
+            'Não foi possível instalar esta versão após várias tentativas, mas sua versão atual continua funcionando: aguarde a próxima versão.',
         installPreparationFailed: 'Não foi possível preparar a atualização para instalação. Tente novamente mais tarde.',
         storeUpdates: 'As atualizações desta versão são fornecidas pela Microsoft Store.',
         signedBuildRequired: 'As atualizações exigem uma versão do aplicativo empacotada e assinada.',
@@ -2563,6 +2592,10 @@ export default {
                 'Outro programa alterou este PDF depois que o EVB Viewer começou a salvá-lo, durante o salvamento ou mais tarde, por isso a versão de logo antes desse salvamento foi mantida ao lado como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você o feche.',
             failedSaveKeptOriginal:
                 'O salvamento deste PDF falhou depois que o arquivo já havia sido substituído, por isso a versão anterior a esse salvamento foi mantida ao lado como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você o feche.',
+            earlierVersionKept:
+                'Uma versão anterior deste PDF foi mantida ao lado como {path}. Se este PDF estiver certo, você pode excluir {path}. Este aviso volta sempre que você abrir este PDF, até que você o feche.',
+            unclearVersionKept:
+                'Uma versão anterior deste PDF, ou de outro cujo nome só difere nas letras maiúsculas, foi mantida como {path}. Compare os arquivos antes de excluir {path}. Este aviso volta sempre que você abrir um dos dois PDFs, até que você o feche.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
             browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
             xfaFormUnsupportedTitle: 'Formulário XFA não suportado',
@@ -2789,6 +2822,10 @@ export default {
             storeLeftOut:
                 'Parte do trabalho de uma sessão anterior está em outra pasta. O aplicativo não a abriu. Ela foi mantida em {path}.',
             folderLeftOut: 'Não foi possível ler alguns dados de recuperação de sessões anteriores. Eles foram mantidos em {path}.',
+            keptOriginalsLeftOut:
+                'A lista de versões anteriores de PDF mantidas ao lado dos seus arquivos estava danificada. As versões que ela indicava ainda podem estar lá. A lista danificada foi mantida em {path}.',
+            versionLeftBehind:
+                'Um salvamento foi interrompido em uma sessão anterior. A versão do arquivo de antes desse salvamento ainda pode estar na pasta {path}, em um arquivo oculto com .evb-replaced, .bak ou .tmp no nome. O aplicativo não conseguiu determinar a qual arquivo ela pertence.',
             protectionLeftOut:
                 'O registro que protege um arquivo assinado estava danificado. Ao salvar esse documento, o EVB Viewer pedirá um novo arquivo. O registro foi mantido em {path}.',
             secretsNotCarried:
@@ -2808,8 +2845,10 @@ export default {
                 'As alterações não salvas em {fileName} estão em uma cópia de trabalho que não existe ou não pôde ser lida neste computador, por isso o documento foi aberto como foi salvo pela última vez. Elas são mantidas caso a cópia de trabalho seja encontrada em uma próxima inicialização.',
             changedWhileClosedDescription:
                 '{fileName} foi alterado enquanto o aplicativo estava fechado. Suas alterações não salvas são mostradas na nova versão. Verifique se estão no lugar certo e use “Salvar como”.',
+            earlierVersionShownDescription:
+                '{fileName} foi alterado enquanto o aplicativo estava fechado. Você está vendo a versão anterior com suas alterações não salvas, não o arquivo novo. Para manter suas alterações, use “Salvar como”.',
             changesDoNotFitDescription:
-                '{fileName} foi alterado enquanto o aplicativo estava fechado e suas alterações não salvas não correspondem às páginas, por isso não são mostradas. Elas são mantidas. Para recuperá-las, coloque a versão anterior do arquivo de volta no lugar e reinicie o aplicativo.',
+                '{fileName} foi alterado enquanto o aplicativo estava fechado e não foi possível associar suas alterações não salvas às páginas, por isso elas não são mostradas. Elas são mantidas em {path}. Para recuperá-las, coloque a versão anterior do arquivo de volta no lugar e reinicie o aplicativo.',
         },
         settings: {
             load: 'Não foi possível carregar as configurações',
