@@ -1,6 +1,6 @@
 //! One-based physical pages for offline output, printing, DjVu conversion, and DOCX export.
 //! A printed page label is never a page index.
-use super::{Action, Command, Dialog, Panel, Viewer};
+use super::{Action, Command, Dialog, Panel, Targets, Viewer};
 use crate::{
     field::{self, Field},
     jobs::Stop,
@@ -499,6 +499,18 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_output_on(action, None, window, cx);
+    }
+
+    /// `open_output` with the pages a page menu captured; otherwise Selected is the page list's
+    /// selection now.
+    pub(in crate::viewport) fn open_output_on(
+        &mut self,
+        action: Action,
+        pages: Option<Targets>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let target = match action {
             Action::Reader(Command::Print) => Target::Print(Print {
                 layout: self.view_mode,
@@ -518,14 +530,11 @@ impl Viewer {
             self.export_docx_pages(vec![1], self.shown_generation(), cx);
             return;
         }
-        let selection: Vec<_> = self
-            .rail
-            .selection
-            .pages
-            .iter()
-            .copied()
-            .filter(|p| (1..=total as usize).contains(p))
-            .map(|p| p as u32)
+        let Targets { pages, generation } = pages.unwrap_or_else(|| self.selected_page_targets());
+        let selection: Vec<_> = pages
+            .into_iter()
+            .map(|page| page + 1)
+            .filter(|page| *page <= total)
             .collect();
         let print = matches!(target, Target::Print(_));
         let label = cx
@@ -622,7 +631,7 @@ impl Viewer {
             target,
             scope,
             selection,
-            generation: self.shown_generation(),
+            generation,
             field,
             format_select,
             _format_sub: format_sub,
@@ -2129,6 +2138,48 @@ mod tests {
                 "Current page (i · PDF page 1)"
             );
             assert!(dialog.export_summary(&s, cx).contains("(i · PDF page 1)"));
+        });
+    }
+
+    #[gpui::test]
+    fn the_page_menu_exports_its_own_page(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            assert_eq!(viewer.page, 1);
+            assert!(viewer.rail.selection.pages.is_empty());
+            let targets = Targets {
+                pages: vec![2],
+                generation: viewer.shown_generation(),
+            };
+            let entries = viewer.page_menu_entries(targets, viewer.focus_state(window, cx), cx);
+            let (label, target, pages) = entries
+                .into_iter()
+                .find_map(|entry| match entry {
+                    ui::MenuEntry::Item(item) => match item.value {
+                        super::super::Choice::Command {
+                            action: Action::ExportImages,
+                            target,
+                            pages,
+                        } if !item.disabled => Some((item.label, target, pages)),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .expect("the page menu exports");
+            assert_eq!(
+                label.to_string(),
+                Strings::default().text("pageOps.exportPages")
+            );
+            let source = crate::shell::commands::Origin::Menu;
+            viewer.dispatch_on(Action::ExportImages, source, target, pages, window, cx);
+            let Some(Dialog {
+                panel: Panel::Output(dialog),
+                ..
+            }) = &viewer.controls.dialog
+            else {
+                panic!("export dialog");
+            };
+            assert_eq!(dialog.scope, Row::Selected);
+            assert_eq!(dialog.selection, [3]);
         });
     }
 

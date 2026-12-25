@@ -11,8 +11,9 @@ mod history;
 #[cfg(test)]
 pub(crate) mod tests;
 pub use history::{
-    clear_recent, open_recent, open_recent_in_new_tab, opened_file, reading_view, reading_views,
-    recent_entries, recent_files, recent_load_failed, remember_view, remove_recent, retry_recent,
+    clear_recent, has_gone_recent, open_recent, open_recent_in_new_tab, opened_file, reading_view,
+    reading_views, recent_entries, recent_files, recent_load_failed, remember_view,
+    remove_gone_recent, remove_recent, restore_removed_recent, retry_recent,
 };
 
 use super::{
@@ -1135,9 +1136,36 @@ pub(crate) fn show_error_with_reason(
     }
 }
 
+/// Offers Undo in the front window after unavailable recent files were removed, or takes the offer back.
+fn offer_recent_restore(can: bool, cx: &mut App) {
+    if can {
+        if let Some(handle) = front(cx) {
+            let _ = handle.update(cx, |workspace, _, cx| {
+                workspace.show_recent_restore_offer(cx);
+            });
+        }
+        return;
+    }
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.remove_recent_restore_offer(cx);
+        });
+    }
+}
+
 /// Adds a user-visible notice to the front workspace window, if one is open.
 pub fn add_notice(notice: String, cx: &mut App) {
     add_error_notice(notice, None, cx);
+}
+
+/// Adds a notice that stays in the front workspace window until it is dismissed.
+#[cfg(windows)]
+pub fn add_lasting_notice(notice: String, cx: &mut App) {
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.add_persistent_notices(vec![notice], cx)
+        });
+    }
 }
 
 /// Adds a user-visible error notice with optional technical details to the front workspace window.
@@ -2053,6 +2081,24 @@ fn finish_stable_import(cx: &mut AsyncApp) {
     });
 }
 
+/// A working copy the predecessor decrypted says so in its tab only, not in its manifest.
+fn restore_protection(
+    windows: &[Stored],
+    shared: &BTreeMap<String, Entity<SharedDocument>>,
+    cx: &mut App,
+) {
+    for stored in windows {
+        for tab in &stored.workspace.tabs {
+            if tab.was_encrypted == Some(true)
+                && let Some(directory) = stored.directories.get(&tab.tab_id)
+                && let Some(document) = shared.get(directory)
+            {
+                document.update(cx, |document, _| document.protected = true);
+            }
+        }
+    }
+}
+
 fn restore_windows(
     restore: Restore,
     checkpoints: &Checkpoints,
@@ -2097,6 +2143,7 @@ fn restore_windows(
             }
         }
     }
+    restore_protection(&claim.windows, &shared, cx);
     let mut windows = Vec::with_capacity(claim.windows.len());
     let mut durable = true;
     if !lost && claim.unreadable.is_empty() {
