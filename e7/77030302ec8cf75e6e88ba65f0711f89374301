@@ -1,0 +1,9 @@
+desktop/ARCHITECTURE.md
+  ai_agent 28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e777030302ec8cf75e6e88ba65f0711f89374301",
+  "prompts": {}
+}
