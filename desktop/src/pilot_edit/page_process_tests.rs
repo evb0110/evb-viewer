@@ -4800,14 +4800,14 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                     let pages = boxes(&check);
                     // What the Save writes: the mark of the other view, or the note itself.
                     let mut written =
-                        NoteDraft::sticky(0, pages[0], [80., 700.], "#ffd400").unwrap();
+                        super::NoteDraft::sticky(0, pages[0], [80., 700.], "#ffd400").unwrap();
                     written.text = "Saved".into();
                     let id = written.id().to_owned();
                     check.edits.accept_sticky(written).unwrap();
                     let mut note = if editor == "new" {
-                        NoteDraft::sticky(1, pages[1], [80., 600.], "#ffd400").unwrap()
+                        super::NoteDraft::sticky(1, pages[1], [80., 600.], "#ffd400").unwrap()
                     } else {
-                        NoteDraft::editing(check.edits.get(&id).unwrap()).unwrap()
+                        super::NoteDraft::editing(check.edits.get(&id).unwrap()).unwrap()
                     };
                     note.text = "A sentence".into();
                     let mut notes = super::NoteDrafts::from([("tab".to_owned(), note)]);
