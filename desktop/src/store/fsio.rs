@@ -78,22 +78,107 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     sync_file(&File::open(dir)?)
 }
 
-/// Makes the name of `path` durable after a rename, or its absence after a removal. Fails only where the disk
-/// or the share says that it may lose the change: until a later flush succeeds, a power loss can bring back
-/// what was there before. Whoever ignores that says why. Many network shares cannot flush a folder at all.
-/// They answer that in many ways, none of which says that anything is wrong, so those count as done.
-pub fn sync_parent(path: &Path) -> io::Result<()> {
-    super::drill::point("folder-flush")
-        .and_then(|()| path.parent().map_or(Ok(()), sync_dir))
-        .or_else(only_lost_writes)
+/// What is known after the flush of a folder that did not fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flushed {
+    /// The change is on the disk, or the file system offers no flush of a folder and this is all there is.
+    Done,
+    /// Nobody could tell. The change stands, and what would be needed after a power loss must stay until later.
+    Unknown,
 }
 
-fn only_lost_writes(error: io::Error) -> io::Result<()> {
-    if is_lost_write(&error) {
-        Err(error)
-    } else {
-        Ok(())
+/// Makes the name of `path` durable after a rename, or its absence after a removal. Fails only where the disk
+/// or the share says that it may lose the change: until a later flush succeeds, a power loss can bring back
+/// what was there before. Whoever ignores that says why.
+pub fn sync_parent(path: &Path) -> io::Result<()> {
+    flush_parent(path).map(drop)
+}
+
+/// As `sync_parent`, for whoever holds something that a power loss would make necessary again.
+pub fn flush_parent(path: &Path) -> io::Result<Flushed> {
+    let Some(parent) = path.parent() else {
+        return Ok(Flushed::Done);
+    };
+    // Windows cannot open a folder for flushing; NTFS journals entries.
+    if cfg!(windows) {
+        return super::drill::point("folder-flush").map(|()| Flushed::Done);
     }
+    let flushed = match super::drill::point("folder-open").and_then(|()| File::open(parent)) {
+        Ok(folder) => match super::drill::point("folder-flush").and_then(|()| sync_file(&folder)) {
+            // Many network shares cannot flush a folder at all.
+            Err(error) if is_not_offered(&error) => Ok(()),
+            flushed => flushed,
+        },
+        Err(error) if is_lost_write(&error) => return Err(error),
+        // A drop box takes files and lets nobody read its names.
+        Err(_) => {
+            super::drill::point("unreadable-flush").and_then(|()| flush_unreadable(parent, path))
+        }
+    };
+    match flushed {
+        Ok(()) => Ok(Flushed::Done),
+        Err(error) if is_lost_write(&error) => Err(error),
+        Err(error) => {
+            log::warn!("Cannot tell whether a folder reached the disk: {error}");
+            Ok(Flushed::Unknown)
+        }
+    }
+}
+
+/// Flushes a folder that its reader may not open, through the whole file system of `inside`, a file in it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn flush_unreadable(folder: &Path, inside: &Path) -> io::Result<()> {
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    let file = File::open(inside)?;
+    if file.metadata()?.dev() != fs::metadata(folder)?.dev() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    loop {
+        // SAFETY: the descriptor stays open for the call.
+        if unsafe { libc::syncfs(file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// Flushes a folder that its reader may not open. A handle that only searches is enough for that.
+#[cfg(target_vendor = "apple")]
+fn flush_unreadable(folder: &Path, _inside: &Path) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let folder = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_SEARCH)
+        .open(folder)?;
+    sync_file(&folder)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn flush_unreadable(_folder: &Path, _inside: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// What a file system answers that knows no flush of a folder.
+#[cfg(unix)]
+fn is_not_offered(error: &io::Error) -> bool {
+    error.raw_os_error().is_some_and(|code| {
+        [
+            libc::EINVAL,
+            libc::ENOTTY,
+            libc::ENOSYS,
+            libc::ENOTSUP,
+            libc::EOPNOTSUPP,
+        ]
+        .contains(&code)
+    })
+}
+
+#[cfg(not(unix))]
+fn is_not_offered(_error: &io::Error) -> bool {
+    false
 }
 
 /// A real failure of the disk, the volume or the connection, as opposed to a flush it does not offer.
@@ -141,10 +226,11 @@ pub fn ensure_dir(dir: &Path) -> io::Result<()> {
         }
         Err(error) => return Err(error),
     }
-    // Nothing is in the folder yet, so the caller can still stop.
-    dir.parent()
-        .map_or(Ok(()), sync_dir)
-        .or_else(only_lost_writes)
+    // Nothing is in the folder yet, so the caller can still stop, and any other answer costs nothing.
+    match dir.parent().map_or(Ok(()), sync_dir) {
+        Err(error) if is_lost_write(&error) => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// `writeAtomic`: replaces `target` with `bytes` all-or-nothing, durable when it returns.

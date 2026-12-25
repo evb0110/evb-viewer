@@ -540,7 +540,8 @@ impl Checkpoints {
                             continue;
                         }
                         if !waits && !state.damaged && !state.dirty {
-                            let _ = document.clean_up();
+                            kept_originals
+                                .extend(document.clean_up().unwrap_or_else(|failed| failed.kept));
                             continue;
                         }
                         document.snapshot().clone()

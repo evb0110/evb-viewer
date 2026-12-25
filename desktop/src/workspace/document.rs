@@ -545,9 +545,13 @@ impl SharedDocument {
             self.working = None;
             match edits.retire(discarded) {
                 Ok(kept) => session::remember_kept_originals(kept, cx),
-                Err(error) => stderr_line!(
-                    "evb-viewer-next: cannot remove a closed document's recovery data: {error}"
-                ),
+                Err(failed) => {
+                    stderr_line!(
+                        "evb-viewer-next: cannot remove a closed document's recovery data: {}",
+                        failed.cause
+                    );
+                    session::remember_kept_originals(failed.kept, cx);
+                }
             }
         }
         session::forget(cx.entity_id(), cx);
@@ -591,9 +595,13 @@ impl SharedDocument {
             self.published_destination &= !edits.unplaced();
             match edits.retire(true) {
                 Ok(kept) => session::remember_kept_originals(kept, cx),
-                Err(error) => stderr_line!(
-                    "evb-viewer-next: cannot remove discarded recovery data before update restart: {error}"
-                ),
+                Err(failed) => {
+                    stderr_line!(
+                        "evb-viewer-next: cannot remove discarded recovery data before update restart: {}",
+                        failed.cause
+                    );
+                    session::remember_kept_originals(failed.kept, cx);
+                }
             }
         }
         cx.notify();

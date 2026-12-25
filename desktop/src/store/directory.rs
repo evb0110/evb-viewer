@@ -155,6 +155,14 @@ pub enum SaveResult {
     NeedsSaveAs,
 }
 
+/// Why a directory or its records are still there.
+#[derive(Debug)]
+pub struct NotRemoved {
+    /// The versions that settling kept beside their files all the same. The reader must hear of them.
+    pub kept: Vec<KeptOriginal>,
+    pub cause: StoreError,
+}
+
 #[derive(Default)]
 pub struct SaveOptions<'a> {
     /// The revision the caller's edits are based on; `None` when the document has no bytes of its own.
@@ -1158,19 +1166,28 @@ impl DocumentDirectory {
     /// its last view closed with nothing unsaved (`clearAllWorkingCopies` for one document).
     /// A publish that cannot be settled keeps the directory, the only record of where its files are.
     /// Answers the versions settling kept beside their files.
-    pub fn remove(self) -> Result<Vec<KeptOriginal>, StoreError> {
+    pub fn remove(self) -> Result<Vec<KeptOriginal>, NotRemoved> {
         self.remove_recorded(|root, id| next::let_go(root, DOCUMENTS_DIR, id))
     }
 
     /// `remove` at a start, for a directory whose settled save left nothing unsaved. No user closed it.
-    pub fn clean_up(self) -> Result<Vec<KeptOriginal>, StoreError> {
+    pub fn clean_up(self) -> Result<Vec<KeptOriginal>, NotRemoved> {
         self.remove_recorded(next::clean_up)
     }
 
     fn remove_recorded(
         mut self,
         record: impl FnOnce(&Path, &str),
-    ) -> Result<Vec<KeptOriginal>, StoreError> {
+    ) -> Result<Vec<KeptOriginal>, NotRemoved> {
+        let removed = self.settle_and_remove(record);
+        let kept = self.take_kept_originals();
+        match removed {
+            Ok(()) => Ok(kept),
+            Err(cause) => Err(NotRemoved { kept, cause }),
+        }
+    }
+
+    fn settle_and_remove(&mut self, record: impl FnOnce(&Path, &str)) -> Result<(), StoreError> {
         self.resolve_pending()?;
         if self.manifest.pending_publish.is_some() || self.manifest.unsettled.is_some() {
             // The document goes all the same, or it would come back at every start while the drive is away.
@@ -1185,7 +1202,7 @@ impl DocumentDirectory {
         record(&self.root, &self.id);
         fsio::remove(&self.dir)?;
         signed::clear(&self.root, &self.id);
-        Ok(self.take_kept_originals())
+        Ok(())
     }
 
     /// `clean_up` for a directory no view holds, without settling or checking it first.
@@ -1552,14 +1569,17 @@ impl DocumentDirectory {
         };
         // Another program can write the new file until the Save is written down as done.
         let mut acknowledged = Ok(());
+        let mut left_unflushed = None;
         let (published, kept_original) = match published {
             publication::Outcome::Published {
                 mut installed,
                 sha256,
                 kept_original,
                 lost_rights,
+                unflushed,
             } => {
                 acknowledged = drill::point("s5-before-acknowledge");
+                left_unflushed = unflushed;
                 match installed.witness() {
                     Some(witness) => (Some((witness, sha256, lost_rights)), kept_original),
                     None => (None, kept_original),
@@ -1596,9 +1616,17 @@ impl DocumentDirectory {
                     foreign: current.foreign.map(|_| Foreign::Committed),
                     ..current
                 };
+                // The Save is done as far as anyone can tell. Its record keeps the private copy through a close
+                // and lets the next start look whether the file is whole.
+                let pending_publish = left_unflushed.map(|unflushed| {
+                    let mut record = own.unwrap_or_default();
+                    record.witness = Some(published.clone());
+                    unflushed.note_in(&mut record);
+                    record
+                });
                 let mut next = Manifest {
                     current: Some(revision.clone()),
-                    pending_publish: None,
+                    pending_publish: pending_publish.clone(),
                     ..self.manifest.clone()
                 };
                 next.acknowledge_publication(destination_text.clone(), published);
@@ -1627,7 +1655,7 @@ impl DocumentDirectory {
                     kept_original,
                     lost_rights,
                     acknowledgment_error: None,
-                    pending_publish: None,
+                    pending_publish,
                 })
             }
         }
@@ -2051,11 +2079,13 @@ impl DocumentDirectory {
                 }
             }
         }
-        // The document went back to the version before that Save, and the destination holds neither: the current
-        // bytes are unsaved, not the baseline any more.
+        // The document went back to the version before that Save, or a Save that counted as done was undone by a
+        // power loss, and the destination holds neither: the current bytes are unsaved, not the baseline any more.
         if !direct
             && !verified
-            && history_pending.is_some()
+            && (history_pending.is_some()
+                || current_matches_pending
+                    && witness::same(pending_witness.as_deref(), manifest.baseline.as_deref()))
             && let (Some(pending), Some(Some(found))) = (&pending, &settled)
             && self.is_destination(Path::new(&pending.destination))
             && !witness::same(found.as_deref(), manifest.baseline.as_deref())

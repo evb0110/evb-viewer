@@ -532,6 +532,7 @@ pub struct Replaced {
     /// The file lost access rights of its own, which its volume refused to keep.
     pub lost_rights: bool,
     pub stamp: Stamp,
+    pub flushed: fsio::Flushed,
 }
 
 /// The `witness::approval` of the new file, taken before anything else follows the swap. `None` where it cannot
@@ -596,9 +597,18 @@ pub fn atomic_replace(
     let installed = |lost_rights| {
         let stamp = Stamp::take(destination);
         // A cache that is lost is made again.
-        fsio::sync_parent(destination)
-            .or_else(|error| if is_cache { Ok(()) } else { Err(error) })?;
-        Ok(Replaced { lost_rights, stamp })
+        let flushed = fsio::flush_parent(destination).or_else(|error| {
+            if is_cache {
+                Ok(fsio::Flushed::Unknown)
+            } else {
+                Err(error)
+            }
+        })?;
+        Ok(Replaced {
+            lost_rights,
+            stamp,
+            flushed,
+        })
     };
     if matches!(target, Target::Missing) {
         match fsio::move_to_missing(temp, destination, false) {
@@ -641,8 +651,12 @@ pub fn atomic_replace(
                 return Err(error);
             }
             fsync_path(backup);
-            fsio::sync_parent(destination)?;
-            return Ok(Replaced { lost_rights, stamp });
+            let flushed = fsio::flush_parent(destination)?;
+            return Ok(Replaced {
+                lost_rights,
+                stamp,
+                flushed,
+            });
         }
         retry_before_displacement(|| fs::rename(destination, backup), assert_current)?;
         fsync_path(backup);

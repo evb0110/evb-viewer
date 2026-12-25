@@ -7,6 +7,7 @@
 //! when it holds the bytes the document knows (`Original`). Size, time and file id can survive a change,
 //! so other bytes stay beside the file as "(original)".
 
+use super::fsio::Flushed;
 use super::lease;
 use super::manifest::PendingPublish;
 use super::replace::{self, PathState, Target};
@@ -18,6 +19,24 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const MAX_PATH_COMPONENT_BYTES: usize = 255;
 
+/// Where a record names the replaced version that a Save left under its hidden name, by its metadata fact.
+const REPLACED: &str = "replaced";
+
+/// A Save that is done as far as anyone can tell, while a power loss could still undo it.
+pub struct Unflushed {
+    /// The metadata fact of the replaced version, which stays under its hidden name.
+    replaced: Option<String>,
+}
+
+impl Unflushed {
+    /// Lets `settle` remove the replaced version once it finds the new file whole.
+    pub fn note_in(self, record: &mut PendingPublish) {
+        if let Some(replaced) = self.replaced {
+            record.extra.insert(REPLACED.into(), replaced.into());
+        }
+    }
+}
+
 pub enum Outcome {
     Published {
         /// Asked once more right before the acknowledgement.
@@ -27,6 +46,8 @@ pub enum Outcome {
         kept_original: Option<PathBuf>,
         /// The volume refused the access rights the replaced file had of its own.
         lost_rights: bool,
+        /// Nobody could tell whether the new file's name is on the disk.
+        unflushed: Option<Unflushed>,
     },
     Conflict {
         kept_original: Option<PathBuf>,
@@ -316,13 +337,15 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
 /// it when its bytes are the `original` and the destination then holds what the save `installed`, and otherwise
 /// keeps it beside the destination. Returns where it was kept. Without an `original` the metadata of `baseline`
 /// decides. `kept`: the attributes the new file took from the displaced
-/// one, which the reader may have changed until the replacement.
+/// one, which the reader may have changed until the replacement. While it is not `flushed`, a version that would be
+/// removed stays.
 fn settle_displaced(
     destination: &Path,
     baseline: Option<&str>,
     installed: Option<&mut Installed>,
     original: Option<&Original>,
     kept: Option<&attributes::Attributes>,
+    flushed: Flushed,
 ) -> io::Result<Option<PathBuf>> {
     let displaced = displaced_path(destination);
     let Some(found) = witness::path_fact(&displaced)? else {
@@ -363,7 +386,9 @@ fn settle_displaced(
                 io::Result::Ok(attributes::follow(kept, &displaced, destination))
             })?;
         }
-        fsio::remove(&displaced)?;
+        if flushed == Flushed::Done {
+            fsio::remove(&displaced)?;
+        }
         return Ok(None);
     }
     keep_original_beside(&displaced, destination).map(Some)
@@ -372,7 +397,7 @@ fn settle_displaced(
 /// Puts back or keeps beside the destination what a Save that failed or never finished moved aside. The reader
 /// must hear of a kept file also where its new name may be lost again.
 fn keep_displaced(destination: &Path, kept_originals: &mut Vec<PathBuf>) -> io::Result<()> {
-    if let Some(kept) = settle_displaced(destination, None, None, None, None)? {
+    if let Some(kept) = settle_displaced(destination, None, None, None, None, Flushed::Done)? {
         kept_originals.push(kept);
         fsio::sync_parent(destination)?;
     }
@@ -467,6 +492,13 @@ pub fn settle(
         && expected().is_ok_and(|expected| expected == content)
     {
         installed_content = Some(content);
+    }
+    // Only the Save that knew whose bytes these are can have written this.
+    if installed_content.is_some()
+        && let Some(replaced) = record.extra.get(REPLACED).and_then(|fact| fact.as_str())
+        && witness::path_fact(&displaced_path(destination))?.as_deref() == Some(replaced)
+    {
+        fsio::remove(&displaced_path(destination))?;
     }
     keep_displaced(destination, kept_originals)?;
     let last = witness::path_fact(destination)?;
@@ -584,7 +616,11 @@ pub fn publish(
             }
             Ok(())
         });
-        let replace::Replaced { lost_rights, stamp } = match replaced {
+        let replace::Replaced {
+            lost_rights,
+            stamp,
+            flushed,
+        } = match replaced {
             Err(error) if replace::is_changed(&error) => {
                 return Ok(Outcome::Conflict {
                     kept_original: None,
@@ -608,7 +644,14 @@ pub fn publish(
             Some(&mut installed),
             original,
             kept.as_ref(),
+            flushed,
         )?;
+        let unflushed = match flushed {
+            Flushed::Done => None,
+            Flushed::Unknown => Some(Unflushed {
+                replaced: witness::path_fact(&displaced_path(destination))?,
+            }),
+        };
         if let Some(kept) = &kept_original
             && let Err(error) = fsio::sync_parent(kept)
         {
@@ -621,6 +664,7 @@ pub fn publish(
                 sha256,
                 kept_original,
                 lost_rights,
+                unflushed,
             }
         } else {
             Outcome::Conflict { kept_original }

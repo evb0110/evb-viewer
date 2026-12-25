@@ -2338,15 +2338,7 @@ fn a_save_whose_folder_cannot_be_flushed_is_not_done() {
 #[cfg(unix)]
 #[test]
 fn a_share_that_cannot_flush_a_folder_takes_a_save() {
-    for code in [
-        libc::EINVAL,
-        hooks::ENOTSUP,
-        libc::ENOTTY,
-        libc::ENOSYS,
-        libc::EBADF,
-        libc::EACCES,
-        libc::EPERM,
-    ] {
+    for code in [libc::EINVAL, hooks::ENOTSUP, libc::ENOTTY, libc::ENOSYS] {
         let fixture = Fixture::new("no-folder-flush");
         let book = fixture.file("Book.pdf", ORIGINAL);
         let mut doc = fixture.open_from(&book);
@@ -2361,6 +2353,193 @@ fn a_share_that_cannot_flush_a_folder_takes_a_save() {
         assert!(!doc.state().dirty, "{code}");
         assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"], "{code}");
     }
+}
+
+/// A drop box: its folder takes files and lets nobody read its names. The Save reaches the disk another way.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[test]
+fn a_save_into_a_folder_that_cannot_be_read_is_flushed() {
+    use super::fsio::Flushed;
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new("drop-box");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let allow = |mode| {
+        fs::set_permissions(&fixture.files, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o300);
+    // The superuser may read everything.
+    let is_unreadable = fs::File::open(&fixture.files).is_err();
+    let state = doc.state();
+    let saved = doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        ..SaveOptions::default()
+    });
+    let flushed = super::fsio::flush_parent(&book);
+    allow(0o700);
+    assert_saved(&saved.unwrap());
+    assert_eq!(
+        flushed.unwrap(),
+        Flushed::Done,
+        "unreadable: {is_unreadable}"
+    );
+    assert!(!doc.state().dirty);
+    assert_eq!(fixture.beside(), ["Book.pdf"]);
+}
+
+/// Nobody can tell whether the folder reached the disk. The Save counts as done and says nothing, but the
+/// replaced version, the record and the private copy stay until the next Save or start finds the file whole.
+/// Where a power loss undid the Save, the private copy is offered as unsaved work.
+#[cfg(unix)]
+#[test]
+fn a_save_nobody_could_flush_for_certain_keeps_what_a_power_loss_needs() {
+    let edited = concat(&[ORIGINAL, EDIT_A]);
+    let cannot_open = || {
+        hooks::on("folder-open", || {
+            Err(io::Error::from_raw_os_error(libc::EACCES))
+        });
+        hooks::on("unreadable-flush", || {
+            Err(io::Error::from_raw_os_error(libc::EACCES))
+        });
+    };
+    let odd_answer = || {
+        hooks::on("folder-flush", || {
+            Err(io::Error::from_raw_os_error(libc::EBADF))
+        });
+    };
+    for exchange in [true, false] {
+        for (refused, refuse) in [
+            ("open", &cannot_open as &dyn Fn()),
+            ("flush", &odd_answer as &dyn Fn()),
+        ] {
+            for then in ["save", "start", "power loss"] {
+                let case = format!("exchange: {exchange}, {refused}, {then}");
+                let fixture = Fixture::new("flush-unknown");
+                let book = fixture.file("Book.pdf", ORIGINAL);
+                let mut doc = fixture.open_from(&book);
+                append(&mut doc, EDIT_A);
+                if !exchange {
+                    foreign::no_exchange();
+                }
+                refuse();
+                assert_saved(&save(&mut doc));
+                assert!(doc.take_kept_originals().is_empty(), "{case}");
+                let hidden = publication::displaced_path(&book);
+                assert_eq!(fs::read(&hidden).unwrap(), ORIGINAL, "{case}");
+                assert_eq!(fs::read(&book).unwrap(), edited, "{case}");
+                assert_eq!(current_bytes(&doc), edited, "{case}");
+                assert!(
+                    doc.snapshot().needs_publication(),
+                    "{case}: a close keeps it"
+                );
+                match then {
+                    "save" => {
+                        append(&mut doc, EDIT_B);
+                        hooks::clear();
+                        assert_saved(&save(&mut doc));
+                        assert_eq!(
+                            fs::read(&book).unwrap(),
+                            concat(&[ORIGINAL, EDIT_A, EDIT_B]),
+                            "{case}"
+                        );
+                    }
+                    // The folder answers as before, which must not go on for ever.
+                    "start" => {
+                        drop(doc);
+                        doc = fixture.reopen();
+                    }
+                    _ => {
+                        fs::rename(&hidden, &book).unwrap();
+                        drop(doc);
+                        doc = fixture.reopen();
+                        assert!(doc.state().dirty, "{case}");
+                        assert_eq!(current_bytes(&doc), edited, "{case}");
+                    }
+                }
+                hooks::clear();
+                assert!(doc.take_kept_originals().is_empty(), "{case}");
+                assert!(doc.snapshot().pending_publish.is_none(), "{case}");
+                assert_eq!(doc.state().dirty, then == "power loss", "{case}");
+                assert_eq!(fixture.beside(), ["Book.pdf"], "{case}");
+            }
+        }
+    }
+}
+
+/// As above for a Save As: the document goes on under its new name.
+#[cfg(unix)]
+#[test]
+fn a_save_as_nobody_could_flush_for_certain_is_adopted() {
+    let fixture = Fixture::new("flush-unknown-as");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let copy = fixture.files.join("Copy.pdf");
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on("folder-flush", || {
+        Err(io::Error::from_raw_os_error(libc::EBADF))
+    });
+    assert_saved(&save_as(&mut doc, &copy).unwrap());
+    assert_eq!(doc.state().destination, Some(resolved(&copy)));
+    assert!(doc.snapshot().pending_publish.is_some());
+    drop(doc);
+    let mut doc = fixture.reopen();
+    hooks::clear();
+    assert!(!doc.state().dirty);
+    assert!(doc.take_kept_originals().is_empty());
+    assert_eq!(doc.state().destination, Some(resolved(&copy)));
+    assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+}
+
+/// Two Saves wait, each on its own drive, and only one drive is back when the reader discards the document. They
+/// must hear of the version that was kept there, although the other Save is not settled.
+#[test]
+fn a_discard_tells_what_one_drive_kept_while_another_is_away() {
+    let fixture = Fixture::new("two-drives");
+    let (first, second) = (
+        fixture.files.with_file_name("first"),
+        fixture.files.with_file_name("second"),
+    );
+    let away = fixture.files.with_file_name("away");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    for drive in [&first, &second] {
+        fs::create_dir(drive).unwrap();
+        let target = drive.join("Other.pdf");
+        fs::write(&target, EXTERNAL).unwrap();
+        fail_and_leave_hidden();
+        let state = doc.state();
+        let failed = doc.save(SaveOptions {
+            expected: state.current.map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            save_as: Some(&target),
+            save_as_expected: Expected::Version(witness::approval(&target).unwrap().unwrap()),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        assert!(
+            matches!(failed, Err(StoreError::Publication(_))),
+            "{failed:?}"
+        );
+        assert!(doc.take_kept_originals().is_empty());
+        if drive == &first {
+            fs::rename(&first, &away).unwrap();
+        }
+    }
+    fs::rename(&away, &first).unwrap();
+    fs::rename(&second, &away).unwrap();
+    let failed = doc.remove().unwrap_err();
+    assert_eq!(failed.kept.len(), 1, "{failed:?}");
+    let settled = PathBuf::from(resolved(&first.join("Other.pdf")));
+    assert_eq!(failed.kept[0].original, settled);
+    assert_eq!(fs::read(&failed.kept[0].kept).unwrap(), EXTERNAL);
+
+    fs::rename(&away, &second).unwrap();
+    let told = fixture.reopen().take_kept_originals();
+    assert_eq!(told.len(), 1);
+    assert_eq!(fs::read(&told[0].kept).unwrap(), EXTERNAL);
 }
 
 /// The fallback with a journal: while the folder is not flushed, the replaced file and the journal stay.
