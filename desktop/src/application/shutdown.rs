@@ -717,6 +717,15 @@ mod tests {
         system: Duration::from_millis(45),
     };
 
+    /// For an exit that must finish by itself: no clock may end it on a slow machine.
+    const UNHURRIED: Clocks = Clocks {
+        step: Duration::from_secs(60),
+        cleanup: Duration::from_secs(60),
+        force_margin: Duration::from_secs(60),
+        preservation: Duration::from_secs(60),
+        system: Duration::from_secs(60),
+    };
+
     struct Harness {
         owner: Owner,
         requests: mpsc::UnboundedReceiver<Request>,
@@ -726,6 +735,10 @@ mod tests {
     }
 
     fn harness(stop_ok: bool) -> Harness {
+        harness_on(SCALED, stop_ok)
+    }
+
+    fn harness_on(clocks: Clocks, stop_ok: bool) -> Harness {
         let (tx, requests) = mpsc::unbounded();
         let (exit_tx, exits) = std_mpsc::channel();
         let exit_tx = Mutex::new(exit_tx);
@@ -734,7 +747,7 @@ mod tests {
         let stopped = jobs_stopped.clone();
         let swept = sweeps.clone();
         let owner = Owner::new(
-            SCALED,
+            clocks,
             tx,
             move || {
                 stopped.fetch_add(1, Ordering::SeqCst);
@@ -925,7 +938,7 @@ mod tests {
 
     #[test]
     fn end_session_query_write_failure_keeps_block_reason_until_cancel_or_forced_end() {
-        let mut h = harness(true);
+        let mut h = harness_on(UNHURRIED, true);
         let mut end_session = EndSession::default();
         let mut block_reasons = Vec::new();
         let mut destroyed = 0usize;
@@ -963,7 +976,7 @@ mod tests {
             || Some("Saving recovery copy".into()),
             |reason| block_reasons.push(reason.to_owned()),
             || destroyed += 1,
-            || shared.preserve_for_query(Duration::from_secs(1)),
+            || shared.preserve_for_query(UNHURRIED.preservation),
             || unreachable!("non-critical query must not start system shutdown"),
         );
         assert!(
@@ -995,7 +1008,7 @@ mod tests {
             || Some("Saving recovery copy".into()),
             |reason| block_reasons.push(reason.to_owned()),
             || destroyed += 1,
-            || shared.preserve_for_query(Duration::from_secs(1)),
+            || shared.preserve_for_query(UNHURRIED.preservation),
             || unreachable!(),
         );
         assert!(allow, "written preservation must allow log-off");
@@ -1007,7 +1020,7 @@ mod tests {
             || Some("Saving recovery copy".into()),
             |reason| block_reasons.push(reason.to_owned()),
             || destroyed += 1,
-            || shared.preserve_for_query(Duration::from_secs(1)),
+            || shared.preserve_for_query(UNHURRIED.preservation),
             || unreachable!(),
         );
         assert!(!allow);
@@ -1017,14 +1030,14 @@ mod tests {
             || destroyed += 1,
             || {
                 h.owner.system_shutdown();
-                let result = h.owner.shared.wait_preservation_settled(SCALED.system);
+                let result = h.owner.shared.wait_preservation_settled(UNHURRIED.system);
                 assert_eq!(result, Preservation::Failed);
             },
         );
         assert_eq!(destroyed, 3);
         let (exit, finish_quit) = h
             .exits
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(UNHURRIED.system)
             .expect("forced end-session must exit");
         assert_eq!(exit, Exit::Finished { code: 0 });
         assert_eq!(finish_quit, None);
@@ -1034,7 +1047,7 @@ mod tests {
     #[test]
     fn end_session_critical_and_stalled_forced_shutdown_exit_on_their_rules() {
         // Critical query with write failure still allows and exits.
-        let mut critical = harness(true);
+        let mut critical = harness_on(UNHURRIED, true);
         let mut end_session = EndSession::default();
         let mut destroyed = 0usize;
         let responder = thread::spawn(move || {
@@ -1056,14 +1069,14 @@ mod tests {
                 critical
                     .owner
                     .shared
-                    .wait_preservation_settled(Duration::from_secs(1))
+                    .wait_preservation_settled(UNHURRIED.preservation)
             },
         );
         assert!(allow, "critical shutdown cannot be refused");
         assert_eq!(destroyed, 1);
         let (exit, finish_quit) = critical
             .exits
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(UNHURRIED.system)
             .expect("critical shutdown must exit");
         assert_eq!(exit, Exit::Finished { code: 0 });
         assert_eq!(finish_quit, None);
