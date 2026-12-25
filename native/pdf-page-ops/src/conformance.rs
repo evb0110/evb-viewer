@@ -625,23 +625,78 @@ fn dictionary_is_signature(document: &Document, dictionary: &Dictionary) -> bool
 enum LeftSignature {
     /// `/V` names an object that is null or not in the file. By the PDF rules the field is empty.
     Missing,
-    /// `/V` leads in a circle or to something that is no signature. Where the cross-reference table had to be
-    /// rebuilt, a missing object can be a signature that was lost.
+    /// `/V` leads in a circle, to something that is no signature, or to an object that the index lists and
+    /// that could not be read. Where the index had to be rebuilt, a missing object can be a signature that
+    /// was lost.
     Unreadable,
 }
 
 fn left_signature(document: &Document, dictionary: &Dictionary) -> Option<LeftSignature> {
     let value = dictionary.get(b"V").ok()?;
-    if dictionary_is_signature(document, dictionary) || !is_signature_field(document, dictionary) {
+    if matches!(value, Object::Null)
+        || dictionary_is_signature(document, dictionary)
+        || !is_signature_field(document, dictionary)
+    {
         return None;
     }
-    match resolve_reference_with_id(document, value) {
-        Ok(Some((None, Object::Null))) => None,
-        Ok(None | Some((_, Object::Null))) if document.xref_recovery.is_none() => {
-            Some(LeftSignature::Missing)
+    let missing = if document.xref_recovery.is_some() {
+        LeftSignature::Unreadable
+    } else {
+        LeftSignature::Missing
+    };
+    let mut current = value;
+    for _ in 0..PDF_REFERENCE_LIMIT {
+        let Ok(id) = current.as_reference() else {
+            break;
+        };
+        match document.objects.get(&id) {
+            Some(Object::Null) => return Some(missing),
+            Some(object) => current = object,
+            None if crate::structure::is_in_use(document, id) => break,
+            None => return Some(missing),
         }
-        _ => Some(LeftSignature::Unreadable),
     }
+    Some(LeftSignature::Unreadable)
+}
+
+fn left_signatures(document: &Document) -> Vec<LeftSignature> {
+    document
+        .objects
+        .values()
+        .filter_map(|object| left_signature(document, object.as_dict().ok()?))
+        .collect()
+}
+
+/// The indexed reader gives null for a member that its object stream does not hold, although the index lists
+/// it. Only then, which is rare, the whole file is read, which tells the two apart. A file too large for that,
+/// or that cannot be read so, leaves it unknown.
+fn check_missing_signatures<S: ByteSource>(
+    bytes: &S,
+    len: u64,
+    facts: &mut PdfConformanceFacts,
+) -> Result<()> {
+    if !facts.has_missing_signature || facts.has_unreadable_signature {
+        return Ok(());
+    }
+    let mut data = Vec::new();
+    let is_held = usize::try_from(len).is_ok_and(|len| {
+        len <= MAX_ENCODED_PDF_BYTES && {
+            let is_reserved = data.try_reserve_exact(len).is_ok();
+            if is_reserved {
+                data.resize(len, 0);
+            }
+            is_reserved
+        }
+    });
+    if is_held {
+        bytes.read_at(0, &mut data).map_err(io_domain_error)?;
+    }
+    facts.has_unreadable_signature = !is_held
+        || load_pdf_bytes_bounded(&data, None).map_or(true, |document| {
+            document.xref_recovery.is_some()
+                || left_signatures(&document).contains(&LeftSignature::Unreadable)
+        });
+    Ok(())
 }
 
 /// Whether the `/FT` of the field, its own or that of a parent, is `/Sig`.
@@ -1795,11 +1850,7 @@ fn pdf_conformance_facts_with_reader<'d>(
     let _perms = optional_dictionary(document, catalog.get(b"Perms").ok())?;
     let (pdfa_level, pdfa_metadata_reason) =
         read_catalog_pdfa_level(document, catalog, read_stream)?;
-    let left_signatures: Vec<_> = document
-        .objects
-        .values()
-        .filter_map(|object| left_signature(document, object.as_dict().ok()?))
-        .collect();
+    let left_signatures = left_signatures(document);
     Ok(PdfConformanceFacts {
         is_signed: document.objects.values().any(|object| match object {
             Object::Dictionary(dictionary) => dictionary_is_signature(document, dictionary),
@@ -1929,8 +1980,9 @@ pub(crate) fn pdf_conformance_facts_from_source<S: ByteSource>(
     strict: bool,
 ) -> Result<PdfConformanceFacts> {
     if strict {
-        let source = SourcePdf::open_strict_verify(bytes, len)?;
-        return pdf_conformance_facts(&source);
+        let mut facts = pdf_conformance_facts(&SourcePdf::open_strict_verify(bytes, len)?)?;
+        check_missing_signatures(bytes, len, &mut facts)?;
+        return Ok(facts);
     }
     match SourcePdf::open_conformance(bytes, len) {
         Ok(source) => {
@@ -1948,7 +2000,9 @@ pub(crate) fn pdf_conformance_facts_from_source<S: ByteSource>(
                     return pdf_conformance_facts_from_document(&decrypted);
                 }
             }
-            pdf_conformance_facts(&source)
+            let mut facts = pdf_conformance_facts(&source)?;
+            check_missing_signatures(bytes, len, &mut facts)?;
+            Ok(facts)
         }
         Err(error) => {
             if error.downcast_ref::<NativeError>().is_some_and(|native| {
@@ -3041,6 +3095,69 @@ mod tests {
         assert!(!direct_facts.is_signed);
         assert!(!direct_facts.is_tagged);
         assert!(!direct_facts.has_acro_form);
+    }
+
+    /// lopdf leaves out an object it cannot parse, although the index lists it.
+    #[test]
+    fn a_signature_with_damaged_bytes_is_no_empty_field() {
+        let mut document = Document::with_version("1.5");
+        let signature = document.add_object(dictionary! {
+            "Type" => "Sig", "Contents" => Object::string_literal("signature"),
+        });
+        document.add_object(dictionary! {"FT" => "Sig", "V" => Object::Reference(signature)});
+        let pages = document.new_object_id();
+        let page = document.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 9.into(), 9.into()],
+        });
+        document.set_object(
+            pages,
+            dictionary! {"Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1},
+        );
+        let root = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages});
+        document.trailer.set("Root", root);
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        let whole = Document::load_mem(&bytes).unwrap();
+        assert!(
+            pdf_conformance_facts_from_document(&whole)
+                .unwrap()
+                .is_signed
+        );
+
+        let header = format!("{} 0 obj", signature.0);
+        let at = bytes
+            .windows(header.len())
+            .position(|part| part == header.as_bytes())
+            .unwrap()
+            + header.len();
+        let end = at
+            + bytes[at..]
+                .windows(6)
+                .position(|part| part == b"endobj")
+                .unwrap();
+        bytes[at..end].fill(b')');
+        let mut damaged = Document::load_mem(&bytes).unwrap();
+        assert!(damaged.xref_recovery.is_none());
+        assert!(!damaged.objects.contains_key(&signature));
+        let facts = pdf_conformance_facts_from_document(&damaged).unwrap();
+        assert!(!facts.is_signed && facts.has_unreadable_signature && !facts.has_missing_signature);
+        // The reader that needs no whole file refuses it.
+        let len = bytes.len() as u64;
+        assert!(pdf_conformance_facts_from_source(&bytes.as_slice(), len, false).is_err());
+
+        // An index that does not list the object, or lists another generation, makes the field empty.
+        damaged.reference_table.entries.insert(
+            signature.0,
+            lopdf::xref::XrefEntry::Normal {
+                offset: 9,
+                generation: 1,
+            },
+        );
+        let facts = pdf_conformance_facts_from_document(&damaged).unwrap();
+        assert!(!facts.has_unreadable_signature && facts.has_missing_signature);
+        damaged.reference_table.entries.remove(&signature.0);
+        let facts = pdf_conformance_facts_from_document(&damaged).unwrap();
+        assert!(!facts.has_unreadable_signature && facts.has_missing_signature);
     }
 
     #[test]
