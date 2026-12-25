@@ -1,0 +1,23 @@
+desktop/updater/tests/macos_handoff.rs
+  s_dd2d4ad2f18bf9::t_0fc4ae3fe5b745 524-552
+desktop/updater/src/macos/install.rs
+  s_dd2d4ad2f18bf9::t_0fc4ae3fe5b745 17,138,142,155-162,544-545,714-725,810-814,823-825,839,846
+desktop/updater/src/macos/signature.rs
+  s_dd2d4ad2f18bf9::t_0fc4ae3fe5b745 355-379,484-489
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "823eda7a290a5bb4181f003d6f636c040171c5be",
+  "prompts": {},
+  "sessions": {
+    "s_dd2d4ad2f18bf9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "066dddaf-f30f-4676-9d95-1c0749c2ce76",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
