@@ -421,6 +421,11 @@ impl Field {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn paragraph_line_height(&self) -> f32 {
+        self.line_height
+    }
+
     pub(crate) fn layout_width(&self) -> f32 {
         self.width
     }

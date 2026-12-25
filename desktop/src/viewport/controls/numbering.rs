@@ -17,8 +17,8 @@ use crate::{
         theme::{KeyboardControl, Theme},
     },
     ui::{
-        self, NumberCommitted, NumberField, NumberFieldConfig, SegmentOption, Select,
-        SelectChanged, SelectOption,
+        self, NumberChanged, NumberCommitted, NumberField, NumberFieldConfig, SegmentOption,
+        Select, SelectChanged, SelectOption,
     },
 };
 use gpui::{
@@ -53,6 +53,22 @@ struct Typed {
     range: Option<String>,
 }
 
+/// The number the user reads on one page. It holds for the whole numbering, so the start number
+/// and what any other page is printed as follow from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PrintedAs {
+    page: u32,
+    number: u32,
+}
+
+impl PrintedAs {
+    /// The number of `page`, below 1 when the numbering cannot reach back that far.
+    fn on(self, page: u32) -> i64 {
+        let number = i64::from(self.number) + i64::from(page) - i64::from(self.page);
+        number.min(i64::from(u32::MAX))
+    }
+}
+
 /// Inline Number Pages state owned by the Pages sidebar (`Sidebar.numbering`).
 pub(in crate::viewport) struct SidebarNumbering {
     typed: Option<Typed>,
@@ -63,6 +79,9 @@ pub(in crate::viewport) struct SidebarNumbering {
     style_locale_marker: String,
     prefix: Entity<Field>,
     start: Entity<NumberField>,
+    /// The box for the number on the page on screen, and what was typed there.
+    printed: Entity<NumberField>,
+    printed_as: Option<PrintedAs>,
     /// The Opening Page box of the same section, and the page and page count it last showed.
     opening: Entity<NumberField>,
     opening_shown: (u32, u32),
@@ -146,7 +165,22 @@ impl SidebarNumbering {
         let start = NumberField::new(pages(u32::MAX), Some(1.), start_label, cx);
         let opening_label = text(cx, "pageNumbering.openingPage");
         let opening = NumberField::new(pages(1), Some(1.), opening_label, cx);
-        let start_sub = cx.observe(&start, |_, _, cx| cx.notify());
+        // Both boxes set the same number: typing in one lets go of the other.
+        let start_sub = cx.subscribe(&start, |viewer, _, _: &NumberChanged, cx| {
+            viewer.set_printed_as(None, cx);
+        });
+        let printed_label = text(cx, "pageNumbering.printedAs");
+        let printed = NumberField::new(pages(u32::MAX).allow_empty(true), None, printed_label, cx);
+        let printed_sub = cx.subscribe(&printed, |viewer, _, event: &NumberChanged, cx| {
+            let page = viewer.page as u32;
+            viewer.set_printed_as(
+                event.0.map(|number| PrintedAs {
+                    page,
+                    number: number as u32,
+                }),
+                cx,
+            );
+        });
         // Typing commits on Enter or on leaving the box, a held button on release: one Undo step.
         let opening_sub = cx.subscribe(&opening, |viewer, _, event: &NumberCommitted, cx| {
             if let Some(page) = event.0 {
@@ -164,9 +198,18 @@ impl SidebarNumbering {
             style_locale_marker,
             prefix,
             start,
+            printed,
+            printed_as: None,
             opening,
             opening_shown: (1, 1),
-            _subscriptions: vec![range_sub, prefix_sub, style_sub, start_sub, opening_sub],
+            _subscriptions: vec![
+                range_sub,
+                prefix_sub,
+                style_sub,
+                start_sub,
+                printed_sub,
+                opening_sub,
+            ],
         }
     }
 
@@ -228,7 +271,10 @@ struct Numbering {
     selection: Option<(u32, u32)>,
     range: String,
     style: usize,
-    start: String,
+    /// The first page's number. Outside the style's range when `printed_as` asks for what the
+    /// numbering cannot give.
+    start: i64,
+    printed_as: Option<PrintedAs>,
     total: u32,
     labels: Vec<LabelRange>,
 }
@@ -243,13 +289,34 @@ impl Numbering {
         }
     }
 
+    /// The target when it can be numbered.
+    fn ready(&self) -> Option<(u32, u32)> {
+        self.target().filter(|_| !self.refused())
+    }
+
+    /// A start that follows from `printed_as` is exact: another one would print another number.
+    fn refused(&self) -> bool {
+        self.printed_as.is_some() && self.admitted_start() as i64 != self.start
+    }
+
+    fn admitted_start(&self) -> u64 {
+        metadata::admit_start_number(STYLES[self.style].0, self.start.max(1) as u64)
+    }
+
+    fn numbers(&self, page: u32) -> bool {
+        STYLES[self.style].0.is_some()
+            && self
+                .target()
+                .is_some_and(|(first, last)| (first..=last).contains(&page))
+    }
+
     fn replacement(&self, prefix: &str) -> LabelRange {
         let style = STYLES[self.style].0;
         LabelRange {
             start_page: 1,
             style: style.map(str::to_owned),
             prefix: prefix.to_owned(),
-            start_number: metadata::admit_start_number(style, self.start.parse().unwrap_or(1)),
+            start_number: self.admitted_start(),
         }
     }
 
@@ -277,6 +344,24 @@ impl Numbering {
                 })
                 .to_owned();
         };
+        if let Some(printed) = self.printed_as.filter(|_| self.refused()) {
+            let message = if self.start < 1 {
+                // Page 1 of the numbering is the earliest page the range can start at.
+                let earliest = i64::from(first) + 1 - self.start;
+                strings
+                    .text("pageNumbering.startsTooEarly")
+                    .replace("{first}", &earliest.to_string())
+            } else {
+                let max = metadata::max_start_number(STYLES[self.style].0);
+                strings
+                    .text("pageNumbering.startsTooHigh")
+                    .replace("{start}", &self.start.to_string())
+                    .replace("{max}", &max.to_string())
+            };
+            return message
+                .replace("{page}", &printed.page.to_string())
+                .replace("{number}", &printed.number.to_string());
+        }
         let range = format_range((first, last));
         let target = match self.scope {
             Scope::All => strings
@@ -295,7 +380,15 @@ impl Numbering {
                 PageLabels::from_ranges(&labels, self.total as usize).label(first as usize)
             })
             .unwrap_or_else(|| first.to_string());
-        format!("{target} {first} → {preview}")
+        let summary = format!("{target} {first} → {preview}");
+        let admitted = self.admitted_start();
+        if STYLES[self.style].0.is_none() || admitted as i64 == self.start {
+            return summary;
+        }
+        let adjusted = strings
+            .text("pageNumbering.startAdjusted")
+            .replace("{value}", &admitted.to_string());
+        format!("{summary}. {adjusted}")
     }
 }
 
@@ -378,15 +471,24 @@ impl Viewer {
         let labels = doc.edits.as_ref()?.metadata().labels.clone()?;
         let total = doc.pages.len() as u32;
         let selected = &self.rail.selection.pages;
-        Some(Numbering {
+        let mut numbering = Numbering {
             scope: state.scope(selected),
             selection: contiguous_selection(selected),
             range: state.range.read(cx).text().to_owned(),
             style: state.style,
-            start: state.start.read(cx).value().unwrap_or(1.).to_string(),
+            start: state.start.read(cx).value().unwrap_or(1.) as i64,
+            printed_as: None,
             total,
             labels,
-        })
+        };
+        // A number typed for a page outside the range waits until the range takes that page in.
+        numbering.printed_as = state
+            .printed_as
+            .filter(|printed| numbering.numbers(printed.page));
+        if let (Some(printed), Some((first, _))) = (numbering.printed_as, numbering.target()) {
+            numbering.start = printed.on(first);
+        }
+        Some(numbering)
     }
 
     fn apply_label_range(
@@ -439,7 +541,7 @@ impl Viewer {
         let Some(numbering) = self.numbering_snapshot(state, cx) else {
             return;
         };
-        let Some((first, last)) = numbering.target() else {
+        let Some((first, last)) = numbering.ready() else {
             return;
         };
         let Some(replacement) = state
@@ -507,6 +609,45 @@ impl Viewer {
         self.keep_numbering_target(scope, Some(text), pages);
     }
 
+    fn set_printed_as(&mut self, printed: Option<PrintedAs>, cx: &mut Context<Self>) {
+        if let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut()) {
+            state.printed_as = printed;
+            cx.notify();
+        }
+    }
+
+    /// Shows the start number that follows from the number typed for a page, and what the page
+    /// now on screen is printed as.
+    fn sync_printed_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.tab.sidebar.as_ref().and_then(|s| s.numbering.as_ref()) else {
+            return;
+        };
+        let Some(numbering) = self.numbering_snapshot(state, cx) else {
+            return;
+        };
+        let page = self.page as u32;
+        let printed = numbering
+            .printed_as
+            .filter(|_| numbering.numbers(page))
+            .map(|printed| printed.on(page))
+            .filter(|&number| number >= 1);
+        let start = numbering
+            .printed_as
+            .map(|_| numbering.start)
+            .filter(|&number| number >= 1);
+        let mut show = |field: &Entity<NumberField>, value: Option<f64>| {
+            if field.read(cx).value() != value {
+                field.update(cx, |field, cx| {
+                    field.set_value(value, Some(&mut *window), cx)
+                });
+            }
+        };
+        show(&state.printed, printed.map(|number| number as f64));
+        if let Some(start) = start {
+            show(&state.start, Some(start as f64));
+        }
+    }
+
     fn choose_numbering_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         let selected = &self.rail.selection.pages;
         if let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut()) {
@@ -528,6 +669,7 @@ impl Viewer {
         self.rested = false;
         if let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut()) {
             state.typed = None;
+            state.printed_as = None;
         }
         cx.notify();
     }
@@ -559,6 +701,10 @@ impl Viewer {
                 .map_or(1, |zero_based| zero_based + 1);
             let next = (opening, (document.pages.len() as u32).max(1));
             if state.opening_shown != next {
+                // Other pages, other numbers.
+                if state.opening_shown.1 != next.1 {
+                    state.printed_as = None;
+                }
                 state.opening_shown = next;
                 state.opening.update(cx, |field, cx| {
                     let pages = NumberFieldConfig::range(1., f64::from(next.1), 1.);
@@ -573,6 +719,7 @@ impl Viewer {
                 .range
                 .update(cx, |field, cx| field.set_text(&shown, window, cx));
         }
+        self.sync_printed_as(window, cx);
     }
 
     pub(in crate::viewport) fn render_sidebar_numbering(
@@ -595,7 +742,7 @@ impl Viewer {
         let primary_fg = gpui::rgba(crate::ui::contrast::palette(active.dark).primary_fg);
         let total = numbering.total;
         let selected_empty = self.rail.selection.pages.is_empty();
-        let target_valid = numbering.target().is_some();
+        let target_valid = numbering.ready().is_some();
         let prefix_only = STYLES[state.style].0.is_none();
         let summary = numbering.summary(state.prefix.read(cx).text(), selected_empty, cx);
 
@@ -656,6 +803,19 @@ impl Viewer {
             cx,
         )
         .compact();
+
+        let printed_label = text(cx, "pageNumbering.printedAs");
+        let printed_field = ui::number_field(
+            &state.printed,
+            "sidebar-numbering-printed",
+            printed_label.clone(),
+            text(cx, "common.decrement"),
+            text(cx, "common.increment"),
+            cx,
+        )
+        .compact()
+        .invalid(numbering.refused())
+        .disabled(!numbering.numbers(self.page as u32));
 
         let start_label = text(cx, "pageNumbering.startAt");
         let start_field = ui::number_field(
@@ -784,6 +944,7 @@ impl Viewer {
                 .child(field_group(range_label, range_field.into_any_element()))
                 .child(field_group(style_label, style_control.into_any_element()))
                 .child(field_group(prefix_label, prefix_field.into_any_element()))
+                .child(field_group(printed_label, printed_field.into_any_element()))
                 .child(field_group(start_label, start_field.into_any_element()))
                 .into_any_element(),
             footer,
@@ -886,6 +1047,216 @@ mod tests {
         assert_eq!(labels(cx), numbered);
         assert_eq!(target(cx), (Some((1, 8)), String::new()));
         assert!(cx.update(|_, cx| view.read(cx).rail.selection.pages.is_empty()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The reader sees 57 on page 5 and types that; the first page's number follows.
+    #[gpui::test]
+    fn the_number_seen_on_the_page_on_screen_sets_the_start_number(cx: &mut gpui::TestAppContext) {
+        use crate::shell::commands::{Action, Origin};
+        use gpui::{EntityInputHandler, VisualTestContext};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("printed-as", cx);
+        let show_page = |number: usize, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.position_page(number);
+                    cx.notify();
+                });
+            });
+        };
+        let settle = |cx: &mut VisualTestContext| {
+            for _ in 0..2 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    let _ = window.draw(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.pages()[0];
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![page; 12];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut meta = edits.metadata().clone();
+                meta.labels = Some(metadata::normalize(&[], 12));
+                edits.set_metadata(meta).unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.run_action(Action::NumberPages, Origin::Toolbar, window, cx);
+            });
+        });
+        settle(cx);
+        show_page(5, cx);
+        settle(cx);
+        let state = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let sidebar = view.read(cx).tab.sidebar.as_ref().unwrap();
+                let state = sidebar.numbering.as_ref().unwrap();
+                (
+                    state.range.clone(),
+                    state.printed.clone(),
+                    state.start.clone(),
+                )
+            })
+        };
+        let (range, printed, start) = state(cx);
+        let type_number = |field: &Entity<NumberField>, value: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let field = field.read(cx).field().clone();
+                field.update(cx, |field, cx| {
+                    field.select_all_text(window, cx);
+                    field.replace_text_in_range(None, value, window, cx);
+                });
+            });
+            settle(cx);
+        };
+        let shown = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| (printed.read(cx).value(), start.read(cx).value()))
+        };
+        let label = |page: usize, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).document.as_ref().unwrap().labels.label(page))
+        };
+        let apply = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.apply_sidebar_numbering(cx)));
+            settle(cx);
+        };
+        assert_eq!(cx.read(|cx| view.read(cx).page), 5);
+
+        type_number(&printed, "57", cx);
+        assert_eq!(shown(cx), (Some(57.), Some(53.)));
+        // Another page on screen shows the number it gets.
+        show_page(6, cx);
+        settle(cx);
+        assert_eq!(shown(cx), (Some(58.), Some(53.)));
+        // The start number follows the range; page 5 stays 57.
+        cx.update(|window, cx| {
+            range.update(cx, |field, cx| {
+                field.replace_text_in_range(None, "3-12", window, cx);
+            });
+        });
+        settle(cx);
+        assert_eq!(shown(cx).1, Some(55.));
+        apply(cx);
+        assert_eq!(label(5, cx).as_deref(), Some("57"));
+        assert_eq!(label(3, cx).as_deref(), Some("55"));
+
+        // Page 5 cannot be 2 when numbering starts at page 3, so nothing is written.
+        show_page(5, cx);
+        settle(cx);
+        type_number(&printed, "2", cx);
+        let summary = cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let state = viewer.tab.sidebar.as_ref().unwrap().numbering.as_ref();
+            let numbering = viewer.numbering_snapshot(state.unwrap(), cx).unwrap();
+            numbering.summary("", false, cx)
+        });
+        assert!(summary.contains("starts at page 4"), "{summary}");
+        apply(cx);
+        assert_eq!(label(5, cx).as_deref(), Some("57"));
+
+        // Start At takes over.
+        type_number(&start, "10", cx);
+        assert_eq!(shown(cx), (None, Some(10.)));
+        apply(cx);
+        assert_eq!(label(3, cx).as_deref(), Some("10"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Letters start at 104 at most and Roman numbers at 3999. A number that needs a higher start
+    /// is refused, never printed as another one.
+    #[gpui::test]
+    fn a_number_the_style_cannot_start_from_is_refused(cx: &mut gpui::TestAppContext) {
+        use crate::shell::commands::{Action, Origin};
+        use gpui::{EntityInputHandler, VisualTestContext};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("printed-limit", cx);
+        let settle = |cx: &mut VisualTestContext| {
+            for _ in 0..2 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    let _ = window.draw(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.pages()[0];
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![page; 12];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut meta = edits.metadata().clone();
+                meta.labels = Some(metadata::normalize(&[], 12));
+                edits.set_metadata(meta).unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.run_action(Action::NumberPages, Origin::Toolbar, window, cx);
+            });
+        });
+        settle(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.position_page(5);
+                cx.notify();
+            });
+        });
+        settle(cx);
+        let (printed, start) = cx.update(|_, cx| {
+            let sidebar = view.read(cx).tab.sidebar.as_ref().unwrap();
+            let state = sidebar.numbering.as_ref().unwrap();
+            (state.printed.clone(), state.start.clone())
+        });
+        // Types the number in the style and applies: what the form says, and pages 1 and 5 after.
+        let number =
+            |style: &str, field: &Entity<NumberField>, value: &str, cx: &mut VisualTestContext| {
+                let style = STYLES
+                    .iter()
+                    .position(|(name, _)| *name == Some(style))
+                    .unwrap();
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, _| {
+                        let sidebar = viewer.tab.sidebar.as_mut().unwrap();
+                        sidebar.numbering.as_mut().unwrap().style = style;
+                    });
+                    let field = field.read(cx).field().clone();
+                    field.update(cx, |field, cx| {
+                        field.select_all_text(window, cx);
+                        field.replace_text_in_range(None, value, window, cx);
+                    });
+                });
+                settle(cx);
+                let said = cx.update(|_, cx| {
+                    let viewer = view.read(cx);
+                    let state = viewer.tab.sidebar.as_ref().unwrap().numbering.as_ref();
+                    let numbering = viewer.numbering_snapshot(state.unwrap(), cx).unwrap();
+                    numbering.summary("", true, cx)
+                });
+                cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.apply_sidebar_numbering(cx)));
+                settle(cx);
+                let labels = cx.update(|_, cx| {
+                    let labels = &view.read(cx).document.as_ref().unwrap().labels;
+                    [1, 5].map(|page| labels.label(page).unwrap_or_else(|| page.to_string()))
+                });
+                (said, labels)
+            };
+
+        let (said, labels) = number("a", &printed, "110", cx);
+        assert_eq!(labels, ["1", "5"], "{said}");
+        assert!(said.contains("cannot be printed as 110"), "{said}");
+        assert!(said.contains("104"), "{said}");
+        let (said, labels) = number("R", &printed, "4004", cx);
+        assert_eq!(labels, ["1", "5"], "{said}");
+        assert!(said.contains("3999"), "{said}");
+
+        // The highest number that fits is printed as typed.
+        let (said, labels) = number("a", &printed, "108", cx);
+        assert_eq!(labels, ["zzzz", "ddddd"], "{said}");
+
+        // A typed start is brought into the range as in Stable, and the form says so.
+        let (said, labels) = number("a", &start, "106", cx);
+        assert_eq!(labels, ["zzzz", "ddddd"], "{said}");
+        assert!(said.contains("Start adjusted to 104"), "{said}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

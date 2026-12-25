@@ -212,6 +212,7 @@ impl Slot {
                 directory: None,
                 requires_save_as: false,
                 working: None,
+                version: self.fact.clone(),
             };
         };
         let state = document.state();
@@ -225,6 +226,7 @@ impl Slot {
             directory: Some(state.id),
             requires_save_as: !published_destination || state.protected_original.is_some(),
             working,
+            version: state.baseline,
         }
     }
 
@@ -621,6 +623,8 @@ pub(crate) struct DocumentProjection {
     pub directory: Option<String>,
     pub requires_save_as: bool,
     pub working: Option<store::lease::ReadLease>,
+    /// The version of the destination's file these edits were made on.
+    pub(crate) version: Option<String>,
 }
 
 #[derive(Clone)]

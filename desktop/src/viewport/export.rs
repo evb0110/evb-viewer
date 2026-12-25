@@ -5,7 +5,7 @@ use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::Error,
-    jobs::Stop,
+    jobs::{Stop, eta::Estimate},
     ocr::{registry, session::fill},
     output::{
         self,
@@ -27,6 +27,8 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
+
+pub(super) mod annotations;
 
 static EXPORT_OUTCOME_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -52,6 +54,7 @@ const DJVU_BANNER_NARROW_WIDTH: f32 = 340.0;
 #[derive(Default)]
 pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
+    estimate: Estimate,
     /// The outcome line, whether it warns, the dialog Retry reopens, and its reveal path.
     pub(super) outcome: Option<ExportOutcome>,
     /// Outcome of the most recent completed export run, for agent waiters.
@@ -66,15 +69,31 @@ pub(super) struct Export {
 
 enum Running {
     Docx(Stop),
+    /// Copying or saving the listed annotations. The total is zero when no page has to be read.
+    Annotations(Stop),
     Engine(Stop, output::Format),
     PreparingPrint(Stop),
     SystemPrint(Option<Stop>),
 }
 
 impl Running {
+    /// The pages of the present step, and its name when the export has several.
+    fn counts(&self, done: u32, total: u32) -> (u32, u32, Option<&'static str>) {
+        if !matches!(self, Self::Engine(_, output::Format::MultipageTiff)) {
+            return (done, total, None);
+        }
+        let pages = total / 2;
+        if done > pages {
+            (done - pages, pages, Some("export.combiningTiff"))
+        } else {
+            (done, pages, Some("export.renderingTiff"))
+        }
+    }
+
     fn stop(&self) {
         match self {
             Self::Docx(stop)
+            | Self::Annotations(stop)
             | Self::Engine(stop, _)
             | Self::PreparingPrint(stop)
             | Self::SystemPrint(Some(stop)) => stop.stop(),
@@ -97,10 +116,15 @@ async fn report_progress(
     mut rx: futures::channel::mpsc::UnboundedReceiver<(u32, u32)>,
 ) {
     use futures::StreamExt;
+    let _ = viewer.update(&mut cx, |viewer, _| {
+        viewer.export.estimate = Default::default()
+    });
     while let Some((done, total)) = rx.next().await {
         let _ = viewer.update(&mut cx, |viewer, cx| {
-            if let Some((_, d, t)) = &mut viewer.export.running {
+            if let Some((running, d, t)) = &mut viewer.export.running {
                 (*d, *t) = (done, total);
+                let (done, total, _) = running.counts(done, total);
+                viewer.export.estimate.observe(done, total);
                 cx.notify();
             }
         });
@@ -356,6 +380,7 @@ impl Viewer {
             cancel.stop();
             let event = match cancel {
                 Running::Docx(_) => "docx-cancel-requested",
+                Running::Annotations(_) => "annotations-cancel-requested",
                 Running::Engine(..) => "output-cancel-requested",
                 Running::PreparingPrint(_) | Running::SystemPrint(Some(_)) => {
                     "print-cancel-requested"
@@ -419,27 +444,19 @@ impl Viewer {
             return None;
         }
         if let Some((active, done, total)) = &self.export.running {
-            let (done, total, phase) =
-                if matches!(active, Running::Engine(_, output::Format::MultipageTiff)) {
-                    let pages = total / 2;
-                    if *done > pages {
-                        (*done - pages, pages, Some("export.combiningTiff"))
-                    } else {
-                        (*done, pages, Some("export.renderingTiff"))
-                    }
-                } else {
-                    (*done, *total, None)
-                };
+            let (done, total, phase) = active.counts(*done, *total);
             let label = strings.text(phase.unwrap_or(match active {
                 Running::Docx(_) => "toolbar.exportDocx",
+                Running::Annotations(_) => "annotations.annotations",
                 Running::Engine(_, format) => format.status(),
                 Running::PreparingPrint(_) => "print.preparing",
                 Running::SystemPrint(_) => "print.waitingForSystem",
             }));
-            let line = if matches!(active, Running::SystemPrint(_)) {
+            let line = if matches!(active, Running::SystemPrint(_)) || total == 0 {
                 label.to_owned()
             } else {
-                format!("{label} · {done}/{total}")
+                let estimate = &self.export.estimate;
+                estimate.after(format!("{label} · {done}/{total}"), strings)
             };
             let mut item = ToastItem::new(format!("export-{tab_id}"), ToastTone::Info, line)
                 .lifetime(ToastLifetime::Persistent)
@@ -877,7 +894,8 @@ impl Viewer {
         let scale = active.scale();
         let title = active.strings.text("djvu.overlayConverting").to_owned();
         let cancel = active.strings.text("common.cancel").to_owned();
-        let count = format!("{done}/{total}");
+        let estimate = &self.export.estimate;
+        let count = estimate.after(format!("{done}/{total}"), &active.strings);
         let fill = ((*done as f32) / ((*total).max(1) as f32)).clamp(0.0, 1.0);
         let viewer = cx.entity().downgrade();
         Some(
