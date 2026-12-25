@@ -1,0 +1,9 @@
+scripts/release/roundtrip/roundtrip.ts
+  ai_agent 45-52,108,115,162
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "690f1ddfff76ccff065383d6cbfb5595db4573f5",
+  "prompts": {}
+}
