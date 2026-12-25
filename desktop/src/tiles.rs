@@ -4213,12 +4213,12 @@ mod tests {
                 Some(fail_p4.clone())
             );
             assert_eq!(
-                tiles.next_rail_request(31 + attempt * 2, &ledger),
-                Some(fail_p5.clone())
-            );
-            assert_eq!(
                 tiles.delivered(30 + attempt * 2, false, &mut ledger),
                 Delivery::Stale
+            );
+            assert_eq!(
+                tiles.next_rail_request(31 + attempt * 2, &ledger),
+                Some(fail_p5.clone())
             );
             assert_eq!(
                 tiles.delivered(31 + attempt * 2, false, &mut ledger),
