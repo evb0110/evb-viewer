@@ -1,0 +1,29 @@
+scripts/ci/classify-changed-areas.mjs
+  s_eb308f48f68db5::t_8b10f1a6bba618 936,973-977
+.github/workflows/ci.yml
+  s_eb308f48f68db5::t_8b10f1a6bba618 875,880-884,999,1089-1090,1336-1347,1402-1497,2666,2763
+tests/unit/scripts/changedAreaClassifier.test.ts
+  s_eb308f48f68db5::t_8b10f1a6bba618 1313-1315,1394,1399,1786-1789,1893,2089,2745
+native/evb-engine/tests/ocr.rs
+  s_eb308f48f68db5::t_8b10f1a6bba618 160-167
+scripts/ci/lanes.ts
+  s_eb308f48f68db5::t_8b10f1a6bba618 252-260,802
+native/pdf-page-ops/tests/compat_suite/ws09d_precision.rs
+  s_eb308f48f68db5::t_8b10f1a6bba618 160-164
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "f8f6ac6649d19440a359b259d803998fee31c858",
+  "prompts": {},
+  "sessions": {
+    "s_eb308f48f68db5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b3850051-ad57-4612-bb2d-ed0d120bbf61",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
