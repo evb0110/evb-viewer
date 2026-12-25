@@ -9,6 +9,11 @@ use gpui::AppContext;
 mod ahead;
 mod pictures;
 
+/// Sets the session's profile folder. Without one, new whiteboards go to a shared temporary folder.
+pub(in crate::workspace) fn use_profile(root: Option<PathBuf>, cx: &mut App) {
+    cx.global_mut::<Session>().profile = root;
+}
+
 pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
     crate::field::install(cx);
     cx.set_global(Settings::load(None));

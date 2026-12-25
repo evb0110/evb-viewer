@@ -125,6 +125,26 @@ fn cancelled() -> Error {
     Error::new("cancelled", "Annotation read cancelled")
 }
 
+/// What the read of a whole document gives its history: the annotations, how complete the read is
+/// and the labels, bookmarks and opening page.
+pub(crate) type Inventoried = (Vec<Entity>, AnnotationInventory, Metadata);
+
+/// What `read_inventory` finds in a blank document of `pages` pages.
+pub(crate) fn blank_inventory(pages: usize) -> Inventoried {
+    let catalog = json!({"pageLabels": [], "bookmarks": []});
+    (
+        Vec::new(),
+        AnnotationInventory {
+            complete: true,
+            omissions: Vec::new(),
+            scanned_page_count: pages,
+            total_page_count: pages,
+            total_records: 0,
+        },
+        Metadata::from_catalog(&catalog, pages as u32),
+    )
+}
+
 /// Read the catalog and one complete annotation stream in the same cancellable task. The parser resolves duplicate names and
 /// replies across all pages.
 pub(crate) fn read_inventory(
@@ -133,7 +153,7 @@ pub(crate) fn read_inventory(
     owner: jobs::OwnerId,
     stop: &Stop,
     max_records: usize,
-) -> Result<(Vec<Entity>, AnnotationInventory, Metadata), Error> {
+) -> Result<Inventoried, Error> {
     let run = |job| {
         if stop.stopped() {
             return Err(cancelled());

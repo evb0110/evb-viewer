@@ -436,7 +436,7 @@ impl Rig {
     }
 
     fn whiteboard(&mut self, start: impl FnOnce(&mut Self)) {
-        let folder = std::env::temp_dir().join(crate::whiteboard::WHITEBOARD_DIRECTORY_NAME);
+        let folder = self.root.join(crate::whiteboard::WHITEBOARD_DIRECTORY_NAME);
         let files = || {
             std::fs::read_dir(&folder)
                 .into_iter()
@@ -445,7 +445,13 @@ impl Rig {
                 .collect::<HashSet<_>>()
         };
         let old = files();
+        // Only for this: with a profile, the Start page would show recent files.
+        let root = self.root.clone();
+        self.view
+            .update(|_, cx| session::tests::use_profile(Some(root), cx));
         start(self);
+        self.view
+            .update(|_, cx| session::tests::use_profile(None, cx));
         // Opening it waits for the background executor, so the reader can be put in place now.
         let readers = self.view.read(|cx| cx.global::<Session>().readers.clone());
         let made: Vec<_> = files().difference(&old).cloned().collect();
@@ -455,9 +461,6 @@ impl Rig {
             .collect();
         assert!(!opened.is_empty(), "no whiteboard was made");
         self.view.run_until_parked();
-        for path in made {
-            let _ = std::fs::remove_file(path);
-        }
     }
 }
 
