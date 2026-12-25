@@ -1,0 +1,57 @@
+desktop/src/shell/picker.rs
+  s_451c95bed59f39::t_4c59f44e01a9ed 104-106
+desktop/ARCHITECTURE.md
+  s_451c95bed59f39::t_4c59f44e01a9ed 78
+packages/i18n-app/messages/fr.ts
+  s_451c95bed59f39::t_4c59f44e01a9ed 2632
+packages/i18n-app/messages/es.ts
+  s_451c95bed59f39::t_4c59f44e01a9ed 2600
+packages/i18n-app/messages/en.ts
+  s_451c95bed59f39::t_4c59f44e01a9ed 2566
+packages/i18n-app/messages/it.ts
+  s_451c95bed59f39::t_4c59f44e01a9ed 2612
+desktop/src/viewport/figures.rs
+  s_451c95bed59f39::t_4c59f44e01a9ed 801
+packages/i18n-app/messages/nl.ts
+  s_451c95bed59f39::t_4c59f44e01a9ed 2615
+packages/i18n-app/messages/de.ts
+  s_451c95bed59f39::t_4c59f44e01a9ed 2649
+packages/i18n-app/messages/ru.ts
+  s_451c95bed59f39::t_4c59f44e01a9ed 2661
+desktop/Cargo.lock
+  ai_agent 1698
+desktop/src/pilot_edit/tests.rs
+  s_451c95bed59f39::t_4c59f44e01a9ed 1290-1310
+desktop/src/pilot_edit.rs
+  s_451c95bed59f39::t_4c59f44e01a9ed 1940-1944,1946-1947,3323,3338-3339,3352-3355,3386-3396,3428,3435,3442,3449,3471
+packages/i18n-app/messages/ptBr.ts
+  s_451c95bed59f39::t_4c59f44e01a9ed 2615
+desktop/src/svg.rs
+  s_451c95bed59f39::t_4c59f44e01a9ed 1-295
+desktop/src/main.rs
+  s_451c95bed59f39::t_4c59f44e01a9ed 29,80,149-150
+desktop/src/task_manager/sys.rs
+  s_451c95bed59f39::t_4c59f44e01a9ed 69-73
+desktop/tests/draw_svg.rs
+  s_451c95bed59f39::t_4c59f44e01a9ed 1-39
+packages/i18n-app/messages/pt.ts
+  s_451c95bed59f39::t_4c59f44e01a9ed 2620
+desktop/Cargo.toml
+  s_451c95bed59f39::t_4c59f44e01a9ed 54-55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "d25651006afb7595a5dcb058e4de3280185aa5df",
+  "prompts": {},
+  "sessions": {
+    "s_451c95bed59f39": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4e8e8bc1-d415-420b-9090-f54545fab618",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
