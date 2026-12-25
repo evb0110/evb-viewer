@@ -4,6 +4,7 @@
 use super::{PageLabels, Segment};
 use crate::history::metadata::{self, LabelRange};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 
 const MAX_DIFF_SAMPLES: usize = 50;
 /// `PAGE_LABEL_SMALL_COMPATIBILITY_MAX_PAGES`.
@@ -54,10 +55,8 @@ fn range(start_page: u32, style: Option<&str>, prefix: &str, start_number: u64) 
 
 /// The range numbering `page` in normalized `ranges`.
 fn range_for(ranges: &[LabelRange], page: u32) -> LabelRange {
-    ranges
-        .iter()
-        .rev()
-        .find(|r| r.start_page <= page)
+    ranges[..ranges.partition_point(|r| r.start_page <= page)]
+        .last()
         .cloned()
         .unwrap_or_else(|| range(1, Some("D"), "", 1))
 }
@@ -171,34 +170,44 @@ fn replace_many(
     next
 }
 
-/// `applySparsePageLabelUpdates`: a page whose text an update changes becomes a one-page literal.
+/// `applySparsePageLabelUpdates`: a page whose text an update changes becomes a one-page literal,
+/// and the page after it keeps its numbering.
 fn sparse(
     total: u32,
     ranges: &[LabelRange],
     updates: impl IntoIterator<Item = (f64, String)>,
 ) -> Vec<LabelRange> {
     let current = metadata::normalize(ranges, total);
-    let mut literals: Vec<(u32, String)> = Vec::new();
+    let mut literals = BTreeMap::new();
     for (page, label) in updates {
         let page = page.trunc();
         if !page.is_finite() || page < 1.0 || page > f64::from(total) {
             continue;
         }
         let page = page as u32;
-        let known = literals.iter().position(|(p, _)| *p == page);
-        let owner = range_for(&current, page);
-        if known.is_some() || !segment(&owner).matches(page as usize, &label, false) {
-            match known {
-                Some(index) => literals[index].1 = label,
-                None => literals.push((page, label)),
-            }
+        if literals.contains_key(&page)
+            || !segment(&range_for(&current, page)).matches(page as usize, &label, false)
+        {
+            literals.insert(page, label);
         }
     }
-    let edits: Vec<_> = literals
-        .into_iter()
-        .map(|(page, label)| (page, page, range(page, None, &label, 1)))
+    // All pages at once: a replacement for each one would copy every range every time.
+    let kept = |page: u32| !literals.contains_key(&page);
+    let mut next: Vec<_> = current
+        .iter()
+        .filter(|range| kept(range.start_page))
+        .cloned()
         .collect();
-    replace_many(total, &current, &edits)
+    for (&page, label) in &literals {
+        next.push(range(page, None, label, 1));
+        if page < total && kept(page + 1) {
+            next.push(metadata::continued(
+                &range_for(&current, page + 1),
+                page + 1,
+            ));
+        }
+    }
+    metadata::normalize(&next, total)
 }
 
 /// `inferCandidates`: the literal, then decimal, roman and alphabetic readings of a label.
@@ -765,6 +774,76 @@ mod tests {
             labels_after(&single, 3),
             ["Title", "2", "3"].map(String::from)
         );
+    }
+
+    #[test]
+    fn labels_for_some_pages_are_the_same_as_one_replacement_after_another() {
+        let mut seed = 7u32;
+        let mut below = |limit: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % limit
+        };
+        for case in 0..2_000 {
+            let total = 1 + below(12);
+            let ranges: Vec<_> = (0..below(5))
+                .map(|_| {
+                    let style = [None, Some("D"), Some("r"), Some("A")][below(4) as usize];
+                    let start = match style {
+                        Some(_) => u64::from(1 + below(4)),
+                        None => 1,
+                    };
+                    let prefix = ["", "1", "A-"][below(3) as usize];
+                    range(1 + below(total), style, prefix, start)
+                })
+                .collect();
+            // Page 0 and pages past the end, neighbours, and pages named twice.
+            let updates: Vec<_> = (0..below(10))
+                .map(|_| {
+                    let label = ["", "1", "2", "3", "A-1", "ii", "Cover"][below(7) as usize];
+                    (below(total + 3), label.to_owned())
+                })
+                .collect();
+            let current = metadata::normalize(&ranges, total);
+            let mut edits: Vec<(u32, u32, LabelRange)> = Vec::new();
+            for (page, label) in &updates {
+                if !(1..=total).contains(page) {
+                    continue;
+                }
+                let literal = range(*page, None, label, 1);
+                if let Some(edit) = edits.iter_mut().find(|edit| edit.0 == *page) {
+                    edit.2 = literal;
+                } else if !segment(&range_for(&current, *page)).matches(
+                    *page as usize,
+                    label,
+                    false,
+                ) {
+                    edits.push((*page, *page, literal));
+                }
+            }
+            let next = sparse(
+                total,
+                &ranges,
+                updates.iter().map(|(p, l)| (f64::from(*p), l.clone())),
+            );
+            assert_eq!(
+                next,
+                replace_many(total, &current, &edits),
+                "case {case}: {total} pages, {current:?}, {updates:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn labels_for_many_pages_order_the_ranges_once() {
+        let total = 2_500;
+        let current = default_ranges(total);
+        let updates = (1..=2_000).map(|page| (f64::from(page), format!("p{page}")));
+        let before = metadata::NORMALIZED.get();
+        let next = sparse(total, &current, updates);
+        assert!(metadata::NORMALIZED.get() - before <= 2);
+        assert_eq!(next.len(), 2_001);
+        assert_eq!(full(&range_for(&next, 2_000), 2_000), "p2000");
+        assert_eq!(full(&range_for(&next, 2_001), 2_001), "2001");
     }
 
     #[test]
