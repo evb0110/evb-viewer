@@ -1,0 +1,11 @@
+desktop/src/store/directory.rs
+  ai_agent 1671
+.github/workflows/review-save-undo.yml
+  ai_agent 149
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "5ede098719d0b5d1b1a9cbfd5589bcf1fa66e5af",
+  "prompts": {}
+}
