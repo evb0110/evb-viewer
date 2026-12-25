@@ -29,12 +29,15 @@ pub struct Timeouts {
     /// How long a launched version may take to appear, and a failed one to
     /// leave, before the previous bundle is swapped back.
     pub launch_grace: Duration,
-    /// How long the helper waits for the new version's acknowledgement.
+    /// How long the helper stays with a new version that runs without an
+    /// acknowledgement. If that version ends before, the previous one returns.
     pub ack: Duration,
     /// How long one main process of the Electron edition, which never
     /// acknowledges, has to run before its launch counts as confirmed.
     pub stays_up: Duration,
     pub poll: Duration,
+    /// The slower pace after `launch_grace`, because `ack` is long.
+    pub watch_poll: Duration,
 }
 
 impl Default for Timeouts {
@@ -43,9 +46,10 @@ impl Default for Timeouts {
             app_exit: Duration::from_secs(60),
             shipit: Duration::from_secs(5 * 60),
             launch_grace: Duration::from_secs(20),
-            ack: Duration::from_secs(120),
+            ack: Duration::from_secs(4 * 60 * 60),
             stays_up: Duration::from_secs(10),
             poll: Duration::from_millis(250),
+            watch_poll: Duration::from_secs(2),
         }
     }
 }
@@ -554,13 +558,18 @@ impl Session {
                 let detail = "the new version exited without acknowledging its launch".to_owned();
                 return self.roll_back(Reason::LaunchFailed, detail, launcher, timeouts);
             }
+            // Never end it: it may hold work, and both bundles are still there.
             if elapsed >= timeouts.ack {
                 return Outcome::Pending {
                     phase: Phase::Launched,
                     detail: "the new version runs but has not acknowledged".into(),
                 };
             }
-            thread::sleep(timeouts.poll);
+            thread::sleep(if elapsed < timeouts.launch_grace {
+                timeouts.poll
+            } else {
+                timeouts.watch_poll
+            });
         }
     }
 
@@ -1103,6 +1112,7 @@ pub mod fixture {
             ack: Duration::from_secs(10),
             stays_up: Duration::from_secs(1),
             poll: Duration::from_millis(50),
+            watch_poll: Duration::from_millis(50),
         }
     }
 }

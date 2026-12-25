@@ -356,6 +356,24 @@ fn starts_without_a_page_keep_the_previous_bundle_until_one_has_a_page() {
     assert!(!case.stage.join("swap.app").exists());
 }
 
+/// A new version can hang without a page. It is never ended, but once the user
+/// ends it, however late, the previous one is back.
+#[test]
+fn a_version_that_ends_without_a_page_after_the_grace_period_is_replaced() {
+    let case = runnable();
+    let mut child = case.start("");
+    decide(&mut child, "commit");
+    case.wait_phase(Phase::Launched);
+    let app = Running::from(&case.target);
+    std::thread::sleep(fixture::timeouts().launch_grace * 2);
+    assert!(child.try_wait().unwrap().is_none());
+    assert_eq!(case.phase(), Phase::Launched);
+    drop(app);
+    assert_eq!(child.wait().unwrap().code(), Some(11));
+    assert_eq!(case.phase(), Phase::RolledBack);
+    case.version(&case.target, OLD);
+}
+
 /// The receipt names the code directory, which an added file does not change.
 #[test]
 fn a_receipt_releases_the_previous_bundle_only_if_the_installed_one_is_intact() {
