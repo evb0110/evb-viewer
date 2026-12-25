@@ -7603,6 +7603,14 @@ mod tests {
         let length = word.encode_utf16().count();
         let (dir, view, cx) = tab::tests::editable_tab("held-turn-marks", cx);
         let mut generation = 1000;
+        // Takes the search request, so that no search thread replaces the match given below.
+        let _search = view.update(cx, |viewer, cx| {
+            let revision = viewer.document.as_ref().unwrap().revision.clone();
+            viewer
+                .shared()
+                .unwrap()
+                .update(cx, |shared, _| shared.search.observe_requests(&revision))
+        });
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let document = viewer.document.as_mut().unwrap();

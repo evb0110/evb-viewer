@@ -97,6 +97,25 @@ fn in_markdown_parser(file: &str) -> bool {
         .any(|part| part.starts_with("markdown-1."))
 }
 
+/// The tests of one run open more files together than the usual Linux limit of 1024, each window
+/// and scratch store taking a few. Runs before the test harness starts its threads.
+#[cfg(all(test, target_os = "linux"))]
+#[used]
+#[unsafe(link_section = ".init_array")]
+static RAISE_OPEN_FILE_LIMIT: extern "C" fn() = {
+    extern "C" fn raise() {
+        // SAFETY: both calls only read or write the local limit.
+        unsafe {
+            let mut limit = std::mem::zeroed::<libc::rlimit>();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+                limit.rlim_cur = limit.rlim_max;
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+        }
+    }
+    raise
+};
+
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
