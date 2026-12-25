@@ -343,13 +343,14 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
     }
 
     /// Extracts whole-page OCR classification text (`TextBox::Media`,
-    /// annotation text, `/ActualText`). Pages whose probe fails, returns
+    /// `/ActualText`). Annotation text is left out: a note on a scan says
+    /// nothing about the scan under it. Pages whose probe fails, returns
     /// `null`, or reports unsupported `/ActualText` or unmapped text are
     /// omitted (distinct from `Some("")` for an empty page).
     pub fn probe_page_texts(&mut self, page_numbers: &[u32]) -> Result<HashMap<u32, String>> {
         let options = TextOptions {
             text_box: TextBox::Media,
-            include_annotation_text: true,
+            include_annotation_text: false,
             apply_actual_text: true,
             disable_normalization: true,
             include_marked_content: false,
@@ -391,6 +392,7 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
         if page_numbers.is_empty() {
             return Ok(HashMap::new());
         }
+        let options = TextOptions::default();
         let mut out = HashMap::with_capacity(page_numbers.len());
         match increment {
             Some(inc) if !inc.is_empty() => {
@@ -406,21 +408,64 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
                     },
                     total_len,
                 )?;
-                collect_painted_boxes(&mut reader, self.page_count, page_numbers, &mut out);
+                collect_text_boxes(
+                    &mut reader,
+                    self.page_count,
+                    page_numbers,
+                    &options,
+                    &mut out,
+                );
             }
             _ => {
-                collect_painted_boxes(&mut self.viewer, self.page_count, page_numbers, &mut out);
+                collect_text_boxes(
+                    &mut self.viewer,
+                    self.page_count,
+                    page_numbers,
+                    &options,
+                    &mut out,
+                );
             }
         }
         Ok(out)
     }
 
-    /// Physical DPI of the page's dominant scan image, or `None` when absent
-    /// or unmeasurable.
-    pub fn page_source_dpi(&mut self, page_number: u32) -> Result<Option<f64>> {
-        let dpi = crate::page_source_dpi(&mut self.viewer, page_number);
+    /// Boxes of the text that annotations paint over the page, in the space of
+    /// [`Self::probe_painted_text_boxes`]. The page raster shows it, so OCR must
+    /// not write it a second time.
+    pub fn probe_annotation_text_boxes(
+        &mut self,
+        page_numbers: &[u32],
+    ) -> HashMap<u32, Vec<[f64; 4]>> {
+        let count = self.page_count;
+        let mut own = HashMap::new();
+        let mut all = HashMap::new();
+        let mut options = TextOptions::default();
+        collect_text_boxes(&mut self.viewer, count, page_numbers, &options, &mut own);
+        options.include_annotation_text = true;
+        collect_text_boxes(&mut self.viewer, count, page_numbers, &options, &mut all);
+        // Annotation appearances are read after the page's own content.
+        all.retain(|page, boxes| {
+            boxes.drain(..own.get(page).map_or(0, Vec::len).min(boxes.len()));
+            own.contains_key(page) && !boxes.is_empty()
+        });
+        all
+    }
+
+    /// Resolution the page was scanned at, or `None` when it has no images or
+    /// they cannot be measured. A small picture may ask for more than
+    /// `default_dpi`, but never lowers the resolution of the text beside it.
+    pub fn page_source_dpi(&mut self, page_number: u32, default_dpi: f64) -> Result<Option<f64>> {
+        let page = self
+            .viewer
+            .execute_reader_query(ReaderQuery::Page { page_number }, Some(""));
+        let page = page.and_then(|raw| Ok(serde_json::from_slice::<PageQueryResponse>(&raw)?));
+        let dpi =
+            page.and_then(|page| crate::page_image_dpi(&mut self.viewer, page_number, page.view));
         self.viewer.finish_request();
-        Ok(dpi.unwrap_or_default().map(|dpi| dpi as f64))
+        Ok(dpi.unwrap_or_default().map(|dpi| match dpi {
+            crate::PageImageDpi::Scan(dpi) => dpi as f64,
+            crate::PageImageDpi::Picture(dpi) => default_dpi.max(dpi as f64),
+        }))
     }
 
     /// Prepares one page's raster at physical `dpi`. Tries the native
@@ -603,13 +648,13 @@ fn concat_text_items(content: &TextContentResponse) -> String {
     out
 }
 
-fn collect_painted_boxes<S: ByteSource>(
+fn collect_text_boxes<S: ByteSource>(
     reader: &mut ViewerSourceSession<S>,
     page_count: u32,
     page_numbers: &[u32],
+    options: &TextOptions,
     out: &mut HashMap<u32, Vec<[f64; 4]>>,
 ) {
-    let options = TextOptions::default();
     for &page_number in page_numbers {
         if page_number == 0 || page_number > page_count {
             continue;

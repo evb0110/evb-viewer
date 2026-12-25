@@ -21,10 +21,14 @@ const MAX_OCR_VISIBILITY_FORM_BYTES: usize = MAX_OCR_CONTENT_STREAM_BYTES;
 pub(crate) const MAX_OCR_PAGE_FORM_VISITS: usize = 512;
 /// Minimum raster pixel dimensions to count as a scanned image rather than a
 /// stretched 1x1 background fill, 1-pixel gradient ramp, or tiny UI bullet.
-const MIN_SCAN_IMAGE_LONG_EDGE_PX: i64 = 100;
-const MIN_SCAN_IMAGE_SHORT_EDGE_PX: i64 = 8;
-/// Cap on clipped image rects per page so exact 2D union stays bounded.
+const MIN_SCAN_IMAGE_LONG_EDGE_PX: f64 = 100.0;
+const MIN_SCAN_IMAGE_SHORT_EDGE_PX: f64 = 8.0;
+/// Cap on joined pictures per page so exact 2D union stays bounded.
 const MAX_IMAGE_COVERAGE_RECTS: usize = 256;
+/// Cap on image draws measured per page: a Letter page of 16 pt tiles has 1900.
+const MAX_IMAGE_COVERAGE_TILES: usize = 65_536;
+/// Distance below which two tile edges are the same edge.
+const TILE_EDGE_NOISE_PT: f64 = 0.02;
 
 /// `ocr-text-visibility` stdout; `@contracts/pdfOcrTextVisibility` decodes it.
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -288,7 +292,97 @@ fn intersect_positive_rect(left: PdfRect, right: PdfRect) -> Option<PdfRect> {
         .then_some(PdfRect { x1, y1, x2, y2 })
 }
 
-fn is_qualifying_scan_image(document: &Document, dict: &Dictionary) -> bool {
+/// One drawn image, clipped to the visible page. `px` holds its source samples
+/// along the page's x and y axes, `step` the page length of one sample.
+#[derive(Clone, Copy)]
+struct ImageTile {
+    rect: PdfRect,
+    px: [f64; 2],
+    step: [f64; 2],
+}
+
+impl ImageTile {
+    /// A scan, not a stretched 1x1 background fill, a 1-pixel gradient ramp or
+    /// a tiny bullet.
+    fn is_scan(&self) -> bool {
+        self.px[0].max(self.px[1]) >= MIN_SCAN_IMAGE_LONG_EDGE_PX
+            && self.px[0].min(self.px[1]) >= MIN_SCAN_IMAGE_SHORT_EDGE_PX
+    }
+
+    fn turned(self) -> Self {
+        let PdfRect { x1, y1, x2, y2 } = self.rect;
+        Self {
+            rect: PdfRect {
+                x1: y1,
+                y1: x1,
+                x2: y2,
+                y2: x2,
+            },
+            px: [self.px[1], self.px[0]],
+            step: [self.step[1], self.step[0]],
+        }
+    }
+}
+
+/// Numbers edges so that edges equal up to rounding noise share a number.
+fn edge_ids(tiles: &[ImageTile], edge: impl Fn(&PdfRect) -> f64) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..tiles.len()).collect();
+    order.sort_by(|&a, &b| edge(&tiles[a].rect).total_cmp(&edge(&tiles[b].rect)));
+    let mut ids = vec![0; tiles.len()];
+    for pair in order.windows(2) {
+        let gap = edge(&tiles[pair[1]].rect) - edge(&tiles[pair[0]].rect);
+        ids[pair[1]] = ids[pair[0]] + usize::from(gap > TILE_EDGE_NOISE_PT);
+    }
+    ids
+}
+
+/// Joins tiles that share both y edges and continue each other along x.
+fn join_rows(tiles: Vec<ImageTile>) -> Vec<ImageTile> {
+    let low = edge_ids(&tiles, |r| r.y1);
+    let high = edge_ids(&tiles, |r| r.y2);
+    let mut order: Vec<usize> = (0..tiles.len()).collect();
+    order.sort_by(|&a, &b| {
+        (low[a], high[a])
+            .cmp(&(low[b], high[b]))
+            .then(tiles[a].rect.x1.total_cmp(&tiles[b].rect.x1))
+    });
+    let mut joined: Vec<((usize, usize), ImageTile)> = Vec::new();
+    for i in order {
+        let (row, tile) = ((low[i], high[i]), tiles[i]);
+        // Producers round tile edges, so neighbours may miss by one sample.
+        let slack = tile.step[0].min(1.0);
+        match joined.last_mut() {
+            Some((last_row, last)) if *last_row == row && tile.rect.x1 <= last.rect.x2 + slack => {
+                let more = tile.rect.x2 - last.rect.x2;
+                if more > 0.0 {
+                    last.px[0] += more / tile.step[0];
+                    last.rect.x2 = tile.rect.x2;
+                }
+                last.px[1] = last.px[1].max(tile.px[1]);
+            }
+            _ => joined.push((row, tile)),
+        }
+    }
+    joined.into_iter().map(|(_, tile)| tile).collect()
+}
+
+/// The scans a page's image draws form. Many producers store one scan as a
+/// grid of small tiles or as thin strips, so size is judged after joining.
+fn scan_rects(tiles: Vec<ImageTile>) -> Vec<PdfRect> {
+    let columns = join_rows(tiles).into_iter().map(ImageTile::turned);
+    let mut scans: Vec<PdfRect> = join_rows(columns.collect())
+        .into_iter()
+        .filter(ImageTile::is_scan)
+        .map(|tile| tile.turned().rect)
+        .collect();
+    // Over the cap, keep a lower bound rather than crediting unpainted space.
+    let area = |r: &PdfRect| r.width() * r.height();
+    scans.sort_by(|a, b| area(b).total_cmp(&area(a)));
+    scans.truncate(MAX_IMAGE_COVERAGE_RECTS);
+    scans
+}
+
+fn image_pixels(document: &Document, dict: &Dictionary) -> Option<[f64; 2]> {
     let width = dict
         .get(b"Width")
         .ok()
@@ -300,10 +394,8 @@ fn is_qualifying_scan_image(document: &Document, dict: &Dictionary) -> bool {
         .and_then(|raw| document.resolved(raw).ok())
         .and_then(|obj| obj.as_i64().ok());
     match (width, height) {
-        (Some(w), Some(h)) if w > 0 && h > 0 => {
-            w.max(h) >= MIN_SCAN_IMAGE_LONG_EDGE_PX && w.min(h) >= MIN_SCAN_IMAGE_SHORT_EDGE_PX
-        }
-        _ => false,
+        (Some(w), Some(h)) if w > 0 && h > 0 => Some([w as f64, h as f64]),
+        _ => None,
     }
 }
 
@@ -381,11 +473,9 @@ fn is_near_axis_aligned_unit_quad(ctm: PdfMatrix, raw_bbox: PdfRect) -> bool {
         && quad_area >= MIN_IMAGE_BBOX_FILL_RATIO * bbox_area
 }
 
-fn push_image_rect(rects: &mut Vec<PdfRect>, rect: PdfRect) {
-    // Keep a conservative lower bound once the rectangle budget is full rather
-    // than merging into a bounding box that would credit unpainted space.
-    if rects.len() < MAX_IMAGE_COVERAGE_RECTS {
-        rects.push(rect);
+fn push_image_tile(tiles: &mut Vec<ImageTile>, tile: ImageTile) {
+    if tiles.len() < MAX_IMAGE_COVERAGE_TILES {
+        tiles.push(tile);
     }
 }
 
@@ -845,8 +935,8 @@ fn inspect_xobject_with_budget(
     draw_ctm: Option<PdfMatrix>,
     clip_bounds: Option<PdfRect>,
     count_images: bool,
-    image_rects: &mut Vec<PdfRect>,
-    bitonal_image_rects: &mut Vec<PdfRect>,
+    image_tiles: &mut Vec<ImageTile>,
+    bitonal_image_tiles: &mut Vec<ImageTile>,
     depth: usize,
     active_path: &mut Vec<ObjectId>,
 ) {
@@ -874,12 +964,11 @@ fn inspect_xobject_with_budget(
     match subtype {
         Some(b"Form") => {}
         Some(b"Image") => {
-            if count_images
-                && !stream.dict.has(b"OC")
-                && is_qualifying_scan_image(document, &stream.dict)
-            {
-                if let (Some(ctm), Some(bounds)) = (draw_ctm, clip_bounds) {
-                    if let Some(bbox) = transform_rect_bbox(
+            if count_images && !stream.dict.has(b"OC") {
+                if let (Some(ctm), Some(bounds), Some([w, h])) =
+                    (draw_ctm, clip_bounds, image_pixels(document, &stream.dict))
+                {
+                    if let Some((raw, rect)) = transform_rect_bbox(
                         ctm,
                         PdfRect {
                             x1: 0.0,
@@ -889,11 +978,22 @@ fn inspect_xobject_with_budget(
                         },
                     )
                     .filter(|raw| is_near_axis_aligned_unit_quad(ctm, *raw))
-                    .and_then(|bbox| intersect_positive_rect(bbox, bounds))
+                    .and_then(|raw| Some((raw, intersect_positive_rect(raw, bounds)?)))
                     {
-                        push_image_rect(image_rects, bbox);
+                        // A quarter turn puts the image's columns along page y.
+                        let [w, h] = if ctm.b.abs() > ctm.a.abs() {
+                            [h, w]
+                        } else {
+                            [w, h]
+                        };
+                        let tile = ImageTile {
+                            rect,
+                            px: [w, h],
+                            step: [raw.width() / w, raw.height() / h],
+                        };
+                        push_image_tile(image_tiles, tile);
                         if is_bitonal_scan_image(document, &stream.dict) {
-                            push_image_rect(bitonal_image_rects, bbox);
+                            push_image_tile(bitonal_image_tiles, tile);
                         }
                     }
                 }
@@ -1040,8 +1140,8 @@ fn inspect_xobject_with_budget(
             child_ctm,
             child_clip,
             child_count_images,
-            image_rects,
-            bitonal_image_rects,
+            image_tiles,
+            bitonal_image_tiles,
             depth + 1,
             active_path,
         );
@@ -1078,8 +1178,8 @@ fn inspect_page_text_visibility(
     let active_budget = cover.as_ref().map_or(&budget, |c| &c.budget);
     let mut scan = PageTextScan::with_cover(cover.is_some());
     let mut form_active_path = Vec::new();
-    let mut image_rects: Vec<PdfRect> = Vec::new();
-    let mut bitonal_image_rects: Vec<PdfRect> = Vec::new();
+    let mut image_tiles: Vec<ImageTile> = Vec::new();
+    let mut bitonal_image_tiles: Vec<ImageTile> = Vec::new();
     let mut evb_ocr_layer = false;
     let mut evb_ocr_lines: Option<Vec<OcrLayerLine>> = None;
     let mut evb_ocr_lines_uncertain = false;
@@ -1165,8 +1265,8 @@ fn inspect_page_text_visibility(
                     draw_ctm,
                     clip_bounds,
                     true,
-                    &mut image_rects,
-                    &mut bitonal_image_rects,
+                    &mut image_tiles,
+                    &mut bitonal_image_tiles,
                     0,
                     &mut form_active_path,
                 ),
@@ -1177,16 +1277,16 @@ fn inspect_page_text_visibility(
 
     let painted_text = scan.painted || inspection.painted;
     let visible_area = visible.map_or(0.0, |rect| rect.width().max(0.0) * rect.height().max(0.0));
-    let coverage_fraction = |rects: &[PdfRect]| {
-        if visible_area > 0.0 && !rects.is_empty() {
-            let raw = (union_rect_area(rects) / visible_area).clamp(0.0, 1.0);
+    let coverage_fraction = |tiles: Vec<ImageTile>| {
+        if visible_area > 0.0 && !tiles.is_empty() {
+            let raw = (union_rect_area(&scan_rects(tiles)) / visible_area).clamp(0.0, 1.0);
             (raw * 10_000.0).round() / 10_000.0
         } else {
             0.0
         }
     };
-    let image_coverage = coverage_fraction(&image_rects);
-    let bitonal_image_coverage = coverage_fraction(&bitonal_image_rects);
+    let image_coverage = coverage_fraction(image_tiles);
+    let bitonal_image_coverage = coverage_fraction(bitonal_image_tiles);
     let rotation = resolve_page_rotation(&incremental.previous_document, page_id)
         .ok()
         .unwrap_or(0) as u16;
@@ -2115,6 +2215,48 @@ mod tests {
     }
 
     #[test]
+    fn measures_a_scan_stored_as_many_tiles_or_strips() {
+        let tiled = |columns: usize, rows: usize, px: (i64, i64)| {
+            let (w, h) = (100.0 / columns as f64, 100.0 / rows as f64);
+            let mut ops = String::new();
+            for i in 0..columns * rows {
+                let (x, y) = ((i % columns) as f64 * w, (i / columns) as f64 * h);
+                ops.push_str(&format!("q {w:.3} 0 0 {h:.3} {x:.3} {y:.3} cm /Im Do Q\n"));
+            }
+            inspect_single_page(
+                (100.0, 100.0),
+                0,
+                vec![ops.into_bytes()],
+                vec![(b"Im", image_stream(px.0, px.1, false))],
+            )
+            .image_coverage
+        };
+        for (columns, rows, px) in [
+            (24, 24, (128, 128)),
+            (40, 52, (64, 64)),
+            (1, 800, (2550, 4)),
+            (3, 100, (900, 33)),
+        ] {
+            let covered = tiled(columns, rows, px);
+            assert!(covered >= 0.98, "{columns}x{rows} of {px:?}: {covered}");
+        }
+        // Joined 1x1 fills are still no scan.
+        assert_eq!(tiled(10, 10, (1, 1)), 0.0);
+        // Neither are bullets that stand apart.
+        let mut bullets = String::new();
+        for i in 0..20 {
+            bullets.push_str(&format!("q 2 0 0 2 5 {} cm /Im Do Q\n", i * 5));
+        }
+        let bullets = inspect_single_page(
+            (100.0, 100.0),
+            0,
+            vec![bullets.into_bytes()],
+            vec![(b"Im", image_stream(16, 16, false))],
+        );
+        assert_eq!(bullets.image_coverage, 0.0);
+    }
+
+    #[test]
     fn excludes_optional_sheared_disjoint_form_clip_and_budget_overflow_inflation() {
         // Rectangle budget overflow keeps a conservative lower bound instead of unioning across unpainted space.
         let mut overflow_ops = String::new();
@@ -2337,19 +2479,19 @@ mod tests {
             near_rot.image_coverage
         );
 
-        // Exact MAX_IMAGE_COVERAGE_RECTS cap: 256 rects at x=0 (width 1) + 257th rect of width 50 -> 0.01.
+        // Over the cap of separate pictures, the largest ones count.
         let mut cap_ops = String::new();
-        for _ in 0..MAX_IMAGE_COVERAGE_RECTS {
-            cap_ops.push_str("q 1 0 0 100 0 0 cm /Im Do Q\n");
+        for i in 0..MAX_IMAGE_COVERAGE_RECTS {
+            cap_ops.push_str(&format!("q .1 0 0 .1 {} 0 cm /Im Do Q\n", i as f64 * 0.3));
         }
-        cap_ops.push_str("q 50 0 0 100 20 0 cm /Im Do Q\n");
+        cap_ops.push_str("q 50 0 0 50 20 20 cm /Im Do Q\n");
         let capped = inspect_single_page(
             (100.0, 100.0),
             0,
             vec![cap_ops.into_bytes()],
             vec![(b"Im", one_bit_gray())],
         );
-        assert_eq!(capped.image_coverage, 0.01);
+        assert!((capped.image_coverage - 0.2503).abs() < 0.0002);
 
         // 4. Plain Form (1.00) vs same Form with /OC (0.00), plus nested /OC outer -> plain inner (0.00).
         let inspect_form_cov = |outer_oc: bool,

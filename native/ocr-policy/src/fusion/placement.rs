@@ -209,7 +209,21 @@ fn columns(mut pieces: Vec<Piece>, axis: Axis, blocks: &[WorkBlock]) -> Vec<Vec<
             }
         }
     }
-    if gutters.is_empty() {
+    // A gutter separates text only beside text. A word on a row of its own,
+    // such as part of a heading over both columns, may cover it.
+    let rows: Vec<_> = blocks
+        .iter()
+        .flat_map(|b| &b.paragraphs)
+        .flat_map(|p| &p.lines)
+        .map(|l| axis.measure(l.bbox))
+        .collect();
+    let spanning = pieces.iter().filter(|p| p.owned()).any(|p| {
+        let e = axis.measure(p.word.bbox);
+        gutters.iter().any(|&(i, j)| {
+            e.start < cols[i].end.min(cols[j].end) && e.end > cols[i].start.max(cols[j].start)
+        }) && !rows.iter().any(|r| shares(r.near, r.far, e.near, e.far))
+    });
+    if gutters.is_empty() || spanning {
         return vec![pieces];
     }
     pieces.sort_by(|a, b| {
@@ -313,9 +327,23 @@ fn insert<'a>(
     }
     for b in created {
         let axis = b.paragraphs[0].lines[0].axis.column();
+        let e = axis.measure(b.bbox);
+        let meets = |o: &WorkBlock| {
+            let o = axis.measure(o.bbox);
+            e.start < o.end && o.start < e.end
+        };
+        // Text over several columns comes before all of them, not between two.
+        let wide = blocks.iter().filter(|o| meets(o)).count() > 1;
         let i = blocks
             .iter()
-            .position(|other| axis.measure(b.bbox).before(axis.measure(other.bbox), dir))
+            .position(|other| {
+                let o = axis.measure(other.bbox);
+                if wide {
+                    meets(other) && e.near < o.near
+                } else {
+                    e.before(o, dir)
+                }
+            })
             .unwrap_or(blocks.len());
         blocks.insert(i, b)
     }

@@ -141,12 +141,49 @@ pub(super) fn source_dpi<S: ByteSource>(
     }))
 }
 
-/// Physical DPI of the dominant scan, when measurable.
-pub fn page_source_dpi<S: ByteSource>(
+/// Share of the page that images must cover for their resolution to stand for
+/// the page's. Below it, most of the page is something else.
+const MIN_SCAN_PAGE_SHARE: f64 = 0.5;
+
+/// Physical DPI of the images that make up most of the page, and that of a
+/// smaller picture beside other content, when measurable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageImageDpi {
+    Scan(u64),
+    Picture(u64),
+}
+
+/// How finely the page's images were sampled. `view` is the visible page box.
+pub fn page_image_dpi<S: ByteSource>(
     session: &mut ViewerSourceSession<S>,
     page_number: u32,
-) -> Result<Option<u64>> {
-    Ok(inspect_dpi(session, page_number)?.flatten())
+    view: [f64; 4],
+) -> Result<Option<PageImageDpi>> {
+    let Some(inspected) = inspect_rasters(session, page_number)? else {
+        return Ok(None);
+    };
+    let Some(dpi) = resolve_page_source_dpi(&inspected.raster_uses, inspected.user_unit) else {
+        return Ok(None);
+    };
+    let [x1, y1, x2, y2] = view;
+    // The sum is an upper bound, so a page is called a scan when in doubt.
+    let covered: f64 = inspected
+        .raster_uses
+        .iter()
+        .filter(|row| matches!(row.kind, "image" | "stencil"))
+        .map(|row| {
+            placement_bounds(row.placement).map_or(f64::INFINITY, |b| {
+                (b.x2.min(x2) - b.x1.max(x1)).max(0.0) * (b.y2.min(y2) - b.y1.max(y1)).max(0.0)
+            })
+        })
+        .sum();
+    Ok(Some(
+        if covered < (x2 - x1) * (y2 - y1) * MIN_SCAN_PAGE_SHARE {
+            PageImageDpi::Picture(dpi)
+        } else {
+            PageImageDpi::Scan(dpi)
+        },
+    ))
 }
 
 fn inspect_dpi<S: ByteSource>(

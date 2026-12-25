@@ -96,7 +96,13 @@ fn usable(text: &str, languages: &[String]) -> bool {
         long += usize::from(len >= 3);
     }
     if !letters {
-        return text.chars().any(number);
+        // Numbers alone are a readable page only when they are most of it.
+        let numbers = text.chars().filter(|&c| number(c)).count();
+        let visible = text
+            .chars()
+            .filter(|&c| !c.is_whitespace() && !mark(c))
+            .count();
+        return numbers > 0 && numbers * 2 >= visible;
     }
     short * 5 < count * 3 && (long >= 2 || count == 1 || count == 2 && long > 0)
 }

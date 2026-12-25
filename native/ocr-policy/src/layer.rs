@@ -144,14 +144,10 @@ impl Layer {
                         })
                         .reduce(union)
                         .unwrap();
-                    let size = area(rect);
-                    let mut total = 0.;
-                    !boxes.iter().any(|&other| {
-                        let overlap = intersection(rect, other);
-                        total += overlap;
-                        overlap > 0.
-                            && (overlap / size.min(area(other)) >= 0.5 || total / size >= 0.35)
-                    })
+                    // Only the covered share of the word counts. A mark that
+                    // lies inside a word says nothing about the word itself.
+                    let painted = covered(rect, boxes);
+                    painted <= 0. || painted / area(rect) < 0.35
                 });
                 !line.words.is_empty()
             });
@@ -159,6 +155,45 @@ impl Layer {
         });
         self.reindex();
     }
+}
+
+/// Area of `rect` that `boxes` cover together, without counting text painted
+/// twice in the same place (shadows, simulated bold) twice.
+fn covered(rect: Rect, boxes: &[Rect]) -> f64 {
+    let clips: Vec<Rect> = boxes
+        .iter()
+        .filter(|&&b| intersection(rect, b) > 0.)
+        .map(|b| {
+            [
+                b[0].max(rect[0]),
+                b[1].max(rect[1]),
+                b[2].min(rect[2]),
+                b[3].min(rect[3]),
+            ]
+        })
+        .collect();
+    let mut xs: Vec<f64> = clips.iter().flat_map(|b| [b[0], b[2]]).collect();
+    xs.sort_by(f64::total_cmp);
+    xs.windows(2)
+        .map(|x| {
+            let mut column: Vec<_> = clips
+                .iter()
+                .filter(|b| b[0] <= x[0] && b[2] >= x[1])
+                .map(|b| (b[1], b[3]))
+                .collect();
+            column.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut end = f64::NEG_INFINITY;
+            let height: f64 = column
+                .into_iter()
+                .map(|(top, bottom)| {
+                    let new = (bottom - top.max(end)).max(0.);
+                    end = end.max(bottom);
+                    new
+                })
+                .sum();
+            (x[1] - x[0]) * height
+        })
+        .sum()
 }
 
 pub fn normalize_micro(text: &str, lang: Option<&str>) -> String {

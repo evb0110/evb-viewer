@@ -564,6 +564,15 @@ fn finalize_page_checkpoint(
         page_diagnostics.push(diagnostic.clone());
     }
 
+    let lone = pages.iter().flat_map(Page::words).next().is_none();
+    if lone {
+        if let Some(found) =
+            read_lone_characters(active_raster, plan, dpi, config, models, page_threads)?
+        {
+            pages = found;
+        }
+    }
+
     let has_words = pages.iter().flat_map(Page::words).next().is_some();
     let layout_analysis = has_words.then(|| active_raster.analyze_layout());
 
@@ -610,7 +619,10 @@ fn finalize_page_checkpoint(
                 }
             }
         }
-        layout.filter_figures(&mut pages, &mut edits);
+        // A page of lone characters looks like a figure, and has proved itself.
+        if !lone {
+            layout.filter_figures(&mut pages, &mut edits);
+        }
     }
 
     let checkpoint_words = extract_checkpoint_words(&pages, &edits);
@@ -811,6 +823,96 @@ fn read_early_print(
         .map(|edit| (edit.word, edit.to))
         .collect();
     Ok(Some((vec![base.page], edits)))
+}
+
+/// Second reading of a page on which no pass found a word. Automatic page layout
+/// needs neighbouring characters to see a line of text, so a table of single
+/// digits looks empty to it. Reading the page as one block finds them, but also
+/// finds "text" in specks and pictures, so the reading counts only as a whole.
+fn read_lone_characters(
+    raster: &OcrRaster,
+    plan: &recognition::Plan,
+    dpi: f64,
+    config: &PageRecognizeConfig,
+    models: &ModelStore,
+    page_threads: usize,
+) -> Result<Option<Vec<Page>>, String> {
+    const SINGLE_BLOCK: u8 = 6;
+    if config.policy_options.page_segmentation_mode.is_some() {
+        return Ok(None);
+    }
+    let options = PolicyOptions {
+        page_segmentation_mode: Some(SINGLE_BLOCK),
+        ..config.policy_options.clone()
+    };
+    // In one block the rules of a table join its cells.
+    let Some(raster) = raster.without_rules(dpi) else {
+        return Ok(None);
+    };
+    for pass in &plan.passes {
+        let recognizer = models.recognizer_for(
+            &pass.languages,
+            &pass.models,
+            dpi,
+            &options,
+            config.quality,
+            false,
+        )?;
+        let page = recognizer
+            .recognize_page_borrowed_with_threads(raster.as_ocr_image(), page_threads)?
+            .page;
+        if certain(&page) {
+            return Ok(Some(vec![page]));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether nearly every word of a doubtful reading is a sure one.
+fn certain(page: &Page) -> bool {
+    let (mut words, mut sure) = (0, 0);
+    for word in page.words() {
+        words += 1;
+        sure += usize::from(word.confidence >= 75. && word.text.chars().any(char::is_alphanumeric));
+    }
+    words >= 3 && sure * 10 >= words * 9
+}
+
+#[test]
+fn only_a_sure_reading_of_lone_characters_counts() {
+    let page = |words: &[(&str, f64)]| -> Page {
+        let words = words
+            .iter()
+            .map(|&(text, confidence)| evb_ocr_policy::Word {
+                text: text.into(),
+                confidence,
+                ..Default::default()
+            })
+            .collect();
+        Page {
+            blocks: vec![evb_ocr_policy::Block {
+                paragraphs: vec![evb_ocr_policy::Paragraph {
+                    lines: vec![evb_ocr_policy::Line {
+                        words,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    };
+    assert!(certain(&page(&[("5", 96.), ("2", 79.), ("6", 93.)])));
+    assert!(!certain(&page(&[])));
+    assert!(!certain(&page(&[("1", 96.)])));
+    assert!(!certain(&page(&[("-", 96.), (".", 95.), ("|", 91.)])));
+    assert!(!certain(&page(&[
+        ("8", 86.),
+        ("o", 45.),
+        ("e", 30.),
+        ("2", 90.)
+    ])));
 }
 
 fn recognize_column_crop(
