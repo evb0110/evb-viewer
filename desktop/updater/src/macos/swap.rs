@@ -24,6 +24,7 @@ const EPERM: i32 = 1;
 const EACCES: i32 = 13;
 const EXDEV: i32 = 18;
 const EINVAL: i32 = 22;
+const ENOSPC: i32 = 28;
 const EROFS: i32 = 30;
 const ENOTSUP: i32 = 45;
 
@@ -79,6 +80,7 @@ pub(crate) fn classify(error: &io::Error) -> Reason {
         Some(EACCES | EPERM) => Reason::NeedsAuthorization,
         Some(EXDEV) => Reason::CrossVolume,
         Some(ENOTSUP | EINVAL) => Reason::SwapUnsupported,
+        Some(ENOSPC) => Reason::NoSpace,
         _ => Reason::Io,
     }
 }
@@ -150,6 +152,7 @@ mod tests {
         assert_eq!(reason(EPERM), Reason::NeedsAuthorization);
         assert_eq!(reason(EXDEV), Reason::CrossVolume);
         assert_eq!(reason(ENOTSUP), Reason::SwapUnsupported);
+        assert_eq!(reason(ENOSPC), Reason::NoSpace);
         assert_eq!(reason(2), Reason::Io);
     }
 }

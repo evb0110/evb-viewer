@@ -17,7 +17,7 @@ use super::process::{processes_inside, run_tool, shipit_install_running};
 use super::signature::{MacVerifier, Trust, code_hash};
 use super::swap::{classify, exchange, sync_exchange, write_durable};
 use super::{ACK_FILE, Error, LOCK_FILE, Reason, SCRATCH_DIR};
-use crate::{PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
+use crate::{Blocked, Problem, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Timeouts {
@@ -107,7 +107,7 @@ impl Error {
             Refusal::NotNewer { .. } | Refusal::Withdrawn { .. } | Refusal::Superseded { .. } => {
                 Reason::Version
             }
-            Refusal::Storage(_) => Reason::Io,
+            Refusal::Storage(_) => Reason::NoSpace,
             _ => Reason::Untrusted,
         };
         Self::new(reason, refusal.to_string())
@@ -135,6 +135,16 @@ impl Outcome {
             Self::NotApplied { .. } => 10,
             Self::RolledBack { .. } => 11,
             Self::Pending { .. } => 12,
+        }
+    }
+
+    /// Why the version that was asked for is not in place.
+    pub fn problem(&self) -> Option<Problem> {
+        match self {
+            Self::Installed { .. } => None,
+            Self::NotApplied { reason, .. } => Some((*reason).into()),
+            Self::RolledBack { .. } => Some(Problem::DidNotStart),
+            Self::Pending { .. } => Some(Problem::Interrupted),
         }
     }
 }
@@ -275,6 +285,36 @@ fn remove_ack(dir: &Path) -> Result<(), Error> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(Error::io("clearing the old launch acknowledgement", error)),
     }
+}
+
+/// What will still be in the way of replacing `target` after the download, so
+/// that it is told with the offer. Whatever can pass by then is not told.
+pub fn obstacle(target: &Path, staging: &Path) -> Option<Blocked> {
+    lasting(staging, || check_target(target, staging))
+}
+
+/// The answer of `check` once it can look at `staging`, if it is about the
+/// place of the app or the rights of the user.
+pub(super) fn lasting(
+    staging: &Path,
+    check: impl FnOnce() -> Result<(), Error>,
+) -> Option<Blocked> {
+    fs::create_dir_all(staging)
+        .map_err(|error| {
+            Error::new(
+                classify(&error),
+                format!("cannot create {}: {error}", staging.display()),
+            )
+        })
+        .and_then(|()| check())
+        .err()
+        .map(Blocked::from)
+        .filter(|blocked| {
+            matches!(
+                blocked.problem,
+                Problem::Misplaced | Problem::NeedsAdministrator
+            )
+        })
 }
 
 /// Where the bundle may be replaced from, checked before the app quits.

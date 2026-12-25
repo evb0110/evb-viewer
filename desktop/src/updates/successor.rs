@@ -59,6 +59,13 @@ impl Installer for Successor {
         &*self.place
     }
 
+    fn obstacle(&self, tag: &ReleaseTag) -> Option<Blocked> {
+        if self.ready_made(tag).is_some() {
+            return None;
+        }
+        self.place.obstacle()
+    }
+
     fn running(&self) -> bool {
         false
     }
@@ -73,12 +80,15 @@ impl Installer for Successor {
         _: CheckRequest<'_>,
         policy: &PublisherPolicy,
         _: &dyn Fn() -> bool,
-    ) -> Result<Release, Unprepared> {
+    ) -> Result<Release, Blocked> {
         // It can have been updated since the check.
         if let Some(native) = self.ready_made(stage.tag())
             && native.version.as_ref() != Some(stage.tag())
         {
-            return Err("a newer EVB Viewer is installed already".into());
+            return Err(Blocked::new(
+                Problem::Changed,
+                "a newer EVB Viewer is installed already",
+            ));
         }
         let app = self.place.install(&stage, policy)?;
         if self.ready_made(stage.tag()).is_none() {
@@ -88,7 +98,7 @@ impl Installer for Successor {
             )
             .into());
         }
-        Ok(self.start(&app)?)
+        self.start(&app)
     }
 
     fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
@@ -101,7 +111,7 @@ impl Installer for Successor {
     }
 
     /// Runs while Next accepts no changes, away from its windows.
-    fn start(&self, app: &Path) -> Result<Release, String> {
+    fn start(&self, app: &Path) -> Result<Release, Blocked> {
         let handover = self.profile.join(HANDOVER_FILE);
         let before = self.claimant();
         fs::write(&handover, "{}").map_err(|error| error.to_string())?;
@@ -117,7 +127,7 @@ impl Installer for Successor {
         });
         if let Err(reason) = started {
             let _ = fs::remove_file(&handover);
-            return Err(reason);
+            return Err(Blocked::new(Problem::DidNotStart, reason));
         }
         Ok(Box::new(|| Ok(())))
     }

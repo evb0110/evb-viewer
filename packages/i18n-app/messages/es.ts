@@ -2410,6 +2410,26 @@ export default {
             'Otro programa está instalando software en este momento, pero su versión actual sigue funcionando: inténtelo de nuevo en unos minutos o descargue la versión e instálela manualmente.',
         dependenciesMissing:
             'El sistema no pudo proporcionar los paquetes que necesita esta actualización, pero su versión actual sigue funcionando: actualice el sistema e inténtelo de nuevo, o descargue la versión e instálela manualmente.',
+        installNeedsAdministrator:
+            'Solo un administrador puede cambiar la aplicación en esta carpeta, pero su versión actual sigue funcionando: pida a un administrador que instale la actualización, o descargue la nueva versión y póngala en la carpeta Aplicaciones dentro de su carpeta de usuario, donde puede actualizarse sola.',
+        installNeedsAdministratorWindows:
+            'Solo un administrador puede cambiar esta aplicación, pero su versión actual sigue funcionando: pida a un administrador que instale la actualización, o descargue la nueva versión e instálela solo para usted.',
+        installMisplaced:
+            'La aplicación no puede actualizarse desde el lugar donde está ahora, pero su versión actual sigue funcionando: ciérrela, muévala a la carpeta Aplicaciones y ábrala desde allí.',
+        installStillRunning:
+            'La aplicación no se había cerrado por completo, por lo que la actualización no se instaló, pero su versión actual sigue funcionando: inténtelo de nuevo y reinicie el equipo si vuelve a ocurrir.',
+        installUnverified:
+            'No se pudo verificar la actualización, por lo que no se instaló, pero su versión actual sigue funcionando: busque actualizaciones de nuevo.',
+        installChanged:
+            'Entretanto se ha publicado o instalado otra versión, pero su versión actual sigue funcionando: busque actualizaciones de nuevo.',
+        installDidNotStart:
+            'La nueva versión no se inició, pero su versión actual sigue funcionando: reinicie el equipo y después busque actualizaciones de nuevo.',
+        installInterrupted:
+            'Una actualización anterior no terminó, pero su versión actual sigue funcionando: cierre la aplicación, ábrala de nuevo y busque actualizaciones.',
+        installRestartComputer:
+            'La actualización solo se completa después de reiniciar: reinicie el equipo y después abra la aplicación de nuevo.',
+        installSuppressed:
+            'Esta versión no se pudo instalar en varios intentos, pero su versión actual sigue funcionando: espere a la próxima versión.',
         installPreparationFailed: 'No se pudo preparar la actualización para su instalación. Inténtelo de nuevo más tarde.',
         storeUpdates: 'Las actualizaciones de esta compilación se distribuyen mediante Microsoft Store.',
         signedBuildRequired: 'Las actualizaciones requieren una compilación empaquetada y firmada.',

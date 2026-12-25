@@ -19,10 +19,12 @@ use super::shipped;
 use super::sys::{WindowsPlatform, is_running};
 use super::{
     AuthenticodeVerifier, InstallerExit, LAUNCHER_EXECUTABLE, NEXT_KEY, Platform, STABLE_KEY,
-    Timeouts,
+    Timeouts, rights, setup_problem,
 };
 use crate::successor::{NEXT_CACHES, Native, NextApp, Place};
-use crate::{Identity, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
+use crate::{
+    Blocked, Identity, Problem, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage,
+};
 
 /// `None` only if there is no such value.
 fn registry_value(root: HKEY, key: &str, value: &str) -> io::Result<Option<String>> {
@@ -54,7 +56,7 @@ fn registry_value(root: HKEY, key: &str, value: &str) -> io::Result<Option<Strin
         .map_err(io::Error::other)
 }
 
-fn registry_text(root: HKEY, key: &str, value: &str) -> Option<String> {
+pub(super) fn registry_text(root: HKEY, key: &str, value: &str) -> Option<String> {
     let text = registry_value(root, key, value).ok()??;
     (!text.is_empty()).then_some(text)
 }
@@ -124,7 +126,13 @@ impl Place for Successor {
         is_running(Identity::Stable.windows_executable()).map_err(|error| error.to_string())
     }
 
-    fn install(&self, stage: &VerifiedStage, policy: &PublisherPolicy) -> Result<PathBuf, String> {
+    /// The setup replaces an EVB Viewer for all users where it is.
+    fn obstacle(&self) -> Option<Blocked> {
+        installed(HKEY_LOCAL_MACHINE, STABLE_KEY, Identity::Stable)?;
+        rights::refused()
+    }
+
+    fn install(&self, stage: &VerifiedStage, policy: &PublisherPolicy) -> Result<PathBuf, Blocked> {
         // Without a folder the setup takes the one EVB Viewer already has, or
         // its default.
         let arguments = ["--updated".to_owned(), "/S".to_owned(), String::new()];
@@ -136,11 +144,18 @@ impl Place for Successor {
                 Timeouts::default(),
             )
             .map_err(|error| format!("starting the setup: {error}"))?;
-        if !matches!(
-            exit,
-            InstallerExit::Code(0) | InstallerExit::UntrackedCode(0)
-        ) {
-            return Err(format!("the setup ended with {exit:?}"));
+        let problem = match exit {
+            InstallerExit::Code(0) | InstallerExit::UntrackedCode(0) => None,
+            InstallerExit::Code(code)
+            | InstallerExit::UntrackedCode(code)
+            | InstallerExit::TreeUnconfirmed(code) => Some(setup_problem(code)),
+            InstallerExit::TimedOut => Some(Problem::Busy),
+        };
+        if let Some(problem) = problem {
+            return Err(Blocked::new(
+                problem,
+                format!("the setup ended with {exit:?}"),
+            ));
         }
         let app = self
             .native()

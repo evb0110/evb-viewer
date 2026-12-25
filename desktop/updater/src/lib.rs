@@ -18,6 +18,7 @@ mod identity;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+mod problem;
 mod selector;
 pub mod successor;
 mod transport;
@@ -29,6 +30,7 @@ use std::path::Path;
 
 pub use durable::{sync_file, sync_file_with};
 pub use identity::Identity;
+pub use problem::{Blocked, Problem};
 pub use selector::{
     Candidate, CheckRequest, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
 };

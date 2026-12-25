@@ -37,7 +37,9 @@ pub(crate) mod successor;
 mod swap;
 
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{fmt, io};
+
+use crate::{Blocked, Problem};
 
 pub use handoff::{
     HandoffChannel, HandoffManifest, HelperConfig, HelperHandle, prepare_helper, run_handoff,
@@ -45,7 +47,7 @@ pub use handoff::{
 };
 pub use install::{
     LaunchServices, Launcher, Outcome, Recheck, Rechecked, Recovery, Timeouts, acknowledge_launch,
-    recover,
+    obstacle, recover,
 };
 pub use journal::{Journal, Phase};
 pub use process::shipit_install_running;
@@ -101,7 +103,27 @@ pub enum Reason {
     LaunchFailed,
     /// The helper stopped before finishing; resolved on recovery.
     Interrupted,
+    /// The volume is full.
+    NoSpace,
     Io,
+}
+
+impl From<Reason> for Problem {
+    fn from(reason: Reason) -> Self {
+        match reason {
+            Reason::Invalid | Reason::Untrusted => Self::Unverified,
+            Reason::Version => Self::Changed,
+            Reason::ReadOnly | Reason::CrossVolume | Reason::SwapUnsupported => Self::Misplaced,
+            Reason::NeedsAuthorization => Self::NeedsAdministrator,
+            Reason::AppStillRunning => Self::StillRunning,
+            Reason::ShipItActive | Reason::Busy => Self::Busy,
+            Reason::Unavailable => Self::Network,
+            Reason::LaunchFailed => Self::DidNotStart,
+            Reason::Interrupted => Self::Interrupted,
+            Reason::NoSpace => Self::NoSpace,
+            Reason::Cancelled | Reason::Io => Self::Other,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,8 +140,12 @@ impl Error {
         }
     }
 
-    pub(crate) fn io(context: &str, error: std::io::Error) -> Self {
-        Self::new(Reason::Io, format!("{context}: {error}"))
+    pub(crate) fn io(context: &str, error: io::Error) -> Self {
+        let reason = match error.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Reason::NoSpace,
+            _ => Reason::Io,
+        };
+        Self::new(reason, format!("{context}: {error}"))
     }
 }
 
@@ -130,3 +156,9 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl From<Error> for Blocked {
+    fn from(error: Error) -> Self {
+        Self::new(error.reason.into(), error.to_string())
+    }
+}

@@ -66,6 +66,10 @@ impl Installer for Mac {
         &self.verifier
     }
 
+    fn obstacle(&self, _: &ReleaseTag) -> Option<Blocked> {
+        macos::obstacle(self.verifier.installed(), &self.dir)
+    }
+
     fn running(&self) -> bool {
         super::lock_held(&self.dir.join(macos::LOCK_FILE))
     }
@@ -103,7 +107,7 @@ impl Installer for Mac {
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
         _: &dyn Fn() -> bool,
-    ) -> Result<Release, Unprepared> {
+    ) -> Result<Release, Blocked> {
         let manifest = HandoffManifest {
             schema: macos::HANDOFF_SCHEMA,
             target: self.verifier.installed().to_owned(),
@@ -114,19 +118,18 @@ impl Installer for Mac {
             },
             cohort: request.cohort.map(str::to_owned),
         };
-        macos::prepare_helper(&self.dir, &manifest, &self.verifier, policy)
-            .map_err(|e| e.to_string())?;
+        macos::prepare_helper(&self.dir, &manifest, &self.verifier, policy)?;
         // The helper takes the selector lock and independently rechecks.
         drop(stage);
-        let mut helper = macos::spawn_helper(&self.dir).map_err(|e| e.to_string())?;
-        let ready = helper.wait_ready().map_err(|e| e.to_string())?;
+        let mut helper = macos::spawn_helper(&self.dir)?;
+        let ready = helper.wait_ready()?;
         let mut waiting = Waiting(Some(helper));
         if ready != manifest.version {
             return Err("helper prepared a different release".into());
         }
         Ok(Box::new(move || {
             let mut helper = waiting.0.take().expect("one handoff decision");
-            helper.commit().map_err(|e| e.to_string())
+            Ok(helper.commit()?)
         }))
     }
 }

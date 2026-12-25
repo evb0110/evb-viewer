@@ -14,7 +14,7 @@ use evb_updater::windows::{
     StagedInstaller, Timeouts, installation_image, installer_directory, nsis_arguments,
     run_handoff,
 };
-use evb_updater::{PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
+use evb_updater::{Problem, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
 
 const VERSION: &str = "0.1.700-nightly.20261220.1";
 const PUBLISHER: &str = "Example Publisher";
@@ -856,6 +856,7 @@ fn app_that_does_not_exit_defers_and_nothing_else_happens() {
         outcome,
         Outcome::Deferred {
             reason: "the app did not exit".to_owned(),
+            problem: Problem::StillRunning,
             relaunched: false
         }
     );
@@ -895,6 +896,7 @@ fn lingering_worker_defers_and_restarts_the_working_version() {
         outcome,
         Outcome::Deferred {
             reason: "evb-engine.exe is still running from the installation".to_owned(),
+            problem: Problem::StillRunning,
             relaunched: true
         }
     );
@@ -932,6 +934,7 @@ fn locked_executable_defers_installation() {
         outcome,
         Outcome::Deferred {
             reason: format!("{APP_EXECUTABLE} is still in use"),
+            problem: Problem::StillRunning,
             relaunched: true
         }
     );
@@ -959,6 +962,28 @@ fn failed_installer_starts_the_working_version_again() {
         *platform.events.borrow(),
         ["wait-app", "run-installer", "launch"]
     );
+}
+
+#[test]
+fn the_result_names_what_was_in_the_way() {
+    for (code, problem) in [
+        (1223, "not-authorized"),
+        (1260, "needs-administrator"),
+        (2, "other"),
+    ] {
+        let fixture = Fixture::new();
+        let platform = FakePlatform {
+            installer_exit: InstallerExit::Code(code),
+            ..FakePlatform::new()
+        };
+
+        fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+        let result = fixture.result();
+        assert_eq!(result["outcome"], "installer-failed");
+        assert_eq!(result["relaunched"], true);
+        assert_eq!(result["problem"], problem, "{code}");
+    }
 }
 
 #[test]

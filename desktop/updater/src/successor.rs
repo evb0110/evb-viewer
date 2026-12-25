@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
+use crate::{Blocked, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
 
 /// An installed EVB Viewer that is the native app.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,9 +36,11 @@ pub trait Place: PublisherVerifier + Send + Sync {
     fn native(&self) -> Option<Native>;
     /// Whether an EVB Viewer that runs is in the way.
     fn occupied(&self) -> Result<bool, String>;
+    /// What stays in the way of [`Self::install`], known without a download.
+    fn obstacle(&self) -> Option<Blocked>;
     /// Installs the verified stage. Until this succeeds an EVB Viewer that was
     /// there before still works. Returns what [`Self::launch`] starts.
-    fn install(&self, stage: &VerifiedStage, policy: &PublisherPolicy) -> Result<PathBuf, String>;
+    fn install(&self, stage: &VerifiedStage, policy: &PublisherPolicy) -> Result<PathBuf, Blocked>;
     /// Only asks the system to start `app`. It says nothing about whether it runs.
     fn launch(&self, app: &Path) -> Result<(), String>;
 }

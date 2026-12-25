@@ -12,13 +12,13 @@ use serde::{Deserialize, Serialize};
 
 use super::bundle::{self, EXTRACTED_DIR};
 use super::handoff::staging_beside;
-use super::install::{LaunchServices, Launcher, bundle_idle, check_target};
+use super::install::{LaunchServices, Launcher, bundle_idle, check_target, lasting};
 use super::process::shipit_install_running;
 use super::signature::MacVerifier;
 use super::swap::{check_writable, classify, exchange, sync_dir, sync_exchange, write_durable};
 use super::{Error, HELPER_EXECUTABLE, Reason, SCRATCH_DIR};
 use crate::successor::{Native, NextApp, Place};
-use crate::{Identity, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
+use crate::{Blocked, Identity, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
 
 const APPLICATIONS: &str = "/Applications";
 
@@ -98,15 +98,23 @@ impl Place for Successor {
         Ok(installing || !bundle_idle(&self.target))
     }
 
-    fn install(&self, stage: &VerifiedStage, _: &PublisherPolicy) -> Result<PathBuf, String> {
+    fn obstacle(&self) -> Option<Blocked> {
+        lasting(&self.staging, || {
+            if exists(&self.target) {
+                check_target(&self.target, &self.staging)
+            } else {
+                check_new(&self.target, &self.staging)
+            }
+        })
+    }
+
+    fn install(&self, stage: &VerifiedStage, _: &PublisherPolicy) -> Result<PathBuf, Blocked> {
         // The recheck that sealed `stage` just extracted and verified this
         // bundle, and `stage` still holds the lock on the directory.
         let staging = stage.artifact_path().parent().ok_or("invalid stage")?;
-        bundle::single_app(&staging.join(SCRATCH_DIR).join(EXTRACTED_DIR))
-            .and_then(|staged| {
-                put_in_place(&staged, &self.target, staging, Identity::Stable.bundle_id())
-            })
-            .map_err(|error| error.to_string())?;
+        bundle::single_app(&staging.join(SCRATCH_DIR).join(EXTRACTED_DIR)).and_then(|staged| {
+            put_in_place(&staged, &self.target, staging, Identity::Stable.bundle_id())
+        })?;
         Ok(self.target.clone())
     }
 
@@ -144,7 +152,16 @@ fn put_in_place(
     synced
 }
 
-fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
+fn cannot_create(target: &Path, error: &io::Error) -> Error {
+    Error::new(
+        classify(error),
+        format!("cannot create {}: {error}", target.display()),
+    )
+}
+
+/// Whether `staged`, on the volume of the staging directory, can move to
+/// `target`, where nothing is yet.
+fn check_new(target: &Path, staged: &Path) -> Result<(), Error> {
     let parent = target
         .parent()
         .ok_or_else(|| Error::new(Reason::Invalid, "the target has no parent"))?;
@@ -168,14 +185,13 @@ fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
             "the staging directory is on another volume",
         ));
     }
-    let refused = |error: io::Error| {
-        Error::new(
-            classify(&error),
-            format!("cannot create {}: {error}", target.display()),
-        )
-    };
-    check_writable(parent).map_err(refused)?;
-    fs::rename(staged, target).map_err(refused)?;
+    check_writable(parent).map_err(|error| cannot_create(target, &error))
+}
+
+fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
+    check_new(target, staged)?;
+    fs::rename(staged, target).map_err(|error| cannot_create(target, &error))?;
+    let parent = target.parent().expect("a checked target has a folder");
     sync_dir(parent).map_err(|error| Error::io("syncing the installation", error))
 }
 

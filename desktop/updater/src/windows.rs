@@ -32,16 +32,21 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Channel, CheckRequest, Disposition, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag,
-    Updater,
+    Blocked, Channel, CheckRequest, Disposition, Problem, PublisherPolicy, PublisherVerifier,
+    Refusal, ReleaseTag, Updater,
 };
 
+#[cfg(windows)]
+mod rights;
 #[cfg(any(windows, test))]
 mod shipped;
 #[cfg(windows)]
 pub(crate) mod successor;
 #[cfg(windows)]
 pub mod sys;
+
+#[cfg(windows)]
+pub use rights::obstacle;
 
 /// Executable name the per-user NSIS package installs and its running-app
 /// check looks for (`APP_EXECUTABLE_FILENAME` in electron-builder's template).
@@ -250,7 +255,13 @@ pub enum Outcome {
     /// The installer finished but asked for a restart; nothing was started.
     RebootRequired { version: String, code: i64 },
     /// Nothing was installed; the working version is intact. Try again later.
-    Deferred { reason: String, relaunched: bool },
+    Deferred {
+        reason: String,
+        /// Reported once for every outcome, by [`Outcome::problem`].
+        #[serde(skip)]
+        problem: Problem,
+        relaunched: bool,
+    },
     /// The staged release was superseded or withdrawn meanwhile. Nothing was
     /// installed and nothing failed; the app offers what is current.
     Replaced { reason: String, relaunched: bool },
@@ -293,6 +304,34 @@ impl Outcome {
             Self::InstallerStillRunning => 16,
             Self::InstalledUnverified { .. } => 17,
         }
+    }
+
+    /// Why the version that was asked for is not in place and running.
+    pub fn problem(&self) -> Option<Problem> {
+        match self {
+            Self::Installed { .. } => None,
+            Self::Replaced { .. } => Some(Problem::Changed),
+            Self::Deferred { problem, .. } => Some(*problem),
+            Self::RebootRequired { .. } => Some(Problem::RestartComputer),
+            Self::Rejected { .. } => Some(Problem::Unverified),
+            Self::InstallerFailed { code, .. } => Some(setup_problem(*code)),
+            Self::InstallerStillRunning | Self::Busy => Some(Problem::Busy),
+            Self::RecoveryRequired { .. } | Self::InstalledUnverified { .. } => {
+                Some(Problem::Other)
+            }
+        }
+    }
+}
+
+/// Our setup ends with the system's error when it cannot get the rights of an
+/// administrator (patches/app-builder-lib@*.patch).
+pub(crate) fn setup_problem(code: i64) -> Problem {
+    const ERROR_CANCELLED: i64 = 1223;
+    const ERROR_ACCESS_DISABLED_BY_POLICY: i64 = 1260;
+    match code {
+        ERROR_CANCELLED => Problem::NotAuthorized,
+        ERROR_ACCESS_DISABLED_BY_POLICY => Problem::NeedsAdministrator,
+        _ => Problem::Other,
     }
 }
 
@@ -358,6 +397,8 @@ pub fn installation_image(image: PathBuf, dir: &str) -> Option<PathBuf> {
 #[derive(Serialize)]
 struct ResultRecord<'a> {
     finished_at_unix: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<Problem>,
     #[serde(flatten)]
     outcome: &'a Outcome,
 }
@@ -485,6 +526,7 @@ impl Launcher<'_> {
             finished_at_unix: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
+            problem: outcome.problem(),
             outcome,
         };
         // A reporting error cannot undo an install. Never truncate an
@@ -555,6 +597,7 @@ impl Launcher<'_> {
             Err(error) if sys::sharing_violation(&error) => {
                 return Outcome::Deferred {
                     reason: "the installation is still in use".to_owned(),
+                    problem: Problem::StillRunning,
                     relaunched: false,
                 };
             }
@@ -570,12 +613,14 @@ impl Launcher<'_> {
             Ok(AppExit::StillRunning) => {
                 return Outcome::Deferred {
                     reason: "the app did not exit".to_owned(),
+                    problem: Problem::StillRunning,
                     relaunched: false,
                 };
             }
             Err(error) => {
                 return Outcome::Deferred {
                     reason: format!("waiting for the app: {error}"),
+                    problem: Problem::Other,
                     relaunched: false,
                 };
             }
@@ -685,6 +730,7 @@ impl Launcher<'_> {
                 return match refusal.disposition() {
                     Disposition::Retry => Outcome::Deferred {
                         reason: refusal.to_string(),
+                        problem: Problem::from(&refusal),
                         relaunched: true,
                     },
                     Disposition::Discarded => Outcome::Rejected {
@@ -700,9 +746,10 @@ impl Launcher<'_> {
         if installer.parent() != Some(self.staging.as_path()) {
             return reject("the staged installer is outside the staging directory".to_owned());
         }
-        if let Err(reason) = self.wait_for_quiet_installation(install_dir) {
+        if let Err(blocked) = self.wait_for_quiet_installation(install_dir) {
             return Outcome::Deferred {
-                reason,
+                reason: blocked.detail,
+                problem: blocked.problem,
                 relaunched: true,
             };
         }
@@ -766,6 +813,7 @@ impl Launcher<'_> {
             Err(error) => {
                 return Outcome::Deferred {
                     reason: format!("starting the installer: {error}"),
+                    problem: Problem::Other,
                     relaunched: true,
                 };
             }
@@ -861,7 +909,7 @@ impl Launcher<'_> {
             && image_missing(&app)
     }
 
-    fn wait_for_quiet_installation(&self, dir: &Path) -> Result<(), String> {
+    fn wait_for_quiet_installation(&self, dir: &Path) -> Result<(), Blocked> {
         let deadline = Instant::now() + self.timeouts.residual;
         loop {
             let running = self
@@ -885,7 +933,7 @@ impl Launcher<'_> {
                 return Ok(());
             };
             if Instant::now() >= deadline {
-                return Err(reason);
+                return Err(Blocked::new(Problem::StillRunning, reason));
             }
             self.platform.sleep(self.timeouts.poll);
         }

@@ -2,6 +2,7 @@ use super::*;
 use evb_updater::windows::{
     HANDOFF_FILE, HANDOFF_SCHEMA, LAUNCHER_EXECUTABLE, LOCK_FILE, RESULT_FILE,
 };
+use serde::Deserialize as _;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 
@@ -63,11 +64,16 @@ impl Installer for Windows {
         self
     }
 
+    #[cfg(windows)]
+    fn obstacle(&self, _: &ReleaseTag) -> Option<Blocked> {
+        evb_updater::windows::obstacle(&self.install)
+    }
+
     fn running(&self) -> bool {
         super::lock_held(&self.dir.join(LOCK_FILE))
     }
 
-    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+    fn recover(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
         let path = self.dir.join(RESULT_FILE);
         let file = match File::open(&path) {
             Ok(file) => file,
@@ -85,8 +91,18 @@ impl Installer for Windows {
         }
         let result = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
         Ok(result.and_then(|value| {
+            let text = |name| value.get(name).and_then(serde_json::Value::as_str);
+            let outcome = text("outcome")?.to_owned();
+            // It is in place whatever became of its first start.
+            let installed = outcome == "installed" || text("version") == Some(running.version());
             Some(PreviousHandoff::Windows {
-                outcome: value.get("outcome")?.as_str()?.to_owned(),
+                outcome,
+                problem: (!installed).then(|| {
+                    value
+                        .get("problem")
+                        .and_then(|problem| Problem::deserialize(problem).ok())
+                        .unwrap_or(Problem::Other)
+                }),
                 relaunched: value.get("relaunched").and_then(serde_json::Value::as_bool),
                 raw: value.to_string(),
             })
@@ -99,9 +115,9 @@ impl Installer for Windows {
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
         _: &dyn Fn() -> bool,
-    ) -> Result<Release, Unprepared> {
+    ) -> Result<Release, Blocked> {
         if self.running() {
-            return Err("another launcher is active".into());
+            return Err(Blocked::new(Problem::Busy, "another launcher is active"));
         }
         let source = self.install.join(LAUNCHER_EXECUTABLE);
         let launcher = self.dir.join(LAUNCHER_EXECUTABLE);
@@ -159,7 +175,7 @@ struct Pending {
 }
 
 impl Pending {
-    fn start(&mut self) -> Result<(), String> {
+    fn start(&mut self) -> Result<(), Blocked> {
         // The launcher waits for this process to exit, then rechecks under
         // its own lock. Keep our verified bytes locked through process creation.
         let dir = self.stage.artifact_path().parent().ok_or("invalid stage")?;

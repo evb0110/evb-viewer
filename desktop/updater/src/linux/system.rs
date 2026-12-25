@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use super::{
-    Fields, HANDOFF_LOCK_FILE, Installed, Packages, Problem, RESULT_FILE, Refused, Reply, Site,
-    answer, read_line, serve,
+    Fields, HANDOFF_LOCK_FILE, Installed, Packages, RESULT_FILE, Reply, Site, answer, read_line,
+    serve,
 };
-use crate::{Identity, Refusal, StageLock, Updater};
+use crate::{Blocked, Identity, Problem, Refusal, StageLock, Updater};
 
 const LOG_FILE: &str = "apt.log";
 /// Reserved for the result, which holds at most [`DETAIL_BYTES`] of output.
@@ -37,7 +37,7 @@ pub fn install() -> ExitCode {
     let dir = PathBuf::from(format!("/var/cache/{package}-updater"));
     let mut output = io::stdout().lock();
     if let Err(error) = private_directory(&dir) {
-        let Refused(problem, detail) = Refused::from(Refusal::Storage(error.to_string()));
+        let Blocked { problem, detail } = Refusal::Storage(error.to_string()).into();
         answer(&mut output, &Reply::Refused { problem, detail });
         return ExitCode::FAILURE;
     }
