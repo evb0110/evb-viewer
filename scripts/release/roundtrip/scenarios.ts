@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 import { jsonDigest, DRAFT, payloadDigest } from './payloads';
+import { workScenarioSchema, type TWorkScenario } from './work';
 
 export const scenarioSchema = v.picklist([
     'graceful-quit',
@@ -15,6 +16,7 @@ export const scenarioSchema = v.picklist([
     'newer-unknown-settings-key',
     'newer-settings-schema',
     'reference-outside-sandbox',
+    ...workScenarioSchema.options,
 ]);
 export type TScenario = v.InferOutput<typeof scenarioSchema>;
 
@@ -30,7 +32,14 @@ interface IScenario {
     readonly history?: string;
     readonly savedAs?: string;
     readonly block?: 'quarantine' | 'unresolved-reference';
+    /** The old app loses this work even without the native one, so only the exchange between the two is checked. */
+    readonly exchangeOnly?: true;
 }
+
+/** Unsaved work on the file as opened. The digest of the draft is each writer's own; `work.ts` says what must be in it. */
+const UNSAVED = { current: ORIGINAL, destination: ORIGINAL, dirty: true } as const satisfies IScenario;
+/** Unsaved work on bytes a page change or a finished recognition has already rewritten. */
+const UNSAVED_ON_REWRITE = { ...UNSAVED, current: EDITED } as const satisfies IScenario;
 
 /** Independent expected bytes, including the last acknowledged Save and any later work. */
 export const SCENARIOS = {
@@ -59,8 +68,21 @@ export const SCENARIOS = {
     'newer-unknown-settings-key': {},
     'newer-settings-schema': { block: 'quarantine' },
     'reference-outside-sandbox': { block: 'unresolved-reference' },
+    'draft-ink-crash': UNSAVED,
+    'draft-shapes-crash': UNSAVED,
+    'draft-picture-crash': UNSAVED,
+    'draft-comment-crash': UNSAVED,
+    'draft-highlight-crash': UNSAVED,
+    'draft-highlight-comment-crash': { ...UNSAVED, exchangeOnly: true },
+    'draft-text-box-crash': UNSAVED,
+    'draft-metadata-crash': UNSAVED,
+    'draft-saved-crash': UNSAVED,
+    'draft-page-change-crash': UNSAVED_ON_REWRITE,
+    'draft-recognized-crash': UNSAVED_ON_REWRITE,
 } as const satisfies Readonly<Record<TScenario, IScenario>>;
 
 export function expectation(name: TScenario): IScenario {
     return SCENARIOS[name];
 }
+
+export const isWorkScenario = (name: TScenario): name is TWorkScenario => v.is(workScenarioSchema, name);

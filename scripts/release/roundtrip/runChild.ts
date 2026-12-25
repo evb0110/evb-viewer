@@ -4,7 +4,8 @@ import { pathToFileURL } from 'node:url';
 import { childResult, readerSchema, RESULT_PREFIX, writerSchema } from './contract';
 import { DRAFT, PAYLOADS } from './payloads';
 import { childEnvironment, REPO_ROOT, type TSandbox } from './sandbox';
-import type { TScenario } from './scenarios';
+import { isWorkScenario, type TScenario } from './scenarios';
+import { SAVED, WORK } from './work';
 
 export type TAdapter = string | { readonly testBinary: string };
 
@@ -34,7 +35,12 @@ function run(
         delete env.EVB_APP_TEMP_NAMESPACE;
         env.RT_OPERATION = operation;
         env.RT_CASE = flags[1];
-        env.RT_INPUTS = JSON.stringify({ ...PAYLOADS, draft: DRAFT });
+        env.RT_INPUTS = JSON.stringify({
+            ...PAYLOADS,
+            draft: DRAFT,
+            saved: SAVED,
+            ...(crashScenario && isWorkScenario(crashScenario) ? { work: WORK[crashScenario] } : {}),
+        });
     } else if (adapter) {
         executable = adapter;
         args = [operation, ...flags];

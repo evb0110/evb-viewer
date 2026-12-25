@@ -96,6 +96,9 @@ export async function runRoundtrip(options: {
             if (expectation(scenario).block && label !== 'legacy-control') {
                 continue;
             }
+            if (expectation(scenario).exchangeOnly && label === 'legacy-control') {
+                continue;
+            }
             const root = join(work, `${label}-${scenario}`);
             try {
                 const run = await runScenario(root, scenario, direction);

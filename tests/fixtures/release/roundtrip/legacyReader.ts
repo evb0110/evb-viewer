@@ -6,9 +6,10 @@ import { workspaceAnnotationRecoverySchema } from '@contracts/workspaceCheckpoin
 import { decodeManifest, hasFile, isDirty, MANIFEST_NAME, STORE_ID_PATTERN, type IRevision } from '@document-store/manifest';
 import { createNodeStorePort } from '@document-store/nodeStorePort';
 import { readWorkspaceCheckpoints, type IUnreadableEntry } from '@document-store/workspaceCheckpoint';
-import { RESULT_PREFIX, type TObservation } from '@scripts/release/roundtrip/contract';
+import { RESULT_PREFIX, type TObservation, type TObservedWork } from '@scripts/release/roundtrip/contract';
 import { digestOf, jsonDigest } from '@scripts/release/roundtrip/payloads';
 import { childSandbox, isInside } from '@scripts/release/roundtrip/sandbox';
+import { SAVED } from '@scripts/release/roundtrip/work';
 
 const { values } = parseArgs({ options: { mode: { type: 'string' } } });
 const mode = v.parse(v.picklist(['inspect', 'recover']), values.mode);
@@ -46,6 +47,35 @@ const recent = legacy
       ? v.parse(recentSchema, await json(join(sandbox.userData, 'recentFiles.json')))
       : { files: [] };
 
+/** What the released app shows after it replays the drafts over its read of the document. */
+function replay(app: NonNullable<typeof legacy>, stored: unknown, revision: string): TObservedWork {
+    const { annotationRecovery, annotationRecoveryInvalid } = app.decodeWorkspaceTabDrafts(stored, () => undefined);
+    if (annotationRecoveryInvalid || !annotationRecovery) {
+        throw new Error('The released app refused the drafts');
+    }
+    const annotations = new app.AnnotationStore();
+    annotations.replaceFromDocument(SAVED, [], undefined, [], [], false, revision);
+    const { drafts, draftErrors } = app.restoreCanonicalAnnotationRecovery(annotations, annotationRecovery.payload);
+    const metadata = app.readWorkspaceRecoveryMetadata(annotationRecovery.payload);
+    return {
+        annotations: annotations.list().map((annotation) => {
+            const draft = drafts.find(({ annotationId }) => annotationId === annotation.identity.id);
+            if (!draft) {
+                return annotation;
+            }
+            return annotation.kind === 'text-box'
+                ? { ...annotation, text: draft.text, rect: draft.geometry ?? annotation.rect }
+                : { ...annotation, contents: draft.text };
+        }),
+        metadata: {
+            bookmarks: metadata?.bookmarks?.items ?? null,
+            pageLabels: metadata?.pageLabels?.ranges ?? null,
+            openingPage: metadata?.openingPage?.page ?? null,
+        },
+        lostEditors: draftErrors?.length ?? 0,
+    };
+}
+
 const removedDocuments = (await legacy?.store.collectStaleDocuments()) ?? 0;
 const unreadable: IUnreadableEntry[] = [];
 const checkpoints = await readWorkspaceCheckpoints(port, unreadable);
@@ -70,7 +100,7 @@ for (const id of ids) {
     const entry = await legacy?.store.reopenStoredDocument(id, { ownerWebContentsId: 9 });
     const manifest = entry?.doc.snapshot() ?? decodeManifest(await readFile(join(dir, MANIFEST_NAME)));
     const { destination, current, pendingPublish, unsettled } = manifest;
-    if (!destination || !current || entry?.doc.state().damaged) {
+    if (!destination || entry?.doc.state().damaged) {
         throw new Error('Missing or damaged document');
     }
     const path = external(destination);
@@ -80,30 +110,38 @@ for (const id of ids) {
             external(record.temp);
         }
     }
-    const digest = await prefixDigest(current);
+    // Until a document has bytes of its own, its file is revision 1.
+    const revision = current?.id ?? 1;
+    const digest = current ? await prefixDigest(current) : digestOf(await readFile(destination));
     if (legacy && entry && digestOf(await legacy.store.readOpenDocument(entry, 0, legacy.store.statOpenDocument(entry).size)) !== digest) {
         throw new Error('Reopened bytes differ from the committed prefix');
     }
     let drafts = null;
+    let work = null;
     if (manifest.drafts) {
         const data = entry ? entry.doc.state().drafts : await json(join(dir, manifest.drafts));
         const { annotationRecovery: draft } = v.parse(draftSchema, data);
         if (
-            draft.workingByteRevision !== String(current.id) ||
-            !draft.workingCopyRef ||
-            !isInside(dir, draft.workingCopyRef) ||
-            (entry && draft.workingCopyRef !== entry.ref) ||
+            draft.workingByteRevision !== String(revision) ||
+            // The native app names the document by its directory alone.
+            (draft.workingCopyRef === null
+                ? draft.documentInstanceId !== id
+                : !isInside(dir, draft.workingCopyRef) || (entry && draft.workingCopyRef !== entry.ref)) ||
             !draft.payload
         ) {
             throw new Error('Draft is not bound to this working revision');
         }
         drafts = jsonDigest(draft.payload);
+        if (legacy && entry && draft.artifactId === 'document-drafts') {
+            work = replay(legacy, draft, legacy.store.documentRevisionToken(entry));
+        }
     }
     documents.push({
         id,
         current: digest,
-        revision: current.id,
+        revision,
         drafts,
+        work,
         dirty: entry?.doc.state().dirty ?? isDirty(manifest),
         destination: path,
         destinationDigest: digestOf(await readFile(destination)),

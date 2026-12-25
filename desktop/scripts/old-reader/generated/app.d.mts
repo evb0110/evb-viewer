@@ -10,6 +10,25 @@ interface IOpenDocument {
     readonly ref: string;
     readonly doc: DocumentDirectory;
 }
+/** An annotation as the frozen app holds it, before or after a save. */
+interface IAnnotation {
+    readonly identity: { readonly id: string; readonly pdfRef?: string };
+    readonly kind: string;
+    readonly pageIndex: number;
+    readonly revision: number;
+    readonly persistedRevision: number;
+    readonly deleted: boolean;
+    readonly author: string | null;
+    readonly [field: string]: unknown;
+}
+interface IAnnotationDraft {
+    readonly annotationId: string;
+    readonly kind: 'text-box' | 'note';
+    readonly canonicalRevision: number;
+    readonly text: string;
+    readonly geometry?: { readonly left: number; readonly top: number; readonly width: number; readonly height: number };
+    readonly generation: number;
+}
 interface ISettings {
     authorName?: string;
     updateChannel?: string;
@@ -42,6 +61,49 @@ export declare const recentFiles: {
     addRecentFile(path: string): Promise<unknown>;
     readRecentFilesData(): Promise<{ files: { originalPath: string }[] }>;
 };
+export declare class AnnotationStore {
+    readonly mutationEpoch: number;
+    createTextBox(entity: IAnnotation): IAnnotation;
+    createStickyNote(entity: IAnnotation): IAnnotation;
+    createTextMarkup(entity: IAnnotation): IAnnotation;
+    createPlacedImage(entity: IAnnotation): IAnnotation;
+    createShape(entity: IAnnotation): IAnnotation;
+    setNoteText(id: string, text: string): unknown;
+    delete(id: string): unknown;
+    get(id: string): IAnnotation | null;
+    list(): readonly IAnnotation[];
+    /** False when the read cannot stand for the document. */
+    replaceFromDocument(
+        entities: readonly IAnnotation[],
+        foreign: readonly never[],
+        pageIndices: undefined,
+        expectedUpserts: readonly never[],
+        deletedReplyRefs: readonly never[],
+        preserveSavedBaseline: boolean,
+        readRevision: string,
+    ): unknown;
+}
+export function captureCanonicalAnnotationRecovery(
+    store: AnnotationStore,
+    drafts: readonly IAnnotationDraft[],
+): { readonly annotationMutationGeneration: number };
+export function restoreCanonicalAnnotationRecovery(
+    store: AnnotationStore,
+    payload: unknown,
+): { readonly drafts: readonly IAnnotationDraft[]; readonly draftErrors?: readonly { readonly error: string }[] };
+export function decodeWorkspaceTabDrafts(
+    raw: unknown,
+    onInvalid: (issue: string) => void,
+    workingCopyRef?: TDocumentRef,
+): { readonly annotationRecovery?: { readonly payload?: unknown }; readonly annotationRecoveryInvalid?: true };
+/** The unsaved page labels, bookmarks and opening page (one-based) in a drafts payload. */
+export function readWorkspaceRecoveryMetadata(payload: unknown):
+    | {
+          readonly bookmarks?: { readonly items: readonly unknown[] };
+          readonly pageLabels?: { readonly ranges: readonly unknown[] };
+          readonly openingPage?: { readonly page: number | null };
+      }
+    | undefined;
 export declare const checkpoints: {
     setWorkspaceDocumentDrafts(
         drafts: {

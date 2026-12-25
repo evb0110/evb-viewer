@@ -1,6 +1,15 @@
 import * as v from 'valibot';
 import { scenarioSchema } from './scenarios';
 
+/** What the reader's own app would show of the unsaved work. */
+const workSchema = v.object({
+    annotations: v.array(v.record(v.string(), v.unknown())),
+    metadata: v.object({ bookmarks: v.unknown(), pageLabels: v.unknown(), openingPage: v.unknown() }),
+    /** Open editors whose text the app could not put back. */
+    lostEditors: v.number(),
+});
+export type TObservedWork = v.InferOutput<typeof workSchema>;
+
 export const RESULT_PREFIX = 'ROUNDTRIP-RESULT ';
 const digest = v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/u));
 const role = v.picklist(['legacy', 'native']);
@@ -31,6 +40,8 @@ export const readerSchema = v.object({
             current: digest,
             revision: v.number(),
             drafts: v.nullable(digest),
+            /** Null while inspecting, which replays nothing, and without drafts an app can replay. */
+            work: v.nullable(workSchema),
             history: v.array(v.object({ id: v.number(), digest })),
             pendingPublish: v.boolean(),
             unsettled: v.number(),
