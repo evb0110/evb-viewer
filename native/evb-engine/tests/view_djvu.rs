@@ -354,16 +354,34 @@ fn four_concurrent_rectangles_of_one_page_cost_one_conversion() {
     assert!(counters[4]["componentReads"].as_u64() > counters[0]["componentReads"].as_u64());
     assert_eq!(counters[4]["retainedBytes"], 2 * 600 * 880 * 3);
 
-    // Release drops every retained conversion.
+    // Release keeps the page on the screen, however large, and drops old ones.
+    let large = (2000, 3000);
+    let release = json!("release");
     let replies = view(&[
         open(&book, &[]),
-        tile(1, 1, (60, 88), 0, [0, 0, 8, 8]),
-        json!("release"),
-        tile(2, 1, (60, 88), 0, [0, 0, 8, 8]),
+        tile(1, 1, large, 0, [0, 0, 8, 8]),
+        tile(2, 2, large, 0, [0, 0, 8, 8]),
+        tile(3, 3, large, 0, [0, 0, 8, 8]),
+        release.clone(),
+        tile(4, 3, large, 0, [8, 0, 8, 8]),
+        tile(5, 1, large, 0, [0, 0, 8, 8]),
+        tile(6, 1, (3000, 4800), 0, [0, 0, 8, 8]),
+        release,
+        tile(7, 1, (3000, 4800), 0, [8, 0, 8, 8]),
     ]);
-    assert_eq!(replies[2].header["type"], "released");
-    assert_eq!(replies[3].header["counters"]["decodes"], 2);
-    assert_eq!(replies[3].header["counters"]["retainedBytes"], 60 * 88 * 3);
+    assert_eq!(replies[4].header["type"], "released");
+    let counters = |reply: usize| {
+        let counters = &replies[reply].header["counters"];
+        (
+            counters["decodes"].as_u64().unwrap(),
+            counters["retainedBytes"].as_u64().unwrap(),
+        )
+    };
+    let page = 2000 * 3000 * 3;
+    assert_eq!(counters(3), (3, 3 * page));
+    assert_eq!(counters(5), (3, 2 * page));
+    assert_eq!(counters(6), (4, 3 * page));
+    assert_eq!(counters(9), (5, 3000 * 4800 * 3));
 }
 
 fn assert_error(reply: &Reply, generation: u64, needle: &str) {
