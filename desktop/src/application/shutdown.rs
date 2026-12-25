@@ -16,6 +16,8 @@
 //!   for its answer through the vendored `applicationShouldTerminate:`.
 #[cfg(windows)]
 mod end_session;
+#[cfg(target_os = "macos")]
+mod quit_event;
 #[cfg(unix)]
 mod signals;
 
@@ -29,6 +31,7 @@ use crate::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::App;
 use std::{
+    cell::Cell,
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -75,7 +78,10 @@ enum Request {
     /// An ordinary quit was held because preservation failed or timed out.
     QuitHeld { attempt: u64 },
     /// Shutdown has finished: finish closing windows for a session quit, then quit GPUI.
-    Exit { finish_quit: Option<bool> },
+    Exit {
+        finish_quit: Option<bool>,
+        reason: Reason,
+    },
 }
 
 #[derive(Default)]
@@ -83,6 +89,8 @@ struct PreservationState {
     attempt: u64,
     result: Preservation,
     finish_quit: Option<bool>,
+    /// Why the shutdown that reached its cleanup ends the app.
+    reason: Option<Reason>,
     hold_silent: bool,
 }
 
@@ -128,6 +136,7 @@ impl Shared {
         state.attempt = attempt;
         state.result = Preservation::Pending;
         state.finish_quit = None;
+        state.reason = None;
         state.hold_silent = false;
         attempt
     }
@@ -183,6 +192,7 @@ impl Shared {
             state.result = Preservation::Failed;
         }
         if let Some(context) = context {
+            state.reason = Some(context.reason);
             state.finish_quit = (context.reason == Reason::Graceful
                 && self.session_quit.load(Ordering::SeqCst))
             .then_some(state.result == Preservation::Written);
@@ -190,6 +200,20 @@ impl Shared {
         let finish_quit = state.finish_quit;
         wake.notify_all();
         finish_quit
+    }
+
+    /// Why the app ends now. A system end counts from its request on, also when it
+    /// overtakes a quit. Without a settled shutdown it was a fatal one.
+    fn reason(&self) -> Reason {
+        if self.system_started.load(Ordering::SeqCst) {
+            return Reason::SystemShutdown;
+        }
+        let (preserved, _) = &self.preserved;
+        preserved
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .reason
+            .unwrap_or(Reason::Fatal)
     }
 
     /// Waits at most `bound` for preservation to settle and returns its result.
@@ -230,7 +254,7 @@ impl Owner {
         requests: mpsc::UnboundedSender<Request>,
         stop_jobs: impl Fn() -> bool + Send + Sync + 'static,
         sweep_jobs: impl Fn() + Send + Sync + 'static,
-        on_exit: impl Fn(Exit, Option<bool>) + Send + Sync + 'static,
+        on_exit: impl Fn(Exit, Option<bool>, Reason) + Send + Sync + 'static,
     ) -> Self {
         let shared = Shared::new(requests);
         let preserve_shared = shared.clone();
@@ -346,7 +370,7 @@ impl Owner {
             },
             move |exit| {
                 let finish_quit = exit_shared.settle_preservation(None);
-                on_exit(exit, finish_quit);
+                on_exit(exit, finish_quit, exit_shared.reason());
             },
         );
         Self {
@@ -471,6 +495,13 @@ impl EndSession {
 
 static OWNER: OnceLock<Owner> = OnceLock::new();
 
+thread_local! {
+    /// The quit under way answers macOS's question before a log-off, a restart or a
+    /// shutdown. It takes the reader's way with its prompts, but the reader did not
+    /// ask this app to quit. Only the main thread sees quits.
+    static LOG_OFF: Cell<bool> = const { Cell::new(false) };
+}
+
 fn send(request: Request) -> bool {
     OWNER.get().is_some_and(|owner| owner.shared.send(request))
 }
@@ -493,14 +524,17 @@ fn wait_preservation_settled(bound: Duration) -> Preservation {
     }
 }
 
-fn process_exit(exit: Exit, finish_quit: Option<bool>) {
+fn process_exit(exit: Exit, finish_quit: Option<bool>, reason: Reason) {
     crate::app_log::flush();
     #[cfg(windows)]
     super::graphics::settled();
     match exit {
         Exit::Finished { code } => {
             // GPUI's quit gives its handlers 200 ms; the margin bounds a stalled one.
-            let quitting = send(Request::Exit { finish_quit });
+            let quitting = send(Request::Exit {
+                finish_quit,
+                reason,
+            });
             let _ = thread::Builder::new()
                 .name("evb-shutdown-exit".into())
                 .spawn(move || {
@@ -517,16 +551,23 @@ fn process_exit(exit: Exit, finish_quit: Option<bool>) {
 
 /// The last request of a shutdown. The windows of a system end stay usable while jobs stop, so what
 /// the reader did there since the first preservation is written too. The exit thread bounds it.
-pub(crate) fn leave(finish_quit: Option<bool>, cx: &mut App) {
+/// Only the reader's own quit can stand in for a usable page (`update::confirm_by_quit`).
+pub(crate) fn leave(finish_quit: Option<bool>, reason: Reason, cx: &mut App) {
+    let quit = move |cx: &mut App| {
+        if reason == Reason::Graceful && !LOG_OFF.get() {
+            super::update::confirm_by_quit(cx);
+        }
+        cx.quit();
+    };
     if let Some(clean) = finish_quit {
         session::finish_quit(clean, cx);
-        cx.quit();
+        quit(cx);
         return;
     }
     let preserved = session::preserve(cx);
     cx.spawn(async move |cx| {
         preserved.await;
-        cx.update(|cx| cx.quit());
+        cx.update(quit);
     })
     .detach();
 }
@@ -601,7 +642,10 @@ pub fn install(cx: &mut App) {
                 }
                 Request::Quit => session::quit(cx),
                 Request::QuitHeld { attempt } => session::quit_held(attempt, cx),
-                Request::Exit { finish_quit } => leave(finish_quit, cx),
+                Request::Exit {
+                    finish_quit,
+                    reason,
+                } => leave(finish_quit, reason, cx),
             });
         }
     })
@@ -614,6 +658,7 @@ pub fn install(cx: &mut App) {
     end_session::install();
     #[cfg(target_os = "macos")]
     gpui_platform_macos::on_termination_request(|| {
+        LOG_OFF.set(quit_event::is_log_off());
         send(Request::Quit);
     });
 }
@@ -655,8 +700,19 @@ fn system_shutdown() {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    /// macOS asks this app to quit because the session ends.
+    pub(crate) fn log_off() {
+        LOG_OFF.set(true);
+    }
+}
+
 /// The reader's quit stopped at a prompt or a busy window: a waiting system request is refused.
 pub fn quit_cancelled() {
+    LOG_OFF.set(false);
     #[cfg(target_os = "macos")]
     gpui_platform_macos::cancel_termination();
 }
@@ -695,7 +751,7 @@ fn sighup_requests_preservation_with_a_broken_stderr_pipe() {
             requests,
             || true,
             || {},
-            |_, _| {},
+            |_, _, _| {},
         ))
         .ok()
         .unwrap();
@@ -743,6 +799,7 @@ mod tests {
         exits: std_mpsc::Receiver<(Exit, Option<bool>)>,
         jobs_stopped: Arc<AtomicUsize>,
         sweeps: Arc<AtomicUsize>,
+        reason: Arc<Mutex<Option<Reason>>>,
     }
 
     fn harness(stop_ok: bool) -> Harness {
@@ -757,6 +814,8 @@ mod tests {
         let sweeps = Arc::new(AtomicUsize::new(0));
         let stopped = jobs_stopped.clone();
         let swept = sweeps.clone();
+        let reason = Arc::new(Mutex::new(None));
+        let ended = reason.clone();
         let owner = Owner::new(
             clocks,
             tx,
@@ -767,7 +826,8 @@ mod tests {
             move || {
                 swept.fetch_add(1, Ordering::SeqCst);
             },
-            move |exit, finish_quit| {
+            move |exit, finish_quit, reason| {
+                *ended.lock().unwrap() = Some(reason);
                 let _ = exit_tx.lock().unwrap().send((exit, finish_quit));
             },
         );
@@ -777,6 +837,7 @@ mod tests {
             exits,
             jobs_stopped,
             sweeps,
+            reason,
         }
     }
 
@@ -945,6 +1006,78 @@ mod tests {
             .expect("updater relaunch must still exit");
         assert_eq!(exit, Exit::Finished { code: 0 });
         assert_eq!(finish_quit, None);
+    }
+
+    /// The reason that leaves with the exit, for each way out.
+    #[test]
+    fn an_exit_names_what_ended_the_app() {
+        let exit = |h: &mut Harness| {
+            loop {
+                match futures::executor::block_on(h.requests.next()).expect("a request") {
+                    Request::Preserve(done) => {
+                        done.send(true).unwrap();
+                        break;
+                    }
+                    Request::PreserveForQuit { done, .. } => {
+                        done.send(QuitPreserve::Ready { clean: true }).unwrap();
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            h.exits.recv_timeout(UNHURRIED.system).expect("an exit");
+            h.reason.lock().unwrap().take()
+        };
+        type Way = fn(&Owner);
+        let ways: [(Way, Reason); 6] = [
+            (|owner| owner.quit_session(1, false), Reason::Graceful),
+            (Owner::quit_without_windows, Reason::Graceful),
+            (Owner::relaunch, Reason::RecoveryRelaunch),
+            (Owner::system_shutdown, Reason::SystemShutdown),
+            // The system ends the session while the reader's quit is under way.
+            (
+                |owner| {
+                    owner.quit_session(1, false);
+                    owner.system_shutdown();
+                },
+                Reason::SystemShutdown,
+            ),
+            (|owner| owner.coordinator.request_fatal(3), Reason::Fatal),
+        ];
+        for (index, (leave, reason)) in ways.into_iter().enumerate() {
+            let mut h = harness_on(UNHURRIED, true);
+            leave(&h.owner);
+            assert_eq!(exit(&mut h), Some(reason), "{index}");
+        }
+
+        // The system can also ask when only the cleanup of a quit is left.
+        let (tx, mut requests) = mpsc::unbounded();
+        let (sweeping, swept) = std_mpsc::channel();
+        let (go_on, waiting) = std_mpsc::channel::<()>();
+        let (sweeping, waiting) = (Mutex::new(sweeping), Mutex::new(waiting));
+        let (ended, exits) = std_mpsc::channel();
+        let owner = Owner::new(
+            UNHURRIED,
+            tx,
+            || true,
+            move || {
+                sweeping.lock().unwrap().send(()).unwrap();
+                waiting.lock().unwrap().recv().unwrap();
+            },
+            move |_, _, reason| ended.send(reason).unwrap(),
+        );
+        owner.quit_without_windows();
+        let Some(Request::Preserve(done)) = futures::executor::block_on(requests.next()) else {
+            panic!("expected preservation");
+        };
+        done.send(true).unwrap();
+        swept.recv_timeout(UNHURRIED.system).unwrap();
+        owner.system_shutdown();
+        go_on.send(()).unwrap();
+        assert_eq!(
+            exits.recv_timeout(UNHURRIED.system).unwrap(),
+            Reason::SystemShutdown
+        );
     }
 
     #[test]
