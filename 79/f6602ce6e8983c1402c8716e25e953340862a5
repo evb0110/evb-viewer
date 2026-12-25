@@ -1,0 +1,22 @@
+desktop/src/store/installed/tests.rs
+  ai_agent 96-103,108,608,627
+  s_b23b612bb230f1::t_a258c4b8a2721a 682-717
+desktop/src/store/installed/inspection.rs
+  s_b23b612bb230f1::t_a258c4b8a2721a 8,10,292-298
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "79f6602ce6e8983c1402c8716e25e953340862a5",
+  "prompts": {},
+  "sessions": {
+    "s_b23b612bb230f1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "91608946-1568-48ca-9b1a-fcd50d53900e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
