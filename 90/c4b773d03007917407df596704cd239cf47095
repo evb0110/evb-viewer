@@ -1,0 +1,27 @@
+.github/workflows/ci.yml
+  s_dd2d4ad2f18bf9::t_220ae980a132e2 765-768,770-775,2063-2067
+tests/unit/scripts/changedAreaClassifier.test.ts
+  ai_agent 1467-1469
+  s_dd2d4ad2f18bf9::t_220ae980a132e2 1484-1486,1509
+  s_dd2d4ad2f18bf9::t_add0ebe9351ca5 348-350,1474
+scripts/ci/lanes.ts
+  ai_agent 99
+  s_dd2d4ad2f18bf9::t_220ae980a132e2 80,82-86,296
+  s_dd2d4ad2f18bf9::t_add0ebe9351ca5 87-88
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "90c4b773d03007917407df596704cd239cf47095",
+  "prompts": {},
+  "sessions": {
+    "s_dd2d4ad2f18bf9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "066dddaf-f30f-4676-9d95-1c0749c2ce76",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
