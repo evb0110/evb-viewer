@@ -4774,6 +4774,7 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
         directory::DocumentDirectory,
         drill::{Forced, testing},
     };
+    use crate::workspace::checkpoint::Checkpoints;
     let points = [
         "none",
         "s2-drafts-written",
@@ -4819,6 +4820,13 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                         edits.store_drafts(&check.revision, notes, &permit).unwrap();
                     };
                     store(&check.edits, &notes);
+                    // One document that a window names, and one that none does.
+                    let folder = check.edits.document.store.clone().unwrap();
+                    let checkpoints = Checkpoints::new(folder.clone());
+                    if editor == "new" {
+                        let claimed = checkpoints.plan_claim().unwrap();
+                        checkpoints.write("w-1", &claimed.windows[0]).unwrap();
+                    }
 
                     let ticket = check
                         .edits
@@ -4851,7 +4859,6 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                     testing::clear();
 
                     let wanted = notes["tab"].text.clone();
-                    let folder = check.edits.document.store.clone().unwrap();
                     let directory = {
                         let slot = check.edits.document.directory.lock();
                         let slot = slot.unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -4859,6 +4866,15 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                     };
                     let source = check.source.clone();
                     drop(check);
+                    // The start decides what comes back and what goes before it opens the document.
+                    let claimed = checkpoints.plan_claim().unwrap();
+                    checkpoints.remove_leftovers();
+                    if !(claimed.windows.iter())
+                        .any(|window| window.directories.values().any(|id| *id == directory))
+                    {
+                        lost.push(format!("{case}: does not come back"));
+                        continue;
+                    }
                     let directory = DocumentDirectory::open(&folder, &directory).unwrap();
                     let left: Vec<_> = fs::read_dir(directory.path(""))
                         .unwrap()
@@ -4903,20 +4919,29 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
     assert!(lost.is_empty(), "{lost:#?}");
 }
 
-/// The file's own annotations cannot be read, as one page names a list that is not there. What the reader
+/// The file's own annotations cannot be read, as one page lists more than the reader takes. What the reader
 /// adds is saved all the same, after every byte the file had.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
-    const LOST: &[u8] = b"/Annots 99 0 R";
     let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
     let source = root.join("unreadable.pdf");
-    numbered_with_notes(&source, 3, None, &[2]);
-    let mut original = fs::read(&source).unwrap();
-    let at = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).position(|part| part == what);
-    let list = at(&original, b"/Annots [10 0 R]").unwrap();
-    original[list..list + 16].copy_from_slice(b"/Annots 99 0 R  ");
-    fs::write(&source, &original).unwrap();
+    let list = "6 0 R ".repeat(100_001);
+    let sheet = |rest: &str| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >>{rest} >>")
+    };
+    write_pdf(
+        &source,
+        vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(),
+            sheet(""),
+            sheet(""),
+            sheet(&format!(" /Annots [{list}]")),
+            "<< /Type /Annot /Subtype /Text /Rect [40 130 60 150] /Contents (Own) >>".into(),
+        ],
+    );
+    let original = fs::read(&source).unwrap();
     assert!(PilotEdit::read_annotations(&source).is_err());
 
     let revision = engine::file_revision(&source).unwrap();
@@ -4927,12 +4952,13 @@ fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
         rotation: 0,
         user_unit: 1.,
     };
-    // What a reader finds once the page names an empty list.
+    // What a reader finds once the list is empty.
     let marks = |path: &Path| {
         let mut bytes = fs::read(path).unwrap();
         assert!(bytes.starts_with(&original), "the file's own bytes stay");
-        let list = at(&bytes, LOST).unwrap();
-        bytes[list..list + LOST.len()].copy_from_slice(b"/Annots []    ");
+        let mut parts = bytes.windows(list.len());
+        let at = parts.position(|part| part == list.as_bytes()).unwrap();
+        bytes[at..at + list.len()].fill(b' ');
         let readable = root.join("unreadable-checked.pdf");
         fs::write(&readable, bytes).unwrap();
         let read = PilotEdit::read_annotations(&readable).unwrap();
