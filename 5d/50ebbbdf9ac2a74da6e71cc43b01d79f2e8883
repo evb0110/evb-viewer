@@ -1,0 +1,31 @@
+desktop/updater/tests/macos_handoff.rs
+  s_dd2d4ad2f18bf9::t_4659865f92c7a1 6,8,17,36-82,95,100-137,145,150-153,160-169,173,189,213,410-548
+desktop/updater/src/macos/signature.rs
+  s_dd2d4ad2f18bf9::t_1c4ef146f65994 14,99-107,177-178,207-210,221,277-278,285-294,439-460
+desktop/updater/src/macos.rs
+  s_dd2d4ad2f18bf9::t_1c4ef146f65994 19-21
+desktop/updater/src/macos/bundle.rs
+  s_dd2d4ad2f18bf9::t_1c4ef146f65994 64-76
+desktop/updater/src/macos/install.rs
+  s_dd2d4ad2f18bf9::t_1c4ef146f65994 112-113,492-496,693-700,752-766,836-841,847,857
+docs/release-channels.md
+  s_dd2d4ad2f18bf9::t_1c4ef146f65994 128-131
+desktop/updater/tests/windows_handoff.rs
+  s_dd2d4ad2f18bf9::t_713ab7f7866b93 130-131,151,251-253,441-461
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "5d50ebbbdf9ac2a74da6e71cc43b01d79f2e8883",
+  "prompts": {},
+  "sessions": {
+    "s_dd2d4ad2f18bf9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "066dddaf-f30f-4676-9d95-1c0749c2ce76",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
