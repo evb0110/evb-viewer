@@ -1568,6 +1568,36 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_too_far_from_the_page_to_write_is_not_offered() {
+        let far = 1e30;
+        let mut line = complete_shape_dict("Line", Some("evb-shape:far-line"));
+        line.set("L", number_array(&[10.0, 10.0, far, 20.0]));
+        let mut polyline = complete_shape_dict("PolyLine", Some("evb-shape:far-poly"));
+        polyline.set("Vertices", number_array(&[10.0, 10.0, 20.0, -far]));
+        let mut near = complete_shape_dict("Line", Some("evb-shape:near-line"));
+        near.set("L", number_array(&[10.0, 10.0, 20_000.0, 20.0]));
+        let mut wide = complete_shape_dict("Square", Some("evb-shape:wide"));
+        wide.set("BS", dictionary! { "W" => number_object(far) });
+        let (mut document, page_id) = page_document(0);
+        let ids = [line, polyline, near, wide]
+            .into_iter()
+            .map(|dict| document.add_object(Object::Dictionary(dict)))
+            .collect::<Vec<_>>();
+        set_page_annotations(&mut document, page_id, &ids);
+
+        let collection = collect_embedded_shape_index(&document).unwrap();
+        let offered = collection
+            .entries
+            .iter()
+            .map(|entry| (entry.stable_key.as_deref().unwrap(), entry.stroke_width))
+            .collect::<Vec<_>>();
+        assert_eq!(offered.len(), 2, "{offered:?}");
+        assert_eq!(offered[0].0, "evb-shape:near-line");
+        assert_eq!(offered[1], ("evb-shape:wide", 1.0));
+        assert_eq!(collection.diagnostics.len(), 2);
+    }
+
+    #[test]
     fn keeps_page_index_above_one_hundred_thousand() {
         let page_id = (7, 0);
         let annotation_id = (8, 0);

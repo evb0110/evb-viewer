@@ -182,6 +182,60 @@ fn saves_a_changed_note_whose_popup_names_no_parent_but_not_a_foreign_one() {
     assert!(save(Some((1, 0))).is_err());
 }
 
+/// The app takes a rectangle for one on the page when it misses the edge by up to 1e-9.
+#[test]
+fn saves_a_note_or_highlight_dragged_to_the_very_page_edge() {
+    let (mut document, _page_id, target_id, _popup_id) = create_note_geometry_document();
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).unwrap();
+    let over = 9e-10;
+    let edge = serde_json::json!({
+        "left": 0.96, "top": 0.93, "width": 0.04 + over, "height": 0.07 + over,
+    });
+    let mutations: NativeMutationsFile = serde_json::from_value(serde_json::json!({
+        "notes": [{
+            "pageIndex": 0, "stableKey": "edge-note", "text": "new", "markerRect": edge,
+        }],
+        "geometryUpdates": [{
+            "objectNumber": target_id.0, "generationNumber": target_id.1, "pageIndex": 0,
+            "markerRect": edge,
+        }],
+        "markup": {"hints": [{
+            "subtype": "Highlight", "pageIndex": 0, "id": "edge-highlight",
+            "appAnnotationId": "edge-highlight", "color": "#ffff00",
+            "markerRect": edge, "markupGeometry": [edge],
+        }]},
+    }))
+    .unwrap();
+    let saved = append_native_mutations_to_bytes(&bytes, &mutations, "D:20260831124500Z").unwrap();
+    let saved = Document::load_mem(&saved.data).unwrap();
+    let ends = saved
+        .objects
+        .values()
+        .filter_map(|object| object.as_dict().ok())
+        .filter(|dict| {
+            dict.get(b"Subtype").and_then(Object::as_name).is_ok_and(|name| {
+                name == b"Text" || name == b"Highlight"
+            })
+        })
+        .map(|dict| {
+            let rect = dict.get(b"Rect").unwrap().as_array().unwrap();
+            rect[2].as_float().unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(ends.len(), 3);
+    assert!(ends.iter().all(|end| (199.0..=200.01).contains(end)), "{ends:?}");
+
+    let outside = serde_json::json!({
+        "notes": [{
+            "pageIndex": 0, "stableKey": "outside", "text": "new",
+            "markerRect": {"left": 0.96, "top": 0.5, "width": 0.05, "height": 0.05},
+        }],
+    });
+    let outside: NativeMutationsFile = serde_json::from_value(outside).unwrap();
+    assert!(append_native_mutations_to_bytes(&bytes, &outside, "D:20260831124500Z").is_err());
+}
+
 #[test]
 fn updates_note_geometry_timestamp_on_target_and_popup_for_full_rewrite() {
     let (mut document, _page_id, target_id, popup_id) = create_note_geometry_document();

@@ -2843,7 +2843,7 @@ fn recolours_a_line_of_the_file_that_ends_past_the_page_edge() {
     line.x2 = Some(1.05);
     line.y2 = Some(0.4);
 
-    let mutation = shapes_mutation(vec![line.clone()]);
+    let mutation = shapes_mutation(vec![line]);
     validate_shapes_mutation(mutation.shapes.as_ref().unwrap()).unwrap();
     append_native_mutations(&pdf_path, &pdf_path, &mutation, "D:20260609123456+03'00'").unwrap();
 
@@ -2863,11 +2863,52 @@ fn recolours_a_line_of_the_file_that_ends_past_the_page_edge() {
     }
     assert_eq!(numbers(b"C"), vec![1.0, 0.0, 0.0]);
 
-    // A line the app draws itself still has to stay on the page.
-    line.annotation_id = None;
-    let drawn = shapes_mutation(vec![line]);
-    assert!(validate_shapes_mutation(drawn.shapes.as_ref().unwrap()).is_err());
+    let _ = remove_file(pdf_path);
+}
 
+#[test]
+fn writes_a_new_line_past_the_page_edge_and_no_new_box_there() {
+    let (mut document, _) = embedded_shape_pdf(&[]);
+    let pdf_path = seed_shape_pdf(&mut document, "shape-new-line-past-edge");
+    let mut line = rectangle_shape("evb-shape:brought-back", "#ff0000");
+    line.shape_type = "line".to_string();
+    line.pdf_subtype = Some("Line".to_string());
+    line.fill_color = None;
+    line.x = 0.1;
+    line.y = 0.8;
+    line.x2 = Some(1.05);
+    line.y2 = Some(0.4);
+    let mutation = shapes_mutation(vec![line.clone()]);
+    validate_shapes_mutation(mutation.shapes.as_ref().unwrap()).unwrap();
+    append_native_mutations(&pdf_path, &pdf_path, &mutation, "D:20260609123456+03'00'").unwrap();
+
+    let loaded = Document::load(&pdf_path).unwrap();
+    let ends = shape_dict(&loaded, "evb-shape:brought-back")
+        .get(b"L")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| f64::from(value.as_float().unwrap()))
+        .collect::<Vec<_>>();
+    for (actual, expected) in ends.into_iter().zip([20.0, 20.0, 210.0, 60.0]) {
+        assert_approximately(actual, expected);
+    }
+
+    for far in [f64::NAN, 1e30, -1e300] {
+        line.x2 = Some(far);
+        let broken = shapes_mutation(vec![line.clone()]);
+        assert!(validate_shapes_mutation(broken.shapes.as_ref().unwrap()).is_err());
+    }
+    line.x2 = Some(1.0);
+    line.stroke_width = 1e30;
+    let broken = shapes_mutation(vec![line]);
+    assert!(validate_shapes_mutation(broken.shapes.as_ref().unwrap()).is_err());
+    let mut square = rectangle_shape("evb-shape:box", "#ff0000");
+    square.x = 0.9;
+    square.width = 0.2;
+    let outside = shapes_mutation(vec![square]);
+    assert!(validate_shapes_mutation(outside.shapes.as_ref().unwrap()).is_err());
     let _ = remove_file(pdf_path);
 }
 

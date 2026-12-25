@@ -1030,10 +1030,24 @@ fn changed_shapes_of_other_programs_come_back_after_a_crash() {
             assert_eq!(back.entities[0].deleted, change == "delete", "{id}");
         }
     }
-    // A shape the app draws itself stays on the page.
-    let mut drawn = read[2].clone();
-    drawn.identity.pdf_ref = None;
-    assert!(validate(&drawn, square_page()).is_err());
+    // Undo of a saved deletion brings the line back as a new one.
+    let mut brought_back = read[2].clone();
+    brought_back.identity.pdf_ref = None;
+    assert!(validate(&brought_back, square_page()).is_ok());
+    // A box stays on the page, up to the rounding the writer takes.
+    let mut square = read[0].clone();
+    square.fields["rect"]["left"] = json!(0.8);
+    for (width, fits) in [(0.2 + 5e-7, true), (0.3, false)] {
+        square.fields["rect"]["width"] = json!(width);
+        assert_eq!(validate(&square, square_page()).is_ok(), fits, "{width}");
+    }
+    // Finite, but no number for a PDF.
+    let mut far = read[3].clone();
+    far.fields["strokes"][0][1]["x"] = json!(1e30);
+    assert!(validate(&far, square_page()).is_err());
+    let mut wide = read[1].clone();
+    wide.fields["strokeWidth"] = json!(1e30);
+    assert!(validate(&wide, square_page()).is_err());
     let mut broken = read[2].clone();
     broken
         .fields
