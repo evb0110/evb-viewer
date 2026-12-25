@@ -819,6 +819,10 @@ export default {
         settings: {
             title: 'Настройки',
             changedFromDefaults: 'Отличается от значений по умолчанию: {settings}',
+            changed: 'Изменено: {settings}',
+            changedValue: '{name}: {value}',
+            changedOn: '«{name}» включено',
+            changedOff: '«{name}» выключено',
             tabs: {
                 document: 'Документ',
                 page: 'Страница {page}',

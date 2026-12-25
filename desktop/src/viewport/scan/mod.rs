@@ -2771,7 +2771,7 @@ mod tests {
 
         // 3. Scroll the settings panel until Advanced is visible, then expand without shifting it.
         for _ in 0..8 {
-            let adv = cx.debug_bounds("scan-doc-advanced-trigger").unwrap();
+            let adv = cx.debug_bounds("scan-advanced-trigger").unwrap();
             if adv.bottom() < px(780.) {
                 break;
             }
@@ -2785,7 +2785,7 @@ mod tests {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
         }
-        let adv_trigger = cx.debug_bounds("scan-doc-advanced-trigger").unwrap();
+        let adv_trigger = cx.debug_bounds("scan-advanced-trigger").unwrap();
         assert!(
             adv_trigger.bottom() < px(800.),
             "Advanced trigger did not scroll into view: {adv_trigger:?}"
@@ -2795,7 +2795,7 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(view.read_with(cx, |v, _| v.scan.advanced_open));
         assert_eq!(
-            cx.debug_bounds("scan-doc-advanced-trigger").unwrap(),
+            cx.debug_bounds("scan-advanced-trigger").unwrap(),
             adv_trigger
         );
 
@@ -4746,6 +4746,7 @@ mod tests {
                 }
                 viewer.scan_review_size_page(1, cx);
                 assert!(viewer.scan.rail.needs_review_only);
+                assert!(viewer.scan.advanced_open);
                 assert_eq!(viewer.scan.settings_tab, SettingsTab::Page);
             });
         });

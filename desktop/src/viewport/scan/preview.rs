@@ -778,6 +778,8 @@ impl Viewer {
     pub(super) fn scan_review_size_page(&mut self, page: u32, cx: &mut Context<Self>) {
         self.scan_select_page(page, gpui::Modifiers::default(), cx);
         self.scan.settings_tab = super::SettingsTab::Page;
+        // The size it is about comes from a setting in there.
+        self.scan.advanced_open = true;
         if !self.scan_rail_displayed(cx).1.is_empty() {
             self.scan.rail.needs_review_only = true;
             self.scan.rail.followed_page = 0;

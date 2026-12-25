@@ -34,6 +34,10 @@ export default {
         settings: {
             title: 'Einstellungen',
             changedFromDefaults: 'Gegenüber den Standardwerten geändert: {settings}',
+            changed: 'Geändert: {settings}',
+            changedValue: '{name}: {value}',
+            changedOn: '„{name}“ ist ein',
+            changedOff: '„{name}“ ist aus',
             tabs: {
                 document: 'Dokument',
                 page: 'Seite {page}',

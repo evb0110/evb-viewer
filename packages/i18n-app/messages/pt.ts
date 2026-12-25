@@ -33,6 +33,10 @@ export default {
         settings: {
             title: 'Definições',
             changedFromDefaults: 'Alterado em relação às predefinições: {settings}',
+            changed: 'Alterado: {settings}',
+            changedValue: '{name}: {value}',
+            changedOn: '{name}: sim',
+            changedOff: '{name}: não',
             tabs: {
                 document: 'Documento',
                 page: 'Página {page}',

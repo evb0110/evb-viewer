@@ -802,6 +802,10 @@ export default {
         settings: {
             title: 'Settings',
             changedFromDefaults: 'Changed from the defaults: {settings}',
+            changed: 'Changed: {settings}',
+            changedValue: '{name}: {value}',
+            changedOn: '{name} is on',
+            changedOff: '{name} is off',
             tabs: {
                 document: 'Document',
                 page: 'Page {page}',
