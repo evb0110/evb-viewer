@@ -248,8 +248,11 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
     let mut put = |key: &str, value: Value| {
         fields.insert(key.to_owned(), value);
     };
-    put("createdAt", take("createdAt"));
-    put("modifiedAt", take("modifiedAt"));
+    // The writers know no date before 1970. Without one they leave the date in the file as it is.
+    for key in ["createdAt", "modifiedAt"] {
+        let date = entry.get(key).filter(|date| date.as_u64().is_some());
+        put(key, date.cloned().unwrap_or(Value::Null));
+    }
     if let Some(replies) = entry.get("replies").filter(|r| r.is_array()) {
         put("replies", replies.clone());
     }
@@ -1254,6 +1257,19 @@ mod tests {
     /// Entries the engine's parse wrote for one page of each kind (`exp1` of the M17 notes).
     fn parsed() -> Vec<Value> {
         serde_json::from_str(include_str!("kinds.parse.json")).unwrap()
+    }
+
+    #[test]
+    fn a_date_before_1970_is_no_date_and_stops_no_save() {
+        for entry in parsed() {
+            for key in ["createdAt", "modifiedAt"] {
+                let mut old = entry.clone();
+                old[key] = json!(-86_400_000_i64);
+                assert_eq!(field(&from_parse(&old).unwrap(), key), Value::Null);
+                old[key] = json!(86_400_000);
+                assert_eq!(field(&from_parse(&old).unwrap(), key), 86_400_000);
+            }
+        }
     }
 
     #[test]

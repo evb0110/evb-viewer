@@ -1899,6 +1899,7 @@ mod tests {
             let version = String::from("0.1.638");
             let held = StateSummary::Held {
                 version: version.clone(),
+                refusal: false,
             };
             update::test_support::install_mock(held, cx);
             viewer.open_combine_page(window, cx);

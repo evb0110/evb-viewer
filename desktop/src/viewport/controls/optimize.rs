@@ -1774,13 +1774,14 @@ impl Viewer {
                 source,
             )
         });
-        if current {
+        // Going on into the copy closes this document here, so it must not end a job or drop a note.
+        if current && !self.unsaved(cx) && self.running_jobs(false, cx).is_empty() {
             self.controls.dialog = None;
             // The tab continues with the smaller file; the source stays as it was.
             self.open(destination, cx);
             return;
         }
-        // Edited meanwhile: the copy is saved, and the tab keeps the edits.
+        // Edited meanwhile, or still at work: the copy is saved, and the tab keeps its document.
         let strings = &cx.global::<Settings>().active.strings;
         let sizes = strings
             .text("optimizePdf.savedSizes")
@@ -4057,6 +4058,38 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(cx.read(path), source);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_copy_saved_while_ocr_reads_leaves_the_run_and_the_tab_alone(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ocr::{run::Phase, session::Status};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("optimize-ocr", cx);
+        let path = |cx: &App| view.read(cx).shared().unwrap().read(cx).destination();
+        let source = cx.read(path);
+        let copy = dir.join("sample-optimized.pdf");
+        std::fs::copy(&source, &copy).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_open(window, cx);
+                let shared = viewer.shared().unwrap().clone();
+                let generation = shared.update(cx, |shared, _| {
+                    shared.ocr.status = Status::Running(Phase::Processing { done: 3, total: 9 });
+                    shared.generation
+                });
+                viewer.optimize_written((200, 100), generation, &source, copy.clone(), cx);
+                let (_, dialog) = viewer.optimize_dialog().expect("the report");
+                assert!(matches!(
+                    &dialog.state,
+                    State::Notice("optimizePdf.successTitle", _, None)
+                ));
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(path), source);
+        cx.read(|cx| assert!(view.read(cx).shared().unwrap().read(cx).ocr.active()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
