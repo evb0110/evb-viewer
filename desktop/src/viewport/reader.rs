@@ -31,6 +31,13 @@ const CANCEL_DRAIN: Duration = Duration::from_millis(150);
 /// The grace while nobody waits for another page. Then a restart gains
 /// nothing, and it costs the prepared page the next zoom step asks for.
 const IDLE_CANCEL_DRAIN: Duration = Duration::from_secs(2);
+/// The pauses between tries to start a view process the system refuses, as when memory is full.
+/// After the last one the requests fail, and the next request tries again.
+const START_PAUSES: [Duration; 3] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+];
 
 /// Pinned DjVu identity carried across a cancel-triggered process restart so
 /// indirect DjVu siblings are verified and the view's epoch stays unbroken.
@@ -163,6 +170,7 @@ impl Readers {
         let inner = Arc::get_mut(&mut reader).unwrap();
         inner.revision = revision;
         inner.catalog = catalog;
+        inner.queue.lock().unwrap().closed = false;
         if let Some(wake) = wake {
             inner.wake = wake;
         }
@@ -331,6 +339,19 @@ impl Reader {
         )
     }
 
+    /// A PDF reader whose process could not start. Its requests go to `wake` and stay unanswered.
+    #[cfg(test)]
+    pub(super) fn stopped(
+        grant: Grant,
+        pages: Vec<PageBox>,
+        wake: mpsc::SyncSender<()>,
+    ) -> Arc<Self> {
+        let mut reader = Self::inert(grant, pages);
+        Arc::get_mut(&mut reader).unwrap().wake = wake;
+        reader.queue.lock().unwrap().closed = false;
+        reader
+    }
+
     /// Inert reader without an engine process for headless viewport tests.
     #[cfg(test)]
     pub(super) fn inert(grant: Grant, pages: Vec<PageBox>) -> Arc<Self> {
@@ -342,7 +363,11 @@ impl Reader {
             viewport_pages: Arc::from([]),
             catalog: None,
             djvu: None,
-            queue: Arc::new(Mutex::new(Queue::default())),
+            // No worker answers here.
+            queue: Arc::new(Mutex::new(Queue {
+                closed: true,
+                ..Queue::default()
+            })),
             wake,
             pid: Arc::new(AtomicU32::new(0)),
             restart_requested: Arc::new(AtomicBool::new(false)),
@@ -424,7 +449,7 @@ impl Batch {
 struct Queue {
     active: VecDeque<Batch>,
     pending: VecDeque<Batch>,
-    /// The reader is gone, and with it everybody who could want a reply.
+    /// The reader or its worker is gone, so nobody waits for a reply or none will come.
     closed: bool,
 }
 
@@ -594,6 +619,11 @@ impl Client {
         self.reader.pid.load(Ordering::Acquire)
     }
 
+    /// Whether a request can still be answered. A PDF without a process can: it starts one.
+    pub fn answers(&self) -> bool {
+        !self.reader.queue.lock().unwrap().closed
+    }
+
     pub fn plan(&self, plan: &[TileKey]) {
         self.reader
             .queue
@@ -620,7 +650,7 @@ impl Client {
         }
         self.reader.asked.store(true, Ordering::Release);
         let mut queue = self.reader.queue.lock().unwrap();
-        if self.process_id() == 0 {
+        if queue.closed {
             return Err(Error::new("ended", "The document reader stopped"));
         }
         let demand = Demand {
@@ -783,6 +813,47 @@ fn closed() -> Error {
     Error::new("closed", "Nobody reads this document any more")
 }
 
+/// Starts a process for a PDF that is still the file opened, with a few short pauses while the
+/// system refuses one.
+fn start_again(
+    session: &mut Session,
+    grant: &Grant,
+    queue: &Mutex<Queue>,
+    restart_requested: &AtomicBool,
+) -> Result<(), Error> {
+    let mut pauses = START_PAUSES.iter();
+    loop {
+        grant.recheck()?;
+        // This start is also the one asked for meanwhile.
+        restart_requested.store(false, Ordering::Release);
+        let Err(error) = session.restart() else {
+            return Ok(());
+        };
+        crate::app_log::error(&format!("The view process could not start: {error}"));
+        let Some(pause) = pauses.next() else {
+            return Err(error);
+        };
+        let until = Instant::now() + *pause;
+        while Instant::now() < until {
+            if queue.lock().unwrap().closed {
+                return Err(closed());
+            }
+            thread::sleep(POLL_STEP);
+        }
+    }
+}
+
+/// No process is left: answers every request with `error`. `ended` says that the worker ends too.
+fn stop(queue: &Mutex<Queue>, pid: &AtomicU32, error: &Error, ended: bool) {
+    let mut guard = queue.lock().unwrap();
+    pid.store(0, Ordering::Release);
+    guard.closed |= ended;
+    let q = &mut *guard;
+    for batch in q.active.drain(..).chain(q.pending.drain(..)) {
+        deliver(batch.views, Err(error.clone()), None);
+    }
+}
+
 struct InFlight {
     serial: u64,
     demand: Arc<Demand>,
@@ -852,8 +923,37 @@ fn run(
     let max_in_flight = PIPELINE_DEPTH;
     let mut serial = 0u64;
     let mut in_flight: VecDeque<InFlight> = VecDeque::new();
+    // Whether the last start gave a process.
+    let mut running = true;
+    // Ends the process that failed with `error` and starts another where that is safe.
+    let replace = |session: &mut Session, error: &Error| match &djvu_restart {
+        _ if error.code == "closed" => Err(error.clone()),
+        None => start_again(session, grant, queue, restart_requested),
+        // Cancel an abandoned DjVu decode like a PDF one after
+        // re-verifying the index and every sibling witness (V-R17).
+        Some(djvu) if error.code == "cancelled" => {
+            restart_djvu(session, grant, djvu).map_err(|_| error.clone())
+        }
+        Some(_) => Err(error.clone()),
+    };
+    let ends = |error: &Error| djvu_restart.is_some() || error.code == "closed";
     while wake.recv().is_ok() {
         loop {
+            if !running {
+                let asked = restart_requested.swap(false, Ordering::AcqRel);
+                if !asked && queue.lock().unwrap().pending.is_empty() {
+                    break;
+                }
+                if let Err(error) = start_again(&mut session, grant, queue, restart_requested) {
+                    stop(queue, pid, &error, ends(&error));
+                    if ends(&error) {
+                        return;
+                    }
+                    break;
+                }
+                running = true;
+                pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
+            }
             // Only a file that is still the one opened can be opened again.
             // Otherwise the running process and what it drew stay.
             if restart_requested.swap(false, Ordering::AcqRel)
@@ -864,22 +964,20 @@ fn run(
                 .is_ok()
             {
                 let restarted = match &djvu_restart {
-                    None => session.restart(),
+                    None => start_again(&mut session, grant, queue, restart_requested),
                     Some(djvu) => restart_djvu(&mut session, grant, djvu),
                 };
                 in_flight.clear();
-                let mut guard = queue.lock().unwrap();
-                let q = &mut *guard;
                 if let Err(error) = restarted {
-                    drop(session);
-                    pid.store(0, Ordering::Release);
-                    for batch in q.active.drain(..).chain(q.pending.drain(..)) {
-                        deliver(batch.views, Err(error.clone()), None);
+                    stop(queue, pid, &error, ends(&error));
+                    if ends(&error) {
+                        return;
                     }
-                    return;
+                    running = false;
+                    break;
                 }
                 pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
-                q.requeue_active();
+                queue.lock().unwrap().requeue_active();
             }
             // Fill the pipeline with eligible tile requests up to max_in_flight.
             let mut send_error: Option<Error> = None;
@@ -930,24 +1028,14 @@ fn run(
                 }
                 if let Err(error) = &result {
                     let error = error.clone();
-                    let restarted = match &djvu_restart {
-                        _ if error.code == "closed" => false,
-                        None => grant.recheck().and_then(|()| session.restart()).is_ok(),
-                        Some(djvu) if error.code == "cancelled" => {
-                            restart_djvu(&mut session, grant, djvu).is_ok()
-                        }
-                        Some(_) => false,
-                    };
-                    if !restarted {
-                        drop(session);
-                        pid.store(0, Ordering::Release);
+                    if let Err(error) = replace(&mut session, &error) {
                         in_flight.clear();
-                        let mut guard = queue.lock().unwrap();
-                        let q = &mut *guard;
-                        for batch in q.active.drain(..).chain(q.pending.drain(..)) {
-                            deliver(batch.views, Err(error.clone()), None);
+                        stop(queue, pid, &error, ends(&error));
+                        if ends(&error) {
+                            return;
                         }
-                        return;
+                        running = false;
+                        break;
                     }
                     pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
                     let _ = in_flight.pop_front();
@@ -986,25 +1074,13 @@ fn run(
             }
             let rejected = session.rejected_appearance().map(str::to_owned);
             if let Err(error) = &result {
-                let restarted = match &djvu_restart {
-                    _ if error.code == "closed" => false,
-                    None => grant.recheck().and_then(|()| session.restart()).is_ok(),
-                    // Cancel an abandoned DjVu decode like a PDF one after
-                    // re-verifying the index and every sibling witness (V-R17).
-                    Some(djvu) if error.code == "cancelled" => {
-                        restart_djvu(&mut session, grant, djvu).is_ok()
+                if let Err(error) = replace(&mut session, error) {
+                    stop(queue, pid, &error, ends(&error));
+                    if ends(&error) {
+                        return;
                     }
-                    Some(_) => false,
-                };
-                if !restarted {
-                    drop(session);
-                    pid.store(0, Ordering::Release);
-                    let mut guard = queue.lock().unwrap();
-                    let q = &mut *guard;
-                    for batch in q.active.drain(..).chain(q.pending.drain(..)) {
-                        deliver(batch.views, Err(error.clone()), None);
-                    }
-                    return;
+                    running = false;
+                    break;
                 }
                 pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
             }
@@ -1181,6 +1257,7 @@ mod tests {
         tiles::{Delivery, Tiles},
     };
     use serde_json::json;
+    use std::sync::atomic::AtomicUsize;
 
     fn key(document: u64) -> TileKey {
         TileKey {
@@ -1456,6 +1533,90 @@ mod tests {
         reader.restart();
         thread::sleep(Duration::from_millis(500));
         assert_eq!(reader.pid(), second);
+    }
+
+    /// A reader of `path` whose session refuses its next `refused` starts.
+    fn refusing(
+        path: &std::path::Path,
+        mut session: Session,
+        refused: usize,
+    ) -> (Arc<Reader>, Arc<AtomicUsize>) {
+        let left = Arc::new(AtomicUsize::new(refused));
+        session.refuse_starts(left.clone());
+        let grant = Grant::acquire(path.to_path_buf()).unwrap();
+        let reader = Readers::default()
+            .register(
+                grant,
+                "one".into(),
+                Vec::new(),
+                Arc::from([]),
+                None,
+                None,
+                session,
+                None,
+            )
+            .unwrap();
+        (reader, left)
+    }
+
+    const TRIES: usize = START_PAUSES.len() + 1;
+
+    #[test]
+    fn a_refused_start_is_tried_a_few_times_for_each_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refused.pdf");
+        std::fs::write(&path, b"%PDF").unwrap();
+        let ended = Session::from_replies(Vec::new());
+        let (reader, left) = refusing(&path, ended, 100);
+        let (client, replies) = reader.subscribe();
+        for asked in 1..=2 {
+            client.read_viewer_data(asked, json!({})).unwrap();
+            let answer = replies.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert_eq!(answer.reply.unwrap_err().code, "refused-in-test");
+            assert_eq!(client.process_id(), 0);
+            assert!(client.answers());
+            // Nothing more is tried until somebody asks.
+            thread::sleep(Duration::from_millis(300));
+            assert_eq!(left.load(Ordering::Acquire), 100 - TRIES * asked as usize);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn real_engine_draws_again_after_its_start_was_refused() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/release/packaged-core-smoke.pdf");
+        let revision = crate::engine::file_revision(&fixture).unwrap();
+        let session = Session::open(fixture.clone(), revision).unwrap();
+        let (reader, left) = refusing(&fixture, session, 0);
+        let (client, replies) = reader.subscribe();
+        let draw = |generation| {
+            let mut key = key(1);
+            key.page = 1;
+            let Work::Pdf(tile, _) = demand().work else {
+                unreachable!()
+            };
+            let tile = TileRequest {
+                generation,
+                page: 1,
+                ..tile
+            };
+            client.render(key, tile, Vec::new()).unwrap();
+            replies.recv_timeout(Duration::from_secs(30)).unwrap().reply
+        };
+        assert!(matches!(draw(1), Ok(Reply::Tile(_))));
+        // Refused once: the same request is drawn after a pause.
+        left.store(1, Ordering::Release);
+        reader.restart();
+        assert!(matches!(draw(2), Ok(Reply::Tile(_))));
+        assert_eq!(left.load(Ordering::Acquire), 0);
+        // Refused to the end: the next request starts a process.
+        left.store(TRIES, Ordering::Release);
+        reader.restart();
+        assert_eq!(draw(3).unwrap_err().code, "refused-in-test");
+        assert_eq!(reader.pid(), None);
+        assert!(matches!(draw(4), Ok(Reply::Tile(_))));
+        assert!(reader.pid().is_some());
     }
 
     #[test]

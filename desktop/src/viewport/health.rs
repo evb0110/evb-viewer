@@ -149,6 +149,8 @@ pub(super) struct Health {
     paint_error: Option<String>,
     tile_error: Option<String>,
     retry: Option<(u64, Task<()>)>,
+    /// The plan whose requests got no view process.
+    pub start_refused: Option<u64>,
 }
 
 impl Viewer {
@@ -240,6 +242,7 @@ impl Viewer {
                             cx.stop_propagation();
                             if let Some(doc) = viewer.document.as_mut() {
                                 doc.tiles.retry_page(page);
+                                viewer.health.start_refused = None;
                                 viewer.rested = false;
                                 window.focus(&viewer.focus, cx);
                                 cx.notify();

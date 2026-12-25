@@ -1861,6 +1861,7 @@ impl Viewer {
         // its lost request. Other views keep their queued work.
         let restarted = document.session.process_id() != 0;
         if !restarted {
+            self.health.start_refused = Some(self.generation);
             self.editor
                 .feedback_key_with_detail("common.pageRenderFailed", why.to_owned());
         }
@@ -3738,7 +3739,10 @@ impl Viewer {
             // A reply for the old plan raced an edit. Prepare the next frame first.
             return;
         }
-        if document.session.process_id() == 0 {
+        // A request starts a process again, but not over and over for the same plan.
+        if document.session.process_id() == 0
+            && (!document.session.answers() || self.health.start_refused == Some(generation))
+        {
             return;
         }
         // SB-T4: expire any thumbnail render that exceeded the 30 s timeout.
@@ -6740,6 +6744,40 @@ mod tests {
                 assert_eq!(tiles.next_visible_request(102, &viewer.ledger), Some(key));
             });
         });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// With full memory a new view process can be refused for a while.
+    #[gpui::test]
+    fn retry_asks_a_reader_without_a_process_which_the_same_plan_asked_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("refused-start", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+        view.update(cx, |viewer, cx| {
+            let document = viewer.document.as_mut().unwrap();
+            let id = document.id;
+            document.reader =
+                reader::Reader::stopped(document.grant.clone(), document.pages.clone(), wake);
+            document.session = document.reader.subscribe().0;
+            let refused = Error::new("io", "Cannot allocate memory");
+            viewer.reply(id, None, Err(refused), None, cx);
+        });
+        let asked = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(300));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let document = view.read(cx).document.as_ref().unwrap();
+                document.reader.active_requests()
+            })
+        };
+        assert_eq!(asked(cx), 0, "the same plan");
+        view.update(cx, |viewer, cx| viewer.retry_render(cx));
+        assert!(asked(cx) > 0, "Retry");
         let _ = fs::remove_dir_all(dir);
     }
 
