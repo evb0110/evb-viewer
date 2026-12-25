@@ -1891,11 +1891,35 @@ impl PilotEdit {
                 .then(created(a).cmp(&created(b)))
                 .then(a.identity.id.cmp(&b.identity.id))
         });
-        // `firstAuthoredText`: the kept highlight takes every different comment, its own first.
+        // The kept highlight takes every different comment, in the order they stand on the page.
+        let start = |rects: &[geometry::Rect]| {
+            rects
+                .iter()
+                .map(|rect| (rect.top, rect.left))
+                .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                .unwrap_or_default()
+        };
+        let mut commented: Vec<_> = candidates
+            .iter()
+            .zip(&joined)
+            .filter(|(_, joined)| **joined)
+            .filter_map(|((entity, rects), _)| {
+                let text = entity.fields.get("contents")?.as_str()?;
+                (!text.is_empty()).then(|| (start(rects), text))
+            })
+            .collect();
+        commented.sort_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let mut comments: Vec<&str> = Vec::new();
-        for entity in &connected {
-            let text = entity.fields.get("contents").and_then(Value::as_str);
-            comments.extend(text.filter(|text| !text.is_empty() && !comments.contains(text)));
+        for (_, text) in commented {
+            // One that was joined before holds several.
+            let known = |text: &str| {
+                comments
+                    .iter()
+                    .any(|other| other.split("\n\n").any(|part| part == text))
+            };
+            if !comments.contains(&text) && !text.split("\n\n").all(known) {
+                comments.push(text);
+            }
         }
         let contents = comments.join("\n\n");
         let canonical = connected[0].identity.id.clone();

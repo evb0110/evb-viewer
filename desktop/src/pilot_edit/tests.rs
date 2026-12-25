@@ -370,15 +370,30 @@ fn a_highlight_over_commented_ones_keeps_every_comment() {
         .unwrap();
     let live: Vec<_> = edits.live().collect();
     assert_eq!(live.len(), 1);
-    let contents = live[0].fields["contents"].as_str().unwrap();
-    let mut comments: Vec<_> = contents.split("\n\n").collect();
-    // Highlights of the same millisecond have no fixed order.
-    comments.sort_unstable();
-    assert_eq!(comments, ["First", "Second"]);
+    assert_eq!(live[0].fields["contents"], "First\n\nSecond");
     // One Undo returns each highlight with its own comment.
     assert!(edits.undo());
     let back = ids.map(|id| edits.get(&id).unwrap().fields["contents"].clone());
     assert_eq!(back, ["First", "Second", "First"]);
+
+    // Joined again: the order is that of the page, not of the making, and nothing stands there twice.
+    assert!(edits.redo());
+    let early = edits
+        .markup("Highlight", 0, page(), &line(5., 15.), "#ffd400", 0.35)
+        .unwrap();
+    let late = edits
+        .markup("Highlight", 0, page(), &line(170., 180.), "#ffd400", 0.35)
+        .unwrap();
+    for (id, text) in [(&early, "Zero"), (&late, "Second")] {
+        let patch = json!({ "contents": text }).as_object().unwrap().clone();
+        edits.update(id, patch).unwrap();
+    }
+    edits
+        .markup("Highlight", 0, page(), &line(10., 175.), "#ffd400", 0.35)
+        .unwrap();
+    let live: Vec<_> = edits.live().collect();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].fields["contents"], "Zero\n\nFirst\n\nSecond");
 }
 
 #[test]
