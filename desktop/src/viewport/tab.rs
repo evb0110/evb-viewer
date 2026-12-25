@@ -670,9 +670,10 @@ impl Viewer {
         viewer
     }
 
+    /// What takes the keyboard when this tab is shown.
     pub fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
-        self.editor
-            .draft_focus(cx)
+        self.password_focus(cx)
+            .or_else(|| self.editor.draft_focus(cx))
             .unwrap_or_else(|| self.focus.clone())
     }
 
@@ -1691,7 +1692,7 @@ impl Viewer {
         if self.geometry.is_none() || !session::persists(cx) {
             return;
         }
-        let opened = || Some(document.grant.version());
+        let opened = || Some(document.grant.fact());
         let shared = self.shared().map(|shared| shared.read(cx));
         // The version is the document's own, and this view still shows its pages in an older order.
         if shared.is_some_and(|shared| {
@@ -2711,7 +2712,7 @@ pub(super) mod tests {
         view.update_in(cx, |viewer, _, cx| {
             session::remember_view(
                 &source,
-                &Grant::acquire(source.clone()).unwrap().version(),
+                &Grant::acquire(source.clone()).unwrap().fact(),
                 ReadingView {
                     current_page: 3,
                     page_count: 4,

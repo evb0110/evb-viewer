@@ -558,6 +558,72 @@ fn recovered_working_bytes_are_publishable_without_replaying_annotations() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A page move wrote a change into the working bytes; set back to the saved value, it is only in the drafts.
+#[test]
+fn metadata_set_back_after_a_page_move_comes_back_after_a_crash() {
+    use crate::history::{
+        metadata::{Metadata, Opening, normalize},
+        pages::PageMap,
+    };
+    let bookmarks = |title: &str| {
+        Some(vec![
+            json!({"title": title, "pageIndex": 2, "namedDest": null, "bold": false,
+            "italic": false, "color": null, "items": []}),
+        ])
+    };
+    let saved = Metadata {
+        labels: Some(normalize(&[], 3)),
+        bookmarks: bookmarks("Chapter"),
+        opening: Some(Opening(Some(2))),
+    };
+    let mut labels = saved.clone();
+    labels.labels.as_mut().unwrap()[0].prefix = "A-".into();
+    for changed in [
+        labels,
+        Metadata {
+            bookmarks: bookmarks("Renamed"),
+            ..saved.clone()
+        },
+        Metadata {
+            opening: Some(Opening(None)),
+            ..saved.clone()
+        },
+    ] {
+        let (root, mut edits) = recovered_working_copy();
+        // The saved file as it was read before the move.
+        edits.unpublished = false;
+        edits.import(Vec::new(), "read").unwrap();
+        edits.import_metadata(saved.clone());
+        let history = Arc::make_mut(&mut edits.history);
+        let moved = history.revision();
+        history.set_revision(moved - 1);
+        let map = PageMap::move_pages(3, &[1], 0).unwrap();
+        history
+            .record_pages(moved, map, Vec::new(), changed.clone(), None, &[])
+            .unwrap();
+        edits.unpublished = true;
+        assert!(edits.set_metadata(saved.clone()).unwrap());
+        assert!(!edits.history.dirty() && edits.history.pending());
+
+        let permit = Arc::new(());
+        edits
+            .clone()
+            .store_drafts("read", &NoteDrafts::new(), &Arc::downgrade(&permit))
+            .unwrap();
+        let store = edits.document.store.clone().unwrap();
+        drop(edits);
+        let directory = DocumentDirectory::open(&store, "work").unwrap();
+        let (mut back, _) =
+            PilotEdit::recover(root.join("source.pdf"), &store, directory, "tab", |_| None)
+                .unwrap();
+        back.import(Vec::new(), "read").unwrap();
+        back.import_metadata(changed);
+        assert_eq!(*back.metadata(), saved);
+        drop(back);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 /// Saves into the failure `prepare` injects, then discards. Answers the files with their bytes after each
 /// of the two steps.
 fn save_fails_then_discard(prepare: impl FnOnce(&Path)) -> [Vec<(String, Vec<u8>)>; 2] {
@@ -2934,7 +3000,12 @@ fn undo_after_an_interrupted_save_loses_no_version() {
                     assert_eq!(std::fs::read(&working.path).unwrap(), ORIGINAL, "{case}");
                 }
                 if discard {
-                    edits.retire(true).unwrap();
+                    let told = edits.retire(true).unwrap();
+                    if points.contains(&"move-linked") {
+                        let kept = root.path().canonicalize().unwrap();
+                        assert_eq!(told.len(), 1, "{case}");
+                        assert_eq!(told[0].kept, kept.join("source (original).pdf"), "{case}");
+                    }
                     let expected = if installed {
                         named(&[
                             ("source (original).pdf", ORIGINAL),
@@ -3167,9 +3238,9 @@ fn undo_goes_on_over_the_record_of_a_staged_copy() {
                     let refused = edits.step(Direction::Redo, false).unwrap_err();
                     assert_eq!(refused.code, "file-changed", "{case}");
                     expected = foreign;
-                    edits.retire(true).unwrap();
+                    drop(edits.retire(true).unwrap());
                 }
-                _ => edits.retire(true).unwrap(),
+                _ => drop(edits.retire(true).unwrap()),
             }
             let mut names = store::fsio::list(root.path()).unwrap();
             names.sort();

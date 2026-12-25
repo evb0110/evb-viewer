@@ -94,8 +94,15 @@ fn drawn(window: &Window, cx: &App) -> (Outlines, Vec<[[f32; 4]; 2]>) {
             b.size.height.as_f32() / scale,
         ]
     };
-    let mut frame: Vec<_> = window
-        .painted_quads()
+    // A disabled control is faded, and its outline with it; it has its place all the same.
+    let quads = window.painted_quads();
+    let mut outlines: Outlines = quads
+        .iter()
+        .filter(|quad| quad.border_color.alpha(1.) == gpui::red())
+        .map(|quad| sides(quad.bounds))
+        .collect();
+    outlines.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut frame: Vec<_> = quads
         .iter()
         .filter(|quad| quad.border_color == gpui::red())
         .map(|quad| (sides(quad.bounds), sides(quad.content_mask.bounds)))
@@ -140,10 +147,7 @@ fn drawn(window: &Window, cx: &App) -> (Outlines, Vec<[[f32; 4]; 2]>) {
             controls.push(seen);
         }
     }
-    (
-        frame.into_iter().map(|(bounds, _)| bounds).collect(),
-        crowded,
-    )
+    (outlines, crowded)
 }
 
 /// The smallest box with both `a` and `b` in it.
