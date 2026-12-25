@@ -103,7 +103,7 @@ impl FileTypeKind {
         match extension.as_str() {
             "pdf" => Self::Pdf,
             "djvu" | "djv" => Self::Djvu,
-            "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "webp" | "gif" => Self::Image,
+            "png" | "jpg" | "jpeg" | "jp2" | "tif" | "tiff" | "bmp" | "webp" | "gif" => Self::Image,
             _ => Self::Document,
         }
     }
@@ -4400,6 +4400,7 @@ mod tests {
         assert_eq!(FileTypeKind::from_name("Scan.DJVU"), FileTypeKind::Djvu);
         assert_eq!(FileTypeKind::from_name("a.pdf"), FileTypeKind::Pdf);
         assert_eq!(FileTypeKind::from_name("photo.png"), FileTypeKind::Image);
+        assert_eq!(FileTypeKind::from_name("scan.JP2"), FileTypeKind::Image);
         assert_eq!(FileTypeKind::from_name("notes.txt"), FileTypeKind::Document);
         // Compact breakpoint matches Stable's `@container (max-width: 40rem)`:
         // a ~500 px split pane at Large interface size (1.125x) collapses to the
@@ -5897,7 +5898,6 @@ mod tests {
                     assert_eq!(
                         doc.text.receive(
                             1,
-                            1,
                             Some(PageData::Text(make_text(serde_json::json!([{
                                 "str": "Page one",
                                 "dir": "ltr",
@@ -5913,7 +5913,6 @@ mod tests {
                     assert!(doc.text.request(2, 1).is_some());
                     assert_eq!(
                         doc.text.receive(
-                            2,
                             2,
                             Some(PageData::Text(make_text(serde_json::json!([{
                                 "str": "Page two",
@@ -5962,7 +5961,6 @@ mod tests {
                     assert_eq!(
                         doc.text.receive(
                             1,
-                            1,
                             Some(PageData::Text(make_text(serde_json::json!([{
                                 "str": "Outside",
                                 "dir": "ltr",
@@ -6004,7 +6002,6 @@ mod tests {
                     let (cos, sin) = (rad.cos(), rad.sin());
                     assert_eq!(
                         doc.text.receive(
-                            1,
                             1,
                             Some(PageData::Text(make_text(serde_json::json!([
                                 {

@@ -134,7 +134,7 @@ fn create_whiteboard_file_at(root: &Path, unix_secs: i64) -> io::Result<PathBuf>
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
                 file.write_all(&bytes)?;
-                file.sync_all()?;
+                crate::store::fsio::sync_file(&file)?;
                 return Ok(path);
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -271,6 +271,19 @@ mod tests {
         assert!(!is_whiteboard_path(&copy));
         let renamed = dir.path().join(WHITEBOARD_DIRECTORY_NAME).join("notes.pdf");
         assert!(!is_whiteboard_path(&renamed));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_share_without_a_full_sync_takes_a_whiteboard_and_a_disk_error_stops_it() {
+        use crate::store::drill::testing;
+        let dir = tempfile::tempdir().unwrap();
+        testing::full_sync_answers(testing::EIO);
+        assert!(create_whiteboard_file_at(dir.path(), 0).is_err());
+        testing::full_sync_answers(testing::ENOTSUP);
+        let path = create_whiteboard_file_at(dir.path(), 0).unwrap();
+        testing::clear();
+        assert_eq!(fs::read(path).unwrap(), build_blank_pdf(1));
     }
 
     #[cfg(unix)]

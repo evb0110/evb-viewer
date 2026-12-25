@@ -9,6 +9,7 @@ use crate::{
     engine::Error,
     history::pages::PageMap,
     layout::PageBox,
+    output::pdf_copy::PdfCopy,
     pilot_edit::{PageOp, Paged, PagesDone, StepDone, StepTicket},
 };
 use gpui::{Context, Task};
@@ -62,7 +63,7 @@ impl SharedDocument {
     /// `finish_pages` and `set_edits` record one.
     #[cfg(test)]
     pub fn commit_moved(&mut self, map: PageMap, cx: &mut Context<Self>) {
-        self.advance_generation();
+        self.advance_generation(Some(&map));
         self.moved(Some(Arc::new(map)), None);
         cx.notify();
     }
@@ -77,7 +78,7 @@ impl SharedDocument {
         if let Some(edits) = &mut self.edits {
             edits.apply_pages_for_test(map.clone(), parsed);
         }
-        self.advance_generation();
+        self.advance_generation(Some(&map));
         self.moved(Some(Arc::new(map)), None);
         cx.notify();
     }
@@ -186,7 +187,7 @@ impl SharedDocument {
         .then(|| (edits.moved(), edits.moved_checkpoint()));
         self.adopt_projection(projection);
         if let Some((moved, checkpoint)) = movement {
-            self.advance_generation();
+            self.advance_generation(moved.as_deref());
             self.moved(moved, checkpoint);
         }
         session::log(
@@ -240,7 +241,8 @@ impl SharedDocument {
             let movement =
                 (!edits.same_page_order()).then(|| (edits.moved(), edits.moved_checkpoint()));
             self.adopt_projection(projection);
-            self.advance_generation();
+            let map = movement.as_ref().and_then(|(moved, _)| moved.as_deref());
+            self.advance_generation(map);
             if let Some((moved, checkpoint)) = movement {
                 self.moved(moved, checkpoint);
             }
@@ -252,13 +254,13 @@ impl SharedDocument {
     }
 
     /// Writes `pages` of the bytes the views show, chosen on the bytes of `generation`, with the unsaved
-    /// edits, into a new PDF at `destination`. The document is not changed. The task answers with the
+    /// edits, into the approved `copy`. The document is not changed. The task answers with the
     /// file written.
     pub fn extract(
         &self,
         pages: Vec<u32>,
         generation: u64,
-        destination: PathBuf,
+        copy: PdfCopy,
         source: crate::output::Source,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<PathBuf, Error>>, Error> {
@@ -273,7 +275,7 @@ impl SharedDocument {
             .clone();
         let task = cx
             .background_executor()
-            .spawn(async move { source.extract(pages, destination, &strings) });
+            .spawn(async move { source.extract(pages, copy, &strings) });
         Ok(cx.spawn(async move |this, cx| {
             let written = task.await;
             let _ = this.update(cx, |_, cx| {

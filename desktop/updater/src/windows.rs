@@ -483,7 +483,7 @@ impl Launcher<'_> {
         let _ = fs::remove_file(&temp);
         let _ = File::create_new(&temp).and_then(|mut file| {
             serde_json::to_writer(&mut file, &record)?;
-            file.sync_all()?;
+            crate::sync_file(&file)?;
             drop(file);
             fs::rename(temp, self.staging.join(RESULT_FILE))
         });

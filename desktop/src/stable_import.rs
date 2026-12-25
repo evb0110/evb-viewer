@@ -1506,7 +1506,7 @@ fn copy_verified_model(
             hasher.update(&buf[..n]);
             writer.write_all(&buf[..n])?;
         }
-        writer.sync_all()?;
+        fsio::sync_file(&writer)?;
         Ok((total, witness::hex(&hasher.finalize())))
     })();
 
