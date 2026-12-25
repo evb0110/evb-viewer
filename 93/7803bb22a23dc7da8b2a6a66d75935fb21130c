@@ -1,0 +1,11 @@
+desktop/src/viewport/input/gesture_tests.rs
+  ai_agent 402
+desktop/src/viewport/input.rs
+  ai_agent 501-503,511
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "937803bb22a23dc7da8b2a6a66d75935fb21130c",
+  "prompts": {}
+}
