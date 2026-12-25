@@ -94,7 +94,13 @@ pub(super) fn deliver(
     let result = chats.send(&key, &instance, window_id, guard, outgoing);
     let strings = cx.global::<Settings>().active.strings.clone();
     let sent = match result {
-        Ok(()) => true,
+        Ok(()) => {
+            // The conversation stays with its provider, whatever is switched on later.
+            if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
+                panel.instance = Some(key.instance);
+            }
+            true
+        }
         Err(refused) => {
             if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
                 panel.error = Some(refused.render(&strings));

@@ -499,8 +499,8 @@ pub(super) fn pick_model(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let current_instance = runtime::selected_for(owner, cx);
-    if current_instance.as_deref() != Some(instance_id) {
+    let chosen = cx.global::<Assistant>().selected.as_deref() == Some(instance_id);
+    if !chosen || runtime::selected_for(owner, cx).as_deref() != Some(instance_id) {
         runtime::select_instance(owner, instance_id.to_owned(), cx);
     }
     let prior = runtime::choice_for(owner, instance_id, cx);

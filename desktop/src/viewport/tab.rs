@@ -44,8 +44,8 @@ pub const SIDEBAR_DOCK_THRESHOLD: f32 = 548.0;
 pub const SIDEBAR_MIN_DOCUMENT_WIDTH: f32 = 320.0;
 /// Holds a sidebar panel's heading, a piece of its list and the part below the list.
 const SIDEBAR_PANEL_MIN_HEIGHT: f32 = 220.0;
-/// Below this window height the open Number Pages form has no room for its own scrolling fields.
-const NUMBERING_WINDOW_MIN_HEIGHT: f32 = 440.0;
+/// Below this pane height the open Number Pages form has no room for its own scrolling fields.
+const NUMBERING_PANE_MIN_HEIGHT: f32 = 330.0;
 /// Holds the heading and the whole Number Pages form.
 const NUMBERING_PANEL_HEIGHT: f32 = 620.0;
 
@@ -1961,6 +1961,16 @@ impl Viewer {
         }
     }
 
+    /// The pane's height, or the window's for a view without a host.
+    fn effective_pane_height(&self, window: &Window) -> f32 {
+        let height = f32::from(self.pane.height);
+        if height > 0.0 {
+            height
+        } else {
+            f32::from(window.viewport_size().height)
+        }
+    }
+
     pub(crate) fn sidebar_sash_id(&self) -> gpui::ElementId {
         ("sidebar-resize-sash", self.tab.sash_key.0).into()
     }
@@ -2329,7 +2339,7 @@ impl Viewer {
         // Then the open Number Pages form is shown whole, so that only one area scrolls.
         let whole_form = panel == Panel::Pages
             && numbering_open
-            && window.viewport_size().height < px(NUMBERING_WINDOW_MIN_HEIGHT * scale);
+            && self.effective_pane_height(window) < NUMBERING_PANE_MIN_HEIGHT * scale;
         let min_height = if whole_form {
             NUMBERING_PANEL_HEIGHT
         } else {
