@@ -740,7 +740,7 @@ fn checkpoints(copy: &Copy, refused: BTreeSet<String>) -> Checkpoints {
 }
 
 #[test]
-fn a_named_directory_without_a_manifest_is_told_once_and_never_removed() {
+fn a_directory_without_a_manifest_is_named_at_every_start_and_never_removed() {
     let copy = Copy::new();
     copy.document("book");
     for id in ["work", "bare"] {
@@ -767,10 +767,48 @@ fn a_named_directory_without_a_manifest_is_told_once_and_never_removed() {
     checkpoints(&copy, refused).remove_leftovers();
     assert!(place.join("r2.pdf").exists());
     assert!(copy.root.join("documents/bare").is_dir());
-    assert!(left_out::untold(&copy.root).is_empty());
+    let untold = left_out::untold(&copy.root);
+    assert_eq!(untold.notices(&copy.root, &strings), notices);
     // A damaged list protects every directory that it could have named.
     fs::write(copy.root.join("left-out/left-out.json"), b"{").unwrap();
     assert_eq!(copy.start().unwrap().0, kept);
+}
+
+/// A network or synced folder can show the files of a document before their manifest, after the reader
+/// closed its window. No start takes the work for clean or removes it, and the first one that finds the
+/// manifest again offers it.
+#[test]
+fn work_whose_manifest_comes_back_later_is_named_until_then_and_offered_after() {
+    let copy = Copy::new();
+    let dir = copy.document("book");
+    let before = copy.files();
+    let manifest = dir.join("manifest.json");
+    let away = copy.base.join("not-there-yet.json");
+    fs::rename(&manifest, &away).unwrap();
+    let none = BTreeSet::new();
+    let only = BTreeSet::from(["book".to_owned()]);
+    for _ in 0..2 {
+        let (refused, _) = copy.start().unwrap();
+        assert_eq!(refused, only);
+        let checkpoints = checkpoints(&copy, refused);
+        checkpoints.remove_leftovers();
+        assert_eq!(checkpoints.unshown(&none), []);
+        assert_eq!(fsio::list(&dir).unwrap(), ["r2.pdf"]);
+        let notices = told_folders(&copy);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains(dir.to_str().unwrap()), "{notices:?}");
+        left_out::untold(&copy.root).told(&copy.root).unwrap();
+    }
+    fs::rename(&away, &manifest).unwrap();
+    let (refused, _) = copy.start().unwrap();
+    assert_eq!(refused, none);
+    assert!(left_out::untold(&copy.root).is_empty());
+    let checkpoints = checkpoints(&copy, refused);
+    checkpoints.remove_leftovers();
+    let offered = checkpoints.unshown(&none);
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].directory, "book");
+    assert_eq!(copy.files(), before);
 }
 
 #[test]

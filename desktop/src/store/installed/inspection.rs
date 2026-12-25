@@ -64,7 +64,7 @@ pub(super) struct Checked {
     pub write_budget: u64,
     /// Documents this session must not open, by id.
     pub refused: BTreeSet<String>,
-    /// Documents without a manifest that no cleanup may take.
+    /// Documents without a manifest that no cleanup may take. `Notice::Due` names an unproved one.
     pub left_out: BTreeMap<String, Notice>,
     /// Window records that cannot be read.
     pub unread_windows: Vec<PathBuf>,
@@ -119,6 +119,13 @@ fn is_json_record(name: &str) -> bool {
         .is_some_and(manifest::is_store_id)
 }
 
+/// Whether a document directory has work whose manifest is not there. A network or synced folder can show
+/// the files before their manifest, and until it is back nothing says whether the reader's file has them.
+pub(in crate::store) fn is_unproved(dir: &Path) -> bool {
+    !dir.join(MANIFEST_NAME).try_exists().unwrap_or(true)
+        && !matches!(is_without_work(dir), Ok(true))
+}
+
 /// Whether a directory without a manifest holds a revision or a draft.
 pub(super) fn holds_work(dir: &Path) -> io::Result<bool> {
     Ok(fsio::list(dir)?.iter().any(|name| {
@@ -127,12 +134,24 @@ pub(super) fn holds_work(dir: &Path) -> io::Result<bool> {
     }))
 }
 
-/// Whether a document directory holds nothing that its file lacks. One that cannot be read is an error.
+/// Whether this version writes files of that name into a document directory.
+fn is_known_file(name: &str) -> bool {
+    let base = interrupted_write(name).unwrap_or(name);
+    base == MANIFEST_NAME || manifest::is_revision_file(base) || manifest::is_drafts_file(base)
+}
+
+/// Whether a document directory holds nothing that its file lacks. One that cannot be read is an error, and a
+/// file this version does not know can be work of a later one.
 pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
     if !dir.symlink_metadata()?.is_dir() {
         return Ok(false);
     }
-    if !files(dir)?.iter().any(|name| name == MANIFEST_NAME) {
+    let mut names = files(dir)?;
+    names.retain(|name| name != ".DS_Store");
+    if !names.iter().all(|name| is_known_file(name)) {
+        return Ok(false);
+    }
+    if !names.iter().any(|name| name == MANIFEST_NAME) {
         return Ok(!holds_work(dir)?);
     }
     let manifest =
@@ -238,11 +257,7 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
 pub(super) fn document(dir: &Path) -> io::Result<()> {
     let names = files(dir)?;
     for name in &names {
-        let base = interrupted_write(name).unwrap_or(name);
-        if base != MANIFEST_NAME
-            && !manifest::is_revision_file(base)
-            && !manifest::is_drafts_file(base)
-        {
+        if !is_known_file(name) {
             return Err(fsio::invalid("unrecognized working copy file"));
         }
     }
@@ -379,6 +394,11 @@ pub(super) fn inspect(root: &Path) -> Checked {
         if dir.join(MANIFEST_NAME).try_exists().unwrap_or(true) {
             ids.insert(id);
         } else {
+            // Its window can be closed already, so it is named whether or not a window names it.
+            if is_unproved(&dir) {
+                stderr_line!("evb-viewer-next: document {id} has no manifest and stays as it is");
+                checked.left_out.insert(id.clone(), Notice::Due);
+            }
             checked.unclaimed.insert(id);
         }
     }
@@ -437,13 +457,10 @@ pub(super) fn inspect(root: &Path) -> Checked {
                 stderr_line!("evb-viewer-next: a window names document {id}, which is gone");
                 continue;
             }
-            stderr_line!("evb-viewer-next: document {id} has no manifest and stays as it is");
-            let notice = if holds_work(&documents.join(id)).unwrap_or(true) {
-                Notice::Due
-            } else {
-                Notice::Settled
-            };
-            checked.left_out.insert(id.clone(), notice);
+            checked
+                .left_out
+                .entry(id.clone())
+                .or_insert(Notice::Settled);
         }
         checked.checkpoints += 1;
         checked.write_budget = checked.write_budget.saturating_add(bytes + 4096);

@@ -12342,13 +12342,13 @@ fn given_back(restored: &Restore) -> Vec<(String, Vec<u8>)> {
 }
 
 /// The disk took the change or not, and nobody could tell. Whether the disk is back before the document
-/// closes or after, and whatever the reader answered about other work, the next start offers the change
-/// when it is there, whole, and nothing when it is not.
+/// closes, after it or only after another start, and whatever the reader answered about other work, the
+/// next start offers the change when it is there, whole, and nothing when it is not.
 #[test]
 fn a_change_the_disk_did_not_confirm_outlives_the_close_of_its_document() {
-    for case in 0..8 {
-        let (landed, discarded, back_first) = (case & 1 == 0, case & 2 == 0, case & 4 == 0);
-        let told = format!("landed: {landed}, discarded: {discarded}, back first: {back_first}");
+    for case in 0..12 {
+        let (landed, discarded, back) = (case & 1 == 0, case & 2 == 0, case / 4);
+        let told = format!("landed: {landed}, discarded: {discarded}, back: {back}");
         let root = tempfile::tempdir().unwrap();
         let store = Store::open(&root.path().join("store")).unwrap();
         let path = root.path().join("Book.pdf");
@@ -12357,12 +12357,19 @@ fn a_change_the_disk_did_not_confirm_outlives_the_close_of_its_document() {
             .root()
             .join("documents")
             .join(edits.directory_id().unwrap());
-        if back_first {
+        if back == 0 {
             access();
             edits.retire(discarded).unwrap();
             assert_eq!(folder.exists(), landed, "{told}");
         } else {
             edits.retire(discarded).unwrap();
+            if back == 2 {
+                let restored = claim(&Checkpoints::new(store.clone())).unwrap();
+                assert_eq!(restored.claim.documents(), 0, "{told}");
+                let files = crate::store::fsio::list(&folder).unwrap();
+                let is_revision = |name: &String| crate::store::manifest::is_revision_file(name);
+                assert!(files.iter().any(is_revision), "{told}: {files:?}");
+            }
             access();
         }
         drop(edits);
@@ -12398,9 +12405,7 @@ fn end_with_unconfirmed_changes(end: End, cx: &mut gpui::TestAppContext) {
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         for (name, landed) in [("Landed.pdf", true), ("Refused.pdf", false)] {
             let path = root.join(name);

@@ -16,7 +16,7 @@
 //! A crash at any point leaves state `open` recovers: it cuts unfinished appends, removes files the manifest
 //! does not name, and settles a publish whose outcome is unknown.
 
-use super::installed::next;
+use super::installed::{inspection, next};
 use super::kept_notices::{KeptCause, KeptOriginal};
 use super::lease::{self, Leases, ReadLease};
 use super::manifest::{
@@ -1224,7 +1224,8 @@ impl DocumentDirectory {
     }
 
     /// `clean_up` for a directory no view holds, without settling or checking it first.
-    /// A refused directory stays, however little its manifest says it holds.
+    /// A refused directory stays, however little its manifest says it holds, and so does one with work
+    /// whose manifest is not there.
     pub fn remove_leftover(store: &Store, id: &str) -> Result<(), StoreError> {
         if store.refused.contains(id) {
             return Ok(());
@@ -1235,6 +1236,9 @@ impl DocumentDirectory {
             return Ok(());
         }
         // Without a manifest nothing says that its work is in its file.
+        if inspection::is_unproved(&dir) {
+            return Ok(());
+        }
         if dir.join(MANIFEST_NAME).is_file() {
             next::clean_up(store.root(), id);
         }

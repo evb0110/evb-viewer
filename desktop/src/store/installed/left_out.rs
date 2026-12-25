@@ -1,7 +1,8 @@
 //! What a takeover could not bring over. It stays on disk in `<store>/left-out`, no later cleanup
 //! takes it, and the reader is told once.
 //!
-//! `left-out.json` names documents whose directory has no manifest, which stay where they are. A
+//! `left-out.json` names documents whose directory has no manifest, which stay where they are. One with
+//! work in it is named at every start until its manifest is back, and then it opens as any other. A
 //! window record that cannot be read is moved into the folder, so it never stops another start. Of
 //! unsaved changes read only in part, a copy goes there before the next edit replaces them. Its notice
 //! counts as told when the reader closes it, and the first Save of the document names it once more. A
@@ -388,8 +389,19 @@ pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> B
         left
     });
     let known = left.clone();
+    let documents = root.join(DOCUMENTS_DIR);
+    left.documents.retain(|id, _| {
+        refused.contains(id)
+            || checked.unclaimed.contains(id)
+            || !documents.join(id).join(MANIFEST_NAME).is_file()
+    });
     for (id, notice) in checked.left_out {
-        left.documents.entry(id).or_insert(notice);
+        if notice == Notice::Due && checked.unclaimed.contains(&id) {
+            // Told or not, nothing has proved yet what became of its work.
+            left.documents.insert(id, notice);
+        } else {
+            left.documents.entry(id).or_insert(notice);
+        }
     }
     for place in store.map(places).unwrap_or_default() {
         let name = listed_name(root, &place);

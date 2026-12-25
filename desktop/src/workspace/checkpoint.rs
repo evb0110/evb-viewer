@@ -231,7 +231,8 @@ pub struct Checkpoints {
 }
 
 /// Whether a document directory holds work its destination lacks (`holdsUnsavedWork`). A manifest that
-/// exists but cannot be read counts: it is kept for a later start.
+/// exists but cannot be read counts: it is kept for a later start. Without a manifest there is nothing to
+/// give back yet, and `DocumentDirectory::remove_leftover` keeps what may still be work.
 pub fn holds_unsaved_work(root: &Path, directory: &str) -> bool {
     let path = root.join(DOCUMENTS_DIR).join(directory).join(MANIFEST_NAME);
     match fs::read(&path) {
@@ -452,8 +453,8 @@ impl Checkpoints {
     /// The document directories a crash left behind that hold nothing to restore: private copies whose
     /// edits were saved or undone, and M18's own decrypted or repaired copies nobody edited, which must
     /// not outlive their session. They go before a start restores anything, while no view holds a
-    /// document. A directory without a manifest goes only when every checkpoint was read and none names
-    /// it, as in the old app. Nothing that waits for a place of its own goes.
+    /// document. A directory without a manifest goes only when it holds no work, every checkpoint was read
+    /// and none names it. Nothing that waits for a place of its own goes.
     pub fn remove_leftovers_but(&self, waiting: &Waiting) {
         let root = self.store.root();
         let found = self.read_all().ok();
@@ -1310,7 +1311,8 @@ mod tests {
     }
 
     /// A crash after a Save or an undo leaves a private copy with nothing unsaved, one during the copy
-    /// leaves bytes without a manifest. The next start removes both and keeps everything it cannot judge.
+    /// can leave a directory without a manifest. The next start removes the first, and the second when it
+    /// is empty. It keeps everything it cannot judge.
     #[test]
     fn a_start_removes_leftover_private_copies_and_keeps_unsaved_work() {
         use crate::store::directory::{DocumentDirectory, DraftGuard, Init, Name};
@@ -1340,6 +1342,7 @@ mod tests {
             fs::create_dir_all(documents.join(id)).unwrap();
             fs::write(documents.join(id).join("r1.pdf"), b"%PDF-1.7 part").unwrap();
         }
+        fs::create_dir(documents.join("empty")).unwrap();
         fs::write(documents.join("unreadable").join(MANIFEST_NAME), b"{").unwrap();
         let mut stored = window(
             1,
@@ -1370,10 +1373,11 @@ mod tests {
         let torn = root.join(WORKSPACES_DIR).join("w-2.json");
         fs::write(&torn, b"{").unwrap();
         checkpoints.remove_leftovers();
-        assert_eq!(left(), kept(&[&edited, "cut-short", "named", "unreadable"]));
+        let stays = [&*edited, "cut-short", "named", "unreadable"];
+        assert_eq!(left(), &kept(&stays) | &kept(&["empty"]));
         fs::remove_file(torn).unwrap();
         checkpoints.remove_leftovers();
-        assert_eq!(left(), kept(&[&edited, "named", "unreadable"]));
+        assert_eq!(left(), kept(&stays));
         assert_eq!(fs::read(&source).unwrap(), b"%PDF-1.7 source");
         fs::remove_dir_all(root).unwrap();
     }
