@@ -1,0 +1,51 @@
+desktop/src/application/frame_log.rs
+  s_fadcf3d5c956be::t_1910b05331d109 17,76,82
+  s_fadcf3d5c956be::t_077229050c0d00 1-16,18-75,77-81,83-84
+desktop/vendor/evb_pointer/src/lib.rs
+  ai_agent 4-5,9
+desktop/scripts/scroll-report.test.mjs
+  s_fadcf3d5c956be::t_acad90a9675f67 1-17,31-32,34-48,50-55,57-64
+  ai_agent 18-30,33,49,56
+desktop/scripts/scroll-report.mjs
+  s_fadcf3d5c956be::t_acad90a9675f67 1-50,52-57,59-72,74-100,102-111,113-126,128-130,132-145,147-148,151-160,162,164-172,176,178-184,186-188,190,195-199,201-206,214,216-242
+  ai_agent 51,58,73,101,112,127,131,146,149-150,161,163,173-175,177,185,189,191-194,200,207-213,215
+desktop/vendor/evb_pointer/src/frames.rs
+  ai_agent 1-200
+desktop/src/main.rs
+  s_fadcf3d5c956be::t_9ba6aae6e84690 10-11
+desktop/vendor/gpui_platform_macos/src/window.rs
+  ai_agent 10,30,676-677,1054,1147,1162,1164-1166,1191,3307-3309,3341-3348,3459,3461,3490-3494,3498,3502-3504,3506,3861,3865-3867,3883,3886,3890-3894
+desktop/src/application.rs
+  s_fadcf3d5c956be::t_077229050c0d00 7,724-728
+  s_fadcf3d5c956be::t_1910b05331d109 8
+desktop/ARCHITECTURE.md
+  ai_agent 80
+desktop/src/viewport/wheel.rs
+  s_fadcf3d5c956be::t_1910b05331d109 941-1027
+desktop/vendor/evb_pointer/src/tests.rs
+  ai_agent 76-130
+desktop/vendor/gpui_platform_macos/README.md
+  ai_agent 78-82
+desktop/src/viewport.rs
+  s_fadcf3d5c956be::t_722c7997936d5c 2650,2652-2655,3104-3108
+desktop/vendor/gpui_platform_macos/src/frame_log.rs
+  ai_agent 1-79
+desktop/vendor/gpui_platform_macos/src/gpui_platform_macos.rs
+  ai_agent 10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "51df6bea2c63a832f98e14ff6277b21e81231d3c",
+  "prompts": {},
+  "sessions": {
+    "s_fadcf3d5c956be": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4e003296-cc3e-43b2-84d4-6db27bfc5938",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
