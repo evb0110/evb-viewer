@@ -5,6 +5,7 @@ use super::{
     Source, Viewer,
     controls::{AfterOcr, Choice},
 };
+use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
     history::pages::PageMap,
@@ -595,7 +596,7 @@ impl Viewer {
             .text_color(theme.muted)
             .bg(theme.canvas)
             .when(enabled, |el| {
-                el.keyboard_control(theme).hover(|s| s.bg(theme.hover))
+                el.keyboard_control(theme).control_states(theme.bar, false)
             })
             .when(!enabled, |el| {
                 el.opacity(0.45)

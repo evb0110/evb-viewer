@@ -17,6 +17,7 @@
 //! actions menu trigger matching Stable's `DocumentBookmarkTreeItem.vue`.
 use super::{Source, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     field::{self, Field},
     shell::{settings::Settings, theme::Theme},
@@ -2604,7 +2605,7 @@ impl Viewer {
                 .border_1()
                 .border_color(theme.border)
                 .when(!enabled, |b| b.opacity(0.45))
-                .when(enabled, |b| b.hover(move |s| s.bg(theme.selected)))
+                .when(enabled, |b| b.control_states(theme.bar, false))
                 .child(strings.text(key).to_owned())
         };
         let has_selection = !chosen.is_empty();
@@ -2821,8 +2822,6 @@ impl Viewer {
             let entity = cx.entity();
             let row_height = px(row_height);
             let color = |value: u32| -> gpui::Hsla { gpui::rgba(value).into() };
-            let chosen_bg = color(tokens.choice_selected_bg);
-            let chosen_border = color(tokens.choice_selected_border);
             let input_bg = color(tokens.bg);
             let edit_mode = self.bookmark_edit_mode();
             let can_edit = edit_mode && editable;
@@ -2919,7 +2918,7 @@ impl Viewer {
                                     .items_center()
                                     .justify_center()
                                     .cursor_default()
-                                    .hover(move |s| s.bg(theme.row_action_hover))
+                                    .control_states(theme.row, false)
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
@@ -2966,25 +2965,11 @@ impl Viewer {
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .when(drag_source.is_some(), |d| d.cursor_grabbing())
                                 .when(drag_source.is_none(), crate::ui::navigation_cursor)
-                                // A chosen row keeps its fill under the pointer.
-                                .when(!(on && edit_mode), |d| d.hover(move |s| s.bg(theme.hover)))
+                                .control_states(theme.bar, is_current || (on && edit_mode))
                                 .when(is_dragging, |d| d.opacity(0.55))
-                                .when(is_current, |d| {
-                                    d.bg(theme.selected).text_color(theme.primary).child(
-                                        div()
-                                            .absolute()
-                                            .left_0()
-                                            .top_0()
-                                            .bottom_0()
-                                            .w(px(2. * scale))
-                                            .bg(theme.primary),
-                                    )
-                                })
-                                .when(on && edit_mode, |d| {
-                                    d.bg(chosen_bg).border_color(chosen_border)
-                                })
+                                .when(is_current, |d| d.font_weight(gpui::FontWeight::BOLD))
                                 .when(row_drop == Some(DropPosition::Child), |d| {
-                                    d.bg(theme.selected).border_color(theme.primary)
+                                    d.bg(theme.bar.on).border_color(theme.primary)
                                 })
                                 // Shows the row the arrow keys are on, unless its fill does.
                                 .when(
@@ -3139,7 +3124,7 @@ impl Viewer {
                                     })
                                     .hover(move |s| {
                                         s.opacity(1.0)
-                                            .bg(theme.row_action_hover)
+                                            .bg(theme.row.hover)
                                             .border_color(theme.border)
                                     })
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {

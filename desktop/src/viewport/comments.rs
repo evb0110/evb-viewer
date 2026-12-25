@@ -13,6 +13,7 @@ use super::{
     tab::Panel,
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     history::annotations::{Entity, Kind},
     pilot_edit::{InventoryOmission, geometry::Rect, kinds},
@@ -1186,7 +1187,7 @@ impl Viewer {
                 .size(px(tokens::SIDEBAR_ACTION_SIZE))
                 .icon_size(px(tokens::ICON_SIZE_XS))
                 .icon_color(theme.muted)
-                .hover_bg(theme.row_action_hover)
+                .states(theme.row)
                 .focus_handle(delete_focus)
                 .on_click(move |_: &ClickEvent, window, cx| {
                     cx.stop_propagation();
@@ -1398,19 +1399,10 @@ impl Viewer {
                         .border_b_1()
                         .border_color(theme.border)
                         .when(selected, |card| {
-                            card.bg(theme.selected)
-                                .rounded(px(tokens::CONTROL_RADIUS))
+                            card.rounded(px(tokens::CONTROL_RADIUS))
                                 .border_color(gpui::transparent_black())
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .top_0()
-                                        .h_full()
-                                        .w(px(tokens::FOCUS_RING_WIDTH))
-                                        .bg(theme.primary),
-                                )
                         })
+                        .control_states(theme.bar, selected)
                         .map(crate::ui::navigation_cursor)
                         .child(
                             canvas(
@@ -1484,28 +1476,21 @@ impl Viewer {
                 .rounded_md()
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if on { theme.primary } else { theme.muted })
-                .when(!on, |d| {
-                    d.hover(move |s| s.bg(theme.hover).text_color(theme.text))
-                })
-                .child(gpui::svg().path(icon).size(px(15.)).text_color(if on {
-                    theme.primary
-                } else {
-                    theme.muted
-                }))
+                .text_color(theme.muted)
+                .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .control_states(theme.bar.lifting(theme.text), on)
+                .child(
+                    gpui::svg()
+                        .path(if on {
+                            crate::shell::icons::on(icon)
+                        } else {
+                            icon
+                        })
+                        .size(px(15.))
+                        .text_color(if on { theme.primary } else { theme.muted }),
+                )
                 .when(compact, |d| d.app_tooltip(label.clone(), ""))
                 .when(!compact, |d| d.child(div().truncate().child(label)))
-                .when(on, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .bottom(px(-4.))
-                            .left(px(4.))
-                            .right(px(4.))
-                            .h(px(2.))
-                            .bg(theme.primary),
-                    )
-                })
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                     viewer.show_sidebar_panel(which, window, cx)
                 }))
@@ -2354,7 +2339,7 @@ mod tests {
             let bounds = paints
                 .iter()
                 .find(|quad| {
-                    quad.background == gpui::solid_background(theme.selected)
+                    quad.background == gpui::solid_background(theme.bar.on)
                         && quad.bounds.contains(&center)
                 })
                 .expect("missing selected fill")
