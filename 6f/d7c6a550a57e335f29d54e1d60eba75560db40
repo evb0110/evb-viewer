@@ -1,0 +1,11 @@
+desktop/src/viewport.rs
+  ai_agent 3743
+desktop/src/viewport/reader.rs
+  ai_agent 554,566,991
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "6fd7c6a550a57e335f29d54e1d60eba75560db40",
+  "prompts": {}
+}
