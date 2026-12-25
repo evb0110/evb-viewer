@@ -405,7 +405,7 @@ export default {
         closeStopsExport: 'Closing stops the export.',
         closeStopsPrint: 'Closing stops printing.',
         closeStopsOptimize: 'Closing stops the optimization.',
-        closeStopsCombine: 'Closing stops the combining.',
+        closeStopsCombine: 'Closing stops combining.',
         keepJobRunning: 'Keep running',
         closeAndStopJob: 'Close and stop',
         transferErrors: {
@@ -1237,10 +1237,10 @@ export default {
         completedTitle: 'Scan cleanup complete',
         completedPartialTitle: 'Selected pages cleaned',
         choicesNotStored: {
-            title: 'These cleanup choices are not stored',
-            fileChanged: 'The file was changed after it was opened. Your choices apply until you close it.',
-            tooManyPages: 'Choices for more than {max} pages cannot be stored. They apply until you close the file.',
-            failed: 'The settings file could not be written. Your choices apply until you close the file.',
+            title: 'These cleanup settings are not saved',
+            fileChanged: 'The file was changed after it was opened. Your settings apply until you close it.',
+            tooManyPages: 'Settings for more than {max} pages cannot be saved. They apply until you close the file.',
+            failed: 'These settings could not be saved. They apply until you close the document.',
         },
         notSavedYet: 'Not saved yet.',
         openResultFailed: 'The cleaned PDF could not be opened',
@@ -2708,7 +2708,7 @@ export default {
             documentLeftOut: 'One document from an earlier session could not be brought over. Its files are kept in {path}.',
             changesLeftOut: 'Some unsaved changes could not be read. The others are open, and a full copy is kept in {path}.',
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
-            storeLeftOut: 'Work from an earlier session is also in a second place, which the app did not open. It is kept in {path}.',
+            storeLeftOut: 'Some work from an earlier session is in another folder. The app did not open it. It is kept in {path}.',
             folderLeftOut: 'Some recovery data from earlier sessions could not be read. It is kept in {path}.',
             protectionLeftOut:
                 'The record that protects a signed file was damaged. EVB Viewer will ask for a new file when you save that document. The record is kept in {path}.',

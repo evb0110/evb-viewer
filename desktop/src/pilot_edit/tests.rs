@@ -1409,8 +1409,12 @@ fn a_picture_save_cannot_write_is_refused_or_written_anew_when_it_is_placed() {
     );
 
     // Save writes grey and RGB JPEGs only. Print work often has CMYK ones.
-    let cmyk =
-        super::prepare_image(include_bytes!("../../tests/fixtures/images/cmyk.jpg")).unwrap();
+    let picture = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/images/cmyk.jpg"
+    ))
+    .unwrap();
+    let cmyk = super::prepare_image(&picture).unwrap();
     assert_eq!(cmyk.raster["mimeType"], "image/png");
     let [r, g, b, _] = image::load_from_memory(
         &base64::engine::general_purpose::STANDARD
@@ -3002,9 +3006,13 @@ fn undo_after_an_interrupted_save_loses_no_version() {
                 if discard {
                     let told = edits.retire(true).unwrap();
                     if points.contains(&"move-linked") {
-                        let kept = root.path().canonicalize().unwrap();
+                        let kept = root.path().join("source (original).pdf");
                         assert_eq!(told.len(), 1, "{case}");
-                        assert_eq!(told[0].kept, kept.join("source (original).pdf"), "{case}");
+                        assert_eq!(
+                            told[0].kept.canonicalize().unwrap(),
+                            kept.canonicalize().unwrap(),
+                            "{case}"
+                        );
                     }
                     let expected = if installed {
                         named(&[
