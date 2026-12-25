@@ -3840,11 +3840,8 @@ pub(super) mod tests {
                 let doc = viewer.document.as_mut().expect("document");
                 assert!(doc.text.request(generation, 1).is_some());
                 assert_eq!(
-                    doc.text.receive(
-                        generation,
-                        generation,
-                        Some(PageData::Text(make_inventory())),
-                    ),
+                    doc.text
+                        .receive(generation, Some(PageData::Text(make_inventory())),),
                     Some(1)
                 );
                 ready_review_page(viewer, page.clone(), window, cx);
@@ -3934,11 +3931,9 @@ pub(super) mod tests {
                 let generation = viewer.generation;
                 let doc = viewer.document.as_mut().expect("document");
                 if doc.text.request(generation, 1).is_some() {
-                    let _ = doc.text.receive(
-                        generation,
-                        generation,
-                        Some(PageData::Text(make_inventory())),
-                    );
+                    let _ = doc
+                        .text
+                        .receive(generation, Some(PageData::Text(make_inventory())));
                 }
                 ready_review_page(viewer, page, window, cx);
                 let fields = paragraph_fields(viewer);

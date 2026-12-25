@@ -1113,7 +1113,6 @@ mod link_tests {
             text.request(2, 1);
             text.receive(
                 2,
-                2,
                 PageData::decode(json!({
                     "kind":"destination", "destination":[2,{"name":"XYZ"},null,594,null]
                 })),

@@ -1674,7 +1674,7 @@ impl Viewer {
                 Ok(())
             }
             Ok(Reply::Data { generation, .. }) => {
-                if let Some(page) = document.text.receive(generation, self.generation, text) {
+                if let Some(page) = document.text.receive(generation, text) {
                     let status = document.text.status(page).as_str();
                     let bytes = document.text.bytes();
                     self.record(json!({"event":"page-text","document":id,"page":page,"status":status,"bytes":bytes}));
@@ -1713,7 +1713,7 @@ impl Viewer {
                 if let Some(generation) = generation
                     && text_owns_failure(&document.tiles, &document.text, generation, &error.code)
                 {
-                    document.text.receive(generation, self.generation, None);
+                    document.text.receive(generation, None);
                 } else if let Some(generation) = generation
                     && let Source::Djvu(view) = &mut document.source
                     && view.reading()
@@ -6850,6 +6850,45 @@ mod tests {
         });
     }
 
+    /// A scroll that brings another tile row into view changes the plan. A read
+    /// answered meanwhile still belongs to the page in view.
+    #[gpui::test]
+    fn a_page_read_answered_during_a_scroll_is_kept(cx: &mut gpui::TestAppContext) {
+        use crate::selection::{
+            layer::{Layer, PageData, TextStatus},
+            tests::inventory_partial,
+        };
+        let (dir, view, cx) = tab::tests::editable_tab("read-during-scroll", cx);
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(300.)));
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.text = Layer::default();
+            let id = doc.id;
+            viewer.zoom = Zoom::Manual(4.0);
+            viewer.prepare(bounds, 1.0, false, cx);
+            let sent = viewer.generation;
+            let text = &mut viewer.document.as_mut().unwrap().text;
+            assert!(text.request(sent, 1).is_some());
+
+            viewer.scroll.top += 700.;
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(viewer.generation > sent, "new tiles came into view");
+            let text = &viewer.document.as_ref().unwrap().text;
+            assert!(text.placement(1).is_some(), "the page is still in view");
+
+            let reply = Ok(Reply::Data {
+                generation: sent,
+                data: None,
+                payload: Vec::new(),
+            });
+            let read = Some(PageData::Text(inventory_partial()));
+            viewer.reply(id, None, reply, read, cx);
+            let text = &viewer.document.as_ref().unwrap().text;
+            assert_eq!(text.status(1), TextStatus::Partial);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn empty_partial_and_failed_page_text_paint_no_overlay_or_announcement(
         cx: &mut gpui::TestAppContext,
@@ -6890,9 +6929,7 @@ mod tests {
                         doc.text.request(viewer.generation, 1).is_some(),
                         "{label}: request page text"
                     );
-                    let received = doc
-                        .text
-                        .receive(viewer.generation, viewer.generation, payload);
+                    let received = doc.text.receive(viewer.generation, payload);
                     assert_eq!(received, Some(1), "{label}: text reply received");
                     assert_eq!(doc.text.status(1), expected_status, "{label}: enum status");
                     assert_eq!(
@@ -7518,7 +7555,7 @@ mod tests {
                     text.place(std::iter::once(placement));
                     assert!(text.request(1, 2).is_some());
                     assert_eq!(
-                        text.receive(1, 1, Some(PageData::Text(inventory_partial()))),
+                        text.receive(1, Some(PageData::Text(inventory_partial()))),
                         Some(2)
                     );
                     let [a, _, _, d, x, y] = placement.matrix;
@@ -7615,7 +7652,7 @@ mod tests {
                 let text = &mut viewer.document.as_mut().unwrap().text;
                 for read in 1..=4 {
                     if text.request(read, 25).is_some() {
-                        text.receive(read, read, Some(PageData::Text(inventory_partial())));
+                        text.receive(read, Some(PageData::Text(inventory_partial())));
                     }
                 }
             });
@@ -9181,7 +9218,7 @@ mod tests {
                 let text = &mut viewer.document.as_mut().unwrap().text;
                 for read in 1..=4 {
                     if text.request(read, 1000).is_some() {
-                        text.receive(read, read, Some(PageData::Text(inventory_partial())));
+                        text.receive(read, Some(PageData::Text(inventory_partial())));
                     }
                 }
                 let start = point(

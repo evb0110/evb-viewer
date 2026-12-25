@@ -247,9 +247,13 @@ impl Inventory {
 
     /// The logical UTF-16 offset of a UTF-16 offset inside one item.
     fn item_offset(&self, entry: usize, unit: usize) -> Option<usize> {
-        let run = self.runs.iter().find(|run| run.index == entry)?;
-        let start = self.text[..run.bytes.start].encode_utf16().count();
-        Some(start + unit)
+        let run = self.runs.binary_search_by_key(&entry, |run| run.index);
+        let start = self.runs[run.ok()?].bytes.start;
+        // Every match in view asks on every frame, so count from the nearest
+        // stop: an item can begin inside a grapheme, but never far into one.
+        let stop = self.stops.partition_point(|stop| stop.byte <= start);
+        let stop = &self.stops[stop.checked_sub(1)?];
+        Some(stop.utf16 + self.text[stop.byte..start].encode_utf16().count() + unit)
     }
 
     /// Map this result window through the displayed page's source spans
