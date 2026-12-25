@@ -134,6 +134,11 @@ impl NoticeText {
             UserReason::HistoryAfterSave => Self::Key("errors.annotation.historyAfterSave"),
             UserReason::HistoryFileChanged => Self::Key("errors.annotation.historyFileChanged"),
             UserReason::SaveReadingAnnotations => Self::Key("errors.save.readingAnnotations"),
+            UserReason::AnnotationsUnreadable => {
+                Self::Key("annotations.inventoryIncompleteDocumentParseFailure")
+            }
+            UserReason::SignedOriginal => Self::Key("errors.save.signedOriginal"),
+            UserReason::SignatureUnknown => Self::Key("errors.save.signatureUnknown"),
             UserReason::SaveApplyingOcr => Self::Key("errors.save.applyingOperation"),
             UserReason::BookmarkDepth(limit) => {
                 Self::Limit("errors.annotation.bookmarkDepth", *limit)
@@ -602,6 +607,9 @@ mod tests {
             UserReason::HistoryAfterSave,
             UserReason::HistoryFileChanged,
             UserReason::SaveReadingAnnotations,
+            UserReason::AnnotationsUnreadable,
+            UserReason::SignedOriginal,
+            UserReason::SignatureUnknown,
             UserReason::SaveApplyingOcr,
             UserReason::BookmarkDepth(128),
             UserReason::RecoveryNoteTooLong,

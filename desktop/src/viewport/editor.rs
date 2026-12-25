@@ -389,6 +389,8 @@ impl Editor {
                     | crate::engine::UserReason::TextBoxMoved
                     | crate::engine::UserReason::FreeTextDraftKept
                     | crate::engine::UserReason::PictureLost(_)
+                    | crate::engine::UserReason::SignedOriginal
+                    | crate::engine::UserReason::SignatureUnknown
             )
         );
         self.feedback_notice(
@@ -2062,6 +2064,12 @@ impl Viewer {
                         });
                         viewer.record(json!({"event":"save-refused","code":error.code}));
                         viewer.save_as(cx);
+                        // Beside the dialog, which cannot say why it opened.
+                        if error.user_reason.is_some() {
+                            viewer
+                                .editor
+                                .feedback_error("errors.save.chooseName", &error);
+                        }
                     }
                     Err(error) => {
                         if let Some(receipt) = receipt.take() {

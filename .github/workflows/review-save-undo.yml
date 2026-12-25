@@ -382,7 +382,7 @@ jobs:
           pass=0; failed=()
           n=0
           # The new one first.
-          for test in $(grep an_open_note_survives <<< "$list") $(grep -v an_open_note_survives <<< "$list"); do
+          for test in $(grep -E 'an_open_note_survives|a_plain_save_keeps_a_signed|new_annotations_are_saved_into|saves_of_one_session' <<< "$list") $(grep -vE 'an_open_note_survives|a_plain_save_keeps_a_signed|new_annotations_are_saved_into|saves_of_one_session' <<< "$list"); do
             # It builds its document with c44, which the Windows package of DjVuLibre does not put on the path.
             if [ "$RUNNER_OS" = Windows ] && [ "${test##*::}" = cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch ]; then echo "SKIP $test"; continue; fi
             n=$((n+1))
@@ -391,7 +391,7 @@ jobs:
             log="$RUNNER_TEMP/logs/$n.txt"
             if EVB_PAGES_CHECK_DIR="$work/docs" EVB_NEXT_STORE_DIR="$work/store" timeout 1500 "$exe" "$test" --exact --ignored --nocapture > "$log" 2>&1; then
               pass=$((pass+1)); echo "PASS $test"
-              grep -E '^H2|CUT |^OPEN NOTE' "$log" || true
+              grep -E '^H2|CUT |^OPEN NOTE|^SIGNED |^VOLUME SAVE' "$log" || true
               if [[ "$test" == *changed_bookmarks_labels* ]]; then
                 mkdir -p "$RUNNER_TEMP/w/all/docs" "$RUNNER_TEMP/w/all/store"
                 all="$RUNNER_TEMP/w/all"; [ "$RUNNER_OS" = Windows ] && all="$(cygpath -w "$all")"

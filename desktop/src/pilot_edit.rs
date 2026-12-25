@@ -207,6 +207,8 @@ struct Slot {
     /// The file is a result in the old app's own folder that the store could not take over. The reader
     /// never chose that place, so it is unsaved and only Save As writes it.
     unplaced: AtomicBool,
+    /// The file a plain Save replaces was asked for a signature and has none.
+    unsigned: AtomicBool,
 }
 
 impl Slot {
@@ -1344,6 +1346,7 @@ impl PilotEdit {
                 disproved: Default::default(),
                 copied: Default::default(),
                 unplaced: Default::default(),
+                unsigned: Default::default(),
                 opened: opened.map(Mutex::new),
                 originals: Default::default(),
                 store,
@@ -1469,11 +1472,20 @@ impl PilotEdit {
         self.baseline == Baseline::Ready
     }
 
-    /// A generated document already holds its complete working bytes, and so does a result that waits for a
-    /// place. Each can still be published if the reader failed, until we have edits to apply.
+    /// The working bytes can be published as they are if the reader failed, and annotations that are in no
+    /// file yet are appended under names of their own. Any other edit names an object of the file, which only
+    /// the read confirms.
     pub fn needs_import_for_save(&self) -> bool {
-        let whole = self.unpublished || self.unplaced();
-        !self.ready() && (!whole || self.recovering_drafts() || self.history.pending())
+        !self.ready() && (self.recovering_drafts() || (self.history.pending() && !self.only_adds()))
+    }
+
+    fn only_adds(&self) -> bool {
+        self.history.metadata().unsaved().is_empty()
+            && self.history.pending_plan().expected.iter().all(|entity| {
+                !entity.deleted
+                    && entity.identity.pdf_ref.is_none()
+                    && entity.saved_object().is_none()
+            })
     }
 
     pub fn recovering_drafts(&self) -> bool {
@@ -3334,6 +3346,42 @@ fn keep_incomplete_original(
     Ok(())
 }
 
+/// Refuses a plain Save over a signed file, or one that may be signed (`shouldForceSaveAsForWorkingCopy`).
+/// `input` can have lost the page with the signature, so the file the Save would replace is asked too.
+fn keep_signed_original(
+    document: &mut DocumentDirectory,
+    slot: &Slot,
+    input: &Path,
+) -> Result<(), Error> {
+    let Some(destination) = document.state().destination.map(PathBuf::from) else {
+        return Ok(());
+    };
+    // Each later Save writes bytes that were asked as its input.
+    let is_judged = destination == input || slot.unsigned.load(Ordering::Relaxed);
+    let signed = match protected::signed(input) {
+        Some(false) if !is_judged && destination.is_file() => protected::signed(&destination),
+        signed => signed,
+    };
+    let (reason, message) = match signed {
+        Some(false) => {
+            slot.unsigned.store(true, Ordering::Relaxed);
+            return Ok(());
+        }
+        Some(true) => (
+            crate::engine::UserReason::SignedOriginal,
+            "The file is signed. Choose a new file name to save a copy.",
+        ),
+        None => (
+            crate::engine::UserReason::SignatureUnknown,
+            "The file may be signed. Choose a new file name to save a copy.",
+        ),
+    };
+    document
+        .protect_signed_original(&destination)
+        .map_err(store_error)?;
+    Err(Error::new("save-as", message).with_reason(reason))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
@@ -3364,6 +3412,11 @@ fn publish(
     let state = document.state();
     let expected = state.current.as_ref().map(|current| current.id);
     let input = base.path.clone();
+    if save_as.is_none()
+        && let Err(error) = keep_signed_original(document, slot, &input)
+    {
+        return (Outcome::Unwritten, Err(error), Vec::new());
+    }
     // Before the bytes lose them.
     *kept_pictures = keep_pictures(&input, pictures);
     // After a refused publication the working revision already holds every edit: publish it as it is.
@@ -3376,23 +3429,8 @@ fn publish(
             Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
             // Bytes that open but take no appended revision (a terminal startxref past where a strict
             // reader looks, `normalizePdfAppendBase`): the edits go on the repaired copy, as the open of a
-            // file it cannot read does. A signed or unknown original is not rewritten in place.
+            // file it cannot read does.
             Err(error) if error.code == "corrupt-xref" => {
-                if save_as.is_none() && protected::signed_or_inconclusive(&input) {
-                    if let Some(destination) = &state.destination
-                        && let Err(error) = document.protect_signed_original(Path::new(destination))
-                    {
-                        return (Outcome::Unwritten, Err(store_error(error)), Vec::new());
-                    }
-                    return (
-                        Outcome::Unwritten,
-                        Err(Error::new(
-                            "save-as",
-                            "Choose a new file name to save a copy.",
-                        )),
-                        Vec::new(),
-                    );
-                }
                 let repaired = match protected::repaired_copy(&input, Some(pages.len()), &|| false)
                 {
                     Ok(repaired) => repaired,
