@@ -2433,7 +2433,8 @@ export default {
             'Das Update konnte nicht heruntergeladen werden, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut.',
         downloadStorageFailed:
             'Das Update konnte nicht gespeichert werden, Ihre aktuelle Version funktioniert aber weiter: Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
-        installFailed: 'Das Update konnte nicht installiert werden. Laden Sie die Version manuell herunter.',
+        installFailed:
+            'Das Update konnte nicht installiert werden, Ihre aktuelle Version funktioniert aber weiter. Suchen Sie nach Updates und versuchen Sie es erneut. Klappt es wieder nicht, installieren Sie die Version selbst von der Website.',
         installNotConfirmed:
             'Nach Anforderung des Updates wurde eine andere Version gestartet. Die Installation ist nicht bestätigt. Versuchen Sie die Aktualisierung erneut oder laden Sie die Version manuell herunter.',
         installPermissionDenied:

@@ -2403,7 +2403,8 @@ export default {
             'No se pudo descargar la actualización, pero tu versión actual sigue funcionando: inténtalo de nuevo en unos minutos.',
         downloadStorageFailed:
             'No se pudo guardar la actualización, pero tu versión actual sigue funcionando: libera espacio en el disco e inténtalo de nuevo.',
-        installFailed: 'No se pudo instalar la actualización. Descarga la versión manualmente.',
+        installFailed:
+            'No se pudo instalar la actualización, pero tu versión actual sigue funcionando. Busca actualizaciones e inténtalo de nuevo. Si vuelve a fallar, instala tú mismo la versión desde el sitio web.',
         installNotConfirmed:
             'Después de solicitar la actualización, se inició una versión distinta. La instalación no se ha confirmado. Intenta actualizar de nuevo o descarga la versión manualmente.',
         installPermissionDenied:

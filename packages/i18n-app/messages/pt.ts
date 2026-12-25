@@ -2422,7 +2422,8 @@ export default {
             'Não foi possível transferir a atualização, mas a sua versão atual continua a funcionar: tente novamente dentro de alguns minutos.',
         downloadStorageFailed:
             'Não foi possível guardar a atualização, mas a sua versão atual continua a funcionar: liberte espaço no disco e tente novamente.',
-        installFailed: 'Não foi possível instalar a atualização. Transfira a versão manualmente.',
+        installFailed:
+            'Não foi possível instalar a atualização, mas a sua versão atual continua a funcionar. Procure atualizações e tente novamente. Se voltar a falhar, instale a versão a partir do site.',
         installNotConfirmed:
             'Após o pedido de atualização, foi iniciada uma versão diferente. A instalação não foi confirmada. Tente atualizar novamente ou transfira a versão manualmente.',
         installPermissionDenied:

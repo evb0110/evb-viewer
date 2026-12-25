@@ -2414,7 +2414,8 @@ export default {
             'De update kon niet worden gedownload, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
         downloadStorageFailed:
             'De update kon niet worden opgeslagen, maar uw huidige versie blijft werken: maak schijfruimte vrij en probeer het opnieuw.',
-        installFailed: 'De update kon niet worden geïnstalleerd. Download de versie handmatig.',
+        installFailed:
+            'De update kon niet worden geïnstalleerd, maar uw huidige versie blijft werken. Zoek naar updates en probeer het opnieuw. Lukt het weer niet, installeer de versie dan zelf vanaf de website.',
         installNotConfirmed:
             'Na het aanvragen van de update is een andere versie gestart. De installatie is niet bevestigd. Probeer opnieuw bij te werken of download de versie handmatig.',
         installPermissionDenied:

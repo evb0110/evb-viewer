@@ -2424,7 +2424,8 @@ export default {
             'La mise à jour n’a pas pu être téléchargée, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes.',
         downloadStorageFailed:
             'La mise à jour n’a pas pu être enregistrée, mais votre version actuelle continue de fonctionner : libérez de l’espace disque et réessayez.',
-        installFailed: 'La mise à jour n’a pas pu être installée. Téléchargez la version manuellement.',
+        installFailed:
+            'La mise à jour n’a pas pu être installée, mais votre version actuelle continue de fonctionner. Recherchez les mises à jour et réessayez. En cas de nouvel échec, installez vous-même la version depuis le site web.',
         installNotConfirmed:
             'Une autre version a démarré après la demande de mise à jour. L’installation n’a pas été confirmée. Réessayez la mise à jour ou téléchargez la version manuellement.',
         installPermissionDenied:

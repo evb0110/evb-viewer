@@ -2417,7 +2417,8 @@ export default {
             'Não foi possível baixar a atualização, mas sua versão atual continua funcionando: tente novamente em alguns minutos.',
         downloadStorageFailed:
             'Não foi possível salvar a atualização, mas sua versão atual continua funcionando: libere espaço em disco e tente novamente.',
-        installFailed: 'Não foi possível instalar a atualização. Baixe a versão manualmente.',
+        installFailed:
+            'Não foi possível instalar a atualização, mas sua versão atual continua funcionando. Busque atualizações e tente novamente. Se falhar outra vez, instale você mesmo a versão do site.',
         installNotConfirmed:
             'Depois de solicitar a atualização, uma versão diferente foi iniciada. A instalação não foi confirmada. Tente atualizar novamente ou baixe a versão manualmente.',
         installPermissionDenied:

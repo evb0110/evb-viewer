@@ -2378,7 +2378,8 @@ export default {
         downloadFailed: 'The update could not be downloaded, but your current version keeps working: try again in a few minutes.',
         downloadStorageFailed:
             'The update could not be saved, but your current version keeps working: free up some disk space and try again.',
-        installFailed: 'The update could not be installed. Download the release manually.',
+        installFailed:
+            'The update could not be installed, but your current version keeps working. Check for updates and try again. If that fails too, install the version from the website yourself.',
         installNotConfirmed:
             'A different version started after the update was requested. Installation has not been confirmed. Try updating again or download the release manually.',
         installPermissionDenied:
