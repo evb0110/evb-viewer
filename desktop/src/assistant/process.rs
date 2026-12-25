@@ -230,10 +230,17 @@ fn provider_job_launcher_retains_its_path_and_arguments() {
     assert!(control.is_some());
     assert_eq!(
         command.get_program(),
-        std::env::current_exe().unwrap().with_file_name("evb-windows-job-launcher.exe").as_os_str(),
+        std::env::current_exe()
+            .unwrap()
+            .with_file_name("evb-windows-job-launcher.exe")
+            .as_os_str(),
     );
     let argv = command.get_args().collect::<Vec<_>>();
-    assert!(argv[0].to_string_lossy().starts_with(r"\\.\pipe\evb-viewer-next-provider-"));
+    assert!(
+        argv[0]
+            .to_string_lossy()
+            .starts_with(r"\\.\pipe\evb-viewer-next-provider-")
+    );
     assert_eq!(argv[1], "1");
     assert_eq!(argv[2], "--");
     assert_eq!(argv[3], program.as_os_str());

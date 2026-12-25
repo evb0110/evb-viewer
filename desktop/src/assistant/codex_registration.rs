@@ -120,7 +120,8 @@ impl Codex {
 
     fn run_for(&self, args: &[&str], timeout: Duration) -> Result<Output, String> {
         let deadline = Instant::now() + timeout;
-        let timeout_error = || format!("Codex did not finish within {} seconds.", timeout.as_secs());
+        let timeout_error =
+            || format!("Codex did not finish within {} seconds.", timeout.as_secs());
         let mut child = Command::new(&self.program)
             .args(args)
             .env_clear()
@@ -327,15 +328,26 @@ mod tests {
 
     #[test]
     fn registration_timeout_covers_waiting_for_output() {
-        let codex = Codex { program: PathBuf::from("/bin/sh"), env: vec![] };
+        let codex = Codex {
+            program: PathBuf::from("/bin/sh"),
+            env: vec![],
+        };
         let result = codex.run_for(&["-c", "exec /bin/sleep 2"], Duration::from_millis(100));
         assert!(matches!(result, Err(error) if error.contains("did not finish within")));
     }
 
     #[test]
     fn registration_captures_both_streams_and_the_exit_status() {
-        let codex = Codex { program: PathBuf::from("/bin/sh"), env: vec![] };
-        let output = codex.run_for(&["-c", "printf out; printf err >&2; exit 3"], Duration::from_secs(5)).unwrap();
+        let codex = Codex {
+            program: PathBuf::from("/bin/sh"),
+            env: vec![],
+        };
+        let output = codex
+            .run_for(
+                &["-c", "printf out; printf err >&2; exit 3"],
+                Duration::from_secs(5),
+            )
+            .unwrap();
         assert!(!output.ok);
         assert_eq!(output.stdout, "out");
         assert_eq!(output.stderr, "err");

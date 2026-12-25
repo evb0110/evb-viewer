@@ -20,7 +20,12 @@ use windows_sys::Win32::{
 /// The server end of the launcher's control pipe. It is not inheritable.
 pub type Control = File;
 
-pub fn command(launcher: &Path, program: &Path, args: impl IntoIterator<Item = impl AsRef<OsStr>>, suffix: &str) -> io::Result<(Command, Control)> {
+pub fn command(
+    launcher: &Path,
+    program: &Path,
+    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    suffix: &str,
+) -> io::Result<(Command, Control)> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let name = format!(
         r"\\.\pipe\evb-viewer-next{suffix}-{}-{}",

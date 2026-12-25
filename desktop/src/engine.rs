@@ -654,7 +654,12 @@ impl Engine {
 
     #[cfg(windows)]
     fn spawn(engine: &Path, mode: &str) -> io::Result<Self> {
-        let (command, control) = crate::windows_job::command(&engine.with_file_name("evb-windows-job-launcher.exe"), engine, [mode], "")?;
+        let (command, control) = crate::windows_job::command(
+            &engine.with_file_name("evb-windows-job-launcher.exe"),
+            engine,
+            [mode],
+            "",
+        )?;
         Ok(Self {
             child: piped(command).spawn()?,
             job: Some(control),
@@ -1199,7 +1204,13 @@ mod tests {
     #[ignore = "requires evb-engine and evb-windows-job-launcher beside the test executable"]
     fn stop_running_view_without_a_supervisor_fault() {
         let engine_path = engine_path().unwrap();
-        let (command, control) = crate::windows_job::command(&engine_path.with_file_name("evb-windows-job-launcher.exe"), &engine_path, ["view"], "").unwrap();
+        let (command, control) = crate::windows_job::command(
+            &engine_path.with_file_name("evb-windows-job-launcher.exe"),
+            &engine_path,
+            ["view"],
+            "",
+        )
+        .unwrap();
         let mut engine = Engine {
             child: piped(command).stderr(Stdio::piped()).spawn().unwrap(),
             job: Some(control),

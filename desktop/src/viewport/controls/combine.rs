@@ -863,10 +863,7 @@ impl Viewer {
             let count_label = strings.count("combinePdf.fileCount", file_count);
             let list_title = t("combinePdf.listTitle");
 
-            let small_btn = |id: &'static str,
-                             icon: &'static str,
-                             label: String,
-                             enabled: bool| {
+            let small_btn = |id: &'static str, icon: &'static str, label: String, enabled: bool| {
                 let mut b = div()
                     .id(id)
                     .role(Role::Button)
@@ -902,22 +899,17 @@ impl Viewer {
                 .flex_wrap()
                 .items_center()
                 .gap(px(tokens::SPACE_SM * scale));
-            let clear_btn = small_btn(
-                "combine-clear",
-                "ph:trash",
-                t("combinePdf.clear"),
-                !locked,
-            )
-            .debug_selector(|| "combine-clear".into())
-            .when(!locked, |b| {
-                b.on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                    if let Some(page) = viewer.controls.combine_page.as_mut()
-                        && page.clear_files()
-                    {
-                        cx.notify();
-                    }
-                }))
-            });
+            let clear_btn = small_btn("combine-clear", "ph:trash", t("combinePdf.clear"), !locked)
+                .debug_selector(|| "combine-clear".into())
+                .when(!locked, |b| {
+                    b.on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        if let Some(page) = viewer.controls.combine_page.as_mut()
+                            && page.clear_files()
+                        {
+                            cx.notify();
+                        }
+                    }))
+                });
             header_actions = header_actions.child(clear_btn);
 
             let wb_header = div()
