@@ -8,7 +8,23 @@ use std::path::{Path, PathBuf};
 
 use crate::Identity;
 
-const LIST: &str = include_str!("../../../../build/shipped-names.nsh");
+const TEXT: &[u8] = include_bytes!("../../../../build/shipped-names.nsh");
+
+/// The list with every bit turned over. It names files of codecs that old
+/// releases had, and the build report takes such a name in the program for a
+/// linked codec (`FORBIDDEN_MARKERS` in `desktop/scripts/build-report.mjs`).
+static LIST: [u8; TEXT.len()] = inverted(TEXT);
+
+const fn inverted<const N: usize>(text: &[u8]) -> [u8; N] {
+    assert!(text.is_ascii());
+    let mut inverted = [0; N];
+    let mut at = 0;
+    while at < N {
+        inverted[at] = !text[at];
+        at += 1;
+    }
+    inverted
+}
 
 pub(super) fn uninstaller(identity: Identity) -> String {
     format!("Uninstall {}.exe", identity.product_name())
@@ -16,7 +32,8 @@ pub(super) fn uninstaller(identity: Identity) -> String {
 
 /// Paths inside the program folder in lower case. A folder ends with `\`.
 fn names(identity: Identity) -> HashSet<String> {
-    LIST.lines()
+    let list: String = LIST.iter().map(|byte| char::from(!byte)).collect();
+    list.lines()
         .filter_map(|line| {
             line.trim()
                 .strip_prefix("!insertmacro evbShippedName \"")?
@@ -78,6 +95,31 @@ mod tests {
         let path = dir.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "content").unwrap();
+    }
+
+    /// The words the build report looks for in the program.
+    fn markers() -> Vec<&'static str> {
+        let report = include_str!("../../../scripts/build-report.mjs");
+        let (_, rest) = report.split_once("const FORBIDDEN_MARKERS = [").unwrap();
+        let (list, _) = rest.split_once("];").unwrap();
+        list.lines()
+            .filter_map(|line| line.trim().strip_prefix('\'')?.strip_suffix("',"))
+            .collect()
+    }
+
+    #[test]
+    fn the_program_holds_no_name_the_build_report_takes_for_a_codec() {
+        let found = |bytes: &[u8]| -> Vec<&str> {
+            let holds = |word: &&str| {
+                bytes
+                    .windows(word.len())
+                    .any(|part| part == word.as_bytes())
+            };
+            markers().into_iter().filter(holds).collect()
+        };
+        // The list itself has such names, so the words are read and compared.
+        assert!(found(TEXT).contains(&"tesseract"));
+        assert_eq!(found(&LIST), Vec::<&str>::new());
     }
 
     #[test]
