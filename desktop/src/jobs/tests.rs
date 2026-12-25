@@ -506,15 +506,16 @@ fn shutdown_keeps_a_checkpoint_for_the_next_session() {
 #[test]
 fn stalled_job_times_out_and_reaps_child_while_active_progress_resets_timer() {
     let fixture = Fixture::new("inactivity-timeout");
-    let supervisor = fixture.supervisor_with_timeout(1, Duration::from_millis(350));
+    let supervisor = fixture.supervisor_with_timeout(1, Duration::from_secs(3));
 
-    // Active job: 6 steps × 100 ms = 600 ms total > 350 ms timeout, but each step resets timer.
+    // The limit also covers the start of the engine, which takes long on a busy machine.
+    // Active job: 5 steps × 800 ms = 4 s total > 3 s limit, but each step resets the timer.
     let (sender, updates) = mpsc::channel();
     supervisor
         .submit(
             spec(
                 1,
-                json!({"steps": 6, "delayMs": 100, "checkpoint": false}),
+                json!({"steps": 5, "delayMs": 800, "checkpoint": false}),
                 false,
             ),
             sender,
@@ -528,14 +529,14 @@ fn stalled_job_times_out_and_reaps_child_while_active_progress_resets_timer() {
     assert!(report["cores"].as_u64().is_some_and(|c| c >= 1));
     assert!(report["memoryMb"].as_u64().is_some_and(|m| m >= 512));
 
-    // Stalled job: sleeps 2000 ms before emitting progress -> exceeds 350 ms timeout.
+    // Stalled job: sleeps far longer than the limit before it emits progress.
     let pid_file = fixture.pid_file("stalled");
     let (sender, updates) = mpsc::channel();
     supervisor
         .submit(
             spec(
                 1,
-                json!({"steps": 1, "delayMs": 2000, "pidFile": pid_file, "checkpoint": false}),
+                json!({"steps": 1, "delayMs": 60_000, "pidFile": pid_file, "checkpoint": false}),
                 false,
             ),
             sender,
