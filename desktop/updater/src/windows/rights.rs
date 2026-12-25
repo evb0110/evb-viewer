@@ -16,7 +16,7 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::successor::registry_value;
-use super::{NEXT_KEY, STABLE_KEY, Scope, installed_scope};
+use super::{Scope, installed_scope};
 use crate::{Blocked, Identity, Problem};
 
 /// What stands in the way of the setup that replaces `install_dir`. An
@@ -32,10 +32,7 @@ pub fn obstacle(install_dir: &Path) -> Option<Blocked> {
 
 /// Which installation of this app `install_dir` is.
 pub(super) fn scope(install_dir: &Path) -> Result<Scope, Blocked> {
-    let key = match Identity::THIS_BUILD {
-        Identity::Stable | Identity::Store => STABLE_KEY,
-        Identity::Development | Identity::Next => NEXT_KEY,
-    };
+    let key = Identity::THIS_BUILD.windows_setup_key();
     let recorded = |root| registry_value(root, &format!(r"Software\{key}"), "InstallLocation");
     installed_scope(
         install_dir,
