@@ -7633,6 +7633,39 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
     });
 }
 
+#[gpui::test]
+fn pictures_from_explorer_join_one_combine_list(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let pictures: Vec<_> = ["a.png", "b.jpg", "c.tif"]
+        .iter()
+        .map(|name| dir.path().join(name))
+        .collect();
+    for picture in &pictures {
+        std::fs::write(picture, b"picture").unwrap();
+    }
+    let options = cx.update(test_session);
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    for picture in &pictures {
+        cx.update(|cx| combine(vec![picture.clone()], cx));
+        cx.run_until_parked();
+    }
+    cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 1);
+        let lists: Vec<_> = windows[0]
+            .read(cx)
+            .unwrap()
+            .agent_tabs()
+            .1
+            .into_iter()
+            .map(|(_, _, _, viewer)| viewer.read(cx).combine_names_for_test())
+            .collect();
+        assert_eq!(lists, [["a.png", "b.jpg", "c.tif"]]);
+    });
+}
+
 type SplitPane = (String, String, Entity<crate::viewport::Viewer>);
 
 /// Helper: opens a window with two multi-page PDFs split side-by-side

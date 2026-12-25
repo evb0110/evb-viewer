@@ -815,6 +815,51 @@ impl WorkspaceWindow {
         workspace
     }
 
+    /// Brings the Combine page to the front: the open one, else one in an empty tab, else in a new tab.
+    /// `idle` passes over a page that is making a PDF, as its list is closed.
+    fn show_combine_page(
+        &mut self,
+        idle: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Viewer>> {
+        let tabs = self.model.tabs();
+        let open = tabs.iter().find(|tab| {
+            let viewer = self.tabs[*tab].read(cx);
+            viewer.is_combine_page() && !(idle && viewer.combine_busy())
+        });
+        if let Some(tab) = open {
+            self.activate(tab, window, cx);
+            return self.tabs.get(tab).cloned();
+        }
+        let viewer = if let Some(viewer) = self.active_viewer().cloned()
+            && viewer.read(cx).vacant()
+        {
+            viewer
+        } else {
+            let tab = tabs
+                .into_iter()
+                .find(|tab| self.tabs[tab].read(cx).vacant())
+                .unwrap_or_else(|| self.add(Seed::blank(), false, window, cx));
+            self.activate(&tab, window, cx);
+            self.tabs.get(&tab).cloned()?
+        };
+        viewer.update(cx, |viewer, cx| viewer.open_combine_page(window, cx));
+        Some(viewer)
+    }
+
+    /// Adds files to the Combine list and shows it.
+    pub(super) fn combine_files(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(viewer) = self.show_combine_page(true, window, cx) {
+            viewer.update(cx, |viewer, cx| viewer.combine_add_paths(paths, cx));
+        }
+    }
+
     /// Adds a tab. `placed`: the model already names it (a restored graph).
     fn add(
         &mut self,
@@ -2526,38 +2571,7 @@ impl WorkspaceWindow {
                 }
             }
             Action::CombineFiles => {
-                if let Some(tab) = self
-                    .model
-                    .tabs()
-                    .into_iter()
-                    .find(|tab| self.tabs[tab].read(cx).is_combine_page())
-                {
-                    self.activate(&tab, window, cx);
-                    return;
-                }
-                if let Some(viewer) = self.active_viewer().cloned()
-                    && viewer.read(cx).vacant()
-                {
-                    viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
-                    return;
-                }
-                if let Some(tab) = self
-                    .model
-                    .tabs()
-                    .into_iter()
-                    .find(|tab| self.tabs[tab].read(cx).vacant())
-                {
-                    self.activate(&tab, window, cx);
-                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
-                        viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
-                    }
-                    return;
-                }
-                let id = self.add(Seed::blank(), false, window, cx);
-                self.activate(&id, window, cx);
-                if let Some(viewer) = self.tabs.get(&id).cloned() {
-                    viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
-                }
+                self.show_combine_page(false, window, cx);
             }
             Action::Reader(crate::shell::catalog::Command::Settings) => {
                 if let Some(tab) = self

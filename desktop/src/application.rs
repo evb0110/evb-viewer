@@ -56,6 +56,10 @@ pub(crate) fn take_panic(profile: &Path) -> bool {
 #[serde(untagged, deny_unknown_fields)]
 enum Activation {
     Urls(Vec<String>),
+    /// Files for the Combine list.
+    Combine {
+        combine: Vec<String>,
+    },
     OverLimit {
         attempted: u32,
     },
@@ -344,6 +348,19 @@ pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
     submit_with(paths, None, false, cx);
 }
 
+/// Adds files to the Combine list, where the user puts them in order and starts it. Each process that
+/// Explorer starts for a selected picture ends here, so the list grows with them.
+fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) {
+    update::set_empty_start(false, cx);
+    update::interrupt_install(cx);
+    let paths = distinct(paths);
+    if paths.len() > MAX_FILES {
+        report_limit(paths.len(), cx);
+        return;
+    }
+    session::combine(paths, cx);
+}
+
 /// Submits files to open inside a specific window and pane, preserving the destination even if
 /// focus moves while files are probed or opened asynchronously.
 pub(crate) fn submit_in_pane(paths: Vec<PathBuf>, target: OpenTarget, cx: &mut App) {
@@ -590,9 +607,11 @@ pub fn run(
     mut options: Options,
     window_size: Option<(f32, f32)>,
     mut paths: Vec<PathBuf>,
+    combine: bool,
     reader_teardown: Option<u32>,
 ) -> Result<(), startup::Failure> {
-    let (mut tx, mut rx) = mpsc::channel(16);
+    // Explorer can start as many processes as there are selected pictures while this one starts.
+    let (mut tx, mut rx) = mpsc::channel(MAX_FILES);
     // The M07 pilot is a measurement child too: it never claims the user's profile.
     let diagnostic = options.pilot
         || options.log.is_some()
@@ -603,7 +622,7 @@ pub fn run(
     if !diagnostic {
         paths = distinct(paths);
         let dir = profile_root()?;
-        let Some(instance) = instance::Instance::claim(&dir, &paths, tx.clone())? else {
+        let Some(instance) = instance::Instance::claim(&dir, &paths, combine, tx.clone())? else {
             return Ok(());
         };
         let _ = PANIC_MARKER.set(dir.join(PANIC_FILE));
@@ -689,6 +708,11 @@ pub fn run(
         // before presentation, within the same budget as any stalled batch.
         let (ready, first) = oneshot::channel();
         let no_file_argument = paths.is_empty();
+        let to_combine = if combine && !diagnostic {
+            std::mem::take(&mut paths)
+        } else {
+            Vec::new()
+        };
         let wait = !diagnostic && !paths.is_empty() && paths.len() <= MAX_FILES;
         cx.set_global(Workspace {
             queue: Queue::default(),
@@ -750,12 +774,21 @@ pub fn run(
             if !paths.is_empty() {
                 cx.update(|cx| submit(paths, cx));
             }
+            if !to_combine.is_empty() {
+                cx.update(|cx| submit_to_combine(to_combine, cx));
+            }
             let handle_activation = |event, cx: &mut App| {
-                let paths = match event {
-                    Activation::Urls(urls) => urls
-                        .iter()
+                let files = |urls: Vec<String>| -> Vec<PathBuf> {
+                    urls.iter()
                         .map(|item| file_url(item).unwrap_or_default())
-                        .collect(),
+                        .collect()
+                };
+                let paths = match event {
+                    Activation::Urls(urls) => files(urls),
+                    Activation::Combine { combine } => {
+                        submit_to_combine(files(combine), cx);
+                        return true;
+                    }
                     Activation::OverLimit { attempted } => {
                         update::set_empty_start(false, cx);
                         report_limit(attempted as usize, cx);
@@ -815,14 +848,14 @@ mod tests {
         let profile = config.join(crate::version::product_name());
         let (tx, _rx) = futures::channel::mpsc::channel(1);
         drop(
-            instance::Instance::claim(&profile, &[], tx)
+            instance::Instance::claim(&profile, &[], false, tx)
                 .unwrap()
                 .unwrap(),
         );
         fs::remove_dir_all(&profile).unwrap();
         symlink(&real, &profile).unwrap();
         let (tx, _rx) = futures::channel::mpsc::channel(1);
-        assert!(instance::Instance::claim(&profile, &[], tx).is_err());
+        assert!(instance::Instance::claim(&profile, &[], false, tx).is_err());
     }
 
     #[cfg(unix)]
@@ -846,10 +879,10 @@ mod tests {
         let profile = dir.path().canonicalize().unwrap().join("profile");
         let bad = dir.path().join(OsStr::from_bytes(b"bad\xff.pdf"));
         let (tx, mut rx) = futures::channel::mpsc::channel(1);
-        let owner = instance::Instance::claim(&profile, &[], tx).unwrap();
+        let owner = instance::Instance::claim(&profile, &[], false, tx).unwrap();
         let (tx, _) = futures::channel::mpsc::channel(1);
         assert!(
-            instance::Instance::claim(&profile, std::slice::from_ref(&bad), tx)
+            instance::Instance::claim(&profile, std::slice::from_ref(&bad), false, tx)
                 .unwrap()
                 .is_none()
         );

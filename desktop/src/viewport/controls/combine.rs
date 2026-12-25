@@ -253,12 +253,21 @@ impl CombinePage {
     }
 
     #[cfg(test)]
-    pub(super) fn file_names(&self) -> Vec<String> {
+    pub(in crate::viewport) fn file_names(&self) -> Vec<String> {
         self.files.iter().map(|f| f.name.clone()).collect()
     }
 }
 
 impl Viewer {
+    #[cfg(test)]
+    pub(crate) fn combine_names_for_test(&self) -> Vec<String> {
+        self.controls
+            .combine_page
+            .as_ref()
+            .map(CombinePage::file_names)
+            .unwrap_or_default()
+    }
+
     pub(crate) fn is_combine_page(&self) -> bool {
         self.controls.combine_page.is_some()
     }
@@ -298,11 +307,7 @@ impl Viewer {
         }
     }
 
-    pub(in crate::viewport) fn combine_add_paths(
-        &mut self,
-        paths: Vec<PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn combine_add_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let strings = cx.global::<Settings>().active.strings.clone();
         let skipped = self
             .controls

@@ -841,6 +841,18 @@ pub fn run_in_window(action: crate::shell::commands::Action, cx: &mut App) {
     });
 }
 
+/// Adds files to the Combine list of the front window.
+pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
+    with_front_window(cx, move |cx| {
+        if let Some(handle) = front(cx) {
+            let _ = handle.update(cx, |workspace, window, cx| {
+                activate_if_inactive(window);
+                workspace.combine_files(paths, window, cx);
+            });
+        }
+    });
+}
+
 /// Opens `Panel::Updates` in the front workspace window when available and not
 /// blocked by another modal dialog. Returns `true` if a window opened (or
 /// already showed) the dialog.
