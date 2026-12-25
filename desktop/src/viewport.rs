@@ -1174,6 +1174,12 @@ impl Viewer {
             freed = freed.saturating_add(document.preview_cached_jpeg_bytes as u64);
             document.preview_cached_jpegs.clear();
             document.preview_cached_jpeg_bytes = 0;
+            if let Some(cache) = &mut document.preview_cache
+                && cache.is_in_memory()
+            {
+                *cache = Arc::new(crate::preview_cache::DocCache::in_memory());
+                document.preview_cached_pages.clear();
+            }
             self.planned.clear();
             self.rested = false;
         }
@@ -1385,7 +1391,13 @@ impl Viewer {
                     .clone(),
             )
         });
-        let preview_init_task = if matches!(source, Source::Pdf(_))
+        // The view joins its shared document only further down.
+        let preview_cache = self
+            .owner()
+            .is_some_and(|shared| shared.read(cx).protected)
+            .then(|| Arc::new(crate::preview_cache::DocCache::in_memory()));
+        let preview_init_task = if preview_cache.is_none()
+            && matches!(source, Source::Pdf(_))
             && !pages.is_empty()
             && self.ledger.policy().read_ahead
             && crate::jobs::host_tier() != crate::jobs::HostTier::Low
@@ -1454,7 +1466,7 @@ impl Viewer {
             pictures: Default::default(),
             settling: Default::default(),
             _pump: pump,
-            preview_cache: None,
+            preview_cache,
             preview_cached_pages: std::collections::HashSet::new(),
             preview_cached_jpegs: std::collections::HashMap::new(),
             preview_cached_jpeg_bytes: 0,
