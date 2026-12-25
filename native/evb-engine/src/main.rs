@@ -52,6 +52,7 @@ fn main() -> io::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         [command] if command == "view" => {
+            evb_native_support::allocator::return_freed_buffers();
             evb_engine::view::serve(io::BufReader::new(io::stdin()), io::stdout().lock())?;
             Ok(ExitCode::SUCCESS)
         }
