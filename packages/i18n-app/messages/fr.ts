@@ -1981,6 +1981,14 @@ export default {
         outlineMenu: 'Actions de signet',
         annotationMenu: 'Actions d’annotation',
         deleteAnnotation: 'Supprimer l’annotation',
+        deleteAnnotations: plural({
+            one: 'Supprimer {count} annotation',
+            other: 'Supprimer {count} annotations',
+        }),
+        annotationsSelected: plural({
+            one: '{count} annotation',
+            other: '{count} annotations',
+        }),
         deleteImage: 'Supprimer l’image',
         deleteStickyNote: 'Supprimer la note autocollante',
         deleteHighlight: 'Supprimer le surlignage',

@@ -1988,6 +1988,14 @@ export default {
         outlineMenu: 'Lesezeichenaktionen',
         annotationMenu: 'Anmerkungsaktionen',
         deleteAnnotation: 'Anmerkung löschen',
+        deleteAnnotations: plural({
+            one: '{count} Anmerkung löschen',
+            other: '{count} Anmerkungen löschen',
+        }),
+        annotationsSelected: plural({
+            one: '{count} Anmerkung',
+            other: '{count} Anmerkungen',
+        }),
         deleteImage: 'Bild löschen',
         deleteStickyNote: 'Haftnotiz löschen',
         deleteHighlight: 'Hervorhebung löschen',

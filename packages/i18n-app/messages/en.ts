@@ -1946,6 +1946,14 @@ export default {
         outlineMenu: 'Bookmark actions',
         annotationMenu: 'Annotation actions',
         deleteAnnotation: 'Delete annotation',
+        deleteAnnotations: plural({
+            one: 'Delete {count} annotation',
+            other: 'Delete {count} annotations',
+        }),
+        annotationsSelected: plural({
+            one: '{count} annotation',
+            other: '{count} annotations',
+        }),
         deleteImage: 'Delete image',
         deleteStickyNote: 'Delete sticky note',
         deleteHighlight: 'Delete highlight',

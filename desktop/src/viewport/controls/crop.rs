@@ -421,7 +421,8 @@ impl Viewer {
         }
     }
 
-    /// Transitions the open Crop dialog from drag selection into the review dialog.
+    /// Transitions the open Crop dialog from drag selection into the review dialog. The scope stays:
+    /// pages ticked before the drag are still the pages to crop.
     fn enter_crop_edit(
         &mut self,
         page: usize,
@@ -442,7 +443,6 @@ impl Viewer {
         crop.current = page;
         crop.geometry = Some(Box::new(geometry));
         crop.margins_pt = margins_pt;
-        crop.scope = Scope::Current;
         crop.range_touched = false;
         crop.error = false;
         crop.stage = Stage::Edit;
@@ -1413,6 +1413,39 @@ mod tests {
             }
             viewer.crop_remove(window, cx);
             assert!(viewer.crop_dialog().unwrap().1.error);
+        });
+    }
+
+    #[gpui::test]
+    fn a_crop_drawn_with_ticked_pages_is_for_those_pages(cx: &mut gpui::TestAppContext) {
+        use self::selection::PdfBox;
+        let geometry = || Geometry {
+            media_box: PdfBox {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 400.0,
+            },
+            crop_box: None,
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            for (ticked, drawn_on, cropped) in [
+                (vec![1, 3], 2, vec![1, 3]),
+                (vec![1, 3], 1, vec![1, 3]),
+                (vec![2], 1, vec![0]),
+                (vec![], 4, vec![3]),
+            ] {
+                let targets = Targets {
+                    pages: ticked,
+                    generation: 0,
+                };
+                let crop = CropDialog::new(targets, 1, viewer.pages());
+                viewer.show_panel(Panel::Crop(crop), window, cx);
+                viewer.enter_crop_edit(drawn_on, geometry(), [10.; 4], window, cx);
+                assert_eq!(viewer.crop_dialog().unwrap().1.pages(), cropped);
+            }
         });
     }
 
