@@ -1,7 +1,7 @@
 //! Validate the whole store before DocumentDirectory::open may truncate an
 //! append, retire an orphan, or settle an interrupted publication. A document
 //! that fails is refused alone: the session opens without touching its files.
-use super::left_out::Notice;
+use super::left_out::{self, Notice};
 use crate::{
     pilot_edit::recovery,
     store::{
@@ -66,7 +66,7 @@ pub(super) struct Checked {
     pub refused: BTreeSet<String>,
     /// Documents whose PDF has another size or time than their drafts were made on.
     pub changed: BTreeSet<String>,
-    /// Documents without a manifest that no cleanup may take.
+    /// Documents without a manifest that no cleanup may take. `Notice::Due` names an unproved one.
     pub left_out: BTreeMap<String, Notice>,
     /// Window records that cannot be read.
     pub unread_windows: Vec<PathBuf>,
@@ -74,6 +74,8 @@ pub(super) struct Checked {
     pub unread_folders: Vec<PathBuf>,
     /// Documents whose signed-original record cannot be read, and the original each one protects.
     pub unread_originals: BTreeMap<String, PathBuf>,
+    /// The publishes of each document to a place that cannot be told, which may have left a version of the file.
+    pub publishes: BTreeMap<String, Vec<String>>,
     /// Document directories without a manifest.
     pub unclaimed: BTreeSet<String>,
     /// Documents a window names.
@@ -119,6 +121,13 @@ fn records(dir: &Path, is_record: impl Fn(&str) -> bool) -> io::Result<(Vec<Stri
 fn is_json_record(name: &str) -> bool {
     name.strip_suffix(".json")
         .is_some_and(manifest::is_store_id)
+}
+
+/// Whether a document directory has work whose manifest is not there. A network or synced folder can show
+/// the files before their manifest, and until it is back nothing says whether the reader's file has them.
+pub(in crate::store) fn is_unproved(dir: &Path) -> bool {
+    !dir.join(MANIFEST_NAME).try_exists().unwrap_or(true)
+        && !matches!(is_without_work(dir), Ok(true))
 }
 
 /// Whether a directory without a manifest holds a revision or a draft.
@@ -390,6 +399,7 @@ pub(super) fn inspect(root: &Path) -> Checked {
         unread_windows: Vec::new(),
         unread_folders: Vec::new(),
         unread_originals: BTreeMap::new(),
+        publishes: BTreeMap::new(),
         unclaimed: BTreeSet::new(),
         named: BTreeSet::new(),
         patience: Patience::default(),
@@ -442,10 +452,28 @@ pub(super) fn inspect(root: &Path) -> Checked {
                 checked.refused.insert(id.clone());
             }
         }
+        let publishes = read(&dir.join(MANIFEST_NAME))
+            .map(|bytes| manifest::unplaced_publishes(&bytes))
+            .unwrap_or_default();
+        for (destination, temp) in publishes {
+            if publication::may_have_left(&destination, temp.as_deref()) {
+                let publish = left_out::publish(&destination, temp.as_deref());
+                checked
+                    .publishes
+                    .entry(id.clone())
+                    .or_default()
+                    .push(publish);
+            }
+        }
         // A directory that cannot be read can have a manifest.
         if dir.join(MANIFEST_NAME).try_exists().unwrap_or(true) {
             ids.insert(id);
         } else {
+            // Its window can be closed already, so it is named whether or not a window names it.
+            if is_unproved(&dir) {
+                stderr_line!("evb-viewer-next: document {id} has no manifest and stays as it is");
+                checked.left_out.insert(id.clone(), Notice::Due);
+            }
             checked.unclaimed.insert(id);
         }
     }
@@ -504,13 +532,10 @@ pub(super) fn inspect(root: &Path) -> Checked {
                 stderr_line!("evb-viewer-next: a window names document {id}, which is gone");
                 continue;
             }
-            stderr_line!("evb-viewer-next: document {id} has no manifest and stays as it is");
-            let notice = if holds_work(&documents.join(id)).unwrap_or(true) {
-                Notice::Due
-            } else {
-                Notice::Settled
-            };
-            checked.left_out.insert(id.clone(), notice);
+            checked
+                .left_out
+                .entry(id.clone())
+                .or_insert(Notice::Settled);
         }
         checked.checkpoints += 1;
         checked.write_budget = checked.write_budget.saturating_add(bytes + 4096);

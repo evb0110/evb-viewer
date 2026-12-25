@@ -595,6 +595,9 @@ pub(crate) fn format_page_list(pages: &[u32], max_runs: usize) -> String {
 /// Maps engine/page-op errors to a localized catalog key so the dialog never
 /// displays raw English `error.message` strings.
 pub(crate) fn equalize_error_key(error: &crate::engine::Error) -> &'static str {
+    if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) {
+        return "errors.pageOps.uncertain";
+    }
     match error.code.as_str() {
         "busy" if error.message == "errors.pageOps.prepare" => "errors.pageOps.prepare",
         "busy" if error.message == "annotations.inventoryIncompleteDocumentParseFailure" => {

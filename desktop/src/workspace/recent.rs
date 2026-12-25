@@ -11,10 +11,11 @@
 //! session, then this position, then the document's own opening. A personal reading
 //! position is never written into the PDF.
 use crate::{
+    bounded_json,
     layout::Anchor,
     store::{fsio, witness},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -65,11 +66,28 @@ struct StoredView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_witness: Option<String>,
     /// The position beside the page, which Electron refuses in `anchor` together with the whole view.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
     beside_page: Option<Anchor>,
 }
 
 impl StoredView {
+    /// Without a position Electron would refuse too, which costs the entry its position only.
+    fn usable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Self>, D::Error> {
+        let stored: Option<Self> = bounded_json::usable(deserializer)?;
+        Ok(stored.filter(|stored| {
+            let view = &stored.view;
+            let on_page = |page| (1..=view.page_count).contains(&page);
+            on_page(view.current_page)
+                && view.anchor.is_none_or(|anchor| on_page(anchor.page))
+                && view.zoom > 0.0
+                && matches!(view.view_rotation, 0 | 90 | 180 | 270)
+        }))
+    }
+
     fn new(mut view: ReadingView, (source_size, source_modified_at_ms): (u64, f64)) -> Self {
         let live = view.anchor;
         if let Some(anchor) = &mut view.anchor {
@@ -113,11 +131,21 @@ pub struct Entry {
     #[serde(default = "backend")]
     backend: String,
     pub file_name: String,
+    #[serde(deserialize_with = "whole")]
     timestamp: i64,
+    #[serde(deserialize_with = "size")]
     file_size: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
     modified_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "StoredView::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
     reading_view: Option<StoredView>,
     #[serde(flatten)]
     extra: serde_json::Map<String, Value>,
@@ -136,6 +164,9 @@ impl Entry {
     /// basenames when needed. The display text never participates in opening a file.
     pub fn location(&self, entries: &[Self]) -> String {
         let path = Path::new(&self.original_path);
+        let text = |path: &Path| {
+            bounded_json::shown(&path.to_string_lossy()).replace(std::path::MAIN_SEPARATOR, "/")
+        };
         let parent = path.parent().unwrap_or(path);
         for ancestor in parent.ancestors().skip(2) {
             let suffix = parent.strip_prefix(ancestor).unwrap();
@@ -146,15 +177,25 @@ impl Entry {
                         .parent()
                         .is_some_and(|p| p.ends_with(suffix))
             }) {
-                return suffix
-                    .to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/");
+                return text(suffix);
             }
         }
-        parent
-            .to_string_lossy()
-            .replace(std::path::MAIN_SEPARATOR, "/")
+        text(parent)
     }
+}
+
+/// JavaScript does not tell `1.0` from `1`.
+fn whole<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    let number = f64::deserialize(deserializer)?;
+    if number.fract() != 0.0 {
+        return Err(serde::de::Error::custom("not a whole number"));
+    }
+    Ok(number as i64)
+}
+
+/// Electron takes any number, and nothing here depends on it.
+fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    f64::deserialize(deserializer).map(|size| size as u64)
 }
 
 fn backend() -> String {
@@ -188,7 +229,7 @@ fn read(path: &Path) -> io::Result<Value> {
     if !meta.is_file() || meta.len() > MAX_BYTES {
         return Err(fsio::invalid("invalid recent file list"));
     }
-    serde_json::from_slice(&fs::read(path)?)
+    bounded_json::from_slice::<Value>(&fs::read(path)?)
         .ok()
         .filter(Value::is_object)
         .ok_or_else(|| fsio::invalid("unsupported recent file list"))
@@ -1660,6 +1701,162 @@ pub(super) mod tests {
             format_relative_time(now - 4 * 24 * 3_600_000, now, &strings),
             "4 days ago"
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The list 0.1.637 wrote for three books, moved to `dir`, with `odd` in place of the second entry's fields.
+    fn stable_list(dir: &Path, odd: &Value) -> Vec<String> {
+        let mut data: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/stable-0.1.637/recentFiles.json.fixture"
+        ))
+        .unwrap();
+        let files = data["files"].as_array_mut().unwrap();
+        for file in files.iter_mut() {
+            let path = dir.join(file["fileName"].as_str().unwrap());
+            file["originalPath"] = path.to_str().unwrap().into();
+        }
+        for (key, value) in odd.as_object().unwrap() {
+            files[1][key] = value.clone();
+        }
+        let names = files.iter().map(|file| file["fileName"].as_str().unwrap());
+        let names = names.map(str::to_owned).collect();
+        fs::write(dir.join(FILE), serde_json::to_vec_pretty(&data).unwrap()).unwrap();
+        names
+    }
+
+    fn file_names(recent: &Recent) -> Vec<String> {
+        let names = recent.entries().iter().map(|entry| entry.file_name.clone());
+        names.collect()
+    }
+
+    /// `v.fallback(v.optional(STORED_RECENT_READING_VIEW_SCHEMA), undefined)` in `electron/recentFiles.ts`.
+    #[test]
+    fn an_unusable_position_costs_a_stable_entry_its_position_only() {
+        let dir = crate::store::testing::scratch("recent-odd-view");
+        let new = dir.join("new.pdf");
+        fs::write(&new, b"bytes").unwrap();
+        let listed = stable_list(&dir, &serde_json::json!({}));
+        let good = Recent::load(Some(&dir), true).unwrap();
+        assert_eq!(file_names(&good), listed);
+        assert!(good.entries().iter().all(|e| e.reading_view.is_some()));
+        let sound = serde_json::to_value(good.entries()[1].reading_view.as_ref()).unwrap();
+        let with = |key: &str, value: Value| {
+            let mut view = sound.clone();
+            view[key] = value;
+            view
+        };
+        let mut past = sound["anchor"].clone();
+        past["page"] = 81.into();
+        for odd in [
+            Value::Null,
+            "text".into(),
+            serde_json::json!({}),
+            with("currentPage", 0.into()),
+            with("currentPage", 81.into()),
+            with("pageCount", Value::Null),
+            with("zoom", (-1).into()),
+            with("zoomMode", 7.into()),
+            with("viewRotation", 45.into()),
+            with("anchor", serde_json::json!({"page": 12})),
+            with("anchor", past),
+            with("sourceSize", "9".into()),
+        ] {
+            let listed = stable_list(&dir, &serde_json::json!({"readingView": odd}));
+            let mut recent = Recent::load(Some(&dir), true).unwrap();
+            assert_eq!(file_names(&recent), listed, "{odd}");
+            let kept = recent.entries().iter().map(|e| e.reading_view.is_some());
+            assert_eq!(kept.collect::<Vec<_>>(), [true, false, true], "{odd}");
+            // The next open writes the list anew.
+            assert!(recent.opened(&new).unwrap());
+            let mut listed = listed;
+            listed.insert(0, "new.pdf".into());
+            assert_eq!(file_names(&Recent::load(Some(&dir), true).unwrap()), listed);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Page Up to the end of a tall page leaves `affinity: "end"` in 0.1.637 (`pdfNavigationRequestResolver.ts`).
+    #[test]
+    fn the_end_of_a_page_is_a_position_of_a_stable_entry() {
+        let dir = crate::store::testing::scratch("recent-end");
+        let end = serde_json::json!({"page": 12, "pageXFraction": 0.5, "pageYFraction": 1,
+            "viewportXFraction": 0.5, "viewportYFraction": 1, "affinity": "end"});
+        stable_list(&dir, &serde_json::json!({}));
+        let mut view = serde_json::to_value(
+            &Recent::load(Some(&dir), true).unwrap().entries()[1].reading_view,
+        )
+        .unwrap();
+        view["anchor"] = end;
+        let listed = stable_list(&dir, &serde_json::json!({"readingView": view}));
+        let recent = Recent::load(Some(&dir), true).unwrap();
+        assert_eq!(file_names(&recent), listed);
+        let stored = serde_json::to_value(recent.entries()[1].reading_view.as_ref()).unwrap();
+        assert_eq!(stored["anchor"]["affinity"], "end");
+        assert_eq!(stored["anchor"]["pageYFraction"], 1.0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn odd_numbers_and_names_do_not_cost_a_stable_entry() {
+        let dir = crate::store::testing::scratch("recent-odd-fields");
+        for odd in [
+            serde_json::json!({"fileSize": -1}),
+            serde_json::json!({"fileSize": 1.5}),
+            serde_json::json!({"timestamp": 1.0e12}),
+            serde_json::json!({"modifiedAt": 1.5}),
+            serde_json::json!({"modifiedAt": "today"}),
+        ] {
+            let listed = stable_list(&dir, &odd);
+            let recent = Recent::load(Some(&dir), true).unwrap();
+            assert_eq!(file_names(&recent), listed, "{odd}");
+        }
+        // Windows allows half of a surrogate pair in a file name, and Electron writes it as it is.
+        stable_list(&dir, &serde_json::json!({}));
+        let text = fs::read_to_string(dir.join(FILE)).unwrap();
+        fs::write(
+            dir.join(FILE),
+            text.replace("second.pdf", r"half \ud83d.pdf"),
+        )
+        .unwrap();
+        let recent = Recent::load(Some(&dir), true).unwrap();
+        assert!(!recent.load_failed());
+        assert_eq!(
+            file_names(&recent),
+            ["third.pdf", "half \u{fffd}.pdf", "first.pdf"]
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Windows allows half of a surrogate pair in a file name. Such an entry is not the file that has U+FFFD there.
+    #[test]
+    fn half_a_character_in_a_path_does_not_name_its_neighbour() {
+        let dir = crate::store::testing::scratch("recent-half-path");
+        let neighbour = dir.join("half \u{fffd}.pdf");
+        fs::write(&neighbour, b"bytes").unwrap();
+        stable_list(&dir, &serde_json::json!({}));
+        let text = fs::read_to_string(dir.join(FILE)).unwrap();
+        let text = text.replace("second.pdf", r"half \ud83d.pdf");
+        fs::write(dir.join(FILE), text).unwrap();
+        let half = |recent: &Recent| {
+            let mut entries = recent.entries().iter();
+            entries
+                .find(|e| e.file_name == "half \u{fffd}.pdf")
+                .cloned()
+        };
+        let mut recent = Recent::load(Some(&dir), true).unwrap();
+        let stored = half(&recent).unwrap();
+        // It is not listed as gone, which "Remove unavailable" takes off the list.
+        let found = availability(Path::new(&stored.original_path));
+        assert_eq!(found, Availability::Unreachable);
+        assert!(!stored.location(recent.entries()).contains('\0'));
+
+        assert!(recent.opened(&neighbour).unwrap());
+        assert_eq!(recent.entries().len(), 4);
+        assert!(recent.entries()[0].reading_view.is_none());
+        assert!(recent.remove(&neighbour).unwrap());
+        let recent = Recent::load(Some(&dir), true).unwrap();
+        assert_eq!(half(&recent), Some(stored));
+        assert_eq!(recent.entries().len(), 3);
         fs::remove_dir_all(dir).unwrap();
     }
 }
