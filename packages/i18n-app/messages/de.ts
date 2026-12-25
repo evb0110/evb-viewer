@@ -2694,6 +2694,11 @@ export default {
             unencryptedDontShowAgain: 'Nicht mehr fragen',
             unencryptedContinue: 'Ohne Passwort speichern',
             unencryptedSaveCopy: 'Kopie speichern…',
+            assistantRemovedTitle: 'Ohne die entfernten Seiten speichern?',
+            assistantRemovedDescription: plural({
+                one: 'Der Assistent hat seit dem letzten Speichern {count} Seite aus diesem Dokument entfernt. Wenn Sie jetzt speichern, fehlt diese Seite auch in der Datei. Wenn Sie abbrechen, bleiben die Datei und Ihre ungespeicherten Änderungen unverändert.',
+                other: 'Der Assistent hat seit dem letzten Speichern {count} Seiten aus diesem Dokument entfernt. Wenn Sie jetzt speichern, fehlen diese Seiten auch in der Datei. Wenn Sie abbrechen, bleiben die Datei und Ihre ungespeicherten Änderungen unverändert.',
+            }),
         },
         export: {
             documentChanged:
@@ -2703,6 +2708,7 @@ export default {
             alreadyRunning: 'Ein Export läuft bereits',
             permissionDenied:
                 'EVB Viewer durfte in diesem Ordner nicht schreiben. Wählen Sie einen anderen Ordner oder prüfen Sie dessen Berechtigungen.',
+            whiteboardName: 'Solche Namen sind Whiteboards vorbehalten. Wählen Sie einen anderen Namen.',
             fileBusy:
                 'Eine Datei in diesem Ordner wird von einem anderen Programm verwendet. Schließen Sie das Programm und exportieren Sie erneut.',
             diskFull: 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder exportieren Sie auf einen anderen Datenträger.',
@@ -2794,6 +2800,7 @@ export default {
         },
         annotation: {
             gone: 'Diese Anmerkung ist nicht mehr vorhanden.',
+            lockedNote: 'Dieser Kommentar ist in der Datei gesperrt. Er kann hier gelesen, aber nicht geändert werden.',
             readOnlyLabel:
                 'Der Rahmenstil dieses Textfelds kann hier nicht bearbeitet werden. Sein ursprüngliches Aussehen bleibt erhalten.',
             enterText: 'Geben Sie Text für dieses Textfeld ein.',
@@ -2886,7 +2893,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} ist beschädigt oder unvollständig. Geöffnet ist eine reparierte Kopie, in der Seiten fehlen können. Speichern Sie sie unter einem neuen Namen. Die Originaldatei bleibt unverändert.',
             documentNotReopenedDescription:
-                '{fileName} hat die Anzeige beim Öffnen beendet und wurde deshalb nicht wieder geöffnet. Sie können es über „Zuletzt verwendete Dateien“ erneut öffnen.',
+                'Die Anzeige wurde beendet, während {fileName} geöffnet wurde. Deshalb wurde die Datei nicht wieder geöffnet. Sie können sie über „Zuletzt verwendete Dateien“ erneut öffnen.',
             unsavedWorkKeptDescription:
                 'Die ungespeicherten Änderungen an {fileName} konnten nicht geöffnet werden. Sie wurden nicht gelöscht. Sie liegen in {path}, und die App versucht es beim nächsten Start erneut.',
             openedAsLastSaved: 'Das Dokument wurde im zuletzt gespeicherten Stand geöffnet.',

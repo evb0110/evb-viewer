@@ -634,22 +634,18 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A Save that goes to the picker, or repeats a Save As that failed, writes a copy, unless the
-        // file picked was the document's own.
+        // A Save that goes to the picker writes a copy, unless the file picked was the document's own.
         let copy = self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
             let copies = |intent: &FailedSave| match intent {
                 FailedSave::SaveAs { path, fact } => !shared.is_own_file(path, fact.as_deref()),
-                FailedSave::PickSaveAs => true,
                 FailedSave::Save | FailedSave::Repair => false,
             };
             match &saving {
                 Saving::SaveAs => true,
                 Saving::Repair => false,
                 Saving::Picked(intent) => copies(intent),
-                Saving::Save => {
-                    self.retained_output() || shared.failed_save.as_ref().is_some_and(copies)
-                }
+                Saving::Save => self.retained_output(),
             }
         });
         // A clean Save writes nothing, so it has nothing to warn about.

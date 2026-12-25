@@ -57,7 +57,10 @@ impl ShellEnvironment {
             {
                 return None;
             }
-            unix::capture(&self.inherited, std::time::Duration::from_secs(5))
+            unix::capture(
+                unix::spawn(&self.inherited)?,
+                std::time::Duration::from_secs(5),
+            )
         }) {
             return login;
         }
@@ -108,7 +111,7 @@ mod unix {
         }
     }
 
-    pub(super) fn capture(env: &Vars, timeout: Duration) -> Option<Vars> {
+    pub(super) fn spawn(env: &Vars) -> Option<Child> {
         let shell = value(env, "SHELL")
             .filter(|s| !s.is_empty())
             .map(OsStr::to_owned)
@@ -140,7 +143,7 @@ mod unix {
                 Ok(())
             });
         }
-        let mut child = login
+        login
             .args(["-ilc", &command])
             .env_clear()
             .envs(env.iter().map(|(k, v)| (k, v)))
@@ -148,7 +151,10 @@ mod unix {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .ok()?;
+            .ok()
+    }
+
+    pub(super) fn capture(mut child: Child, timeout: Duration) -> Option<Vars> {
         let output = read(&mut child, Instant::now() + timeout);
         if !stop(&mut child) {
             return None;
@@ -298,15 +304,15 @@ exit 1"#,
 
     #[test]
     fn a_hung_profile_has_a_deadline_and_cannot_leave_a_running_shell() {
-        let (dir, vars) = fixture(
-            r#"echo $$ > "$HOME/pid"
-exec /bin/sleep 20"#,
-        );
+        // The profile hangs far longer than any slow machine needs to stop it.
+        let (_dir, vars) = fixture("exec /bin/sleep 600");
         let start = Instant::now();
-        assert!(unix::capture(&vars, Duration::from_millis(300)).is_none());
-        assert!(start.elapsed() < Duration::from_secs(3));
-        let pid = std::fs::read_to_string(dir.path().join("pid")).unwrap();
-        assert_eq!(unsafe { libc::kill(pid.trim().parse().unwrap(), 0) }, -1);
+        let shell = unix::spawn(&vars).unwrap();
+        let pid = shell.id() as libc::pid_t;
+        assert!(unix::capture(shell, Duration::from_millis(300)).is_none());
+        // chance-ok: tells stopping the shell from waiting ten minutes for it
+        assert!(start.elapsed() < Duration::from_secs(60));
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
     }
 
     #[test]

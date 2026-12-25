@@ -164,6 +164,41 @@ fn a_sharing_violation_after_staging_is_identified_only_if_the_original_remains(
 }
 
 #[test]
+fn a_highlight_over_pages_is_one_step_and_joins_what_it_meets() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let quad = [[20., 60., 100., 60., 20., 50., 100., 50.]];
+    let outside = [[900., 960., 990., 960., 900., 950., 990., 950.]];
+    edits.highlight(1, page(), &quad).unwrap();
+    let marks = |edits: &PilotEdit| {
+        let mut pages: Vec<_> = edits.live().map(|entry| entry.page_index).collect();
+        pages.sort_unstable();
+        pages
+    };
+    let wider = [[60., 60., 140., 60., 60., 50., 140., 50.]];
+    let pages: [(u32, PageBox, &[[f64; 8]]); 4] = [
+        (0, page(), &quad),
+        (1, page(), &wider),
+        (2, page(), &outside),
+        (3, page(), &quad),
+    ];
+    let first = edits
+        .markup_pages("Highlight", &pages, "#ffdf40", 0.5)
+        .unwrap();
+    assert_eq!(edits.get(&first).unwrap().page_index, 0);
+    assert_eq!(marks(&edits), [0, 1, 3]);
+    assert!(edits.undo());
+    assert_eq!(marks(&edits), [1], "the highlight that was there stays");
+    assert!(edits.redo());
+    assert_eq!(marks(&edits), [0, 1, 3]);
+    assert!(edits.undo());
+    assert!(edits.undo());
+    assert!(marks(&edits).is_empty());
+
+    let none = edits.markup_pages("Highlight", &pages[2..3], "#ffdf40", 0.5);
+    assert_eq!(none.unwrap_err().code, "selection-empty");
+}
+
+#[test]
 fn markers_accepts_tilted_rtl_rotated_and_cropped_ocr_quads() {
     // Cropped scanned page: MediaBox 595x842, CropBox [9, 36, 568, 824].
     let cropped_page = PageBox {
@@ -988,6 +1023,29 @@ fn a_comment_edits_and_discards_contents_without_removing_its_host() {
         assert!(edits.undo());
         assert_eq!(edits.get(&id).unwrap().fields["contents"], "שלום");
     }
+}
+
+#[test]
+fn a_new_sticky_note_stands_around_the_clicked_place_and_stays_on_the_page() {
+    let page = page();
+    let [left, bottom, right, top] = page.view_box;
+    let half = 10. / page.user_unit;
+    let middle = |at| {
+        let rect = NoteDraft::sticky(0, page, at, "#f59e0b")
+            .unwrap()
+            .marker()
+            .unwrap();
+        let place = |x: f64, y: f64| {
+            geometry::Rect::from_pdf(page, [x - half, y - half, x + half, y + half]).unwrap()
+        };
+        (rect, place)
+    };
+    let (rect, place) = middle([100., 100.]);
+    assert_eq!(rect, place(100., 100.));
+    let (rect, place) = middle([left, top]);
+    assert_eq!(rect, place(left + half, top - half));
+    let (rect, place) = middle([right, bottom]);
+    assert_eq!(rect, place(right - half, bottom + half));
 }
 
 #[test]

@@ -2671,6 +2671,11 @@ export default {
             unencryptedDontShowAgain: 'Não voltar a perguntar',
             unencryptedContinue: 'Guardar sem palavra-passe',
             unencryptedSaveCopy: 'Guardar uma cópia…',
+            assistantRemovedTitle: 'Guardar sem as páginas removidas?',
+            assistantRemovedDescription: plural({
+                one: 'O assistente removeu {count} página deste documento desde a última vez que foi guardado. Se guardar agora, essa página também desaparece do ficheiro. Se cancelar, o ficheiro e as suas alterações por guardar ficam como estão.',
+                other: 'O assistente removeu {count} páginas deste documento desde a última vez que foi guardado. Se guardar agora, essas páginas também desaparecem do ficheiro. Se cancelar, o ficheiro e as suas alterações por guardar ficam como estão.',
+            }),
         },
         export: {
             documentChanged: 'O documento foi alterado antes da exportação. Não foi escrito nada. Reabra-o e tente novamente.',
@@ -2679,6 +2684,7 @@ export default {
             alreadyRunning: 'Já existe uma exportação em curso',
             permissionDenied:
                 'O EVB Viewer não tem permissão para escrever nessa pasta. Escolha outra pasta ou verifique as respetivas permissões.',
+            whiteboardName: 'Nomes como este estão reservados para quadros brancos. Escolha outro nome.',
             fileBusy: 'Um ficheiro nessa pasta está em uso por outro programa. Feche esse programa e exporte novamente.',
             diskFull: 'O disco está cheio. Liberte espaço ou exporte para outro disco.',
             writeFailed: 'Não foi possível escrever os ficheiros. Verifique a pasta e o espaço livre e exporte novamente.',
@@ -2764,6 +2770,7 @@ export default {
         },
         annotation: {
             gone: 'Essa anotação já não está disponível.',
+            lockedNote: 'Este comentário está bloqueado no ficheiro. Pode ser lido aqui, mas não alterado.',
             readOnlyLabel: 'Não é possível editar aqui o estilo do contorno desta caixa de texto. A aparência original é mantida.',
             enterText: 'Introduza texto nesta caixa de texto.',
             textBoxMoved: 'A caixa de texto foi movida. O seu rascunho foi conservado.',
@@ -2849,7 +2856,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} está danificado ou incompleto. Está aberta uma cópia reparada, na qual podem faltar páginas. Guarde-a com um novo nome. O ficheiro original não será alterado.',
             documentNotReopenedDescription:
-                '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Pode abri-lo novamente a partir de Ficheiros Recentes.',
+                'O visualizador parou durante a abertura de {fileName}, por isso o ficheiro não foi reaberto. Pode abri-lo novamente a partir de Ficheiros Recentes.',
             unsavedWorkKeptDescription:
                 'Não foi possível abrir as alterações não guardadas em {fileName}. Não foram eliminadas. Estão guardadas em {path} e a aplicação tentará novamente no próximo arranque.',
             openedAsLastSaved: 'O documento foi aberto tal como foi guardado pela última vez.',
