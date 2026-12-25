@@ -85,6 +85,9 @@ pub mod testing {
         static HOOKS: RefCell<HashMap<String, Hook>> = RefCell::new(HashMap::new());
         static SEEN: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
         static CLOCK_STANDS: Cell<bool> = const { Cell::new(false) };
+        static READ: Cell<u64> = const { Cell::new(0) };
+        static HAS_NO_IDS: Cell<bool> = const { Cell::new(false) };
+        static LATER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
         static CLOCK_IS_SLOW: Cell<bool> = const { Cell::new(false) };
     }
 
@@ -126,6 +129,34 @@ pub mod testing {
         CLOCK_STANDS.set(true);
     }
 
+    /// The volume gives its files no id, until `clear`.
+    pub fn no_file_ids() {
+        HAS_NO_IDS.set(true);
+    }
+
+    pub fn file_id(told: u64) -> u64 {
+        if HAS_NO_IDS.get() { 0 } else { told }
+    }
+
+    /// Every file of this test was last changed at least a minute ago, until `clear`.
+    pub fn let_time_pass() {
+        LATER.set(Duration::from_secs(60));
+    }
+
+    /// How much later it is than the clock says.
+    pub fn later() -> Duration {
+        LATER.get()
+    }
+
+    pub fn count_read(bytes: u64) {
+        READ.set(READ.get() + bytes);
+    }
+
+    /// The bytes of documents this thread has read to judge them, since the last call.
+    pub fn take_read() -> u64 {
+        READ.replace(0)
+    }
+
     /// The volume's clock moves in steps of 10 ms, until `clear`.
     pub fn slow_clock() {
         CLOCK_IS_SLOW.set(true);
@@ -148,6 +179,8 @@ pub mod testing {
 
     pub fn clear() {
         CLOCK_STANDS.set(false);
+        HAS_NO_IDS.set(false);
+        LATER.set(Duration::ZERO);
         CLOCK_IS_SLOW.set(false);
         HOOKS.with(|hooks| hooks.borrow_mut().clear());
         SEEN.with(|seen| seen.borrow_mut().clear());

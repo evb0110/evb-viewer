@@ -610,6 +610,7 @@ jobs:
           - failing-uninstaller
           - second-administrator
           - one-to-all
+          - repair-again
           - all-cut
           - all-open-folder
           - both-scopes
@@ -703,6 +704,8 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           install-dependencies: 'false'
           wasm: 'true'
+          # The sealed browser transfer includes the SIMD test oracles.
+          scan-simd-oracle: 'true'
 
       - name: Seal browser WASM transfer
         id: pack
