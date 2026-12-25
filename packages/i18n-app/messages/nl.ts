@@ -2628,7 +2628,7 @@ export default {
             originalKept: '{file} is tijdens de export gewijzigd en daarom bewaard. De eerdere versie staat ernaast als {kept}.',
             restoredOnNextStart:
                 'Sommige bestanden die de export verving, konden nog niet worden teruggezet. EVB Viewer zet ze terug bij de volgende start.',
-            settledOnStart: 'Een onderbroken export die nog wachtte, is nu afgehandeld. Er hoeft niets meer te worden teruggezet.',
+            settledOnStart: 'Een onderbroken export is nu afgehandeld. U hoeft niets te doen.',
         },
         browser: {
             documentTooLarge:
