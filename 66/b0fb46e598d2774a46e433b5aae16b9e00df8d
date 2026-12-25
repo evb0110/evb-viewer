@@ -1,0 +1,9 @@
+desktop/src/store/directory.rs
+  ai_agent 1067-1072
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "66b0fb46e598d2774a46e433b5aae16b9e00df8d",
+  "prompts": {}
+}
