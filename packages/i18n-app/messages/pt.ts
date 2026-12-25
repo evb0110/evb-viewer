@@ -2592,6 +2592,8 @@ export default {
                 'A gravação deste PDF falhou depois de o ficheiro já ter sido substituído, por isso a versão anterior a essa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
             earlierVersionKept:
                 'Foi conservada uma versão anterior deste PDF ao lado, como {path}. Se este PDF estiver correto, pode eliminar {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
+            unclearVersionKept:
+                'Foi conservada como {path} uma versão anterior deste PDF, ou de outro cujo nome só difere nas maiúsculas. Compare os ficheiros antes de eliminar {path}. Este aviso volta sempre que abrir um dos dois PDF, até o fechar.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
             browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
             xfaFormUnsupportedTitle: 'Formulário XFA não suportado',

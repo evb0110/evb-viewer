@@ -2585,6 +2585,8 @@ export default {
                 'Het opslaan van deze PDF is mislukt nadat het bestand al was vervangen, daarom is de versie van voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze PDF juist, verwijder dan {path}. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
             earlierVersionKept:
                 'Een eerdere versie van deze PDF is ernaast bewaard als {path}. Is deze PDF juist, dan kunt u {path} verwijderen. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
+            unclearVersionKept:
+                'Een eerdere versie van deze PDF, of van een PDF waarvan de naam alleen in hoofdletters verschilt, is bewaard als {path}. Vergelijk de bestanden voordat u {path} verwijdert. Deze melding komt bij elke opening van een van beide PDF’s terug totdat u die sluit.',
             browserStorageTitle: 'Browseropslag is niet beschikbaar',
             browserStorageDescription: '‘{name}’ is in het geheugen geopend, maar verschijnt niet opnieuw na herladen.',
             xfaFormUnsupportedTitle: 'XFA-formulier niet ondersteund',

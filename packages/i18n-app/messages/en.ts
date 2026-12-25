@@ -2546,6 +2546,8 @@ export default {
                 'A save of this PDF failed after the file had already been replaced, so the version from before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
             earlierVersionKept:
                 'An earlier version of this PDF was kept next to it as {path}. If this PDF is right, you can delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
+            unclearVersionKept:
+                'An earlier version of this PDF, or of one whose name differs from it only in capital letters, was kept as {path}. Compare the files before you delete {path}. This notice comes back each time you open either PDF until you dismiss it.',
             browserStorageTitle: 'Browser storage is unavailable',
             browserStorageDescription: '“{name}” is open in memory, but it will not reappear after reload.',
             xfaFormUnsupportedTitle: 'XFA form not supported',

@@ -153,8 +153,12 @@ fn a_notice_of_an_earlier_build_is_told_until_it_is_dismissed() {
 /// Runs `check` in a folder that tells `A` from `a`.
 fn in_a_folder_that_minds_case(name: &str, check: impl FnOnce(&Path)) {
     let dir = crate::store::testing::scratch(name);
-    let folder = dir.join("Minds");
-    fs::create_dir(&folder).unwrap();
+    minding_case(&dir, &dir.join("Minds"), check);
+}
+
+/// Makes `folder`, which tells `A` from `a`, for `check`. `dir` is for what that needs.
+fn minding_case(dir: &Path, folder: &Path, check: impl FnOnce(&Path)) {
+    fs::create_dir(folder).unwrap();
     #[cfg(any(windows, target_os = "macos"))]
     let run = |program: &str, arguments: &[&std::ffi::OsStr]| {
         let done = Command::new(program).args(arguments).output().unwrap();
@@ -183,7 +187,7 @@ fn in_a_folder_that_minds_case(name: &str, check: impl FnOnce(&Path)) {
             &[&arguments[..], &[folder.as_os_str(), on]].concat(),
         );
     }
-    let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(&folder)));
+    let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(folder)));
     #[cfg(target_os = "macos")]
     run(
         "/usr/bin/hdiutil",
@@ -194,7 +198,10 @@ fn in_a_folder_that_minds_case(name: &str, check: impl FnOnce(&Path)) {
             folder.as_os_str(),
         ],
     );
-    fs::remove_dir_all(&dir).unwrap();
+    if !folder.starts_with(dir) {
+        fs::remove_dir_all(folder).unwrap();
+    }
+    fs::remove_dir_all(dir).unwrap();
     if let Err(failure) = checked {
         std::panic::resume_unwind(failure);
     }
@@ -239,16 +246,91 @@ fn a_notice_of_an_earlier_build_goes_to_the_pdf_its_copy_is_named_after() {
                 .unwrap();
                 assert_eq!(find(folder, &one.original), std::slice::from_ref(one));
             }
-            // A copy without the name of either tells nothing, so neither shows it.
+            // A copy without the name of either tells nothing, so both show it and say so.
             let unnamed = folder.join("kept.pdf");
             fs::write(&unnamed, b"kept").unwrap();
             let unnamed = KeptOriginal::new(&one.original, unnamed, one.cause);
             write_list(folder, &[(earlier(&one.original), &unnamed)]);
             if cfg!(any(windows, target_os = "macos")) {
-                assert_eq!(find(folder, &one.original), []);
+                let unclear = |of: &KeptOriginal| {
+                    KeptOriginal::new(&of.original, unnamed.kept.clone(), KeptCause::Unclear)
+                };
+                for of in [&one, &other] {
+                    assert_eq!(find(folder, &of.original), [unclear(of)]);
+                }
+                forget(folder, &unclear(&one)).unwrap();
                 assert_eq!(find(folder, &other.original), []);
             }
         }
+    });
+}
+
+/// Where the whole path is in lower case, the key an earlier build wrote for `Book.PDF` is exactly that of
+/// `book.pdf`.
+#[test]
+fn a_notice_of_an_earlier_build_never_goes_to_the_neighbour_with_its_key() {
+    let dir = crate::store::testing::scratch("kept-case-lower");
+    let folder = if cfg!(target_os = "macos") {
+        PathBuf::from(format!("/private/tmp/evb-kept-{}", std::process::id()))
+    } else {
+        dir.join("minds")
+    };
+    minding_case(&dir, &folder, |folder| {
+        let (book, neighbour) = (kept_in(folder, "Book.PDF"), kept_in(folder, "book.pdf"));
+        let key = earlier(&book.original);
+        let folds = cfg!(any(windows, target_os = "macos"));
+        if cfg!(target_os = "macos") {
+            assert_eq!(key, normalize_key(&neighbour.original));
+        }
+        let merged = folder.join("merged");
+        fs::create_dir(&merged).unwrap();
+        for (one, other) in [(&book, &neighbour), (&neighbour, &book)] {
+            write_list(folder, &[(earlier(&one.original), one)]);
+            let _ = fs::remove_file(path(&merged));
+            merge(folder, &merged, str::to_owned).unwrap();
+            for profile in [folder, &merged] {
+                assert_eq!(
+                    find(profile, &other.original),
+                    [],
+                    "{}",
+                    other.original.display()
+                );
+                assert_eq!(find(profile, &one.original), std::slice::from_ref(one));
+            }
+        }
+        if !folds {
+            return;
+        }
+        // A copy that names neither, and one whose PDF is gone.
+        let unnamed = folder.join("kept.pdf");
+        fs::write(&unnamed, b"kept").unwrap();
+        let unnamed = KeptOriginal::new(&book.original, unnamed, book.cause);
+        let told = |profile: &Path, of: &KeptOriginal| {
+            let found = find(profile, &of.original).into_iter();
+            found
+                .map(|notice| (notice.kept, notice.cause))
+                .collect::<Vec<_>>()
+        };
+        write_list(folder, &[(key.clone(), &unnamed)]);
+        fs::remove_file(path(&merged)).unwrap();
+        merge(folder, &merged, str::to_owned).unwrap();
+        for profile in [folder, &merged] {
+            let unclear = (unnamed.kept.clone(), KeptCause::Unclear);
+            // A new copy of one PDF does not make the other copy its own.
+            remember(profile, &book).unwrap();
+            assert_eq!(told(profile, &neighbour), std::slice::from_ref(&unclear));
+            assert!(told(profile, &book).contains(&unclear));
+            assert!(told(profile, &book).contains(&(book.kept.clone(), book.cause)));
+            forget(profile, &unnamed).unwrap();
+            assert_eq!(told(profile, &neighbour), []);
+            assert_eq!(told(profile, &book), [(book.kept.clone(), book.cause)]);
+        }
+        write_list(folder, &[(key, &book)]);
+        fs::remove_file(&book.original).unwrap();
+        assert_eq!(
+            told(folder, &neighbour),
+            [(book.kept.clone(), KeptCause::Unclear)]
+        );
     });
 }
 

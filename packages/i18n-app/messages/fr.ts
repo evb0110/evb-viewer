@@ -2596,6 +2596,8 @@ export default {
                 'L’enregistrement de ce PDF a échoué alors que le fichier avait déjà été remplacé ; la version d’avant cet enregistrement a donc été conservée à côté sous le nom {path}. Comparez les deux fichiers et gardez celui que vous voulez : si ce PDF est le bon, supprimez {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
             earlierVersionKept:
                 'Une version antérieure de ce PDF a été conservée à côté sous le nom {path}. Si ce PDF est le bon, vous pouvez supprimer {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
+            unclearVersionKept:
+                'Une version antérieure de ce PDF, ou d’un autre dont le nom ne diffère que par les majuscules, a été conservée sous le nom {path}. Comparez les fichiers avant de supprimer {path}. Cet avis revient à chaque ouverture de l’un des deux PDF jusqu’à ce que vous le fermiez.',
             browserStorageTitle: 'Le stockage du navegador est indisponible',
             browserStorageDescription: '« {name} » est ouvert en mémoire, mais ne réapparaîtra pas après rechargement.',
             xfaFormUnsupportedTitle: 'Formulaire XFA non pris en charge',
