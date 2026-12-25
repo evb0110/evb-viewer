@@ -199,6 +199,51 @@ fn external_mcp_changes_are_confirmed_and_register_with_codex(cx: &mut gpui::Tes
     cx.update(shutdown);
 }
 
+/// The user's confirmation ends access at once, also when Codex then refuses
+/// to drop its entry: the guide keeps the error, the port is closed.
+#[cfg(unix)]
+#[gpui::test]
+fn disabling_external_mcp_stops_the_server_when_codex_fails(cx: &mut gpui::TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let codex_home = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let free = free_port();
+    let mut env = crate::assistant::providers::double::npm(home.path());
+    env.push(("CODEX_HOME".into(), codex_home.path().into()));
+    env.push(("EVB_MCP_PORT".into(), free.to_string().into()));
+    let profile = tempfile::tempdir().unwrap();
+    profile_with(profile.path(), false, false);
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(profile.path())));
+        install_with(Some(profile.path().to_owned()), false, env, cx);
+        Settings::set_agent_mcp(true, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+    assert!(serves_http(free));
+
+    // Codex finds the entry but cannot remove it.
+    let node = home.path().join("login bin").join("node");
+    std::fs::write(
+        &node,
+        "#!/bin/sh\nshift\nif [ \"$2\" = remove ]; then echo refused >&2; exit 1; fi\nexec \"$DOUBLE\" \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+    cx.update(|cx| Settings::set_agent_mcp(false, cx));
+    cx.run_until_parked();
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let state = cx.global::<Assistant>();
+        assert_eq!(state.guide.error.as_deref(), Some("refused"));
+        assert!(state.external.is_none(), "the server outlived its switch");
+    });
+    assert!(!serves_http(free));
+    cx.update(shutdown);
+}
+
 /// A saved change stops the process that still has the removed secret, even
 /// when the credential service keeps it. A change that was not saved stops nothing.
 #[gpui::test]

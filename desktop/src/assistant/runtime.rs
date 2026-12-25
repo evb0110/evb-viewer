@@ -516,7 +516,8 @@ pub fn answer(confirmed: bool, cx: &mut App) {
 }
 
 /// Starts or stops the server and adds or removes EVB's Codex entry; a
-/// failed registration puts both the server and the setting back.
+/// failed registration puts both the server and the setting back. Disabling
+/// stops the server first: access must not depend on Codex.
 fn change_external(enable: bool, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
     let Some(profile) = assistant.profile.clone() else {
@@ -524,7 +525,9 @@ fn change_external(enable: bool, cx: &mut App) {
     };
     let port = assistant.port();
     let url = format!("http://127.0.0.1:{port}");
-    if enable && assistant.external.is_none() {
+    if !enable {
+        assistant.external = None;
+    } else if assistant.external.is_none() {
         match server::start_external(
             &profile,
             port,
@@ -568,12 +571,7 @@ fn change_external(enable: bool, cx: &mut App) {
             let assistant = cx.global_mut::<Assistant>();
             assistant.guide.busy = false;
             match result {
-                Ok(state) => {
-                    if !enable {
-                        assistant.external = None;
-                    }
-                    assistant.guide.registration = state;
-                }
+                Ok(state) => assistant.guide.registration = state,
                 Err(error) => {
                     assistant.guide.error = Some(super::sanitize(&error));
                     if enable {
