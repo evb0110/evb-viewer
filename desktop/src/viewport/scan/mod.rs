@@ -21,7 +21,10 @@ use crate::{
             PictureZoneLayer, Rect,
         },
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl as _, Theme},
+    },
     ui::{self, Kept, TooltipExt as _, tokens},
 };
 use gpui::{
@@ -667,6 +670,23 @@ impl Viewer {
         self.pages().len().max(1) as u32
     }
 
+    /// Cleanup waits for the choices saved for this document.
+    fn scan_loading(&self, cx: &App) -> bool {
+        self.shared()
+            .is_some_and(|shared| shared.read(cx).scan.loading())
+    }
+
+    /// The reason why turns, cuts, boxes and zones cannot be changed yet.
+    fn scan_geometry_wait(&self, cx: &App) -> Option<SharedString> {
+        self.shared()?.read(cx).scan_geometry_held(cx).then(|| {
+            let strings = &cx.global::<Settings>().active.strings;
+            strings
+                .text("scanCleanup.runDisabled.loadingChoices")
+                .to_owned()
+                .into()
+        })
+    }
+
     fn scan_has_included_page(&self, cx: &App) -> bool {
         self.shared().is_some_and(|shared| {
             let options = &shared.read(cx).scan.options;
@@ -968,6 +988,7 @@ impl Viewer {
             return None;
         }
         let records = document.scan.current(document.generation);
+        let mut input_pages: u32 = 0;
         let mut output_pages: u32 = 0;
         let mut exact = true;
         for page in 1..=total {
@@ -993,6 +1014,7 @@ impl Viewer {
                     }
                 },
             };
+            input_pages += 1;
             output_pages += delta;
         }
         if options.skip_blank_pages {
@@ -1007,7 +1029,7 @@ impl Viewer {
         Some(fill(
             strings.text(key),
             &[
-                ("input", total.to_string()),
+                ("input", input_pages.to_string()),
                 ("output", output_pages.to_string()),
             ],
         ))
@@ -1085,8 +1107,20 @@ impl Viewer {
             })
             .unwrap_or((None, None, false, None, None));
 
+        let estimate = self.shared().and_then(|shared| {
+            let rev = &shared.read(cx).scan;
+            match (&rev.run, &rev.detecting) {
+                (Some(run), _) => run.estimate.left(),
+                (None, detecting) => detecting.as_ref()?.estimate.left(),
+            }
+        });
+        let time_left = estimate
+            .filter(|_| !self.scan_narrow())
+            .map(|left| crate::jobs::eta::phrase(left, &strings));
+
         let is_running = running.is_some() || queued;
-        let can_run = self.scan_has_included_page(cx);
+        let loading = self.scan_loading(cx);
+        let can_run = !loading && self.scan_has_included_page(cx);
         let back_label = strings.text("common.back").to_owned();
         let title_text = strings.text("scanCleanup.workspaceTitle").to_owned();
         let hover_bg = theme.hover;
@@ -1120,6 +1154,7 @@ impl Viewer {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text)
                     .map(crate::ui::navigation_cursor)
+                    .keyboard_control(*theme)
                     .hover(move |st| st.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
@@ -1239,6 +1274,17 @@ impl Viewer {
                                             .text_color(theme.muted)
                                             .whitespace_nowrap()
                                             .child(format!("· {cnt}")),
+                                    )
+                                })
+                                .when_some(time_left, |el, time| {
+                                    el.child(
+                                        div()
+                                            .debug_selector(|| "scan-time-left".into())
+                                            .flex_none()
+                                            .text_size(s(tokens::TEXT_SIZE_KICKER))
+                                            .text_color(theme.muted)
+                                            .whitespace_nowrap()
+                                            .child(format!("· {time}")),
                                     )
                                 }),
                         )
@@ -1408,7 +1454,7 @@ impl Viewer {
                 .map(|k| strings.text(k).to_owned());
             let det_err = matches!(ended, Some(Ended::Failed(_)))
                 .then(|| strings.text("scanCleanup.detectAll.failed").to_owned());
-            let estimate = if can_run {
+            let estimate = if can_run || loading {
                 self.scan_output_estimate(cx)
             } else {
                 Some(
@@ -1522,6 +1568,7 @@ impl Viewer {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.strong)
                     .whitespace_nowrap()
+                    .keyboard_control(*theme)
                     .hover(move |st| st.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
@@ -1531,13 +1578,23 @@ impl Viewer {
                     }))
                     .child(cancel_label)
             } else {
+                // The label stays while the choices load, so the bar does not move when they arrive.
                 let run_label = strings.text("scanCleanup.cleanUp").to_owned();
+                let wait_label = strings
+                    .text("scanCleanup.runDisabled.loadingChoices")
+                    .to_owned();
+                let run_name = if loading {
+                    format!("{run_label}: {wait_label}")
+                } else {
+                    run_label.clone()
+                };
                 let primary_hover = theme.primary.opacity(0.90);
                 div()
                     .id("scan-run-button")
                     .debug_selector(|| "scan-cleanup".into())
                     .role(Role::Button)
-                    .aria_label(SharedString::from(run_label.clone()))
+                    .aria_label(SharedString::from(run_name))
+                    .app_tooltip_when(wait_label, "", "", ui::TOOLTIP_DELAY, move || loading)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1554,7 +1611,8 @@ impl Viewer {
                     .text_color(primary_fg)
                     .whitespace_nowrap()
                     .when(can_run, |el| {
-                        el.hover(move |st| st.bg(primary_hover))
+                        el.keyboard_control(*theme)
+                            .hover(move |st| st.bg(primary_hover))
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()
                             })
@@ -1652,7 +1710,8 @@ impl Viewer {
                 "scanCleanup.completedTitle"
             })
             .to_owned();
-        let line = summary_text(summary, strings);
+        let unsaved = document.dirty();
+        let line = summary_text(summary, unsaved, strings);
         let warning = summary.lost_source_content();
         let save_viewer = viewer.downgrade();
         let mut item = ToastItem::new(
@@ -1665,12 +1724,23 @@ impl Viewer {
             title,
         )
         .description(line)
-        .lifetime(if warning {
+        .lifetime(if warning || unsaved {
             ToastLifetime::Persistent
         } else {
             ToastLifetime::Default
-        })
-        .action(ToastAction::new(
+        });
+        // Neither button closes the notice: the picker or OCR can still be cancelled or fail.
+        if document.offers_ocr() {
+            let viewer = viewer.downgrade();
+            item = item.action(ToastAction::new(
+                "recognize-text",
+                strings.text("ocr.runTitle").to_owned(),
+                move |window, cx| {
+                    let _ = viewer.update(cx, |viewer, cx| viewer.open_ocr(window, cx));
+                },
+            ));
+        }
+        item = item.action(ToastAction::new(
             "save-as",
             strings.text("scanCleanup.saveAs").to_owned(),
             move |window, cx| {
@@ -1691,19 +1761,55 @@ impl Viewer {
         item = item
             .on_dismiss(move |_, cx| {
                 let _ = weak.update(cx, |document, cx| {
-                    document.scan.made = None;
-                    document.scan.made_partial = false;
+                    document.scan.close_notice();
                     cx.notify();
                 });
             })
             .on_expire(move |cx| {
                 let _ = expire_weak.update(cx, |document, cx| {
-                    document.scan.made = None;
-                    document.scan.made_partial = false;
+                    document.scan.close_notice();
                     cx.notify();
                 });
             });
         Some(item)
+    }
+
+    /// Says that the document's own choices will not be there when it opens again.
+    pub(super) fn scan_choices_toast(&self, cx: &gpui::App) -> Option<crate::ui::ToastItem> {
+        use crate::{
+            scan::preferences::{DOCUMENT_MAX_PAGES, NotStored},
+            ui::{ToastItem, ToastLifetime, ToastTone},
+        };
+        let shared = self.shared()?;
+        let reason = shared.read(cx).scan.not_stored?;
+        let strings = &cx.global::<Settings>().active.strings;
+        let key = match reason {
+            NotStored::FileChanged => "scanCleanup.choicesNotStored.fileChanged",
+            NotStored::TooManyPages => "scanCleanup.choicesNotStored.tooManyPages",
+            NotStored::Failed => "scanCleanup.choicesNotStored.failed",
+        };
+        let max = DOCUMENT_MAX_PAGES.to_string();
+        Some(
+            ToastItem::new(
+                format!("scan-choices-{}", shared.entity_id()),
+                ToastTone::Warning,
+                strings
+                    .text("scanCleanup.choicesNotStored.title")
+                    .to_owned(),
+            )
+            .description(fill(strings.text(key), &[("max", max)]))
+            .lifetime(ToastLifetime::Persistent),
+        )
+    }
+
+    /// The view has read text on each of these pages, numbered from one.
+    pub(crate) fn shows_text_on(&self, pages: &[u32]) -> bool {
+        self.document.as_ref().is_some_and(|document| {
+            !pages.is_empty()
+                && pages
+                    .iter()
+                    .all(|&page| document.text.has_text_on(page as usize))
+        })
     }
 
     /// The toolbar, drawn in the window's shared toolbar row.
@@ -1838,7 +1944,11 @@ impl Viewer {
 
 /// What a finished cleanup says (`scanCleanupRunCoordinator.ts` `handleTerminalState`): pages in and out,
 /// what was split, discarded, skipped or left out, and the source pages whose text was not kept.
-fn summary_text(summary: &Summary, strings: &crate::shell::catalog::Strings) -> String {
+fn summary_text(
+    summary: &Summary,
+    unsaved: bool,
+    strings: &crate::shell::catalog::Strings,
+) -> String {
     let mut lines = vec![fill(
         strings.text("scanCleanup.summary"),
         &[
@@ -1846,6 +1956,9 @@ fn summary_text(summary: &Summary, strings: &crate::shell::catalog::Strings) -> 
             ("output", summary.output_pages.to_string()),
         ],
     )];
+    if unsaved {
+        lines.push(strings.text("scanCleanup.notSavedYet").to_owned());
+    }
     for (key, count) in [
         ("scanCleanup.summaryDetails.spreads", summary.spreads_split),
         (
@@ -1928,10 +2041,18 @@ mod tests {
         },
         *,
     };
-    use crate::scan::{
-        findings,
-        job::{self, Layout},
-        review::PageRunState,
+    use crate::{
+        ocr::{
+            chooser::Pages,
+            run::{Finish, Outline},
+        },
+        pilot_edit::Adopted,
+        scan::{
+            findings,
+            job::{self, Layout},
+            review::{OcrOffer, PageRunState},
+        },
+        workspace::document::SharedDocument,
     };
     use gpui::{Modifiers, MouseMoveEvent, MouseUpEvent, point, size};
 
@@ -2001,7 +2122,7 @@ mod tests {
             accessibility_tags_removed: Some(true),
             ..Default::default()
         };
-        let line = summary_text(&summary, &strings);
+        let line = summary_text(&summary, false, &strings);
         assert!(
             line.contains(strings.text("scanCleanup.accessibilityTagsRemoved")),
             "expected accessibility tags notice in: {line}"
@@ -2489,6 +2610,148 @@ mod tests {
                 assert!(viewer.scan_has_included_page(cx));
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn choices_that_are_not_stored_are_named_until_a_write_stores_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::scan::preferences::NotStored;
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-not-stored", cx);
+        for (reason, says) in [
+            (NotStored::FileChanged, "changed after it was opened"),
+            (NotStored::TooManyPages, "more than 20000 pages"),
+            (NotStored::Failed, "could not be written"),
+        ] {
+            cx.update(|_, cx| {
+                let shared = view.read(cx).shared().cloned().unwrap();
+                shared.update(cx, |document, _| document.scan.not_stored = Some(reason));
+                let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
+                let toast = toasts
+                    .iter()
+                    .find(|toast| toast.id.starts_with("scan-choices-"))
+                    .expect("a notice");
+                assert!(toast.description.as_ref().unwrap().contains(says));
+                shared.update(cx, |document, _| document.scan.not_stored = None);
+                assert!(view.read(cx).scan_choices_toast(cx).is_none());
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn cleanup_buttons_wait_for_the_saved_choices_and_say_so(cx: &mut gpui::TestAppContext) {
+        use crate::scan::review::LoadState;
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-loading", cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.simulate_resize(size(px(1280.), px(2400.)));
+        cx.simulate_accessibility_activation();
+        for tab in [SettingsTab::Document, SettingsTab::Page] {
+            for (state, held) in [
+                (LoadState::Loading, true),
+                (LoadState::Loaded, false),
+                (LoadState::Loading, true),
+                (LoadState::Failed, false),
+            ] {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.scan.settings_tab = tab;
+                        viewer.scan.refused = None;
+                        viewer
+                            .shared()
+                            .unwrap()
+                            .clone()
+                            .update(cx, |document, _| document.scan.load_state = state);
+                        cx.notify();
+                    });
+                });
+                cx.refresh().unwrap();
+                cx.run_until_parked();
+                let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+                assert_eq!(tree.contains("Loading settings"), held, "{state:?}");
+                let id = if tab == SettingsTab::Document {
+                    "scan-cleanup"
+                } else {
+                    "scan-cleanuppage"
+                };
+                let button = cx.debug_bounds(id).unwrap();
+                cx.simulate_click(button.center(), gpui::Modifiers::none());
+                // The sample cannot be cleaned, so a press that gets through is refused.
+                let pressed = cx.read(|cx| view.read(cx).scan.refused.is_some());
+                assert_eq!(pressed, !held, "{id} {state:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn turns_cuts_and_boxes_wait_for_the_saved_choices_and_say_so(cx: &mut gpui::TestAppContext) {
+        use crate::scan::review::LoadState;
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-held-tools", cx);
+        // Only a session with a profile has saved choices to wait for.
+        crate::viewport::tab::tests::install(cx, Some(dir.join("profile")), None);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.simulate_resize(size(px(1280.), px(2400.)));
+        cx.run_until_parked();
+        for (state, held) in [
+            (LoadState::Loading, true),
+            (LoadState::Loaded, false),
+            (LoadState::Loading, true),
+            (LoadState::Failed, false),
+        ] {
+            for (tab, control) in [
+                (SettingsTab::Document, "scan-doc-rotation-1"),
+                (SettingsTab::Page, "scan-page-rotation-seg-1"),
+            ] {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.scan.settings_tab = tab;
+                        viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                        viewer.shared().unwrap().clone().update(cx, |document, _| {
+                            document.scan.options = Options::default();
+                            document.scan.load_state = state;
+                        });
+                        cx.notify();
+                    });
+                });
+                cx.refresh().unwrap();
+                cx.run_until_parked();
+                let wait = cx.read(|cx| view.read(cx).scan_geometry_wait(cx));
+                assert_eq!(wait.as_deref(), held.then_some("Loading settings…"));
+
+                let turn = cx.debug_bounds(control).unwrap();
+                cx.simulate_click(turn.center(), gpui::Modifiers::none());
+                let turned = cx.read(|cx| view.read(cx).scan_options(cx).page(1).rotation_degrees);
+                assert_eq!(turned, if held { 0 } else { 90 }, "{control} {state:?}");
+            }
+
+            // A pull at the spread cutter of the original.
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.shared().unwrap().clone().update(cx, |document, _| {
+                        document.scan.options = Options::default();
+                        document
+                            .scan
+                            .options
+                            .edit_page(1, |page| page.layout_override = PageLayout::Spread);
+                        document.scan.load_state = state;
+                    });
+                    viewer.scan.image = Some(Bounds::new(
+                        point(px(100.), px(50.)),
+                        size(px(400.), px(300.)),
+                    ));
+                    viewer.scan.preview_ui.stage_bounds = None;
+                    let press = gpui::MouseDownEvent {
+                        position: point(px(300.), px(150.)),
+                        button: MouseButton::Left,
+                        ..Default::default()
+                    };
+                    assert_eq!(viewer.scan_press(&press, cx), !held, "{state:?}");
+                    assert_eq!(viewer.scan.cutter_drag.take().is_some(), !held, "{state:?}");
+                });
+            });
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4507,11 +4770,76 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_unsaved_cleanup_says_so_and_its_notice_waits(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("scan-completion-unsaved", cx);
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().cloned().unwrap();
+            shared.update(cx, |doc, _| {
+                doc.scan.made = Some(Summary {
+                    input_pages: 4,
+                    output_pages: 8,
+                    ..Summary::default()
+                });
+            });
+            let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
+            assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Default);
+            assert!(!toast.description.unwrap().contains("Not saved yet."));
+
+            view.update(cx, |viewer, cx| {
+                let (document, mut edits) = viewer.edit_snapshot().unwrap();
+                let page = document.pages[0];
+                edits
+                    .highlight(0, page, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+            });
+            let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
+            assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Persistent);
+            assert!(toast.description.unwrap().contains("Not saved yet."));
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_output_estimate_counts_only_included_pages(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-estimate", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let total = viewer.scan_page_count();
+                assert!(total > 1);
+                viewer.scan_edit(
+                    |options| {
+                        options.layout_mode = LayoutMode::ForceTwoPage;
+                        options.skip_blank_pages = false;
+                        options.edit_page(1, |page| page.excluded = true);
+                    },
+                    cx,
+                );
+                assert_eq!(
+                    viewer.scan_output_estimate(cx).unwrap(),
+                    format!(
+                        "{} source pages → {} output pages",
+                        total - 1,
+                        2 * (total - 1)
+                    )
+                );
+            });
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn scan_completion_toast_has_title_description_and_save_as_action(
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-completion-toast", cx);
+        // The OCR dialog reads the model states on its own thread.
+        cx.executor().allow_parking();
         cx.update(|_, cx| {
             let shared = view.read(cx).shared().cloned().unwrap();
             shared.update(cx, |doc, _| {
@@ -4522,6 +4850,7 @@ mod tests {
                     ..Summary::default()
                 });
                 doc.scan.made_partial = false;
+                doc.scan.ocr_offer = Some(OcrOffer::new(1));
             });
             let toast = view
                 .read(cx)
@@ -4530,9 +4859,16 @@ mod tests {
             assert_eq!(toast.title.as_ref(), "Scan cleanup complete");
             let desc = toast.description.as_deref().unwrap_or("");
             assert!(desc.contains("4") && desc.contains("8"), "desc={desc}");
+            assert_eq!(toast.actions.len(), 2);
+            assert_eq!(toast.actions[0].id.as_ref(), "recognize-text");
+            assert_eq!(toast.actions[0].label.as_ref(), "Recognize text");
+            assert_eq!(toast.actions[1].id.as_ref(), "save-as");
+            assert_eq!(toast.actions[1].label.as_ref(), "Save as…");
+
+            // Pages that had text and kept it need no OCR.
+            shared.update(cx, |doc, _| doc.scan.ocr_offer = None);
+            let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
             assert_eq!(toast.actions.len(), 1);
-            assert_eq!(toast.actions[0].id.as_ref(), "save-as");
-            assert_eq!(toast.actions[0].label.as_ref(), "Save as…");
 
             shared.update(cx, |doc, _| doc.scan.made_partial = true);
             let partial_toast = view
@@ -4540,7 +4876,179 @@ mod tests {
                 .scan_toast("tab-1", &view, cx)
                 .expect("partial toast");
             assert_eq!(partial_toast.title.as_ref(), "Selected pages cleaned");
+            shared.update(cx, |doc, _| doc.scan.ocr_offer = Some(OcrOffer::new(1)));
         });
+
+        // The button opens OCR for this file. The notice waits, because OCR can still be cancelled.
+        cx.update(|window, cx| {
+            let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
+            (toast.actions[0].on_click)(window, cx);
+            assert_eq!(view.read(cx).controls.dialog_kind(), Some("ocr"));
+            assert!(view.read(cx).scan_toast("tab-1", &view, cx).is_some());
+
+            let shared = view.read(cx).shared().cloned().unwrap();
+            shared.update(cx, |document, _| document.set_total_pages(8));
+            let mut buttons = |end: &dyn Fn(&mut SharedDocument, &mut Context<SharedDocument>)| {
+                shared.update(cx, end);
+                let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
+                toast.actions.len()
+            };
+            assert_eq!(
+                buttons(&|document, cx| document.end_ocr(
+                    Finish::Cancelled,
+                    1,
+                    &Pages::All { count: 8 },
+                    cx
+                )),
+                2
+            );
+            let mut applied = |first, last, errors: &[&str]| {
+                buttons(&|document, cx| {
+                    let outline = Outline {
+                        errors: errors.iter().map(ToString::to_string).collect(),
+                        ..Outline::default()
+                    };
+                    let pages = Pages::Ranges(vec![(first, last)]);
+                    document.ocr_committed(Adopted { after: 2 }, &pages, outline, cx);
+                })
+            };
+            assert_eq!(applied(1, 1, &[]), 2, "seven pages are left");
+            assert_eq!(applied(1, 8, &["page 3 failed"]), 2);
+            assert_eq!(applied(2, 5, &[]), 2, "three pages are left");
+            assert_eq!(applied(6, 8, &[]), 1, "only Save as");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_notice_of_what_a_cleanup_lost_stays_until_its_result_is_saved(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{pilot_edit::Saved, workspace::document::FailedSave};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("scan-loss-notice", cx);
+        let shared = cx.read(|cx| view.read(cx).shared().cloned().unwrap());
+        let mut save = |saved: Option<fn() -> Saved>| {
+            cx.update(|_, cx| {
+                shared.update(cx, |document, _| {
+                    document.scan.made = Some(Summary {
+                        accessibility_tags_removed: Some(true),
+                        ..Summary::default()
+                    });
+                    document.scan.ocr_offer = Some(OcrOffer::new(1));
+                    if let Some(saved) = saved {
+                        let edits = document.edits.as_mut().unwrap();
+                        edits.fake_publish_as_for_test(saved);
+                    }
+                });
+                let copy = FailedSave::SaveAs {
+                    path: dir.join("copy.pdf"),
+                    fact: None,
+                };
+                view.update(cx, |viewer, cx| viewer.publish(copy, cx));
+            });
+            cx.run_until_parked();
+            cx.read(|cx| view.read(cx).scan_toast("tab-1", &view, cx))
+        };
+        // Without a store this Save As fails.
+        let toast = save(None).expect("a failed Save As keeps the notice");
+        assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Persistent);
+        assert!(
+            save(Some(|| Saved::Unadopted)).is_some(),
+            "the tab still holds the unsaved result"
+        );
+        assert!(save(Some(|| Saved::Done)).is_none());
+        assert!(cx.read(|cx| shared.read(cx).scan.ocr_offer.is_none()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_cleanup_offers_ocr_unless_every_cleaned_page_was_seen_to_have_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-text-of-cleaned-pages", cx);
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        let cleaned = dir.join("cleaned.pdf");
+        std::fs::write(&cleaned, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        // The reader shows page 1, which has text. Page 2 has not been read.
+        let mut offers_ocr =
+            |pages: Vec<u32>, changed: bool, summary: Summary, layout: PageLayout| {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, _| {
+                        viewer.document.as_mut().unwrap().text =
+                            crate::selection::tests::linked_page(json!([]));
+                    });
+                    let shared = view.read(cx).shared().cloned().unwrap();
+                    let name = dir.join("cleaned-output.pdf");
+                    let made =
+                        crate::pilot_edit::PilotEdit::generated_in(&store, name.clone(), &cleaned)
+                            .unwrap();
+                    shared.update(cx, |document, cx| {
+                        let mut options = document.scan.options.clone();
+                        options.edit_page(1, |page| page.layout_override = layout);
+                        let serial = document.scan.begin_run(pages, options).serial;
+                        let read = document.generation + u64::from(changed);
+                        document.end_scan_run(
+                            serial,
+                            read,
+                            Ok((made, summary, name)),
+                            true,
+                            view.downgrade(),
+                            cx,
+                        );
+                        let output = document.scan.output.take().expect("the cleanup's output");
+                        output.document.read(cx).offers_ocr()
+                    })
+                })
+            };
+        let whole = Summary::default;
+        assert!(
+            !offers_ocr(vec![1], false, whole(), PageLayout::Auto),
+            "its only page has text"
+        );
+        assert!(
+            offers_ocr(vec![2], false, whole(), PageLayout::Auto),
+            "the text is on another page"
+        );
+        assert!(
+            offers_ocr(vec![1, 2], false, whole(), PageLayout::Auto),
+            "one page is unknown"
+        );
+        assert!(
+            offers_ocr(vec![1], true, whole(), PageLayout::Auto),
+            "the pages changed during the run"
+        );
+        let split = Summary {
+            spreads_split: 1,
+            ..whole()
+        };
+        assert!(
+            offers_ocr(vec![1], false, split, PageLayout::Auto),
+            "the text may be on the other half"
+        );
+        let cut = Summary {
+            offcuts_discarded: 1,
+            ..whole()
+        };
+        assert!(
+            offers_ocr(vec![1], false, cut, PageLayout::Auto),
+            "the text may be on the discarded part"
+        );
+        let lost = Summary {
+            source_text_omission: Some(job::Omission {
+                count: 1,
+                pages: vec![1],
+            }),
+            ..whole()
+        };
+        assert!(
+            offers_ocr(vec![1], false, lost, PageLayout::Auto),
+            "a page lost its text"
+        );
+        assert!(
+            offers_ocr(vec![1], false, whole(), PageLayout::KeepLeft),
+            "the text may be on the half left out"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

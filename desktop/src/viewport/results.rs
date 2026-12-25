@@ -505,6 +505,7 @@ impl Viewer {
         let Some(sidebar) = self.tab.sidebar.as_ref() else {
             return div().into_any_element();
         };
+        sidebar.focuses.rows_scale.set(scale);
         let handle = sidebar.focuses.scroll.clone();
         let list_focus = sidebar.focuses.list.clone();
         let (rows, total) = rows(&found.results, &found.folded);
@@ -785,7 +786,7 @@ impl Viewer {
             found.header = Some(page);
         }
         if !fold {
-            self.reveal_rows(cx, |row, results| match row {
+            self.reveal_rows(|row, results| match row {
                 Row::Page { page: p, .. } => p == page,
                 Row::Hit(index) => results[index].page_number == page,
             });
@@ -795,11 +796,11 @@ impl Viewer {
 
     /// Scrolls the list the least that shows the rows `wanted` picks, or their
     /// start when they are taller than the list.
-    pub(super) fn reveal_rows(&self, cx: &gpui::App, wanted: impl Fn(Row, &[Hit]) -> bool) {
+    pub(super) fn reveal_rows(&self, wanted: impl Fn(Row, &[Hit]) -> bool) {
         let (Some(found), Some(sidebar)) = (self.found(), self.tab.sidebar.as_ref()) else {
             return;
         };
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = sidebar.focuses.rows_scale.get();
         let (rows, _) = rows(&found.results, &found.folded);
         let mut span = rows.iter().filter(|(row, _)| wanted(*row, &found.results));
         let Some(&(first, start)) = span.next() else {
@@ -926,6 +927,33 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("search-hit-3999").is_some());
         assert!(cx.debug_bounds("search-hit-0").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_match_found_while_another_window_was_drawn_is_scrolled_to(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-two-displays", cx);
+        panel(&view, cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let select = |index, cx: &mut VisualTestContext| {
+            view.update(cx, |viewer, cx| {
+                viewer.select_match(index, cx);
+                let sidebar = viewer.tab.sidebar.as_ref().unwrap();
+                sidebar.focuses.scroll.offset().y
+            })
+        };
+        let own = select(3000, cx);
+        assert!(own < px(-1000.));
+        select(0, cx);
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>().active.follow_display_for_test();
+        });
+        let other = cx.add_window(|_, _| gpui::Empty);
+        let mut other = VisualTestContext::from_window(other.into(), cx);
+        other.simulate_scale_factor_change(2.0);
+        other.update(|window, cx| Settings::follow_display(window, cx));
+        assert_eq!(select(3000, cx), own);
         let _ = std::fs::remove_dir_all(dir);
     }
 

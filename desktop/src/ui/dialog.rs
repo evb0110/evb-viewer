@@ -474,6 +474,7 @@ impl RenderOnce for Dialog {
                         div()
                             .id("dialog-title")
                             .role(Role::Heading)
+                            .aria_label(self.title.clone())
                             .font_family(super::display_font(cx))
                             .text_size(pad(if compact_header {
                                 tokens::COMPACT_TITLE_SIZE
@@ -490,6 +491,10 @@ impl RenderOnce for Dialog {
                         |column, description| {
                             column.child(
                                 div()
+                                    .id("dialog-description")
+                                    .role(Role::Label)
+                                    .aria_label(description.clone())
+                                    .aria_value(description.clone())
                                     .text_size(pad(description_size))
                                     .text_color(theme.muted)
                                     .whitespace_normal()
@@ -569,6 +574,10 @@ impl RenderOnce for Dialog {
                 |body, description| {
                     body.child(
                         div()
+                            .id("dialog-description")
+                            .role(Role::Label)
+                            .aria_label(description.clone())
+                            .aria_value(description.clone())
                             .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
                             .text_color(theme.muted)
                             .whitespace_normal()
@@ -741,6 +750,7 @@ impl RenderOnce for Dialog {
             .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label(self.title.clone())
+            .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
             .when_some(self.description, |s, description| {
                 s.aria_description(description)
             })
@@ -995,6 +1005,24 @@ mod tests {
             assert!(actions.contains(&"Click".into()), "{node}");
             assert_eq!(tree["active_descendant_focus"], save.as_str());
         });
+    }
+
+    #[gpui::test]
+    fn the_dialog_its_title_and_its_description_are_readable(cx: &mut TestAppContext) {
+        let (_, cx) = setup(cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let nodes = cx.update(|window, _| crate::ui::a11y_nodes(window));
+        let title = "Close window with unsaved changes?";
+        let text = "There are unsaved changes.";
+        for (role, label) in [("Dialog", title), ("Heading", title), ("Label", text)] {
+            assert!(
+                nodes
+                    .values()
+                    .any(|node| { node["aria"]["role"] == role && node["aria"]["label"] == label }),
+                "no {role} {label}: {nodes:#?}"
+            );
+        }
     }
 
     #[gpui::test]

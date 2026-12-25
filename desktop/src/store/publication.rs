@@ -22,6 +22,8 @@ pub enum Outcome {
     Published {
         /// Asked once more right before the acknowledgement.
         installed: Installed,
+        /// The SHA-256 of the bytes this publication wrote, whatever the destination holds since.
+        sha256: Option<String>,
         kept_original: Option<PathBuf>,
         /// The volume refused the access rights the replaced file had of its own.
         lost_rights: bool,
@@ -129,7 +131,7 @@ pub enum Original {
 
 impl Original {
     /// Reads the whole file. One that cannot be read counts as different, so it is kept.
-    fn is_at(&self, path: &Path) -> bool {
+    pub(super) fn is_at(&self, path: &Path) -> bool {
         let same = (|| {
             let length = fs::metadata(path)?.len();
             match self {
@@ -145,7 +147,7 @@ impl Original {
         })
     }
 
-    fn of_version(version: Option<&str>) -> Option<Self> {
+    pub(super) fn of_version(version: Option<&str>) -> Option<Self> {
         version
             .and_then(witness::content_fact)
             .map(|content| Self::Content(content.into()))
@@ -446,21 +448,22 @@ fn copy_revision(source: &Source<'_>, temp: &Path) -> io::Result<()> {
 }
 
 /// A same-size write can leave the timestamp unchanged. Compare the full logical revision, which
-/// may be shorter than its backing file, and recheck the staging name after reading it.
-fn check_staged(source: &Source<'_>, temp: &Path, fact: &str) -> io::Result<()> {
+/// may be shorter than its backing file, and recheck the staging name after reading it. Returns the
+/// SHA-256 of the bytes.
+fn check_staged(source: &Source<'_>, temp: &Path, fact: &str) -> io::Result<String> {
     let Some(stat) = witness::path_stat(temp)? else {
         return Err(replace::changed());
     };
     if stat.size != source.length || stat.fact() != fact {
         return Err(replace::changed());
     }
-    if !witness::same_bytes(source.path, temp, source.length)? {
+    let Some(sha256) = witness::same_bytes_hash(source.path, temp, source.length)? else {
         return Err(replace::changed());
-    }
+    };
     if witness::path_fact(temp)?.as_deref() != Some(fact) {
         return Err(replace::changed());
     }
-    Ok(())
+    Ok(sha256)
 }
 
 /// Publishes `source` after checking the destination state approved by the caller. `original` is what the
@@ -512,8 +515,9 @@ pub fn publish(
                 Target::BackUp(&backup)
             }
         };
+        let mut sha256 = None;
         let replaced = replace::atomic_replace(&temp, destination, target, &mut || {
-            check_staged(&source, &temp, &fact)?;
+            sha256 = Some(check_staged(&source, &temp, &fact)?);
             if matches!(expected, Expected::Any) {
                 return assert_writable(destination);
             }
@@ -554,6 +558,7 @@ pub fn publish(
         Ok(if installed.witness().is_some() {
             Outcome::Published {
                 installed,
+                sha256,
                 kept_original,
                 lost_rights,
             }

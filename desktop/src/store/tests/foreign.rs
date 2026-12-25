@@ -933,3 +933,36 @@ fn a_change_after_an_undone_save_leaves_the_document_unsaved() {
         assert_eq!(fs::read(&book).unwrap(), found, "unseen: {unseen}");
     }
 }
+
+/// The Save knows the hash of what it wrote, also where something touches the file right after it.
+#[test]
+fn a_save_names_the_bytes_it_published() {
+    let sha256 = |bytes: &[u8]| {
+        use sha2::Digest;
+        witness::hex(&sha2::Sha256::digest(bytes))
+    };
+    let fixture = Fixture::new("receipt");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let published = concat(&[ORIGINAL, EDIT_A]);
+    let touched = book.clone();
+    hooks::on("s4-replaced", move || touch(&touched));
+    let result = save(&mut doc);
+    hooks::clear();
+    assert_eq!(fs::read(&book).unwrap(), published);
+    let SaveResult::Saved {
+        sha256: Some(first),
+        ..
+    } = result
+    else {
+        panic!("{result:?}");
+    };
+    assert_eq!(first, sha256(&published));
+    // A Save with nothing left to write answers the same.
+    let again = save(&mut doc);
+    assert!(
+        matches!(&again, SaveResult::Saved { sha256: Some(second), .. } if *second == first),
+        "{again:?}"
+    );
+}

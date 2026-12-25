@@ -24,12 +24,13 @@ use super::{
     window::{self, Seed, WorkspaceHandle},
 };
 use crate::{
+    assistant::providers::store::UnreadSecrets,
     engine::Error,
     pilot_edit::{PilotEdit, Unrecovered, recovery},
     store::{Store, directory::DocumentDirectory, installed::left_out},
     viewport::{Opened, Options},
 };
-use futures::channel::oneshot;
+use futures::{FutureExt, channel::oneshot, future};
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity, Window, WindowId};
 use serde_json::{Value, json};
 use std::{
@@ -40,7 +41,7 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// What the start-up claim found, for the updater's install admission.
@@ -271,11 +272,22 @@ pub struct Session {
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
+    /// The Combine list that takes a selection from Explorer, and when its last picture came.
+    combining: Option<(WeakEntity<crate::viewport::Viewer>, Instant)>,
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
+    /// Documents whose own Scan Cleanup choices are being stored, by the write's serial. A closed
+    /// document's write outlives it.
+    scan_writes: Vec<(u64, PathBuf, ScanWrite)>,
     pub options: Options,
     pub size: Option<(f32, f32)>,
 }
+
+type ScanWrite = futures::future::Shared<oneshot::Receiver<()>>;
+
+/// The longest a quit waits for Scan Cleanup choices whose file is still being hashed. Inside the
+/// system's own clock for ending a session.
+pub(super) const SCAN_WRITES_WAIT: Duration = Duration::from_secs(3);
 
 impl Global for Session {}
 
@@ -328,7 +340,9 @@ pub fn install(
         restarting: None,
         closed_tabs: Vec::new(),
         front: None,
+        combining: None,
         stable_import: None,
+        scan_writes: Vec::new(),
         options,
         size,
     });
@@ -566,9 +580,38 @@ pub fn write_checkpoints(cx: &mut App) {
     }
 }
 
+/// A write of one document's Scan Cleanup choices started; `done` resolves when it ends.
+pub(super) fn scan_write_started(path: PathBuf, done: oneshot::Receiver<()>, cx: &mut App) -> u64 {
+    let writes = &mut cx.global_mut::<Session>().scan_writes;
+    let serial = writes.last().map_or(0, |(last, ..)| last + 1);
+    writes.push((serial, path, done.shared()));
+    serial
+}
+
+pub(super) fn scan_write_ended(serial: u64, cx: &mut App) {
+    let writes = &mut cx.global_mut::<Session>().scan_writes;
+    writes.retain(|(started, ..)| *started != serial);
+}
+
+/// Resolves once the writes under way for the file at `path`, or for every file, have ended.
+pub(super) fn scan_writes(
+    path: Option<&Path>,
+    cx: &App,
+) -> Option<impl Future<Output = ()> + Send + 'static + use<>> {
+    let writes = cx
+        .try_global::<Session>()?
+        .scan_writes
+        .iter()
+        .filter(|(_, file, _)| path.is_none_or(|path| path == file))
+        .map(|(.., done)| done.clone())
+        .collect::<Vec<_>>();
+    (!writes.is_empty()).then(|| future::join_all(writes).map(drop))
+}
+
 /// Makes the session durable for a shutdown (W42, PR-S03, W26): every document's drafts and
 /// pending scan preferences, pending settings writes, then each window's checkpoint naming their
-/// directories. True once all of it is on disk.
+/// directories. True once all of it is on disk. A document's own Scan Cleanup choices, which need
+/// its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     let drafts = documents(cx)
         .map(|document| document.update(cx, |document, cx| document.flush_drafts(cx)))
@@ -576,6 +619,10 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     let scan_prefs = documents(cx)
         .map(|document| document.update(cx, |document, cx| document.flush_scan_preferences(cx)))
         .collect::<Vec<_>>();
+    let scan_writes = scan_writes(None, cx).map(|writes| {
+        let bound = cx.background_executor().timer(SCAN_WRITES_WAIT);
+        future::select(Box::pin(writes), Box::pin(bound))
+    });
     // A native resize may precede its bounds notification. Sample before draining settings.
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
@@ -596,7 +643,12 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
             write_checkpoints(cx);
             checkpoints_written(cx)
         });
-        written & checkpoints.await.unwrap_or(false)
+        written &= checkpoints.await.unwrap_or(false);
+        // Last, so that no checkpoint waits for a file to be hashed.
+        if let Some(scan_writes) = scan_writes {
+            drop(scan_writes.await);
+        }
+        written
     })
 }
 
@@ -838,6 +890,53 @@ pub fn run_in_window(action: crate::shell::commands::Action, cx: &mut App) {
                     cx,
                 );
             });
+        }
+    });
+}
+
+/// The pictures of one selection come one by one. A longer pause ends it.
+const COMBINE_PAUSE: Duration = Duration::from_secs(10);
+
+/// Adds files to the Combine list of the front window. A single file is a part of what Explorer sends
+/// one by one, so it follows the last single one. Several at once are complete by themselves.
+pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
+    with_front_window(cx, move |cx| {
+        let now = cx.background_executor().now();
+        let part = paths.len() == 1;
+        let list = part
+            .then(|| cx.global_mut::<Session>().combining.take())
+            .flatten()
+            .filter(|(_, last)| now.saturating_duration_since(*last) < COMBINE_PAUSE)
+            .and_then(|(list, _)| list.upgrade());
+        let receiving = list.and_then(|list| {
+            let (handle, tab) = workspaces(cx).into_iter().find_map(|handle| {
+                let tab = handle.read(cx).ok()?.combine_tab(&list, cx)?;
+                Some((handle, tab))
+            })?;
+            Some((handle, tab, list))
+        });
+        let list = if let Some((handle, tab, list)) = receiving {
+            // The user may have gone to another tab or window of ours meanwhile.
+            if cx.active_window().is_none() {
+                let _ = handle.update(cx, |workspace, window, cx| {
+                    activate_if_inactive(window);
+                    workspace.activate_tab(&tab, window, cx);
+                });
+            }
+            list.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
+            Some(list)
+        } else {
+            front(cx).and_then(|handle| {
+                handle
+                    .update(cx, |workspace, window, cx| {
+                        activate_if_inactive(window);
+                        workspace.combine_files(paths, window, cx)
+                    })
+                    .ok()?
+            })
+        };
+        if part {
+            cx.global_mut::<Session>().combining = list.map(|list| (list.downgrade(), now));
         }
     });
 }
@@ -1128,12 +1227,15 @@ pub(crate) fn show_error_with_reason(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
-    let (handle, target_pane) = target_window(target.as_ref(), cx);
-    if let Some(handle) = handle {
-        let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.open_error_with_reason(key, path, reason, target_pane.as_deref(), cx)
-        });
-    }
+    // macOS runs on without windows, and a file can fail to open then.
+    with_front_window(cx, move |cx| {
+        let (handle, target_pane) = target_window(target.as_ref(), cx);
+        if let Some(handle) = handle {
+            let _ = handle.update(cx, |workspace, _, cx| {
+                workspace.open_error_with_reason(key, path, reason, target_pane.as_deref(), cx)
+            });
+        }
+    });
 }
 
 /// Offers Undo in the front window after unavailable recent files were removed, or takes the offer back.
@@ -1732,9 +1834,10 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                     let lease = document.lease_current();
                     let source = match state.destination {
                         Some(destination) => PathBuf::from(destination),
-                        None if lease.is_some() => {
-                            PathBuf::from(checkpoint::recovered_name(document.snapshot()))
-                        }
+                        None if lease.is_some() => PathBuf::from(checkpoint::recovered_name(
+                            document.snapshot(),
+                            tab.file_name.as_deref(),
+                        )),
                         None => return Err("the generated document has no working copy".into()),
                     };
                     let view = lease.as_ref().map_or(source.as_path(), |l| &l.path);
@@ -1800,10 +1903,15 @@ pub async fn start(
     let mut restored = 0;
     let mut session_restore_issue = false;
     let mut kept_originals = Vec::new();
+    let profile_dir = cx.update(|cx| profile(cx));
     if let Some(checkpoints) = checkpoints {
-        let task = cx
-            .background_executor()
-            .spawn(async move { claim(&checkpoints).map(|restore| (restore, checkpoints)) });
+        let profile = profile_dir.clone();
+        let task = cx.background_executor().spawn(async move {
+            if let Some(profile) = profile {
+                crate::scan::completed::bring_in(&profile, &checkpoints.store);
+            }
+            claim(&checkpoints).map(|restore| (restore, checkpoints))
+        });
         match task.await {
             Ok((mut restore, checkpoints)) => {
                 empty_start &= restore.claim.starts_without_a_visible_document();
@@ -1957,14 +2065,8 @@ pub async fn start(
         Some(root) => {
             cx.background_executor()
                 .spawn(async move {
-                    match left_out::untold(&root) {
-                        Ok(untold) if !untold.is_empty() => Some((root, untold)),
-                        Ok(_) => None,
-                        Err(error) => {
-                            stderr_line!("evb-viewer-next: what was left out: {error}");
-                            None
-                        }
-                    }
+                    let untold = left_out::untold(&root);
+                    (!untold.is_empty()).then_some((root, untold))
                 })
                 .await
         }
@@ -1977,6 +2079,23 @@ pub async fn start(
                 .active
                 .strings;
             startup_notices.extend(untold.notices(root, strings));
+        });
+    }
+    let unread_secrets = match profile_dir {
+        Some(profile) => {
+            cx.background_executor()
+                .spawn(async move { UnreadSecrets::find(&profile) })
+                .await
+        }
+        None => None,
+    };
+    if let Some(unread) = &unread_secrets {
+        cx.update(|cx| {
+            let strings = &cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings;
+            startup_notices.push(unread.notice(strings));
         });
     }
     if session_restore_issue {
@@ -2033,6 +2152,10 @@ pub async fn start(
                     .is_ok()
             })
         });
+        if shown && let Some(unread) = unread_secrets {
+            // On this thread, as every other change of that file.
+            cx.update(|_| unread.told());
+        }
         if shown && let Some((root, untold)) = untold {
             let written = cx
                 .background_executor()
