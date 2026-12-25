@@ -25,6 +25,7 @@ use super::manifest::{
 use super::signed::{self, Protected};
 use super::{Store, StoreError, drill, fsio, publication, witness};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
@@ -232,6 +233,8 @@ pub struct DocumentDirectory {
     protected: Option<Protected>,
     /// Pairs of `(destination, kept_path)` produced when settling interrupted publishes (ED-24).
     kept_originals: Vec<KeptOriginal>,
+    /// The drafts file this process wrote or read last, by name, and the hash of its bytes.
+    drafts_seen: Option<(String, [u8; 32])>,
 }
 
 fn extension_of(name: &str) -> String {
@@ -268,6 +271,7 @@ impl DocumentDirectory {
             retained: BTreeSet::new(),
             leases: Leases::default(),
             kept_originals: Vec::new(),
+            drafts_seen: None,
         }
     }
 
@@ -476,10 +480,10 @@ impl DocumentDirectory {
         }
         self.leases.retire(keep, Vec::new());
         if let Some(drafts) = &self.manifest.drafts {
-            crate::bounded_json::from_slice::<serde::de::IgnoredAny>(&fs::read(
-                self.dir.join(drafts),
-            )?)
-            .map_err(unreadable_drafts)?;
+            let bytes = fs::read(self.dir.join(drafts))?;
+            crate::bounded_json::from_slice::<serde::de::IgnoredAny>(&bytes)
+                .map_err(unreadable_drafts)?;
+            self.drafts_seen = Some((drafts.clone(), Sha256::digest(&bytes).into()));
         }
         // 3. Settle a publish that was under way.
         self.resolve_pending(false)
@@ -505,6 +509,34 @@ impl DocumentDirectory {
         crate::bounded_json::from_slice(&fs::read(self.dir.join(name))?)
             .map(Some)
             .map_err(unreadable_drafts)
+    }
+
+    /// Whether the next start finds the unsaved work of this directory: the manifest, the working bytes
+    /// and the drafts, all read back from the disk. Another program can restore or remove any of them.
+    pub fn holds_unsaved_work(&self) -> bool {
+        let manifest = &self.manifest;
+        let recorded = fs::read(self.dir.join(MANIFEST_NAME))
+            .ok()
+            .and_then(|bytes| manifest::decode_bytes(&bytes).ok());
+        self.admit().is_ok()
+            && manifest.is_dirty()
+            && !manifest.is_unedited_prepared_open()
+            && recorded.is_some_and(|recorded| {
+                manifest::encode_bytes(&recorded) == manifest::encode_bytes(manifest)
+            })
+            && match (&manifest.current, &manifest.destination) {
+                (Some(current), _) => file_len(&self.dir.join(&current.file))
+                    .is_ok_and(|length| length >= current.length),
+                (None, Some(destination)) => Path::new(destination).is_file(),
+                (None, None) => false,
+            }
+            && manifest.drafts.as_ref().is_none_or(|name| {
+                self.drafts_seen.as_ref().is_some_and(|(seen, hash)| {
+                    seen == name
+                        && fs::read(self.dir.join(name))
+                            .is_ok_and(|bytes| Sha256::digest(&bytes).as_slice() == hash)
+                })
+            })
     }
 
     pub fn state(&self) -> State {
@@ -2054,7 +2086,7 @@ impl DocumentDirectory {
     }
 
     /// Writes the drafts a change leaves as a new file, for the change's manifest to name.
-    fn write_drafts(&self, after: DraftsAfter) -> Result<Option<String>, StoreError> {
+    fn write_drafts(&mut self, after: DraftsAfter) -> Result<Option<String>, StoreError> {
         match after {
             DraftsAfter::Keep => Ok(self.manifest.drafts.clone()),
             DraftsAfter::Clear | DraftsAfter::Replace(Value::Null) => Ok(None),
@@ -2069,6 +2101,7 @@ impl DocumentDirectory {
                     }
                     log::warn!("Unsaved edits were written with a sync error: {error}");
                 }
+                self.drafts_seen = Some((name.clone(), Sha256::digest(&bytes).into()));
                 Ok(Some(name))
             }
         }

@@ -88,10 +88,10 @@ impl Profile {
         found
     }
 
-    /// The next ordinary start: its windows as (name, unsaved, needs a file name, protected).
-    fn start(&self, cx: &mut gpui::TestAppContext) -> Vec<Vec<(String, bool, bool, bool)>> {
+    /// The next ordinary start, before anything has read a document.
+    fn reopen(&self, cx: &mut gpui::TestAppContext) -> (mpsc::Receiver<Job>, impl Sized + use<>) {
         let restore = claim(&self.checkpoints).unwrap();
-        let (writes, _shown, _mapped) = cx.update(|cx| {
+        let (writes, shown, mapped) = cx.update(|cx| {
             let (options, writes) = self.app(cx);
             // Readers the restored tabs join without the engine.
             let shown = restore
@@ -108,6 +108,12 @@ impl Profile {
             (writes, shown, mapped)
         });
         settle(&writes, &self.checkpoints, cx);
+        (writes, (shown, mapped))
+    }
+
+    /// The next ordinary start: its windows as (name, unsaved, needs a file name, protected).
+    fn start(&self, cx: &mut gpui::TestAppContext) -> Vec<Vec<(String, bool, bool, bool)>> {
+        let _open = self.reopen(cx);
         let mut windows = cx.read(|cx| {
             workspaces(cx)
                 .iter()
@@ -425,4 +431,145 @@ fn a_settings_tab_does_not_come_back_as_a_start_tab(
         [[("one.pdf".to_owned(), true, false, false)]]
     );
     std::fs::remove_dir_all(profile.root).unwrap();
+}
+
+/// A partial sync or a restore of the profile changes the store after the last edit was written.
+fn damage(folder: &Path, damage: &str) {
+    let manifest = folder.join(crate::store::manifest::MANIFEST_NAME);
+    let draft = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("drafts-")
+        });
+    let cut = |path: &Path| {
+        let bytes = std::fs::read(path).unwrap();
+        std::fs::write(path, &bytes[..bytes.len() / 2]).unwrap();
+    };
+    match damage {
+        "removed draft" => std::fs::remove_file(draft.unwrap()).unwrap(),
+        "truncated draft" => cut(&draft.unwrap()),
+        "another draft" => std::fs::write(draft.unwrap(), "{}").unwrap(),
+        "removed manifest" => std::fs::remove_file(manifest).unwrap(),
+        "truncated manifest" => cut(&manifest),
+        "unreadable manifest" => std::fs::write(manifest, "not JSON").unwrap(),
+        other => panic!("{other}"),
+    }
+}
+
+const DAMAGES: [&str; 6] = [
+    "removed draft",
+    "truncated draft",
+    "another draft",
+    "removed manifest",
+    "truncated manifest",
+    "unreadable manifest",
+];
+
+fn folder(
+    profile: &Profile,
+    shared: &Entity<SharedDocument>,
+    cx: &gpui::TestAppContext,
+) -> PathBuf {
+    let directory = cx.read(|cx| shared.read(cx).directory()).unwrap();
+    profile.store.root().join(DOCUMENTS_DIR).join(directory)
+}
+
+/// The edit counts as written, but the disk no longer holds it: it is written again, not trusted.
+#[gpui::test]
+fn the_restart_writes_a_draft_again_that_the_disk_lost(cx: &mut gpui::TestAppContext) {
+    for (index, kind) in DAMAGES.into_iter().enumerate() {
+        let profile = Profile::new(&format!("w45-lost-{index}"));
+        let mut before = cx.new_app();
+        let (writes, shared) = before.update(|cx| {
+            let (options, writes) = profile.app(cx);
+            let (shared, seed) = profile.changed("one.pdf", cx);
+            window::open(options, vec![seed], None, cx);
+            (writes, shared)
+        });
+        let first = before.update(preserve);
+        settle(&writes, &profile.checkpoints, &mut before);
+        assert!(futures::executor::block_on(first));
+        damage(&folder(&profile, &shared, &before), kind);
+
+        let ready = ask_restart(&mut before);
+        settle(&writes, &profile.checkpoints, &mut before);
+        assert_eq!(
+            (ready.get(), dialogs(&mut before)),
+            (Some(true), 0),
+            "{kind}"
+        );
+        before.update(finish_update_restart);
+        settle(&writes, &profile.checkpoints, &mut before);
+        assert_eq!(
+            profile.start(&mut cx.new_app()),
+            [[("one.pdf".to_owned(), true, false, false)]],
+            "{kind}"
+        );
+        std::fs::remove_dir_all(&profile.root).unwrap();
+    }
+}
+
+/// Bytes that only the disk held cannot be written again: the window stays and asks.
+#[gpui::test]
+fn the_restart_asks_when_the_lost_work_cannot_be_written_again(cx: &mut gpui::TestAppContext) {
+    let profile = Profile::new("w45-lost-copy");
+    let (writes, shared) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        let (shared, seed) = profile.unnamed("Combined.pdf", cx);
+        window::open(options, vec![seed], None, cx);
+        (writes, shared)
+    });
+    settle(&writes, &profile.checkpoints, cx);
+    let copy = cx.read(|cx| shared.read(cx).view_path());
+    let bytes = std::fs::read(&copy).unwrap();
+    std::fs::write(&copy, &bytes[..bytes.len() / 2]).unwrap();
+
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!((ready.get(), dialogs(cx)), (None, 1));
+    cx.update(cancel_update_restart);
+
+    std::fs::write(&copy, &bytes).unwrap();
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!((ready.get(), dialogs(cx)), (Some(true), 0));
+    std::fs::remove_dir_all(profile.root).unwrap();
+}
+
+/// A document that came back from a crash and was not read yet can only be read back.
+#[gpui::test]
+fn the_restart_reads_back_a_recovered_draft_that_nobody_changed(cx: &mut gpui::TestAppContext) {
+    for (index, kind) in [None].into_iter().chain(DAMAGES.map(Some)).enumerate() {
+        let profile = Profile::new(&format!("w45-recovered-{index}"));
+        let mut before = cx.new_app();
+        let writes = before.update(|cx| {
+            let (options, writes) = profile.app(cx);
+            let seed = profile.changed("one.pdf", cx).1;
+            window::open(options, vec![seed], None, cx);
+            writes
+        });
+        let first = before.update(preserve);
+        settle(&writes, &profile.checkpoints, &mut before);
+        assert!(futures::executor::block_on(first));
+
+        let mut next = cx.new_app();
+        let (writes, _open) = profile.reopen(&mut next);
+        let shared = next.update(|cx| documents(cx).next().unwrap());
+        if let Some(kind) = kind {
+            damage(&folder(&profile, &shared, &next), kind);
+        }
+        let ready = ask_restart(&mut next);
+        settle(&writes, &profile.checkpoints, &mut next);
+        let expected = if kind.is_none() {
+            (Some(true), 0)
+        } else {
+            (None, 1)
+        };
+        assert_eq!((ready.get(), dialogs(&mut next)), expected, "{kind:?}");
+        std::fs::remove_dir_all(&profile.root).unwrap();
+    }
 }

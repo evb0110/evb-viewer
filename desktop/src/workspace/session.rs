@@ -31,7 +31,7 @@ use crate::{
     viewport::{Opened, Options},
 };
 use futures::channel::oneshot;
-use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity, Window, WindowId};
+use gpui::{AnyWindowHandle, App, AsyncApp, Context, Entity, Global, WeakEntity, Window, WindowId};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -477,16 +477,6 @@ pub fn persists(cx: &App) -> bool {
     cx.global::<Session>().writer.is_some()
 }
 
-/// Whether the store's directory says on disk that it holds unsaved work.
-pub(super) fn holds_unsaved_work(directory: &str, cx: &App) -> bool {
-    cx.global::<Session>()
-        .writer
-        .as_ref()
-        .is_some_and(|writer| {
-            checkpoint::holds_unsaved_work(writer.checkpoints.store.root(), directory)
-        })
-}
-
 pub fn register(document: &Entity<SharedDocument>, cx: &mut App) {
     let weak = document.downgrade();
     cx.global_mut::<Session>().documents.push(weak);
@@ -588,7 +578,7 @@ pub fn write_checkpoints(cx: &mut App) {
 /// pending scan preferences, pending settings writes, then each window's checkpoint naming their
 /// directories. True once all of it is on disk.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
-    let preserved = preserve_each(cx);
+    let preserved = preserve_each(SharedDocument::flush_drafts, cx);
     cx.spawn(async move |_| {
         let preserved = preserved.await;
         preserved.workspace && preserved.unwritten.is_empty()
@@ -600,14 +590,20 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
 struct Preserved {
     /// The settings, the scan preferences and every window's checkpoint.
     workspace: bool,
-    /// The documents whose drafts were not written.
+    /// The documents whose drafts were not written, or for a restart not read back.
     unwritten: Vec<Entity<SharedDocument>>,
 }
 
-fn preserve_each(cx: &mut App) -> gpui::Task<Preserved> {
+fn preserve_each(
+    write: fn(
+        &mut SharedDocument,
+        &mut Context<SharedDocument>,
+    ) -> futures::channel::oneshot::Receiver<bool>,
+    cx: &mut App,
+) -> gpui::Task<Preserved> {
     let drafts = documents(cx)
         .map(|document| {
-            let written = document.update(cx, |document, cx| document.flush_drafts(cx));
+            let written = document.update(cx, write);
             (document, written)
         })
         .collect::<Vec<_>>();
@@ -1729,7 +1725,7 @@ fn continue_update_restart(cx: &mut App) {
     let attempt = Rc::new(());
     restarting.attempt = attempt.clone();
     cx.global_mut::<Session>().restarting = Some(restarting);
-    let preserved = preserve_each(cx);
+    let preserved = preserve_each(SharedDocument::prove_drafts, cx);
     cx.spawn(async move |cx| {
         let preserved = preserved.await;
         cx.update(|cx| settle_update_restart(&attempt, preserved, cx));

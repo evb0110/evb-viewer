@@ -2430,19 +2430,55 @@ impl PilotEdit {
     }
 
     /// Bind the snapshot to the directory and its byte revision under the Save lock.
-    /// Drafts only change their own manifest pointer. Project the source authority
-    /// only when this very transaction created a directory from the opened bytes.
     pub(crate) fn store_drafts_with_projection(
         self,
         revision: &str,
         notes: &NoteDrafts,
         permit: &std::sync::Weak<()>,
     ) -> (Result<Option<String>, Error>, Option<DocumentProjection>) {
+        self.on_directory(|edits, slot| edits.store_drafts_locked(slot, revision, notes, permit))
+    }
+
+    /// As `store_drafts_with_projection`, for a restart that asks nothing: the next start must find the
+    /// unsaved work. `stored` says that the store wrote exactly these drafts before. What the disk no
+    /// longer holds is written again, and only what is read back counts.
+    pub(crate) fn prove_drafts_with_projection(
+        self,
+        stored: bool,
+        revision: &str,
+        notes: &NoteDrafts,
+        permit: &std::sync::Weak<()>,
+    ) -> (Result<Option<String>, Error>, Option<DocumentProjection>) {
+        let unsaved = self.dirty() || !notes.is_empty();
+        let held = |slot: &Option<DocumentDirectory>| {
+            slot.as_ref()
+                .is_some_and(DocumentDirectory::holds_unsaved_work)
+        };
+        self.on_directory(|edits, slot| {
+            if !(stored && held(slot)) {
+                edits.store_drafts_locked(slot, revision, notes, permit)?;
+                if unsaved && !held(slot) {
+                    return Err(Error::new(
+                        "drafts-unproven",
+                        "The unsaved work could not be read back",
+                    ));
+                }
+            }
+            Ok(slot.as_ref().map(|it| it.id().to_owned()))
+        })
+    }
+
+    /// Drafts only change their own manifest pointer. Project the source authority
+    /// only when this very transaction created a directory from the opened bytes.
+    fn on_directory(
+        self,
+        change: impl FnOnce(Self, &mut Option<DocumentDirectory>) -> Result<Option<String>, Error>,
+    ) -> (Result<Option<String>, Error>, Option<DocumentProjection>) {
         let document = self.document.clone();
         let source = self.source.clone();
         let mut slot = document.directory.lock().unwrap();
         let created_here = slot.is_none();
-        let result = self.store_drafts_locked(&mut slot, revision, notes, permit);
+        let result = change(self, &mut slot);
         let projection =
             (created_here && slot.is_some()).then(|| document.projection_locked(&source, &slot));
         (result, projection)

@@ -131,6 +131,10 @@ struct Drafts {
     failure: Option<Error>,
     /// What the directory holds: the history generation and the note.
     stored: Option<(u64, NoteDrafts)>,
+    /// The next write must read the unsaved work back, even if `stored` is the latest.
+    prove: bool,
+    /// The last write read `stored` back from the disk.
+    proven: bool,
     /// Shutdown waits for the drafts to reach the directory (W42).
     flushes: Vec<futures::channel::oneshot::Sender<bool>>,
 }
@@ -815,25 +819,27 @@ impl SharedDocument {
         receiver
     }
 
-    /// Whether the next start brings back exactly this unsaved work: the store wrote the latest edits
-    /// and notes, and the directory on disk says that it holds them.
-    pub fn unsaved_work_on_disk(&self, cx: &App) -> bool {
-        let latest = self.edits.as_ref().is_some_and(|edits| {
-            self.drafts
-                .stored
-                .as_ref()
-                .is_some_and(|(generation, notes)| {
-                    *generation == edits.generation() && *notes == self.notes
-                })
-        });
-        self.persist
-            && latest
+    /// As `flush_drafts`, and true only when the unsaved work was read back from the disk.
+    pub fn prove_drafts(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> futures::channel::oneshot::Receiver<bool> {
+        self.drafts.prove = true;
+        self.flush_drafts(cx)
+    }
+
+    /// Whether the next start brings back exactly this unsaved work, as `prove_drafts` found it.
+    pub fn unsaved_work_proven(&self) -> bool {
+        self.drafts.proven
             && !self.drafts.writing
-            && self.drafts.failure.is_none()
-            && self
-                .directory
-                .as_deref()
-                .is_some_and(|directory| session::holds_unsaved_work(directory, cx))
+            && self.edits.as_ref().is_some_and(|edits| {
+                self.drafts
+                    .stored
+                    .as_ref()
+                    .is_some_and(|(generation, notes)| {
+                        *generation == edits.generation() && *notes == self.notes
+                    })
+            })
     }
 
     /// Answers the waiting flushes once no draft write runs or waits for a Save to settle.
@@ -874,7 +880,13 @@ impl SharedDocument {
         };
         // A save writes a frozen revision. Only its settlement knows the
         // working revision the next set of drafts belongs to.
-        if !self.persist || self.saving || self.paging || edits.recovering_drafts() {
+        if !self.persist || self.saving || self.paging {
+            return;
+        }
+        let wanted = (edits.generation(), self.notes.clone());
+        let stored = self.drafts.stored.as_ref() == Some(&wanted);
+        // Until the baseline arrives, the drafts on disk can be read back but not replaced.
+        if edits.recovering_drafts() && !(self.drafts.prove && stored) {
             return;
         }
         // Even a return to the previous text needs a follow-up when an
@@ -883,8 +895,8 @@ impl SharedDocument {
             self.drafts.again = true;
             return;
         }
-        let wanted = (edits.generation(), self.notes.clone());
-        if self.drafts.stored.as_ref() == Some(&wanted) {
+        let prove = std::mem::take(&mut self.drafts.prove);
+        if stored && !prove {
             if self.drafts.failure.take().is_some() {
                 cx.notify();
             }
@@ -896,12 +908,17 @@ impl SharedDocument {
         let notes = self.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
         let writer = permit.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { edits.store_drafts_with_projection(&revision, &notes, &writer) });
+        let task = cx.background_executor().spawn(async move {
+            if prove {
+                edits.prove_drafts_with_projection(stored, &revision, &notes, &writer)
+            } else {
+                edits.store_drafts_with_projection(&revision, &notes, &writer)
+            }
+        });
         cx.spawn(async move |this, cx| {
             let (result, projection) = task.await;
             let _ = this.update(cx, |document, cx| {
+                document.drafts.proven = prove && result.is_ok();
                 document.settle_draft_receipt(permit, wanted, result, projection, cx);
             });
         })
@@ -941,6 +958,7 @@ impl SharedDocument {
                     serde_json::json!({"event": "drafts-refused", "code": error.code}),
                     cx,
                 );
+                self.drafts.stored = None;
                 self.drafts.failure = Some(error);
             }
         }
