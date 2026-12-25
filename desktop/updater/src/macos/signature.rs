@@ -352,6 +352,31 @@ fn designated_requirement(path: &Path) -> Result<String, Error> {
     }
 }
 
+/// The hash of the code directory, which seals this exact bundle.
+pub(super) fn code_hash(path: &Path) -> Option<String> {
+    let args = [
+        OsStr::new("-d"),
+        OsStr::new("--verbose=4"),
+        OsStr::new("--arch"),
+        OsStr::new("arm64"),
+        path.as_os_str(),
+    ];
+    let output = run_tool(CODESIGN, &args, CODESIGN_TIMEOUT).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_code_hash(&output.stderr)
+}
+
+fn parse_code_hash(details: &str) -> Option<String> {
+    details
+        .lines()
+        .find_map(|line| line.strip_prefix("CDHash="))
+        .map(str::trim)
+        .filter(|hash| !hash.is_empty())
+        .map(str::to_owned)
+}
+
 /// Parses the `CodeDirectory … flags=0x10000(runtime)` line of `codesign -dv`.
 fn runtime_flag(details: &str) -> bool {
     let flags = details
@@ -454,6 +479,14 @@ mod tests {
             Some(developer_id("ABCDE12345").as_str())
         );
         assert!(trust.assesses());
+    }
+
+    #[test]
+    fn the_code_hash_is_the_chosen_one_and_never_empty() {
+        let details = "CandidateCDHash sha256=aa11\nCDHash=bb22\nSignature size=9\n";
+        assert_eq!(parse_code_hash(details).as_deref(), Some("bb22"));
+        assert_eq!(parse_code_hash("CandidateCDHash sha256=aa11\n"), None);
+        assert_eq!(parse_code_hash("CDHash=\n"), None);
     }
 
     #[test]

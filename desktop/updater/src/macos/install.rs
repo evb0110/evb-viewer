@@ -14,7 +14,7 @@ use super::bundle::{self, EXTRACTED_DIR};
 use super::handoff::HandoffManifest;
 use super::journal::{Journal, Phase, SWAP_APP};
 use super::process::{processes_inside, run_tool, shipit_install_running};
-use super::signature::{MacVerifier, Trust};
+use super::signature::{MacVerifier, Trust, code_hash};
 use super::swap::{classify, exchange, sync_exchange, write_durable};
 use super::{ACK_FILE, Error, LOCK_FILE, Reason, SCRATCH_DIR};
 use crate::{PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
@@ -135,9 +135,11 @@ impl Outcome {
     }
 }
 
+/// Written by an app that runs from the target. Only this exact bundle counts.
 #[derive(Serialize, Deserialize)]
 struct Ack {
     version: String,
+    code_hash: Option<String>,
 }
 
 fn same_version(left: &str, right: &str) -> bool {
@@ -150,11 +152,14 @@ fn same_version(left: &str, right: &str) -> bool {
     }
 }
 
-fn ack_matches(dir: &Path, version: &str) -> bool {
-    fs::read(dir.join(ACK_FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Ack>(&bytes).ok())
-        .is_some_and(|ack| same_version(&ack.version, version))
+/// The version at `target`, if exactly that bundle has reported its own start.
+fn reported_start(dir: &Path, target: &Path) -> Option<String> {
+    let ack: Ack = serde_json::from_slice(&fs::read(dir.join(ACK_FILE)).ok()?).ok()?;
+    let installed = installed_version(target)?;
+    (same_version(&ack.version, &installed)
+        && ack.code_hash.is_some()
+        && ack.code_hash == code_hash(target))
+    .then_some(installed)
 }
 
 fn wait_until(timeout: Duration, poll: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -536,7 +541,8 @@ impl Session {
             .flatten();
         let started = Instant::now();
         loop {
-            if ack_matches(&self.dir, &self.journal.new_version)
+            if reported_start(&self.dir, &target)
+                .is_some_and(|started| same_version(&started, &self.journal.new_version))
                 || electron
                     .as_mut()
                     .is_some_and(|process| process.has_run_for(timeouts.stays_up))
@@ -705,6 +711,20 @@ fn recover_with(
             .as_deref()
             .is_some_and(|version| same_version(version, wanted))
     };
+    // The installed version itself says that it runs, so the previous one is no
+    // longer needed. It may be another one than this transaction brought.
+    if !matches!(journal.phase, Phase::Verified | Phase::Committed)
+        && !is(&at_target, &journal.old_version)
+        && let Some(started) = reported_start(dir, &journal.target)
+    {
+        journal.new_version = started;
+        return resolve(
+            &mut journal,
+            Phase::Installed,
+            None,
+            "the installed version acknowledged its launch",
+        );
+    }
     match journal.phase {
         Phase::Verified | Phase::Committed => resolve(
             &mut journal,
@@ -726,14 +746,6 @@ fn recover_with(
             )
         }
         _ if is(&at_target, &journal.new_version) => {
-            if ack_matches(dir, &journal.new_version) {
-                return resolve(
-                    &mut journal,
-                    Phase::Installed,
-                    None,
-                    "the new version acknowledged its launch",
-                );
-            }
             if !bundle_idle(&journal.target) {
                 return Ok(Recovery::Pending {
                     phase: journal.phase,
@@ -795,24 +807,11 @@ fn recover_with(
                 "the new version never acknowledged its launch",
             )
         }
-        // Electron or the user has replaced the app since. If that version is
-        // intact, neither the rollback copy nor this transaction matters.
-        _ if at_target.as_deref().is_some_and(|installed| {
-            ReleaseTag::parse_version(installed)
-                .zip(ReleaseTag::parse_version(&journal.new_version))
-                .is_some_and(|(installed, new)| installed > new)
-        }) =>
-        {
-            let verifier = make_verifier(journal.target.clone());
-            let trust = verifier.trust(&policy()?)?;
-            verifier.verify_bundle(&journal.target, trust, &verifier.installed_requirement()?)?;
-            resolve(
-                &mut journal,
-                Phase::Installed,
-                None,
-                "a later version is installed",
-            )
-        }
+        // Electron or the user has replaced the app since. Until that version
+        // starts, the kept bundle is the last one that is known to run.
+        _ if at_target.is_some() => Ok(Recovery::Pending {
+            phase: journal.phase,
+        }),
         _ => Err(Error::new(
             Reason::Invalid,
             "cannot tell which version is installed",
@@ -821,9 +820,9 @@ fn recover_with(
 }
 
 /// Called by the app early at startup, before any window and before the
-/// selector touches the staging directory. If this process is the version
-/// being installed it acknowledges the launch; then any interrupted
-/// transaction is resolved.
+/// selector touches the staging directory. If this process runs from the bundle
+/// that an open transaction replaced, it reports its start; then any
+/// interrupted transaction is resolved.
 pub fn acknowledge_launch(
     dir: &Path,
     own_bundle: &Path,
@@ -837,13 +836,14 @@ pub fn acknowledge_launch(
             journal.phase,
             Phase::Swapping | Phase::Swapped | Phase::Launched
         )
-        && same_version(own_version, &journal.new_version)
+        && !same_version(own_version, &journal.old_version)
         && own_bundle
             .canonicalize()
             .is_ok_and(|own| own == journal.target)
     {
         let ack = serde_json::to_vec(&Ack {
             version: own_version.to_owned(),
+            code_hash: code_hash(own_bundle),
         })
         .map_err(|error| Error::new(Reason::Io, error.to_string()))?;
         write_durable(&dir.join(ACK_FILE), &ack)

@@ -521,16 +521,35 @@ fn a_native_version_after_electron_starts_clean_and_can_update_again() {
             helper: env!("CARGO_BIN_EXE_evb-update-helper"),
         },
     );
-    let main = case.target.join("Contents/MacOS/fixture");
-    let intact = fs::read(&main).unwrap();
-    fs::write(&main, b"damaged").unwrap();
-    assert!(fixture::recover(&case.stage).is_err());
-    case.version(&case.stage.join("swap.app"), OLD);
-    fs::write(&main, intact).unwrap();
-    assert!(matches!(
-        fixture::recover(&case.stage).unwrap(),
-        Recovery::Resolved(Outcome::Installed { .. })
-    ));
+    // It is installed and intact, but only its own start releases the backup:
+    // neither another copy nor another build of the same version counts.
+    let phase = case.phase();
+    let elsewhere = case.target.with_file_name("New copy.app");
+    let ack = case.stage.join("launch-ack.json");
+    for receipt in [
+        None,
+        Some(r#"{"version":"0.1.2","code_hash":"00"}"#),
+        Some(r#"{"version":"0.1.3"}"#),
+        Some(r#"{"version":"0.1.3","code_hash":"00"}"#),
+    ] {
+        if let Some(receipt) = receipt {
+            fs::write(&ack, receipt).unwrap();
+        }
+        for result in [
+            fixture::recover(&case.stage),
+            acknowledge_launch(&case.stage, &elsewhere, later),
+        ] {
+            assert_eq!(result.unwrap(), Recovery::Pending { phase }, "{receipt:?}");
+        }
+        case.version(&case.target, later);
+        case.version(&case.stage.join("swap.app"), OLD);
+    }
+    assert_eq!(
+        acknowledge_launch(&case.stage, &case.target, later).unwrap(),
+        Recovery::Resolved(Outcome::Installed {
+            version: later.to_owned()
+        })
+    );
     case.version(&case.target, later);
     assert!(!case.stage.join("swap.app").exists());
     Updater::discard(&case.stage).unwrap();
