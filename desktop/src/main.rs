@@ -26,6 +26,7 @@
 //! M07: `--pilot-stdio [FILE]` takes the measurement harness's input over
 //! inherited pipes, and `--teardown-check LOG [CYCLES]` opens and closes a
 //! second window beside an idle first one.
+//! `--draw-svg` turns the SVG picture on its input into a PNG on its output (`svg`).
 // A detached terminal can no longer accept diagnostics. Keep the app running.
 macro_rules! stderr_line {
     ($($arg:tt)*) => {{
@@ -77,6 +78,7 @@ mod session;
 mod shell;
 mod stable_import;
 mod store;
+mod svg;
 mod task_manager;
 mod text_layout;
 mod tiles;
@@ -172,6 +174,9 @@ fn main() {
     }
     if first.as_deref() == Some("--print".as_ref()) {
         std::process::exit(print::main(args));
+    }
+    if first.as_deref() == Some("--draw-svg".as_ref()) {
+        std::process::exit(svg::main());
     }
     if first.as_deref() == Some("--inspect-profile".as_ref()) {
         std::process::exit(profile_inspect::main(args));
