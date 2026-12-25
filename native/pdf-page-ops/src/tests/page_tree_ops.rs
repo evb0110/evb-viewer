@@ -2226,19 +2226,53 @@ fn a_repair_tells_whether_pages_may_be_missing() {
     let many = "<< /Type /Pages /Parent 2 0 R /Count 7 /Kids [4 0 R] >>";
     let kidless = "<< /Type /Pages /Parent 2 0 R /Count 1 >>";
     let looped = "<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [4 0 R 9 0 R] >>";
+    // A later revision adds the second page to an older tree that reads as whole.
+    let older = page_tree_pdf(1, &["3 0 R"], &both[..1]);
+    let revised = |tree: &str| {
+        let end = "trailer\n<< /Size 20 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n";
+        [older.as_slice(), tree.as_bytes(), b"xref\n0 0\n", end.as_bytes()].concat()
+    };
+    let newer = format!("2 0 obj\n<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>\nendobj\n4 0 obj\n{WIDE_72}\nendobj\n");
+    let lost_header = newer.replace("obj\n<<", "o\u{0}j\n<<");
+    let lost_end = newer.replace("endobj", "endo\u{0}j");
+    let unreadable = "7 0 obj\n<< /Kids <3 0 R] >>\nendobj\n";
+    let zeros = "\u{0}".repeat(newer.len());
+    let without_index = |pdf: Vec<u8>| {
+        let at = pdf.windows(9).rposition(|w| w == b"startxref").unwrap();
+        [&pdf[..at], b"startxref\n0\n%%EOF\n"].concat()
+    };
+    // The second page is packed in an object stream that says it has `count` members.
+    let packed = |count: usize, tree: &[&str]| {
+        let member = format!("4 0 {WIDE_72}");
+        let stream = format!(
+            "<< /Type /ObjStm /N {count} /First 4 /Length {} >>\nstream\n{member}\nendstream",
+            member.len()
+        );
+        let whole = page_tree_pdf(tree.len(), tree, &[both[0], (5, &stream)]);
+        without_index(whole)
+    };
     let cases = [
+        ("a readable later tree", false, revised(&newer)),
+        ("a later tree without its header", true, revised(&lost_header)),
+        ("a later tree without its end", true, revised(&lost_end)),
+        ("a later object that does not parse", true, revised(unreadable)),
+        ("a later tree read as zeros", true, revised(&zeros)),
+        ("a page outside the tree", true, without_index(page_tree_pdf(1, &["3 0 R"], &both))),
+        ("a packed page", false, packed(1, &["3 0 R", "4 0 R"])),
+        ("a packed object that is not there", true, packed(2, &["3 0 R", "4 0 R"])),
+        ("an object that names a missing one", true, without_index(page_tree_pdf(1, &["3 0 R"], &[(3, &WIDE_71.replace("/Resources", "/Contents 9 0 R /Resources"))]))),
         ("a sound file", false, sound.clone()),
         ("a wrong startxref", false, replaced(&sound, &start, "startxref\n0\n%%EOF\n")),
-        ("no startxref", false, cut("startxref")),
-        ("cut in the index", false, cut("trailer")),
+        ("no startxref", true, cut("startxref")),
+        ("cut in the index", true, cut("trailer")),
         ("cut before the index", true, cut("xref\n0 1")),
         ("cut in an object", true, [cut("xref\n0 1").as_slice(), open].concat()),
-        ("cut in a later revision", true, [sound.as_slice(), open].concat()),
+        ("cut in a later revision", true, [sound.as_slice(), b"2 0 obj\n<< /Type /Pages /Count 3"].concat()),
         ("a page of no type", false, page_tree_pdf(2, &["3 0 R", "4 0 R"], &[both[0], (4, &untyped)])),
         ("a page listed twice", false, page_tree_pdf(3, &["3 0 R", "4 0 R", "3 0 R"], &both)),
-        ("a low count", false, page_tree_pdf(1, &["3 0 R", "4 0 R"], &both)),
-        ("a low inner count", false, page_tree_pdf(2, &["3 0 R", "5 0 R"], &[both[0], both[1], (5, few)])),
-        ("a node inside itself", false, page_tree_pdf(2, &["3 0 R", "9 0 R"], &[both[0], both[1], (9, looped)])),
+        ("a low count", true, page_tree_pdf(1, &["3 0 R", "4 0 R"], &both)),
+        ("a low inner count", true, page_tree_pdf(2, &["3 0 R", "5 0 R"], &[both[0], both[1], (5, few)])),
+        ("a node inside itself", true, page_tree_pdf(2, &["3 0 R", "9 0 R"], &[both[0], both[1], (9, looped)])),
         ("a high count", true, page_tree_pdf(5, &["3 0 R", "4 0 R"], &both)),
         ("a high inner count", true, page_tree_pdf(2, &["3 0 R", "5 0 R"], &[both[0], both[1], (5, many)])),
         ("a missing page", true, page_tree_pdf(2, &["3 0 R", "9 0 R", "4 0 R"], &both)),

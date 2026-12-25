@@ -1,7 +1,7 @@
 //! Reading an input whose cross-reference data or page tree is damaged.
 use super::*;
-use lopdf::LoadOptions;
-use std::collections::HashSet;
+use lopdf::{LoadOptions, ObjectStream};
+use std::collections::{HashMap, HashSet};
 
 const ENDOBJ: &[u8] = b"endobj";
 
@@ -18,6 +18,173 @@ pub(super) fn is_cut_off(bytes: &[u8]) -> bool {
         .map_or(0, |at| at + ENDOBJ.len());
     let tail = &bytes[end..];
     contains(tail, b" obj") || !(contains(tail, b"xref") || contains(tail, b"trailer"))
+}
+
+/// The last definition of every object number in `bytes`, by its offset from
+/// the PDF header, if all of the file is accounted for: from the header to a
+/// final `%%EOF` there is nothing but whole objects, cross-reference sections
+/// and comments. `None` leaves open what the rest was. Stream data that looks
+/// like an object does so too, which only costs the reader a new file name.
+fn whole_objects(bytes: &[u8]) -> Option<HashMap<u32, (usize, u16)>> {
+    let file = &bytes[bytes.windows(5).position(|w| w == b"%PDF-")?..];
+    let find = |from: usize, word: &[u8]| {
+        let at = file[from..].windows(word.len()).position(|w| w == word)?;
+        Some(from + at)
+    };
+    let mut objects = HashMap::new();
+    let mut at = 0;
+    let mut ended = false;
+    loop {
+        // A run of zeros is white space to a reader, and what a lost block reads as.
+        at += file[at..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_whitespace())
+            .count();
+        let rest = &file[at..];
+        if rest.is_empty() {
+            return ended.then_some(objects);
+        }
+        ended = rest.starts_with(b"%%EOF");
+        if rest[0] == b'%' {
+            at += rest
+                .iter()
+                .take_while(|byte| !matches!(byte, b'\r' | b'\n'))
+                .count();
+        } else if rest.starts_with(b"xref") || rest.starts_with(b"trailer") {
+            let end = find(at, b"startxref")?;
+            if has_object_header(&file[at..end]) {
+                return None;
+            }
+            at = end;
+        } else if let Some(number) = rest.strip_prefix(b"startxref") {
+            let number = number.trim_ascii_start();
+            at = file.len() - number.len();
+            at += number
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
+        } else {
+            let ((number, generation), body) = object_header(rest)?;
+            let end = find(at + body, ENDOBJ)?;
+            // Two headers in one object: the end of the first is lost.
+            if has_object_header(&file[at + body..end]) {
+                return None;
+            }
+            objects.insert(number, (at, generation));
+            at = end + ENDOBJ.len();
+        }
+    }
+}
+
+/// The id in the object header that starts `bytes`, and where its body starts.
+fn object_header(bytes: &[u8]) -> Option<(ObjectId, usize)> {
+    let number = |bytes: &[u8]| {
+        let digits = bytes
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        let blanks = bytes[digits..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_whitespace())
+            .count();
+        let number = std::str::from_utf8(&bytes[..digits])
+            .ok()?
+            .parse::<u32>()
+            .ok()?;
+        (blanks > 0).then_some((number, digits + blanks))
+    };
+    let (object, first) = number(bytes)?;
+    let (generation, second) = number(&bytes[first..])?;
+    let body = first + second;
+    bytes[body..]
+        .starts_with(b"obj")
+        .then_some(((object, u16::try_from(generation).ok()?), body + 3))
+}
+
+fn has_object_header(bytes: &[u8]) -> bool {
+    bytes.windows(4).enumerate().any(|(at, word)| {
+        word[0].is_ascii_whitespace()
+            && &word[1..] == b"obj"
+            && bytes[..at]
+                .trim_ascii_end()
+                .last()
+                .is_some_and(u8::is_ascii_digit)
+    })
+}
+
+/// Whether nothing of a file that a repair read is lost: every object in
+/// `bytes` was read, in its last version; no object names one that is not
+/// there; and the one page tree has every page object. What the repair cannot
+/// account for may be a page.
+pub(super) fn is_all_there(bytes: &[u8], doc: &Document, pages: &[ObjectId]) -> bool {
+    let Some(objects) = whole_objects(bytes) else {
+        return false;
+    };
+    let every_object_read = objects.iter().all(|(&number, &(at, generation))| {
+        doc.objects.contains_key(&(number, generation))
+            && matches!(
+                doc.reference_table.get(number),
+                Some(&XrefEntry::Normal { offset, generation: read })
+                    if offset as usize == at && read == generation
+            )
+    });
+    let mut packed = HashSet::new();
+    every_object_read
+        && doc.objects.values().all(|object| {
+            packed_objects_read(doc, object, &objects, &mut packed)
+                && names_only_present(doc, object)
+        })
+        && has_every_page(doc, pages)
+}
+
+/// Whether the members of an object stream were all read. One that is also
+/// defined elsewhere may have been read in an older version.
+fn packed_objects_read(
+    doc: &Document,
+    object: &Object,
+    objects: &HashMap<u32, (usize, u16)>,
+    packed: &mut HashSet<ObjectId>,
+) -> bool {
+    let Object::Stream(stream) = object else {
+        return true;
+    };
+    if !stream.dict.has_type(b"ObjStm") {
+        return true;
+    }
+    let count = stream.dict.get_deref(b"N", doc).and_then(Object::as_i64);
+    let members = ObjectStream::new_with_limit(stream, Some(MAX_DECOMPRESSED_PDF_STREAM_BYTES));
+    let (Ok(count), Ok(members)) = (count, members) else {
+        return false;
+    };
+    usize::try_from(count) == Ok(members.objects.len())
+        && members.objects.keys().all(|id| {
+            doc.objects.contains_key(id) && !objects.contains_key(&id.0) && packed.insert(*id)
+        })
+}
+
+fn names_only_present(doc: &Document, object: &Object) -> bool {
+    let entries = |dict: &Dictionary| dict.iter().all(|(_, value)| names_only_present(doc, value));
+    match object {
+        Object::Reference(id) => doc.objects.contains_key(id),
+        Object::Array(items) => items.iter().all(|item| names_only_present(doc, item)),
+        Object::Dictionary(dict) => entries(dict),
+        Object::Stream(stream) => entries(&stream.dict),
+        _ => true,
+    }
+}
+
+/// A page outside the tree, or a second catalog, tells of another version of
+/// the document than the one that was read.
+fn has_every_page(doc: &Document, pages: &[ObjectId]) -> bool {
+    let pages: HashSet<_> = pages.iter().collect();
+    let mut catalogs = 0;
+    doc.objects.iter().all(|(id, object)| {
+        let Object::Dictionary(dict) = object else {
+            return true;
+        };
+        catalogs += usize::from(dict.has_type(b"Catalog"));
+        catalogs <= 1 && (!dict.has_type(b"Page") || pages.contains(id))
+    })
 }
 
 /// `bytes` with the unusable terminal pointer hidden. The normal reader still
@@ -72,7 +239,8 @@ pub(super) fn load_with_any_page_tree(bytes: &[u8]) -> Result<Document> {
 /// Makes the page tree name exactly the pages that are in the file: a kid that
 /// is not there or leads back to its own parent is left out, one listed twice is
 /// there twice, and `/Count`, `/Type` and `/Parent` follow the kids. Returns
-/// whether the tree named a page that is not in the file.
+/// whether the tree was in doubt about its pages: a kid was left out, or a
+/// `/Count` is not the number of pages found.
 pub(super) fn mend_page_tree(doc: &mut Document) -> Result<bool> {
     let root = doc.catalog()?.get(b"Pages")?.as_reference()?;
     let mut mending = Mending {
@@ -139,8 +307,7 @@ impl Mending<'_> {
                 let kid = match kid {
                     Object::Reference(kid) if !parents.contains(&kid) => kid,
                     Object::Dictionary(_) => self.doc.add_object(kid),
-                    // A way back to a parent names no page of its own.
-                    Object::Reference(_) => continue,
+                    // Also a way back to a parent, which stands where a page was named.
                     _ => {
                         self.missing = true;
                         continue;
@@ -154,7 +321,7 @@ impl Mending<'_> {
             }
             parents.pop();
             let declared = dict.get_deref(b"Count", self.doc).and_then(Object::as_i64);
-            self.missing |= declared.is_ok_and(|declared| declared > count);
+            self.missing |= !declared.is_ok_and(|declared| declared == count);
             dict.set("Type", "Pages");
             dict.set("Kids", found);
             dict.set("Count", count);

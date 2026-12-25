@@ -840,28 +840,32 @@ fn load(bytes: &[u8], warnings: &mut Vec<String>) -> Result<(Document, Vec<Objec
 
 /// `load` for the copy that an unreadable document opens as: here, and only
 /// here, a damaged page tree is mended. `pages_missing`: pages of the document
-/// may not be among those that are left.
+/// may not be among those that are left. A file whose own index and page tree
+/// agree has them all. One that was rebuilt or mended may lack some unless all
+/// of it is accounted for.
 fn load_for_repair(
     bytes: &[u8],
     warnings: &mut Vec<String>,
     pages_missing: &mut bool,
 ) -> Result<(Document, Vec<ObjectId>)> {
-    *pages_missing = recovery::is_cut_off(bytes);
     let mut found = Vec::new();
-    match load(bytes, &mut found) {
-        Ok(loaded) => {
-            warnings.append(&mut found);
-            Ok(loaded)
-        }
+    let (doc, pages) = match load(bytes, &mut found) {
+        Ok(loaded) => loaded,
         Err(error) if is_page_tree_error(error.as_ref()) => {
-            let mut doc = load_document(bytes, warnings, recovery::load_with_any_page_tree)?;
-            *pages_missing |= recovery::mend_page_tree(&mut doc)?;
-            warnings.push("PDF page tree is damaged, kept the pages that are in the file".into());
+            found.clear();
+            let mut doc = load_document(bytes, &mut found, recovery::load_with_any_page_tree)?;
+            *pages_missing = recovery::mend_page_tree(&mut doc)?;
+            found.push("PDF page tree is damaged, kept the pages that are in the file".into());
             let pages = page_ids(&doc)?;
-            Ok((doc, pages))
+            (doc, pages)
         }
-        Err(error) => Err(error),
-    }
+        Err(error) => return Err(error),
+    };
+    // Every step of a repair leaves a warning.
+    *pages_missing |= recovery::is_cut_off(bytes)
+        || (!found.is_empty() && !recovery::is_all_there(bytes, &doc, &pages));
+    warnings.append(&mut found);
+    Ok((doc, pages))
 }
 
 /// The code of `page_tree_damaged`, which no other refusal of a load has.
