@@ -418,7 +418,7 @@ impl DocumentDirectory {
             if file_len(&path)? > named {
                 let file = open_rw(&path)?;
                 file.set_len(named)?;
-                file.sync_all()?;
+                fsio::sync_file(&file)?;
             }
         }
         // 2. Delete what the manifest does not name, including drafts and temporary files of unfinished commits.
@@ -588,7 +588,7 @@ impl DocumentDirectory {
                 file.seek(SeekFrom::Start(extended.length))?;
                 file.write_all(bytes)?;
                 drill::point("s2-appended")?;
-                file.sync_all()?;
+                fsio::sync_file(&file)?;
                 Revision {
                     text_identity: Some(text_identity),
                     ocr_applied: extended.ocr_applied,
@@ -598,7 +598,7 @@ impl DocumentDirectory {
             (Change::Extend { ocr_applied }, Some(extended)) => {
                 let path = self.dir.join(&extended.file);
                 let file = open_rw(&path)?;
-                file.sync_all()?;
+                fsio::sync_file(&file)?;
                 Revision {
                     text_identity: Some(text_identity),
                     ocr_applied: ocr_applied || extended.ocr_applied,
@@ -1871,7 +1871,7 @@ impl DocumentDirectory {
             if file.metadata()?.len() > length {
                 file.set_len(length)?;
             }
-            file.sync_all()?;
+            fsio::sync_file(&file)?;
             fsio::sync_dir(&self.dir)
         })();
         if let Err(error) = copied {
@@ -2027,11 +2027,11 @@ impl DocumentDirectory {
                 Source::Move(file) => move_into_store(file, &path)?,
                 Source::Path(file) => {
                     fsio::copy_new_working(file, &path)?;
-                    open_rw(&path)?.sync_all()?;
+                    fsio::sync_file(&open_rw(&path)?)?;
                 }
                 Source::Clone(file) => {
                     fsio::clone_new_working(file, &path)?;
-                    open_rw(&path)?.sync_all()?;
+                    fsio::sync_file(&open_rw(&path)?)?;
                 }
                 Source::Bytes(bytes) => {
                     let mut file = OpenOptions::new()
@@ -2039,7 +2039,7 @@ impl DocumentDirectory {
                         .create_new(true)
                         .open(&path)?;
                     file.write_all(bytes)?;
-                    file.sync_all()?;
+                    fsio::sync_file(&file)?;
                     if with_witness {
                         let mut hasher = witness::ContentHasher::default();
                         hasher.update(bytes);
@@ -2053,7 +2053,7 @@ impl DocumentDirectory {
                         .create_new(true)
                         .open(&path)?;
                     write(&mut file)?;
-                    file.sync_all()?;
+                    fsio::sync_file(&file)?;
                 }
             }
             fsio::sync_dir(&self.dir)?;
@@ -2104,7 +2104,7 @@ fn move_into_store(file: &Path, target: &Path) -> io::Result<()> {
         fsio::copy_new_working(file, target)?;
     }
     fsio::remove(file)?;
-    open_rw(target)?.sync_all()?;
+    fsio::sync_file(&open_rw(target)?)?;
     fsio::sync_parent(target);
     Ok(())
 }

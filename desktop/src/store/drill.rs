@@ -91,6 +91,22 @@ pub mod testing {
         HOOKS.with(|hooks| hooks.borrow_mut().insert(name.into(), Box::new(hook)));
     }
 
+    /// What a share answers that knows no full sync, and a disk that cannot write.
+    #[cfg(unix)]
+    pub const ENOTSUP: i32 = if cfg!(target_vendor = "apple") {
+        45
+    } else {
+        95
+    };
+    #[cfg(unix)]
+    pub const EIO: i32 = 5;
+
+    /// Every full sync of this thread answers `code`.
+    #[cfg(unix)]
+    pub fn full_sync_answers(code: i32) {
+        on("full-sync", move || Err(io::Error::from_raw_os_error(code)));
+    }
+
     pub fn clear() {
         HOOKS.with(|hooks| hooks.borrow_mut().clear());
         SEEN.with(|seen| seen.borrow_mut().clear());

@@ -12,6 +12,7 @@
 #[cfg(all(feature = "fixture", not(debug_assertions)))]
 compile_error!("the `fixture` feature trusts a test CA and must never reach an optimized build");
 
+mod durable;
 pub mod health;
 mod identity;
 #[cfg(target_os = "macos")]
@@ -24,6 +25,7 @@ pub mod windows;
 use std::fmt;
 use std::path::Path;
 
+pub use durable::{sync_file, sync_file_with};
 pub use identity::Identity;
 pub use selector::{
     Candidate, CheckRequest, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
