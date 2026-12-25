@@ -37,6 +37,7 @@ macro_rules! stderr_line {
 mod app_log;
 mod application;
 mod assistant;
+mod bounded_command;
 mod bounded_json;
 mod crash_report;
 mod default_app;
