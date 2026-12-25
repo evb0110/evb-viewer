@@ -1771,7 +1771,18 @@ fn render_status_section(
                         )
                         .child(row_title(status.headline, layout).font_weight(FontWeight::NORMAL)),
                 )
-                .children(status.message.map(|message| hint(message, layout)))
+                .children(status.message.map(|message| {
+                    hint(message.clone(), layout)
+                        .id("settings-provider-status-message")
+                        .role(
+                            if matches!(status.tone, ProviderTone::Warning | ProviderTone::Error) {
+                                Role::Alert
+                            } else {
+                                Role::Status
+                            },
+                        )
+                        .aria_label(message)
+                }))
                 .when(!resolved.is_empty(), |d| {
                     d.child(hint(resolved.join(" · "), layout).font_family(mono_font(cx)))
                 })

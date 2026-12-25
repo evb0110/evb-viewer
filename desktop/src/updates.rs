@@ -150,6 +150,12 @@ impl Engine {
 #[derive(Clone)]
 pub struct PreservationTicket(Weak<()>);
 
+impl PreservationTicket {
+    pub(crate) fn live(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+}
+
 pub enum InstallStep {
     Stale,
     Held,

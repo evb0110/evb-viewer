@@ -890,6 +890,13 @@ impl Viewer {
                         // Only a caret or text that moved chooses this paragraph. Locking and
                         // unlocking all of them, or a blinking caret, chooses none.
                         let now = (field.read(cx).caret(), field.read(cx).text().to_owned());
+                        if field.read(cx).is_composing() {
+                            if viewer.review.active != Some(index) {
+                                viewer.review.active = Some(index);
+                                cx.notify();
+                            }
+                            return;
+                        }
                         if previous == now {
                             return;
                         }
