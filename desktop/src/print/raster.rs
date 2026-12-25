@@ -6,7 +6,7 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{fs::File, io::Read};
+use std::{fs::File, io::Read, ops::Range};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,10 +78,13 @@ pub(super) fn place(page: &PageSize, paper: &Paper) -> Place {
     }
 }
 
-/// The resolution to draw pages at: the printer's own. Below 300 dpi small text is soft, and above
-/// 600 dpi paper shows no more, while the bitmap sent to the printer grows with the square.
+/// Below this small text is soft on paper.
+pub(super) const LEAST_DPI: u32 = 300;
+
+/// The resolution to draw pages at: the printer's own. Above 600 dpi paper shows no more, while the
+/// bitmap sent to the printer grows with the square.
 pub(super) fn resolution(paper: &Paper) -> u32 {
-    paper.dpi.0.max(paper.dpi.1).clamp(300., 600.) as u32
+    paper.dpi.0.max(paper.dpi.1).clamp(LEAST_DPI.into(), 600.) as u32
 }
 
 /// A page as Windows takes it: rows from the top, each filled up to four bytes, either one grey
@@ -139,27 +142,71 @@ pub(super) fn bitmap(png: &[u8], turned: bool) -> Result<Bitmap, Error> {
     })
 }
 
-/// The rows of one strip. A driver takes a page in strips more easily than at once.
-const STRIP: usize = 256;
+/// The rows of one strip, about a tenth of an inch at 600 dpi: the gaps between lines of text and
+/// the margins are most of a page.
+const STRIP: usize = 64;
+
+/// What one page may take in the print queue at more than the least resolution. Text on white paper
+/// stays below it at 600 dpi on A4; a coloured or tinted sheet would take 35 to 104 MB.
+pub(super) const QUEUE: usize = 24 << 20;
+
+/// A part of the page with something on it, in its pixels.
+#[derive(Debug, PartialEq)]
+pub(super) struct Area {
+    pub(super) rows: Range<usize>,
+    pub(super) columns: Range<usize>,
+}
 
 impl Bitmap {
-    /// The strips with something on them. The paper is white already, so white ones stay out of
-    /// the print queue.
-    pub(super) fn strips(&self) -> impl Iterator<Item = (std::ops::Range<usize>, &[u8])> {
-        let line = self.width as usize * if self.grey { 1 } else { 3 };
+    fn depth(&self) -> usize {
+        if self.grey { 1 } else { 3 }
+    }
+
+    /// The strips with something on them, without their white sides. The paper is white already, so
+    /// the rest stays out of the print queue.
+    pub(super) fn areas(&self) -> Vec<Area> {
+        let depth = self.depth();
+        let line = self.width as usize * depth;
         let stride = line.next_multiple_of(4);
-        self.rows
-            .chunks(stride * STRIP)
-            .enumerate()
-            .filter(move |(_, strip)| {
-                strip
-                    .chunks_exact(stride)
-                    .any(|row| row[..line].iter().any(|&level| level != 255))
-            })
-            .map(move |(index, strip)| {
+        let mut areas = Vec::new();
+        for (index, strip) in self.rows.chunks(stride * STRIP).enumerate() {
+            let (mut left, mut right) = (line, 0);
+            for row in strip.chunks_exact(stride).map(|row| &row[..line]) {
+                if let Some(first) = row.iter().position(|&level| level != 255) {
+                    let last = row.iter().rposition(|&level| level != 255);
+                    left = left.min(first);
+                    right = right.max(last.unwrap_or(first) + 1);
+                }
+            }
+            if left < right {
                 let first = index * STRIP;
-                (first..first + strip.len() / stride, strip)
-            })
+                areas.push(Area {
+                    rows: first..first + strip.len() / stride,
+                    columns: left / depth..right.div_ceil(depth),
+                });
+            }
+        }
+        areas
+    }
+
+    /// The bytes of one area, each row filled up to four bytes.
+    pub(super) fn cut(&self, area: &Area) -> Vec<u8> {
+        let depth = self.depth();
+        let stride = (self.width as usize * depth).next_multiple_of(4);
+        let line = area.columns.len() * depth;
+        let wide = line.next_multiple_of(4);
+        let mut bytes = vec![0; wide * area.rows.len()];
+        for (row, to) in area.rows.clone().zip(bytes.chunks_exact_mut(wide)) {
+            let from = row * stride + area.columns.start * depth;
+            to[..line].copy_from_slice(&self.rows[from..from + line]);
+        }
+        bytes
+    }
+
+    /// What the areas take in the print queue.
+    pub(super) fn queued(&self, areas: &[Area]) -> usize {
+        let line = |area: &Area| (area.columns.len() * self.depth()).next_multiple_of(4);
+        areas.iter().map(|area| line(area) * area.rows.len()).sum()
     }
 }
 
@@ -170,51 +217,58 @@ pub(super) fn check(stop: &Stop) -> Result<(), Error> {
     Ok(())
 }
 
+/// Draws one sheet after the other. `page` answers whether it took the sheet; one that would fill
+/// the print queue is drawn again at the least resolution.
 pub(super) fn draw(
     sheets: u32,
     dpi: u32,
     stop: &Stop,
     mut run: impl FnMut(&Scratch, Value) -> Result<Outcome, Error>,
-    mut page: impl FnMut(&[u8], &PageSize) -> Result<(), Error>,
+    mut page: impl FnMut(&[u8], &PageSize, u32) -> Result<bool, Error>,
 ) -> Result<(), Error> {
     check(stop)?;
     for number in 1..=sheets {
-        // Each engine job owns its own output and checkpoints. Drop both
-        // before starting the next sheet, leaving the prepared PDF alone.
-        let scratch = Scratch::create()?;
-        let outcome = run(
-            &scratch,
-            json!({
-                "kind": "image-export",
-                "options": {
-                    "source": "pdf", "format": "png", "desktop": true,
-                    "print": true, "printDpi": dpi, "pageNumbers": [number],
-                },
-            }),
-        )?;
-        check(stop)?;
-        let stream = outcome
-            .output
-            .ok_or_else(|| Error::new("protocol", "the print raster has no output"))?;
-        let Raster {
-            files: [part],
-            page_sizes: [size],
-        } = serde_json::from_value(outcome.report)
-            .map_err(|error| Error::new("protocol", error))?;
-        let mut file = File::open(stream)?;
-        if part.offset != 0
-            || part.length == 0
-            || part.length != file.metadata()?.len()
-            || ![size.width_pts, size.height_pts]
-                .iter()
-                .all(|v| v.is_finite() && *v > 0.)
-        {
-            return Err(Error::new("protocol", "print raster report disagrees"));
+        for dpi in [dpi, LEAST_DPI] {
+            // Each engine job owns its own output and checkpoints. Drop both
+            // before starting the next sheet, leaving the prepared PDF alone.
+            let scratch = Scratch::create()?;
+            let outcome = run(
+                &scratch,
+                json!({
+                    "kind": "image-export",
+                    "options": {
+                        "source": "pdf", "format": "png", "desktop": true,
+                        "print": true, "printDpi": dpi, "pageNumbers": [number],
+                    },
+                }),
+            )?;
+            check(stop)?;
+            let stream = outcome
+                .output
+                .ok_or_else(|| Error::new("protocol", "the print raster has no output"))?;
+            let Raster {
+                files: [part],
+                page_sizes: [size],
+            } = serde_json::from_value(outcome.report)
+                .map_err(|error| Error::new("protocol", error))?;
+            let mut file = File::open(stream)?;
+            if part.offset != 0
+                || part.length == 0
+                || part.length != file.metadata()?.len()
+                || ![size.width_pts, size.height_pts]
+                    .iter()
+                    .all(|v| v.is_finite() && *v > 0.)
+            {
+                return Err(Error::new("protocol", "print raster report disagrees"));
+            }
+            let mut png = vec![0; part.length as usize];
+            file.read_exact(&mut png)?;
+            let taken = page(&png, &size, dpi)?;
+            check(stop)?;
+            if taken {
+                break;
+            }
         }
-        let mut png = vec![0; part.length as usize];
-        file.read_exact(&mut png)?;
-        page(&png, &size)?;
-        check(stop)?;
     }
     Ok(())
 }
@@ -336,35 +390,103 @@ mod tests {
     }
 
     #[test]
-    fn white_strips_stay_out_of_the_print_queue() {
+    fn white_paper_stays_out_of_the_print_queue() {
         let strip = STRIP as u32;
-        let mut page = image::RgbImage::from_pixel(5, strip * 3 + 7, image::Rgb([255; 3]));
-        assert_eq!(bitmap(&encoded(&page), false).unwrap().strips().count(), 0);
+        let mut page = image::RgbImage::from_pixel(9, strip * 3 + 7, image::Rgb([255; 3]));
+        assert!(bitmap(&encoded(&page), false).unwrap().areas().is_empty());
         page.put_pixel(4, strip, image::Rgb([0; 3]));
+        page.put_pixel(6, strip + 1, image::Rgb([5; 3]));
         page.put_pixel(0, strip * 3 + 6, image::Rgb([9, 0, 0]));
         let page = bitmap(&encoded(&page), false).unwrap();
-        let strips: Vec<_> = page
-            .strips()
-            .map(|(rows, bytes)| (rows, bytes.len()))
-            .collect();
-        // Five pixels of three bytes, filled up to sixteen.
+        let areas = page.areas();
         assert_eq!(
-            strips,
+            areas,
             [
-                (STRIP..STRIP * 2, STRIP * 16),
-                (STRIP * 3..STRIP * 3 + 7, 7 * 16)
+                Area {
+                    rows: STRIP..STRIP * 2,
+                    columns: 4..7
+                },
+                Area {
+                    rows: STRIP * 3..STRIP * 3 + 7,
+                    columns: 0..1
+                },
             ]
         );
+        // Three pixels of three bytes, filled up to twelve; then one, filled up to four.
+        assert_eq!(page.queued(&areas), STRIP * 12 + 7 * 4);
+        let bytes = page.cut(&areas[0]);
+        assert_eq!(bytes.len(), STRIP * 12);
+        assert_eq!(
+            bytes[..12],
+            [0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0]
+        );
+        assert_eq!(bytes[12..24][6..9], [5, 5, 5]);
+        assert_eq!(page.cut(&areas[1])[24..], [0, 0, 9, 0]);
+    }
+
+    /// A printed page of 45 lines on A4 at 600 dpi goes to the printer sharp; one with a tinted
+    /// background does not, and at 300 dpi even a sheet full of colour is a quarter of before.
+    #[test]
+    fn only_a_page_that_would_fill_the_queue_loses_resolution() {
+        let page = |dpi: u32, paper: u8, colour: bool| {
+            let (width, height) = (dpi * 827 / 100, dpi * 1169 / 100);
+            let line = dpi / 6;
+            let rows = (0..width * height).flat_map(|at| {
+                let (x, y) = (at % width, at / width);
+                let text = (dpi..width - dpi).contains(&x)
+                    && (dpi..height - dpi).contains(&y)
+                    && y % line < line * 6 / 10;
+                let level = if text { 0 } else { paper };
+                std::iter::repeat_n(level, if colour { 3 } else { 1 })
+            });
+            let stride = (width as usize * if colour { 3 } else { 1 }).next_multiple_of(4);
+            let mut padded = Vec::with_capacity(stride * height as usize);
+            for level in rows {
+                padded.push(level);
+                if padded.len() % stride == width as usize * if colour { 3 } else { 1 } {
+                    padded.resize(padded.len().next_multiple_of(stride), 0);
+                }
+            }
+            let page = Bitmap {
+                width,
+                height,
+                grey: !colour,
+                rows: padded,
+            };
+            page.queued(&page.areas())
+        };
+        assert!(page(600, 255, false) < QUEUE, "text on white paper");
+        assert!(page(600, 240, false) > QUEUE, "a tinted scan");
+        assert!(page(600, 255, true) > QUEUE, "coloured");
+        assert!(page(300, 240, false) < 9 << 20);
+        assert!(page(300, 240, true) < 27 << 20);
+    }
+
+    #[test]
+    fn a_sheet_that_is_not_taken_is_drawn_again_at_the_least_resolution() {
+        let mut seen = Vec::new();
+        let run = |scratch: &Scratch, job: Value| sheet_at(None, scratch, job);
+        draw(3, 600, &Stop::default(), run, |png, _, dpi| {
+            let number = u32::from_be_bytes(png.try_into().unwrap());
+            seen.push((number, dpi));
+            Ok(number != 2 || dpi == LEAST_DPI)
+        })
+        .unwrap();
+        assert_eq!(seen, [(1, 600), (2, 600), (2, LEAST_DPI), (3, 600)]);
     }
 
     // Echo the requested sheet number as its content marker. A whole-book
     // request would exceed the engine's print budget on both fixtures.
     fn sheet(scratch: &Scratch, job: Value) -> Result<Outcome, Error> {
+        sheet_at(Some(600), scratch, job)
+    }
+
+    fn sheet_at(dpi: Option<u32>, scratch: &Scratch, job: Value) -> Result<Outcome, Error> {
         assert_eq!(job["kind"], "image-export");
         let options = &job["options"];
         assert_eq!(options["print"], true);
         assert_eq!(options["format"], "png");
-        assert_eq!(options["printDpi"], 600);
+        assert!(dpi.is_none_or(|dpi| options["printDpi"] == dpi));
         let [number]: [u32; 1] = serde_json::from_value(options["pageNumbers"].clone())
             .map_err(|_| Error::new("too-large", "expected one sheet"))?;
         let path = scratch.path().join("output");
@@ -382,10 +504,10 @@ mod tests {
     fn long_books_print_in_sheet_order() {
         for count in [21, 150] {
             let mut pages = Vec::new();
-            draw(count, 600, &Stop::default(), sheet, |png, size| {
+            draw(count, 600, &Stop::default(), sheet, |png, size, _| {
                 assert_eq!((size.width_pts, size.height_pts), (595.28, 841.89));
                 pages.push(u32::from_be_bytes(png.try_into().unwrap()));
-                Ok(())
+                Ok(true)
             })
             .unwrap();
             assert_eq!(pages, (1..=count).collect::<Vec<_>>());
@@ -405,9 +527,9 @@ mod tests {
                 }
                 sheet(scratch, job)
             },
-            |_, _| {
+            |_, _, _| {
                 drawn += 1;
-                Ok(())
+                Ok(true)
             },
         );
         assert_eq!(result.unwrap_err().message, "oversized sheet");
@@ -426,9 +548,9 @@ mod tests {
                 rendered += 1;
                 sheet(scratch, job)
             },
-            |_, _| {
+            |_, _, _| {
                 stop.stop();
-                Ok(())
+                Ok(true)
             },
         );
         assert_eq!(result.unwrap_err().code, "cancelled");
@@ -456,7 +578,7 @@ mod tests {
                     output.report[key] = value.clone();
                     Ok(output)
                 },
-                |_, _| panic!("drew a malformed sheet"),
+                |_, _, _| panic!("drew a malformed sheet"),
             );
             assert_eq!(result.unwrap_err().code, "protocol");
         }
