@@ -3957,3 +3957,59 @@ fn line_marks_paint_the_same_line_across_words_and_spaces() {
         );
     }
 }
+
+#[test]
+fn copies_of_a_shape_with_one_key_each_keep_their_own_edit() {
+    // The pages are visited in no fixed order, so every case runs often enough to meet both.
+    for copy_is_edited in [true, false].repeat(16) {
+        let (mut document, original_page) = create_test_document();
+        let copied_page =
+            document.add_object(document.get_dictionary(original_page).unwrap().clone());
+        let pages = document
+            .get_dictionary(original_page)
+            .unwrap()
+            .get(b"Parent")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let tree = document.get_dictionary_mut(pages).unwrap();
+        tree.set("Kids", vec![original_page.into(), copied_page.into()]);
+        tree.set("Count", 2);
+        let [original, copy] = [original_page, copied_page].map(|page| {
+            let mut dict = shape_with_stale_appearance("Square");
+            dict.set("P", page);
+            write_managed_shape_stable_key(&mut dict, Some("evb-shape:copied"));
+            let id = document.add_object(dict);
+            document
+                .get_dictionary_mut(page)
+                .unwrap()
+                .set("Annots", vec![id.into()]);
+            id
+        });
+        let copy_before = document.get_dictionary(copy).unwrap().clone();
+
+        let mut first = rectangle_shape("evb-shape:copied", "#112233");
+        first.annotation_id = Some(format_pdf_object_ref(original));
+        let mut second = rectangle_shape("evb-shape:other", "#445566");
+        second.page_index = 1;
+        second.x = 0.5;
+        second.annotation_id = copy_is_edited.then(|| format_pdf_object_ref(copy));
+        let edit = ShapesMutation {
+            total_pages: 2,
+            rewrite_shape_state: true,
+            shapes: vec![first, second],
+            deleted_annotation_ids: Vec::new(),
+            deleted_stable_keys: Vec::new(),
+        };
+        apply_shape_annotations(&mut document, &edit, "D:20260831130000Z", &mut None).unwrap();
+
+        validate_shapes_document_postconditions(&document, &edit).unwrap();
+        let on_copied_page = get_page_annots(&document, copied_page).unwrap();
+        if copy_is_edited {
+            assert_eq!(on_copied_page, vec![Object::Reference(copy)]);
+        } else {
+            assert_eq!(on_copied_page.len(), 2);
+            assert_eq!(document.get_dictionary(copy).unwrap(), &copy_before);
+        }
+    }
+}
