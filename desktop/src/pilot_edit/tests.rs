@@ -3788,6 +3788,8 @@ fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
             .mutate(None, Mutation::new(Change::Append(b"an edit\n")))
             .unwrap();
         let id = directory.id().to_owned();
+        // As the store spells it: Windows can have a short name for a folder on the way.
+        let source = PathBuf::from(directory.snapshot().destination.clone().unwrap());
         drop(directory);
         let edited = b"%PDF-1.4\nan edit\n";
 
@@ -3897,6 +3899,8 @@ fn a_recovery_that_goes_on_late_leaves_the_work_the_app_uses_now() {
             .mutate(None, Mutation::new(Change::Append(b"an edit\n")))
             .unwrap();
         let id = directory.id().to_owned();
+        // As the store spells it: Windows can have a short name for a folder on the way.
+        let source = PathBuf::from(directory.snapshot().destination.clone().unwrap());
         let home = directory.path("");
         drop(directory);
 
