@@ -1,7 +1,11 @@
 //! A read grant names one regular local file selected by the user. Hold the
 //! handle for this document's lifetime. Recheck both the name and the handle
 //! before crossing into another engine job, even when size and mtime match.
-use crate::{engine::Error, store::witness};
+use crate::{
+    bounded_json::{is_place, shown},
+    engine::Error,
+    store::witness,
+};
 use std::{
     fs::{self, File},
     io,
@@ -53,6 +57,13 @@ impl Grant {
             return Err(Error::new(
                 "invalid-source",
                 "The file path is not valid UTF-8",
+            ));
+        }
+        if path.to_str().is_some_and(|path| !is_place(path)) {
+            let shown = shown(&path.to_string_lossy()).into_owned();
+            return Err(Error::new(
+                "not-found",
+                format!("The place of this file is unknown: {shown}"),
             ));
         }
         if !fs::metadata(&path).map_err(acquire_error)?.is_file() {

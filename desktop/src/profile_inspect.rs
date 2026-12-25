@@ -713,7 +713,7 @@ fn read_bytes(path: &Path, meta: &Metadata) -> Result<Vec<u8>, Refusal> {
 }
 
 fn read_json(path: &Path, meta: &Metadata) -> Result<Value, Refusal> {
-    serde_json::from_slice(&read_bytes(path, meta)?)
+    crate::bounded_json::from_slice(&read_bytes(path, meta)?)
         .map_err(|error| refuse("malformed-json", error.to_string()))
 }
 
@@ -737,18 +737,6 @@ fn exact_version(record: &Map<String, Value>, supported: u64) -> Result<(), Refu
         )),
         None => Err(shape("no numeric version")),
     }
-}
-
-/// Validates Stable's `settings.json` top-level object and schema version (`<= 2`).
-pub(crate) fn validate_stable_settings(value: &Value) -> Option<&Map<String, Value>> {
-    let record = value.as_object()?;
-    if let Some(version) = record.get("version") {
-        let num = version.as_f64()?;
-        if !num.is_finite() || num > 2.0 {
-            return None;
-        }
-    }
-    Some(record)
 }
 
 fn settings(value: &Value) -> Outcome {
