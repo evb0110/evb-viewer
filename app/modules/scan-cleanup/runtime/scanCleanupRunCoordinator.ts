@@ -247,10 +247,18 @@ export function reportScanCleanupRunError(
 export function resolveScanCleanupProcessedPages(
     state: TScanCleanupJobState | null,
     ownerDocumentRef: string | null,
+    ownerDocumentRevision: string | null,
     sourceDocumentRef: string | null,
+    sourceDocumentRevision: string | null,
     totalPages: number,
 ): ReadonlySet<number> {
-    if (!state || !sourceDocumentRef || ownerDocumentRef !== sourceDocumentRef || !isLiveScanCleanupJobState(state)) {
+    if (
+        !state ||
+        !sourceDocumentRef ||
+        ownerDocumentRef !== sourceDocumentRef ||
+        ownerDocumentRevision !== sourceDocumentRevision ||
+        !isLiveScanCleanupJobState(state)
+    ) {
         return new Set();
     }
     // A truncated progress list is still the only source of page identity.

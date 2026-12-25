@@ -257,7 +257,9 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
         resolveScanCleanupProcessedPages(
             scanCleanupRun.jobState,
             scanCleanupRun.ownerDocumentRef,
+            scanCleanupRun.ownerDocumentRevision,
             options.sourcePath.value,
+            options.documentRevision.value,
             options.previewTotalPages(),
         ),
     );
@@ -611,6 +613,9 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
     const runSelection = () => start(options.selectionPageNumbers.value);
 
     async function requestActiveJobCancellation(jobId: NonNullable<typeof scanCleanupRun.activeJobId>) {
+        if (scanCleanupRun.activeJobId !== jobId || scanCleanupRun.ownerId !== options.ownerId) {
+            return 'refused' as const;
+        }
         const outcome = await cancelScanCleanup();
         if (scanCleanupRun.activeJobId !== jobId) {
             return outcome;
@@ -627,7 +632,7 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
             return;
         }
         const jobId = scanCleanupRun.activeJobId;
-        if (!jobId) {
+        if (!jobId || !ownsActiveRun.value) {
             stopRequested.value = true;
             interruptPendingTransition?.();
             return;
