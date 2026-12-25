@@ -235,10 +235,6 @@ impl Viewer {
         )
     }
 
-    fn agent_revision(&self, cx: &App) -> Option<String> {
-        self.agent_tab(cx).revision
-    }
-
     /// `describeSelectedPagePayload`: the one-based pages a page command acts on.
     fn agent_selection(&self) -> Value {
         json!({"selectedPages": self.page_targets().pages.iter().map(|p| p + 1).collect::<Vec<_>>()})
