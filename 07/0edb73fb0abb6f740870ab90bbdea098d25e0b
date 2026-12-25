@@ -1,0 +1,9 @@
+desktop/speed_app.patch
+  ai_agent 950-964
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "070edb73fb0abb6f740870ab90bbdea098d25e0b",
+  "prompts": {}
+}
