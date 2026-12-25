@@ -1,0 +1,11 @@
+desktop/src/viewport/controls/view.rs
+  ai_agent 4404
+docs/gpui-next-parity.md
+  ai_agent 414
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "317d07b8fa6f31fad54192b17bea2580c4690e68",
+  "prompts": {}
+}
