@@ -2537,6 +2537,11 @@ export default {
                 'Ce PDF a été ouvert avec un mot de passe ou des restrictions de document. Son enregistrement créera une copie non chiffrée sans protection par mot de passe, et les restrictions d’impression, de copie et de modification du document ne seront pas conservées.',
             unencryptedDontShowAgain: 'Ne plus afficher cet avertissement',
             unencryptedContinue: 'Continuer',
+            assistantRemovedTitle: 'Enregistrer sans les pages supprimées ?',
+            assistantRemovedDescription: plural({
+                one: 'L’assistant a supprimé {count} page de ce document depuis le dernier enregistrement. Si vous enregistrez maintenant, cette page disparaîtra aussi du fichier. Si vous annulez, le fichier et vos modifications non enregistrées restent tels quels.',
+                other: 'L’assistant a supprimé {count} pages de ce document depuis le dernier enregistrement. Si vous enregistrez maintenant, ces pages disparaîtront aussi du fichier. Si vous annulez, le fichier et vos modifications non enregistrées restent tels quels.',
+            }),
         },
         export: {
             documentChanged: 'Le document a changé avant l’exportation. Rien n’a été écrit. Rouvrez-le et réessayez.',

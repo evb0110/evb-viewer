@@ -103,6 +103,10 @@ pub struct SharedDocument {
     moves: Vec<(u64, std::sync::Arc<crate::history::pages::PageMap>)>,
     /// The newest generation whose page map is no longer kept: pages chosen before it cannot be followed.
     forgotten: u64,
+    /// The page changes since the last Save, without the ones taken back.
+    unsaved_pages: Vec<pages::Unsaved>,
+    /// The Assistant asked for the step that runs now; its change goes here.
+    agent_step: Option<crate::pilot_edit::Commit>,
     /// A protected PDF opened decrypted (M18), and whether this session's saves may drop the protection.
     pub protected: bool,
     unprotected_ok: bool,
@@ -179,6 +183,8 @@ impl SharedDocument {
             paging: false,
             moves: Vec::new(),
             forgotten: 0,
+            unsaved_pages: Vec::new(),
+            agent_step: None,
             unprotected_ok: false,
         }
     }
@@ -976,8 +982,11 @@ impl SharedDocument {
         self.adopt_projection(projection);
         if let Ok(saved) = &result {
             self.grant = None;
-            if save_as && !matches!(saved, crate::pilot_edit::Saved::Unadopted) {
-                session::opened_file(&self.destination, cx);
+            if !matches!(saved, crate::pilot_edit::Saved::Unadopted) {
+                self.unsaved_pages.clear();
+                if save_as {
+                    session::opened_file(&self.destination, cx);
+                }
             }
             if !matches!(saved, crate::pilot_edit::Saved::Unadopted) {
                 // The file it wrote has no protection to lose.

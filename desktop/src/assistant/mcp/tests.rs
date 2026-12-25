@@ -1204,3 +1204,50 @@ fn read_pages_and_search_paginate_completely_with_offsets() {
     );
     assert!(via_search_action["structuredContent"]["nextOffset"].is_null());
 }
+
+/// A18.01: a request that ends without its own change must not move the turn onto the user's edit.
+#[test]
+fn a_failed_write_does_not_take_over_the_edit_made_meanwhile() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    let id = identity();
+    let scopes = Scopes::default();
+    let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
+    let _binding = bound(&scopes, guard.clone());
+    let caller = || Caller::Internal {
+        scopes: scopes.clone(),
+        session: "chat-a".into(),
+    };
+    let write = json!({"id": "bookmarks.update", "input": {"path": [0], "title": "X"}});
+    let cancel = Cancel::default();
+    let gone = cancel.clone();
+    *fake.interleave.lock().unwrap() = Some(Box::new(move |view| {
+        view.tabs[0].content = Some("user-edit".into());
+        gone.cancel();
+    }));
+    let cancelled = Context {
+        identity: &id,
+        caller: caller(),
+        workspace: &fake,
+        cancel: &cancel,
+    };
+    tool(&cancelled, "evb_run_action", write.clone());
+    assert_eq!(scopes.current("chat-a").unwrap().guard, guard);
+
+    let cancel = Cancel::default();
+    let cx = Context {
+        identity: &id,
+        caller: caller(),
+        workspace: &fake,
+        cancel: &cancel,
+    };
+    let refused = tool(&cx, "evb_run_action", write.clone());
+    assert!(
+        refused["structuredContent"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("The document changed since this was planned")),
+        "{refused}"
+    );
+    assert!(fake.applied.lock().unwrap().is_empty());
+    let told = tool(&cx, "evb_run_action", write);
+    assert_eq!(told["structuredContent"]["ok"], true, "{told}");
+}

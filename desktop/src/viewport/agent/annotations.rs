@@ -4,7 +4,7 @@
 use super::{Run, Viewer, later};
 use crate::{
     history::annotations::{Entity, Kind},
-    pilot_edit::{NoteDraft, PilotEdit, geometry, kinds},
+    pilot_edit::{Commit, Committed, NoteDraft, PilotEdit, geometry, kinds},
     shell::commands::Action,
 };
 use gpui::{Context, Window};
@@ -422,15 +422,24 @@ impl Viewer {
                     .ok_or("The annotation's page is not in the document.")?;
                 let shape = self.agent_edits()?.prepare_note(draft, page);
                 let (answer, wait) = later(std::time::Duration::from_secs(60));
+                let commit = Commit::default();
+                let committed = commit.clone();
                 let task = cx.background_executor().spawn(async move { shape() });
                 cx.spawn(async move |this, cx| {
                     let prepared = task.await;
                     let result = this
                         .update(cx, |viewer, cx| {
                             let prepared = prepared.map_err(|e| e.message)?;
-                            viewer.agent_edit("annotation-note-updated", cx, |edits| {
-                                edits.accept_note(prepared)
-                            })?;
+                            let change =
+                                viewer.agent_edit("annotation-note-updated", cx, |edits| {
+                                    let before = edits.content();
+                                    edits.accept_note(prepared)?;
+                                    Ok(Committed {
+                                        before,
+                                        after: edits.content(),
+                                    })
+                                })?;
+                            let _ = committed.set(change);
                             Ok(json!({"updated": true, "comment": viewer.agent_summary(&id)}))
                         })
                         .unwrap_or_else(|_| {
@@ -439,7 +448,7 @@ impl Viewer {
                     answer.send(result);
                 })
                 .detach();
-                Ok(Run::Wait(wait))
+                Ok(Run::Change(wait, commit))
             }
             "annotation.update_text_markup_color" => {
                 let entity = self.agent_find(input)?;

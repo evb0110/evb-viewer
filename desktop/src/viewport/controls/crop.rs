@@ -582,7 +582,7 @@ impl Viewer {
             return;
         };
         self.dismiss(window, cx);
-        self.crop_pages(pages, Some(margins), generation, cx);
+        self.crop_pages(pages, Some(margins), generation, None, cx);
     }
 
     fn crop_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -600,7 +600,7 @@ impl Viewer {
             return;
         }
         self.dismiss(window, cx);
-        self.crop_pages(pages, None, generation, cx);
+        self.crop_pages(pages, None, generation, None, cx);
     }
 
     /// Enter, Space or a programmatic activation on stop `index`.

@@ -7,6 +7,7 @@ use crate::{
 use gpui::AppContext;
 
 mod ahead;
+mod assistant_save;
 mod pictures;
 
 /// Sets the session's profile folder. Without one, new whiteboards go to a shared temporary folder.

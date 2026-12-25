@@ -13,6 +13,7 @@ impl Source {
         &self,
         mut pages: Vec<u32>,
         path: PathBuf,
+        stop: &Stop,
         strings: &Strings,
     ) -> Result<PathBuf, Error> {
         pages.sort_unstable();
@@ -26,28 +27,37 @@ impl Source {
         let failed = |error: Error| Error::new("extract", error.message);
         let copy =
             PdfCopy::select(path, &self.protected(), self.store.root(), strings).map_err(failed)?;
-        let snapshot = self.snapshot(&Stop::default())?;
-        let input = &snapshot.inputs[0];
-        if engine::read_page_sizes(input)?.page_count != self.total {
-            return Err(Error::new(
-                "revision",
-                "The document changed. Nothing was written.",
-            ));
-        }
-        let scratch = engine::Scratch::create()?;
-        let count = pages.len() as u32;
-        let pages: Vec<_> = pages.into_iter().map(|i| i + 1).collect();
-        let job = json!({"kind": "pdf-operation",
+        let output = (|| {
+            let snapshot = self.snapshot(stop)?;
+            let input = &snapshot.inputs[0];
+            if engine::read_page_sizes(input)?.page_count != self.total {
+                return Err(Error::new(
+                    "revision",
+                    "The document changed. Nothing was written.",
+                ));
+            }
+            let count = pages.len() as u32;
+            let pages: Vec<_> = pages.into_iter().map(|i| i + 1).collect();
+            let job = json!({"kind": "pdf-operation",
             "options": {"operation": "extractPages", "pages": pages}});
-        let output = engine::run(&[input], &scratch, job)?
-            .output
-            .ok_or_else(|| Error::new("extract", "No PDF was produced"))?;
-        if engine::read_page_sizes(&output)?.page_count != count {
-            return Err(Error::new(
-                "extract",
-                "The new PDF did not reopen as expected",
-            ));
-        }
-        copy.write(&output, strings).map_err(failed)
+            let (output, _) =
+                super::run_job(self.owner, vec![input.clone()], job, stop, &mut |_, _| {})?;
+            if engine::read_page_sizes(&output.path)?.page_count != count {
+                return Err(Error::new(
+                    "extract",
+                    "The new PDF did not reopen as expected",
+                ));
+            }
+            Ok(output)
+        })()
+        .map_err(|error: Error| match stop.stopped() {
+            true => Error::new("cancelled", "Job stopped"),
+            false => error,
+        })?;
+        copy.write(&output.path, stop, strings)
+            .map_err(|error| match error.code.as_str() {
+                "cancelled" => error,
+                _ => failed(error),
+            })
     }
 }

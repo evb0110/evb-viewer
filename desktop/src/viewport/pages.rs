@@ -1,7 +1,7 @@
 //! Page operations from a view (M18, section 9.2): the page list's selection, the commands that act on
 //! it (Electron's page context menu and selection bar), and the reading position each view keeps through
 //! an operation's page-identity delta. The operation itself belongs to the shared document.
-use super::{Source, Viewer, controls::Choice};
+use super::{Source, Viewer, agent::PageReceipt, controls::Choice};
 use crate::{
     engine::Error,
     history::pages::PageMap,
@@ -266,6 +266,17 @@ impl Viewer {
     /// Runs `op`, chosen on the bytes of `generation`, through the shared document; every view reads the
     /// result where its pages went.
     pub(super) fn run_page_op(&mut self, op: PageOp, generation: u64, cx: &mut Context<Self>) {
+        self.run_page_op_for(op, generation, None, cx);
+    }
+
+    /// `run_page_op`, answering `agent` with this operation's own end.
+    pub(super) fn run_page_op_for(
+        &mut self,
+        op: PageOp,
+        generation: u64,
+        agent: Option<PageReceipt>,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.busy() {
             return;
         }
@@ -296,8 +307,16 @@ impl Viewer {
         };
         self.editor.feedback_key("pageOps.operationInProgress");
         cx.notify();
+        let document = shared.clone();
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            // The document took it or not, whatever became of this view.
+            if let Some(receipt) = agent
+                && let Ok(Paged::Done { change, .. }) = &result
+            {
+                document.update(cx, |document, _| document.changed_by_agent(generation));
+                receipt.committed(*change);
+            }
             let _ = this.update(cx, |viewer, cx| {
                 if viewer.document.as_ref().map(|doc| doc.id) != id && result.is_err() {
                     return;
@@ -319,6 +338,7 @@ impl Viewer {
             // The selection follows its pages when this view reads the new bytes.
             Ok(Paged::Done {
                 source_text_not_preserved,
+                ..
             }) => {
                 self.editor.feedback_key("");
                 if source_text_not_preserved {
@@ -392,16 +412,22 @@ impl Viewer {
         &mut self,
         clockwise: bool,
         targets: Targets,
+        agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
         let Targets { pages, generation } = targets;
         let angle = if clockwise { 90 } else { 270 };
-        self.run_page_op(PageOp::Rotate { pages, angle }, generation, cx);
+        self.run_page_op_for(PageOp::Rotate { pages, angle }, generation, agent, cx);
     }
 
-    pub(super) fn delete_pages(&mut self, targets: Targets, cx: &mut Context<Self>) {
+    pub(super) fn delete_pages(
+        &mut self,
+        targets: Targets,
+        agent: Option<PageReceipt>,
+        cx: &mut Context<Self>,
+    ) {
         let Targets { pages, generation } = targets;
-        self.run_page_op(PageOp::Delete { pages }, generation, cx);
+        self.run_page_op_for(PageOp::Delete { pages }, generation, agent, cx);
     }
 
     /// Moves the targets one place up or down, as Alt+Up and Alt+Down in the page list do. A selection
@@ -451,13 +477,14 @@ impl Viewer {
         pages: Vec<u32>,
         margins: Option<Margins>,
         generation: u64,
+        agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
         let op = match margins {
             Some(margins) => PageOp::Crop { pages, margins },
             None => PageOp::RemoveCrop { pages },
         };
-        self.run_page_op(op, generation, cx);
+        self.run_page_op_for(op, generation, agent, cx);
     }
 
     /// Insert Pages Before or After: a PDF from the picker goes before the first target or after the
@@ -469,7 +496,7 @@ impl Viewer {
         } else {
             pages.last().map_or(0, |page| page + 1)
         };
-        self.insert_pages_at(after, before, generation, cx);
+        self.insert_pages_at(after, before, generation, None, cx);
     }
 
     /// Inserts dropped files directly after the first `after` pages of the bytes of
@@ -684,6 +711,7 @@ impl Viewer {
         after: u32,
         before: bool,
         generation: u64,
+        agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
         if self.editor.busy() {
@@ -707,7 +735,8 @@ impl Viewer {
                                 .iter()
                                 .all(|path| crate::pilot_edit::combine::combinable(path)) =>
                     {
-                        viewer.run_page_op(PageOp::Insert { after, sources }, generation, cx);
+                        let op = PageOp::Insert { after, sources };
+                        viewer.run_page_op_for(op, generation, agent, cx);
                     }
                     Ok(Ok(None)) => {}
                     _ => viewer.page_op_failed("insert", &Error::new("dialog", ""), cx),
@@ -724,21 +753,14 @@ impl Viewer {
     pub(super) fn extract_pages(
         &mut self,
         targets: Targets,
-        agent: Option<(super::agent::Answer, serde_json::Value)>,
+        agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
-        let fail = |agent: Option<(super::agent::Answer, serde_json::Value)>| {
-            if let Some((answer, _)) = agent {
-                answer.send(Err("The page operation did not complete.".into()));
-            }
-        };
         if self.editor.busy() {
-            fail(agent);
             return;
         }
         let (Some(shared), Some(source)) = (self.shared().cloned(), self.output_source(cx)) else {
             self.page_op_failed("extract", &Error::new("busy", "errors.pageOps.prepare"), cx);
-            fail(agent);
             return;
         };
         let Targets { pages, generation } = targets;
@@ -754,60 +776,46 @@ impl Viewer {
         let id = self.document.as_ref().map(|doc| doc.id);
         cx.spawn(async move |this, cx| {
             let choice = destination.await;
-            let fallback = agent.as_ref().map(|(answer, _)| answer.clone());
-            let updated = this.update(cx, |viewer, cx| {
+            let _ = this.update(cx, |viewer, cx| {
                 viewer.controls.set_picker(false);
                 if viewer.document.as_ref().map(|doc| doc.id) != id {
-                    fail(agent);
                     return;
                 }
                 let destination = match choice {
                     Ok(Ok(Some(path))) => path,
                     Ok(Ok(None)) => {
                         viewer.record(json!({"event": "extract-cancelled"}));
-                        fail(agent);
                         return;
                     }
                     _ => {
                         viewer.page_op_failed("extract", &Error::new("dialog", ""), cx);
-                        fail(agent);
                         return;
                     }
                 };
+                let Some(stop) = viewer.begin_extract() else {
+                    viewer.page_op_failed("extract", &Error::new("busy", ""), cx);
+                    return;
+                };
                 let started = shared.update(cx, |shared, cx| {
-                    shared.extract(pages, generation, destination, source, cx)
+                    shared.extract(pages, generation, destination, source, stop, cx)
                 });
                 let task = match started {
                     Ok(task) => task,
                     Err(error) => {
-                        viewer.page_op_failed("extract", &error, cx);
-                        fail(agent);
+                        viewer.finish_extract_pages(Err(error), agent, cx);
                         return;
                     }
                 };
-                viewer.editor.feedback_key("pageOps.operationInProgress");
                 cx.spawn(async move |this, cx| {
                     let written = task.await;
-                    let fallback = agent.as_ref().map(|(answer, _)| answer.clone());
-                    let updated = this.update(cx, |viewer, cx| {
+                    let _ = this.update(cx, |viewer, cx| {
                         viewer.finish_extract_pages(written, agent, cx);
                         cx.notify();
                     });
-                    if updated.is_err()
-                        && let Some(answer) = fallback
-                    {
-                        answer
-                            .finish_if_pending(Err("The page operation did not complete.".into()));
-                    }
                 })
                 .detach();
                 cx.notify();
             });
-            if updated.is_err()
-                && let Some(answer) = fallback
-            {
-                answer.finish_if_pending(Err("The page operation did not complete.".into()));
-            }
         })
         .detach();
         cx.notify();
@@ -816,22 +824,21 @@ impl Viewer {
     pub(super) fn finish_extract_pages(
         &mut self,
         written: Result<std::path::PathBuf, Error>,
-        agent: Option<(super::agent::Answer, serde_json::Value)>,
+        agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
+        self.end_extract();
         match written {
             Ok(path) => {
                 self.extracted_pages_saved(path, cx);
-                if let Some((answer, payload)) = agent {
-                    answer.send(Ok(payload));
+                if let Some(receipt) = agent {
+                    receipt.written();
                 }
             }
-            Err(error) => {
-                self.page_op_failed("extract", &error, cx);
-                if let Some((answer, _)) = agent {
-                    answer.send(Err("The page operation did not complete.".into()));
-                }
+            Err(error) if error.code == "cancelled" => {
+                self.record(json!({"event": "extract-cancelled"}));
             }
+            Err(error) => self.page_op_failed("extract", &error, cx),
         }
     }
 }
@@ -989,6 +996,10 @@ mod tests {
                     "insert",
                     Ok(Paged::Done {
                         source_text_not_preserved: false,
+                        change: crate::pilot_edit::Committed {
+                            before: 0,
+                            after: 1,
+                        },
                     }),
                     cx,
                 );
@@ -1012,6 +1023,10 @@ mod tests {
                     "insert",
                     Ok(Paged::Done {
                         source_text_not_preserved: true,
+                        change: crate::pilot_edit::Committed {
+                            before: 1,
+                            after: 2,
+                        },
                     }),
                     cx,
                 );

@@ -1697,7 +1697,11 @@ impl Viewer {
             dialog.save_error = None;
         }
         let task = cx.background_executor().spawn(async move {
-            let written = copy.write(&candidate.output.path, &strings);
+            let written = copy.write(
+                &candidate.output.path,
+                &crate::jobs::Stop::default(),
+                &strings,
+            );
             (
                 written.map(|path| (path, candidate.original, candidate.optimized)),
                 source,

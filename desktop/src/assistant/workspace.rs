@@ -6,7 +6,7 @@
 //! may carry a `Guard`. The UI thread compares the guard with the live tab in
 //! the same step that applies the effect, so an effect never lands on a
 //! document the user replaced, nor a change on one they edited in the meantime.
-use super::http::Cancel;
+use super::{http::Cancel, scope::Turn};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -252,13 +252,14 @@ impl Guard {
     }
 
     /// The document also still says what `command` was planned on, when the command changes it.
-    pub fn check(&self, tab: Option<&TabView>, command: &Command) -> Result<(), String> {
+    pub fn check(&self, tab: Option<&TabView>, command: &Command) -> Result<(), Failure> {
         self.check_document(tab)?;
         match tab {
-            Some(tab) if command.edits() && tab.content != self.content => Err(
-                "The document changed since this was planned, for example by an edit of the user. Nothing was done. Read what you need again, then repeat the request."
+            Some(tab) if command.edits() && tab.content != self.content => Err(Failure {
+                message: "The document changed since this was planned, for example by an edit of the user. Nothing was done. Read what you need again, then repeat the request."
                     .into(),
-            ),
+                successor: Some(tab.guard()),
+            }),
             _ => Ok(()),
         }
     }
@@ -291,6 +292,15 @@ pub enum Command {
 }
 
 impl Command {
+    /// It writes over the document's own file without a dialog of its own.
+    pub fn saves_over(&self) -> bool {
+        match self {
+            Self::Save { .. } => true,
+            Self::Action { id, dry_run, .. } => !dry_run && id == "file.repair_save",
+            _ => false,
+        }
+    }
+
     /// A Save has no plan that could be stale: it writes what the document says.
     pub fn edits(&self) -> bool {
         matches!(
@@ -314,12 +324,35 @@ impl Command {
     }
 }
 
-/// A command's answer, and what the document says when it changed the
-/// document. The turn that ran it follows that successor (section 12.1).
+/// A command's answer, and what the document says when the command itself
+/// changed it. The turn that ran it follows that successor (section 12.1).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
     pub result: Value,
     pub successor: Option<Guard>,
+}
+
+/// Why a command did not end as asked. The turn follows `successor` as well: the
+/// change it is told of here, or the part of its own that landed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    pub message: String,
+    pub successor: Option<Guard>,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            successor: None,
+        }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
 }
 
 pub struct SearchWindow {
@@ -336,8 +369,9 @@ pub trait Workspace: Send + Sync {
         window: Option<u64>,
         command: Command,
         guard: Option<Guard>,
+        turn: &Turn,
         cancel: &Cancel,
-    ) -> Result<Outcome, String>;
+    ) -> Result<Outcome, Failure>;
     /// Extracted text of one-based pages of the tab's document, at its revision.
     fn read_pages(
         &self,
@@ -439,8 +473,9 @@ pub mod double {
             _: Option<u64>,
             command: Command,
             guard: Option<Guard>,
+            _: &Turn,
             cancel: &Cancel,
-        ) -> Result<Outcome, String> {
+        ) -> Result<Outcome, Failure> {
             let mut view = self.view.lock().unwrap();
             if let Some(user) = self.interleave.lock().unwrap().take() {
                 user(&mut view);

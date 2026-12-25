@@ -2545,6 +2545,11 @@ export default {
                 'Dieses PDF wurde mit einem Passwort oder Dokumentbeschränkungen geöffnet. Beim Speichern wird eine unverschlüsselte Kopie ohne Passwortschutz erstellt, und die Druck-, Kopier- und Bearbeitungsbeschränkungen des Dokuments werden nicht beibehalten.',
             unencryptedDontShowAgain: 'Diese Warnung nicht mehr anzeigen',
             unencryptedContinue: 'Fortfahren',
+            assistantRemovedTitle: 'Ohne die entfernten Seiten speichern?',
+            assistantRemovedDescription: plural({
+                one: 'Der Assistent hat seit dem letzten Speichern {count} Seite aus diesem Dokument entfernt. Wenn Sie jetzt speichern, fehlt diese Seite auch in der Datei. Wenn Sie abbrechen, bleiben die Datei und Ihre ungespeicherten Änderungen unverändert.',
+                other: 'Der Assistent hat seit dem letzten Speichern {count} Seiten aus diesem Dokument entfernt. Wenn Sie jetzt speichern, fehlen diese Seiten auch in der Datei. Wenn Sie abbrechen, bleiben die Datei und Ihre ungespeicherten Änderungen unverändert.',
+            }),
         },
         export: {
             documentChanged:

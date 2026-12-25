@@ -372,7 +372,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
         &strings,
     )
     .unwrap()
-    .write(&candidate.output.path, &strings)
+    .write(&candidate.output.path, &Default::default(), &strings)
     .unwrap();
     assert!(qpdf_check(&copy));
     assert_eq!(engine::read_page_sizes(&copy).unwrap().pages.len(), 2);
@@ -734,7 +734,7 @@ fn optimize_on_the_typeset_photo_control_meets_the_ledger_checks() {
             store.root(),
             &strings
         )
-        .and_then(|target| target.write(copy, &strings))
+        .and_then(|target| target.write(copy, &Default::default(), &strings))
         .is_err()
     );
     assert!(!missing.exists());

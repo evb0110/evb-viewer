@@ -67,6 +67,8 @@ pub(super) struct Export {
 enum Running {
     Docx(Stop),
     Engine(Stop, output::Format),
+    /// Extract to New PDF, which reports no progress.
+    Extract(Stop),
     PreparingPrint(Stop),
     SystemPrint(Option<Stop>),
 }
@@ -76,6 +78,7 @@ impl Running {
         match self {
             Self::Docx(stop)
             | Self::Engine(stop, _)
+            | Self::Extract(stop)
             | Self::PreparingPrint(stop)
             | Self::SystemPrint(Some(stop)) => stop.stop(),
             Self::SystemPrint(None) => {}
@@ -110,6 +113,22 @@ async fn report_progress(
 impl Viewer {
     pub(super) fn exporting(&self) -> bool {
         self.export.running.is_some()
+    }
+
+    /// Holds this view's one output place for an extraction, until `finish_extract_pages`. None when
+    /// another output has it.
+    pub(super) fn begin_extract(&mut self) -> Option<Stop> {
+        if self.exporting() {
+            return None;
+        }
+        let stop = Stop::default();
+        self.export.outcome = None;
+        self.export.running = Some((Running::Extract(stop.clone()), 0, 0));
+        Some(stop)
+    }
+
+    pub(super) fn end_extract(&mut self) {
+        self.export.running = None;
     }
 
     #[cfg(test)]
@@ -356,7 +375,7 @@ impl Viewer {
             cancel.stop();
             let event = match cancel {
                 Running::Docx(_) => "docx-cancel-requested",
-                Running::Engine(..) => "output-cancel-requested",
+                Running::Engine(..) | Running::Extract(_) => "output-cancel-requested",
                 Running::PreparingPrint(_) | Running::SystemPrint(Some(_)) => {
                     "print-cancel-requested"
                 }
@@ -433,10 +452,11 @@ impl Viewer {
             let label = strings.text(phase.unwrap_or(match active {
                 Running::Docx(_) => "toolbar.exportDocx",
                 Running::Engine(_, format) => format.status(),
+                Running::Extract(_) => "pageOps.extractPages",
                 Running::PreparingPrint(_) => "print.preparing",
                 Running::SystemPrint(_) => "print.waitingForSystem",
             }));
-            let line = if matches!(active, Running::SystemPrint(_)) {
+            let line = if matches!(active, Running::SystemPrint(_) | Running::Extract(_)) {
                 label.to_owned()
             } else {
                 format!("{label} · {done}/{total}")
@@ -1948,6 +1968,47 @@ mod tests {
         );
         assert!(suggested.ends_with(".docx"));
         assert!(suggested.starts_with("ט"));
+    }
+
+    /// A06.03: an extraction is this view's output: shown, one at a time, stopped with Cancel or the view.
+    #[gpui::test]
+    fn an_extraction_is_cancelled_like_any_output_and_ends_with_its_view(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("extract-running", cx);
+        cx.update(|window, cx| {
+            let extract = |viewer: &Viewer, window: &Window, cx: &gpui::App| {
+                Action::ExtractPages
+                    .state(viewer.focus_state(window, cx))
+                    .enabled
+            };
+            let stop = view.update(cx, |viewer, cx| {
+                assert!(extract(viewer, window, cx));
+                let stop = viewer.begin_extract().unwrap();
+                assert!(!extract(viewer, window, cx));
+                assert!(viewer.begin_extract().is_none());
+                assert!(viewer.is_eviction_protected(cx));
+                stop
+            });
+            let toast = view.update(cx, |viewer, cx| {
+                viewer.export_toast("t", &cx.entity(), cx).unwrap()
+            });
+            (toast.actions[0].on_click)(window, cx);
+            assert!(stop.stopped());
+            view.update(cx, |viewer, cx| {
+                let stopped = Error::new("cancelled", "Job stopped");
+                viewer.finish_extract_pages(Err(stopped), None, cx);
+                assert!(extract(viewer, window, cx));
+                assert!(viewer.export_toast("t", &cx.entity(), cx).is_none());
+                let closed = viewer.begin_extract().unwrap();
+                viewer.export = Export::default();
+                assert!(
+                    closed.stopped(),
+                    "a closed view keeps no extraction running"
+                );
+            });
+        });
+        let _ = fs::remove_dir_all(dir);
     }
 }
 

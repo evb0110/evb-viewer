@@ -2507,6 +2507,11 @@ export default {
                 'Este PDF se abrió con una contraseña o restricciones de documento. Al guardarlo se creará una copia sin cifrar ni protección con contraseña, y no se conservarán las restricciones de impresión, copia y modificación del documento.',
             unencryptedDontShowAgain: 'No volver a mostrar este aviso',
             unencryptedContinue: 'Continuar',
+            assistantRemovedTitle: '¿Guardar sin las páginas eliminadas?',
+            assistantRemovedDescription: plural({
+                one: 'El asistente eliminó {count} página de este documento desde el último guardado. Si guarda ahora, esa página también desaparecerá del archivo. Si cancela, el archivo y sus cambios sin guardar quedan como están.',
+                other: 'El asistente eliminó {count} páginas de este documento desde el último guardado. Si guarda ahora, esas páginas también desaparecerán del archivo. Si cancela, el archivo y sus cambios sin guardar quedan como están.',
+            }),
         },
         export: {
             documentChanged: 'El documento cambió antes de exportarlo. No se escribió nada. Vuelve a abrirlo e inténtalo de nuevo.',

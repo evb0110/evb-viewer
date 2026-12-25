@@ -8,8 +8,9 @@ use super::{SharedDocument, session};
 use crate::{
     engine::Error,
     history::pages::PageMap,
+    jobs,
     layout::PageBox,
-    pilot_edit::{PageOp, Paged, PagesDone, StepDone, StepTicket},
+    pilot_edit::{Commit, Committed, PageOp, Paged, PagesDone, StepDone, StepTicket},
 };
 use gpui::{Context, Task};
 use serde_json::json;
@@ -26,17 +27,68 @@ const KEPT_MOVES: usize = 32;
 #[derive(Debug, PartialEq)]
 pub struct Forgotten;
 
+/// A page change the file does not hold yet, and the pages it took out of the document.
+#[derive(Debug)]
+pub(super) struct Unsaved {
+    /// Its history entry. The next change of the same entry takes this one back.
+    checkpoint: Option<u64>,
+    generation: u64,
+    removed: u32,
+    by_agent: bool,
+}
+
 impl SharedDocument {
     /// Keeps the page map of the change that made the current generation, if it moved pages.
     pub(super) fn moved(&mut self, map: Option<Arc<PageMap>>, checkpoint: Option<u64>) {
         self.review.moved(map.as_deref(), checkpoint);
         if let Some(map) = map {
             self.scan.moved(&map, checkpoint);
+            let taken_back = self
+                .unsaved_pages
+                .iter()
+                .position(|change| checkpoint.is_some() && change.checkpoint == checkpoint);
+            if let Some(index) = taken_back {
+                self.unsaved_pages.remove(index);
+            } else {
+                let removed = (0..map.previous_count()).filter(|page| map.map(*page).is_none());
+                self.unsaved_pages.push(Unsaved {
+                    checkpoint,
+                    generation: self.generation,
+                    removed: removed.count() as u32,
+                    by_agent: false,
+                });
+            }
             self.moves.push((self.generation, map));
             if self.moves.len() > KEPT_MOVES {
                 self.forgotten = self.moves.remove(0).0;
             }
         }
+    }
+
+    /// The Assistant made the change that followed `generation`, if one did.
+    pub fn changed_by_agent(&mut self, generation: u64) {
+        if let Some(last) = self.unsaved_pages.last_mut()
+            && last.generation > generation
+        {
+            last.by_agent = true;
+        }
+    }
+
+    /// The Assistant asked for the step that runs now. Where it lands, its change is the Assistant's
+    /// and `commit` holds it.
+    pub fn step_by_agent(&mut self, commit: Commit) {
+        debug_assert!(self.paging, "no step runs");
+        self.agent_step = Some(commit);
+    }
+
+    /// The Assistant's changes that took pages out since the last Save: the generation each made, and
+    /// how many pages went.
+    pub fn agent_removals(&self) -> Vec<(u64, u32)> {
+        self.unsaved_pages
+            .iter()
+            .filter(|change| change.by_agent && change.removed > 0)
+            .map(|change| (change.generation, change.removed))
+            .collect()
     }
 
     /// The page map from the bytes of generation `from` to the current ones, or `None` when no change
@@ -234,7 +286,10 @@ impl SharedDocument {
         self.paging = false;
         let edits = self.edits.as_mut().expect("a step ran on edits");
         edits.set_paging(false);
+        let agent = self.agent_step.take();
+        let (generation, before) = (self.generation, edits.content());
         let result = edits.finish_step(done);
+        let after = edits.content();
         if result.is_ok() {
             let projection = edits.projection();
             let movement =
@@ -243,6 +298,10 @@ impl SharedDocument {
             self.advance_generation();
             if let Some((moved, checkpoint)) = movement {
                 self.moved(moved, checkpoint);
+            }
+            if let Some(commit) = agent {
+                self.changed_by_agent(generation);
+                let _ = commit.set(Committed { before, after });
             }
         }
         self.drafts.stored = None;
@@ -260,6 +319,7 @@ impl SharedDocument {
         generation: u64,
         destination: PathBuf,
         source: crate::output::Source,
+        stop: jobs::Stop,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<PathBuf, Error>>, Error> {
         self.current(generation)?;
@@ -273,10 +333,11 @@ impl SharedDocument {
             .clone();
         let task = cx
             .background_executor()
-            .spawn(async move { source.extract(pages, destination, &strings) });
-        Ok(cx.spawn(async move |this, cx| {
+            .spawn(async move { source.extract(pages, destination, &stop, &strings) });
+        Ok(cx.spawn(async move |_, cx| {
             let written = task.await;
-            let _ = this.update(cx, |_, cx| {
+            // The file has its end even when its document closed first.
+            cx.update(|cx| {
                 session::log(
                     json!({"event": "pages-extracted", "ok": written.is_ok()}),
                     cx,
@@ -754,6 +815,76 @@ mod draft_receipts {
         });
     }
 
+    /// An Assistant's Redo that takes pages out again is its own removal, wherever the step ran, so its
+    /// Save asks. The user's is not.
+    #[gpui::test]
+    fn a_page_deletion_the_assistant_redoes_is_its_removal(cx: &mut TestAppContext) {
+        use crate::{
+            history::ledger::Direction,
+            pilot_edit::{NoteDrafts, Step},
+        };
+        for by_agent in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let shared = open_generated(root.path(), cx);
+            let candidate = root.path().join("candidate.pdf");
+            std::fs::write(&candidate, crate::whiteboard::build_blank_pdf(1)).unwrap();
+            cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    let mut edits = doc.edits.clone().unwrap();
+                    let basis = edits.ocr_basis().unwrap();
+                    // A real revision of the store, recorded as a page deletion.
+                    edits
+                        .adopt_ocr(
+                            &basis,
+                            &doc.revision,
+                            &candidate,
+                            &NoteDrafts::new(),
+                            &|| false,
+                        )
+                        .unwrap();
+                    edits.apply_pages_for_test(PageMap::delete(2, &[1]).unwrap(), Vec::new());
+                    doc.set_edits("left", edits, cx);
+                })
+            });
+            cx.run_until_parked();
+            let step = |direction: Direction, commit: Option<Commit>, cx: &mut TestAppContext| {
+                let task = cx.update(|cx| {
+                    shared.update(cx, |doc, cx| {
+                        let mut edits = doc.edits.clone().unwrap();
+                        let Step::File(ticket) = edits.begin_step(direction, false).unwrap() else {
+                            panic!("a file step needs a worker");
+                        };
+                        let task = doc.run_step(*ticket, cx).unwrap();
+                        if let Some(commit) = commit {
+                            doc.step_by_agent(commit);
+                        }
+                        task
+                    })
+                });
+                cx.run_until_parked();
+                futures::executor::block_on(task).unwrap();
+            };
+            step(Direction::Undo, None, cx);
+            let before = cx.read(|cx| {
+                let doc = shared.read(cx);
+                assert!(doc.agent_removals().is_empty());
+                doc.edits.as_ref().unwrap().content()
+            });
+            let commit = Commit::default();
+            step(Direction::Redo, by_agent.then(|| commit.clone()), cx);
+            cx.read(|cx| {
+                let doc = shared.read(cx);
+                let after = doc.edits.as_ref().unwrap().content();
+                if by_agent {
+                    assert_eq!(doc.agent_removals(), [(doc.generation, 1)]);
+                    assert_eq!(commit.get(), Some(&Committed { before, after }));
+                } else {
+                    assert!(doc.agent_removals().is_empty());
+                }
+            });
+        }
+    }
+
     #[gpui::test]
     fn ordinary_draft_receipt_keeps_the_same_generation_and_existing_private_lease(
         cx: &mut TestAppContext,
@@ -924,5 +1055,49 @@ mod draft_receipts {
         assert_eq!(cx.read(|cx| shared.read(cx).view_path()), committed);
         assert_eq!(cx.read(|cx| shared.read(cx).generation), generation);
         assert_eq!(std::fs::read(committed).unwrap(), bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::AppContext as _;
+
+    fn step(document: &mut SharedDocument, map: PageMap, key: u64, by_agent: bool) {
+        let read = document.generation;
+        document.generation += 1;
+        document.moved(Some(Arc::new(map)), Some(key));
+        if by_agent {
+            document.changed_by_agent(read);
+        }
+    }
+
+    #[gpui::test]
+    fn only_the_assistants_removals_that_still_stand_are_counted(cx: &mut gpui::TestAppContext) {
+        let document = cx.new(|cx| SharedDocument::new("book.pdf".into(), String::new(), None, cx));
+        document.update(cx, |document, _| {
+            let removal = PageMap::delete(5, &[1, 2]).unwrap();
+            step(document, removal.clone(), 1, false);
+            assert!(document.agent_removals().is_empty(), "the user's own");
+            // An Assistant step that moved no page leaves the user's change the user's.
+            document.changed_by_agent(document.generation);
+            assert!(document.agent_removals().is_empty());
+
+            step(document, PageMap::delete(3, &[0]).unwrap(), 2, true);
+            assert_eq!(document.agent_removals(), [(2, 1)]);
+            // Undone, whoever did it, there is nothing left to ask; redone by the Assistant, there is.
+            step(
+                document,
+                PageMap::delete(3, &[0]).unwrap().invert(),
+                2,
+                false,
+            );
+            assert!(document.agent_removals().is_empty());
+            step(document, PageMap::delete(3, &[0]).unwrap(), 2, true);
+            assert_eq!(document.agent_removals(), [(4, 1)]);
+            // Moving pages takes none out.
+            step(document, PageMap::reorder(&[1, 0]).unwrap(), 3, true);
+            assert_eq!(document.agent_removals().len(), 1);
+        });
     }
 }
