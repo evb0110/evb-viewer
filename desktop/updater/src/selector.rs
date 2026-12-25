@@ -4,6 +4,10 @@
 //! release record, over pinned TLS, authenticates sizes and SHA-256 digests that
 //! GitHub computed itself. The electron-builder feed adds the SHA-512 the
 //! legacy updater checks. A download source never vouches for its own bytes.
+//!
+//! Stable also works while GitHub cannot be reached: Landing then relays the
+//! same GitHub digests and the download mirror supplies the bytes. A GitHub that
+//! answers always decides, and the mirror never takes part in the selection.
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -31,7 +35,8 @@ const RECEIPT_SCHEMA: u32 = 1;
 /// The staging directory's lock file.
 pub const STAGE_LOCK_FILE: &str = ".lock";
 const SCRATCH: &str = "scratch";
-const ARTIFACT_PREFIX: &str = "EVB-Viewer-Next-";
+/// Both product lines. A staging directory belongs to one of them.
+const ARTIFACT_PREFIX: &str = "EVB-Viewer-";
 
 /// One check. `running` is the installed version; `cohort` is the persisted
 /// rollout cookie the previous selection returned, if any.
@@ -89,12 +94,27 @@ struct Asset {
     size: u64,
     sha256: [u8; 32],
     sha512: [u8; 64],
-    github_url: String,
+}
+
+/// What Landing selected.
+struct Selected {
+    tag: ReleaseTag,
+    /// GitHub's digests relayed by Landing. Stable only, and only used while
+    /// GitHub itself cannot be reached.
+    relayed: Vec<RelayedFile>,
+}
+
+#[derive(Deserialize)]
+struct RelayedFile {
+    name: String,
+    size: u64,
+    sha256: String,
 }
 
 pub struct Updater {
     transport: Transport,
     endpoints: Endpoints,
+    channel: Channel,
     target: Target,
     policy: PublisherPolicy,
 }
@@ -137,11 +157,15 @@ impl VerifiedStage {
 impl Updater {
     /// The production updater: pinned endpoints, Mozilla roots, build-time publisher.
     pub fn for_this_build(distribution: Distribution) -> Result<Self, Refusal> {
-        if distribution == Distribution::Store {
-            return Err(Refusal::UnsupportedTarget(
-                "Store installs are serviced by the Store",
-            ));
-        }
+        let channel = match distribution {
+            Distribution::Direct => Channel::Nightly,
+            Distribution::Stable => Channel::Stable,
+            Distribution::Store => {
+                return Err(Refusal::UnsupportedTarget(
+                    "Store installs are serviced by the Store",
+                ));
+            }
+        };
         let target = Target::this_build()
             .ok_or(Refusal::UnsupportedTarget("unknown system or architecture"))?;
         target.supported()?;
@@ -156,6 +180,7 @@ impl Updater {
         Ok(Self {
             transport,
             endpoints,
+            channel,
             target,
             policy,
         })
@@ -181,6 +206,7 @@ impl Updater {
         Ok(Self {
             transport: Transport::loopback(&config.ca_der),
             endpoints: Endpoints::loopback(&config.origin),
+            channel: config.channel,
             target: config.target,
             policy: config.policy,
         })
@@ -192,6 +218,7 @@ impl Updater {
         Self {
             transport: self.transport.reconnected(),
             endpoints: self.endpoints.clone(),
+            channel: self.channel,
             target: self.target,
             policy: self.policy,
         }
@@ -219,14 +246,21 @@ impl Updater {
     fn selection(
         &self,
         running: &ReleaseTag,
-        selected: Option<ReleaseTag>,
+        selected: Option<Selected>,
         cohort: Option<String>,
     ) -> Result<Selection, Refusal> {
-        let tag = match selected {
-            Some(tag) if tag > *running => tag,
-            latest => return Ok(Selection::UpToDate { latest, cohort }),
+        let selected = match selected {
+            Some(selected) if selected.tag > *running => selected,
+            latest => {
+                return Ok(Selection::UpToDate {
+                    latest: latest.map(|selected| selected.tag),
+                    cohort,
+                });
+            }
         };
-        match self.authenticate(&tag)? {
+        let artifact = self.authenticate(&selected)?;
+        let tag = selected.tag;
+        match artifact {
             None => Ok(Selection::NoFeed { tag, cohort }),
             Some(artifact) => Ok(Selection::Available(Candidate {
                 tag,
@@ -236,7 +270,8 @@ impl Updater {
         }
     }
 
-    fn authenticate(&self, tag: &ReleaseTag) -> Result<Option<Asset>, Refusal> {
+    fn authenticate(&self, selected: &Selected) -> Result<Option<Asset>, Refusal> {
+        let tag = &selected.tag;
         #[cfg(feature = "rehearsal-feed")]
         if !tag.is_rehearsal() {
             return Err(Refusal::Metadata(
@@ -244,7 +279,13 @@ impl Updater {
             ));
         }
         let feed = self.target.feed(tag)?;
-        let record = self.release_record(tag)?;
+        let record = match self.release_record(tag) {
+            // Never after an answer that GitHub gave and this updater refused.
+            Err(Refusal::Unavailable(_)) if !selected.relayed.is_empty() => {
+                ReleaseRecord::relayed(selected, &self.endpoints)
+            }
+            record => record?,
+        };
         let Some(metadata) = record.asset(&feed.metadata, &self.endpoints, MAX_FEED_BYTES)? else {
             return Ok(None);
         };
@@ -256,7 +297,14 @@ impl Updater {
                     feed.metadata, feed.artifact
                 ))
             })?;
-        let entry = parse_feed(&self.fetch_feed(&metadata)?, tag, &feed)?;
+        let entry = parse_feed(
+            &self.fetch_feed(tag, &feed.metadata, &metadata)?,
+            tag,
+            &feed,
+        )?;
+        if !entry.runs_on(windows_version()) {
+            return Ok(None);
+        }
         if entry.size != artifact.size {
             return Err(Refusal::Metadata(format!(
                 "{} lists {} bytes for {}, GitHub {}",
@@ -268,7 +316,6 @@ impl Updater {
             size: artifact.size,
             sha256: artifact.sha256,
             sha512: entry.sha512,
-            github_url: artifact.url,
         }))
     }
 
@@ -371,24 +418,30 @@ impl Updater {
         clear_stage(dir)
     }
 
-    /// Next has one opt-in channel. Never fall back to an Electron offer.
+    /// Each product line follows its own releases only. Next must never take a
+    /// Stable release, which is another application.
     fn select_tag(
         &self,
         request: &CheckRequest<'_>,
-    ) -> Result<(Option<ReleaseTag>, Option<String>), Refusal> {
+    ) -> Result<(Option<Selected>, Option<String>), Refusal> {
         let mut cohort = request
             .cohort
             .filter(|value| is_cohort(value))
             .map(str::to_owned);
-        if request.channel != Channel::Nightly {
-            return Err(Refusal::UnsupportedTarget("Next has no Stable feed"));
+        if request.channel != self.channel {
+            return Err(Refusal::UnsupportedTarget(
+                "this build follows another release channel",
+            ));
         }
         let selected = self.query_landing(&mut cohort)?;
         Ok((selected, cohort))
     }
 
-    fn query_landing(&self, cohort: &mut Option<String>) -> Result<Option<ReleaseTag>, Refusal> {
-        let url = &self.endpoints.landing_next;
+    fn query_landing(&self, cohort: &mut Option<String>) -> Result<Option<Selected>, Refusal> {
+        let url = match self.channel {
+            Channel::Stable => &self.endpoints.landing_latest,
+            Channel::Nightly => &self.endpoints.landing_next,
+        };
         let cookie = cohort
             .as_ref()
             .map(|value| format!("{COHORT_COOKIE}={value}"));
@@ -409,8 +462,13 @@ impl Updater {
         }
         match fetched.status {
             200 => {}
-            // The rollout service is paused or has nothing eligible.
-            503 => return Ok(None),
+            // Nothing is eligible. The Stable answer is a 503 during an outage
+            // too, which must not look like a withdrawal, so it says which.
+            503 if self.channel == Channel::Nightly
+                || fetched.catalog.as_deref() == Some("none-eligible") =>
+            {
+                return Ok(None);
+            }
             status => {
                 return Err(Refusal::Unavailable(format!(
                     "{url} answered HTTP {status}"
@@ -420,6 +478,8 @@ impl Updater {
         #[derive(Deserialize)]
         struct Body {
             release: Release,
+            #[serde(default, rename = "updateFiles")]
+            update_files: Vec<RelayedFile>,
         }
         #[derive(Deserialize)]
         struct Release {
@@ -427,17 +487,20 @@ impl Updater {
         }
         let body: Body = serde_json::from_slice(&fetched.body)
             .map_err(|error| Refusal::Unavailable(format!("{url}: {error}")))?;
-        body.release
-            .tag
-            .strip_prefix("next-")
-            .and_then(ReleaseTag::parse_tag)
-            .filter(|tag| tag.channel() == Channel::Nightly)
-            .map(Some)
-            .ok_or_else(|| Refusal::Unavailable(format!("{url} selected a non-Next release")))
+        let (tag, relayed) = match self.channel {
+            Channel::Stable => (Some(body.release.tag.as_str()), body.update_files),
+            Channel::Nightly => (body.release.tag.strip_prefix("next-"), Vec::new()),
+        };
+        tag.and_then(ReleaseTag::parse_tag)
+            .filter(|tag| tag.channel() == self.channel)
+            .map(|tag| Some(Selected { tag, relayed }))
+            .ok_or_else(|| {
+                Refusal::Unavailable(format!("{url} selected a release of another product line"))
+            })
     }
 
     fn release_record(&self, tag: &ReleaseTag) -> Result<ReleaseRecord, Refusal> {
-        let expected = format!("next-{tag}");
+        let expected = github_tag(tag);
         let url = format!("{}{expected}", self.endpoints.github_release_by_tag);
         let headers = [
             ("accept", "application/vnd.github+json"),
@@ -469,7 +532,7 @@ impl Updater {
                 record.tag_name
             )));
         }
-        if record.draft || !record.prerelease {
+        if record.draft || record.prerelease != (tag.channel() == Channel::Nightly) {
             return Err(Refusal::Metadata(format!(
                 "GitHub's {tag} is a draft or on the wrong channel"
             )));
@@ -487,18 +550,43 @@ impl Updater {
         Ok(record)
     }
 
-    /// Only the Next GitHub release is a download source. The two Electron
-    /// mirrors hold unrelated files, even when a version number coincides.
-    fn fetch_feed(&self, asset: &AuthenticAsset) -> Result<Vec<u8>, Refusal> {
-        let url = &asset.url;
+    /// Where the bytes of a release file may come from, in order. Next has only
+    /// its GitHub release: the mirror holds unrelated files, even when a
+    /// version number coincides.
+    fn sources(&self, tag: &ReleaseTag, name: &str) -> Vec<Source> {
+        let mut sources = vec![Source {
+            url: format!(
+                "{}{}/{name}",
+                self.endpoints.github_download,
+                github_tag(tag)
+            ),
+            origins: self.endpoints.github_asset_origins.clone(),
+        }];
+        if tag.channel() == Channel::Stable {
+            sources.push(Source {
+                url: format!("{}{tag}/{name}", self.endpoints.mirror_releases),
+                origins: vec![format!("{}{tag}/{name}?", self.endpoints.mirror_objects)],
+            });
+        }
+        sources
+    }
+
+    fn fetch_feed(
+        &self,
+        tag: &ReleaseTag,
+        name: &str,
+        asset: &AuthenticAsset,
+    ) -> Result<Vec<u8>, Refusal> {
+        first_reachable(self.sources(tag, name), |source| {
+            self.fetch_feed_from(source, asset)
+        })
+    }
+
+    fn fetch_feed_from(&self, source: &Source, asset: &AuthenticAsset) -> Result<Vec<u8>, Refusal> {
+        let url = &source.url;
         let fetched = self
             .transport
-            .get_bounded(
-                url,
-                Route::Origins(&self.endpoints.github_asset_origins),
-                &[],
-                asset.size,
-            )
+            .get_bounded(url, Route::Origins(&source.origins), &[], asset.size)
             .map_err(|error| match error {
                 TransportError::Length(message) => Refusal::Metadata(message),
                 other => unavailable(other),
@@ -527,8 +615,8 @@ impl Updater {
     ) -> Result<Candidate, Refusal> {
         // A different selection invalidates the stage immediately, even when the
         // replacement's GitHub record is unavailable.
-        let cohort = self.still_selected(request, staged)?;
-        let artifact = self.authenticate(staged)?.ok_or_else(|| {
+        let (selected, cohort) = self.still_selected(request, staged)?;
+        let artifact = self.authenticate(&selected)?.ok_or_else(|| {
             Refusal::Metadata(format!("{staged} no longer carries a feed for this target"))
         })?;
         Ok(Candidate {
@@ -538,22 +626,22 @@ impl Updater {
         })
     }
 
-    /// Returns the cohort when Landing still selects `staged`.
+    /// Returns the selection and cohort when Landing still selects `staged`.
     fn still_selected(
         &self,
         request: &CheckRequest<'_>,
         staged: &ReleaseTag,
-    ) -> Result<Option<String>, Refusal> {
+    ) -> Result<(Selected, Option<String>), Refusal> {
         let (now, cohort) = self.select_tag(request)?;
         match now {
-            Some(tag) if tag == *staged => Ok(cohort),
-            Some(now) if now > *staged => Err(Refusal::Superseded {
+            Some(selected) if selected.tag == *staged => Ok((selected, cohort)),
+            Some(now) if now.tag > *staged => Err(Refusal::Superseded {
                 staged: staged.clone(),
-                now,
+                now: now.tag,
             }),
             now => Err(Refusal::Withdrawn {
                 staged: staged.clone(),
-                now,
+                now: now.map(|selected| selected.tag),
             }),
         }
     }
@@ -580,15 +668,27 @@ impl Updater {
         &self,
         candidate: &Candidate,
         dir: &Path,
+        mut progress: impl FnMut(Option<u8>) -> ControlFlow<()>,
+    ) -> Result<(), Refusal> {
+        first_reachable(
+            self.sources(&candidate.tag, &candidate.artifact.name),
+            |source| self.download_from(source, &candidate.artifact, dir, &mut progress),
+        )
+    }
+
+    fn download_from(
+        &self,
+        source: &Source,
+        asset: &Asset,
+        dir: &Path,
         progress: impl FnMut(Option<u8>) -> ControlFlow<()>,
     ) -> Result<(), Refusal> {
-        let asset = &candidate.artifact;
         let partial = dir.join(format!("{}.partial", asset.name));
         let file = File::create_new(&partial).map_err(storage)?;
         let mut sink = HashingWriter::new(file);
         let result = self.transport.download(
-            &asset.github_url,
-            Route::Origins(&self.endpoints.github_asset_origins),
+            &source.url,
+            Route::Origins(&source.origins),
             asset.size,
             &mut sink,
             progress,
@@ -602,7 +702,7 @@ impl Updater {
                 return sync_dir(dir);
             }
             Ok(()) => {
-                Refusal::Integrity("Next installer differs from the authenticated digests".into())
+                Refusal::Integrity("the installer differs from the authenticated digests".into())
             }
             Err(TransportError::Length(message)) => Refusal::Integrity(message),
             Err(TransportError::Cancelled) => Refusal::Cancelled,
@@ -706,6 +806,58 @@ impl Sealed {
     }
 }
 
+/// One address for a release file and the origins it may redirect to.
+struct Source {
+    url: String,
+    origins: Vec<String>,
+}
+
+/// The next source is only for one that cannot be reached. Wrong bytes, a full
+/// disk and a cancellation end the attempt.
+fn first_reachable<T>(
+    sources: Vec<Source>,
+    mut attempt: impl FnMut(&Source) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    let mut failures = Vec::new();
+    for source in &sources {
+        match attempt(source) {
+            Err(Refusal::Unavailable(reason)) => failures.push(reason),
+            result => return result,
+        }
+    }
+    Err(Refusal::Unavailable(failures.join("; ")))
+}
+
+/// Next releases carry a prefix on GitHub, so they never look like Stable ones.
+fn github_tag(tag: &ReleaseTag) -> String {
+    match tag.channel() {
+        Channel::Stable => tag.to_string(),
+        Channel::Nightly => format!("next-{tag}"),
+    }
+}
+
+/// `major.minor.build` of the running Windows, as electron-updater compares it.
+fn windows_version() -> Option<[u64; 3]> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+        use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+        let mut info = OSVERSIONINFOW {
+            dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `info` is a writable OSVERSIONINFOW that states its own size.
+        let status = unsafe { RtlGetVersion(&mut info) };
+        (status == 0).then_some(
+            [info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber].map(u64::from),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 impl Target {
     pub(crate) fn supported(self) -> Result<(), Refusal> {
         self.feed(&ReleaseTag::parse_tag("v0.0.1").expect("static tag"))
@@ -733,10 +885,34 @@ struct RecordAsset {
 struct AuthenticAsset {
     size: u64,
     sha256: [u8; 32],
-    url: String,
 }
 
 impl ReleaseRecord {
+    /// The record as Landing relays it, held to the same checks as GitHub's own.
+    fn relayed(selected: &Selected, endpoints: &Endpoints) -> Self {
+        let tag_name = github_tag(&selected.tag);
+        let assets = selected
+            .relayed
+            .iter()
+            .map(|file| RecordAsset {
+                name: file.name.clone(),
+                size: file.size,
+                state: "uploaded".to_owned(),
+                digest: Some(format!("sha256:{}", file.sha256)),
+                browser_download_url: format!(
+                    "{}{tag_name}/{}",
+                    endpoints.github_download, file.name
+                ),
+            })
+            .collect();
+        Self {
+            tag_name,
+            draft: false,
+            prerelease: false,
+            assets,
+        }
+    }
+
     /// The named asset, checked for upload state, digest, size and canonical URL.
     fn asset(
         &self,
@@ -770,7 +946,6 @@ impl ReleaseRecord {
         Ok(Some(AuthenticAsset {
             size: asset.size,
             sha256,
-            url: expected_url,
         }))
     }
 }
@@ -778,6 +953,18 @@ impl ReleaseRecord {
 struct FeedEntry {
     size: u64,
     sha512: [u8; 64],
+    minimum_windows: Option<[u64; 3]>,
+}
+
+impl FeedEntry {
+    /// An unknown system version does not hold an update back. The installer
+    /// checks the system itself.
+    fn runs_on(&self, windows: Option<[u64; 3]>) -> bool {
+        match (self.minimum_windows, windows) {
+            (Some(minimum), Some(windows)) => windows >= minimum,
+            _ => true,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -795,6 +982,7 @@ fn parse_feed(bytes: &[u8], tag: &ReleaseTag, feed: &Feed) -> Result<FeedEntry, 
     let refuse = |reason: String| Refusal::Metadata(format!("{}: {reason}", feed.metadata));
     let text = std::str::from_utf8(bytes).map_err(|_| refuse("not UTF-8".to_owned()))?;
     let (mut version, mut path, mut sha512, mut release_date) = (None, None, None, None);
+    let mut minimum = None;
     let mut files: Vec<FeedFile> = Vec::new();
     let (mut in_files, mut saw_files) = (false, false);
     for line in text.lines() {
@@ -829,6 +1017,11 @@ fn parse_feed(bytes: &[u8], tag: &ReleaseTag, feed: &Feed) -> Result<FeedEntry, 
             "path" => set_once(&mut path, value),
             "sha512" => set_once(&mut sha512, value),
             "releaseDate" => set_once(&mut release_date, value),
+            // electron-updater compares it with the Darwin version on macOS, so
+            // only the Windows feeds of Stable may carry it.
+            "minimumSystemVersion" if feed.metadata.starts_with("latest-win-") => {
+                set_once(&mut minimum, value)
+            }
             "files" if value.is_empty() && !saw_files => {
                 (in_files, saw_files) = (true, true);
                 Ok(())
@@ -843,6 +1036,12 @@ fn parse_feed(bytes: &[u8], tag: &ReleaseTag, feed: &Feed) -> Result<FeedEntry, 
     if path.as_deref() != Some(feed.artifact.as_str()) {
         return Err(refuse(format!("path is not {}", feed.artifact)));
     }
+    let minimum_windows = minimum
+        .map(|value| {
+            parse_system_version(&value)
+                .ok_or_else(|| refuse(format!("invalid minimumSystemVersion {value}")))
+        })
+        .transpose()?;
     let mut matching = None;
     let companion = feed
         .artifact
@@ -890,7 +1089,15 @@ fn parse_feed(bytes: &[u8], tag: &ReleaseTag, feed: &Feed) -> Result<FeedEntry, 
     Ok(FeedEntry {
         size,
         sha512: digest,
+        minimum_windows,
     })
+}
+
+/// Exactly three numbers: electron-updater ignores any other form.
+fn parse_system_version(value: &str) -> Option<[u64; 3]> {
+    let mut parts = value.split('.').map(parse_decimal);
+    let version = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(version)
 }
 
 fn set_file_field(file: &mut FeedFile, line: &str) -> Result<(), String> {
@@ -1284,6 +1491,34 @@ releaseDate: '2026-12-19T13:32:32.386Z'
                 "accepted {to}"
             );
         }
+    }
+
+    #[test]
+    fn minimum_windows_version_is_read_from_the_stable_windows_feeds_only() {
+        let tag = ReleaseTag::parse_tag("v0.1.638").unwrap();
+        let digest = base64::engine::general_purpose::STANDARD.encode([7_u8; 64]);
+        let name = "EVB-Viewer-0.1.638-x64-setup.exe";
+        let parse = |metadata: &str, minimum: &str| {
+            let text = format!(
+                "version: 0.1.638\nfiles:\n  - url: {name}\n    sha512: {digest}\n    size: 24\npath: {name}\nsha512: {digest}\nminimumSystemVersion: {minimum}\nreleaseDate: '2026-12-25T00:00:00.000Z'\n"
+            );
+            let feed = Feed {
+                metadata: metadata.to_owned(),
+                artifact: name.to_owned(),
+            };
+            parse_feed(text.as_bytes(), &tag, &feed)
+        };
+        let entry = parse("latest-win-x64.yml", "10.0.17134").unwrap();
+        assert!(entry.runs_on(Some([10, 0, 17134])));
+        assert!(entry.runs_on(Some([10, 0, 26100])));
+        assert!(entry.runs_on(None));
+        assert!(!entry.runs_on(Some([10, 0, 16299])));
+        assert!(!entry.runs_on(Some([6, 3, 99999])));
+        for invalid in ["10.0", "10.0.17134.1", "10.0.x", "''"] {
+            assert!(parse("latest-win-x64.yml", invalid).is_err(), "{invalid}");
+        }
+        assert!(parse("next-win-x64.yml", "10.0.17134").is_err());
+        assert!(parse("latest-mac.yml", "10.0.17134").is_err());
     }
 
     #[test]
