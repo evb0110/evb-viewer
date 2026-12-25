@@ -190,6 +190,42 @@ fn median_luminance(source: &GrayImage) -> u8 {
         .unwrap_or(255) as u8
 }
 
+/// The tone curve for a page with light print on a dark ground, such as a
+/// plain cloth cover. Dividing by such a ground would turn it and the print
+/// into the same white. `None` for every page that may be paper, also a dimly
+/// photographed one, whose print is darker than its ground.
+pub fn light_print_levels(source: &GrayImage) -> Option<[u8; 256]> {
+    const MARK_CONTRAST: usize = 40;
+    let median = median_luminance(source);
+    if f64::from(median) >= MIN_PAPER_BACKGROUND_LUMINANCE {
+        return None;
+    }
+    let histogram = source.histogram();
+    let ground = usize::from(median);
+    let lighter: u64 = histogram[ground + MARK_CONTRAST..].iter().sum();
+    let darker: u64 = histogram[..(ground + 1).saturating_sub(MARK_CONTRAST)]
+        .iter()
+        .sum();
+    let pixels = (source.width() as u64).saturating_mul(source.height() as u64);
+    if lighter <= pixels / 1_000 || lighter / 4 <= darker {
+        return None;
+    }
+    let levels = conservative_levels(source);
+    Some(std::array::from_fn(|value| {
+        levels.map_or(value as u8, |(low, high)| {
+            conservative_luminance(value as f64, low, high).round() as u8
+        })
+    }))
+}
+
+pub fn apply_luminance_levels(source: &GrayImage, levels: &[u8; 256]) -> GrayImage {
+    let mut output = source.clone();
+    for value in output.data_mut() {
+        *value = levels[usize::from(*value)];
+    }
+    output
+}
+
 /// Normalize the luminance and RGB views with one fitted paper model. Mixed
 /// cleanup consumes both views of the same source raster; fitting the identical
 /// model once avoids paying twice for preparation.
@@ -522,13 +558,9 @@ pub fn reusable_illumination_model(source: &GrayImage) -> ReusableIlluminationMo
     {
         ReusableColorPolicy::Background
     } else {
-        let low = robust_image_percentile(source, 0.02);
-        let high = robust_image_percentile(source, 0.98);
-        if high - low < 48.0 || (low <= 12.0 && high >= 243.0) {
-            ReusableColorPolicy::Unchanged
-        } else {
+        conservative_levels(source).map_or(ReusableColorPolicy::Unchanged, |(low, high)| {
             ReusableColorPolicy::Conservative { low, high }
-        }
+        })
     };
     ReusableIlluminationModel {
         background,
@@ -623,6 +655,20 @@ fn scale_rgb_pixel(source_pixel: [u8; 3], factor: f64) -> [u8; 3] {
     ]
 }
 
+/// The range a conservative stretch works on, or `None` when it would not help.
+fn conservative_levels(luminance: &GrayImage) -> Option<(f64, f64)> {
+    let low = robust_image_percentile(luminance, 0.02);
+    let high = robust_image_percentile(luminance, 0.98);
+    (high - low >= 48.0 && (low > 12.0 || high < 243.0)).then_some((low, high))
+}
+
+#[inline]
+fn conservative_luminance(luminance: f64, low: f64, high: f64) -> f64 {
+    let stretched = (12.0 + (luminance - low) * 231.0 / (high - low)).clamp(0.0, 255.0);
+    (luminance * (1.0 - CONSERVATIVE_LEVELS_BLEND) + stretched * CONSERVATIVE_LEVELS_BLEND)
+        .clamp(0.0, 255.0)
+}
+
 #[inline]
 fn conservative_rgb_pixel(
     source_pixel: [u8; 3],
@@ -633,10 +679,7 @@ fn conservative_rgb_pixel(
     if source_luminance <= f64::EPSILON {
         return source_pixel;
     }
-    let stretched = (12.0 + (source_luminance - low) * 231.0 / (high - low)).clamp(0.0, 255.0);
-    let target_luminance = (source_luminance * (1.0 - CONSERVATIVE_LEVELS_BLEND)
-        + stretched * CONSERVATIVE_LEVELS_BLEND)
-        .clamp(0.0, 255.0);
+    let target_luminance = conservative_luminance(source_luminance, low, high);
     let maximum_channel = f64::from(*source_pixel.iter().max().unwrap_or(&0));
     if maximum_channel <= f64::EPSILON {
         return source_pixel;
@@ -2039,11 +2082,9 @@ fn paper_background_plausible_from_sample(
 }
 
 fn conservative_luminance_levels(luminance: &GrayImage, source: &RgbImage) -> RgbImage {
-    let low = robust_image_percentile(luminance, 0.02);
-    let high = robust_image_percentile(luminance, 0.98);
-    if high - low < 48.0 || (low <= 12.0 && high >= 243.0) {
+    let Some((low, high)) = conservative_levels(luminance) else {
         return source.clone();
-    }
+    };
     let width = source.width();
     let mut output = source.clone();
     output
