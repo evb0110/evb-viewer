@@ -239,7 +239,7 @@ pub fn run(file: PathBuf, log: PathBuf) -> Result<(), Error> {
             }),
             log: Box::new(|line| eprintln!("shutdown: {line}")),
         },
-        move |exit| {
+        move |exit, _| {
             let _ = exits.lock().map(|sender| sender.send(exit));
         },
     );
