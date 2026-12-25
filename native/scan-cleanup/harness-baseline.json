@@ -220,7 +220,7 @@
     },
     "content": {
       "evaluated": 14,
-      "meanIou": 0.89925,
+      "meanIou": 0.899062,
       "minimumIou": 0.350847,
       "lostInkPixels": 0,
       "contentLostOutsideCrop": 0,
@@ -241,7 +241,7 @@
         },
         {
           "id": "real-glyph-toc-speckles",
-          "iou": 0.984359,
+          "iou": 0.981723,
           "truthInkPixels": 27197,
           "lostInkPixels": 0,
           "lostInkFraction": 0.0

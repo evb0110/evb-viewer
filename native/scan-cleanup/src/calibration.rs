@@ -173,6 +173,15 @@ impl PageCalibration {
         }
     }
 
+    /// The text height that decides whether a mark is too small to be print.
+    /// Tall scripts and headings can set the measured x-height of a page whose
+    /// notes, accents and vowel points are far smaller, so it never exceeds the
+    /// x-height of ordinary book print, 1.8 mm.
+    pub(crate) fn small_mark_text_height(self) -> f64 {
+        self.nominal_text_height()
+            .min(self.mm_to_analysis_px(1.8) as f64)
+    }
+
     pub(crate) fn content_neighborhood(self) -> (usize, usize) {
         if self.config.content_neighborhood && self.valid {
             (self.mm_to_analysis_px(6.8), self.mm_to_analysis_px(4.1))
