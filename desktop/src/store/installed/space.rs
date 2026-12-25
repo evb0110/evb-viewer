@@ -7,16 +7,16 @@ const LEAST_FREE: u64 = 2 << 30;
 /// Whether the volume at `path` has room for a convenience copy of `length` bytes.
 pub fn leaves_room(path: &Path, length: u64) -> bool {
     #[cfg(test)]
-    if NO_ROOM.get() {
-        return false;
+    if let Some(room) = ROOM.get() {
+        return room;
     }
     on_volume(path).is_ok_and(|space| space.leaves(length))
 }
 
 #[cfg(test)]
 thread_local! {
-    /// Lets a test stand on a full volume.
-    pub static NO_ROOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Lets a test say whether the volume has room, whatever this machine's has.
+    pub static ROOM: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// What a volume has, in bytes: free for this user, and in all.
