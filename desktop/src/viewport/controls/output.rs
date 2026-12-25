@@ -661,6 +661,18 @@ impl Viewer {
         }
     }
 
+    /// Where the keyboard goes when a screen reader chooses the page range.
+    #[cfg(test)]
+    pub(crate) fn output_range_focus(&self, cx: &App) -> gpui::FocusHandle {
+        match &self.controls.dialog {
+            Some(Dialog {
+                panel: Panel::Output(dialog),
+                ..
+            }) => dialog.field.focus_handle(cx),
+            _ => panic!("no output dialog is open"),
+        }
+    }
+
     fn set_image_format(&mut self, format: Format, cx: &mut Context<Self>) {
         if let Some(Dialog {
             panel: Panel::Output(dialog),
