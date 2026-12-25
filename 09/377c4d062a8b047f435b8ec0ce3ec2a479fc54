@@ -1,0 +1,137 @@
+packages/i18n-app/messages/de.ts
+  s_f25539c39dfcbf::t_fec06bedea98a5 21,61
+  s_1f15482e47b125::t_ee6ed3264a812b 2462-2463
+  s_1f15482e47b125::t_4aa2abd4105702 2460-2461
+packages/i18n-app/messages/ptBr.ts
+  s_1f15482e47b125::t_ee6ed3264a812b 2446-2447
+  s_f25539c39dfcbf::t_fec06bedea98a5 22,1080,1883
+  s_1f15482e47b125::t_4aa2abd4105702 2444-2445
+desktop/src/updates/tests/linux.rs
+  s_1f15482e47b125::t_710927fb0e887e 6,52-53,354-358,360-368,371-394,397-399,402,404-406,410-426,428-508,512-530,532-533
+  s_1f15482e47b125::t_f282c93877164b 54,396,400-401,403,407-409,427,509-511,531,534-565
+  s_1f15482e47b125::t_d889e5be94113b 4,99-105,118,120,324-348
+  s_1f15482e47b125::t_34718e58b95455 50
+  s_1f15482e47b125::t_704f23e2577782 359,370
+  s_1f15482e47b125::t_ee6ed3264a812b 369,586-587
+desktop/updater/src/linux.rs
+  s_1f15482e47b125::t_fcf7b0d0304647 34,46,355-361
+  s_1f15482e47b125::t_4aa2abd4105702 27-29
+  s_1f15482e47b125::t_445d1709caf4d5 362-363
+  s_1f15482e47b125::t_d889e5be94113b 18-21,114-115
+  s_1f15482e47b125::t_3707ef11471abd 350-354
+desktop/src/store/kept_notices.rs
+  s_bea5fd14593519::t_3870031ba05f39 195-200,203-210,231,278,560
+desktop/updater/src/problem.rs
+  s_1f15482e47b125::t_fcf7b0d0304647 42-44,69
+desktop/src/updates/tests.rs
+  s_1f15482e47b125::t_ee6ed3264a812b 183
+desktop/src/store/kept_notices/stable_tests.rs
+  s_bea5fd14593519::t_3870031ba05f39 337-387
+desktop/updater/src/bin/evb-update-helper.rs
+  s_1f15482e47b125::t_4aa2abd4105702 89-94,98,100
+  s_1f15482e47b125::t_ee6ed3264a812b 88,99
+packages/i18n-app/messages/es.ts
+  s_1f15482e47b125::t_4aa2abd4105702 2430-2431
+  s_f25539c39dfcbf::t_fec06bedea98a5 25-26,1340,1875,1903,1936,2729
+  s_1f15482e47b125::t_ee6ed3264a812b 2432-2433
+packages/i18n-app/messages/ru.ts
+  s_1f15482e47b125::t_4aa2abd4105702 2500-2501
+  s_f25539c39dfcbf::t_fec06bedea98a5 517,2688
+  s_1f15482e47b125::t_ee6ed3264a812b 2502-2503
+desktop/src/application.rs
+  s_1f15482e47b125::t_ee6ed3264a812b 752-756
+packages/i18n-app/messages/it.ts
+  s_f25539c39dfcbf::t_fec06bedea98a5 26,2774
+  s_1f15482e47b125::t_4aa2abd4105702 2437-2438
+  s_1f15482e47b125::t_ee6ed3264a812b 2439-2440
+desktop/scripts/package.mjs
+  s_1f15482e47b125::t_4aa2abd4105702 201-202
+desktop/updater/src/linux/system.rs
+  s_1f15482e47b125::t_8e0fc1f319fa3b 537-538,727-730
+  s_1f15482e47b125::t_710927fb0e887e 134-137
+  s_1f15482e47b125::t_ee6ed3264a812b 48,82-84,89,150,152-155,163-165,192-194,196-221,451-454,471,478-484,552-553,560-562,566,584-585,587-594,660,663,665-666,668-701,719,722-723,726
+  s_1f15482e47b125::t_d889e5be94113b 6,10-11,39-45,66,225-244,247-248,255-304,363-365,375,382-383,390-391,396-397,420-421,423-424,435-436,485-488,490,493-499,504-512,748-776,780-807
+  s_1f15482e47b125::t_4aa2abd4105702 12-13,34-38,46-47,81,85-88,90-91,116,118,127-131,138,143-149,169-191,195,222-224,245-246,249-254,534-535,704-705,732,738-745
+  s_1f15482e47b125::t_fcf7b0d0304647 17,151,370,374,513-533,536,539-549,577-583,586,706-718,720-721,724-725,733-736
+desktop/src/application/startup.rs
+  s_1f15482e47b125::t_ee6ed3264a812b 302-309
+docs/gpui-migration.md
+  s_1f15482e47b125::t_710927fb0e887e 109
+packages/i18n-app/messages/en.ts
+  s_1f15482e47b125::t_4aa2abd4105702 2405-2406
+  s_1f15482e47b125::t_ee6ed3264a812b 2407-2408
+desktop/src/updates.rs
+  s_1f15482e47b125::t_ee6ed3264a812b 70-76,78-79,131-133,275-278,482,487,600-602,1377,1381,1392
+  s_1f15482e47b125::t_ac3113b15e04ae 6,1433,1437-1440,1447-1466
+  s_1f15482e47b125::t_4aa2abd4105702 77,1380
+desktop/src/application/update.rs
+  s_1f15482e47b125::t_fcf7b0d0304647 589-593,1840,2699-2717,2771,2817
+  s_1f15482e47b125::t_ee6ed3264a812b 442,447-450
+packages/i18n-app/messages/fr.ts
+  s_1f15482e47b125::t_4aa2abd4105702 2453-2454
+  s_1f15482e47b125::t_ee6ed3264a812b 2455-2456
+  s_f25539c39dfcbf::t_fec06bedea98a5 20,22,60,232,339,1093,1099,1264
+desktop/updater/tests/selector/linux.rs
+  s_1f15482e47b125::t_ee6ed3264a812b 474-475,532-536,580-593
+  s_1f15482e47b125::t_d889e5be94113b 550
+  s_1f15482e47b125::t_4aa2abd4105702 498-531,537-549,551-579,594
+packages/i18n-app/messages/pt.ts
+  s_1f15482e47b125::t_4aa2abd4105702 2449-2450
+  s_f25539c39dfcbf::t_fec06bedea98a5 17,22,2647,2649,2784
+  s_1f15482e47b125::t_ee6ed3264a812b 2451-2452
+desktop/updater/Cargo.toml
+  s_1f15482e47b125::t_d889e5be94113b 29-32
+packages/i18n-app/messages/nl.ts
+  s_f25539c39dfcbf::t_fec06bedea98a5 20,26,60,1669,2331,2414-2415,2772,2774-2775
+  s_43a584262b707a::t_f3a9ab7c3c3f0f 2840
+  s_1f15482e47b125::t_ee6ed3264a812b 2443-2444
+  s_1f15482e47b125::t_4aa2abd4105702 2441-2442
+desktop/src/updates/linux.rs
+  s_1f15482e47b125::t_4aa2abd4105702 66-68,72,358,368
+  s_1f15482e47b125::t_d889e5be94113b 12,14,118,133,136-144,159-221,435,441-444
+  s_1f15482e47b125::t_710927fb0e887e 6,393-401
+  s_1f15482e47b125::t_f282c93877164b 36,71
+  s_1f15482e47b125::t_ee6ed3264a812b 30,44,47,63,76-77,92,336,349,356-357,460-461
+  s_1f15482e47b125::t_fcf7b0d0304647 22,32-35,69-70,315-316,318,345-348,350-355,359-367,369-372,374-391,402
+  s_1f15482e47b125::t_ac3113b15e04ae 21,23,37,311-314,317,319-322,373
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "09377c4d062a8b047f435b8ec0ce3ec2a479fc54",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_43a584262b707a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fa395f50-499c-4f72-bfb7-cff664c0a17e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_bea5fd14593519": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0f2713eb-bae2-4a27-b6e5-e3b93cd37ae5",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_f25539c39dfcbf": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "383ad0d7-8527-4609-a9ab-e8c50f7ccdec",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
