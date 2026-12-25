@@ -888,6 +888,13 @@ pub enum StartupNotice {
     StorageUnavailable,
 }
 
+/// What the user refused and no file holds yet.
+#[derive(Clone, Copy, Default)]
+struct Refused {
+    usage_count: bool,
+    error_reports: bool,
+}
+
 pub struct Settings {
     pub active: Preferences,
     pub error: Option<&'static str>,
@@ -904,6 +911,8 @@ pub struct Settings {
     // coalesced into a single follow-up against the resulting bytes.
     pub saving: bool,
     pending: bool,
+    /// Kept while the file cannot be read, for the next `reload`.
+    refused: Refused,
     pending_placement: Option<super::placement::Placement>,
     proposed: Option<Proposed>,
     /// Waiters awaiting every pending edit (including those queued during a flush) to settle (W26).
@@ -1088,7 +1097,7 @@ impl Settings {
             (
                 store.profile.clone(),
                 store.active.strings.language,
-                store.writable && store.pending && store.active.error_reports == Consent::Denied,
+                store.unsaved_refusals(),
                 std::mem::take(&mut store.waiters),
             )
         };
@@ -1097,20 +1106,14 @@ impl Settings {
         reloaded.active.follows_display = shown.follows_display;
         reloaded.active.display_scale = shown.display_scale.clone();
         reloaded.usage_consent = cx.global::<Self>().usage_consent.clone();
-        let usage = reloaded.active.usage_count;
-        reloaded.usage_consent.store(usage, Ordering::Relaxed);
         let ok = reloaded.error.is_none();
         let language_changed = reloaded.active.strings.language != prev_language;
         for waiter in waiters {
             let _ = waiter.send(ok);
         }
-        // A refusal that could not be saved still holds.
-        if refused && reloaded.active.error_reports != Consent::Denied {
-            reloaded.active.error_reports = Consent::Denied;
-            Preferences::migrate(&mut reloaded.data);
-            reloaded.data["clientDiagnosticsPreference"] = Consent::Denied.as_str().into();
-            reloaded.pending = true;
-        }
+        reloaded.keep_refused(refused);
+        let usage = reloaded.active.usage_count;
+        reloaded.usage_consent.store(usage, Ordering::Relaxed);
         crash_report::obey(reloaded.active.error_reports);
         cx.set_global(reloaded);
         Self::flush(cx);
@@ -1118,6 +1121,40 @@ impl Settings {
             super::menus(cx);
         }
         cx.refresh_windows();
+    }
+
+    fn unsaved_refusals(&self) -> Refused {
+        if !self.writable {
+            return self.refused;
+        }
+        Refused {
+            usage_count: self.pending && !self.active.usage_count,
+            error_reports: self.pending && self.active.error_reports == Consent::Denied,
+        }
+    }
+
+    /// A refusal that could not be saved still holds, whatever the file says, and is written again.
+    /// A file that cannot be read allows nothing, so there the refusal waits.
+    fn keep_refused(&mut self, refused: Refused) {
+        if !self.writable {
+            self.refused = refused;
+            return;
+        }
+        let usage_count = refused.usage_count && self.active.usage_count;
+        let error_reports = refused.error_reports && self.active.error_reports != Consent::Denied;
+        if !usage_count && !error_reports {
+            return;
+        }
+        Preferences::migrate(&mut self.data);
+        if usage_count {
+            self.active.usage_count = false;
+            self.data["usageCountEnabled"] = false.into();
+        }
+        if error_reports {
+            self.active.error_reports = Consent::Denied;
+            self.data["clientDiagnosticsPreference"] = Consent::Denied.as_str().into();
+        }
+        self.pending = true;
     }
 
     /// `scale` is for this window from here on. Nothing needs to be drawn again for it: a window whose
@@ -1152,6 +1189,7 @@ impl Settings {
             writable,
             saving: false,
             pending: false,
+            refused: Refused::default(),
             pending_placement: None,
             proposed: None,
             waiters: Vec::new(),
@@ -1932,6 +1970,37 @@ mod tests {
             Settings::load(Some(dir.path())).active.error_reports,
             Consent::Denied
         );
+    }
+
+    #[gpui::test]
+    fn a_refusal_survives_a_retry_while_the_file_cannot_be_read(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let allows = r#"{"usageCountEnabled":true,"clientDiagnosticsPreference":"granted"}"#;
+        fs::write(&file, allows).unwrap();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        // A folder in place of the file can be neither read nor written.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        cx.update(|cx| {
+            Settings::set_preference(PreferenceEdit::UsageCount(false), cx);
+            Settings::set_preference(PreferenceEdit::ErrorReports(Consent::Denied), cx);
+        });
+        cx.run_until_parked();
+        cx.update(Settings::reload);
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<Settings>().error.is_some()));
+
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, allows).unwrap();
+        cx.update(Settings::reload);
+        let refuses =
+            |active: &Preferences| (!active.usage_count, active.error_reports == Consent::Denied);
+        let shown = cx.read(|cx| refuses(&cx.global::<Settings>().active));
+        assert_eq!(shown, (true, true));
+        cx.run_until_parked();
+        let stored = refuses(&Settings::load(Some(dir.path())).active);
+        assert_eq!(stored, (true, true));
     }
 
     #[gpui::test]

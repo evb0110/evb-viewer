@@ -361,6 +361,14 @@ mod tests {
         };
         assert_eq!(attempts(false), (false, 0));
         assert_eq!(attempts(true), (true, 1));
+
+        // Another program changed the file, so the refusal is not saved before the Retry above.
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, r#"{"usageCountEnabled":true}"#).unwrap();
+        assert_eq!(attempts(false), (false, 1));
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| cx.global::<Settings>().active.usage_count));
+        assert!(!Settings::load(Some(dir.path())).active.usage_count);
     }
 
     /// Simulates a session on a fake clock: one attempt whenever one is due.
