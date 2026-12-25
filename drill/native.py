@@ -63,6 +63,7 @@ while i < len(steps):
     elif s == 'click': click(find(steps[i], steps[i + 1])); i += 2; time.sleep(1)
     elif s == 'drag':
         x1, y1, x2, y2 = map(int, steps[i:i + 4]); i += 4
+        ox, oy = origin(); x1 += ox; x2 += ox; y1 += oy - 18; y2 += oy - 18  # measured with the window at 0, 18
         subprocess.run(['xdotool', 'mousemove', str(x1), str(y1), 'sleep', '0.3', 'mousedown', '1'], check=True)
         for k in range(1, 11): subprocess.run(['xdotool', 'mousemove', str(x1 + (x2 - x1) * k // 10), str(y1 + (y2 - y1) * k // 10), 'sleep', '0.03'], check=True)
         subprocess.run(['xdotool', 'mouseup', '1'], check=True); time.sleep(1)
