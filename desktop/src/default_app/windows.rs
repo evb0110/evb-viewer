@@ -17,7 +17,7 @@ use windows_sys::Win32::{
         },
     },
     UI::{
-        Shell::{ASSOCSTR, ASSOCSTR_EXECUTABLE, ASSOCSTR_PROGID, AssocQueryStringW, ShellExecuteW},
+        Shell::{ASSOCSTR, ASSOCSTR_EXECUTABLE, AssocQueryStringW, ShellExecuteW},
         WindowsAndMessaging::SW_SHOWNORMAL,
     },
 };
@@ -223,12 +223,9 @@ pub(super) fn status() -> Status {
 
 /// Whether a double click on every file type starts `current_exe`, by what `query` finds for it.
 fn is_default(current_exe: &Path, query: impl Fn(ASSOCSTR, &str) -> Option<String>) -> bool {
-    FILE_TYPES.iter().all(|&(ext, expected_progid)| {
-        let progid_matches = query(ASSOCSTR_PROGID, ext)
-            .is_some_and(|progid| progid.eq_ignore_ascii_case(expected_progid));
-        let exe_matches = query(ASSOCSTR_EXECUTABLE, ext)
-            .is_some_and(|exe| windows_paths_equal(Path::new(&exe), current_exe));
-        progid_matches || exe_matches
+    FILE_TYPES.iter().all(|&(ext, _)| {
+        query(ASSOCSTR_EXECUTABLE, ext)
+            .is_some_and(|exe| windows_paths_equal(Path::new(&exe), current_exe))
     })
 }
 
