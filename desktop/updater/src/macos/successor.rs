@@ -183,7 +183,7 @@ pub(crate) fn remove_next(own: &Path, record: &Path) -> Result<NextApp, Error> {
     let name = app_name(Identity::Next);
     let mut left = NextApp::Gone;
     for dir in own.parent().into_iter().chain([Path::new(APPLICATIONS)]) {
-        match remove_app(&dir.join(&name), Identity::Next, record)? {
+        match remove_app(&dir.join(&name), Identity::Next.bundle_id(), record)? {
             NextApp::Gone => {}
             other => left = other,
         }
@@ -224,15 +224,15 @@ impl Folder {
 /// Takes the app out of sight first, so that a cut never leaves half an app
 /// under its name. `record` names it from before that until it is deleted, and
 /// nothing else is ever deleted.
-fn remove_app(app: &Path, identity: Identity, record: &Path) -> Result<NextApp, Error> {
+fn remove_app(app: &Path, bundle_id: &str, record: &Path) -> Result<NextApp, Error> {
     let failed = |error| Error::io("removing EVB Viewer Next", error);
-    let hidden = format!(".{}.removed-", identity.bundle_id());
+    let hidden = format!(".{bundle_id}.removed-");
     finish_removal(record, &hidden).map_err(failed)?;
     let Some(folder) = Folder::at(app).map_err(failed)? else {
         return Ok(NextApp::Gone);
     };
     let is_dir = app.symlink_metadata().map_err(failed)?.is_dir();
-    if !is_dir || bundle::info(app)?.identifier != identity.bundle_id() {
+    if !is_dir || bundle::info(app)?.identifier != bundle_id {
         return Ok(NextApp::Gone);
     }
     if !bundle_idle(app) {
@@ -366,20 +366,74 @@ mod tests {
         assert_eq!(mark(&case.staged), "native");
     }
 
+    /// Of the apps that a test starts. If macOS objects to one, it shows a window
+    /// to whoever uses this computer, so it must not look like EVB Viewer.
+    const STARTED_ID: &str = "com.evb.viewer.updater-fixture";
+    const STAYS: &str = "EVB_TEST_STAYS";
+
+    /// Not a test: what an app started by [`Running`] does.
+    #[test]
+    #[ignore = "started by other tests"]
+    fn stays_until_it_is_ended() {
+        if std::env::var_os(STAYS).is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
+    }
+
+    /// An app that runs, signed, since macOS calls an unsigned one damaged.
+    struct Running(std::process::Child);
+
+    impl Running {
+        fn start(path: &Path, mark: &str) -> Self {
+            use std::process::{Command, Stdio};
+            app(path, STARTED_ID, mark);
+            let executable = path.join("Contents/MacOS/app");
+            fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+            for args in [
+                &["--force", "--sign", "-"][..],
+                &["--verify", "--deep", "--strict"],
+            ] {
+                let signed = Command::new("/usr/bin/codesign")
+                    .args(args)
+                    .arg(path)
+                    .output()
+                    .unwrap();
+                assert!(signed.status.success(), "{args:?}: {signed:?}");
+            }
+            let child = Command::new(&executable)
+                .args(["--ignored", "--exact"])
+                .arg(
+                    concat!(module_path!(), "::stays_until_it_is_ended")
+                        .split_once("::")
+                        .unwrap()
+                        .1,
+                )
+                .env(STAYS, "1")
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            Self(child)
+        }
+
+        fn stays(&mut self) -> bool {
+            self.0.try_wait().unwrap().is_none()
+        }
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     #[test]
     fn an_app_that_runs_is_not_exchanged() {
         let case = case();
-        let target = case.apps.join("EVB Viewer.app");
-        app(&target, "com.evb.viewer", "electron");
-        let executable = target.join("Contents/MacOS/app");
-        fs::copy("/bin/sleep", &executable).unwrap();
-        let mut child = std::process::Command::new(&executable)
-            .arg("30")
-            .spawn()
-            .unwrap();
-        let refused = put_in_place(&case.staged, &target, &case.staging, "com.evb.viewer");
-        child.kill().unwrap();
-        child.wait().unwrap();
+        let target = case.apps.join("Started by a test.app");
+        let mut running = Running::start(&target, "electron");
+        let refused = put_in_place(&case.staged, &target, &case.staging, STARTED_ID);
+        assert!(running.stays());
         assert_eq!(refused.unwrap_err().reason, Reason::AppStillRunning);
         assert_eq!(mark(&target), "electron");
     }
@@ -387,17 +441,10 @@ mod tests {
     #[test]
     fn a_next_that_runs_is_still_there() {
         let case = case();
-        let next = case.apps.join("EVB Viewer Next.app");
-        app(&next, "com.evb.viewer.next", "next");
-        let executable = next.join("Contents/MacOS/app");
-        fs::copy("/bin/sleep", &executable).unwrap();
-        let mut child = std::process::Command::new(&executable)
-            .arg("30")
-            .spawn()
-            .unwrap();
-        let gone = remove_app(&next, Identity::Next, &case.record());
-        child.kill().unwrap();
-        child.wait().unwrap();
+        let next = case.apps.join("Started by a test.app");
+        let mut running = Running::start(&next, "next");
+        let gone = remove_app(&next, STARTED_ID, &case.record());
+        assert!(running.stays());
         assert_eq!(gone.unwrap(), NextApp::Later);
         assert_eq!(mark(&next), "next");
     }
@@ -408,19 +455,19 @@ mod tests {
         let next = case.apps.join("EVB Viewer Next.app");
         app(&next, "org.example.other", "other");
         assert_eq!(
-            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
             NextApp::Gone
         );
         assert_eq!(mark(&next), "other");
         fs::remove_dir_all(&next).unwrap();
         app(&next, "com.evb.viewer.next", "next");
         assert_eq!(
-            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
             NextApp::Gone
         );
         assert_eq!(fs::read_dir(&case.apps).unwrap().count(), 0);
         assert_eq!(
-            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
             NextApp::Gone
         );
     }
@@ -435,7 +482,7 @@ mod tests {
         }
         app(&next, "com.evb.viewer.next", "next");
         assert_eq!(
-            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
             NextApp::Gone
         );
         assert!(!exists(&next) && !exists(&hidden("-1")) && !case.record().exists());
@@ -444,7 +491,7 @@ mod tests {
         fs::create_dir_all(hidden("-1").join("Contents")).unwrap();
         write_record(&case.record(), &removal(&hidden("-1"), &hidden("-1"))).unwrap();
         assert_eq!(
-            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
             NextApp::Gone
         );
         assert!(!exists(&hidden("-1")) && !case.record().exists());
@@ -454,7 +501,7 @@ mod tests {
             app(&next, "com.evb.viewer.next", "next");
             write_record(&case.record(), &removal(&path, &case.apps)).unwrap();
             assert_eq!(
-                remove_app(&next, Identity::Next, &case.record()).unwrap(),
+                remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
                 NextApp::Gone
             );
             assert!(!exists(&next) && !case.record().exists());
@@ -505,12 +552,12 @@ mod tests {
         write_record(&case.record(), &removal(&aside, &aside)).unwrap();
         let next = closed.join("EVB Viewer Next.app");
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
-        let refused = remove_app(&next, Identity::Next, &case.record());
+        let refused = remove_app(&next, Identity::Next.bundle_id(), &case.record());
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(refused.is_err());
         assert_eq!(mark(&aside), "next");
         assert_eq!(
-            remove_app(&next, Identity::Next, &case.record()).unwrap(),
+            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
             NextApp::Gone
         );
         assert!(!exists(&aside) && !case.record().exists());
