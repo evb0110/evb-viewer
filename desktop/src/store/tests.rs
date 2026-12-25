@@ -1255,6 +1255,24 @@ fn the_store_refuses_a_live_profile() {
     ));
 }
 
+#[test]
+fn a_diagnostic_session_has_a_store_of_its_own_unless_one_is_named() {
+    let root = |named| Store::diagnostic(named).unwrap().root().to_path_buf();
+    let named = std::env::temp_dir().join("named-store");
+    assert_eq!(root(Some(named.clone())), named);
+    let own = root(None);
+    assert!(own.starts_with(crate::jobs::root()), "{}", own.display());
+    assert!(!own.starts_with(crate::application::profile_root().unwrap()));
+    assert_eq!(root(None), own);
+    // Its parent is held by this process, so no other app sweeps the store away.
+    crate::jobs::scratch::sweep(&crate::jobs::root());
+    assert!(own.parent().unwrap().is_dir());
+    if std::env::var_os("EVB_NEXT_STORE_DIR").is_none() {
+        let store = Store::for_session(None, None).unwrap().unwrap();
+        assert_eq!(store.root(), own);
+    }
+}
+
 // ---- The interruption table (section 10.2) with real process kills.
 
 const SCENARIO_ENV: &str = "EVB_STORE_DRILL_SCENARIO";
