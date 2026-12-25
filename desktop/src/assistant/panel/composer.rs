@@ -64,9 +64,16 @@ pub(super) fn composer_field_width(panel_width: f32) -> f32 {
     (panel_width - 1. - 24. - 2. - 24.).max(1.)
 }
 
-pub(super) fn sync_composer_width(field: &Entity<Field>, panel_width: f32, cx: &mut App) {
+pub(super) fn sync_composer_layout(field: &Entity<Field>, panel_width: f32, cx: &mut App) {
     let width = composer_field_width(panel_width);
-    field.update(cx, |field, _| field.set_composer_width(width));
+    let scale = cx.global::<Settings>().active.scale();
+    field.update(cx, |field, _| {
+        field.set_composer_width(width);
+        field.set_paragraph_typography(
+            tokens::TEXT_SIZE_BODY * scale,
+            (tokens::TEXT_SIZE_BODY * tokens::LINE_HEIGHT_BODY).round() * scale,
+        );
+    });
 }
 
 /// Sends `outgoing` for the tab's document; a refusal stays in the composer.
@@ -337,12 +344,12 @@ pub(super) fn render_presets(
                 .items_center()
                 .gap(px(tokens::SPACE_SM))
                 .px(px(tokens::SPACE_3XL))
-                .h(px(tokens::CONTROL_HEIGHT_XS))
+                .h(crate::ui::scaled(tokens::CONTROL_HEIGHT_XS))
                 .rounded(px(tokens::RADIUS_SM))
                 .border_1()
                 .border_color(theme.strong_border)
                 .bg(rgba(palette.bg))
-                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                .text_size(crate::ui::scaled(tokens::TEXT_SIZE_KICKER))
                 .text_color(theme.text)
                 .when(disabled, |el| {
                     el.opacity(tokens::OPACITY_DISABLED).cursor_default()
@@ -653,9 +660,9 @@ pub(super) fn render_composer(
                             .px(px(tokens::SPACE_9XL))
                             .py(px(tokens::SPACE_12XL))
                             .overflow_hidden()
-                            .text_size(px(tokens::TEXT_SIZE_BODY))
-                            .line_height(px(
-                                (tokens::TEXT_SIZE_BODY * tokens::LINE_HEIGHT_BODY).round()
+                            .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY))
+                            .line_height(crate::ui::scaled(
+                                (tokens::TEXT_SIZE_BODY * tokens::LINE_HEIGHT_BODY).round(),
                             ))
                             .text_color(theme.dimmed)
                             .child(placeholder),
@@ -675,7 +682,7 @@ pub(super) fn render_composer(
                     .overflow_y_scroll()
                     .px(px(tokens::SPACE_12XL))
                     .py(px(tokens::SPACE_3XL))
-                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                    .text_size(crate::ui::scaled(tokens::TEXT_SIZE_KICKER))
                     .text_color(theme.error)
                     .whitespace_normal()
                     .child(error),
@@ -873,7 +880,7 @@ pub(super) fn render_lightbox(
                 )
                 .child(
                     div()
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM))
                         .text_color(overlay_fg)
                         .child(caption),
                 ),

@@ -992,7 +992,7 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .gap(px(tokens::SIDEBAR_ROW_GAP))
-                .text_size(px(tokens::SIDEBAR_CAPTION_FONT_SIZE))
+                .text_size(crate::ui::scaled(tokens::SIDEBAR_CAPTION_FONT_SIZE))
                 .child(
                     div()
                         .flex_none()
@@ -1050,14 +1050,16 @@ impl Viewer {
                         .flex()
                         .items_center()
                         .gap(px(tokens::SIDEBAR_ROW_GAP))
-                        .min_h(px(2.3 * 1.35 * tokens::SIDEBAR_ROW_FONT_SIZE))
+                        .min_h(crate::ui::scaled(
+                            2.3 * 1.35 * tokens::SIDEBAR_ROW_FONT_SIZE,
+                        ))
                         .child(stroke_bar)
                         .children(fill_swatch)
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(tokens::SIDEBAR_ROW_FONT_SIZE))
+                                .text_size(crate::ui::scaled(tokens::SIDEBAR_ROW_FONT_SIZE))
                                 .text_color(theme.text)
                                 .truncate()
                                 .child(highlighted_text(

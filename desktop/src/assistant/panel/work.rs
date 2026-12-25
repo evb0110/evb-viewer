@@ -280,7 +280,7 @@ impl RenderOnce for WorkGroupTrigger {
             .min_h(px(tokens::SPACE_16XL))
             .gap(px(tokens::SPACE_LG))
             .rounded(px(tokens::RADIUS_MD))
-            .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+            .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM))
             .text_color(theme.muted)
             .hover(move |s| s.text_color(hover_fg))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -411,7 +411,7 @@ pub(super) fn render_work_group(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                                .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM))
                                 .text_color(theme.muted)
                                 .child(entry_label),
                         )
@@ -419,7 +419,7 @@ pub(super) fn render_work_group(
                             row.child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                                    .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM))
                                     .text_color(status_color)
                                     .child(status),
                             )
@@ -446,7 +446,7 @@ pub(super) fn render_work_group(
                             })
                             .mt(px(tokens::SPACE_SM))
                             .font_family(mono)
-                            .text_size(px(tokens::TEXT_SIZE_MICRO))
+                            .text_size(crate::ui::scaled(tokens::TEXT_SIZE_MICRO))
                             .text_color(theme.dimmed)
                             .whitespace_normal()
                             .child(tool_name.to_owned()),
@@ -460,7 +460,7 @@ pub(super) fn render_work_group(
                             })
                             .mt(px(tokens::SPACE_SM))
                             .mb(px(tokens::SPACE_3XL))
-                            .text_size(px(tokens::TEXT_SIZE_KICKER))
+                            .text_size(crate::ui::scaled(tokens::TEXT_SIZE_KICKER))
                             .text_color(theme.muted)
                             .whitespace_normal()
                             .child(detail.to_owned()),

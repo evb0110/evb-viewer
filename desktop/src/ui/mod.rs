@@ -211,6 +211,23 @@ pub fn mono_font(cx: &App) -> &'static str {
     })
 }
 
+/// A size in pixels at the default interface size that follows the setting.
+/// Code that already holds the scale multiplies by it instead.
+pub fn scaled(size: f32) -> gpui::Rems {
+    gpui::rems(size / tokens::FONT_SIZE_BASE)
+}
+
+/// The fill of the menu row under the pointer or the arrow keys. Dark menus
+/// float on a lighter surface than the page, where the ordinary hover fill is
+/// almost the surface itself.
+pub(crate) fn menu_highlight(dark: bool) -> gpui::Hsla {
+    if dark {
+        gpui::rgba(tokens::DARK.bg_accented).into()
+    } else {
+        Colors::new(false).hover
+    }
+}
+
 /// Attaches an always-visible vertical scrollbar to a `relative()` parent
 /// whose child tracks `handle` (D32 wrapper around `gpui_component::scroll`).
 pub fn vertical_scrollbar(parent: gpui::Div, handle: &gpui::ScrollHandle) -> gpui::Div {
@@ -309,6 +326,7 @@ fn sync(cx: &mut App) {
         return;
     };
     let dark = settings.active.dark;
+    let scale = settings.active.scale();
     let locale = LANGUAGES[settings.active.strings.language].0;
     if *gpui_component::locale() != *locale {
         gpui_component::set_locale(locale);
@@ -338,7 +356,7 @@ fn sync(cx: &mut App) {
         theme.primary_foreground = hsla(palette.primary_fg);
         theme.muted = hsla(palette.bg_muted);
         theme.muted_foreground = colors.muted;
-        theme.accent = colors.hover;
+        theme.accent = menu_highlight(dark);
         theme.accent_foreground = colors.text;
         theme.secondary = hsla(palette.bg_muted);
         theme.secondary_hover = colors.hover;
@@ -368,6 +386,9 @@ fn sync(cx: &mut App) {
         theme.window_border = colors.border;
         theme.font_family = FONT.into();
         theme.mono_font_family = mono.into();
+        // The library root makes this the window's rem, so every rem length follows
+        // the interface size: `scaled`, `text_sm`, and the library's own menu rows.
+        theme.font_size = px(tokens::FONT_SIZE_BASE * scale);
         theme.radius = px(tokens::CONTROL_RADIUS);
         theme.radius_lg = px(tokens::RADIUS_3XL);
     });
@@ -390,7 +411,7 @@ pub(crate) fn a11y_nodes(window: &gpui::Window) -> serde_json::Map<String, serde
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Action, BorrowAppContext, KeyBinding, TestAppContext};
+    use gpui::{Action, AppContext as _, BorrowAppContext, KeyBinding, TestAppContext};
 
     gpui::actions!(next, [Probe]);
 
@@ -468,6 +489,120 @@ mod tests {
             let svg = Assets.load(&name).unwrap();
             assert!(svg.is_some_and(|svg| svg.starts_with(b"<svg")), "{name}");
         }
+    }
+
+    struct Sizes;
+
+    impl gpui::Render for Sizes {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement, ParentElement, Styled, div};
+            let line = |name: &'static str| div().debug_selector(move || name.to_owned());
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(line("library-size").text_sm().child("Page 24"))
+                .child(
+                    line("token-size")
+                        .text_size(scaled(tokens::TEXT_SIZE_BODY))
+                        .child("Page 24"),
+                )
+                .child(line("switch-label").child(Switch::new("switch", true).label("Page 24")))
+        }
+    }
+
+    /// Text sized by the library, by `scaled` and inside a wrapped control grows and shrinks
+    /// with the interface size, in a window built as the workspace builds it.
+    #[gpui::test]
+    fn text_follows_the_interface_size(cx: &mut TestAppContext) {
+        use crate::shell::settings::PreferenceEdit;
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            install(cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Sizes);
+            root(view, window, cx)
+        });
+        let mut height = |step: usize, name: &'static str| {
+            cx.update(|window, cx| {
+                Settings::set_preference(PreferenceEdit::UiScale(step), cx);
+                window.refresh();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            f32::from(cx.debug_bounds(name).unwrap().size.height)
+        };
+        for name in ["library-size", "token-size", "switch-label"] {
+            let (small, normal, large) = (height(1, name), height(2, name), height(4, name));
+            assert!(small < normal, "{name}: {small} {normal}");
+            assert!(
+                (large / normal - 1.25).abs() < 0.08,
+                "{name}: {normal} {large}"
+            );
+        }
+    }
+
+    /// The marked row of a menu can be told from the menu, and its text can be read.
+    #[gpui::test]
+    fn the_marked_menu_row_is_visible_in_dark(cx: &mut TestAppContext) {
+        let contrast = |a: gpui::Hsla, b: gpui::Hsla| {
+            let luminance = |color: gpui::Hsla| {
+                let color = gpui::Rgba::from(color);
+                let linear = |c: f32| {
+                    if c <= 0.04045 {
+                        c / 12.92
+                    } else {
+                        ((c + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+            };
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        cx.update(|cx| {
+            let mut settings = Settings::load(None);
+            settings.active.dark = true;
+            cx.set_global(settings);
+            install(cx);
+            let theme = Theme::global(cx);
+            assert_eq!(theme.accent, menu_highlight(true));
+            assert!(contrast(theme.accent, theme.popover) >= 1.35);
+            assert!(contrast(theme.accent, theme.accent_foreground) >= 4.5);
+            assert!(contrast(theme.accent, theme.muted_foreground) >= 4.5);
+        });
+    }
+
+    /// Fixed text sizes stay small at a larger interface size, and the first name of the code
+    /// font stack exists on neither Linux nor Windows (`mono_font` finds one that does).
+    #[test]
+    fn no_source_asks_for_fixed_text_or_a_missing_font() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut pending = vec![root.clone()];
+        let mut found = Vec::new();
+        let fixed = concat!("text_size(px(", "tokens::");
+        let missing = concat!("FONT_MONO", "[0]");
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    for (index, line) in source.lines().enumerate() {
+                        if line.contains(missing)
+                            || (line.contains(fixed) && !line.contains("scale"))
+                        {
+                            let file = path.strip_prefix(&root).unwrap().display();
+                            found.push(format!("{file}:{}: {}", index + 1, line.trim()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{found:#?}");
     }
 
     #[test]

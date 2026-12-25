@@ -1167,9 +1167,6 @@ impl Viewer {
                             .flex()
                             .justify_end()
                             .text_size(s(tokens::FONT_SIZE_XS))
-                            .when(!row.descriptor.in_process, |el| {
-                                el.font_family(tokens::FONT_MONO[0])
-                            })
                             .text_color(if numeric_muted {
                                 theme.dimmed
                             } else {
@@ -1184,9 +1181,6 @@ impl Viewer {
                             .flex()
                             .justify_end()
                             .text_size(s(tokens::FONT_SIZE_XS))
-                            .when(!row.descriptor.in_process, |el| {
-                                el.font_family(tokens::FONT_MONO[0])
-                            })
                             .text_color(if cpu_muted {
                                 theme.dimmed
                             } else {
@@ -1253,7 +1247,6 @@ impl Viewer {
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
-                    .font_family(tokens::FONT_MONO[0])
                     .child(total_mem_text),
             )
             .child(
@@ -1262,7 +1255,6 @@ impl Viewer {
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
-                    .font_family(tokens::FONT_MONO[0])
                     .child(total_cpu_text),
             )
             .when(!narrow, |el| {
@@ -1345,7 +1337,6 @@ impl Viewer {
                         .child(div().text_color(theme.text).child(label.clone()))
                         .child(
                             div()
-                                .font_family(tokens::FONT_MONO[0])
                                 .text_color(theme.muted)
                                 .child(format!("{used_s} / {allowed_s}")),
                         ),
@@ -1485,7 +1476,6 @@ impl Viewer {
                     )
                     .child(
                         div()
-                            .font_family(tokens::FONT_MONO[0])
                             .text_color(theme.strong)
                             .font_weight(FontWeight::MEDIUM)
                             .child(host_mem_value),

@@ -29,7 +29,7 @@ use crate::{
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, FontWeight, Hsla, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, Role, ScrollEvent, SharedString,
-    canvas, div, font, point, prelude::*, px, relative, rgba, size, svg,
+    canvas, div, point, prelude::*, px, relative, rgba, size, svg,
 };
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -1294,7 +1294,6 @@ impl Viewer {
                     .border_l_1()
                     .border_r_1()
                     .border_color(theme.border)
-                    .font(font(tokens::FONT_MONO[0]))
                     .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                     .text_color(if running { theme.muted } else { theme.text })
                     .whitespace_nowrap()
@@ -2542,7 +2541,7 @@ impl Viewer {
                     .when(details_open, |el| {
                         el.child(
                             div()
-                                .font(font(tokens::FONT_MONO[0]))
+                                .font_family(crate::ui::mono_font(cx))
                                 .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                 .text_color(theme.error)
                                 .child(err),
@@ -2700,7 +2699,7 @@ impl Viewer {
                                             .p(px(tokens::SPACE_3XL * scale))
                                             .rounded(px(tokens::RADIUS_XS))
                                             .bg(theme.elevated)
-                                            .font(font(tokens::FONT_MONO[0]))
+                                            .font_family(crate::ui::mono_font(cx))
                                             .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                             .text_color(theme.error)
                                             .child(err),

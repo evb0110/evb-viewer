@@ -44,6 +44,15 @@ const ICON_SIZE: f32 = crate::ui::tokens::CONTROL_ICON_SM;
 /// Stable's menu row height (`--app-control-height-md` = 36 px).
 pub(crate) const ROW_HEIGHT: f32 = CONTROL_HEIGHT_MD;
 
+/// The workspace colours with the fill that marks a menu's row in place of the
+/// toolbar's hover, which is almost the menu's own surface in dark.
+fn menu_colors(dark: bool) -> Colors {
+    Colors {
+        hover: super::menu_highlight(dark),
+        ..Colors::new(dark)
+    }
+}
+
 /// Stable's menu icon colour: the dimmed token (`--app-text-dimmed`), or the
 /// error token on enabled destructive rows (`pdf-context-menu.css`).
 fn menu_icon_color(dark: bool, danger: bool, disabled: bool) -> gpui::Hsla {
@@ -546,7 +555,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
             .map_or((false, 1.0), |settings| {
                 (settings.active.dark, settings.active.scale())
             });
-        let colors = Colors::new(dark);
+        let colors = menu_colors(dark);
         let owner_dismiss = self.owner.clone();
 
         let mut bar_buttons = div()
@@ -1250,7 +1259,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .map_or((false, 1.0), |settings| {
                 (settings.active.dark, settings.active.scale())
             });
-        let colors = Colors::new(dark);
+        let colors = menu_colors(dark);
         let palette = if dark { tokens::DARK } else { tokens::LIGHT };
         let s = |v: f32| px(v * scale);
         let owner_dismiss = self.owner.clone();
@@ -1905,7 +1914,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     .anchor(sub.corner)
                     .snap_to_window_with_margin(px(8.))
                     .child(super::motion::menu_in(
-                        div().relative().child(scaled_popup(&sub.popup, cx)).child(
+                        div().relative().child(sub.popup.clone()).child(
                             canvas(move |bounds, _, _| bounds_cell.set(bounds), |_, _, _, _| {})
                                 .absolute()
                                 .inset_0(),
@@ -2770,76 +2779,6 @@ fn submenu_side_keys(root: FocusHandle, submenus: Vec<FocusHandle>, cx: &mut App
     })
 }
 
-/// The library sizes a popup's submenu rows, gaps and padding in rems, which stay at the 100 %
-/// size. This draws the popup with the rem at the interface size, like the rows of [`row`].
-fn scaled_popup(popup: &Entity<PopupMenu>, cx: &App) -> ScaledRem {
-    let scale = cx
-        .try_global::<Settings>()
-        .map_or(1.0, |settings| settings.active.scale());
-    ScaledRem {
-        child: popup.clone().into_any_element(),
-        rem: cx.theme().font_size * scale,
-    }
-}
-
-struct ScaledRem {
-    child: AnyElement,
-    rem: Pixels,
-}
-
-impl gpui::Element for ScaledRem {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<gpui::ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (gpui::LayoutId, ()) {
-        let child = &mut self.child;
-        let layout =
-            window.with_rem_size(Some(self.rem), |window| child.request_layout(window, cx));
-        (layout, ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        _: Bounds<Pixels>,
-        (): &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let child = &mut self.child;
-        window.with_rem_size(Some(self.rem), |window| child.prepaint(window, cx));
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        _: Bounds<Pixels>,
-        (): &mut (),
-        (): &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let child = &mut self.child;
-        window.with_rem_size(Some(self.rem), |window| child.paint(window, cx));
-    }
-}
-
 /// The open menu's layer, or nothing. Render it in the window whose
 /// coordinates its anchor uses; it paints above the window's content.
 pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Option<AnyElement> {
@@ -2870,7 +2809,7 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
                         });
                     }
                 })
-                .child(scaled_popup(popup, cx));
+                .child(popup.clone());
             (surface, popup.entity_id())
         }
         OpenContent::Panel { panel, .. } => (div().child(panel.clone()), panel.entity_id()),
@@ -2919,7 +2858,9 @@ mod tests {
     }
 
     impl Render for Host {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            // As the library root does in a workspace window.
+            window.set_rem_size(cx.theme().font_size);
             div()
                 .size_full()
                 .track_focus(&self.focus)

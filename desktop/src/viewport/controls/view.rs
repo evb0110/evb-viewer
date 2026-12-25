@@ -1402,8 +1402,8 @@ impl Viewer {
                                 .border_1()
                                 .border_color(theme.border)
                                 .bg(theme.elevated)
-                                .text_size(px(9.0))
-                                .line_height(px(10.0))
+                                .text_size(crate::ui::scaled(9.0))
+                                .line_height(crate::ui::scaled(10.0))
                                 .text_color(if is_active { theme.text } else { theme.muted })
                                 .child(badge),
                         )

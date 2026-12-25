@@ -918,7 +918,7 @@ fn render_code_block(
             div()
                 .debug_selector(|| "markdown-code-lang".to_owned())
                 .pl(px(tokens::SPACE_SM))
-                .text_size(px(tokens::TEXT_SIZE_MICRO))
+                .text_size(crate::ui::scaled(tokens::TEXT_SIZE_MICRO))
                 .text_color(theme.muted)
                 .child(data.lang.clone().unwrap_or_default()),
         )
@@ -970,7 +970,7 @@ fn render_code_block(
                         .pt(px(tokens::SPACE_SM))
                         .pb(px(tokens::SPACE_12XL))
                         .font_family(mono)
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM))
                         .line_height(relative(tokens::LINE_HEIGHT_BODY))
                         .text_color(theme.text)
                         .whitespace_nowrap()
@@ -1058,7 +1058,7 @@ fn render_table_block(
         .flex_col()
         .w_full()
         .min_w_0()
-        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM))
         .line_height(relative(tokens::LINE_HEIGHT_BODY))
         .text_color(theme.text);
 
@@ -1137,7 +1137,7 @@ fn render_heading_block(data: &ParsedHeading, cx: &App) -> impl IntoElement {
         .w_full()
         .min_w_0()
         .pt(px(tokens::SPACE_15XL))
-        .text_size(px(size))
+        .text_size(crate::ui::scaled(size))
         .line_height(relative(tokens::LINE_HEIGHT_SNUG))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text)
@@ -1145,7 +1145,7 @@ fn render_heading_block(data: &ParsedHeading, cx: &App) -> impl IntoElement {
         .child(styled_inline(&data.inline, theme, dark, true))
 }
 
-fn text_view_style(dark: bool, mono: &'static str) -> TextViewStyle {
+fn text_view_style(dark: bool, scale: f32, mono: &'static str) -> TextViewStyle {
     let theme = Theme::new(dark);
     let palette = if dark { tokens::DARK } else { tokens::LIGHT };
     let code_block = StyleRefinement::default()
@@ -1154,10 +1154,10 @@ fn text_view_style(dark: bool, mono: &'static str) -> TextViewStyle {
         .border_color(theme.border)
         .bg(rgba(palette.bg_muted))
         .font_family(mono)
-        .text_size(px(tokens::TEXT_SIZE_BODY_SM));
+        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM));
     TextViewStyle {
         paragraph_gap: rems(tokens::SPACE_7XL / tokens::FONT_SIZE_BASE),
-        heading_base_font_size: px(tokens::TEXT_SIZE_BODY),
+        heading_base_font_size: px(tokens::TEXT_SIZE_BODY * scale),
         highlight_theme: if dark {
             HighlightTheme::default_dark()
         } else {
@@ -1185,16 +1185,18 @@ pub fn markdown(
     on_copy_code: Option<CodeCopyHandler>,
     cx: &App,
 ) -> impl IntoElement {
-    let dark = cx
+    let (dark, scale) = cx
         .try_global::<Settings>()
-        .is_some_and(|settings| settings.active.dark);
+        .map_or((false, 1.0), |settings| {
+            (settings.active.dark, settings.active.scale())
+        });
     let theme = Theme::new(dark);
     let palette = if dark { tokens::DARK } else { tokens::LIGHT };
     let mono = mono_font(cx);
 
     let inline_code = StyleRefinement::default()
         .font_family(mono)
-        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM))
         .bg(rgba(palette.bg_accented))
         .rounded(px(tokens::RADIUS_XS))
         .px(px(tokens::SPACE_SM));
@@ -1242,10 +1244,10 @@ pub fn markdown(
     TextView::markdown(element_id, source)
         .selectable(true)
         .markdown_extensions(extensions)
-        .style(text_view_style(dark, mono))
+        .style(text_view_style(dark, scale, mono))
         .inline_code_style(inline_code)
         .blockquote_style(blockquote)
-        .text_size(px(tokens::TEXT_SIZE_BODY))
+        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY))
         .line_height(relative(tokens::LINE_HEIGHT_BODY))
         .text_color(theme.text)
         .link(|link, _| approved_url(link.url.as_str()).map(|_| link.clone()))

@@ -25,7 +25,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Role, SharedString, Window, div, font,
+    MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Role, SharedString, Window, div,
     prelude::*, px, rgba, svg,
 };
 use serde_json::json;
@@ -1226,7 +1226,6 @@ impl Viewer {
                                     el.child(
                                         div()
                                             .flex_none()
-                                            .font(font(tokens::FONT_MONO[0]))
                                             .text_size(s(tokens::TEXT_SIZE_KICKER))
                                             .text_color(theme.muted)
                                             .whitespace_nowrap()

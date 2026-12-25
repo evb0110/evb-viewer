@@ -145,7 +145,7 @@ impl RenderOnce for Switch {
         if let Some(label) = self.label {
             copy = copy.child(
                 div()
-                    .text_size(px(font_size))
+                    .text_size(crate::ui::scaled(font_size))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if disabled { theme.muted } else { theme.text })
                     .child(label),
@@ -154,7 +154,7 @@ impl RenderOnce for Switch {
         if let Some(description) = self.description {
             copy = copy.child(
                 div()
-                    .text_size(px(FONT_SIZE_XS))
+                    .text_size(crate::ui::scaled(FONT_SIZE_XS))
                     .text_color(theme.muted)
                     .child(description),
             );
