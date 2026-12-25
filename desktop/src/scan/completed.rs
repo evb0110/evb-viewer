@@ -12,7 +12,7 @@ use crate::{
         directory::{DocumentDirectory, Init, Name},
         fsio,
         kept_notices::KeptOriginal,
-        manifest::{DOCUMENTS_DIR, MANIFEST_NAME, Manifest},
+        manifest::{self, DOCUMENTS_DIR, Manifest},
         meanwhile,
     },
     workspace::checkpoint::{Checkpoints, Stored, holds_unsaved_work},
