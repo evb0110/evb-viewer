@@ -4636,6 +4636,34 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
         .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
         .unwrap();
 
+    // A running OCR ends with the document, so the whiteboard asks like any other one.
+    use crate::ocr::{run::Phase, session::Status};
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let read_text = |status, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.ocr.status = status;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+    };
+    let reading = Phase::Processing { done: 1, total: 5 };
+    read_text(Status::Running(reading), &mut view);
+    view.update(|_, cx| quit(cx));
+    view.run_until_parked();
+    assert_eq!(
+        view.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close"),
+        "a whiteboard with a running job must ask"
+    );
+    assert!(!view.read(|cx| shared.read(cx).saving));
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert!(!view.read(is_quitting));
+    assert!(view.read(|cx| shared.read(cx).dirty()));
+    read_text(Status::Idle, &mut view);
+
     // Start Quit while the whiteboard has unsaved edits: must auto-save without
     // showing ConfirmClose and keep Session.quitting armed until save settles.
     cx.update(quit);
@@ -6361,6 +6389,159 @@ fn closing_the_window_or_quitting_asks_about_one_tab_at_a_time(cx: &mut gpui::Te
         view.run_until_parked();
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+/// Pages of a document whose tab is closed are being extracted, until the test ends it.
+fn extracts_from_closed(cx: &mut App) -> (close::Job, crate::jobs::Stop) {
+    let stop = crate::jobs::Stop::default();
+    let job = close::Job {
+        document: 99,
+        kind: close::JobKind::Export,
+        run: stop.run(),
+    };
+    extraction_started(job, "closed.pdf".into(), stop.clone(), cx);
+    (job, stop)
+}
+
+/// The tab the pages came from is closed: any other view asks, once, and names their document.
+#[gpui::test]
+fn quitting_asks_about_pages_still_being_extracted(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("quit-extract", &["a.pdf", "b.pdf"], cx);
+    let (job, _) = view.update(|_, cx| extracts_from_closed(cx));
+    view.update(|_, cx| quit(cx));
+    view.run_until_parked();
+    let asks = |view: &mut gpui::VisualTestContext| {
+        let tabs = questions(handle, view);
+        tabs.iter().filter(|(_, asks)| *asks).count()
+    };
+    assert_eq!(asks(&mut view), 1);
+    assert_eq!(
+        view.read(|cx| extracted_from(&job, cx)).as_deref(),
+        Some("closed.pdf")
+    );
+    // Enter keeps it running and the app open.
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert_eq!(asks(&mut view), 0);
+    assert!(view.read(|cx| cx.global::<Session>().quitting.is_none()));
+    // Without a window nobody can answer: the quit waits for the extraction.
+    handle
+        .update(&mut view, |_, window, _| window.remove_window())
+        .unwrap();
+    view.run_until_parked();
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(cx.read(|cx| cx.global::<Session>().quitting.is_some()));
+    cx.update(|cx| extraction_ended(job, cx));
+    cx.run_until_parked();
+    assert!(cx.read(quit_ended));
+    // The Dock is clicked while the app shuts down: a new window would close with it.
+    cx.update(reopen);
+    cx.run_until_parked();
+    assert!(cx.read(quit_ended));
+    assert!(cx.read(workspaces).is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Without a window nobody can end a hung extraction, so the quit ends it, and does not wait for ever
+/// for one that does not answer.
+#[gpui::test]
+fn a_quit_without_windows_ends_an_extraction_that_hangs(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("quit-hung", &["a.pdf"], cx);
+    let (_, stop) = view.update(|_, cx| extracts_from_closed(cx));
+    handle
+        .update(&mut view, |_, window, _| window.remove_window())
+        .unwrap();
+    view.run_until_parked();
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(!stop.stopped(), "it gets time to end by itself");
+    // Another Quit changes nothing.
+    cx.update(quit);
+    cx.executor().advance_clock(EXTRACTION_GRACE);
+    cx.run_until_parked();
+    assert!(stop.stopped());
+    assert!(cx.read(|cx| cx.global::<Session>().quitting.is_some()));
+    cx.executor().advance_clock(EXTRACTION_STOP);
+    cx.run_until_parked();
+    assert!(cx.read(quit_ended));
+    assert!(cx.read(|cx| cx.global::<Session>().extracting.is_empty()));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A window opened from the Dock while the quit waits calls it off, whether the extraction ends after
+/// or just before it. The next close and the next Quit work.
+#[gpui::test]
+fn a_window_that_opens_calls_off_a_quit_that_waited_without_one(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("quit-reopened", &["a.pdf"], cx);
+    handle
+        .update(&mut view, |_, window, _| window.remove_window())
+        .unwrap();
+    view.run_until_parked();
+    for window_first in [true, false] {
+        let (job, stop) = cx.update(extracts_from_closed);
+        cx.update(quit);
+        cx.run_until_parked();
+        assert!(cx.read(is_quitting));
+        cx.update(|cx| {
+            if window_first {
+                reopen(cx);
+            } else {
+                extraction_ended(job, cx);
+                reopen(cx);
+            }
+        });
+        cx.run_until_parked();
+        assert!(!cx.read(is_quitting), "window first: {window_first}");
+        // The time that quit gave the extraction is over too.
+        cx.executor()
+            .advance_clock(EXTRACTION_GRACE + EXTRACTION_STOP);
+        cx.run_until_parked();
+        assert!(!stop.stopped());
+        cx.update(|cx| extraction_ended(job, cx));
+        cx.run_until_parked();
+        assert!(!cx.read(is_quitting));
+        let open = cx.read(workspaces);
+        assert_eq!(open.len(), 1, "window first: {window_first}");
+        if window_first {
+            let mut view = gpui::VisualTestContext::from_window(open[0].window(), cx);
+            assert!(view.simulate_close(), "the new window closes");
+            open[0]
+                .update(&mut view, |_, window, _| window.remove_window())
+                .unwrap();
+            view.run_until_parked();
+        } else {
+            cx.update(quit);
+            cx.run_until_parked();
+        }
+        assert!(cx.read(workspaces).is_empty());
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Each window says twice that it opens: when it is asked for and when the system made it, as a Quit
+/// can come in between. A quit that has a window to ask in goes on.
+#[gpui::test]
+fn an_opening_window_calls_off_only_a_quit_without_windows(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("quit-opening", &["a.pdf"], cx);
+    handle
+        .update(&mut view, |_, window, _| window.remove_window())
+        .unwrap();
+    view.run_until_parked();
+    let (job, _) = cx.update(extracts_from_closed);
+    cx.update(quit);
+    cx.run_until_parked();
+    cx.update(window_opens);
+    assert!(!cx.read(is_quitting));
+    cx.update(reopen);
+    cx.run_until_parked();
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(cx.read(is_quitting), "it asks about the extraction");
+    cx.update(window_opens);
+    assert!(cx.read(is_quitting));
+    cx.update(|cx| extraction_ended(job, cx));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[gpui::test]
@@ -10061,6 +10242,7 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
         answers: Confirmations::default(),
         allow_unpreserved,
         preserving: true,
+        windowless: false,
         ended: false,
     };
 
