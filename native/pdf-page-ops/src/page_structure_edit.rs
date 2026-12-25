@@ -1888,6 +1888,14 @@ impl PageCloneContext<'_> {
     }
 
     fn clone_direct_references(&mut self, source_index: usize, object: Object) -> Result<Object> {
+        // `/Annots` may hold its link and widget dictionaries inline.
+        if let Object::Array(items) = object {
+            return items
+                .into_iter()
+                .map(|item| self.clone_direct_references(source_index, item))
+                .collect::<Result<Vec<_>>>()
+                .map(Object::Array);
+        }
         if let Object::Dictionary(dict) = object {
             let source_doc = self.sources[source_index];
             let subtype = dict
