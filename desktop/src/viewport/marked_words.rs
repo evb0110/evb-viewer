@@ -8,7 +8,8 @@ use crate::{
     jobs::Stop,
     layout::PageBox,
     pilot_edit::geometry::Rect,
-    selection::copy::{COPY_PORTION_PAGES, read_pages},
+    selection::Inventory,
+    selection::copy::{COPY_PORTION_PAGES, ReadError, read_pages},
     ui::kept::{Kept, Stage},
 };
 use gpui::{Context, EntityId};
@@ -50,12 +51,29 @@ impl Mark {
     }
 }
 
+/// The words read under one mark.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Passage {
+    pub(super) text: String,
+    /// False if the page has text that could not be read, so words may be missing.
+    pub(super) complete: bool,
+}
+
+impl Passage {
+    fn under(mark: &Mark, page: PageBox, text: &Inventory) -> Self {
+        Self {
+            text: text.words_under(page, &mark.rects),
+            complete: !text.incomplete(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Found {
     mark: Mark,
     base: Base,
     /// `None`: the page could not be read.
-    text: Option<String>,
+    text: Option<Passage>,
 }
 
 impl Found {
@@ -78,10 +96,10 @@ pub(super) type MarkedWords = Kept<Key, Words>;
 
 impl Words {
     pub(super) fn get(&self, id: &str) -> Option<&str> {
-        self.found.get(id)?.text.as_deref()
+        Some(&self.found.get(id)?.text.as_ref()?.text)
     }
 
-    fn add(&mut self, mark: Mark, base: Base, text: Option<String>) {
+    fn add(&mut self, mark: Mark, base: Base, text: Option<Passage>) {
         self.found
             .insert(mark.id.clone(), Found { mark, base, text });
     }
@@ -90,46 +108,58 @@ impl Words {
 /// The marks to read by page, with the shape of each page.
 type Unread = BTreeMap<usize, (PageBox, Vec<Mark>)>;
 
+/// The words read under each mark.
+type Read = Vec<(Mark, Option<Passage>)>;
+
+/// `page_read` is called after each page. After an error no mark has words.
 fn read_marks(
     grant: Grant,
     revision: String,
-    mut unread: Unread,
+    unread: &Unread,
     stopped: &dyn Fn() -> bool,
-    mut found: impl FnMut(Mark, Option<String>),
-) -> Result<(), String> {
-    let pages: Vec<usize> = unread.keys().copied().collect();
-    let result = read_pages(grant, revision, pages, stopped, |page, text| {
-        let Some((shape, marks)) = unread.remove(&page) else {
-            return;
+    mut page_read: impl FnMut(),
+) -> (Read, Result<(), ReadError>) {
+    let pages = unread.keys().copied();
+    let read = read_pages(grant, revision, pages, stopped, |page, text| -> Read {
+        page_read();
+        let (shape, marks) = &unread[&page];
+        let under = |mark: &Mark| {
+            let text = text.as_ref().ok()?;
+            Some(Passage::under(mark, *shape, text))
         };
-        for mark in marks {
-            let text = text.as_ref().ok();
-            let under = text.map(|text| text.words_under(shape, &mark.rects));
-            found(mark, under);
-        }
+        marks
+            .iter()
+            .map(|mark| (mark.clone(), under(mark)))
+            .collect()
     });
-    if result.is_err() {
-        // The file cannot be read, so neither can the pages after these.
-        for (_, marks) in unread.into_values() {
-            for mark in marks {
-                found(mark, None);
-            }
+    match read {
+        Ok(pages) => (pages.into_iter().flatten().collect(), Ok(())),
+        Err(error) => {
+            let marks = unread.values().flat_map(|(_, marks)| marks);
+            (marks.map(|mark| (mark.clone(), None)).collect(), Err(error))
         }
     }
-    result
 }
 
 /// The words of a fixed set of marks, for a job that needs all of them.
 #[derive(Default)]
 pub(super) struct AllWords {
     /// By annotation ID. `None`: the page could not be read.
-    pub(super) found: HashMap<String, Option<String>>,
+    pub(super) found: HashMap<String, Option<Passage>>,
+    /// The file was no longer the open one, so nothing that was read from it is in `found`.
+    pub(super) file_changed: bool,
     unread: Unread,
 }
 
 impl AllWords {
     pub(super) fn pages_to_read(&self) -> u32 {
         self.unread.len() as u32
+    }
+
+    /// The marks whose words are here or still to read.
+    pub(super) fn marks(&self) -> usize {
+        let unread = self.unread.values().map(|(_, marks)| marks.len());
+        self.found.len() + unread.sum::<usize>()
     }
 
     /// Reads the words that are missing. `progress` gets the number of pages read.
@@ -144,17 +174,18 @@ impl AllWords {
         if unread.is_empty() {
             return;
         }
-        let (mut last, mut pages) = (0, 0);
+        let mut pages = 0;
         let stopped = || stop.stopped();
-        let result = read_marks(grant, revision, unread, &stopped, |mark, text| {
-            if mark.page != last {
-                last = mark.page;
-                pages += 1;
-                progress(pages);
-            }
-            self.found.insert(mark.id, text);
+        let (read, result) = read_marks(grant, revision, &unread, &stopped, || {
+            pages += 1;
+            progress(pages);
         });
-        if let Err(error) = result {
+        self.found
+            .extend(read.into_iter().map(|(mark, text)| (mark.id, text)));
+        self.file_changed = matches!(result, Err(ReadError::Changed(_)));
+        if let Err(error) = result
+            && !stop.stopped()
+        {
             crate::app_log::error(&format!("marked words could not be read: {error}"));
         }
     }
@@ -194,7 +225,7 @@ impl Viewer {
                 continue;
             };
             if let Some(text) = document.text.resident(mark.page) {
-                let text = text.words_under(page, &mark.rects);
+                let text = Passage::under(&mark, page, text);
                 all.found.insert(mark.id, Some(text));
             } else {
                 let (_, marks) = all.unread.entry(mark.page).or_insert((page, Vec::new()));
@@ -264,7 +295,7 @@ impl Viewer {
                 continue;
             }
             if let Some(text) = document.text.resident(mark.page) {
-                let text = text.words_under(page, &mark.rects);
+                let text = Passage::under(&mark, page, text);
                 words.add(mark, base, Some(text));
             } else {
                 let (_, marks) = unread.entry(mark.page).or_insert((page, Vec::new()));
@@ -294,9 +325,10 @@ impl Viewer {
             move |_, _, _| Stage::Read((words, unread)),
             move |(mut words, unread)| {
                 let stopped = || stop.stopped();
-                let result = read_marks(grant, revision, unread, &stopped, |mark, text| {
+                let (read, result) = read_marks(grant, revision, &unread, &stopped, || {});
+                for (mark, text) in read {
                     words.add(mark, base, text);
-                });
+                }
                 if result.is_err() {
                     words.more = false;
                 }

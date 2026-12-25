@@ -7,6 +7,7 @@ use crate::{
     output::annotations::{Form, Target},
     pilot_edit::geometry::Rect,
     shell::catalog::Strings,
+    viewport::marked_words::Passage,
 };
 use std::collections::HashMap;
 
@@ -51,7 +52,7 @@ pub(in crate::viewport) struct TakenOut {
 }
 
 /// The words under each text mark by annotation ID. `None`: the page could not be read.
-type Marked = HashMap<String, Option<String>>;
+type Marked = HashMap<String, Option<Passage>>;
 
 fn place_in_order(list: &mut [TakenOut], words: &Marked) {
     let edge = |item: &TakenOut| {
@@ -75,8 +76,9 @@ fn place_in_order(list: &mut [TakenOut], words: &Marked) {
         let line = &mut list[from..from + line];
         let rtl = line.iter().any(|item| {
             // A sticky note marks no words, and neither does a mark on a scan.
-            let words = words.get(&item.id).and_then(Option::as_deref);
-            let text = words.filter(|words| !words.is_empty());
+            let words = words.get(&item.id).and_then(Option::as_ref);
+            let text = words.map(|words| words.text.as_str());
+            let text = text.filter(|text| !text.is_empty());
             crate::ocr::review::paragraph_rtl(text.unwrap_or(&item.note), false)
         });
         line.sort_by(|a, b| {
@@ -106,8 +108,10 @@ fn compose(list: &mut [TakenOut], words: &Marked, strings: &Strings) -> String {
         let mut lines = Vec::new();
         if item.marks_text {
             lines.push(match words.get(&item.id) {
-                Some(Some(words)) if !words.is_empty() => format!("\"{words}\""),
-                Some(Some(_)) => strings.text("annotations.noMarkedText").to_owned(),
+                Some(Some(words)) if !words.text.is_empty() => format!("\"{}\"", words.text),
+                Some(Some(words)) if words.complete => {
+                    strings.text("annotations.noMarkedText").to_owned()
+                }
                 _ => strings.text("annotations.unreadMarkedText").to_owned(),
             });
         }
@@ -128,12 +132,20 @@ fn compose(list: &mut [TakenOut], words: &Marked, strings: &Strings) -> String {
     blocks.join("\n\n")
 }
 
+fn partial(words: &Marked) -> bool {
+    words.values().flatten().any(|words| !words.complete)
+}
+
 /// What the job did.
 struct Done {
     text: String,
     count: usize,
     /// Marks whose page could not be read.
     unread: usize,
+    /// Whether words of the other marks may be missing.
+    partial: bool,
+    /// Whether the marks are unread because the file is no longer the open one.
+    file_changed: bool,
 }
 
 fn file_name(document: &Path, form: Form, strings: &Strings) -> String {
@@ -193,6 +205,8 @@ impl Viewer {
                 text: compose(&mut list, &words.found, &strings),
                 count: list.len(),
                 unread: 0,
+                partial: partial(&words.found),
+                file_changed: false,
             };
             self.annotations_taken_out(Ok(Some(done)), None, cx);
             return;
@@ -267,6 +281,8 @@ impl Viewer {
                 Ok::<_, output::OutputNotice>(Some(Done {
                     text,
                     count: list.len(),
+                    partial: partial(&words.found),
+                    file_changed: words.file_changed,
                     unread: words.found.values().filter(|words| words.is_none()).count(),
                 }))
             });
@@ -306,8 +322,19 @@ impl Viewer {
                     .iter()
                     .map(|name| name.to_string_lossy().into())
                     .collect();
-                if done.unread > 0 {
+                if done.file_changed {
+                    notes.push(
+                        strings
+                            .text("annotations.fileChangedWhileReading")
+                            .to_owned(),
+                    );
+                    outcome.warn = true;
+                } else if done.unread > 0 {
                     notes.push(strings.count("annotations.unreadMarks", done.unread));
+                    outcome.warn = true;
+                }
+                if done.partial {
+                    notes.push(strings.text("annotations.partlyReadMarks").to_owned());
                     outcome.warn = true;
                 }
                 outcome.description = (!notes.is_empty()).then(|| notes.join("\n"));
