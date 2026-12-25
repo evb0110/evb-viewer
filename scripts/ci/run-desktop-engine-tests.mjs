@@ -17,11 +17,17 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
 
-/** The test modules of desktop/ that this lane runs. */
-export const ENGINE_TEST_MODULES = Object.freeze([
-    'pilot_edit::page_process_tests',
-    'pilot_edit::combine_process_tests',
-    'pilot_edit::protected_process_tests',
+/**
+ * How the names of the tests of desktop/ that this lane runs begin: a whole module, or some tests of one.
+ * The other ignored tests of `search::tests` are tools that want a PDF from the person who starts them.
+ */
+export const ENGINE_TESTS = Object.freeze([
+    'pilot_edit::page_process_tests::',
+    'pilot_edit::combine_process_tests::',
+    'pilot_edit::protected_process_tests::',
+    'assistant::bridge::tests::real_engine_',
+    'search::tests::real_engine_',
+    'search::visual::tests::shifted_pointed_hits_',
 ]);
 
 const TEST_TIMEOUT_MS = 10 * 60 * 1000;
@@ -32,11 +38,11 @@ export function readTestNames(listing) {
     return listing.split(/\r?\n/u).flatMap((line) => (line.endsWith(': test') ? [line.slice(0, -': test'.length)] : []));
 }
 
-/** Every module must still have tests, or a renamed one would drop out unseen. @param {string[]} names */
-export function assertEveryModuleHasTests(names) {
-    const empty = ENGINE_TEST_MODULES.filter((module) => !names.some((name) => name.startsWith(`${module}::`)));
+/** Every beginning must still match a test, or a renamed one would drop out unseen. @param {string[]} names */
+export function assertNoTestsAreMissing(names) {
+    const empty = ENGINE_TESTS.filter((start) => !names.some((name) => name.startsWith(start)));
     if (empty.length > 0) {
-        throw new Error(`The test program has no engine tests in: ${empty.join(', ')}`);
+        throw new Error(`The test program has no engine tests named: ${empty.join(', ')}`);
     }
 }
 
@@ -69,12 +75,12 @@ export function runEngineTests({ program, tools, work }) {
         chmodSync(target, 0o755);
     }
 
-    const listing = spawnSync(executable, ['--ignored', '--list', ...ENGINE_TEST_MODULES], { encoding: 'utf8' });
+    const listing = spawnSync(executable, ['--ignored', '--list', ...ENGINE_TESTS], { encoding: 'utf8' });
     if (listing.error || listing.status !== 0) {
         throw new Error(`Cannot list the engine tests: ${listing.error?.message ?? listing.stderr}`);
     }
     const names = readTestNames(listing.stdout);
-    assertEveryModuleHasTests(names);
+    assertNoTestsAreMissing(names);
 
     const failed = [];
     for (const [index, name] of names.entries()) {
