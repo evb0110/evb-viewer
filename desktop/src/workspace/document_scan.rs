@@ -1718,95 +1718,106 @@ mod tests {
             .collect()
     }
 
-    /// macOS writes the date of the last use on a file just after it handed the file to the app.
+    /// Moves only the time of the last change, as macOS does when it writes the date of the last use on a
+    /// file just after it handed the file to the app. `rewritten` changes a byte as well.
+    fn touch(pdf: &std::path::Path, rewritten: bool) {
+        // Systems stamp a change with a clock that ticks every few milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let fact = witness::path_fact(pdf).unwrap();
+        let version = witness::approval(pdf).unwrap();
+        if cfg!(target_os = "macos") && !rewritten {
+            let marked = std::process::Command::new("/usr/bin/xattr")
+                .args(["-w", "com.apple.lastuseddate#PS", "0123456789abcdef"])
+                .arg(pdf)
+                .status()
+                .unwrap();
+            assert!(marked.success());
+        } else {
+            let time = fs::metadata(pdf).unwrap().modified().unwrap();
+            let mut bytes = fs::read(pdf).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            let mut file = fs::File::options().write(true).open(pdf).unwrap();
+            if rewritten {
+                std::io::Write::write_all(&mut file, &bytes).unwrap();
+            }
+            file.set_modified(time).unwrap();
+        }
+        assert_eq!(witness::path_fact(pdf).unwrap(), fact);
+        assert_ne!(witness::approval(pdf).unwrap(), version);
+    }
+
+    /// The document of a tab that opened `pdf` and has read it, as `import` does.
+    fn opened_and_read(pdf: &std::path::Path, cx: &mut App) -> gpui::Entity<SharedDocument> {
+        let revision = crate::engine::file_revision(pdf).unwrap();
+        let grant = Grant::acquire(pdf.to_owned()).unwrap();
+        let edits = PilotEdit::new(pdf.to_owned(), None);
+        edits.remember_content(u64::MAX);
+        cx.new(|cx| {
+            let mut document = SharedDocument::new(pdf.to_owned(), revision, Some(edits), cx);
+            document.adopt_grant(&grant);
+            document
+        })
+    }
+
     #[gpui::test]
-    fn a_file_touched_after_it_opened_keeps_its_choices(cx: &mut gpui::TestAppContext) {
-        for (case, rewritten) in [
-            ("before the workspace", false),
-            ("after the workspace", false),
-            ("before the workspace", true),
-            ("after the workspace", true),
-        ] {
+    fn choices_are_stored_for_a_file_that_was_only_touched(cx: &mut gpui::TestAppContext) {
+        for (early, rewritten) in [(true, false), (false, false), (true, true), (false, true)] {
+            let case = format!("before the workspace: {early}, rewritten: {rewritten}");
             let dir = tempfile::tempdir().unwrap();
             let profile = dir.path().join("profile");
             fs::create_dir_all(&profile).unwrap();
             let pdf = dir.path().join("scan.pdf");
             fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-            cx.update(|cx| install_test_session(profile.clone(), cx));
-            let open = |cx: &mut gpui::TestAppContext| {
-                let document = cx.update(|cx| {
-                    let revision = crate::engine::file_revision(&pdf).unwrap();
-                    let grant = Grant::acquire(pdf.clone()).unwrap();
-                    let edits = PilotEdit::new(pdf.clone(), None);
-                    // As `import` does when a document opens.
-                    edits.remember_content(u64::MAX);
-                    cx.new(|cx| {
-                        let mut document =
-                            SharedDocument::new(pdf.clone(), revision, Some(edits), cx);
-                        document.adopt_grant(&grant);
-                        document
-                    })
-                });
-                document
-            };
-            let touch = || {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                let (fact, version) = (
-                    witness::path_fact(&pdf).unwrap(),
-                    witness::approval(&pdf).unwrap(),
-                );
-                let time = fs::metadata(&pdf).unwrap().modified().unwrap();
-                let mut bytes = fs::read(&pdf).unwrap();
-                *bytes.last_mut().unwrap() ^= u8::from(rewritten);
-                let mut file = fs::File::options().write(true).open(&pdf).unwrap();
-                if rewritten {
-                    std::io::Write::write_all(&mut file, &bytes).unwrap();
-                }
-                file.set_modified(time).unwrap();
-                drop(file);
-                assert_eq!(witness::path_fact(&pdf).unwrap(), fact);
-                assert_ne!(witness::approval(&pdf).unwrap(), version);
-            };
-            let show = |document: &gpui::Entity<SharedDocument>, cx: &mut gpui::TestAppContext| {
-                cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
-                cx.run_until_parked();
-            };
-            let document = open(cx);
-            if case == "before the workspace" {
-                touch();
+            let document = cx.update(|cx| {
+                install_test_session(profile.clone(), cx);
+                opened_and_read(&pdf, cx)
+            });
+            if early {
+                touch(&pdf, rewritten);
             }
-            show(&document, cx);
-            if case == "after the workspace" {
-                touch();
+            cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+            cx.run_until_parked();
+            if !early {
+                touch(&pdf, rewritten);
             }
             cx.update(|cx| {
                 document.update(cx, |doc, cx| {
-                    doc.edit_scan(
-                        3,
-                        |options| options.edit_page(2, |page| page.excluded = true),
-                        cx,
-                    );
+                    let leave_out =
+                        |options: &mut Options| options.edit_page(2, |page| page.excluded = true);
+                    doc.edit_scan(3, leave_out, cx);
                     doc.flush_scan_preferences_sync(cx);
                 });
             });
             cx.run_until_parked();
-            let reason = rewritten.then_some(NotStored::FileChanged);
-            cx.read(|cx| assert_eq!(document.read(cx).scan.not_stored, reason, "{case}"));
-            let stored = if rewritten { vec![] } else { vec![2] };
+            let (stored, reason) = if rewritten {
+                (vec![], Some(NotStored::FileChanged))
+            } else {
+                (vec![2], None)
+            };
             assert_eq!(stored_exclusions(&profile, &pdf), stored, "{case}");
-            drop(document);
-            if rewritten {
-                continue;
-            }
-            // Opened again and touched once more, it finds them.
-            let document = open(cx);
-            touch();
-            show(&document, cx);
+            cx.read(|cx| assert_eq!(document.read(cx).scan.not_stored, reason, "{case}"));
+        }
+    }
+
+    #[gpui::test]
+    fn stored_choices_load_for_a_file_that_was_only_touched(cx: &mut gpui::TestAppContext) {
+        for rewritten in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = dir.path().join("profile");
+            fs::create_dir_all(&profile).unwrap();
+            let pdf = dir.path().join("scan.pdf");
+            fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+            write_old_choices(&profile, &pdf);
+            let document = cx.update(|cx| {
+                install_test_session(profile.clone(), cx);
+                opened_and_read(&pdf, cx)
+            });
+            touch(&pdf, rewritten);
+            cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+            cx.run_until_parked();
             cx.read(|cx| {
-                assert!(
-                    document.read(cx).scan.options.page(2).excluded,
-                    "{case}: read"
-                );
+                let options = &document.read(cx).scan.options;
+                assert_eq!(options.page(2).excluded, !rewritten, "{rewritten}");
             });
         }
     }
