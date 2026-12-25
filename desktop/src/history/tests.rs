@@ -673,29 +673,45 @@ fn undo_while_another_view_saves_a_creation_queues_its_deletion() {
     );
 }
 
+/// A picture read from a file.
+fn saved_picture(name: &str) -> Entity {
+    Entity {
+        kind: Kind::PlacedImage,
+        identity: Identity {
+            id: name.into(),
+            pdf_ref: Some("9 0 R".into()),
+        },
+        page_index: 0,
+        revision: 0,
+        persisted_revision: 0,
+        deleted: false,
+        author: None,
+        materialized: false,
+        image_data: None,
+        fields: Map::from_iter([(
+            "image".to_owned(),
+            json!({"objectNumber": 5, "generationNumber": 0}),
+        )]),
+    }
+}
+
+/// A picture placed in this session, with 100 MiB of its own.
+fn new_picture(name: &str) -> Entity {
+    Entity {
+        identity: Identity {
+            id: name.into(),
+            pdf_ref: None,
+        },
+        persisted_revision: -1,
+        image_data: Some("a".repeat(100 * 1024 * 1024).into()),
+        fields: Map::from_iter([("image".to_owned(), json!({"kind": "raster"}))]),
+        ..saved_picture(name)
+    }
+}
+
 /// A document read with these pictures in it.
 fn with_pictures(names: &[&str]) -> DocumentHistory {
-    let pictures = names
-        .iter()
-        .map(|name| Entity {
-            kind: Kind::PlacedImage,
-            identity: Identity {
-                id: (*name).into(),
-                pdf_ref: Some("9 0 R".into()),
-            },
-            page_index: 0,
-            revision: 0,
-            persisted_revision: 0,
-            deleted: false,
-            author: None,
-            materialized: false,
-            image_data: None,
-            fields: Map::from_iter([(
-                "image".to_owned(),
-                json!({"objectNumber": 5, "generationNumber": 0}),
-            )]),
-        })
-        .collect();
+    let pictures = names.iter().map(|name| saved_picture(name)).collect();
     let mut history = DocumentHistory::default();
     history.read(pictures, false, None, &[], false).unwrap();
     history
@@ -767,6 +783,57 @@ fn no_deleted_picture_holds_a_copy_outside_the_limit() {
         }
     }
     assert!(held.is_empty(), "copies outside the limit: {held:?}");
+}
+
+/// The bytes of a picture placed in this session count too once its deletion is saved, whether or not the
+/// saved file was read again before. A new picture that is not saved is never dropped.
+#[test]
+fn a_placed_picture_counts_once_its_deletion_is_saved() {
+    let mut held = Vec::new();
+    for read_again in [false, true] {
+        let mut history = with_pictures(&["second", "third"]);
+        let picture = new_picture("first");
+        let bytes = Arc::downgrade(picture.image_data.as_ref().unwrap());
+        history.create(picture).unwrap();
+        let save = history.begin_save(None);
+        let binding = Binding {
+            annotation_id: "first".into(),
+            pdf_ref: "9 0 R".into(),
+        };
+        history
+            .settle(save, Settled::Published(&[binding]))
+            .unwrap();
+        if read_again {
+            let read = ["first", "second", "third"].map(saved_picture).into();
+            history.read(read, false, None, &[], false).unwrap();
+            delete_and_save(&mut history, "first");
+        } else {
+            history.delete("first", 1).unwrap();
+            let save = history.begin_save(None);
+            history.settle(save, Settled::Published(&[])).unwrap();
+        }
+        // Below the limit every step still has the picture.
+        assert!(history.undo() && has_copy(&history, "first"));
+        assert!(history.undo() && history.redo());
+        assert!(has_copy(&history, "first"));
+        assert!(history.redo());
+
+        delete_and_save(&mut history, "second");
+        delete_and_save(&mut history, "third");
+        if bytes.upgrade().is_some() {
+            held.push(if read_again {
+                "read again"
+            } else {
+                "not read again"
+            });
+        }
+        history.create(new_picture("new")).unwrap();
+        assert!(history.undo() && history.redo());
+        assert!(has_copy(&history, "new"));
+        history.delete("new", 2).unwrap();
+        assert!(history.undo() && has_copy(&history, "new"));
+    }
+    assert!(held.is_empty(), "bytes outside the limit: {held:?}");
 }
 
 #[test]
