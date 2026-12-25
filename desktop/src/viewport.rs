@@ -2652,10 +2652,10 @@ impl Viewer {
                 let notches = wheel::notches(event.delta);
                 let before = self.scroll;
                 self.scroll_delta(dx, dy, Some((now, notches)));
-                evb_pointer::frames::applied([
-                    self.scroll.left - before.left,
-                    self.scroll.top - before.top,
-                ]);
+                evb_pointer::frames::applied(
+                    [self.scroll.left - before.left, self.scroll.top - before.top],
+                    notches.is_some(),
+                );
             }
         }
         cx.notify();
@@ -5223,7 +5223,15 @@ impl Render for Viewer {
                         }
                     },
                     move |_area, (frame, mut fading, notices, strip), window, cx| {
-                        evb_pointer::frames::painting();
+                        evb_pointer::frames::painting(|| evb_pointer::frames::Limits {
+                            low_power: cx.power_mode() == gpui::PowerMode::LowPower,
+                            hot: matches!(
+                                cx.thermal_state(),
+                                gpui::ThermalState::Serious | gpui::ThermalState::Critical
+                            ),
+                            active: window.is_window_active(),
+                            scale: window.scale_factor(),
+                        });
                         // The paper shadow of the Electron reader, offset and
                         // blur scaled with the page (#2516).
                         let shadow = [BoxShadow {

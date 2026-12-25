@@ -998,6 +998,10 @@ mod tests {
             "the page has no picture yet: {text}"
         );
         assert_eq!(drawn[0]["uploads"], 0);
+        assert_eq!(wheels[0]["stepped"], false, "packets of pixels");
+        assert_eq!(drawn[0]["low_power"], false);
+        assert_eq!(drawn[0]["hot"], false);
+        assert!(drawn[0]["active"].is_boolean() && drawn[0]["scale"].is_number());
         let part = |name: &str| drawn[0][name].as_f64().expect(name);
         assert!(part("placing") <= part("painting") - part("started"));
         assert!(part("painting") <= part("ended"));

@@ -18,6 +18,8 @@ pub struct Wheel {
     pub arrived: f64,
     /// How far it moved the page.
     pub applied: [f64; 2],
+    /// A wheel that turns in steps. Trackpads and smoothing programs send pixels.
+    pub stepped: bool,
 }
 
 /// The refresh a frame callback answers, and the one its picture is meant for.
@@ -40,6 +42,7 @@ pub struct Frame {
     /// That wait. `None` when the frame drew nothing.
     pub waited: Option<f64>,
     pub view: Option<View>,
+    pub limits: Option<Limits>,
     /// Page pictures drawn for the first time, which copies them to the GPU.
     pub uploads: u32,
 }
@@ -52,6 +55,15 @@ pub struct View {
     pub placing: f64,
     /// Tiles in sight that were not there yet.
     pub missing: usize,
+}
+
+/// What makes GPUI draw fewer frames than the display could show, and the size of its pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limits {
+    pub low_power: bool,
+    pub hot: bool,
+    pub active: bool,
+    pub scale: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,7 +90,7 @@ static RECORDS: Mutex<Records> = Mutex::new(Records {
 });
 
 thread_local! {
-    static WHEEL: Cell<Option<[f64; 2]>> = const { Cell::new(None) };
+    static WHEEL: Cell<Option<([f64; 2], bool)>> = const { Cell::new(None) };
     static LAST_WHEEL: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
     static FRAME: Cell<Option<Frame>> = const { Cell::new(None) };
     static NEXT: Cell<u64> = const { Cell::new(0) };
@@ -139,21 +151,22 @@ pub fn wheel<T>(stamped: f64, deliver: impl FnOnce() -> T) -> T {
     WHEEL.set(None);
     let result = deliver();
     // One that moved no page, such as a list's, is no part of this.
-    if let Some(applied) = WHEEL.take() {
+    if let Some((applied, stepped)) = WHEEL.take() {
         LAST_WHEEL.set(now());
         keep(Record::Wheel(Wheel {
             stamped,
             arrived,
             applied,
+            stepped,
         }));
     }
     result
 }
 
 /// How far the wheel event being delivered moved the page.
-pub fn applied(by: [f64; 2]) {
+pub fn applied(by: [f64; 2], stepped: bool) {
     if on() {
-        WHEEL.set(Some(by));
+        WHEEL.set(Some((by, stepped)));
     }
 }
 
@@ -177,6 +190,7 @@ pub fn frame<T>(tick: impl FnOnce() -> Option<Tick>, draw: impl FnOnce() -> T) -
         ended: started,
         waited: None,
         view: None,
+        limits: None,
         uploads: 0,
     }));
     let result = draw();
@@ -202,10 +216,11 @@ pub fn view(view: View) {
     update(|frame| frame.view = Some(view));
 }
 
-/// The layout is done and the first page area draws.
-pub fn painting() {
+/// The layout is done and the first page area draws, under `limits`.
+pub fn painting(limits: impl FnOnce() -> Limits) {
     update(|frame| {
         frame.painting.get_or_insert_with(now);
+        frame.limits.get_or_insert_with(limits);
     });
 }
 

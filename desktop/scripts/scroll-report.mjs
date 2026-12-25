@@ -9,7 +9,9 @@
 // names the delay that fits best, because a constant one is invisible.
 //
 // Late pictures: one that came more than half a refresh after its turn. Its parts are compared with
-// their usual time in the same log, and the part that grew most is named as the cause.
+// their usual time in the same log, and the part that grew most is named as the cause. A refresh that
+// had an event to show and drew nothing was held back by a limit on frames: Low Power Mode, a hot
+// machine or a window in the background.
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
@@ -147,6 +149,7 @@ function parts(frame) {
 }
 
 const NO_CALLBACK = 'no call for a refresh';
+const HELD_BACK = 'a limit on frames';
 
 /** Counts the late pictures by cause. */
 function causes(scrolls, interval) {
@@ -156,7 +159,7 @@ function causes(scrolls, interval) {
         usual[name] = spread(all.map((part) => part[name]));
     }
     const late = {};
-    for (const { frames } of scrolls) {
+    for (const { frames, wheels } of scrolls) {
         const drawn = frames.filter((frame) => frame.waited !== null && typeof frame.shown === 'number');
         drawn.slice(1).forEach((frame, index) => {
             if (frame.shown - drawn[index].shown <= interval * 1.5) {
@@ -164,7 +167,15 @@ function causes(scrolls, interval) {
             }
             const grown = Object.entries(parts(frame)).map(([name, time]) => [name, time - usual[name].p50]);
             const [name, by] = grown.reduce((most, next) => (next[1] > most[1] ? next : most));
-            const cause = by > interval / 4 ? name : NO_CALLBACK;
+            const before = drawn[index];
+            const held = frames.some(
+                (skipped) =>
+                    skipped.waited === null &&
+                    skipped.started > before.started &&
+                    skipped.started < frame.started &&
+                    wheels.some((wheel) => wheel.arrived > before.started && wheel.arrived <= skipped.started),
+            );
+            const cause = held ? HELD_BACK : by > interval / 4 ? name : NO_CALLBACK;
             late[cause] ??= { frames: 0, longest: 0, uploads: 0, missing: 0 };
             late[cause].frames += 1;
             late[cause].longest = Math.max(late[cause].longest, by);
@@ -251,6 +262,14 @@ export function report(log) {
         },
         stepByTick: stepError(steps(scrolls, axis, 'tick')),
         stepShown: stepError(steps(scrolls, axis, 'shown')),
+        stepped: scrolls.reduce((sum, { wheels }) => sum + wheels.filter((wheel) => wheel.stepped).length, 0),
+        limits: {
+            lowPower: drawn.filter((frame) => frame.low_power).length,
+            hot: drawn.filter((frame) => frame.hot).length,
+            background: drawn.filter((frame) => frame.active === false).length,
+            of: drawn.length,
+            scales: [...new Set(drawn.map((frame) => frame.scale).filter((scale) => typeof scale === 'number'))],
+        },
         load: spread(log.loads.map((load) => load.minute).filter((minute) => minute !== null)),
         cores: log.loads[0]?.cores ?? null,
         lost: log.dropped,
@@ -265,11 +284,13 @@ export function text(result) {
     const step = (name, found) =>
         line(name, found, (value) => value, 'pt') +
         (found ? `; usual step ${found.usual.toFixed(2)} pt, delay ${ms(found.delay).toFixed(1)} ms` : '');
-    const { refreshes, late } = result;
+    const { refreshes, late, limits } = result;
     const share = (count) => `${count} (${((100 * count) / Math.max(1, refreshes.total)).toFixed(1)} %)`;
     return [
         `${result.scrolls} scrolls, ${result.events} wheel events, ${late.of} frames`,
         `link rate: ${result.rate ? `${result.rate.toFixed(1)} Hz` : 'not in the log'}, refreshes without a callback: ${refreshes.skipped}`,
+        `wheel events in steps: ${result.stepped} of ${result.events}`,
+        `display scale: ${limits.scales.join(', ') || 'not in the log'}; pictures in Low Power Mode: ${limits.lowPower}, on a hot machine: ${limits.hot}, in the background: ${limits.background} of ${limits.of}`,
         `refreshes with 0 events: ${share(refreshes.none)}, 1: ${share(refreshes.one)}, 2 or more: ${share(refreshes.more)}`,
         step('step error by tick', result.stepByTick),
         step('step error as shown', result.stepShown),

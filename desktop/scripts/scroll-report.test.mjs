@@ -91,6 +91,15 @@ test('a stall in the drawable is a wait and not work', () => {
     assert.deepEqual(Object.keys(result.causes), ['waiting for a drawable']);
 });
 
+test('Low Power Mode that draws every fourth refresh is a limit on frames', () => {
+    const change = (i) => (i % 4 === 0 ? { low_power: true, scale: 2 } : { waited: null, scroll: null });
+    const result = report(parse(log(() => 0.5, { change })));
+    assert.deepEqual(Object.keys(result.causes), ['a limit on frames']);
+    assert.ok(result.causes['a limit on frames'].frames >= 28, JSON.stringify(result.causes));
+    assert.equal(result.limits.lowPower, result.limits.of);
+    assert.match(text(result), /display scale: 2; pictures in Low Power Mode: (\d+), .* of \1\n/u);
+});
+
 test('an empty log says so', () => {
     assert.match(text(report(parse(''))), /link rate: not in the log/u);
 });

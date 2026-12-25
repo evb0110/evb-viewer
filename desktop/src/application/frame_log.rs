@@ -58,7 +58,7 @@ fn line(record: &Record) -> Value {
     match *record {
         Record::Wheel(wheel) => json!({
             "event": "wheel", "stamped": round(wheel.stamped), "arrived": round(wheel.arrived),
-            "applied": wheel.applied,
+            "applied": wheel.applied, "stepped": wheel.stepped,
         }),
         Record::Frame(frame) => json!({
             "event": "frame", "id": frame.id,
@@ -69,6 +69,10 @@ fn line(record: &Record) -> Value {
             "waited": frame.waited.map(round), "scroll": frame.view.map(|view| view.scroll),
             "placing": frame.view.map(|view| round(view.placing)),
             "missing": frame.view.map(|view| view.missing), "uploads": frame.uploads,
+            "low_power": frame.limits.map(|limits| limits.low_power),
+            "hot": frame.limits.map(|limits| limits.hot),
+            "active": frame.limits.map(|limits| limits.active),
+            "scale": frame.limits.map(|limits| limits.scale),
         }),
         Record::Shown { id, at } => json!({"event": "shown", "id": id, "at": at.map(round)}),
     }
