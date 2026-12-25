@@ -1,7 +1,7 @@
 //! A document's OCR: its chosen settings and its one run, which every view of the document shows
 //! and none of them owns (Electron's "The document's OCR run: views show it, none of them owns it").
 use super::{
-    chooser::Settings,
+    chooser::{Pages, Settings},
     models::{Models, State},
     registry,
     run::{Handle, Outline, Phase},
@@ -37,6 +37,18 @@ pub enum Status {
     Finished(Outcome),
 }
 
+/// What a stopped run left to read. The pages it finished are in the document, so this says only where
+/// to go on. It belongs to the file revision with those pages: an Undo of them or a change of the
+/// pages hides it, and their Redo brings it back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rest {
+    pub settings: Settings,
+    /// The pages the reader chose for the stopped run.
+    pub chosen: Pages,
+    pub unread: Pages,
+    pub revision: u64,
+}
+
 #[derive(Default)]
 pub struct Session {
     pub settings: Settings,
@@ -46,8 +58,9 @@ pub struct Session {
     /// How long the pages of the run still take.
     pub estimate: Estimate,
     pub handle: Option<Handle>,
-    /// A stop was asked for and the run has not ended yet.
+    /// A stop that drops the finished pages was asked for and the run has not ended yet.
     pub stopping: bool,
+    pub rest: Option<Rest>,
     /// The run's outcome has not been shown in a dialog yet.
     pub unseen: bool,
     /// Bumped when a run ends, so dialogs read model states again.
@@ -80,6 +93,22 @@ impl Session {
 
     pub fn applying(&self) -> bool {
         self.status == Status::Applying
+    }
+
+    /// Whether a stop now can leave finished pages behind.
+    pub fn can_keep(&self) -> bool {
+        !self.stopping
+            && matches!(self.status, Status::Running(Phase::Processing { done, .. }) if done > 0)
+    }
+
+    /// Stops reading and goes on to add the finished pages to the document.
+    pub fn keep(&mut self) {
+        if self.can_keep()
+            && let Some(handle) = &self.handle
+        {
+            handle.keep();
+            self.status = Status::Running(Phase::Keeping);
+        }
     }
 
     /// Stops a run before its result is committed; a committed result stays and says so.
@@ -182,6 +211,7 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
                 (*done as f32 * 100.0 / *total as f32).round()
             }),
         ),
+        Phase::Keeping => (strings.text("ocr.progressStage.keeping").to_owned(), None),
         Phase::Validating => (
             strings.text("ocr.progressStage.indexing").to_owned(),
             Some(100.0),
@@ -189,8 +219,24 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
     }
 }
 
-/// The outcome as the reader reads it: a title, whether it warns, and its detail lines.
-pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<String>) {
+/// How many pages got text, how many did not, and whether that is saved.
+fn counts(outline: &Outline, unsaved: bool, strings: &Strings) -> Option<String> {
+    if outline.read == 0 {
+        return None;
+    }
+    let mut parts = vec![strings.count("ocr.result.withText", outline.read as usize)];
+    if outline.textless > 0 {
+        parts.push(strings.count("ocr.result.withoutText", outline.textless as usize));
+    }
+    if unsaved {
+        parts.push(strings.text("scanCleanup.notSavedYet").to_owned());
+    }
+    Some(parts.join(" "))
+}
+
+/// The outcome as the reader reads it: a title, whether it warns, and its detail lines. `unsaved` is
+/// the document's state now.
+pub fn outcome(outcome: &Outcome, unsaved: bool, strings: &Strings) -> (String, bool, Vec<String>) {
     let diagnostic = |d: &super::run::Diagnostic| {
         d.key().map(|key| {
             fill(
@@ -225,7 +271,12 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
                 ));
             }
             lines.dedup();
-            let title = if warn {
+            if let Some(counts) = counts(outline, unsaved, strings) {
+                lines.insert(0, counts);
+            }
+            let title = if !outline.unread.is_empty() {
+                "ocr.stopped"
+            } else if warn {
                 "ocr.partialComplete"
             } else {
                 "ocr.complete"

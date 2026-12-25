@@ -456,6 +456,12 @@ impl Supervisor {
         self.shared.stop(&mut state, id, false)
     }
 
+    /// Stops a job and keeps its checkpoint for a job that writes or continues it.
+    fn stop_job(&self, id: JobId, keep_checkpoint: bool) {
+        let mut state = self.shared.lock();
+        self.shared.stop(&mut state, id, keep_checkpoint);
+    }
+
     /// Cancels every job of a closing window.
     pub fn cancel_owner(&self, owner: OwnerId) {
         let mut state = self.shared.lock();
@@ -653,9 +659,9 @@ impl Supervisor {
             .map_err(Some)?;
         {
             let mut slot = stop.lock();
-            slot.1 = Some((self.clone(), id));
-            if slot.0 {
-                self.cancel(id);
+            slot.job = Some((self.clone(), id));
+            if slot.stopped {
+                self.stop_job(id, slot.keep);
             }
         }
         let result = loop {
@@ -668,12 +674,12 @@ impl Supervisor {
                 Report::Completed { output, report } => break Ok((output, report)),
                 Report::Failed { error, .. } => break Err(Some(error)),
                 Report::Cancelled => {
-                    stop.lock().0 = true;
+                    stop.lock().stopped = true;
                     break Err(None);
                 }
             }
         };
-        stop.lock().1 = None;
+        stop.lock().job = None;
         self.forget(id);
         result
     }
@@ -697,8 +703,14 @@ impl Default for Stop {
     }
 }
 
-/// Whether work has been stopped, and the job running now.
-type StopSlot = (bool, Option<(Supervisor, JobId)>);
+#[derive(Default)]
+struct StopSlot {
+    stopped: bool,
+    /// The stop keeps the checkpoint of the job it ends.
+    keep: bool,
+    /// The job running now.
+    job: Option<(Supervisor, JobId)>,
+}
 
 impl Stop {
     fn lock(&self) -> MutexGuard<'_, StopSlot> {
@@ -708,15 +720,25 @@ impl Stop {
     }
 
     pub fn stop(&self) {
+        self.stop_with(false);
+    }
+
+    /// Stops as `stop` does, but what the job finished stays in its checkpoint.
+    pub fn stop_keeping(&self) {
+        self.stop_with(true);
+    }
+
+    fn stop_with(&self, keep: bool) {
         let mut slot = self.lock();
-        slot.0 = true;
-        if let Some((supervisor, id)) = &slot.1 {
-            supervisor.cancel(*id);
+        slot.stopped = true;
+        slot.keep = keep;
+        if let Some((supervisor, id)) = &slot.job {
+            supervisor.stop_job(*id, keep);
         }
     }
 
     pub fn stopped(&self) -> bool {
-        self.lock().0
+        self.lock().stopped
     }
 
     /// Names the run this handle belongs to. No other run of the process has the same number.
@@ -917,6 +939,10 @@ impl Shared {
             }
             false => None,
         };
+        if slot.is_none() && checkpoint::finishes_only(&spec.job) {
+            let error = Error::new("checkpoint", "the finished work is in use by another job");
+            return failed(error, true);
+        }
         let scratch = match slot {
             Some(_) => None,
             None => match OwnedScratch::create(root) {

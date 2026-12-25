@@ -254,6 +254,7 @@ fn ocr_validation_refusals() {
             supersession_policy: Some(OcrSupersessionPolicy::ReplaceAll),
             replace_all_acknowledged: None,
             select_only: Some(true),
+            finished_only: None,
         },
     )
     .unwrap_err();
@@ -275,6 +276,7 @@ fn ocr_validation_refusals() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: Some(true),
+            finished_only: None,
         },
     )
     .unwrap_err();
@@ -297,6 +299,7 @@ fn ocr_validation_refusals() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: Some(true),
+            finished_only: None,
         },
     )
     .unwrap_err();
@@ -326,6 +329,7 @@ fn ocr_validation_refusals() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: Some(true),
+            finished_only: None,
         },
     )
     .unwrap_err();
@@ -347,6 +351,7 @@ fn ocr_validation_refusals() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: None,
+            finished_only: None,
         },
     )
     .unwrap_err();
@@ -373,6 +378,7 @@ fn ocr_select_only_native_vs_scan() {
             supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
             replace_all_acknowledged: None,
             select_only: Some(true),
+            finished_only: None,
         },
     )
     .unwrap();
@@ -403,6 +409,7 @@ fn ocr_select_only_native_vs_scan() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: Some(true),
+            finished_only: None,
         },
     )
     .unwrap();
@@ -430,6 +437,7 @@ fn ocr_select_only_native_vs_scan() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: Some(true),
+            finished_only: None,
         },
     )
     .unwrap();
@@ -477,6 +485,7 @@ fn ocr_checkpoint_resume_writer_and_supersession_roundtrip() {
             supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
             replace_all_acknowledged: None,
             select_only: None,
+            finished_only: None,
         },
     )
     .unwrap();
@@ -519,6 +528,7 @@ fn ocr_checkpoint_resume_writer_and_supersession_roundtrip() {
             supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
             replace_all_acknowledged: None,
             select_only: None,
+            finished_only: None,
         },
     )
     .unwrap();
@@ -561,6 +571,7 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: None,
+            finished_only: None,
         },
     )
     .unwrap();
@@ -600,6 +611,7 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
             supersession_policy: None,
             replace_all_acknowledged: None,
             select_only: None,
+            finished_only: None,
         },
     )
     .unwrap();
@@ -620,6 +632,56 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
     assert!(iso_host.output().is_some());
     // Failed page 2 must NOT be checkpointed so a rerun retries it.
     assert!(iso_host.scratch_bytes("page-2.json").is_none());
+}
+
+#[test]
+fn a_finished_only_job_writes_what_is_there_and_names_the_rest() {
+    let scan = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf");
+    let options = OcrOptions {
+        pages: OcrPageSelection::All {
+            page_count: Some(2),
+            languages: vec!["eng".into()],
+        },
+        // Reading a page would need this model, and there is none.
+        models: vec![],
+        render_dpi: None,
+        quality_profile: None,
+        preprocessing_mode: None,
+        page_segmentation_mode: None,
+        supersession_policy: None,
+        replace_all_acknowledged: None,
+        select_only: None,
+        finished_only: Some(true),
+    };
+    let nothing = MemoryHost::new(vec![scan.clone()], 1);
+    let report = run(&nothing, &options).unwrap();
+    assert_eq!(report.recognized_pages, 0);
+    assert_eq!(report.unread_pages, [1, 2]);
+    assert!(nothing.output().is_none());
+
+    let host = MemoryHost::new(vec![scan], 1);
+    let page = OcrCheckpoint {
+        version: 1,
+        page_number: 2,
+        layer: Some(sample_layer("FinishedPageTwo")),
+        text: "FinishedPageTwo".into(),
+        words: vec![],
+        mean_confidence: None,
+        diagnostics: vec![],
+    };
+    host.set_scratch("page-2.json", serde_json::to_vec(&page).unwrap());
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written);
+    assert_eq!((report.requested_pages, report.recognized_pages), (2, 1));
+    assert_eq!((report.skipped_pages, &report.unread_pages), (0, &vec![1]));
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let written = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let mut session = OcrPdfSession::open(&written).unwrap();
+    let texts = session.probe_page_texts(&[1, 2]).unwrap();
+    assert!(texts[&2].text.contains("FinishedPageTwo"));
+    assert!(!texts
+        .get(&1)
+        .is_some_and(|page| page.text.contains("Finished")));
 }
 
 #[test]
@@ -647,6 +709,7 @@ fn ocr_real_smoke_and_multilingual_scan_samples() {
         supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
         replace_all_acknowledged: None,
         select_only: None,
+        finished_only: None,
     };
 
     let t0 = Instant::now();
@@ -766,6 +829,7 @@ fn ocr_real_smoke_and_multilingual_scan_samples() {
                 supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
                 replace_all_acknowledged: None,
                 select_only: None,
+                finished_only: None,
             },
         )
         .unwrap();
@@ -844,6 +908,7 @@ fn ocr_real_smoke_and_multilingual_scan_samples() {
                 supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
                 replace_all_acknowledged: None,
                 select_only: None,
+                finished_only: None,
             },
         )
         .unwrap();
@@ -909,6 +974,7 @@ fn ocr_admits_new_pages_under_a_lowered_worker_limit() {
             supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
             replace_all_acknowledged: None,
             select_only: None,
+            finished_only: None,
         },
     )
     .unwrap();
@@ -1034,6 +1100,7 @@ fn incomplete_text_options(policy: OcrSupersessionPolicy, select_only: bool) -> 
         supersession_policy: Some(policy),
         replace_all_acknowledged: (policy == OcrSupersessionPolicy::ReplaceAll).then_some(true),
         select_only: Some(select_only),
+        finished_only: None,
     }
 }
 

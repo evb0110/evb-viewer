@@ -30,6 +30,13 @@ if request["job"]["kind"] == "ocr":
     if options["pages"]["pageCount"] == 1:
         os._exit(3)
     options.update(steps=100, delayMs=100)
+    if options.get("finishedOnly"):
+        names = [name for name in os.listdir(scratch) if name.startswith("done-")]
+        open(os.path.join(scratch, "output"), "w").close()
+        print(json.dumps({"type": "result", "result": {"kind": "ocr", "output": "output", "report": {
+            "outcome": "written", "requestedPages": 100, "skippedPages": 0, "recognizedPages": len(names),
+            "unreadPages": [page + 1 for page in range(100) if "done-%d" % page not in names]}}}))
+        sys.exit(0)
 steps = options.get("steps", 1)
 done = sum(1 for name in os.listdir(scratch) if name.startswith("done-"))
 def emit(event):
@@ -777,6 +784,85 @@ fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
             assert!(matches!(finish, run::Finish::Cancelled));
         }
     }
+}
+
+#[test]
+fn a_kept_ocr_stop_writes_the_finished_pages_and_a_discarded_one_nothing() {
+    use crate::ocr::{chooser::Pages, models::Models, run};
+    use std::sync::OnceLock;
+
+    for keeps in [true, false] {
+        let fixture = Fixture::new(if keeps { "ocr-keep" } else { "ocr-discard" });
+        let supervisor = fixture.supervisor(1);
+        let input = fixture.engine.with_extension("pdf");
+        fs::write(&input, b"unused by fake OCR").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let handle: Arc<OnceLock<run::Handle>> = Arc::default();
+        let stops = handle.clone();
+        let started = run::start(
+            run::Request {
+                input,
+                pages: Pages::All { count: 2 },
+                settings: Default::default(),
+                owner: 1,
+            },
+            Models::new(fixture.root.join("models")),
+            supervisor.clone(),
+            move |event| {
+                if let run::Event::Phase(run::Phase::Processing { done: 3, .. }) = event {
+                    match keeps {
+                        true => stops.wait().keep(),
+                        false => stops.wait().cancel(),
+                    }
+                }
+                let _ = tx.send(event);
+            },
+        );
+        let _ = handle.set(started);
+        let mut kept = false;
+        let finish = loop {
+            match rx.recv_timeout(Duration::from_secs(20)).unwrap() {
+                run::Event::Phase(phase) => kept |= phase == run::Phase::Keeping,
+                run::Event::Finished(finish) => break finish,
+            }
+        };
+        assert_eq!(kept, keeps);
+        if keeps {
+            // The stand-in writes no PDF, so the check of the copy ends the run.
+            let run::Finish::Failed { code, outline } = finish else {
+                panic!("the finished pages were not written");
+            };
+            assert_eq!(code, "invalid-result");
+            assert!((3..100).contains(&outline.read), "{}", outline.read);
+            assert_eq!(outline.unread.len() as u32, 100 - outline.read);
+            assert_eq!(outline.textless, 100 - outline.read);
+        } else {
+            assert!(matches!(finish, run::Finish::Cancelled));
+        }
+        assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
+    }
+}
+
+#[test]
+fn a_job_for_finished_work_never_runs_beside_the_slot_it_needs() {
+    let fixture = Fixture::new("finished-busy");
+    let supervisor = fixture.supervisor(2);
+    let (sender, updates) = mpsc::channel();
+    let options = json!({"steps": 2_000_000, "delayMs": 20});
+    let id = supervisor
+        .submit(spec(1, options.clone(), true), sender)
+        .unwrap();
+    while !matches!(next(&updates).report, Report::Progress(_)) {}
+    let mut finished = options;
+    finished["finishedOnly"] = json!(true);
+    let error = supervisor
+        .run_short(spec(1, finished, true), &Stop::default())
+        .err()
+        .flatten()
+        .expect("refused");
+    assert_eq!(error.code, "checkpoint");
+    supervisor.cancel(id);
+    assert!(matches!(ending(&updates).report, Report::Cancelled));
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

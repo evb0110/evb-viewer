@@ -6,7 +6,7 @@ use super::{SharedDocument, session};
 use crate::{
     jobs,
     ocr::{
-        chooser::Pages,
+        chooser::{Pages, Settings},
         run::{self, Event, Finish, Request},
         session::{self as ocr_session, Outcome, Status},
     },
@@ -20,6 +20,40 @@ use std::sync::Arc;
 impl SharedDocument {
     /// Starts OCR of `pages` with the document's chosen settings. Returns the error key on refusal.
     pub fn start_ocr(&mut self, pages: Pages, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        self.run_ocr(pages.clone(), pages, cx)
+    }
+
+    /// What a stopped run left to read, while the document still has the pages it finished.
+    pub fn ocr_rest(&self) -> Option<&ocr_session::Rest> {
+        let revision = self.edits.as_ref()?.file_revision();
+        let rest = self.ocr.rest.as_ref()?;
+        (rest.revision == revision).then_some(rest)
+    }
+
+    /// The run that was just committed left `unread` of its `chosen` pages.
+    fn leave_ocr_rest(&mut self, settings: Settings, chosen: Pages, unread: Pages) {
+        let edits = self.edits.as_ref().filter(|_| unread.count() > 0);
+        self.ocr.rest = edits.map(|edits| ocr_session::Rest {
+            settings,
+            chosen,
+            unread,
+            revision: edits.file_revision(),
+        });
+    }
+
+    /// Goes on with the pages a stopped run left.
+    pub fn continue_ocr(&mut self, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        let rest = self.ocr_rest().ok_or("errors.ocr.noValidPages")?.clone();
+        self.run_ocr(rest.chosen, rest.unread, cx)
+    }
+
+    /// `pages` are the ones to read of those the reader has `chosen`.
+    fn run_ocr(
+        &mut self,
+        chosen: Pages,
+        pages: Pages,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
         if self.ocr.active() {
             return Err("errors.ocr.alreadyRunning");
         }
@@ -46,6 +80,7 @@ impl SharedDocument {
         let handle = run::start(request, models, supervisor, move |event| {
             let _ = tx.unbounded_send(event);
         });
+        let settings = self.ocr.settings.clone();
         self.ocr.own_languages = true;
         crate::shell::settings::Settings::remember_ocr_languages(&self.ocr.settings.languages, cx);
         self.ocr.handle = Some(handle.clone());
@@ -67,7 +102,14 @@ impl SharedDocument {
                             if phase == run::Phase::Validating {
                                 session::log(json!({"event": "ocr-validating"}), cx);
                             }
-                            if matches!(document.ocr.status, Status::Running(_)) {
+                            // The page counts still on their way when the reader stopped.
+                            let late = matches!(phase, run::Phase::Processing { .. })
+                                && document
+                                    .ocr
+                                    .handle
+                                    .as_ref()
+                                    .is_some_and(run::Handle::keeping);
+                            if !late && matches!(document.ocr.status, Status::Running(_)) {
                                 let downloading = matches!(phase, run::Phase::Models(_));
                                 if downloading
                                     != matches!(
@@ -122,7 +164,11 @@ impl SharedDocument {
                     })
                     .await;
                 let _ = this.update(cx, |document, cx| match committed {
-                    Ok(adopted) => document.ocr_committed(adopted, &pages, outline, cx),
+                    Ok(adopted) => {
+                        let unread = Pages::of(&outline.unread);
+                        document.ocr_committed(adopted, &pages, outline, cx);
+                        document.leave_ocr_rest(settings, chosen, unread);
+                    }
                     Err(error) if error.code == "cancelled" => {
                         document.finish_ocr(Outcome::Cancelled, cx)
                     }
@@ -203,7 +249,16 @@ impl SharedDocument {
         cx.notify();
     }
 
-    /// Stops the run before its result is committed.
+    /// Stops reading and adds the finished pages to the document as one undoable change.
+    pub fn keep_ocr(&mut self, cx: &mut Context<Self>) {
+        if self.ocr.can_keep() {
+            self.ocr.keep();
+            session::log(json!({"event": "ocr-keep-requested"}), cx);
+            cx.notify();
+        }
+    }
+
+    /// Stops the run before its result is committed. The finished pages go too.
     pub fn cancel_ocr(&mut self, cx: &mut Context<Self>) {
         if self.ocr.active() {
             self.ocr.cancel();
@@ -225,7 +280,11 @@ impl SharedDocument {
             offer.cover(revision, outline.pages_with_text());
             // The errors name no page that a later run could be asked for: such a run covers none.
             if outline.errors.is_empty() {
-                offer.cover(revision, pages.numbers());
+                let unread = &outline.unread;
+                let read = pages
+                    .numbers()
+                    .filter(|page| unread.binary_search(page).is_err());
+                offer.cover(revision, read);
             }
         }
         self.finish_ocr(Outcome::Applied { outline }, cx);
@@ -613,6 +672,53 @@ mod tests {
         assert!(!recognize(1, cx), "both pages have text");
         assert!(step(Direction::Undo, cx), "page 1 has none again");
         assert!(!step(Direction::Redo, cx), "the Redo brought it back");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn what_a_stopped_run_left_belongs_to_the_revision_with_its_finished_pages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{history::ledger::Direction, pilot_edit::NoteDrafts};
+        let (root, document) = cleaned("stopped-rest", cx);
+        let pdf = root.join("cleaned.pdf");
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let candidate = root.join("kept.pdf");
+        std::fs::write(&candidate, b"%PDF-1.7 page one has text\n%%EOF\n").unwrap();
+        cx.update(|cx| {
+            document.update(cx, |document, cx| {
+                let edits = document.edits.clone().unwrap();
+                let basis = edits.ocr_basis().unwrap();
+                let adopted = edits
+                    .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+                    .unwrap();
+                let outline = run::Outline {
+                    read: 1,
+                    textless: 1,
+                    unread: vec![2],
+                    ..Default::default()
+                };
+                let all = Pages::All { count: 2 };
+                document.ocr_committed(adopted, &all, outline, cx);
+                document.leave_ocr_rest(Settings::default(), all, Pages::of(&[2]));
+                assert!(document.offers_ocr(), "page 2 was not read");
+                let left = document.ocr_rest().expect("page 2 is left");
+                assert_eq!(left.unread, Pages::Ranges(vec![(2, 2)]));
+
+                let step = |direction, document: &mut SharedDocument, cx: &mut Context<_>| {
+                    let mut edits = document.edits.clone().unwrap();
+                    assert!(edits.step(direction, false).unwrap());
+                    document.set_edits("tab-1", edits, cx);
+                };
+                // One Undo takes the finished pages away, so going on would leave them out.
+                step(Direction::Undo, document, cx);
+                assert!(!document.unsaved());
+                assert!(document.ocr_rest().is_none());
+                assert!(document.continue_ocr(cx).is_err());
+                step(Direction::Redo, document, cx);
+                assert!(document.ocr_rest().is_some());
+            });
+        });
         let _ = std::fs::remove_dir_all(root);
     }
 

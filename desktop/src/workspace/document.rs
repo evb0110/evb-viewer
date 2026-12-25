@@ -1185,6 +1185,7 @@ impl SharedDocument {
         let receipt = done.take_receipt();
         let left_out = done.left_out.take();
         let edits = self.edits.as_mut().expect("a Save ran on edits");
+        let read_before = edits.file_revision();
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
         self.partial_saves += u64::from(self.saved_without_waiting);
@@ -1200,6 +1201,14 @@ impl SharedDocument {
         let same_working = projection.working.as_ref().map(|lease| &lease.path)
             == self.working.as_ref().map(|lease| &lease.path);
         let changed_bytes = result.is_ok() || (projection.working.is_some() && !same_working);
+        // A Save writes notes and metadata, no page: what a stopped OCR left is still left.
+        let saved_revision = edits.file_revision();
+        if result.is_ok()
+            && let Some(rest) = &mut self.ocr.rest
+            && rest.revision == read_before
+        {
+            rest.revision = saved_revision;
+        }
         self.adopt_projection(projection);
         if let Ok(saved) = &result {
             self.grant = None;

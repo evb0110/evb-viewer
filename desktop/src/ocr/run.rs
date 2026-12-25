@@ -9,6 +9,9 @@
 //! during recognition or at validation ends the run with `Cancelled` and no candidate, and the
 //! adoption checks the same stop under the store's lock just before it commits.
 //!
+//! `Handle::keep` stops only the reading. The run then writes the pages in its checkpoint with a
+//! `finishedOnly` job and ends with that copy, which is checked and adopted like any other.
+//!
 //! The engine options are the ones Electron's `buildEngineOcrOptions` sends, field for field: the
 //! page selection with the language order as chosen, the quality profile, the preprocessing mode,
 //! the page segmentation mode when one is set, and the existing-text policy. Nothing here changes
@@ -20,12 +23,16 @@ use super::{
 };
 use crate::{
     engine,
-    jobs::{self, Spec, Supervisor},
+    jobs::{self, Spec, Supervisor, checkpoint::FINISHED_ONLY},
     store::drill,
 };
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
 };
 
@@ -41,6 +48,8 @@ pub enum Phase {
         done: u32,
         total: u32,
     },
+    /// The run was stopped, and a copy with the pages it finished is written.
+    Keeping,
     /// The candidate is checked before the document may adopt it.
     Validating,
 }
@@ -74,10 +83,17 @@ pub struct Outline {
     pub errors: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
     pub omitted: u32,
+    /// The pages that got text.
+    pub read: u32,
+    /// The pages that got none and had none of their own.
+    pub textless: u32,
+    /// After a stop, the pages the run did not finish, ascending.
+    pub unread: Vec<u32>,
 }
 
 impl Outline {
     fn from_report(report: &Value) -> Self {
+        let count = |key: &str| report[key].as_u64().unwrap_or(0) as u32;
         let strings = |value: &Value| {
             value
                 .as_array()
@@ -100,7 +116,17 @@ impl Outline {
                     })
                 })
                 .collect(),
-            omitted: report["omittedCount"].as_u64().unwrap_or(0) as u32,
+            omitted: count("omittedCount"),
+            read: count("recognizedPages"),
+            textless: count("requestedPages")
+                .saturating_sub(count("recognizedPages"))
+                .saturating_sub(count("skippedPages")),
+            unread: report["unreadPages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|page| page.as_u64().map(|page| page as u32))
+                .collect(),
         }
     }
 
@@ -164,21 +190,38 @@ pub struct Request {
     pub owner: jobs::OwnerId,
 }
 
-/// A running OCR. Dropping it does not stop the run; `cancel` does.
-#[derive(Clone)]
+/// A running OCR. Dropping it does not stop the run; `cancel` and `keep` do.
+#[derive(Clone, Default)]
 pub struct Handle {
     cancel: Cancel,
     job: jobs::Stop,
+    keep: Arc<AtomicBool>,
+    /// The job that writes the finished pages after `keep` has stopped the reading.
+    writer: jobs::Stop,
 }
 
 impl Handle {
+    /// Stops the run and drops what it finished.
     pub fn cancel(&self) {
         self.cancel.cancel();
         self.job.stop();
+        self.writer.stop();
+    }
+
+    /// Stops reading. The run goes on to a result with the pages it finished.
+    pub fn keep(&self) {
+        self.keep.store(true, Ordering::Release);
+        self.job.stop_keeping();
+    }
+
+    pub fn keeping(&self) -> bool {
+        self.keep.load(Ordering::Acquire)
     }
 
     pub fn cancelled(&self) -> bool {
-        self.cancel.is_cancelled() || self.job.stopped()
+        self.cancel.is_cancelled()
+            || self.writer.stopped()
+            || (self.job.stopped() && !self.keeping())
     }
 }
 
@@ -242,10 +285,7 @@ pub fn start(
     supervisor: Supervisor,
     events: impl Fn(Event) + Send + 'static,
 ) -> Handle {
-    let handle = Handle {
-        cancel: Cancel::default(),
-        job: jobs::Stop::default(),
-    };
+    let handle = Handle::default();
     let run = handle.clone();
     #[cfg(test)]
     let held = HOLD_UNTIL_CANCELLED.take();
@@ -320,7 +360,8 @@ fn recognize(
     );
     let report = match preflight {
         Ok((_, report)) => report,
-        Err(_) if handle.cancelled() => return Finish::Cancelled,
+        // A stop this early leaves no finished page.
+        Err(_) if handle.cancelled() || handle.keeping() => return Finish::Cancelled,
         Err(error) => return failed("start", engine_outline(error)),
     };
     let outline = Outline::from_report(&report);
@@ -396,13 +437,14 @@ fn recognize(
         done: 0,
         total: requested,
     }));
+    let job = engine_options(pages, settings, &all, false);
     let run = engine_run(
         supervisor,
         handle,
         Spec {
             owner: *owner,
-            job: engine_options(pages, settings, &all, false),
-            inputs,
+            job: job.clone(),
+            inputs: inputs.clone(),
             resumable: true,
         },
         &mut |completed, total| {
@@ -413,12 +455,32 @@ fn recognize(
             }))
         },
     );
+    let stopped = run.is_err() && handle.keeping() && !handle.cancelled();
+    let run = if stopped {
+        // The same job over the same bytes finds the finished pages in its checkpoint. A failure
+        // leaves them there, so the next run with these settings goes on from them.
+        events(Event::Phase(Phase::Keeping));
+        let mut job = job;
+        job["options"][FINISHED_ONLY] = json!(true);
+        let spec = Spec {
+            owner: *owner,
+            job,
+            inputs,
+            resumable: true,
+        };
+        supervisor.run_short(spec, &handle.writer)
+    } else {
+        run
+    };
     let (output, report) = match run {
         Ok(result) => result,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
         Err(error) => return failed("engine", engine_outline(error)),
     };
     let outline = Outline::from_report(&report);
+    if stopped && outline.read == 0 {
+        return Finish::Cancelled;
+    }
     match report["outcome"].as_str() {
         Some("written") => {}
         Some("no-pages-to-process") => return Finish::NothingToDo(outline),
@@ -557,10 +619,7 @@ mod tests {
         const CHILD: &str = "EVB_TEST_OCR_STOP_SOURCE_GEOMETRY";
         if let Some(dir) = env::var_os(CHILD) {
             let dir = PathBuf::from(dir);
-            let handle = Handle {
-                cancel: Cancel::default(),
-                job: jobs::Stop::default(),
-            };
+            let handle = Handle::default();
             let other = handle.clone();
             let signal = dir.join("started");
             let release = dir.join("release");
@@ -588,10 +647,7 @@ mod tests {
                 1,
                 "Stop must not launch a second page-size read"
             );
-            let uninterrupted = Handle {
-                cancel: Cancel::default(),
-                job: jobs::Stop::default(),
-            };
+            let uninterrupted = Handle::default();
             assert!(validate(&input, &input, &json!({}), &uninterrupted).is_some());
             assert_eq!(
                 fs::read_to_string(dir.join("calls"))

@@ -232,6 +232,88 @@ fn a_stop_at_each_point_publishes_nothing() {
     unchanged(&adoption, &edits);
 }
 
+/// `long.pdf` is a scan of several pages. A stop after the first finished one keeps what is read, and
+/// the pages it names are then read into the same document.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_OCR_CHECK_DIR"]
+fn a_kept_stop_adds_the_finished_pages_and_the_rest_follows() {
+    let check = check_of("stop-keeps", "long.pdf");
+    let revision = crate::engine::file_revision(&check.source).unwrap();
+    let count = crate::engine::read_page_sizes_cancellable(&check.source, &|| false)
+        .unwrap()
+        .page_count as u32;
+    let mut edits = PilotEdit::new(check.source.clone(), Some(check.store.clone()));
+    let mut basis = edits.ocr_basis().unwrap();
+    let (finish, _) = recognize_with(
+        &check,
+        &edits,
+        Settings::default(),
+        count,
+        |phase, handle| {
+            if matches!(phase, Phase::Processing { done, .. } if *done > 0) {
+                handle.keep();
+            }
+        },
+    );
+    let Finish::Written(candidate, outline) = finish else {
+        panic!("the finished pages are gone: {}", describe(&finish));
+    };
+    assert!(
+        outline.read > 0 && !outline.unread.is_empty(),
+        "{outline:?}"
+    );
+    assert_eq!(outline.read + outline.unread.len() as u32, count);
+    for page in 1..=count {
+        let has_text = !page_text(candidate.path(), page).is_empty();
+        assert_eq!(has_text, !outline.unread.contains(&page), "page {page}");
+    }
+    let adopt = |edits: &mut PilotEdit, basis: &_, candidate: &run::Candidate| {
+        let adopted = edits
+            .adopt_ocr(
+                basis,
+                &revision,
+                candidate.path(),
+                &Default::default(),
+                &|| false,
+            )
+            .unwrap();
+        edits.ocr_adopted(adopted);
+    };
+    adopt(&mut edits, &basis, &candidate);
+    assert!(edits.dirty());
+    assert_eq!(fs::read(&check.source).unwrap(), check.original);
+
+    basis = edits.ocr_basis().unwrap();
+    let (tx, rx) = mpsc::channel();
+    run::start(
+        Request {
+            input: basis.input.clone(),
+            pages: Pages::of(&outline.unread),
+            settings: Settings::default(),
+            owner: 7,
+        },
+        check.models.clone(),
+        jobs::app().unwrap(),
+        move |event| {
+            if let Event::Finished(finish) = event {
+                let _ = tx.send(finish);
+            }
+        },
+    );
+    let Finish::Written(candidate, rest) = rx.recv_timeout(Duration::from_secs(300)).unwrap()
+    else {
+        panic!("the rest was not read");
+    };
+    assert_eq!(rest.read as usize, outline.unread.len());
+    adopt(&mut edits, &basis, &candidate);
+    for page in 1..=count {
+        let text = page_text(&edits.working().unwrap().path, page);
+        assert!(!text.is_empty(), "page {page}");
+    }
+    assert!(edits.undo() && edits.undo());
+    assert!(!edits.dirty(), "each run is one step");
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_OCR_CHECK_DIR"]
 fn a_result_for_bytes_that_changed_is_refused() {

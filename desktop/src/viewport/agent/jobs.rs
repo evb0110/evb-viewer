@@ -358,6 +358,7 @@ impl Viewer {
             }
             Status::Running(crate::ocr::run::Phase::Preparing) => ("preparing", 0, 0),
             Status::Running(crate::ocr::run::Phase::Models(_)) => ("models", 0, 0),
+            Status::Running(crate::ocr::run::Phase::Keeping) => ("applying", 0, 0),
             Status::Running(crate::ocr::run::Phase::Validating) => ("validating", 0, 0),
             Status::Applying => ("applying", 0, 0),
             _ => ("idle", 0, 0),
