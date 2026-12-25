@@ -85,6 +85,8 @@ pub enum UserReason {
     BookmarkDepth(usize),
     RecoveryNoteTooLong,
     PublicationUncertain,
+    /// Nobody can say whether the working copy took the change.
+    ChangeUncertain,
     CapturePixels(usize),
     CaptureMiB(usize),
 }

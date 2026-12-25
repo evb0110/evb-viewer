@@ -225,9 +225,9 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action(label("menu.find"), commands::Find).disabled(!enabled(Action::Find)),
             MenuItem::action(label("menu.findNext"), field::NextMatch)
-                .disabled(!focus.has_matches || !enabled(Action::Find)),
+                .disabled(!focus.can_step_match),
             MenuItem::action(label("menu.findPrevious"), field::PreviousMatch)
-                .disabled(!focus.has_matches || !enabled(Action::Find)),
+                .disabled(!focus.can_step_match),
         ]),
     );
 
@@ -825,7 +825,9 @@ mod tests {
         let strings = Strings::default();
         for found in [false, true] {
             let mut context = pdf_context(false);
-            context.focus.has_matches = found;
+            context.focus.can_step_match = found;
+            // A Text Review paragraph with the keyboard stops Find, and F3 still steps.
+            context.focus.composition = Some(commands::Composition::Review);
             let menus = build(context, &strings);
             let mut items = Vec::new();
             collect_actions(&menus, &mut items);

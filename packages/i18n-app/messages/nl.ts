@@ -2573,18 +2573,17 @@ export default {
                 'Deze pdf bevat dynamische XFA-formulierfuncties die EVB Viewer niet kan weergeven. Standaardformuliervelden blijven zichtbaar, maar dynamisch XFA-gedrag is niet beschikbaar.',
         },
         save: {
-            publicationUncertain:
-                'Het opslaan is mogelijk niet voltooid. Je wijzigingen staan nog open. Controleer het bestand voordat je het opnieuw probeert.',
-            publicationNotWritten: 'Er is niets weggeschreven. Je wijzigingen staan nog open.',
+            editsOpen: 'Je wijzigingen staan nog open.',
+            publicationUncertain: 'Het opslaan is mogelijk niet voltooid. Controleer het bestand voordat je het opnieuw probeert.',
+            publicationNotWritten: 'Er is niets weggeschreven.',
             readingAnnotations: 'Wacht tot alle annotaties zijn ingelezen voordat je het bestand opslaat.',
             applyingOperation: 'Er worden nog wijzigingen toegepast. Probeer over een ogenblik opnieuw op te slaan.',
-            signedOriginal: 'Dit bestand is een ondertekend origineel. Kies een andere naam. Je wijzigingen staan nog open.',
-            incompleteOriginal:
-                'Dit bestand is beschadigd en bevat misschien nog pagina’s die hier ontbreken. Kies een andere naam. Je wijzigingen staan nog open.',
-            reservedTarget: 'Het bestand kan daar niet worden opgeslagen. Kies een andere map. Je wijzigingen staan nog open.',
+            signedOriginal: 'Dit bestand is een ondertekend origineel. Kies een andere naam.',
+            incompleteOriginal: 'Dit bestand is beschadigd en bevat misschien nog pagina’s die hier ontbreken. Kies een andere naam.',
+            reservedTarget: 'Het bestand kan daar niet worden opgeslagen. Kies een andere map.',
             chooseName: 'Kies een nieuwe bestandsnaam om een kopie op te slaan.',
             noPendingEdits: 'Er zijn geen wijzigingen die nog moeten worden opgeslagen.',
-            reopenFailed: 'Het bestand is opgeslagen, maar kon niet opnieuw worden geopend. Je wijzigingen staan nog open.',
+            reopenFailed: 'Het bestand is opgeslagen, maar kon niet opnieuw worden geopend.',
             savedWithoutRecovered:
                 'Opgeslagen, behalve herstelde wijzigingen in bladwijzers, paginalabels of de openingspagina. Deze PDF kon niet volledig worden gelezen. Deze wijzigingen blijven bewaard en bij de volgende start wordt het opnieuw geprobeerd.',
             savedWithoutLeftOut:
@@ -2617,7 +2616,11 @@ export default {
             diskFull: 'De schijf is vol. Maak ruimte vrij of gebruik «Opslaan als» op een andere schijf.',
             writeFailed:
                 'Het bestand kon niet worden geschreven. Controleer de schrijfrechten en vrije schijfruimte, of sla het elders op.',
-            otherFailure: 'Opslaan is niet gelukt. Uw wijzigingen blijven hier open. Probeer Opslaan als in een andere map.',
+            tooLarge: 'Deze pdf is te groot om door EVB Viewer te worden weggeschreven.',
+            fileChanged: 'Het bestand op schijf is gewijzigd sinds je het opende. Gebruik ‘Opslaan als’ om beide versies te bewaren.',
+            workingCopyGone:
+                'De tijdelijke kopie van het document is verwijderd, dus het kan niet worden opgeslagen. Open het bestand opnieuw.',
+            otherFailure: 'Opslaan is niet gelukt. Probeer Opslaan als in een andere map.',
             annotationIdentityTooLong:
                 'De identificatie van een geïmporteerde annotatie overschrijdt de UTF-8-limiet van {limit} bytes. Verwijder de annotatie of maak deze opnieuw in een andere PDF-editor en open de PDF daarna opnieuw. Uw wijzigingen blijven hier geopend.',
             nativeFailure: 'De PDF-schrijver kon uw wijzigingen niet toepassen. Uw bewerkingen blijven hier open.',
@@ -2701,6 +2704,8 @@ export default {
         },
         pageOps: {
             unchanged: 'Het document is ongewijzigd.',
+            uncertain:
+                'EVB Viewer kan niet vaststellen of de laatste wijziging van de pagina’s is opgeslagen. Selecteer alle pagina’s en kies ‘Extraheren naar nieuwe PDF’ om te bewaren wat je ziet. Sluit daarna dit document, open het opnieuw en controleer de pagina’s.',
             prepare: 'Het document kon niet veilig worden voorbereid voor deze bewerking. Uw wijzigingen blijven hier geopend.',
             deleteAll: "Kan niet alle pagina's uit het document verwijderen",
             changed: "De pagina's zijn gewijzigd sinds ze zijn gekozen. Er is niets gedaan; kies de pagina's opnieuw.",

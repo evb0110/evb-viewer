@@ -2591,20 +2591,17 @@ export default {
                 'Ce PDF inclut des fonctionnalités de formulaire XFA dynamique qu’EVB Viewer ne peut pas afficher. Les champs de formulaire standard restent visibles, mais le comportement XFA dynamique est indisponible.',
         },
         save: {
-            publicationUncertain:
-                'L’enregistrement n’a peut-être pas abouti. Vos modifications restent disponibles dans l’éditeur. Vérifiez le fichier avant de réessayer.',
-            publicationNotWritten: 'Rien n’a été écrit. Vos modifications restent disponibles dans l’éditeur.',
+            editsOpen: 'Vos modifications restent disponibles dans l’éditeur.',
+            publicationUncertain: 'L’enregistrement n’a peut-être pas abouti. Vérifiez le fichier avant de réessayer.',
+            publicationNotWritten: 'Rien n’a été écrit.',
             readingAnnotations: 'Attendez la fin de la lecture des annotations avant d’enregistrer.',
             applyingOperation: 'Une opération applique encore des modifications. Réessayez d’enregistrer dans un instant.',
-            signedOriginal:
-                'Ce fichier est un original signé. Choisissez un autre nom. Vos modifications restent disponibles dans l’éditeur.',
-            incompleteOriginal:
-                'Ce fichier est endommagé et contient peut-être encore des pages absentes ici. Choisissez un autre nom. Vos modifications restent disponibles dans l’éditeur.',
-            reservedTarget:
-                'Le fichier ne peut pas être enregistré à cet emplacement. Choisissez un autre dossier. Vos modifications restent disponibles dans l’éditeur.',
+            signedOriginal: 'Ce fichier est un original signé. Choisissez un autre nom.',
+            incompleteOriginal: 'Ce fichier est endommagé et contient peut-être encore des pages absentes ici. Choisissez un autre nom.',
+            reservedTarget: 'Le fichier ne peut pas être enregistré à cet emplacement. Choisissez un autre dossier.',
             chooseName: 'Choisissez un nouveau nom de fichier pour enregistrer une copie.',
             noPendingEdits: 'Aucune modification en attente d’enregistrement.',
-            reopenFailed: 'Le fichier a été enregistré mais n’a pas pu être rouvert. Vos modifications restent disponibles dans l’éditeur.',
+            reopenFailed: 'Le fichier a été enregistré mais n’a pas pu être rouvert.',
             savedWithoutRecovered:
                 'Enregistré, sauf les modifications récupérées des signets, des libellés de page ou de la page d’ouverture. Ce PDF n’a pas pu être lu entièrement. Ces modifications sont conservées et une nouvelle tentative aura lieu au prochain démarrage.',
             savedWithoutLeftOut:
@@ -2636,8 +2633,11 @@ export default {
             diskFull: 'Le disque est plein. Libérez de l’espace ou utilisez « Enregistrer sous » sur un autre disque.',
             writeFailed:
                 'Le fichier n’a pas pu être écrit. Vérifiez les autorisations d’écriture et l’espace libre, ou enregistrez-le ailleurs.',
-            otherFailure:
-                'Impossible d’enregistrer. Vos modifications restent ouvertes ici. Essayez Enregistrer sous dans un autre dossier.',
+            tooLarge: 'Ce PDF est trop volumineux pour qu’EVB Viewer puisse l’écrire.',
+            fileChanged:
+                'Le fichier sur le disque a changé depuis son ouverture. Utilisez « Enregistrer sous » pour conserver les deux versions.',
+            workingCopyGone: 'La copie temporaire du document a été supprimée, il ne peut donc pas être enregistré. Rouvrez le fichier.',
+            otherFailure: 'Impossible d’enregistrer. Essayez Enregistrer sous dans un autre dossier.',
             annotationIdentityTooLong:
                 'L’identifiant d’une annotation importée dépasse la limite de {limit} octets UTF-8. Supprimez ou recréez cette annotation dans un autre éditeur PDF, puis rouvrez le PDF. Vos modifications restent ouvertes ici.',
             nativeFailure: 'Le moteur PDF n’a pas pu appliquer vos modifications. Elles restent ouvertes ici.',
@@ -2721,6 +2721,8 @@ export default {
         },
         pageOps: {
             unchanged: 'Le document n’a pas été modifié.',
+            uncertain:
+                'EVB Viewer ne peut pas savoir si la dernière modification des pages a été enregistrée. Pour conserver ce que vous voyez, sélectionnez toutes les pages et choisissez « Extraire vers un nouveau PDF ». Fermez ensuite ce document, rouvrez-le et vérifiez ses pages.',
             prepare: 'Le document n’a pas pu être préparé en toute sécurité pour cette opération. Vos modifications restent ouvertes ici.',
             deleteAll: 'Impossible de supprimer toutes les pages du document',
             changed: 'Les pages ont changé depuis leur sélection. Rien n’a été fait ; sélectionnez de nouveau les pages.',

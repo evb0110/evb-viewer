@@ -217,6 +217,40 @@ fn mutation_committed_before_directory_sync_failed_keeps_old_files() {
     assert_eq!(fixture.reopen().state().current, Some(current));
 }
 
+/// The new manifest got its name, and then neither the folder nor the file answers: nobody can say whether
+/// the change is there. A commit refused before that is proven to have changed nothing.
+#[test]
+fn a_change_the_disk_no_longer_shows_is_uncertain_and_a_refused_one_is_not() {
+    let fixture = Fixture::new("manifest-lost");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let expected = doc.state().current.map(|current| current.id);
+    let change = || Mutation::new(Change::Append(EDIT_A));
+
+    hooks::on("commit", || Err(io::Error::other(drill::Forced)));
+    let refused = doc.mutate(expected, change());
+    hooks::clear();
+    assert!(matches!(refused, Err(StoreError::Io(_))), "{refused:?}");
+
+    let path = fixture.doc_dir().join(manifest::MANIFEST_NAME);
+    let (shown, away) = (path.clone(), path.with_extension("away"));
+    let hidden = away.clone();
+    hooks::on("atomic-directory-sync", move || {
+        fs::rename(&shown, &hidden)?;
+        Err(io::Error::other(drill::Forced))
+    });
+    let lost = doc.mutate(expected, change());
+    hooks::clear();
+    assert!(matches!(lost, Err(StoreError::Uncertain(_))), "{lost:?}");
+    let next = doc.mutate(expected, change());
+    assert!(matches!(next, Err(StoreError::Uncertain(_))), "{next:?}");
+    drop(doc);
+
+    fs::rename(away, path).unwrap();
+    let landed = fixture.reopen().state().current.map(|current| current.id);
+    assert_ne!(landed, expected, "the change had landed");
+}
+
 #[test]
 fn save_as_requires_the_document_format_before_committing_edits() {
     let fixture = Fixture::new("save-as-format");

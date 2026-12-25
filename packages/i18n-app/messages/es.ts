@@ -2561,18 +2561,17 @@ export default {
                 'Este PDF incluye funciones de formulario XFA dinámico que EVB Viewer no puede mostrar. Los campos de formulario estándar siguen siendo visibles, pero el comportamiento XFA dinámico no está disponible.',
         },
         save: {
-            publicationUncertain:
-                'Es posible que el guardado no se haya completado. Tus cambios siguen disponibles en el editor. Comprueba el archivo antes de volver a intentarlo.',
-            publicationNotWritten: 'No se escribió nada. Tus cambios siguen disponibles en el editor.',
+            editsOpen: 'Tus cambios siguen disponibles en el editor.',
+            publicationUncertain: 'Es posible que el guardado no se haya completado. Comprueba el archivo antes de volver a intentarlo.',
+            publicationNotWritten: 'No se escribió nada.',
             readingAnnotations: 'Espera a que termine la lectura de las anotaciones antes de guardar.',
             applyingOperation: 'Hay una operación que aún está aplicando cambios. Vuelve a intentar guardar en un momento.',
-            signedOriginal: 'Ese archivo es un original firmado. Elige otro nombre. Tus cambios siguen disponibles en el editor.',
-            incompleteOriginal:
-                'Ese archivo está dañado y puede contener todavía páginas que faltan aquí. Elige otro nombre. Tus cambios siguen disponibles en el editor.',
-            reservedTarget: 'No se puede guardar el archivo ahí. Elige otra carpeta. Tus cambios siguen disponibles en el editor.',
+            signedOriginal: 'Ese archivo es un original firmado. Elige otro nombre.',
+            incompleteOriginal: 'Ese archivo está dañado y puede contener todavía páginas que faltan aquí. Elige otro nombre.',
+            reservedTarget: 'No se puede guardar el archivo ahí. Elige otra carpeta.',
             chooseName: 'Elige un nuevo nombre de archivo para guardar una copia.',
             noPendingEdits: 'No hay cambios pendientes de guardar.',
-            reopenFailed: 'Se guardó el archivo, pero no se pudo volver a abrir. Tus cambios siguen disponibles en el editor.',
+            reopenFailed: 'Se guardó el archivo, pero no se pudo volver a abrir.',
             savedWithoutRecovered:
                 'Guardado, salvo los cambios recuperados en los marcadores, las etiquetas de página o la página inicial. No se pudo leer por completo este PDF. Esos cambios se conservan y se volverán a intentar en el próximo inicio.',
             savedWithoutLeftOut:
@@ -2603,7 +2602,10 @@ export default {
             diskFull: 'El disco está lleno. Libera espacio o usa «Guardar como» en otro disco.',
             writeFailed:
                 'No se pudo escribir el archivo. Comprueba los permisos de escritura y el espacio libre, o guárdalo en otro lugar.',
-            otherFailure: 'No se pudo guardar. Tus cambios siguen abiertos aquí. Prueba Guardar como en otra carpeta.',
+            tooLarge: 'Este PDF es demasiado grande para que EVB Viewer pueda escribirlo.',
+            fileChanged: 'El archivo en el disco ha cambiado desde que lo abriste. Usa «Guardar como» para conservar ambas versiones.',
+            workingCopyGone: 'La copia temporal del documento se eliminó, por lo que no se puede guardar. Vuelve a abrir el archivo.',
+            otherFailure: 'No se pudo guardar. Prueba Guardar como en otra carpeta.',
             annotationIdentityTooLong:
                 'El identificador de una anotación importada supera el límite de {limit} bytes UTF-8. Elimine o vuelva a crear esa anotación en otro editor de PDF y luego abra de nuevo el PDF. Sus cambios siguen abiertos aquí.',
             nativeFailure: 'El motor PDF no pudo aplicar los cambios. Tus ediciones siguen abiertas aquí.',
@@ -2686,6 +2688,8 @@ export default {
         },
         pageOps: {
             unchanged: 'El documento no ha cambiado.',
+            uncertain:
+                'EVB Viewer no puede saber si se guardó el último cambio en las páginas. Para conservar lo que ves, selecciona todas las páginas y elige «Extraer a nuevo PDF». Después cierra este documento, ábrelo de nuevo y comprueba sus páginas.',
             prepare: 'No se pudo preparar el documento de forma segura para esta operación. Sus cambios siguen abiertos aquí.',
             deleteAll: 'No se pueden eliminar todas las páginas del documento',
             changed: 'Las páginas cambiaron después de elegirlas. No se hizo nada; vuelva a elegir las páginas.',

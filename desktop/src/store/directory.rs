@@ -562,7 +562,7 @@ impl DocumentDirectory {
             )));
         }
         match &self.refusal {
-            Some(reason) => Err(StoreError::Refused(reason.clone())),
+            Some(reason) => Err(StoreError::Uncertain(reason.clone())),
             None => Ok(()),
         }
     }
@@ -2221,10 +2221,12 @@ impl DocumentDirectory {
                         self.discard_copy(file);
                     }
                 } else {
-                    self.refusal = Some(format!(
+                    let reason = format!(
                         "document {} lost track of its manifest; open it again: {error}",
                         self.id
-                    ));
+                    );
+                    self.refusal = Some(reason.clone());
+                    return Err(StoreError::Uncertain(reason));
                 }
                 return Err(error.into());
             }

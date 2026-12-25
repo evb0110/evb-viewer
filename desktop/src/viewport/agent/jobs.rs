@@ -1022,19 +1022,29 @@ mod tests {
 
     #[gpui::test]
     fn a_copy_saved_over_the_renamed_original_asks_first(cx: &mut gpui::TestAppContext) {
-        copy_over_the_renamed_original("agent-save-as-over-renamed", false, cx);
+        copy_over_the_renamed_original("agent-save-as-over-renamed", false, false, cx);
     }
 
     #[gpui::test]
     fn a_copy_saved_over_the_renamed_original_asks_first_after_recovery(
         cx: &mut gpui::TestAppContext,
     ) {
-        copy_over_the_renamed_original("agent-save-as-over-recovered", true, cx);
+        copy_over_the_renamed_original("agent-save-as-over-recovered", true, false, cx);
     }
 
-    /// The protected original stays known when it is renamed while it is open: a copy saved over it
-    /// under its new name asks first.
-    fn copy_over_the_renamed_original(name: &str, recovered: bool, cx: &mut gpui::TestAppContext) {
+    #[gpui::test]
+    fn a_copy_saved_over_the_original_on_another_volume_asks_first(cx: &mut gpui::TestAppContext) {
+        copy_over_the_renamed_original("agent-save-as-over-volume", false, true, cx);
+    }
+
+    /// The protected original stays known when it is renamed while it is open, or moved to another volume,
+    /// which gives it another file id and can round its time: a copy saved over it there asks first.
+    fn copy_over_the_renamed_original(
+        name: &str,
+        recovered: bool,
+        other_volume: bool,
+        cx: &mut gpui::TestAppContext,
+    ) {
         use crate::{pilot_edit::protected_tests::decrypted, store::witness::approval};
 
         let (dir, view, cx) = tab_with(name, cx, |store, source| {
@@ -1043,7 +1053,18 @@ mod tests {
         let renamed = dir.join("renamed.pdf");
         let other = dir.join("other.pdf");
         std::fs::write(&other, b"%PDF-1.7 another file").unwrap();
-        std::fs::rename(dir.join("sample.pdf"), &renamed).unwrap();
+        let source = dir.join("sample.pdf");
+        if other_volume {
+            std::fs::write(&renamed, std::fs::read(&source).unwrap()).unwrap();
+            // FAT keeps even seconds.
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            let file = std::fs::File::options().write(true).open(&renamed).unwrap();
+            file.set_modified(time).unwrap();
+            drop(file);
+            std::fs::remove_file(source).unwrap();
+        } else {
+            std::fs::rename(source, &renamed).unwrap();
+        }
         let original = std::fs::read(&renamed).unwrap();
         let before = approval(&renamed).unwrap();
 

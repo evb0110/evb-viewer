@@ -2596,20 +2596,19 @@ export default {
                 'Diese PDF enthält dynamische XFA-Formularfunktionen, die EVB Viewer nicht anzeigen kann. Standard-Formularfelder bleiben sichtbar, aber dynamisches XFA-Verhalten ist nicht verfügbar.',
         },
         save: {
+            editsOpen: 'Ihre Änderungen sind weiterhin geöffnet.',
             publicationUncertain:
-                'Der Speichervorgang wurde möglicherweise nicht abgeschlossen. Ihre Änderungen sind weiterhin geöffnet. Prüfen Sie die Datei, bevor Sie es erneut versuchen.',
-            publicationNotWritten: 'Es wurde nichts geschrieben. Ihre Änderungen sind weiterhin geöffnet.',
+                'Der Speichervorgang wurde möglicherweise nicht abgeschlossen. Prüfen Sie die Datei, bevor Sie es erneut versuchen.',
+            publicationNotWritten: 'Es wurde nichts geschrieben.',
             readingAnnotations: 'Warten Sie, bis die Anmerkungen eingelesen wurden, bevor Sie speichern.',
             applyingOperation: 'Änderungen werden noch angewendet. Versuchen Sie in einem Moment erneut zu speichern.',
-            signedOriginal:
-                'Diese Datei ist ein signiertes Original. Wählen Sie einen anderen Dateinamen. Ihre Änderungen sind weiterhin geöffnet.',
+            signedOriginal: 'Diese Datei ist ein signiertes Original. Wählen Sie einen anderen Dateinamen.',
             incompleteOriginal:
-                'Diese Datei ist beschädigt und enthält möglicherweise noch Seiten, die hier fehlen. Wählen Sie einen anderen Dateinamen. Ihre Änderungen sind weiterhin geöffnet.',
-            reservedTarget:
-                'Die Datei kann dort nicht gespeichert werden. Wählen Sie einen anderen Ordner. Ihre Änderungen sind weiterhin geöffnet.',
+                'Diese Datei ist beschädigt und enthält möglicherweise noch Seiten, die hier fehlen. Wählen Sie einen anderen Dateinamen.',
+            reservedTarget: 'Die Datei kann dort nicht gespeichert werden. Wählen Sie einen anderen Ordner.',
             chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
-            reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden. Ihre Änderungen sind weiterhin geöffnet.',
+            reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden.',
             savedWithoutRecovered:
                 'Gespeichert, außer wiederhergestellten Änderungen an Lesezeichen, Seitenlabels oder der Startseite. Diese PDF konnte nicht vollständig gelesen werden. Die Änderungen bleiben erhalten, beim nächsten Start folgt ein neuer Versuch.',
             savedWithoutLeftOut:
@@ -2644,8 +2643,12 @@ export default {
                 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             writeFailed:
                 'Die Datei konnte nicht geschrieben werden. Prüfen Sie Schreibberechtigungen und freien Speicherplatz oder speichern Sie die Datei an einem anderen Ort.',
-            otherFailure:
-                'Speichern war nicht möglich. Ihre Änderungen bleiben hier geöffnet. Versuchen Sie „Speichern unter“ in einem anderen Ordner.',
+            tooLarge: 'Diese PDF ist zu groß, als dass EVB Viewer sie schreiben könnte.',
+            fileChanged:
+                'Die Datei auf dem Datenträger wurde seit dem Öffnen geändert. Verwenden Sie „Speichern unter“, um beide Versionen zu behalten.',
+            workingCopyGone:
+                'Die temporäre Kopie des Dokuments wurde entfernt, daher kann es nicht gespeichert werden. Öffnen Sie die Datei erneut.',
+            otherFailure: 'Speichern war nicht möglich. Versuchen Sie „Speichern unter“ in einem anderen Ordner.',
             annotationIdentityTooLong:
                 'Die Kennung einer importierten Anmerkung überschreitet das UTF-8-Limit von {limit} Byte. Entfernen Sie die Anmerkung oder erstellen Sie sie in einem anderen PDF-Editor neu. Öffnen Sie die PDF danach erneut. Ihre Änderungen bleiben hier geöffnet.',
             nativeFailure: 'Der PDF-Writer konnte Ihre Änderungen nicht anwenden. Ihre Bearbeitungen bleiben hier geöffnet.',
@@ -2736,6 +2739,8 @@ export default {
         },
         pageOps: {
             unchanged: 'Das Dokument ist unverändert.',
+            uncertain:
+                'EVB Viewer kann nicht feststellen, ob die letzte Änderung an den Seiten gespeichert wurde. Um zu behalten, was Sie sehen, wählen Sie alle Seiten aus und dann „In neue PDF extrahieren“. Schließen Sie danach dieses Dokument, öffnen Sie es erneut und prüfen Sie die Seiten.',
             prepare: 'Das Dokument konnte nicht sicher für diesen Vorgang vorbereitet werden. Ihre Änderungen bleiben hier geöffnet.',
             deleteAll: 'Es können nicht alle Seiten aus dem Dokument gelöscht werden',
             changed:

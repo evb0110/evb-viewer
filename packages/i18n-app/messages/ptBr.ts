@@ -2573,18 +2573,17 @@ export default {
                 'Este PDF inclui recursos de formulário XFA dinâmico que o EVB Viewer não consegue exibir. Os campos de formulário padrão continuam visíveis, mas o comportamento XFA dinâmico não está disponível.',
         },
         save: {
-            publicationUncertain:
-                'O salvamento pode não ter sido concluído. Suas alterações continuam abertas aqui. Verifique o arquivo antes de tentar novamente.',
-            publicationNotWritten: 'Nada foi gravado. Suas alterações continuam abertas aqui.',
+            editsOpen: 'Suas alterações continuam abertas aqui.',
+            publicationUncertain: 'O salvamento pode não ter sido concluído. Verifique o arquivo antes de tentar novamente.',
+            publicationNotWritten: 'Nada foi gravado.',
             readingAnnotations: 'Aguarde o término da leitura das anotações antes de salvar.',
             applyingOperation: 'Uma operação ainda está aplicando alterações. Tente salvar novamente em instantes.',
-            signedOriginal: 'Esse arquivo é um original assinado. Escolha outro nome. Suas alterações continuam abertas aqui.',
-            incompleteOriginal:
-                'Esse arquivo está danificado e ainda pode conter páginas que faltam aqui. Escolha outro nome. Suas alterações continuam abertas aqui.',
-            reservedTarget: 'Não é possível salvar o arquivo nesse local. Escolha outra pasta. Suas alterações continuam abertas aqui.',
+            signedOriginal: 'Esse arquivo é um original assinado. Escolha outro nome.',
+            incompleteOriginal: 'Esse arquivo está danificado e ainda pode conter páginas que faltam aqui. Escolha outro nome.',
+            reservedTarget: 'Não é possível salvar o arquivo nesse local. Escolha outra pasta.',
             chooseName: 'Escolha um novo nome de arquivo para salvar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para salvar.',
-            reopenFailed: 'O arquivo foi salvo, mas não foi possível reabri-lo. Suas alterações continuam abertas aqui.',
+            reopenFailed: 'O arquivo foi salvo, mas não foi possível reabri-lo.',
             savedWithoutRecovered:
                 'O arquivo foi salvo, exceto as alterações recuperadas nos marcadores, rótulos de página ou página inicial. Não foi possível ler este PDF por completo. Essas alterações foram mantidas e haverá uma nova tentativa na próxima inicialização.',
             savedWithoutLeftOut:
@@ -2617,7 +2616,10 @@ export default {
             diskFull: 'O disco está cheio. Libere espaço ou use «Salvar como» em outro disco.',
             writeFailed:
                 'Não foi possível gravar o arquivo. Verifique as permissões de gravação e o espaço livre, ou salve-o em outro local.',
-            otherFailure: 'Não foi possível salvar. Suas alterações continuam abertas aqui. Tente Salvar Como em outra pasta.',
+            tooLarge: 'Este PDF é grande demais para o EVB Viewer gravar.',
+            fileChanged: 'O arquivo no disco mudou desde que você o abriu. Use «Salvar como» para manter as duas versões.',
+            workingCopyGone: 'A cópia temporária do documento foi removida, então ele não pode ser salvo. Abra o arquivo novamente.',
+            otherFailure: 'Não foi possível salvar. Tente Salvar Como em outra pasta.',
             annotationIdentityTooLong:
                 'O identificador de uma anotação importada excede o limite de {limit} bytes UTF-8. Remova ou recrie essa anotação em outro editor de PDF e abra o PDF novamente. Suas alterações continuam abertas aqui.',
             nativeFailure: 'O mecanismo PDF não conseguiu aplicar as alterações. Suas edições continuam abertas aqui.',
@@ -2699,6 +2701,8 @@ export default {
         },
         pageOps: {
             unchanged: 'O documento não foi alterado.',
+            uncertain:
+                'O EVB Viewer não consegue saber se a última alteração nas páginas foi salva. Para manter o que você vê, selecione todas as páginas e escolha «Extrair para Novo PDF». Depois feche este documento, abra-o novamente e confira as páginas.',
             prepare: 'Não foi possível preparar o documento com segurança para esta operação. Suas alterações continuam abertas aqui.',
             deleteAll: 'Não é possível excluir todas as páginas do documento',
             changed: 'As páginas mudaram desde que foram escolhidas. Nada foi feito; escolha as páginas novamente.',

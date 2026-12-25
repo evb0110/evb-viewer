@@ -589,7 +589,7 @@ fn content(file: &mut File) -> std::io::Result<String> {
 }
 
 fn changed() -> Error {
-    Error::new("revision", "The source changed. Your edits are still open.")
+    Error::new("revision", "The source changed.")
 }
 
 /// Some volumes renumber files, so the size and time decide where only the file id differs.
@@ -3386,10 +3386,10 @@ fn publish(
                     "conflict",
                     match kept_original {
                         Some(kept) => format!(
-                            "The file changed in another program; its version was kept as {}. Your edits are still open: use Save As.",
+                            "The file changed in another program; its version was kept as {}. Use Save As.",
                             kept.file_name().unwrap_or_default().to_string_lossy()
                         ),
-                        None => "The file changed in another program. Your edits are still open: use Save As.".to_owned(),
+                        None => "The file changed in another program. Use Save As.".to_owned(),
                     },
                 )),
                 kept_originals,
@@ -3397,10 +3397,7 @@ fn publish(
         }
         Ok(SaveResult::Stale { .. }) => (
             unsaved(bindings),
-            Err(Error::new(
-                "revision",
-                "The document changed. Your edits are still open.",
-            )),
+            Err(Error::new("revision", "The document changed.")),
             kept_originals,
         ),
         Ok(SaveResult::NeedsSaveAs) => (
@@ -3751,15 +3748,15 @@ fn store_error(error: StoreError) -> Error {
     match error {
         StoreError::SignedOriginal => Error::new(
             "signed-original",
-            "That file is a signed original. Choose another name; your edits are still open.",
+            "That file is a signed original. Choose another name.",
         ),
         StoreError::IncompleteOriginal => Error::new(
             "incomplete-original",
-            "The damaged original may hold more pages. Choose another name; your edits are still open.",
+            "The damaged original may hold more pages. Choose another name.",
         ),
         StoreError::ReservedTarget(_) => Error::new(
             "reserved-target",
-            "The file cannot be saved there. Choose another folder; your edits are still open.",
+            "The file cannot be saved there. Choose another folder.",
         ),
         StoreError::Publication(failure) => match failure.external_write_committed {
             Some(false) => Error::new(
@@ -3767,21 +3764,18 @@ fn store_error(error: StoreError) -> Error {
                     StoreError::Io(error) => write_error_code(error),
                     _ => "publication",
                 },
-                format!(
-                    "Nothing was written. Your edits are still open. {}",
-                    failure.cause
-                ),
+                format!("Nothing was written. {}", failure.cause),
             ),
             _ => Error::new(
                 "publication",
-                format!(
-                    "The save may not have completed. Your edits are still open. {}",
-                    failure.cause
-                ),
+                format!("The save may not have completed. {}", failure.cause),
             )
             .with_reason(crate::engine::UserReason::PublicationUncertain),
         },
-        other => Error::new("store", format!("{other}. Your edits are still open.")),
+        StoreError::Uncertain(reason) => {
+            Error::new("store", reason).with_reason(crate::engine::UserReason::ChangeUncertain)
+        }
+        other => Error::new("store", other),
     }
 }
 

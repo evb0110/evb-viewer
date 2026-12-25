@@ -2604,6 +2604,7 @@ impl Viewer {
             && matches!(
                 key,
                 "errors.save.originalChanged"
+                    | "errors.save.fileChanged"
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"
                     | "errors.save.fileBusy"

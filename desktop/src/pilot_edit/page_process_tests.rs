@@ -771,6 +771,33 @@ fn page_operation_keeps_view_and_store_in_step_after_directory_sync_fails() {
     assert_eq!(numbers(&reopened.lease_current().unwrap().path), ["2", "3"]);
 }
 
+/// The new manifest landed and the disk then stops answering: the reader must not hear that nothing changed.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_page_operation_the_disk_no_longer_shows_is_uncertain() {
+    use crate::store::drill::{Forced, testing};
+
+    let mut check = check("page-manifest-lost", 4);
+    run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
+    let store = check.edits.document.store.clone().unwrap();
+    let id = check.edits.directory_id().unwrap();
+    let manifest = store
+        .root()
+        .join("documents")
+        .join(id)
+        .join("manifest.json");
+    testing::on("atomic-directory-sync", move || {
+        fs::remove_file(&manifest)?;
+        Err(std::io::Error::other(Forced))
+    });
+    let lost = run(&mut check, PageOp::Delete { pages: vec![0] });
+    testing::clear();
+    assert_eq!(
+        lost.unwrap_err().user_reason,
+        Some(engine::UserReason::ChangeUncertain)
+    );
+}
+
 /// As above for Undo and Redo of a page change, which restore a kept revision.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]

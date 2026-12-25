@@ -1,4 +1,4 @@
-use super::{Action, Command, FailedSave, NoteDraft, PilotEdit, Tool};
+use super::{Action, Command, FailedSave, NoteDraft, PilotEdit, Tool, Viewer};
 use crate::pilot_edit::Saved;
 use crate::shell::commands::Origin;
 use crate::viewport::tab::tests::{PAGE, editable_tab, linked};
@@ -315,6 +315,60 @@ fn save_and_non_annotation_feedback_do_not_open_edit_strip_or_stick_saved_notice
     let _ = fs::remove_dir_all(dir);
 }
 
+/// An edit that no file holds yet.
+fn leave_open_edit(viewer: &mut Viewer, cx: &mut gpui::Context<Viewer>) {
+    let (doc, mut edits) = viewer.edit_snapshot().unwrap();
+    let quads = [[20., 180., 100., 180., 20., 166., 100., 166.]];
+    edits.highlight(0, doc.pages[0], &quads).unwrap();
+    viewer.commit_edits(edits, cx);
+}
+
+/// Save As and Repair also run without any edit: their failure must not speak of open changes, and with
+/// one it must still say that the work is safe.
+#[gpui::test]
+fn a_failed_save_speaks_of_open_edits_only_where_there_are_some(cx: &mut gpui::TestAppContext) {
+    use crate::engine::{Error, UserReason};
+    let (dir, view, cx) = editable_tab("save-failure-open-edits", cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            for open in [false, true] {
+                if open {
+                    leave_open_edit(viewer, cx);
+                }
+                for code in [
+                    "publication",
+                    "uncertain",
+                    "signed-original",
+                    "incomplete-original",
+                    "reserved-target",
+                    "native-failure",
+                    "too-large",
+                    "conflict",
+                    "working-copy-missing",
+                    "unheard-of",
+                ] {
+                    let error = match code {
+                        "uncertain" => Error::new("publication", "")
+                            .with_reason(UserReason::PublicationUncertain),
+                        code => Error::new(code, ""),
+                    };
+                    viewer.save_refused_intent(error, FailedSave::Repair, cx);
+                    let toast = viewer
+                        .collect_toasts("t", &cx.entity(), cx)
+                        .into_iter()
+                        .find(|t| t.id.as_ref() == "viewer-editor-t")
+                        .unwrap();
+                    let told = ["Your edits", "Your changes", "these changes"]
+                        .iter()
+                        .any(|words| toast.title.contains(words));
+                    assert_eq!(told, open, "{code}: {}", toast.title);
+                }
+            }
+        });
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn an_unexplained_save_failure_says_the_changes_are_safe_and_offers_save_as(
     cx: &mut gpui::TestAppContext,
@@ -322,6 +376,7 @@ fn an_unexplained_save_failure_says_the_changes_are_safe_and_offers_save_as(
     let (dir, view, cx) = editable_tab("save-other-failure", cx);
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
+            leave_open_edit(viewer, cx);
             viewer.save_refused(crate::engine::Error::new("unheard-of", "SENTINEL"), cx);
             let toast = viewer
                 .collect_toasts("t", &cx.entity(), cx)
@@ -330,7 +385,7 @@ fn an_unexplained_save_failure_says_the_changes_are_safe_and_offers_save_as(
                 .unwrap();
             assert_eq!(
                 toast.title.as_ref(),
-                "Could not save. Your changes are still open here. Try Save As in another folder."
+                "Could not save. Try Save As in another folder. Your edits are still open."
             );
             assert!(
                 toast
@@ -2860,6 +2915,7 @@ fn raw_engine_save_failure_uses_localized_title_and_retains_details(cx: &mut gpu
             cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
             let detail = "ENGINE_SENTINEL_UNTRANSLATED";
             let key = "errors.save.nativeFailure";
+            leave_open_edit(viewer, cx);
             viewer.save_refused(crate::engine::Error::new("native-failure", detail), cx);
             let toast = viewer
                 .collect_toasts("t", &cx.entity(), cx)

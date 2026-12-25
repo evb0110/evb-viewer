@@ -383,6 +383,9 @@ impl Editor {
         self.feedback_notice(NoticeText::Unchanged(key), detail, false);
     }
     pub(super) fn feedback_error(&mut self, fallback: &'static str, error: &Error) {
+        self.feedback_refused(NoticeText::from_error(error, fallback), error);
+    }
+    fn feedback_refused(&mut self, notice: NoticeText, error: &Error) {
         let detail = format!("[{}] {}", error.code, error.message);
         crate::app_log::error(&detail);
         let persistent_warning = matches!(
@@ -393,13 +396,10 @@ impl Editor {
                     | crate::engine::UserReason::TextBoxMoved
                     | crate::engine::UserReason::FreeTextDraftKept
                     | crate::engine::UserReason::PictureLost(_)
+                    | crate::engine::UserReason::ChangeUncertain
             )
         );
-        self.feedback_notice(
-            NoticeText::from_error(error, fallback),
-            Some(detail),
-            persistent_warning,
-        );
+        self.feedback_notice(notice, Some(detail), persistent_warning);
     }
     fn feedback_notice(
         &mut self,
@@ -1785,7 +1785,22 @@ impl Viewer {
             "busy" => "errors.save.applyingOperation",
             _ => "errors.save.otherFailure",
         };
-        self.editor.feedback_error(key, &error);
+        let notice = NoticeText::from_error(&error, key).for_save(self.has_open_edits(cx));
+        self.editor.feedback_refused(notice, &error);
+    }
+
+    /// Whether this document has work, in this view or another one, that its file lacks.
+    fn has_open_edits(&self, cx: &gpui::App) -> bool {
+        self.unsaved(cx)
+            || self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).unsaved())
+    }
+
+    /// The bytes a Save wrote could not be read again.
+    pub(super) fn reopen_failed(&mut self, detail: String, cx: &gpui::App) {
+        let notice = NoticeText::Key("errors.save.reopenFailed").for_save(self.has_open_edits(cx));
+        self.editor.feedback_notice(notice, Some(detail), false);
     }
 
     /// The `save-as` command: a destination from the picker, which proposes the current name, a copy's

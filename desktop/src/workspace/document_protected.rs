@@ -53,12 +53,16 @@ pub fn copy_name(source: &Path) -> Option<String> {
     })?
 }
 
-/// Whether two facts may name one file, whatever its path is now: one device and file id, or one length where
-/// a move gave new ids or a volume another time. Its bytes would tell for certain, but this only decides
-/// whether to ask, never whether to write, and another file of that length costs one question.
-fn may_be_one_file(left: Option<&str>, right: Option<&str>) -> bool {
-    let id = |fact: Option<&str>| fact.and_then(witness::file_id);
-    id(left).is_some_and(|left| id(right) == Some(left)) || witness::same_length(left, right)
+/// Whether the file a reader approved as `fact` may be the one opened as `own`, whatever its path is now: one
+/// device and file id, or one length where a move gave new ids or a volume another time, or nothing to tell by.
+/// Its bytes would tell for certain, but this only decides whether to ask, never whether to write, and another
+/// file of that length costs one question.
+fn may_be_one_file(own: Option<&str>, fact: &str) -> bool {
+    let Some(own) = own else {
+        return true;
+    };
+    witness::file_id(own).is_some_and(|own| witness::file_id(fact) == Some(own))
+        || witness::same_length(Some(own), Some(fact))
 }
 
 impl SharedDocument {
@@ -85,12 +89,13 @@ impl SharedDocument {
     /// Whether the file picked at `path`, `fact` as the reader approved it, is this document's own: under
     /// any spelling of its name, or moved since it was opened. The Save writes over exactly that `fact`.
     pub fn is_own_file(&self, path: &Path, fact: Option<&str>) -> bool {
-        // Nothing is there to lose.
-        fact.is_some()
-            && (may_be_one_file(self.version.as_deref(), fact)
+        // Without a fact nothing is there to lose.
+        fact.is_some_and(|fact| {
+            may_be_one_file(self.version.as_deref(), fact)
                 || self
                     .published_path()
-                    .is_some_and(|own| signed::is_same(path, &signed::capture(own))))
+                    .is_some_and(|own| signed::is_same(path, &signed::capture(own)))
+        })
     }
 
     /// The name Save As proposes: the document's own, except where that would invite writing over a file
@@ -171,13 +176,11 @@ mod tests {
             ("file-v2:9:1:5:3", false),
             ("content-v2:3:abc", false),
         ] {
-            assert_eq!(may_be_one_file(opened, Some(now)), one, "{now}");
+            assert_eq!(may_be_one_file(opened, now), one, "{now}");
         }
-        assert!(!may_be_one_file(None, opened));
-        assert!(!may_be_one_file(
-            Some("file-v2:3:1:2:0"),
-            Some("file-v2:4:1:2:0")
-        ));
+        assert!(!may_be_one_file(Some("file-v2:3:1:2:0"), "file-v2:4:1:2:0"));
+        // Nothing tells that it is another file.
+        assert!(may_be_one_file(None, "file-v2:3:1:2:3"));
     }
 
     #[test]

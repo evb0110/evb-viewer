@@ -2567,19 +2567,17 @@ export default {
                 'Questo PDF include funzionalità di modulo XFA dinamico che EVB Viewer non può visualizzare. I campi modulo standard restano visibili, ma il comportamento XFA dinamico non è disponibile.',
         },
         save: {
-            publicationUncertain:
-                'Il salvataggio potrebbe non essere stato completato. Le tue modifiche sono ancora aperte. Controlla il file prima di riprovare.',
-            publicationNotWritten: 'Non è stato scritto nulla. Le tue modifiche sono ancora aperte.',
+            editsOpen: 'Le tue modifiche sono ancora aperte.',
+            publicationUncertain: 'Il salvataggio potrebbe non essere stato completato. Controlla il file prima di riprovare.',
+            publicationNotWritten: 'Non è stato scritto nulla.',
             readingAnnotations: 'Attendi il completamento della lettura delle annotazioni prima di salvare.',
             applyingOperation: 'È ancora in corso l’applicazione delle modifiche. Riprova a salvare tra un momento.',
-            signedOriginal: 'Questo file è un originale firmato. Scegli un altro nome. Le tue modifiche sono ancora aperte.',
-            incompleteOriginal:
-                'Questo file è danneggiato e potrebbe contenere ancora pagine che qui mancano. Scegli un altro nome. Le tue modifiche sono ancora aperte.',
-            reservedTarget:
-                'Non è possibile salvare il file in questa posizione. Scegli un’altra cartella. Le tue modifiche sono ancora aperte.',
+            signedOriginal: 'Questo file è un originale firmato. Scegli un altro nome.',
+            incompleteOriginal: 'Questo file è danneggiato e potrebbe contenere ancora pagine che qui mancano. Scegli un altro nome.',
+            reservedTarget: 'Non è possibile salvare il file in questa posizione. Scegli un’altra cartella.',
             chooseName: 'Scegli un nuovo nome di file per salvare una copia.',
             noPendingEdits: 'Non ci sono modifiche in sospeso da salvare.',
-            reopenFailed: 'Il file è stato salvato, ma non è stato possibile riaprirlo. Le tue modifiche sono ancora aperte.',
+            reopenFailed: 'Il file è stato salvato, ma non è stato possibile riaprirlo.',
             savedWithoutRecovered:
                 'Salvato, tranne le modifiche recuperate a segnalibri, etichette di pagina o pagina iniziale. Non è stato possibile leggere completamente questo PDF. Queste modifiche sono conservate e verrà fatto un nuovo tentativo al prossimo avvio.',
             savedWithoutLeftOut:
@@ -2611,7 +2609,10 @@ export default {
                 'Il file è in uso da un altro programma, quindi non è stato possibile scriverlo. Chiudi quel programma e riprova, oppure scegli «Salva con nome» per salvare le modifiche altrove.',
             diskFull: 'Il disco è pieno. Libera spazio o usa «Salva con nome» su un altro disco.',
             writeFailed: 'Impossibile scrivere il file. Controlla i permessi di scrittura e lo spazio libero, oppure salvalo altrove.',
-            otherFailure: 'Impossibile salvare. Le modifiche restano aperte qui. Prova Salva con nome in un’altra cartella.',
+            tooLarge: 'Questo PDF è troppo grande perché EVB Viewer possa scriverlo.',
+            fileChanged: 'Il file sul disco è cambiato da quando lo hai aperto. Usa «Salva con nome» per mantenere entrambe le versioni.',
+            workingCopyGone: 'La copia temporanea del documento è stata rimossa, quindi non può essere salvato. Riapri il file.',
+            otherFailure: 'Impossibile salvare. Prova Salva con nome in un’altra cartella.',
             annotationIdentityTooLong:
                 'L’identificatore di un’annotazione importata supera il limite di {limit} byte UTF-8. Elimina o ricrea l’annotazione in un altro editor PDF, poi riapri il PDF. Le tue modifiche restano aperte qui.',
             nativeFailure: 'Il motore PDF non ha potuto applicare le modifiche. Restano aperte qui.',
@@ -2694,6 +2695,8 @@ export default {
         },
         pageOps: {
             unchanged: 'Il documento è rimasto invariato.',
+            uncertain:
+                'EVB Viewer non può stabilire se l’ultima modifica alle pagine è stata salvata. Per conservare ciò che vedi, seleziona tutte le pagine e scegli «Estrai in nuovo PDF». Poi chiudi questo documento, riaprilo e controlla le pagine.',
             prepare:
                 'Non è stato possibile preparare il documento in modo sicuro per questa operazione. Le modifiche rimangono aperte qui.',
             deleteAll: 'Impossibile eliminare tutte le pagine dal documento',

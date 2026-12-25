@@ -397,7 +397,10 @@ impl Viewer {
             _ if error.message.contains("Cannot delete all pages") => self
                 .editor
                 .feedback_key_with_detail("errors.pageOps.deleteAll", detail),
-            // The history takes the new pages only when the whole operation succeeded.
+            _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
+                .editor
+                .feedback_error("errors.pageOps.uncertain", error),
+            // Every other refusal comes before the store took the new pages.
             _ => self.editor.feedback_unchanged(
                 match name {
                     "rotate" => "errors.pageOps.rotate",
@@ -1106,6 +1109,32 @@ mod tests {
                 "Could not delete the pages. The document is unchanged."
             );
             assert!(toast.details.unwrap().contains("ENGINE_SENTINEL"));
+        });
+    }
+
+    /// The store cannot say whether it took the new pages, so the reader hears that and what to do.
+    #[gpui::test]
+    fn a_page_operation_that_may_have_landed_does_not_say_unchanged(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let error = Error::new("store", "ENGINE_SENTINEL")
+                .with_reason(crate::engine::UserReason::ChangeUncertain);
+            viewer.page_op_failed("delete", &error, cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|toast| toast.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            let strings = &cx.global::<Settings>().active.strings;
+            assert_eq!(
+                toast.title.as_ref(),
+                strings.text("errors.pageOps.uncertain")
+            );
+            assert!(
+                !toast
+                    .title
+                    .contains(strings.text("errors.pageOps.unchanged"))
+            );
+            assert!(toast.title.contains(strings.text("pageOps.extractPages")));
         });
     }
 

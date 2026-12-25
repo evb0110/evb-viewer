@@ -2533,17 +2533,17 @@ export default {
                 'This PDF includes dynamic XFA form features, which EVB Viewer cannot display. Standard form fields remain visible, but dynamic XFA behavior is unavailable.',
         },
         save: {
-            publicationUncertain: 'The save may not have completed. Your edits are still open. Check the file before trying again.',
-            publicationNotWritten: 'Nothing was written. Your edits are still open.',
+            editsOpen: 'Your edits are still open.',
+            publicationUncertain: 'The save may not have completed. Check the file before trying again.',
+            publicationNotWritten: 'Nothing was written.',
             readingAnnotations: 'Finish reading the annotations before saving.',
             applyingOperation: 'An operation is still applying changes. Save again in a moment.',
-            signedOriginal: 'That file is a signed original. Choose another name. Your edits are still open.',
-            incompleteOriginal:
-                'That file is damaged and may still hold pages that are missing here. Choose another name. Your edits are still open.',
-            reservedTarget: 'The file cannot be saved there. Choose another folder. Your edits are still open.',
+            signedOriginal: 'That file is a signed original. Choose another name.',
+            incompleteOriginal: 'That file is damaged and may still hold pages that are missing here. Choose another name.',
+            reservedTarget: 'The file cannot be saved there. Choose another folder.',
             chooseName: 'Choose a new file name to save a copy.',
             noPendingEdits: 'There are no pending edits to save.',
-            reopenFailed: 'The file was saved but could not reopen. Your edits are still open.',
+            reopenFailed: 'The file was saved but could not reopen.',
             savedWithoutRecovered:
                 'Saved, except for recovered changes to bookmarks, page labels or the opening page. This PDF could not be read fully. These changes are kept and tried again on the next start.',
             savedWithoutLeftOut: 'Saved, except for recovered changes that could not be read. A full copy of them is kept in {path}.',
@@ -2569,7 +2569,10 @@ export default {
                 'The file is in use by another program, so it could not be written. Close that program and try again, or choose Save As to save your changes elsewhere.',
             diskFull: 'The disk is full. Free up space or use Save As on another disk.',
             writeFailed: 'The file could not be written. Check write permissions and free disk space, or use Save As elsewhere.',
-            otherFailure: 'Could not save. Your changes are still open here. Try Save As in another folder.',
+            tooLarge: 'This PDF is too large for EVB Viewer to write.',
+            fileChanged: 'The file changed on disk since you opened it. Use Save As to keep both versions.',
+            workingCopyGone: 'The temporary copy of the document was removed, so it cannot be saved. Reopen the file.',
+            otherFailure: 'Could not save. Try Save As in another folder.',
             annotationIdentityTooLong:
                 'An imported annotation’s identifier exceeds the {limit}-byte UTF-8 limit. Remove or recreate that annotation in another PDF editor, then reopen the PDF. Your edits remain open here.',
             nativeFailure: 'The PDF writer could not apply your changes. Your edits remain open here.',
@@ -2649,6 +2652,8 @@ export default {
         },
         pageOps: {
             unchanged: 'The document is unchanged.',
+            uncertain:
+                'EVB Viewer cannot tell whether the last change to the pages was stored. To keep what you see, select all pages and choose “Extract to New PDF”. Then close this document, open it again and check its pages.',
             prepare: 'The document could not be prepared safely for this operation. Your edits remain open here.',
             deleteAll: 'Cannot delete all pages from the document',
             changed: 'The pages changed since they were chosen. Nothing was done; choose the pages again.',
