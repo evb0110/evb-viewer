@@ -2613,8 +2613,7 @@ export default {
             originalKept: '{file} cambió durante la exportación, así que se conservó. Su versión anterior está a su lado como {kept}.',
             restoredOnNextStart:
                 'Algunos archivos que la exportación reemplazó aún no se pudieron restaurar. EVB Viewer los restaurará la próxima vez que se inicie.',
-            settledOnStart:
-                'Una exportación interrumpida que estaba pendiente ya está resuelta. No queda nada por restaurar.',
+            settledOnStart: 'Una exportación interrumpida que estaba pendiente ya está resuelta. No queda nada por restaurar.',
         },
         browser: {
             documentTooLarge:

@@ -2658,8 +2658,7 @@ export default {
                 '{file} wurde während des Exports geändert und deshalb beibehalten. Die frühere Version liegt daneben als {kept}.',
             restoredOnNextStart:
                 'Einige vom Export ersetzte Dateien konnten noch nicht wiederhergestellt werden. EVB Viewer stellt sie beim nächsten Start wieder her.',
-            settledOnStart:
-                'Ein unterbrochener Export, der noch wartete, ist jetzt abgeschlossen. Es ist nichts mehr wiederherzustellen.',
+            settledOnStart: 'Ein unterbrochener Export, der noch wartete, ist jetzt abgeschlossen. Es ist nichts mehr wiederherzustellen.',
         },
         browser: {
             documentTooLarge:
