@@ -436,32 +436,79 @@ fn record(root: &Path, left: &mut LeftOut) -> io::Result<()> {
     })
 }
 
+/// Whether `folder` is a real directory of the store. What a link leads to belongs to somebody else.
+fn is_own(folder: &Path) -> bool {
+    fsio::assert_no_symlink(folder).is_ok()
+        && folder.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+}
+
 /// Whether the old app would delete `folder` and work in it.
 fn is_exposed(folder: &Path) -> bool {
     let manifest = folder.join(MANIFEST_NAME).symlink_metadata();
-    folder.symlink_metadata().is_ok()
+    is_own(folder)
         && manifest.is_err_and(|error| fsio::is_missing(&error))
         && inspection::is_unproved(folder)
 }
 
-/// Puts an empty manifest into each directory the old app would delete. That takes no space for data,
-/// and no file in the directory has to be free.
-fn mark<'a>(root: &Path, ids: impl IntoIterator<Item = &'a String>) {
+/// Puts an empty manifest into each directory the old app would delete, and returns the folders where that
+/// is not yet safe on the disk. It takes no space for data, and no file in the directory has to be free.
+/// A mark that is there already can be from a start that could not flush it, so it is flushed again.
+pub(super) fn mark<'a>(root: &Path, ids: impl IntoIterator<Item = &'a String>) -> Vec<PathBuf> {
+    let mut exposed = Vec::new();
     for id in ids {
         let place = document_place(root, id);
-        if !manifest::is_store_id(id) || !is_exposed(&place) {
+        if !manifest::is_store_id(id) || !is_own(&place) || !inspection::is_unproved(&place) {
             continue;
         }
-        let marker = place.join(MANIFEST_NAME);
         let marked = drill::point("left-out-mark")
-            .and_then(|()| std::fs::File::create_new(&marker))
-            .and_then(|file| fsio::sync_file(&file));
-        match marked {
-            Ok(()) => fsio::sync_parent(&marker),
-            Err(error) => {
-                stderr_line!("evb-viewer-next: document {id} is open to an older version: {error}");
-            }
+            .and_then(|()| {
+                let mut options = std::fs::File::options();
+                // A manifest that comes back meanwhile stays as it is.
+                options.write(true).create(true).truncate(false);
+                options.open(place.join(MANIFEST_NAME))
+            })
+            .and_then(|file| fsio::sync_file(&file))
+            .and_then(|()| drill::point("left-out-mark-flush"))
+            .and_then(|()| fsio::sync_dir(&place));
+        if let Err(error) = marked {
+            stderr_line!("evb-viewer-next: document {id} is open to an older version: {error}");
+            exposed.push(place);
         }
+    }
+    exposed
+}
+
+/// Why a start failed, with the folders the old app would delete, which the reader can start next.
+#[derive(Debug)]
+struct Exposed {
+    folders: Vec<PathBuf>,
+    error: io::Error,
+}
+
+impl std::fmt::Display for Exposed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for Exposed {}
+
+/// `error` of a start that `mark` could not make safe.
+pub(crate) fn with_exposed(error: io::Error, folders: Vec<PathBuf>) -> io::Error {
+    if folders.is_empty() {
+        return error;
+    }
+    io::Error::new(error.kind(), Exposed { folders, error })
+}
+
+/// The error of a failed start itself, and the folders the old app would delete.
+pub(crate) fn exposed_by(error: &io::Error) -> (&io::Error, &[PathBuf]) {
+    let inner = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<Exposed>());
+    match inner {
+        Some(exposed) => (&exposed.error, &exposed.folders),
+        None => (error, &[]),
     }
 }
 
@@ -521,8 +568,6 @@ pub(super) fn keep(
     for publish in checked.publishes.values().flatten() {
         left.publishes.entry(publish.clone()).or_insert(Notice::Due);
     }
-    // First, because all that follows can fail.
-    mark(root, left.documents.keys());
     for place in store.map(places).unwrap_or_default() {
         let name = listed_name(root, &place);
         if super::last_work(&place).is_err() {
@@ -616,13 +661,15 @@ pub(super) fn keep(
     (refused, unrecorded)
 }
 
-/// Tries again, during the session, to keep the old app from the documents that `keep` could not mark.
-/// Returns whether it would still delete one.
+/// Tries again, during the session, to keep the old app from the documents that `mark` could not make safe.
+/// Returns whether there is still something to do. A list that cannot be read can name more of them.
 pub(crate) fn protect(root: &Path, unrecorded: &Untold) -> bool {
     let mut ids = unrecorded.documents.clone();
-    ids.extend(load(root).unwrap_or_default().documents.into_keys());
-    mark(root, &ids);
-    ids.iter().any(|id| is_exposed(&document_place(root, id)))
+    let listed = load(root).map(|left| ids.extend(left.documents.into_keys()));
+    if let Err(error) = &listed {
+        stderr_line!("evb-viewer-next: what was left out cannot be read: {error}");
+    }
+    !mark(root, &ids).is_empty() || listed.is_err()
 }
 
 /// Stands between the document and the file name of a copy `keep_changes` made.

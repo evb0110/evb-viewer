@@ -331,9 +331,22 @@ fn private(namespace: &Path) -> io::Result<()> {
 /// A crash can leave a pending receipt, never authority to skip inspection.
 fn prepare_in(
     profile: &Path,
+    chosen: Chosen,
+    build: &ReleaseTag,
+    free: fn(&Path) -> io::Result<u64>,
+) -> io::Result<Prepared> {
+    let mut exposed = Vec::new();
+    prepare_store(profile, chosen, build, free, &mut exposed)
+        .map_err(|error| left_out::with_exposed(error, exposed))
+}
+
+/// `exposed` gets the folders the old app would delete, whether or not the start goes on.
+fn prepare_store(
+    profile: &Path,
     mut chosen: Chosen,
     build: &ReleaseTag,
     free: fn(&Path) -> io::Result<u64>,
+    exposed: &mut Vec<PathBuf>,
 ) -> io::Result<Prepared> {
     let root = chosen.root.clone();
     let namespace = root.parent().expect("namespace contains document-store");
@@ -376,6 +389,8 @@ fn prepare_in(
     if returned {
         checked.settle_unclaimed();
     }
+    // First, because the reader can go back to the old app after any failure below. The store is locked.
+    *exposed = left_out::mark(&root, checked.left_out.keys());
     let free_bytes = free(profile)?.min(free(namespace).map_err(in_store)?);
     // Reserve room for a second set of the claimed checkpoints and
     // the two small atomic receipts. No document copies are required.

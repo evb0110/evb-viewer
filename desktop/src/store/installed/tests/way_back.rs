@@ -185,6 +185,90 @@ fn a_full_disk_or_a_held_file_leaves_no_work_to_the_old_app() {
     }
 }
 
+/// The start ends before it opens anything, and the reader installs the older version again.
+#[test]
+fn work_is_safe_from_the_old_app_after_a_start_that_failed() {
+    let build = ReleaseTag::parse_version(VERSION).unwrap();
+    let full: fn(&Path) -> io::Result<u64> = |_| Ok(0);
+    let denied_volume: fn(&Path) -> io::Result<u64> =
+        |_| Err(io::ErrorKind::PermissionDenied.into());
+    for free in [full, denied_volume] {
+        let copy = Copy::new();
+        unfinished(&copy, "work", &["r2.pdf"]);
+        copy.window("one", &["work"]);
+        let place = folder(&copy, "work");
+        let start = || {
+            let chosen = Chosen::find_in(&copy.profile, None, &copy.state).unwrap();
+            prepare_in(&copy.profile, chosen, &build, free)
+                .err()
+                .unwrap()
+        };
+        let kind = free(&copy.profile).map_or_else(|e| e.kind(), |_| io::ErrorKind::StorageFull);
+        // Neither the mark nor its folder reached the disk for sure: the failure names the folder.
+        for point in ["left-out-mark", "left-out-mark-flush"] {
+            hooks::on(point, denied(usize::MAX));
+            let error = start();
+            hooks::clear();
+            assert_eq!(error.kind(), kind);
+            let (cause, exposed) = left_out::exposed_by(&error);
+            assert_eq!(
+                (cause.kind(), exposed),
+                (kind, &[place.clone()][..]),
+                "{point}"
+            );
+        }
+        let error = start();
+        assert_eq!(error.kind(), kind);
+        assert!(left_out::exposed_by(&error).1.is_empty());
+        assert!(!copy.root.join("left-out").exists());
+
+        let Some(report) = go_back(&copy) else {
+            return;
+        };
+        assert_eq!(report["collected"], 0);
+        assert_eq!(fs::read(place.join("r2.pdf")).unwrap(), b"work r2.pdf");
+    }
+}
+
+/// What a link leads to belongs to somebody else, also when it looks like work.
+#[cfg(unix)]
+#[test]
+fn a_linked_document_folder_is_named_and_gets_no_mark() {
+    let copy = Copy::new();
+    unfinished(&copy, "work", &["r2.pdf"]);
+    let theirs = copy.base.join("theirs");
+    fs::rename(folder(&copy, "work"), &theirs).unwrap();
+    std::os::unix::fs::symlink(&theirs, folder(&copy, "work")).unwrap();
+    for _ in 0..2 {
+        let refused = copy.start().unwrap().0;
+        assert_eq!(refused, BTreeSet::from(["work".to_owned()]));
+        assert_eq!(start_notices(&copy), [folder(&copy, "work")]);
+        assert!(!left_out::protect(&copy.root, &left_out::Untold::default()));
+        assert_eq!(fsio::list(&theirs).unwrap(), ["r2.pdf"]);
+    }
+}
+
+/// A mark that a power loss can still take away is not done, and neither is a list that cannot be read.
+#[test]
+fn the_session_tries_until_the_mark_is_on_the_disk() {
+    let copy = Copy::new();
+    unfinished(&copy, "work", &["r2.pdf"]);
+    hooks::on("left-out-mark-flush", denied(usize::MAX));
+    copy.start().unwrap();
+    let none = left_out::Untold::default();
+    assert!(folder(&copy, "work").join("manifest.json").exists());
+    assert!(left_out::protect(&copy.root, &none));
+    hooks::clear();
+    assert!(!left_out::protect(&copy.root, &none));
+
+    let list = copy.root.join("left-out/left-out.json");
+    let listed = fs::read(&list).unwrap();
+    fs::write(&list, b"{ damaged").unwrap();
+    assert!(left_out::protect(&copy.root, &none));
+    fs::write(&list, listed).unwrap();
+    assert!(!left_out::protect(&copy.root, &none));
+}
+
 #[test]
 fn work_the_old_app_would_delete_is_warned_of_until_it_is_safe() {
     let copy = Copy::new();

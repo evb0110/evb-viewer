@@ -2186,8 +2186,13 @@ fn electron_reopened_saved_label_recovers_committed_style_and_open_text() {
 }
 
 /// The frozen Electron 0.1.637 takes `record` for bytes whose annotations are `seed` and writes it again:
-/// what it shows, and its record. `None` where Node is not installed.
-fn electron_rewrites(seed: &[Entity], record: &Value) -> Option<Value> {
+/// what it shows, and its record. `later` is what the reader makes of a text there. `None` where Node is not
+/// installed.
+fn electron_rewrites(
+    seed: &[Entity],
+    record: &Value,
+    later: Option<(&str, &str)>,
+) -> Option<Value> {
     use std::{io::Write, process::Stdio};
     let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/old-reader");
     let register = scripts
@@ -2205,7 +2210,8 @@ fn electron_rewrites(seed: &[Entity], record: &Value) -> Option<Value> {
         eprintln!("node is not installed: the way back is checked elsewhere");
         return None;
     };
-    let input = json!({"read": seed, "revision": "2", "record": record,
+    let later = later.map(|(from, to)| json!({"from": from, "to": to}));
+    let input = json!({"read": seed, "revision": "2", "record": record, "later": later,
         "workingCopy": directory().join("document.pdf")});
     let mut stdin = node.stdin.take().unwrap();
     stdin.write_all(input.to_string().as_bytes()).unwrap();
@@ -2242,35 +2248,41 @@ fn text_typed_over_a_removed_annotation_outlives_the_way_back_to_electron() {
             }
             let notes = NoteDrafts::from([("left".into(), note.clone())]);
             let record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
-            let Some(electron) = electron_rewrites(&bytes, &record) else {
-                return;
-            };
-            assert_eq!(electron["unsaved"], true, "{case}");
-            assert_eq!(electron["refused"], json!([]), "{case}");
+            // The reader closes the old app at once, or changes the text there again.
+            for text in [note.text.as_str(), "Changed again in Electron"] {
+                let case = format!("{case}, {text}");
+                let later = (text != note.text).then_some((note.text.as_str(), text));
+                let Some(electron) = electron_rewrites(&bytes, &record, later) else {
+                    return;
+                };
+                assert_eq!(electron["unsaved"], true, "{case}");
+                assert_eq!(electron["refused"], json!([]), "{case}");
 
-            // Back in this app the text is in the annotation or in its editor.
-            let read = decode(
-                &electron["record"],
-                &directory(),
-                &manifest(),
-                "left",
-                |_| Some(square_page()),
-            )
-            .unwrap();
-            assert!(!read.unread, "{case}");
-            let mut edits = PilotEdit::new("unused.pdf".into(), None);
-            edits.baseline = crate::pilot_edit::Baseline::Recovering;
-            Arc::make_mut(&mut edits.history).recover(read.entities, read.changed_fields);
-            edits.import(bytes, "2").unwrap();
-            let in_editor = read.notes.values().any(|open| open.text == note.text);
-            let in_annotation = edits.live().any(|entity| {
-                ["text", "contents"]
-                    .iter()
-                    .any(|key| entity.fields.get(*key) == Some(&json!(note.text)))
-            });
-            assert!(in_editor || in_annotation, "{case}");
-            if in_annotation {
-                assert!(edits.dirty(), "{case}");
+                // Back in this app the text is in the annotation or in its editor.
+                let read = decode(
+                    &electron["record"],
+                    &directory(),
+                    &manifest(),
+                    "left",
+                    |_| Some(square_page()),
+                )
+                .unwrap();
+                assert!(!read.unread, "{case}");
+                let mut edits = PilotEdit::new("unused.pdf".into(), None);
+                edits.baseline = crate::pilot_edit::Baseline::Recovering;
+                Arc::make_mut(&mut edits.history).recover(read.entities, read.changed_fields);
+                edits.import(bytes.clone(), "2").unwrap();
+                let in_editor = read.notes.values().any(|open| open.text == text);
+                let in_annotation = edits.live().any(|entity| {
+                    ["text", "contents"]
+                        .iter()
+                        .any(|key| entity.fields.get(*key) == Some(&json!(text)))
+                });
+                assert!(in_editor || in_annotation, "{case}");
+                if in_annotation {
+                    assert!(edits.dirty(), "{case}");
+                }
+                assert!(read.notes.values().all(|open| open.text == text), "{case}");
             }
         }
     }
