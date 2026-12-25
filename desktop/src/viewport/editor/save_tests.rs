@@ -89,6 +89,48 @@ fn undo_waits_in_every_view_while_a_save_runs(cx: &mut gpui::TestAppContext) {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Whoever writes with a pen does not wait for a Save: a stroke begun meanwhile stays, unsaved.
+#[gpui::test]
+fn a_stroke_drawn_while_a_save_runs_is_kept_for_the_next_save(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("stroke-during-save", cx);
+    let bounds = crate::viewport::tab::tests::page_bounds(&view, cx).unwrap();
+    let at = |x: f32, y: f32| bounds.origin + gpui::point(gpui::px(x), gpui::px(y));
+    let draw = |y: f32, viewer: &mut crate::viewport::Viewer, cx: &mut gpui::Context<_>| {
+        assert!(viewer.stroke_from(at(40., y)), "the pen draws");
+        viewer.stroke_to(at(70., y + 20.));
+        viewer.stroke_end(cx);
+    };
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.set_fake_publish_for_test();
+            viewer.commit_edits(edits, cx);
+            viewer.arm(Tool::Draw, cx);
+            draw(50., viewer, cx);
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            assert!(viewer.editor.busy(), "the Save runs");
+            draw(120., viewer, cx);
+            assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 2);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            assert!(!viewer.editor.busy());
+            assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 2);
+            assert!(viewer.unsaved(cx), "the first Save did not take it");
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 2);
+        assert!(!viewer.unsaved(cx), "the second Save did");
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// Undo of a change of the bytes runs on a worker: the view stays usable, no second step slips in, both
 /// views follow, and an agent gets its answer when the step is done.
 #[gpui::test]

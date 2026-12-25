@@ -151,6 +151,7 @@ fn launch(
             args,
             env,
             cwd: start.cwd,
+            within: Some(start.within),
         },
         incoming,
     )
@@ -446,6 +447,7 @@ pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<super::Repo
             args,
             env: launch.env.clone(),
             cwd,
+            within: None,
         },
         incoming,
     )

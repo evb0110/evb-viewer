@@ -237,6 +237,7 @@ impl Case {
     fn helper(&self) -> Command {
         let mut command = Command::new(self.stage.join(HELPER_EXECUTABLE));
         command.env(FIXTURE, "1");
+        command.env(fixture::LAUNCHES_ENV, self.stage.join("launches"));
         if let Some(time) = self.runs_ms {
             command.env(fixture::RUN_ENV, time);
         }
@@ -407,6 +408,9 @@ fn a_version_that_ends_without_a_page_after_the_grace_period_is_replaced() {
     assert_eq!(child.wait().unwrap().code(), Some(11));
     assert_eq!(case.phase(), Phase::RolledBack);
     case.version(&case.target, OLD);
+    // The previous version ends itself if it finds the lock held.
+    let launches = fs::read_to_string(case.stage.join("launches")).unwrap();
+    assert_eq!(launches, "held\nfree\n");
 }
 
 /// The helper can be stopped between its last journal entry and the removal of

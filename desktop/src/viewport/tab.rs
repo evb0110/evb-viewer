@@ -2834,7 +2834,7 @@ pub(super) mod tests {
         });
     }
 
-    fn page_bounds(
+    pub(in crate::viewport) fn page_bounds(
         view: &Entity<Viewer>,
         cx: &mut gpui::VisualTestContext,
     ) -> Option<gpui::Bounds<gpui::Pixels>> {
