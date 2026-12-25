@@ -3,7 +3,10 @@ import { createScanSession } from '@document-store/scanSession';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { requireRequestId } from '@contracts/shared';
-import { createScanCleanupDetectionSignature, createScanCleanupMatchedSizeSignature } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
+import {
+    createScanCleanupDetectionSignature,
+    createScanCleanupMatchedSizeSignature,
+} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import type {
     IScanCleanupCapability,
     IScanCleanupDetectionResult,
