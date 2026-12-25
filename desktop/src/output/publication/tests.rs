@@ -857,6 +857,76 @@ fn a_replaced_file_changed_before_its_removal_is_kept() {
     );
 }
 
+/// Another program writes into the replaced file while its bytes are checked, at each check of the export.
+#[test]
+fn a_replaced_file_written_during_its_check_is_kept() {
+    // Longer, as long with another time, and as long with the old time: only the last change tells that one.
+    let changes: [(fn(&Path) -> io::Result<()>, bool); 5] = [
+        (|path| fs::write(path, b"other's, longer"), true),
+        (|path| fs::write(path, b"other's, longer"), false),
+        (|path| fs::write(path, b"other's!"), true),
+        (|path| fs::write(path, b"other's!"), false),
+        (|path| change_unseen(path, b"other's!"), true),
+    ];
+    for (change, has_change_time) in changes {
+        let mut changed_at = 0;
+        for at in 1..=8 {
+            let b = Batch::new();
+            let path = b.path("book.docx");
+            fs::write(&path, b"approved").unwrap();
+            let old = OpenOptions::new().write(true).open(&path).unwrap();
+            let hour = std::time::Duration::from_secs(3600);
+            old.set_modified(std::time::SystemTime::now() - hour)
+                .unwrap();
+            drop(old);
+            if !has_change_time {
+                testing::on("change-time", || Err(io::Error::other(drill::Forced)));
+            }
+            let chosen = b.select("book.docx");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let folder = path.parent().unwrap().to_owned();
+            let bytes = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let (seen, mut checks) = (bytes.clone(), 0);
+            testing::on("content-read", move || {
+                checks += 1;
+                for entry in fs::read_dir(&folder)? {
+                    let hidden = entry?.path();
+                    let is_hidden = hidden.extension().is_some_and(|kind| kind == "tmp");
+                    if checks == at && is_hidden && fs::read(&hidden)? == b"approved" {
+                        change(&hidden)?;
+                        *seen.borrow_mut() = Some(fs::read(&hidden)?);
+                    }
+                }
+                Ok(())
+            });
+            let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+            testing::clear();
+            assert_eq!(fs::read(&path).unwrap(), b"complete");
+            let Some(bytes) = bytes.take() else {
+                result.unwrap();
+                continue;
+            };
+            changed_at += 1;
+            assert!(matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported));
+            assert_eq!(fs::read(b.path("book (original).docx")).unwrap(), bytes);
+        }
+        assert!(changed_at > 0);
+    }
+}
+
+/// Another program writes into the staged export while its bytes are checked.
+#[test]
+fn a_staged_export_written_during_its_check_is_not_removed() {
+    let b = Batch::new();
+    let (_journal, files) = b.prepare();
+    let temp = files[0].temp.clone();
+    testing::on("content-read", move || fs::write(&temp, b"another length"));
+    assert!(files[0].settle(false, &mut Vec::new()).is_err());
+    testing::clear();
+    assert_eq!(fs::read(&files[0].temp).unwrap(), b"another length");
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
+}
+
 /// The volume answers a swap with success, but renames over the replaced file. A batch that fails later then
 /// leaves this export where it is: without it the reader has neither version.
 #[cfg(unix)]

@@ -267,6 +267,61 @@ fn change_later(point: &str, path: &Path) {
     });
 }
 
+/// Another program writes into the replaced version while its bytes are compared, before it would be removed.
+#[test]
+fn a_replaced_version_written_during_its_comparison_is_kept() {
+    for (save_as, longer) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("{save_as}, {longer}");
+        let fixture = Fixture::new("written-while-compared");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let other = fixture.file("Other.pdf", EXTERNAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let (target, old) = if save_as {
+            (&other, EXTERNAL)
+        } else {
+            (&book, ORIGINAL)
+        };
+        let chosen = witness::choice(target).unwrap().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let displaced = publication::displaced_path(target);
+        let mut is_written = false;
+        hooks::on("content-read", move || {
+            if is_written || !displaced.exists() {
+                return Ok(());
+            }
+            is_written = true;
+            if longer {
+                fs::write(&displaced, concat(&[old, EDIT_B]))
+            } else {
+                change_in_place(&displaced).map(drop)
+            }
+        });
+        let result = doc.save(SaveOptions {
+            expected: doc.state().current.map(|current| current.id),
+            save_as: save_as.then_some(target.as_path()),
+            save_as_expected: if save_as {
+                Expected::Version(chosen)
+            } else {
+                Expected::Any
+            },
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        let Ok(SaveResult::Saved { kept_original, .. }) = result else {
+            panic!("{case}: {result:?}");
+        };
+        assert_eq!(fs::read(target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+        let expected = if longer {
+            concat(&[old, EDIT_B])
+        } else {
+            changed(old)
+        };
+        let kept = kept_original.map(|kept| fs::read(kept).unwrap());
+        assert_eq!(kept, Some(expected), "{case}");
+    }
+}
+
 /// Another program writes the new file before the Save is written down as done. These bytes are not the
 /// document's: it stays unsaved, and the version before the Save stays while it is still there.
 #[test]

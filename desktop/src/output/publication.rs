@@ -252,13 +252,9 @@ fn is_moved(found: Option<&str>, fact: Option<&str>) -> bool {
     found == fact || witness::same_version(found, fact)
 }
 
-/// Reads the whole file. One that cannot be read holds something else.
+/// Reads the whole file. One that cannot be read, or changes meanwhile, holds something else.
 fn holds(path: &Path, content: Option<&str>) -> bool {
-    content.is_some_and(|content| {
-        fs::metadata(path)
-            .and_then(|found| witness::content_of_path(path, found.len()))
-            .is_ok_and(|found| found == content)
-    })
+    content.is_some_and(|content| witness::holds(path, content).unwrap_or(false))
 }
 
 fn record(folder: &Path, files: &[Entry]) -> io::Result<()> {

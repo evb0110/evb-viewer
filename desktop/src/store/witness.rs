@@ -114,6 +114,35 @@ pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
     content_of_file(&mut File::open(path)?, length)
 }
 
+/// What `read` finds in the file at `path`, given its length. `None` where the file changes while it is read, or
+/// the path names another one by then: who deletes a file by its bytes must keep it. A sync program can mark a
+/// file without changing it, so where only the time of the last change moved, it is read once more.
+pub fn read_unchanged<T>(
+    path: &Path,
+    mut read: impl FnMut(&mut File, u64) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    for _ in 0..2 {
+        let mut file = File::open(path)?;
+        let before = stat(&file)?;
+        let approved = approval_of(&file, &before);
+        let found = read(&mut file, before.size)?;
+        super::drill::point("content-read")?;
+        let now = approval(path)?;
+        if approval_of_file(&file)? == approved && now.as_ref() == Some(&approved) {
+            return Ok(Some(found));
+        }
+        if now.as_deref().and_then(approved_fact) != approved_fact(&approved) {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the file at `path` has the `content`, all of it and nothing more, and does not change meanwhile.
+pub fn holds(path: &Path, content: &str) -> io::Result<bool> {
+    Ok(read_unchanged(path, content_of_file)?.is_some_and(|found| found == content))
+}
+
 /// Whether the first `length` bytes of both files are the same; a file that ends sooner is an error.
 pub fn same_bytes(left: &Path, right: &Path, length: u64) -> io::Result<bool> {
     same_as_file(left, &mut File::open(right)?, length)
