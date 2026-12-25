@@ -1333,8 +1333,8 @@ fn lock_held(path: &Path) -> bool {
     lock(path).is_err_and(|error| is_held(&error))
 }
 
-/// NFS gives an exclusive lock only to a file opened for writing. A lock that
-/// somebody else holds can also be seen without the right to write.
+/// NFS gives an exclusive lock only to a file opened for writing. On a local
+/// disk a lock that somebody else holds is also seen without the right to write.
 fn lock(path: &Path) -> Result<StageLock, TryLockError> {
     let file = File::options()
         .read(true)

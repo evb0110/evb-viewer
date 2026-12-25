@@ -463,7 +463,7 @@ fn work_that_stands_still_does_not_keep_the_app_closed() {
     assert!(says_so(start(|| true)));
     assert!(!probe.store().legacy_marker_path().exists());
 
-    let held = File::open(&lock).unwrap();
+    let held = File::options().write(true).open(&lock).unwrap();
     held.try_lock().unwrap();
     assert!(says_so(start(|| false)));
     age(&lock, 1);
@@ -491,7 +491,7 @@ fn only_somebody_elses_lock_counts_as_held() {
     let mode = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
     mode(0o000);
     assert!(!lock_held(&path));
-    // Whoever may only read the file still sees that it is held.
+    // On a local disk, whoever may only read the file still sees that it is held.
     mode(0o400);
     assert!(!lock_held(&path));
     holder.try_lock().unwrap();
