@@ -1,0 +1,9 @@
+desktop/src/pilot_edit/combine_process_tests.rs
+  ai_agent 802-805
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "87d6c01f2e78b160e9e8464796b356addd09a969",
+  "prompts": {}
+}
