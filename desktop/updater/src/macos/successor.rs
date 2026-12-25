@@ -460,7 +460,9 @@ mod tests {
     use super::*;
 
     fn app(path: &Path, identifier: &str, mark: &str) {
-        fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
+        for dir in ["MacOS", "Resources"] {
+            fs::create_dir_all(path.join("Contents").join(dir)).unwrap();
+        }
         fs::write(
             path.join("Contents/Info.plist"),
             format!(
@@ -473,11 +475,11 @@ mod tests {
             ),
         )
         .unwrap();
-        fs::write(path.join("Contents/mark"), mark).unwrap();
+        fs::write(path.join("Contents/Resources/mark"), mark).unwrap();
     }
 
     fn mark(path: &Path) -> String {
-        fs::read_to_string(path.join("Contents/mark")).unwrap()
+        fs::read_to_string(path.join("Contents/Resources/mark")).unwrap()
     }
 
     struct Case {
