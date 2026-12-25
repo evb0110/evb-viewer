@@ -1,0 +1,32 @@
+desktop/src/workspace/session/tests.rs
+  s_1f15482e47b125::t_e4b464c198a21d 11,2245-2246,2300-2308,2316,2340,2346,2352,2389-2401,2408,2430,6710-6713,6800-6803,6823-6826
+desktop/src/workspace/window.rs
+  s_1f15482e47b125::t_96713b9fe1939a 3449-3454
+desktop/src/workspace/document.rs
+  s_1f15482e47b125::t_96713b9fe1939a 818-838
+desktop/src/workspace/session.rs
+  s_1f15482e47b125::t_6b5e008283e781 480-489
+  s_1f15482e47b125::t_96713b9fe1939a 591-607,609-612,625-629,631,633,635,640-644,1594,1596-1597,1722-1755,1776-1788,1793-1795
+docs/gpui-next-parity.md
+  s_1f15482e47b125::t_e0b6cf7e04394c 529
+desktop/src/workspace/session/tests/update_restart.rs
+  s_1f15482e47b125::t_e4b464c198a21d 1-366
+desktop/src/viewport/controls.rs
+  s_1f15482e47b125::t_96713b9fe1939a 1041-1043
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "5909476eeae0d3fb7361cccec7fe9c445a26b955",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
