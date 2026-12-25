@@ -207,7 +207,6 @@ impl Slot {
             return DocumentProjection {
                 destination: source.to_owned(),
                 published_destination: true,
-                version: self.fact.clone(),
                 directory: None,
                 requires_save_as: false,
                 working: None,
@@ -222,7 +221,6 @@ impl Slot {
                 .destination
                 .map_or_else(|| source.to_owned(), PathBuf::from),
             published_destination,
-            version: state.baseline,
             directory: Some(state.id),
             requires_save_as: !published_destination || state.protected_original.is_some(),
             working,
@@ -620,8 +618,6 @@ impl Shaped {
 pub(crate) struct DocumentProjection {
     pub destination: PathBuf,
     pub published_destination: bool,
-    /// The witness of the destination's bytes this document was opened from or last wrote.
-    pub version: Option<String>,
     pub directory: Option<String>,
     pub requires_save_as: bool,
     pub working: Option<store::lease::ReadLease>,

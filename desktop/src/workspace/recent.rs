@@ -1307,7 +1307,7 @@ pub(super) mod tests {
                 let book = dir.path().join(&name);
                 fs::write(&book, b"bytes").unwrap();
                 let mut recent = stored(dir.path(), 20);
-                assert!(recent.remember(&book, view(index)).unwrap());
+                assert!(recent.remember(&book, &left(&book), view(index)).unwrap());
                 let file = dir.path().join(blocked);
                 let away = dir.path().join("away.json");
                 fs::rename(&file, &away).unwrap();

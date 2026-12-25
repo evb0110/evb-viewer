@@ -62,8 +62,6 @@ pub struct SharedDocument {
     destination: PathBuf,
     /// False while destination is only the suggested name of an unpublished document.
     published_destination: bool,
-    /// The version of the destination the document knows, for what is remembered about that file.
-    version: Option<String>,
     directory: Option<String>,
     /// The revision its first view read: the first drafts or Save checks the file still has it.
     revision: String,
@@ -167,7 +165,6 @@ impl SharedDocument {
             || DocumentProjection {
                 destination: path,
                 published_destination: true,
-                version: None,
                 directory: None,
                 requires_save_as: false,
                 working: None,
@@ -180,7 +177,6 @@ impl SharedDocument {
             grant: None,
             destination: projection.destination,
             published_destination: projection.published_destination,
-            version: projection.version,
             directory: projection.directory,
             revision,
             working: projection.working.map(std::sync::Arc::new),
@@ -469,7 +465,6 @@ impl SharedDocument {
         }
         self.destination = projection.destination;
         self.published_destination = projection.published_destination;
-        self.version = projection.version;
         self.directory = projection.directory;
         self.requires_save_as = projection.requires_save_as;
         self.working = projection.working.map(std::sync::Arc::new);
