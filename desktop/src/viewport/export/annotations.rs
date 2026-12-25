@@ -202,21 +202,39 @@ impl Viewer {
                 None => None,
                 Some((source, form, choice)) => {
                     let choice = choice.await;
-                    let path = viewer.update(cx, |viewer, cx| {
+                    // The reader approved the file as it is now. Nothing may be shown or queued
+                    // before its state is recorded.
+                    let target = match choice {
+                        Ok(Ok(Some(path))) => Ok(Some(
+                            Target::choose(source, form, &path, &strings)
+                                .map(|target| (target, path)),
+                        )),
+                        Ok(Ok(None)) => Ok(None),
+                        _ => Err(()),
+                    };
+                    let target = viewer.update(cx, |viewer, cx| {
                         viewer.controls.set_picker(false);
                         cx.notify();
-                        match choice {
-                            Ok(Ok(path)) => path,
-                            _ => {
+                        match target {
+                            Ok(Some(Ok(target))) => return Some(target),
+                            Ok(None) => {}
+                            Ok(Some(Err(notice))) => {
+                                if viewer.shared().is_some_and(|doc| doc.read(cx).key == owner) {
+                                    viewer.annotations_taken_out(Err(notice), None, cx);
+                                }
+                            }
+                            Err(()) => {
                                 viewer.open_error("errors.export.writeFailed", None, cx);
-                                None
                             }
                         }
+                        None
                     });
-                    let Ok(Some(path)) = path else {
+                    let Ok(Some(target)) = target else {
                         return;
                     };
-                    Some((source, form, path))
+                    #[cfg(test)]
+                    crate::store::drill::point("annotations:chosen").unwrap();
+                    Some(target)
                 }
             };
             let stop = Stop::default();
@@ -231,15 +249,9 @@ impl Viewer {
             if !matches!(started, Ok(true)) {
                 return;
             }
-            let saved = target.as_ref().map(|(_, _, path)| path.clone());
+            let (target, saved) = target.unzip();
             let (tx, rx) = futures::channel::mpsc::unbounded();
             let work = cx.background_executor().spawn(async move {
-                // Reading the pages can take long, so the file is looked at first.
-                let target = target
-                    .map(|(source, form, path)| Target::choose(source, form, &path, &strings))
-                    .transpose()?;
-                #[cfg(test)]
-                crate::store::drill::point("annotations:chosen").unwrap();
                 words.read(grant, revision, &stop, &|done| {
                     let _ = tx.unbounded_send((done, pages));
                 });
