@@ -5,7 +5,7 @@ import { childResult, readerSchema, RESULT_PREFIX, writerSchema } from './contra
 import { DRAFT, PAYLOADS, STALE_RECORDS } from './payloads';
 import { childEnvironment, REPO_ROOT, type TSandbox } from './sandbox';
 import { isWorkScenario, type TScenario } from './scenarios';
-import { SAVED, WORK } from './work';
+import { READ, SAVED, WORK } from './work';
 
 /** An external tool, the native store's test binary or the frozen older Stable. Without one the frozen current Stable runs. */
 export type TAdapter = string | { readonly testBinary: string } | { readonly release: 'older' };
@@ -43,6 +43,7 @@ function run(
             draft: DRAFT,
             saved: SAVED,
             records: STALE_RECORDS,
+            read: READ,
             ...(crashScenario && isWorkScenario(crashScenario) ? { work: WORK[crashScenario] } : {}),
         });
     } else if (typeof adapter === 'string') {

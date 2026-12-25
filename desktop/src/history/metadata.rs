@@ -355,23 +355,22 @@ impl MetadataStore {
         self.recovered = (!parts.is_empty()).then_some(parts);
     }
 
-    /// The parts the crash drafts must keep: those that differ from the working bytes or the saved
-    /// file (`captureRecovery`); none before the first read.
+    /// The parts the crash drafts must keep: those the working bytes, which the drafts go over, do not
+    /// hold (`captureRecovery`); none before the first read. A part only the saved file lacks is in those
+    /// bytes, and a draft that repeats it could later replace a newer one.
     pub fn unsaved(&self) -> Recovered {
         if let Some(parts) = &self.recovered {
             return parts.clone();
         }
-        let differs =
-            |current: &dyn Fn(&Metadata) -> bool| current(&self.working) || current(&self.saved);
-        let current = &self.current;
+        let (current, working) = (&self.current, &self.working);
         Recovered {
-            labels: differs(&|other| other.labels != current.labels)
+            labels: (current.labels != working.labels)
                 .then(|| current.labels.clone())
                 .flatten(),
-            bookmarks: differs(&|other| other.bookmarks != current.bookmarks)
+            bookmarks: (current.bookmarks != working.bookmarks)
                 .then(|| current.bookmarks.clone())
                 .flatten(),
-            opening: differs(&|other| other.opening != current.opening)
+            opening: (current.opening != working.opening)
                 .then_some(current.opening)
                 .flatten(),
         }

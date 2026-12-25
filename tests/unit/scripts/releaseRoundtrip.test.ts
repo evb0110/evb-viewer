@@ -123,11 +123,13 @@ describe('private legacy recovery', () => {
                 'draft-comment-crash',
                 'draft-saved-crash',
                 'draft-metadata-crash',
+                'draft-metadata-removed-crash',
+                'draft-bookmarks-removed-crash',
                 'draft-page-change-crash',
                 'draft-decrypted-crash',
             ],
         });
-        expect(runs).toHaveLength(5);
+        expect(runs).toHaveLength(7);
         for (const run of runs) {
             expect(run).toMatchObject({ status: 'pass', reread: { documents: [{ dirty: true, work: { lostEditors: 0 } }] } });
         }

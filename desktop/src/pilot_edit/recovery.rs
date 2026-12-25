@@ -589,6 +589,7 @@ pub(super) fn encode(
     }
     let token = revision.to_string();
     // M18: the metadata parts the bytes lack, as `captureRecovery` keeps them; one-based opening page.
+    // A part nobody changed is absent, a removed one is there and empty.
     let unsaved = edits.history.metadata().unsaved();
     let mut metadata = Map::new();
     let generation = edits.generation;
