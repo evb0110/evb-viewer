@@ -1,0 +1,48 @@
+desktop/src/viewport/context_menu.rs
+  s_4754d30905c1c9::t_fb39f57ce66cfa 13,69,102,404-412,668-670,948
+  ai_agent 1057-1088
+desktop/src/viewport/controls.rs
+  s_4754d30905c1c9::t_fb39f57ce66cfa 2418
+packages/i18n-app/messages/pt.ts
+  s_4754d30905c1c9::t_fb39f57ce66cfa 1935-1938,1991
+packages/i18n-app/messages/ru.ts
+  s_4754d30905c1c9::t_fb39f57ce66cfa 1972-1975,2030
+packages/i18n-app/messages/fr.ts
+  s_4754d30905c1c9::t_fb39f57ce66cfa 1941-1944,1997
+desktop/src/selection/layer.rs
+  s_4754d30905c1c9::t_fb39f57ce66cfa 50-68,1244-1271
+desktop/src/viewport/results.rs
+  s_4754d30905c1c9::t_fb39f57ce66cfa 303-320,381-383,385-386,388-419,446,462-463,465,467-489,516-520
+packages/i18n-app/messages/de.ts
+  s_4754d30905c1c9::t_fb39f57ce66cfa 1949-1952,2004
+packages/i18n-app/messages/en.ts
+  s_4754d30905c1c9::t_fb39f57ce66cfa 1908-1911,1962
+packages/i18n-app/messages/it.ts
+  s_4754d30905c1c9::t_fb39f57ce66cfa 1934-1937,1988
+packages/i18n-app/messages/nl.ts
+  s_4754d30905c1c9::t_fb39f57ce66cfa 1935-1938,1990
+packages/i18n-app/messages/ptBr.ts
+  s_4754d30905c1c9::t_fb39f57ce66cfa 1933-1936,1988
+packages/i18n-app/messages/es.ts
+  s_4754d30905c1c9::t_fb39f57ce66cfa 1925-1928,1980
+desktop/src/viewport/find.rs
+  ai_agent 717
+  s_4754d30905c1c9::t_fb39f57ce66cfa 19,1227-1231,1234-1236,1269-1271,1404,1526-1583,1679,1757-1768,1780-1782,1793-1818,1836,1840-1842,1864,1898-1903,1906-1909,1922,1957
+  s_4754d30905c1c9::t_d22d2bdf274f1c 716,718-887
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "494b5a4d17adcae047fc7e5511c0265405007e66",
+  "prompts": {},
+  "sessions": {
+    "s_4754d30905c1c9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4073008f-bdba-4c75-9463-029326451205",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
