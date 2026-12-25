@@ -205,6 +205,21 @@ pub fn is_whiteboard_path(path: &Path) -> bool {
     parent_name == WHITEBOARD_DIRECTORY_NAME && matches_whiteboard_file_name(file_name)
 }
 
+/// Whether `path` is a whiteboard in the app's own folder under `root`, whatever links lead there.
+/// Only such a board saves on close without asking. A file elsewhere with a board's name is the reader's.
+pub fn is_managed(path: &Path, root: &Path) -> bool {
+    if !is_whiteboard_path(path) {
+        return false;
+    }
+    let folder = match fs::canonicalize(path) {
+        Ok(file) => file.parent().map(Path::to_owned),
+        // The file is gone: its folder still tells whose board it was.
+        Err(_) => path.parent().and_then(|folder| folder.canonicalize().ok()),
+    };
+    let own = root.join(WHITEBOARD_DIRECTORY_NAME).canonicalize().ok();
+    own.is_some() && folder == own
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,6 +286,29 @@ mod tests {
         assert!(!is_whiteboard_path(&copy));
         let renamed = dir.path().join(WHITEBOARD_DIRECTORY_NAME).join("notes.pdf");
         assert!(!is_whiteboard_path(&renamed));
+    }
+
+    #[test]
+    fn only_a_board_in_the_apps_own_folder_is_managed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (profile, outside) = (dir.path().join("profile"), dir.path().join("outside"));
+        let board = create_whiteboard_file_at(&profile, 1_797_856_200).unwrap();
+        let lookalike = create_whiteboard_file_at(&outside, 1_797_856_200).unwrap();
+        assert!(is_managed(&board, &profile));
+        assert!(is_whiteboard_path(&lookalike) && !is_managed(&lookalike, &profile));
+        #[cfg(unix)]
+        {
+            // The same folder under another name, and a foreign file under a board's name.
+            let alias = dir.path().join("alias");
+            std::os::unix::fs::symlink(&profile, &alias).unwrap();
+            let name = board.file_name().unwrap();
+            let folder = alias.join(WHITEBOARD_DIRECTORY_NAME);
+            assert!(is_managed(&folder.join(name), &profile));
+            assert!(is_managed(&board, &alias));
+            fs::remove_file(&board).unwrap();
+            std::os::unix::fs::symlink(&lookalike, &board).unwrap();
+            assert!(!is_managed(&board, &profile));
+        }
     }
 
     #[cfg(unix)]
