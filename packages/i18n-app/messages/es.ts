@@ -2320,6 +2320,8 @@ export default {
         feedUnavailable: 'La versión {version} no tiene un canal de actualización. Descargue esta versión manualmente.',
         downloadFailed: 'La descarga de la actualización ha fallado. Intente descargarla de nuevo.',
         installFailed: 'No se pudo instalar la actualización. Descargue la versión manualmente.',
+        installNotConfirmed:
+            'Después de solicitar la actualización, se inició una versión distinta. La instalación no se ha confirmado. Intente actualizar de nuevo o descargue la versión manualmente.',
         installPermissionDenied:
             'No tiene permiso para actualizar esta aplicación. Pida al administrador que instale la actualización o use una copia en su carpeta Aplicaciones.',
         installPreparationFailed: 'No se pudo preparar la actualización para su instalación. Inténtelo de nuevo más tarde.',
