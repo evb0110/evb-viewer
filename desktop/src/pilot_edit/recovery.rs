@@ -773,11 +773,13 @@ fn rect(value: Option<&Value>) -> Option<Rect> {
         .filter(Rect::valid)
 }
 
-fn on_page(value: Option<&Value>) -> bool {
-    let inside = |n: f64| (-1e-9..=1.0 + 1e-9).contains(&n);
-    let point = |p: &Value| {
-        finite(p.get("x")).is_some_and(inside) && finite(p.get("y")).is_some_and(inside)
-    };
+fn inside(n: f64) -> bool {
+    (-1e-9..=1.0 + 1e-9).contains(&n)
+}
+
+fn points_fit(value: Option<&Value>, fits: fn(f64) -> bool) -> bool {
+    let point =
+        |p: &Value| finite(p.get("x")).is_some_and(fits) && finite(p.get("y")).is_some_and(fits);
     value.is_none_or(|v| {
         v.as_array().is_some_and(|items| {
             items.iter().all(|item| match item {
@@ -868,24 +870,30 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
             let bounds: Option<Rect> = fields
                 .get("rect")
                 .and_then(|r| serde_json::from_value(r.clone()).ok());
+            // A shape of the file can reach past the page. The app draws its own on it.
+            let fits = if entity.identity.pdf_ref.is_some() {
+                f64::is_finite
+            } else {
+                inside
+            };
             matches!(
                 text("tool"),
                 Some("draw" | "rectangle" | "circle" | "line" | "arrow")
             ) && bounds.is_some_and(|r| {
                 r.width >= 0.
                     && r.height >= 0.
-                    && r.left >= -1e-9
-                    && r.top >= -1e-9
-                    && r.left + r.width <= 1.0 + 1e-9
-                    && r.top + r.height <= 1.0 + 1e-9
-            }) && rgb(fields.get("strokeColor")).is_some()
-                && finite(fields.get("strokeWidth")).is_some_and(|n| n > 0.)
+                    && [r.left, r.top, r.left + r.width, r.top + r.height]
+                        .into_iter()
+                        .all(fits)
+            }) && (text("strokeColor") == Some("transparent")
+                || rgb(fields.get("strokeColor")).is_some())
+                && finite(fields.get("strokeWidth")).is_some_and(|n| n >= 0.)
                 && fields
                     .get("fill")
                     .is_some_and(|v| v.is_null() || v == "transparent" || rgb(Some(v)).is_some())
                 && finite(fields.get("opacity")).is_some_and(|n| (0.0..=1.0).contains(&n))
-                && on_page(fields.get("points"))
-                && on_page(fields.get("strokes"))
+                && points_fit(fields.get("points"), fits)
+                && points_fit(fields.get("strokes"), fits)
                 && ["pdfSubtype", "lineStartStyle", "lineEndStyle"]
                     .iter()
                     .all(|key| fields.get(*key).is_none_or(Value::is_string))

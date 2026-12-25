@@ -21,6 +21,8 @@ const OPENED_PAGES: &str = "evbOpenedPages";
 const OPENED_MARKS: &str = "evbOpenedMarks";
 /// The `witness::Look::lasting` of the destination, from the look that made it the baseline.
 const BASELINE_APPROVAL: &str = "evbBaselineApproval";
+/// The reader gave up the unsaved work in this revision, but an interrupted Save still needs the record.
+const DISCARDED: &str = "evbDiscarded";
 
 #[derive(Clone, Copy)]
 pub enum PreparedOpen {
@@ -228,6 +230,26 @@ impl Manifest {
             || self.current.as_ref().is_some_and(|current| {
                 !witness::same(current.witness.as_deref(), self.baseline.as_deref())
             })
+    }
+
+    /// The same record without the work the reader discarded.
+    pub(super) fn discarding(&self) -> Self {
+        let mut next = Self {
+            drafts: None,
+            ..self.clone()
+        };
+        next.extra.insert(DISCARDED.into(), self.revision_mark());
+        next
+    }
+
+    /// Whether everything unsaved here was discarded. Only an interrupted Save keeps the directory then.
+    /// Later work, also of a version that does not know the mark, has other bytes or drafts.
+    pub fn is_discarded(&self) -> bool {
+        self.drafts.is_none() && self.extra.get(DISCARDED) == Some(&self.revision_mark())
+    }
+
+    fn revision_mark(&self) -> Value {
+        self.current.as_ref().map_or(1, |current| current.id).into()
     }
 
     fn is_unchanged_baseline_copy(&self, revision: &Revision) -> bool {

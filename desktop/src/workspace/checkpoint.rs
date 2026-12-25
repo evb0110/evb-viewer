@@ -551,6 +551,11 @@ impl Checkpoints {
                 match DocumentDirectory::open(&self.store, &id) {
                     Ok(mut document) => {
                         kept_originals.extend(document.take_kept_originals());
+                        // The reader discarded this work: the record goes as soon as that Save is settled.
+                        if !waits && document.snapshot().is_discarded() {
+                            kept_originals.extend(document.remove().unwrap_or_default());
+                            continue;
+                        }
                         let state = document.state();
                         if !waits && !state.damaged && !state.dirty {
                             let _ = document.clean_up();

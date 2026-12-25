@@ -305,20 +305,24 @@ pub fn displaced_path(destination: &Path) -> PathBuf {
 
 /// `buildOutputFileNameWithSuffix`: `stem<suffix>.ext` within the file-name byte limit.
 pub(crate) fn name_with_suffix(file_name: &str, suffix: &str) -> io::Result<String> {
+    name_within(MAX_PATH_COMPONENT_BYTES, file_name, suffix)
+}
+
+fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String> {
     let extension = match file_name.rfind('.') {
         Some(dot) if dot > 0 && file_name != ".." => &file_name[dot..],
         _ => "",
     };
     let stem = &file_name[..file_name.len() - extension.len()];
     let tail = format!("{suffix}{extension}");
-    if tail.len() > MAX_PATH_COMPONENT_BYTES {
+    if tail.len() > limit {
         return Err(fsio::invalid(
             "output filename suffix exceeds the file name limit",
         ));
     }
     let mut kept = String::new();
     for character in stem.chars() {
-        if kept.len() + character.len_utf8() > MAX_PATH_COMPONENT_BYTES - tail.len() {
+        if kept.len() + character.len_utf8() > limit - tail.len() {
             break;
         }
         kept.push(character);
@@ -327,17 +331,25 @@ pub(crate) fn name_with_suffix(file_name: &str, suffix: &str) -> io::Result<Stri
 }
 
 /// `keepOriginalBeside`: moves `source` to "<stem> (original)<ext>", then "(original 2)" and on, never over
-/// another file. A taken name that already is this file (a move a crash cut short) is used.
+/// another file. A taken name that already is this file (a move a crash cut short) is used. Where the volume
+/// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes.
 pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let mut limit = MAX_PATH_COMPONENT_BYTES;
     for copy in 1u32.. {
         let suffix = if copy == 1 {
             " (original)".to_string()
         } else {
             format!(" (original {copy})")
         };
-        let kept = target.with_file_name(name_with_suffix(&name, &suffix)?);
-        let taken = fsio::entry(&kept).is_ok();
+        let mut kept = target.with_file_name(name_within(limit, &name, &suffix)?);
+        let mut found = fsio::entry(&kept);
+        if limit > name.len() && found.as_ref().is_err_and(fsio::is_name_refused) {
+            limit = name.len();
+            kept = target.with_file_name(name_within(limit, &name, &suffix)?);
+            found = fsio::entry(&kept);
+        }
+        let taken = found.is_ok();
         if !taken || fsio::same_file(&kept, source) {
             if taken {
                 fsio::remove(source)?;

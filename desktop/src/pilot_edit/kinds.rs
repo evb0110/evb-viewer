@@ -410,16 +410,67 @@ fn markup(entity: &Entity) -> Result<Value, Error> {
     }))
 }
 
+/// How far past the page edge still is rounding.
+const MISS: f64 = 1e-6;
+
+/// A coordinate that rounding alone took past the page edge, back on the page. A handle stops within
+/// `Rect::valid`'s tolerance and a move adds up; the writer has no tolerance.
+fn at_edge(n: f64) -> f64 {
+    if (-MISS..=1. + MISS).contains(&n) {
+        n.clamp(0., 1.)
+    } else {
+        n
+    }
+}
+
+fn points_at_edge(value: &Value) -> Value {
+    match value {
+        Value::Object(point) => point
+            .iter()
+            .map(|(key, value)| (key.clone(), points_at_edge(value)))
+            .collect(),
+        Value::Array(items) => items.iter().map(points_at_edge).collect(),
+        other => match other.as_f64() {
+            Some(n) if at_edge(n) != n => at_edge(n).into(),
+            _ => other.clone(),
+        },
+    }
+}
+
+/// The rectangle with its start and its end on the page.
+fn rect_at_edge(rect: Rect) -> Rect {
+    let along = |start: f64, size: f64| {
+        let from = at_edge(start);
+        // A little short of the edge, as the writer's parser can miss a number by its last digit.
+        let size = if (1. - 1e-12..=1. + MISS).contains(&(start + size)) {
+            (1. - from - 4. * f64::EPSILON).max(0.)
+        } else {
+            size
+        };
+        (from, size)
+    };
+    let (left, width) = along(rect.left, rect.width);
+    let (top, height) = along(rect.top, rect.height);
+    Rect {
+        left,
+        top,
+        width,
+        height,
+    }
+}
+
 /// The legacy shape record the shape writer reads (`toLegacyShapeAnnotation`).
 fn shape(entity: &Entity) -> Result<Value, Error> {
     let rect = rect_of(entity.fields.get("rect"))
+        .map(rect_at_edge)
         .ok_or_else(|| Error::new("shape", "A shape has no rectangle"))?;
     let tool = entity
         .fields
         .get("tool")
         .and_then(Value::as_str)
         .unwrap_or("rectangle");
-    let points = entity.fields.get("points").and_then(Value::as_array);
+    let points = entity.fields.get("points").map(points_at_edge);
+    let points = points.as_ref().and_then(Value::as_array);
     let (created, modified) = timestamps(entity);
     let pdf_subtype = entity.fields.get("pdfSubtype").and_then(Value::as_str);
     let shape_type = match (tool, pdf_subtype) {
@@ -463,7 +514,7 @@ fn shape(entity: &Entity) -> Result<Value, Error> {
         record["points"] = Value::Array(points.clone());
     }
     if let Some(strokes) = entity.fields.get("strokes").filter(|v| v.is_array()) {
-        record["strokes"] = strokes.clone();
+        record["strokes"] = points_at_edge(strokes);
     }
     Ok(record)
 }
@@ -1282,7 +1333,10 @@ mod tests {
                         .unwrap()
                         .resize(handle, delta, false);
                     let mut pulled = entity.clone();
-                    pulled.fields.extend(resized(&entity, to).unwrap());
+                    // Nothing changes for one that is in that corner already.
+                    pulled
+                        .fields
+                        .extend(resized(&entity, to).unwrap_or_default());
                     check(&pulled);
                 }
                 for delta in [(2., 2.), (-2., -2.)] {
