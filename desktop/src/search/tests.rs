@@ -414,14 +414,33 @@ fn ocr_lines_and_djvu_zones_join_as_electron_does() {
 }
 
 #[test]
-fn pdf_batch_schedule_preserves_early_provisional_and_ramps() {
-    assert_eq!(super::pdf_batch_size(0, true), 8);
-    assert_eq!(super::pdf_batch_size(1, true), 256);
-    assert_eq!(super::pdf_batch_size(2, true), 256);
-    assert_eq!(super::pdf_batch_size(3, true), 512);
-    assert_eq!(super::pdf_batch_size(4, true), 1024);
-    assert_eq!(super::pdf_batch_size(1, false), 1024);
-    assert_eq!(super::pdf_batch_size(2, false), 1024);
+fn pdf_batches_show_early_matches_and_share_the_rest_evenly() {
+    // The pages read one after another by the busiest engines, of four.
+    let longest = |pages: u32, following: bool| {
+        let (mut wave, mut next, mut path) = (0, 1, 0);
+        while next <= pages {
+            let size = super::pdf_batch_size(wave, following, pages - next + 1, 4);
+            path += size.min(pages - next + 1);
+            next += size * if wave == 0 { 1 } else { 4 };
+            wave += 1;
+        }
+        path
+    };
+    for (pages, expected) in [
+        (5, 5),
+        (14, 14),
+        (100, 31),
+        (300, 88),
+        (1000, 256),
+        (2000, 506),
+    ] {
+        assert_eq!(longest(pages, true), expected, "{pages} pages");
+    }
+    // Nobody waits for matches: no short waves, so fewer engines start.
+    assert_eq!(super::pdf_batch_size(1, false, 1992, 4), 498);
+    assert_eq!(super::pdf_batch_size(1, true, 1992, 4), 64);
+    assert_eq!(super::pdf_batch_size(2, true, 1736, 4), 256);
+    assert_eq!(super::pdf_batch_size(3, true, 100_000, 4), 1024);
 }
 
 #[test]
