@@ -361,7 +361,7 @@ fn snapshot(
     use std::fmt::Write as _;
     let lock = if config.dir.try_exists()? {
         let lock = open_log_lock(config)?;
-        lock.try_lock().map_err(io::Error::other)?;
+        lock.0.try_lock().map_err(io::Error::other)?;
         Some(lock)
     } else {
         None
@@ -879,13 +879,24 @@ fn run_writer(config: Config, rx: mpsc::Receiver<Command>, dropped: Arc<AtomicUs
     flush_buffer(&mut buffer, &mut last_prune);
 }
 
-fn open_log_lock(config: &Config) -> io::Result<fs::File> {
+/// The lock file of the log. What locked it is free as soon as this goes.
+struct LogLock(fs::File);
+
+impl Drop for LogLock {
+    fn drop(&mut self) {
+        // A fork in another thread can keep the file open until exec.
+        let _ = self.0.unlock();
+    }
+}
+
+fn open_log_lock(config: &Config) -> io::Result<LogLock> {
     fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .open(config.lock_path())
+        .map(LogLock)
 }
 
 fn write_payload(config: &Config, payload: &str, last_prune: &mut Option<Instant>) {
@@ -897,7 +908,7 @@ fn write_payload(config: &Config, payload: &str, last_prune: &mut Option<Instant
     }
     let lock_file = open_log_lock(config).ok();
     if let Some(lock) = &lock_file {
-        let _ = lock.lock();
+        let _ = lock.0.lock();
     }
 
     let log_path = config.log_path();
@@ -1026,6 +1037,19 @@ fn install_log_bridge() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A child that another thread forks shares the open files until its exec, and with them the lock.
+    #[cfg(unix)]
+    #[test]
+    fn the_log_can_be_exported_while_a_forked_child_shares_the_lock_of_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::default_in(dir.path().to_owned());
+        let lock = open_log_lock(&config).unwrap();
+        lock.0.lock().unwrap();
+        let _child = lock.0.try_clone().unwrap();
+        drop(lock);
+        snapshot(&config, dir.path(), None, "", None, 100).unwrap();
+    }
 
     #[test]
     fn redacts_url_query_fragment_credentials_and_secrets_while_keeping_paths() {
