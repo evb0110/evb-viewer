@@ -5,6 +5,9 @@ pub(crate) mod ahead;
 #[cfg(target_os = "macos")]
 mod dock;
 pub mod grant;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod graphics;
 mod instance;
 pub(crate) mod shutdown;
 pub(crate) mod startup;
@@ -46,6 +49,9 @@ pub(super) fn record_panic() {
     if let Some(marker) = PANIC_MARKER.get() {
         let _ = std::fs::File::create_new(marker);
     }
+    // Our own fault, not the graphics driver's.
+    #[cfg(windows)]
+    graphics::settled();
 }
 
 pub(crate) fn take_panic(profile: &Path) -> bool {
@@ -615,6 +621,7 @@ pub fn run(
         .as_deref()
         .map(crate::stable_import::run_sync_default);
     let settings = Settings::load(profile.as_deref());
+    crate::ledger::resources::set_start_mode(settings.active.performance_mode);
     let failure = |error| startup::Failure(error, settings.active.strings.clone());
     let recent = crate::workspace::recent::Recent::load(
         profile.as_deref(),
@@ -635,6 +642,8 @@ pub fn run(
     };
     #[cfg(target_os = "macos")]
     match_stable_font_smoothing();
+    #[cfg(windows)]
+    let driver_failed = graphics::prepare(profile.as_deref());
     let app = gpui_platform::application().with_assets(crate::ui::Assets);
     let mut reopen = tx.clone();
     app.on_open_urls(move |urls| {
@@ -739,6 +748,8 @@ pub fn run(
                 panic!("panic-after-start");
             }
             cx.update(|cx| {
+                #[cfg(windows)]
+                graphics::watch(driver_failed, cx);
                 cx.global_mut::<Workspace>().presenting = false;
                 pump(cx);
             });

@@ -956,6 +956,10 @@ impl SharedDocument {
             if save_as && !matches!(saved, crate::pilot_edit::Saved::Unadopted) {
                 session::opened_file(&self.destination, cx);
             }
+            if !matches!(saved, crate::pilot_edit::Saved::Unadopted) {
+                // The file it wrote has no protection to lose.
+                self.protected = false;
+            }
         }
         if changed_bytes {
             self.advance_generation();
@@ -966,16 +970,16 @@ impl SharedDocument {
             self.refresh_previews(cx);
         }
         // ED-24: persist kept-original notices and surface them until dismissed.
-        for (original, kept) in kept_originals {
+        for notice in kept_originals {
             if let Some(profile) = session::profile(cx)
-                && let Err(error) = crate::store::kept_notices::remember(&profile, &original, &kept)
+                && let Err(error) = crate::store::kept_notices::remember(&profile, &notice)
             {
                 stderr_line!(
                     "evb-viewer-next: could not persist kept-original notice for {}: {error}",
-                    original.display()
+                    notice.original.display()
                 );
             }
-            session::add_kept_notice(original, kept, cx);
+            session::add_kept_notice(notice, cx);
         }
         cx.notify();
         result

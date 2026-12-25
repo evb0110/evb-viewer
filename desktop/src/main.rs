@@ -208,10 +208,7 @@ fn main() {
         pause: std::time::Duration::ZERO,
         edits: None,
         // Lanes that cannot pass arguments (the pilot) set the tier this way.
-        memory: std::env::var("EVB_MEMORY_MIB")
-            .ok()
-            .and_then(|mib| mib.parse::<u64>().ok())
-            .map(|mib| mib << 20),
+        memory: ledger::resources::memory_override(),
     };
     let mut window_size = None;
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -301,6 +298,7 @@ fn main() {
         default_hook(info);
         std::process::exit(70);
     }));
+    tiles::return_freed_buffers();
     let log = options.log.clone();
     if let Err(failure) = application::run(options, window_size, paths, reader_teardown) {
         failure.report(log.as_deref());

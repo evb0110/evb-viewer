@@ -51,6 +51,7 @@ pub(crate) mod pilot;
 mod thumbnails;
 mod unit;
 mod wheel;
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::{self, grant::Grant},
     djvu,
@@ -1084,6 +1085,7 @@ impl Viewer {
         if !visible {
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
+            self.scan.clear_caches();
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
@@ -2775,8 +2777,13 @@ impl Viewer {
             // Match Stable (`usePageShortcuts.ts`): when a toolbar button has
             // keyboard focus from Tab (or Escape returning to the trigger),
             // PageDown/PageUp/Home/End still turn pages while Space and Enter
-            // press the focused button.
+            // press the focused button. So do the keys a bookmark or search
+            // list leaves alone after a click in it.
             let modifiers = event.keystroke.modifiers;
+            let in_list = self.tab.sidebar.as_ref().is_some_and(|sidebar| {
+                sidebar.focuses.outline.is_focused(window)
+                    || sidebar.focuses.list.is_focused(window)
+            });
             if self.document.is_some()
                 && !self.editor.composing()
                 && !self.controls.entering_page()
@@ -2788,7 +2795,7 @@ impl Viewer {
                 && !self.is_task_manager_page()
                 && !modifiers.modified()
                 && !event.prefer_character_input
-                && self.controls.toolbar_focus.contains_focused(window, cx)
+                && (in_list || self.controls.toolbar_focus.contains_focused(window, cx))
             {
                 let key = event.keystroke.key.as_str();
                 match key {
@@ -4970,8 +4977,7 @@ impl Render for Viewer {
         let hint = hint_text.map(|hint_text| {
             div()
                 .id("zoom-area-hint")
-                .role(Role::Status)
-                .aria_label(hint_text.clone())
+                .message(Voice::Status, hint_text.clone())
                 .absolute()
                 .top(px(8.0))
                 .left_0()
