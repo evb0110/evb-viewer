@@ -6,13 +6,15 @@ use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 #[derive(Clone)]
 pub struct Grant {
     pub path: PathBuf,
     handle: Arc<File>,
+    /// The same open file for reading. All who read it share one cursor, so they take turns.
+    bytes: Arc<Mutex<File>>,
     source: witness::Stat,
     seen: Version,
 }
@@ -61,9 +63,11 @@ impl Grant {
         let handle = Arc::new(File::open(&path).map_err(acquire_error)?);
         let source = witness::stat(&handle)?;
         let seen = Version::of(&handle, &source);
+        let bytes = Arc::new(Mutex::new(handle.try_clone()?));
         Ok(Self {
             path,
             handle,
+            bytes,
             source,
             seen,
         })
@@ -71,6 +75,16 @@ impl Grant {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.source.size == 0
+    }
+
+    /// The granted file, whatever is at its path now.
+    pub(crate) fn bytes(&self) -> Arc<Mutex<File>> {
+        self.bytes.clone()
+    }
+
+    /// The granted file as the first look found it.
+    pub(crate) fn seen(&self) -> &Version {
+        &self.seen
     }
 
     pub(crate) fn fact(&self) -> String {

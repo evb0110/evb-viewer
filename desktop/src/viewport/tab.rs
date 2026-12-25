@@ -1325,7 +1325,11 @@ impl Viewer {
                     let edits = document.edits.clone();
                     let revision = document.revision.to_string();
                     let path = grant.path.clone();
-                    let shared = cx.new(|cx| SharedDocument::new(path, revision, edits, cx));
+                    let shared = cx.new(|cx| {
+                        let mut shared = SharedDocument::new(path, revision, edits, cx);
+                        shared.made_for(&grant);
+                        shared
+                    });
                     session::register(&shared, cx);
                     shared
                 });
@@ -1345,11 +1349,12 @@ impl Viewer {
             // A recovered, transferred or linked view continues an existing tab.
             // Only an explicit open should repopulate a cleared Recent list.
             if explicit
-                && let Some(path) = self
-                    .shared()
-                    .and_then(|shared| shared.read(cx).saved_path())
+                && let Some(shared) = self.shared().map(|shared| shared.read(cx))
+                && let Some(path) = shared.saved_path()
             {
-                if let Some(view) = session::reading_view(path, cx)
+                // The version `remember` names when this view closes.
+                let version = shared.version().map_or_else(|| grant.fact(), str::to_owned);
+                if let Some(view) = session::reading_view(path, &version, cx)
                     && view.fits(self.pages().len())
                 {
                     self.tab.pending_view = Some(ViewState::from_reading(view));
@@ -5178,6 +5183,54 @@ pub(super) mod tests {
         (dir, path, viewer, cx)
     }
 
+    fn left_at(path: &Path, cx: &gpui::App) -> Option<ReadingView> {
+        let now = crate::store::witness::path_fact(path).ok()??;
+        session::reading_view(path, &now, cx)
+    }
+
+    /// What a view needs to know of its file, the worker that opened it has seen. A path that stopped
+    /// answering, or leads to another file by then, must neither hold up the window nor change the answer.
+    #[gpui::test]
+    fn a_view_attaches_without_asking_the_path_again(cx: &mut gpui::TestAppContext) {
+        let (dir, path, first, cx) = open_remembering("attach-without-disk", cx);
+        cx.update(|_, cx| {
+            first.update(cx, |v, cx| {
+                v.view_mode = ViewMode::FacingFirstSingle;
+                v.remember(cx);
+            })
+        });
+        cx.run_until_parked();
+        let readers = cx.update(|_, cx| cx.global::<session::Session>().readers.clone());
+        let opened = Opened::open(path.clone(), None, readers, None).unwrap();
+        let fact = opened.grant().fact();
+        cx.update(|_, cx| first.update(cx, |v, cx| v.close(cx)));
+        cx.run_until_parked();
+        fs::remove_file(&path).unwrap();
+
+        let (second, cx) = cx.add_window_view(|window, cx| {
+            Viewer::tab(
+                test_options(),
+                TabSeed {
+                    tab_id: Some("vm-2".into()),
+                    initial: Some(Ok(opened)),
+                    ..TabSeed::default()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let view = second.read(cx);
+            assert_eq!(view.view_mode, ViewMode::FacingFirstSingle);
+            let shared = view.shared().unwrap().read(cx);
+            assert_eq!(shared.version(), Some(fact.as_str()));
+            assert!(shared.edits.as_ref().unwrap().seen_at_open(&fact).is_some());
+        });
+        drop(second);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// A01.03: another program put a different PDF at the path while the view still shows the old one.
     #[gpui::test]
     fn a_position_in_a_replaced_file_is_not_remembered_for_the_new_one(
@@ -5194,24 +5247,18 @@ pub(super) mod tests {
             cx.run_until_parked();
         };
         remember(ViewMode::FacingFirstSingle, cx);
-        assert!(
-            cx.update(|_, cx| session::reading_view(&path, cx))
-                .is_some()
-        );
+        assert!(cx.update(|_, cx| left_at(&path, cx)).is_some());
         let shown = fs::read(&path).unwrap();
         let time = fs::metadata(&path).unwrap().modified().unwrap();
         fs::write(&path, b"%PDF-1.4\n% another document\n%%EOF\n").unwrap();
         remember(ViewMode::Single, cx);
-        assert!(
-            cx.update(|_, cx| session::reading_view(&path, cx))
-                .is_none()
-        );
+        assert!(cx.update(|_, cx| left_at(&path, cx)).is_none());
         // Nor did it displace the position in the file the reader did read.
         fs::write(&path, shown).unwrap();
         let file = fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(time).unwrap();
         drop(file);
-        let kept = cx.update(|_, cx| session::reading_view(&path, cx)).unwrap();
+        let kept = cx.update(|_, cx| left_at(&path, cx)).unwrap();
         assert_eq!(kept.view_mode, "facing-first-single");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -5230,9 +5277,7 @@ pub(super) mod tests {
                 })
             });
             cx.run_until_parked();
-            cx.update(|_, cx| session::reading_view(&path, cx))
-                .unwrap()
-                .view_mode
+            cx.update(|_, cx| left_at(&path, cx)).unwrap().view_mode
         };
         assert_eq!(
             remember(ViewMode::FacingFirstSingle, cx),
@@ -5283,7 +5328,7 @@ pub(super) mod tests {
             ViewMode::FacingFirstSingle
         );
 
-        let remembered = cx.update(|_, cx| session::reading_view(&path, cx));
+        let remembered = cx.update(|_, cx| left_at(&path, cx));
         let remembered = remembered.expect("recent reading view persisted");
         assert_eq!(remembered.view_mode, "facing-first-single");
         assert_eq!(

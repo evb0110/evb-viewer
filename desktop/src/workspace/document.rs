@@ -505,19 +505,27 @@ impl SharedDocument {
     /// A view that attaches late can still hold the file a Save As left behind, or one another program
     /// wrote since. The first view brings the file the document was made for.
     pub fn adopt_grant(&mut self, grant: &Grant) {
+        if self.grant.is_some() {
+            return;
+        }
         let is_ours = match self.standing(grant) {
             Standing::Same => true,
             Standing::Unproven => self.generation == 0,
             Standing::Other => false,
         };
-        if self.grant.is_none() && is_ours {
-            self.adopt_proved(grant.clone());
-            if let Some(on_disk) = &mut self.scan.on_disk {
-                on_disk
-                    .file
-                    .version
-                    .get_or_insert_with(|| grant.version().to_owned());
-            }
+        if is_ours {
+            self.made_for(grant);
+        }
+    }
+
+    /// This document is the file of `grant`: a view has just opened it, and no other document has it.
+    pub fn made_for(&mut self, grant: &Grant) {
+        self.adopt_proved(grant.clone());
+        if let Some(on_disk) = &mut self.scan.on_disk {
+            on_disk
+                .file
+                .version
+                .get_or_insert_with(|| grant.version().to_owned());
         }
     }
 

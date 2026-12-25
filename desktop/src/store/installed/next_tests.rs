@@ -689,7 +689,7 @@ fn every_recent_file_moves_with_the_place_it_was_left_at() {
     assert!(found.is_sorted_by_key(|entry| std::cmp::Reverse(entry.timestamp())));
     for page in [1, 12] {
         let file = pair.profile.join("Whiteboards").join(format!("{page}.pdf"));
-        assert_eq!(Recent::view(found, &file), Some(place(page)));
+        assert_eq!(Recent::view_now(found, &file), Some(place(page)));
     }
 }
 

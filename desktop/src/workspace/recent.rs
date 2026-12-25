@@ -601,15 +601,16 @@ impl Recent {
         self.save().map(|()| true)
     }
 
-    /// The view a reader left `path` at, when its bytes are the ones it was left on.
-    pub fn view(entries: &[Entry], path: &Path) -> Option<ReadingView> {
+    /// The view a reader left `path` at, when it was left on this `witness` of it. Reads nothing from the
+    /// disk: the caller knows which version it opened.
+    pub fn view(entries: &[Entry], path: &Path, witness: &str) -> Option<ReadingView> {
         let original = path.to_string_lossy();
         let stored = entries
             .iter()
             .find(|entry| entry.original_path == original)?
             .reading_view
             .as_ref()?;
-        let (size, modified) = version(path)?;
+        let (size, modified) = version_of(witness)?;
         let read = stored.source_modified_at_ms;
         // The predecessor cuts the time of a DjVu to whole milliseconds.
         let cut = crate::djvu::is_djvu(path) && read == modified.trunc();
@@ -620,8 +621,7 @@ impl Recent {
         // may change when its drive is attached again, so that alone says nothing.
         let id = |fact: &str| witness::file_id(fact).map(|(_, id)| id);
         if let Some(left) = &stored.source_witness
-            && let Ok(Some(now)) = witness::path_fact(path)
-            && id(left) != id(&now)
+            && id(left) != id(witness)
         {
             return None;
         }
@@ -629,6 +629,12 @@ impl Recent {
             anchor: stored.beside_page.or(stored.view.anchor),
             ..stored.view.clone()
         })
+    }
+
+    /// `view` of the file that is at `path` now.
+    #[cfg(test)]
+    pub fn view_now(entries: &[Entry], path: &Path) -> Option<ReadingView> {
+        Self::view(entries, path, &witness::path_fact(path).ok()??)
     }
 
     pub fn clear(&mut self) -> io::Result<()> {
@@ -841,12 +847,12 @@ pub(super) mod tests {
         assert_eq!(version(&file), version_of(&opened));
 
         // The earlier position is not the new file's, before the old view closes and after.
-        assert!(Recent::view(recent.entries(), &file).is_none());
+        assert!(Recent::view_now(recent.entries(), &file).is_none());
         recent.remember(&file, &opened, view(9)).unwrap();
-        assert!(Recent::view(recent.entries(), &file).is_none());
+        assert!(Recent::view_now(recent.entries(), &file).is_none());
         let reloaded = Recent::load(Some(dir.path()), true).unwrap();
         assert_eq!(reloaded.entries().len(), 1);
-        assert!(Recent::view(reloaded.entries(), &file).is_none());
+        assert!(Recent::view_now(reloaded.entries(), &file).is_none());
 
         // A reader of the new file is remembered, and the old view closing late takes nothing away.
         assert!(recent.remember(&file, &left(&file), view(5)).unwrap());
@@ -854,7 +860,9 @@ pub(super) mod tests {
         let reloaded = Recent::load(Some(dir.path()), true).unwrap();
         for recent in [&recent, &reloaded] {
             assert_eq!(
-                Recent::view(recent.entries(), &file).unwrap().current_page,
+                Recent::view_now(recent.entries(), &file)
+                    .unwrap()
+                    .current_page,
                 5
             );
         }
@@ -882,7 +890,7 @@ pub(super) mod tests {
             let stored = recent.entries[0].reading_view.as_mut().unwrap();
             stored.source_witness = Some(format!("{head}:{device}:{id}"));
             assert_eq!(
-                Recent::view(recent.entries(), &file).is_some(),
+                Recent::view_now(recent.entries(), &file).is_some(),
                 kept,
                 "{device}:{id}"
             );
@@ -915,7 +923,9 @@ pub(super) mod tests {
         fs::write(&list, stored.to_string()).unwrap();
         let mut recent = Recent::load(Some(dir.path()), true).unwrap();
         assert_eq!(
-            Recent::view(recent.entries(), &file).unwrap().current_page,
+            Recent::view_now(recent.entries(), &file)
+                .unwrap()
+                .current_page,
             3
         );
         // Told of another file there, it is dropped, as it may be about either.
@@ -925,7 +935,7 @@ pub(super) mod tests {
                 .remember(&file, &format!("{rest}:1"), view(9))
                 .unwrap()
         );
-        assert!(Recent::view(recent.entries(), &file).is_none());
+        assert!(Recent::view_now(recent.entries(), &file).is_none());
     }
 
     #[test]
@@ -964,7 +974,7 @@ pub(super) mod tests {
         assert_eq!(entries.entries().len(), 1);
         assert_eq!(entries.entries()[0].original_path, second.to_string_lossy());
         assert_eq!(
-            Recent::view(entries.entries(), &second)
+            Recent::view_now(entries.entries(), &second)
                 .unwrap()
                 .current_page,
             7
@@ -1121,7 +1131,7 @@ pub(super) mod tests {
                 .unwrap()
         );
         assert_eq!(
-            Recent::view(recent.entries(), &files[0])
+            Recent::view_now(recent.entries(), &files[0])
                 .unwrap()
                 .current_page,
             3
@@ -1140,7 +1150,7 @@ pub(super) mod tests {
         let reloaded = Recent::load(Some(&dir), true).unwrap();
         assert_eq!(reloaded.entries()[0].file_name, "book 5.pdf");
         assert_eq!(
-            Recent::view(reloaded.entries(), &files[5])
+            Recent::view_now(reloaded.entries(), &files[5])
                 .unwrap()
                 .current_page,
             17
@@ -1153,12 +1163,12 @@ pub(super) mod tests {
             overflow.opened(&path).unwrap();
         }
         assert_eq!(overflow.entries().len(), RETAIN_LIMIT);
-        assert!(Recent::view(overflow.entries(), &files[0]).is_none());
+        assert!(Recent::view_now(overflow.entries(), &files[0]).is_none());
         let reloaded = overflow;
         assert_eq!(reloaded.data["other"]["kept"], true);
         // Other bytes: the position no longer applies.
         fs::write(&files[5], "changed bytes, longer").unwrap();
-        assert!(Recent::view(reloaded.entries(), &files[5]).is_none());
+        assert!(Recent::view_now(reloaded.entries(), &files[5]).is_none());
         let mut cleared = reloaded;
         cleared.clear().unwrap();
         assert!(Recent::load(Some(&dir), true).unwrap().entries().is_empty());
@@ -1399,7 +1409,7 @@ pub(super) mod tests {
                         back = Recent::load(Some(dir.path()), true).unwrap();
                     }
                     assert_eq!(back.entries().len(), 20, "{index} {blocked}");
-                    let left = Recent::view(back.entries(), &book).unwrap();
+                    let left = Recent::view_now(back.entries(), &book).unwrap();
                     assert_eq!(left.current_page, index, "{index} {blocked}");
                 }
             }
@@ -1489,7 +1499,7 @@ pub(super) mod tests {
         assert_eq!(anchor["pageXFraction"], 0.);
         assert_eq!(anchor["pageYFraction"], 1.);
         let recent = Recent::load(Some(&dir), true).unwrap();
-        assert_eq!(Recent::view(recent.entries(), &book), Some(beside));
+        assert_eq!(Recent::view_now(recent.entries(), &book), Some(beside));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1518,7 +1528,7 @@ pub(super) mod tests {
             let stored = entry.reading_view.as_mut().unwrap();
             stored.source_modified_at_ms = 1_780_000_000_123.;
             assert_eq!(
-                Recent::view(&entries, &book).is_some(),
+                Recent::view_now(&entries, &book).is_some(),
                 comes_back,
                 "{name}"
             );
@@ -1528,7 +1538,7 @@ pub(super) mod tests {
                 .unwrap();
             let stored = entry.reading_view.as_mut().unwrap();
             stored.source_modified_at_ms = 1_780_000_000_122.;
-            assert!(Recent::view(&entries, &book).is_none(), "{name}");
+            assert!(Recent::view_now(&entries, &book).is_none(), "{name}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
