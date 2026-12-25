@@ -672,6 +672,10 @@ impl Preferences {
         SCALES[self.scale].2
     }
 
+    /// Lets a test take part in what only Windows does.
+    #[cfg(test)]
+    pub fn follow_display_for_test(&mut self) {}
+
     #[cfg(test)]
     pub fn set_scale_override_for_test(&mut self, scale: Option<f32>) {
         self.scale_override = scale;

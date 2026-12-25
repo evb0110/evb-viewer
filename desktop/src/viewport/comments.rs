@@ -1727,6 +1727,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_reply_shows_its_review_status_and_an_unknown_author(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("reply-status", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut note = entity(
+                    "reviewed",
+                    0,
+                    Kind::Note,
+                    json!({"contents": "Parent", "replies": [
+                        {"author": "Editor", "contents": "Fine now",
+                            "state": "Accepted", "stateModel": "Review"},
+                        {"author": "Checker", "contents": "",
+                            "state": "Marked", "stateModel": "Marked"},
+                        {"author": " ", "contents": "Who wrote this?"},
+                        {"author": "Other", "contents": "", "state": "Deferred",
+                            "stateModel": "House"},
+                        {"author": "Nobody", "contents": "  "},
+                    ]}),
+                );
+                note.identity.pdf_ref = Some("9 0 R".into());
+                edits.import(vec![note], "rev-1").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                assert_eq!(viewer.note_rows("accepted", cx).unwrap().0.len(), 1);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            for shown in [
+                "Editor · Accepted\\nFine now",
+                "Checker · Marked",
+                "Unknown author · Who wrote this?",
+                "Other · Deferred",
+            ] {
+                assert!(tree.contains(shown), "missing {shown}: {tree}");
+            }
+            assert!(!tree.contains("Nobody"), "a reply that says nothing");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn annotation_list_exposes_omissions_to_both_agent_resources(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("agent-omissions", cx);
         cx.update(|window, cx| {
