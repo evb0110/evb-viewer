@@ -568,7 +568,10 @@ impl<H: Host> Conversion<'_, '_, H> {
                 .into_iter()
                 .flatten()
                 .filter(|p| {
-                    p["evbOcrLayer"] == true || p["paintedText"] == true || p["hiddenText"] == true
+                    p["evbOcrLayer"] == true
+                        || p["paintedText"] == true
+                        || p["hiddenText"] == true
+                        || p["uncertain"].is_string()
                 })
                 .map(|p| num(&p["pageNumber"]) as u32)
                 .collect();
