@@ -245,6 +245,13 @@ impl PilotEdit {
                 "The document's annotations are still being read",
             ));
         }
+        // They name the pages as they are now, and the operation would write without them.
+        if self.metadata_waits() {
+            return Err(failed(
+                &op,
+                "Recovered bookmarks, page labels or the opening page wait until this PDF's own can be read",
+            ));
+        }
         let plan = self.history.pending_plan();
         let (deleted, written): (Vec<Entity>, Vec<Entity>) =
             plan.expected.into_iter().partition(|entity| entity.deleted);
