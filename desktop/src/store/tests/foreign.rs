@@ -732,7 +732,9 @@ fn a_change_after_an_undone_save_leaves_the_document_unsaved() {
         let fixture = Fixture::new("undone-then-changed");
         let book = fixture.file("Book.pdf", ORIGINAL);
         let mut doc = fixture.open_from(&book);
-        doc.clone_destination().unwrap();
+        let copy = doc.copy_path();
+        fs::copy(&book, &copy).unwrap();
+        doc.adopt_copy(&copy).unwrap();
         let opened = doc.state().current.unwrap().id;
         doc.retain(&[opened]).unwrap();
         rewrite(&mut doc, EDIT_A);
