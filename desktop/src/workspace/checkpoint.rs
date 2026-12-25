@@ -1080,6 +1080,19 @@ mod tests {
         assert_eq!(claim.unreadable, ["w3"]);
     }
 
+    #[test]
+    fn a_tab_left_at_its_password_question_lets_the_documents_in_front_come_back() {
+        let stored = window(1, &[("tab-front", None, None), ("tab-locked", None, None)]);
+        let claim = plan(
+            vec![("w1".into(), Ok(Some(stored)))],
+            &|_| false,
+            |_| vec![],
+        );
+        let workspace = &claim.windows[0].workspace;
+        assert!(workspace.tabs.iter().all(TabState::has_document));
+        assert_eq!(workspace.not_reopened, None);
+    }
+
     /// E023/E136: a start that lost a tab's working copy opened its file as last saved and wrote a
     /// checkpoint that names the directory as lost. The start that finds it again restores it there only.
     #[test]
