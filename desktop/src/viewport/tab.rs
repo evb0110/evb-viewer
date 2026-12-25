@@ -4107,6 +4107,7 @@ pub(super) mod tests {
                         "extract-pages",
                         "rotate-pages-cw",
                         "rotate-pages-ccw",
+                        "crop",
                         "insert-pages-before",
                         "insert-pages-after"
                     ],
@@ -4119,7 +4120,7 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn global_pages_commands_require_selection_while_page_menu_acts_on_clicked_page(
+    fn global_rotate_acts_on_the_current_page_and_delete_needs_a_selection(
         cx: &mut TestAppContext,
     ) {
         let (linked, cx) = linked(cx, "global-pages-selection");
@@ -4131,7 +4132,7 @@ pub(super) mod tests {
             a.update(cx, |viewer, cx| {
                 viewer.page = 2;
                 let target = viewer.document.as_ref().map(|doc| doc.id);
-                // Global app menu disables Rotate/Extract/Delete when nothing is selected.
+                // Nothing is ticked: Rotate and Extract are for the current page, Delete waits.
                 viewer.dispatch(
                     Action::Menu,
                     crate::shell::commands::Origin::Keyboard,
@@ -4141,41 +4142,45 @@ pub(super) mod tests {
                 );
                 let choices = viewer.controls.choices(cx);
                 assert!(choices.contains(&"insert-pages-after"));
-                for id in [
-                    "delete-pages",
-                    "extract-pages",
-                    "rotate-pages-cw",
-                    "rotate-pages-ccw",
-                ] {
-                    assert!(
-                        !choices.contains(&id),
-                        "{id} must be disabled in global Pages menu with no selection"
-                    );
+                for id in ["extract-pages", "rotate-pages-cw", "rotate-pages-ccw"] {
+                    assert!(choices.contains(&id), "{id} acts on the current page");
                 }
+                assert!(!choices.contains(&"delete-pages"));
                 viewer.close_menu(window, cx);
-                // Direct global dispatch with no selection must not fall back to the current page.
-                for action in [
-                    Action::DeletePages,
-                    Action::RotatePagesClockwise,
-                    Action::RotatePagesCounterclockwise,
-                    Action::ExtractPages,
+                use crate::shell::commands::Origin;
+                // Delete never falls back to the current page, and the assistant's commands are for
+                // selected pages only.
+                for (action, origin) in [
+                    (Action::DeletePages, Origin::Menu),
+                    (Action::RotatePagesClockwise, Origin::Agent),
+                    (Action::ExtractPages, Origin::Agent),
                 ] {
-                    viewer.dispatch(
-                        action,
-                        crate::shell::commands::Origin::Menu,
-                        target,
-                        window,
-                        cx,
-                    );
+                    viewer.dispatch(action, origin, target, window, cx);
                 }
                 assert!(!viewer.controls.picking());
             })
         });
-        assert!(
-            operated(&log, "tab-a").is_empty(),
-            "zero-selection global page commands must not mutate the current page"
-        );
+        assert!(operated(&log, "tab-a").is_empty());
         assert!(!cx.update(|_, cx| shared.read(cx).paging));
+
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::RotatePagesClockwise,
+                    crate::shell::commands::Origin::Menu,
+                    target,
+                    window,
+                    cx,
+                );
+            })
+        });
+        assert_eq!(
+            operated(&log, "tab-a"),
+            [json!([2])],
+            "Rotate turns the current page"
+        );
+        cx.run_until_parked();
 
         // Page context menu on clicked page 2 still acts on page 2 even with nothing selected.
         cx.update(|window, cx| {
@@ -4188,7 +4193,7 @@ pub(super) mod tests {
                 viewer.chosen(choice, window, cx);
             })
         });
-        assert_eq!(operated(&log, "tab-a"), [json!([2])]);
+        assert_eq!(operated(&log, "tab-a"), [json!([2]), json!([2])]);
         cx.run_until_parked();
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
         let _ = fs::remove_dir_all(dir);

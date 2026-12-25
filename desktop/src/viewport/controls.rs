@@ -2548,7 +2548,7 @@ impl Viewer {
                 self.equalize_open(targets, window, cx);
             }
             RotatePagesClockwise | RotatePagesCounterclockwise => {
-                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
+                let targets = pages.unwrap_or_else(|| self.menu_page_targets(source));
                 if !targets.pages.is_empty() {
                     self.rotate_pages(action == RotatePagesClockwise, targets, cx);
                 }
@@ -2560,7 +2560,7 @@ impl Viewer {
                 }
             }
             ExtractPages => {
-                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
+                let targets = pages.unwrap_or_else(|| self.menu_page_targets(source));
                 if !targets.pages.is_empty() {
                     self.extract_pages(targets, None, cx);
                 }
@@ -3016,10 +3016,6 @@ fn menu_rows(
                 disabled,
                 ..
             } => {
-                // Quick Note stays in the native menu and the toolbar tools list.
-                if action.as_any().is::<shell::commands::QuickNote>() {
-                    continue;
-                }
                 let (choice, shortcut, icon) = if let Some(os_action) = os_action {
                     let shortcut = os_action_hint(os_action);
                     let icon = shell::menu_icons::os_action(os_action);

@@ -8,6 +8,7 @@ use crate::{
     layout::{self, PageBox},
     pilot_edit::{Margins, PageOp, Paged, extract_name},
     shell::{
+        catalog::Command,
         commands::{Action, Focus, Origin},
         menu_icons,
         settings::Settings,
@@ -143,6 +144,16 @@ impl Viewer {
         targets
     }
 
+    /// What Rotate and Extract act on when no page was named: the page list's selection, else the
+    /// current page. The assistant's commands are for selected pages, so they get no other page.
+    pub(super) fn menu_page_targets(&self, source: Origin) -> Targets {
+        if source == Origin::Agent {
+            self.selected_page_targets()
+        } else {
+            self.page_targets()
+        }
+    }
+
     /// What a page command started on one-based `page` acts on (a right-click or a drag there): the
     /// selection when it holds that page, else that page alone (`resolveThumbnailContextMenuSelection`).
     pub(super) fn page_targets_at(&self, page: usize) -> Targets {
@@ -203,6 +214,7 @@ impl Viewer {
             ui::MenuEntry::Separator,
             row(RotatePagesClockwise, focus),
             row(RotatePagesCounterclockwise, focus),
+            row(Reader(Command::Crop), focus),
             ui::MenuEntry::Separator,
             row(InsertPagesBefore, focus),
             row(InsertPagesAfter, focus),
