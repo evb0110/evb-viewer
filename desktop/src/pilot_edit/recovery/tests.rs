@@ -70,13 +70,116 @@ fn a_markup_and_its_open_comment_are_recovered_separately() {
     .unwrap();
     assert_eq!(read.notes, notes);
     assert_eq!(read.entities, [host], "closing the draft keeps the markup");
-    output["annotationRecovery"]["payload"]["drafts"][0]["geometry"] =
+    // The predecessor knows no draft of a markup: it finds the text in the markup itself.
+    let payload = &mut output["annotationRecovery"]["payload"];
+    assert_eq!(payload["drafts"], json!([]));
+    assert_eq!(payload["entities"][0]["contents"], "draft comment");
+    payload["entities"][0]["identity"][DRAFT_EDITOR]["draft"]["geometry"] =
         json!({"left": 0.1, "top": 0.1, "width": 0.3, "height": 0.2});
     assert!(
         decode(&output, &directory(), &manifest(), "claimed", |_| Some(
             page(0)
         ))
         .is_err()
+    );
+}
+
+/// The predecessor's `useAnnotationNoteWindows` names every open comment a note.
+#[test]
+fn a_markup_comment_open_in_the_predecessor_is_recovered() {
+    let mut record = electron();
+    let payload = &mut record["annotationRecovery"]["payload"];
+    let revision = payload["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entity| entity["identity"]["id"] == "new-mark")
+        .unwrap()["revision"]
+        .clone();
+    payload["entities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entity| entity["identity"]["id"] == "new-mark");
+    payload["changedFields"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|id, _| id == "new-mark");
+    payload["drafts"] = json!([{"kind": "note", "annotationId": "new-mark",
+        "canonicalRevision": revision, "text": "Still typing", "generation": 1}]);
+    let read = decode(&record, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+    assert_eq!(read.entities.len(), 1);
+    assert_eq!(read.entities[0].fields["contents"], "Highlight comment");
+    assert_eq!(read.notes["tab"].text, "Still typing");
+    assert!(read.notes["tab"].markup_comment());
+}
+
+/// What the predecessor stores after it took over a record of this app: its own working copy, no revision
+/// raised, and every changed entity at least one revision above its saved one.
+fn rewritten_by_the_predecessor(record: &Value) -> Value {
+    let mut record = record.clone();
+    let recovery = &mut record["annotationRecovery"];
+    recovery["workingCopyRef"] = json!(directory().join("document.pdf"));
+    let changed = recovery["payload"]["changedFields"].clone();
+    for entity in recovery["payload"]["entities"].as_array_mut().unwrap() {
+        if changed
+            .get(entity["identity"]["id"].as_str().unwrap())
+            .is_some()
+        {
+            let revision = entity["revision"].as_i64().unwrap();
+            let persisted = entity["persistedRevision"].as_i64().unwrap();
+            entity["persistedRevision"] = json!(persisted.min(revision - 1));
+        }
+        let identity = entity["identity"].as_object_mut().unwrap();
+        identity.retain(|key, _| key == "id" || key == "pdfRef");
+    }
+    record
+}
+
+/// A saved highlight without another change: the predecessor sees its new comment as a change of
+/// `contents`, this app an open editor over the saved one.
+#[test]
+fn an_open_comment_on_a_saved_markup_reads_as_its_change_in_the_predecessor() {
+    let mut seed = read_of_the_same_bytes();
+    let host = seed
+        .iter_mut()
+        .find(|e| e.identity.id == "anno_u1")
+        .unwrap();
+    host.fields.insert("subtype".into(), json!("Highlight"));
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(seed, "2").unwrap();
+    let mut draft = NoteDraft::editing(edits.get("anno_u1").unwrap()).unwrap();
+    let committed = draft.text.clone();
+    draft.text = "Typed over it".into();
+    let notes = NoteDrafts::from([("tab".into(), draft)]);
+    let record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
+    let payload = &record["annotationRecovery"]["payload"];
+    assert_eq!(payload["drafts"], json!([]));
+    assert_eq!(payload["changedFields"], json!({"anno_u1": ["contents"]}));
+    assert_eq!(payload["entities"][0]["contents"], "Typed over it");
+    let read = decode(&record, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    assert!(read.changed_fields.is_empty());
+    assert_eq!(read.entities[0].fields["contents"], json!(committed));
+    assert!(!read.entities[0].is_dirty());
+    assert_eq!(read.notes["tab"].text, "Typed over it");
+    assert!(read.notes["tab"].has_local_changes());
+    // The predecessor took the comment as accepted, and this app takes it back as such.
+    let back = decode(
+        &rewritten_by_the_predecessor(&record),
+        &directory(),
+        &manifest(),
+        "tab",
+        |_| Some(square_page()),
+    )
+    .unwrap();
+    assert!(back.notes.is_empty());
+    assert_eq!(back.entities[0].fields["contents"], "Typed over it");
+    assert!(back.entities[0].is_dirty());
+    assert_eq!(
+        back.changed_fields["anno_u1"],
+        BTreeSet::from(["contents".to_owned()])
     );
 }
 
@@ -330,18 +433,15 @@ fn reject_the_entire_plan_when_one_record_cannot_be_replayed() {
 }
 
 #[test]
-fn only_the_next_reader_upgrades_the_old_native_envelope() {
+fn the_old_native_envelope_is_read_in_every_product() {
     let legacy_record = json!({"annotationRecovery":{
         "workingByteRevision":"native", "documentInstanceId":"",
         "payload":{"native":1,"entities":[],"noteDraft":{"page":1,"rect":[30.,90.,110.,100.],"text":"legacy"}}
     }});
-    assert!(
-        decode(&legacy_record, &directory(), &manifest(), "tab", |_| Some(
-            page(0)
-        ))
-        .is_err()
-    );
-    let recovered = legacy(&legacy_record, "tab", |_| Some(page(0))).unwrap();
+    let recovered = decode(&legacy_record, &directory(), &manifest(), "tab", |_| {
+        Some(page(0))
+    })
+    .unwrap();
     let edits = PilotEdit::new("unused.pdf".into(), None);
     let output = encode(&edits, &recovered.notes, "book", 2)
         .unwrap()
@@ -724,9 +824,19 @@ fn an_open_label_keeps_its_style_in_v3_and_bad_paint_cannot_lose_text() {
     assert_eq!(draft.label_field("color"), Some(&json!("#a1b2c3")));
     assert!(draft.style_changed(edits.get("anno_t1").unwrap()));
     assert!(!edits.dirty());
+    // Versions up to 25 December 2026 left the proposal unnamed on the entity.
+    let mut older = record.clone();
+    let payload = &mut older["annotationRecovery"]["payload"];
+    payload["changedFields"] = json!({});
+    payload["entities"][0]["identity"]
+        .as_object_mut()
+        .unwrap()
+        .remove(DRAFT_COMMITTED);
+    assert_eq!(read(&older).style, draft.style);
     let entity = &mut record["annotationRecovery"]["payload"]["entities"][0];
     entity["fontSize"] = json!(-1);
     entity["color"] = json!("invalid");
+    entity["identity"][DRAFT_STYLE] = json!({"fontSize": -1, "color": "invalid"});
     assert!(read(&record).style.is_empty());
 }
 
@@ -743,7 +853,7 @@ pub(crate) fn tiny_png() -> Vec<u8> {
 }
 
 /// M18: the record's `metadata`, in `workspaceMetadataRecoverySchema`'s shape, as the predecessor's
-/// `captureRecovery` writes it beside the annotation drafts.
+/// `captureRecovery` writes it into the payload.
 fn electron_metadata() -> Value {
     json!({
         "bookmarks": {"revision": 4, "dirty": true, "items": [
@@ -760,7 +870,7 @@ fn electron_metadata() -> Value {
 fn metadata_drafts_replay_their_parts_and_the_encoder_writes_them_back() {
     use crate::history::metadata::{LabelRange, Metadata, Opening};
     let mut record = electron();
-    record["metadata"] = electron_metadata();
+    record["annotationRecovery"]["payload"]["metadata"] = electron_metadata();
     let recovered = decode(&record, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
     assert_eq!(
         recovered.metadata.opening,
@@ -782,7 +892,7 @@ fn metadata_drafts_replay_their_parts_and_the_encoder_writes_them_back() {
     );
     // A metadata-only record has no annotation entities and is still taken.
     let mut only = electron();
-    only["metadata"] = electron_metadata();
+    only["annotationRecovery"]["payload"]["metadata"] = electron_metadata();
     only["annotationRecovery"]["payload"]["entities"] = json!([]);
     only["annotationRecovery"]["payload"]["changedFields"] = json!({});
     only["annotationRecovery"]["payload"]["drafts"] = json!([]);
@@ -799,31 +909,63 @@ fn metadata_drafts_replay_their_parts_and_the_encoder_writes_them_back() {
     let output = encode(&edits, &NoteDrafts::new(), "book", 2)
         .unwrap()
         .unwrap();
-    assert_eq!(output["metadata"]["openingPage"]["page"], 3);
-    assert_eq!(output["metadata"]["bookmarks"]["items"][0]["pageIndex"], 2);
     assert_eq!(
-        output["metadata"]["pageLabels"]["ranges"][1]["startPage"],
+        output["annotationRecovery"]["payload"]["metadata"]["openingPage"]["page"],
+        3
+    );
+    assert_eq!(
+        output["annotationRecovery"]["payload"]["metadata"]["bookmarks"]["items"][0]["pageIndex"],
+        2
+    );
+    assert_eq!(
+        output["annotationRecovery"]["payload"]["metadata"]["pageLabels"]["ranges"][1]["startPage"],
         3
     );
     let replayed = decode(&output, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+    assert_eq!(replayed.metadata, recovered.metadata);
+    // What a Save leaves of parts it could not write, for the revision it commits.
+    let left = encode_waiting(recovered.metadata.clone(), 7, "book", 2);
+    let replayed = decode(&left, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+    assert_eq!(replayed.metadata, recovered.metadata);
+    assert!(replayed.entities.is_empty() && replayed.notes.is_empty());
+    // Native versions up to 25 December 2026 wrote it beside the envelope.
+    let mut beside = output;
+    beside["metadata"] = beside["annotationRecovery"]["payload"]["metadata"].take();
+    beside["annotationRecovery"]["payload"]["metadata"] = json!({});
+    let replayed = decode(&beside, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
     assert_eq!(replayed.metadata, recovered.metadata);
 }
 
 #[test]
 fn a_metadata_part_out_of_its_schema_refuses_the_whole_record() {
     for (pointer, value) in [
-        ("/metadata/pageLabels/ranges/0/style", json!("X")),
-        ("/metadata/pageLabels/ranges/0/startPage", json!(0)),
-        ("/metadata/openingPage/dirty", json!(false)),
-        ("/metadata/openingPage/page", json!(0)),
-        ("/metadata/bookmarks/items/0/title", json!(7)),
-        ("/metadata/outline", json!([])),
+        (
+            "/annotationRecovery/payload/metadata/pageLabels/ranges/0/style",
+            json!("X"),
+        ),
+        (
+            "/annotationRecovery/payload/metadata/pageLabels/ranges/0/startPage",
+            json!(0),
+        ),
+        (
+            "/annotationRecovery/payload/metadata/openingPage/dirty",
+            json!(false),
+        ),
+        (
+            "/annotationRecovery/payload/metadata/openingPage/page",
+            json!(0),
+        ),
+        (
+            "/annotationRecovery/payload/metadata/bookmarks/items/0/title",
+            json!(7),
+        ),
+        ("/annotationRecovery/payload/metadata/outline", json!([])),
     ] {
         let mut record = electron();
-        record["metadata"] = electron_metadata();
+        record["annotationRecovery"]["payload"]["metadata"] = electron_metadata();
         match record.pointer_mut(pointer) {
             Some(slot) => *slot = value,
-            None => record["metadata"]["outline"] = value,
+            None => record["annotationRecovery"]["payload"]["metadata"]["outline"] = value,
         }
         assert!(
             decode(&record, &directory(), &manifest(), "tab", |_| Some(page(0))).is_err(),
@@ -864,7 +1006,7 @@ fn valid_source_fields_stay_and_unknown_keys_go() {
     entry["pageIndex"] = json!(2.0);
     entry["stray"] = json!("dropped");
     metadata["openingPage"] = json!({"revision": 4, "dirty": true, "page": null});
-    record["metadata"] = metadata;
+    record["annotationRecovery"]["payload"]["metadata"] = metadata;
     let recovered = decode(&record, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
     let kept = &recovered.metadata.bookmarks.unwrap()[0];
     assert_eq!(
@@ -1011,6 +1153,59 @@ fn reopened_unsaved_notes_restore_the_commit_and_the_field_in_their_own_views() 
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Save gets the file's own bytes, before and after a restart: the engine writes the still picture of
+/// an animated PNG (`an_animated_png_is_saved_as_its_still_picture` in `pdf-page-ops`).
+#[test]
+fn an_unsaved_animated_png_reopens_with_the_bytes_save_writes() {
+    use base64::Engine as _;
+    let control = [b"acTL".as_slice(), &[0, 0, 0, 1, 0, 0, 0, 0]].concat();
+    let mut sum = flate2::Crc::new();
+    sum.update(&control);
+    let chunk = [
+        &8_u32.to_be_bytes(),
+        control.as_slice(),
+        &sum.sum().to_be_bytes(),
+    ]
+    .concat();
+    let mut animated = tiny_png();
+    // After the signature and the header.
+    animated.splice(33..33, chunk);
+
+    let root = scratch("open-animated-png");
+    let source = crate::whiteboard::create_whiteboard_file(&root).unwrap();
+    let store = Store::open(&root.join("document-store")).unwrap();
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    let prepared = crate::pilot_edit::prepare_image(&animated).unwrap();
+    let draft = PilotEdit::image_draft_from_prepared(0, square_page(), prepared, None);
+    let id = edits.accept_image(draft).unwrap();
+    let sent = |edits: &PilotEdit| {
+        let picture = edits.get(&id).unwrap().clone();
+        let payload = kinds::payload(&[picture], &[], &[square_page()]).unwrap();
+        base64::engine::general_purpose::STANDARD
+            .decode(payload["placedImages"][0]["bytesBase64"].as_str().unwrap())
+            .unwrap()
+    };
+    assert_eq!(sent(&edits), animated);
+    let permit = Arc::new(());
+    edits
+        .clone()
+        .store_drafts(&revision, &NoteDrafts::new(), &Arc::downgrade(&permit))
+        .unwrap();
+    let directory = edits.directory_id().unwrap();
+    drop(edits);
+    let directory = DocumentDirectory::open(&store, &directory).unwrap();
+    let (mut restored, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    restored.import(vec![], &revision).unwrap();
+    assert_eq!(sent(&restored), animated);
+    drop(restored);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn reopened_unsaved_bad_editor_keeps_the_committed_text_and_other_edits() {
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
@@ -1067,6 +1262,9 @@ fn reopened_unsaved_label_keeps_its_first_style_when_the_draft_paint_is_invalid(
         draft
     };
     assert_eq!(read(&data).label_field("fontSize"), Some(&json!(19.)));
+    let recorded = &data["annotationRecovery"]["payload"]["entities"][0];
+    assert_eq!(recorded["fontSize"], 19.);
+    assert_eq!(recorded["color"], "#123456");
     let style = &mut data["annotationRecovery"]["payload"]["drafts"][0]["style"];
     style["fontSize"] = json!(-1);
     assert_eq!(read(&data).label_field("fontSize"), Some(&json!(14.)));
@@ -1127,7 +1325,23 @@ fn a_changed_saved_label_recovers_the_open_editors_colour_and_size() {
     // Cancel returns to the first edit, without the proposal.
     for key in ["text", "fontSize", "color"] {
         assert_eq!(read.entities[0].fields[key], first.fields[key]);
+        assert_eq!(note.base.fields[key], first.fields[key]);
     }
+    assert_eq!(
+        read.changed_fields["anno_t1"],
+        BTreeSet::from(["text".to_owned()])
+    );
+    // The predecessor reads the pending colour and size on the entity, as its own commits.
+    let payload = &data["annotationRecovery"]["payload"];
+    assert_eq!(payload["entities"][0]["text"], "First");
+    assert_eq!(payload["entities"][0]["fontSize"], 19.);
+    assert_eq!(payload["entities"][0]["color"], "#123456");
+    let named: Vec<String> =
+        serde_json::from_value(payload["changedFields"]["anno_t1"].clone()).unwrap();
+    assert_eq!(
+        BTreeSet::from_iter(named),
+        BTreeSet::from(["text".to_owned(), "fontSize".into(), "color".into()])
+    );
     // Older builds refuse the whole record over an editor key they do not know.
     let editor = data["annotationRecovery"]["payload"]["drafts"][0]
         .as_object()
@@ -1145,6 +1359,77 @@ fn a_changed_saved_label_recovers_the_open_editors_colour_and_size() {
             "text",
         ])
     );
+}
+
+/// Only the colour of a saved label is new: the predecessor writes on Save what the draft names as changed.
+#[test]
+fn a_style_only_change_of_a_saved_label_is_named_and_cancels_to_the_file() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(read_of_the_same_bytes(), "2").unwrap();
+    let saved = edits.get("anno_t1").unwrap().clone();
+    let mut draft = NoteDraft::editing(&saved).unwrap();
+    draft.restyle_label("color", json!("#123456"));
+    let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2)
+        .unwrap()
+        .unwrap();
+    let payload = &data["annotationRecovery"]["payload"];
+    assert_eq!(payload["changedFields"], json!({"anno_t1": ["color"]}));
+    assert_eq!(payload["entities"][0]["color"], "#123456");
+    // The predecessor lowers the saved revision of a changed entity below its own.
+    let shown = saved.persisted_revision + 1;
+    assert_eq!(payload["entities"][0]["revision"], shown);
+    assert_eq!(
+        payload["entities"][0]["persistedRevision"],
+        saved.persisted_revision
+    );
+    assert_eq!(payload["drafts"][0]["canonicalRevision"], shown);
+    let back = decode(
+        &rewritten_by_the_predecessor(&data),
+        &directory(),
+        &manifest(),
+        "tab",
+        |_| Some(square_page()),
+    )
+    .unwrap();
+    assert_eq!(back.entities[0].fields["color"], "#123456");
+    assert_eq!(back.notes["tab"].text, saved.fields["text"]);
+    assert_eq!(
+        back.notes["tab"].label_field("color"),
+        Some(&json!("#123456"))
+    );
+    let read = decode(&data, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    assert!(read.entities.is_empty() && read.changed_fields.is_empty());
+    assert_eq!(read.notes["tab"].base.revision, saved.revision);
+    let note = &read.notes["tab"];
+    assert_eq!(
+        note.style,
+        Map::from_iter([("color".into(), json!("#123456"))])
+    );
+    assert_eq!(note.base.fields["color"], saved.fields["color"]);
+    // A record whose earlier style is damaged is refused, not replayed as if it were committed.
+    for damaged in [
+        json!({"fields": {"text": "x"}, "changes": []}),
+        json!({"fields": {}, "changes": [1]}),
+        json!("no"),
+    ] {
+        let mut data = data.clone();
+        data["annotationRecovery"]["payload"]["entities"][0]["identity"][DRAFT_COMMITTED] = damaged;
+        let read = decode(&data, &directory(), &manifest(), "tab", |_| {
+            Some(square_page())
+        });
+        assert!(read.is_err());
+    }
+    for damaged in [json!(shown), json!(-1), json!("0"), Value::Null] {
+        let mut data = data.clone();
+        data["annotationRecovery"]["payload"]["entities"][0]["identity"][DRAFT_REVISION] = damaged;
+        let read = decode(&data, &directory(), &manifest(), "tab", |_| {
+            Some(square_page())
+        });
+        assert!(read.is_err());
+    }
 }
 
 #[test]
@@ -1292,14 +1577,15 @@ fn deleted_saved_hosts_keep_their_drafts_in_old_and_new_records() {
         let notes = NoteDrafts::from([("left".into(), draft.clone())]);
         edits.remove(id).unwrap();
         let record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
+        assert_eq!(record["annotationRecovery"]["payload"]["drafts"], json!([]));
         for legacy in [false, true] {
             let mut value = record.clone();
             if legacy {
                 let payload = &mut value["annotationRecovery"]["payload"];
-                payload["entities"][0]["identity"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("draftDetached");
+                let identity = payload["entities"][0]["identity"].as_object_mut().unwrap();
+                identity.remove("draftDetached");
+                let folded = identity.remove(DRAFT_EDITOR).unwrap();
+                payload["drafts"] = json!([folded["draft"]]);
                 payload["drafts"][0]["canonicalRevision"] = json!(baseline.revision);
             }
             let read = decode(&value, &directory(), &manifest(), "left", |_| {

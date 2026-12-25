@@ -1,6 +1,8 @@
 # Runs real setups on a disposable Windows computer and checks that the files a
-# user keeps in the app folder survive: an update, a setup that is killed, a new
-# app folder and the removal.
+# user keeps in the app folder survive: an update, a setup that is killed or cannot
+# rename, a new app folder and the removal. Also checks what may start with
+# administrator rights, and that a second administrator leaves the version of the
+# first user alone.
 param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Version)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Expected a disposable Windows runner' }
@@ -21,11 +23,11 @@ function Value($key, $name) { if (Test-Path -LiteralPath $key) { (Get-Item -Lite
 
 # /D must come last and takes no quotes.
 function Start-Setup($file, $arguments) { Start-Process -FilePath $file -ArgumentList $arguments -PassThru }
-function Invoke-Setup($file, $arguments) {
+function Invoke-Setup($file, $arguments, $expected = 0) {
     $process = Start-Setup $file $arguments
     $null = $process.Handle
     if (-not $process.WaitForExit(180000)) { $process.Kill($true); throw "Setup did not end: $arguments" }
-    Assert ($process.ExitCode -eq 0) "setup ended with $($process.ExitCode): $arguments"
+    Assert ($process.ExitCode -eq $expected) "setup ended with $($process.ExitCode): $arguments"
 }
 
 # One file at the top, one in resources, one deeper than the new version has
@@ -61,6 +63,7 @@ function Assert-Installed($folder, $when, $hive = 'HKCU:') {
     Assert ((Get-Leftovers $folder).Count -eq 0) "$when left a folder behind"
     Assert (-not (Test-Path -LiteralPath "$hive\$record")) "$when left its record"
     Assert ($null -eq (Value $runOnce "!$id-setup")) "$when left the repair entry"
+    Assert ($null -eq (Value $runOnce "!$id-setup-all")) "$when left the repair entry with a question"
 }
 
 $old = Join-Path $root 'old-setup.exe'
@@ -77,15 +80,19 @@ Assert-Installed $app 'The update'
 Assert-UserFiles $app 'The update'
 Write-Host "ok: update from $oldVersion"
 
+function Reset-Old {
+    Invoke-Setup (Join-Path $app 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$app"
+    Assert-UserFiles $app 'The removal before the next step'
+    Remove-Item -LiteralPath $app -Recurse -Force
+    Invoke-Setup $old "/S /currentuser /D=$app"
+    Add-UserFiles $app
+}
+
 # Killed when the new folder, the repair entry and the moved old folder appear.
 # The first and the last start from the old version.
 foreach ($moment in 'new folder', 'entry', 'old folder') {
     if ($moment -ne 'entry') {
-        Invoke-Setup (Join-Path $app 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$app"
-        Assert-UserFiles $app 'The removal before the next step'
-        Remove-Item -LiteralPath $app -Recurse -Force
-        Invoke-Setup $old "/S /currentuser /D=$app"
-        Add-UserFiles $app
+        Reset-Old
     }
     $process = Start-Setup $Setup '--updated /S /currentuser'
     $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -125,6 +132,62 @@ foreach ($moment in 'new folder', 'entry', 'old folder') {
     Write-Host "ok: killed at '$moment'"
 }
 
+# Neither the new nor the old folder can take the place of the app: a file of the
+# new one is held open, and somebody else takes the name at the moment it is free.
+Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+using System.Threading;
+public static class NameTaker {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool CreateDirectoryW(string path, System.IntPtr security);
+    public static volatile bool Stop, Taken;
+    public static void Start(string path) {
+        Stop = Taken = false;
+        var thread = new Thread(() => {
+            while (!Stop) if (CreateDirectoryW(path, System.IntPtr.Zero)) {
+                System.IO.File.WriteAllText(path + "\\intruder.txt", "not ours");
+                Taken = true;
+                return;
+            }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+    }
+}
+'@
+Reset-Old
+$process = Start-Setup $Setup '--updated /S /currentuser'
+$null = $process.Handle
+$held = $null
+$watch = [Diagnostics.Stopwatch]::StartNew()
+while (-not $held -and -not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) {
+    foreach ($stage in [IO.Directory]::GetDirectories($root, 'app.new-*')) {
+        try { $held = [IO.File]::Open("$stage\evb-engine.exe", 'Open', 'Read', 'ReadWrite') } catch { }
+    }
+}
+Assert $held 'no file of the new folder could be held'
+[NameTaker]::Start($app)
+if (-not $process.WaitForExit(120000)) { $process.Kill($true); throw 'setup with a blocked folder did not end' }
+[NameTaker]::Stop = $true
+$held.Dispose()
+Assert ([NameTaker]::Taken) 'the name of the app was never free'
+Assert ($process.ExitCode -eq 2) "setup with a blocked folder ended with $($process.ExitCode)"
+$aside = Value "HKCU:\$record" Aside
+Assert ((Value "HKCU:\$record" Folder) -eq $app) 'setup forgot a replacement that has no complete app'
+Assert ($aside -and (Value "HKCU:\$record\Folders" $aside) -eq $app) 'setup forgot the old folder'
+foreach ($name in 'EVB Viewer.exe', 'ffmpeg.dll', 'resources\app.asar') {
+    Assert (Test-Path -LiteralPath (Join-Path $aside $name)) "the old folder lost $name"
+}
+Assert-UserFiles $aside 'A blocked setup'
+$entry = Value $runOnce "!$id-setup"
+Assert ($entry -match '^"(.+?)" (.+)$') "unexpected repair entry $entry"
+Invoke-Setup $Matches[1] $Matches[2]
+Remove-ItemProperty -LiteralPath $runOnce -Name "!$id-setup" -ErrorAction SilentlyContinue
+Assert-Installed $app 'The repair of a blocked setup'
+Assert-UserFiles $app 'The repair of a blocked setup'
+Assert (Test-Path -LiteralPath "$app\intruder.txt") 'the repair deleted a file of somebody else'
+Remove-Item -LiteralPath "$app\intruder.txt"
+Write-Host 'ok: neither folder could take the place of the app'
+
 # An older folder that could not be cleared: its record outlives the new one, and
 # a user file whose name is taken stays there.
 $stuck = "$app.old-0000BEEF"
@@ -160,6 +223,26 @@ $first = Join-Path $root 'first'
 $second = Join-Path $root 'second'
 Invoke-Setup $old "/S /currentuser /D=$first"
 Add-UserFiles $first
+
+# The registered folder cannot be changed, so the old uninstaller would delete the
+# real one. It must not run, and the old version stays complete.
+$settings = "HKCU:\Software\$id"
+$deny = [Security.AccessControl.RegistryAccessRule]::new(
+    [Security.Principal.WindowsIdentity]::GetCurrent().User, 'SetValue', 'Deny')
+$acl = Get-Acl -LiteralPath $settings
+$acl.AddAccessRule($deny)
+Set-Acl -LiteralPath $settings -AclObject $acl
+Invoke-Setup $Setup "/S /currentuser /D=$second"
+Assert ((Value $settings InstallLocation) -eq $first) 'the test did not protect the registered folder'
+foreach ($name in 'EVB Viewer.exe', 'ffmpeg.dll', 'resources\app.asar', 'Uninstall EVB Viewer.exe') {
+    Assert (Test-Path -LiteralPath (Join-Path $first $name)) "setup without a redirected uninstaller lost $name"
+}
+Assert-UserFiles $first 'Setup without a redirected uninstaller'
+$acl = Get-Acl -LiteralPath $settings
+$null = $acl.RemoveAccessRule($deny)
+Set-Acl -LiteralPath $settings -AclObject $acl
+Write-Host 'ok: the uninstaller could not be redirected'
+
 Invoke-Setup $Setup "/S /currentuser /D=$second"
 Assert-Installed $second 'Setup in another folder'
 Assert-UserFiles $first 'Setup in another folder'
@@ -168,14 +251,32 @@ $left = @(Get-ChildItem -LiteralPath $first -Recurse -File | ForEach-Object { $_
 Assert (-not (Compare-Object $left $userFiles)) "setup in another folder left: $($left -join ', ')"
 Write-Host 'ok: another folder'
 
-# From one user to all users, killed once the entry is there. The entry starts a
-# copy that only administrators can replace, and the repair of the same user also
-# removes the version of that user. The copy itself goes at the next Windows start
-# or with the next setup.
-Add-UserFiles $second
-$third = Join-Path $root 'third'
-$process = Start-Setup $Setup "/S /allusers /D=$third"
+# A second administrator, whose tasks run with full rights in another session.
+$person = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$password = [guid]::NewGuid().ToString() + 'aA1!'
+$null = New-LocalUser -Name evbsecond -Password (ConvertTo-SecureString $password -AsPlainText -Force)
+Add-LocalGroupMember -SID 'S-1-5-32-544' -Member evbsecond
+function Invoke-AsSecond($file, $arguments) {
+    $action = New-ScheduledTaskAction -Execute $file -Argument $arguments
+    $null = Register-ScheduledTask -TaskName evbsecond -Action $action -User evbsecond -Password $password -RunLevel Highest -Force
+    Start-ScheduledTask -TaskName evbsecond
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    # 267009: running, 267011: not run yet
+    while (($result = (Get-ScheduledTaskInfo -TaskName evbsecond).LastTaskResult) -in 267009, 267011) {
+        Assert ($watch.Elapsed.TotalSeconds -lt 180) 'the setup of the second administrator did not end'
+        Start-Sleep -Milliseconds 300
+    }
+    Assert ($result -eq 0) "the setup of the second administrator ended with $result"
+}
 $machineOnce = 'HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+$machine = "HKLM:\$record"
+
+# From one user to all users, killed once the entry is there. The entry starts a
+# copy that only administrators can replace. The copy itself goes at the next
+# Windows start or with the next setup.
+Add-UserFiles $second
+$third = Join-Path $env:ProgramFiles 'evb setup test\third'
+$process = Start-Setup $Setup "/S /allusers /D=$third"
 $watch = [Diagnostics.Stopwatch]::StartNew()
 while (-not ($entry = [Microsoft.Win32.Registry]::GetValue($machineOnce, "!$id-setup", $null)) -and
     -not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) { }
@@ -185,28 +286,91 @@ $process.WaitForExit()
 Assert ($entry -match '^"(.+?)" (.+)$') "unexpected repair entry $entry"
 $copy, $arguments = $Matches[1], $Matches[2]
 Assert ($copy.StartsWith("$env:ProgramFiles\")) "an all-users repair would start $copy"
-Assert ((Get-FileHash -LiteralPath $copy).Hash -eq (Get-FileHash -LiteralPath $Setup).Hash) 'the copy of the setup differs'
-$others = (Get-Acl -LiteralPath $copy).Access | Where-Object {
-    $_.AccessControlType -eq 'Allow' -and ([int]$_.FileSystemRights -band 0x500D0156) -and
-    $_.IdentityReference.Value -notmatch '^(NT AUTHORITY\\SYSTEM|BUILTIN\\Administrators|NT SERVICE\\TrustedInstaller)$'
+$hash = (Get-FileHash -LiteralPath $Setup).Hash
+Assert ((Get-FileHash -LiteralPath $copy).Hash -eq $hash) 'the copy of the setup differs'
+Assert ((Value $machine Setup) -eq $hash) 'the record has another hash of the setup'
+for ($path = $copy; $path; $path = Split-Path $path) {
+    $acl = Get-Acl -LiteralPath $path
+    # Everybody may create a folder in the root of a drive.
+    $rights = if ($path.Length -le 3) { 0x500D0152 } else { 0x500D0156 }
+    $trusted = '^(S-1-5-18|S-1-5-32-544|S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)$'
+    Assert ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -match $trusted) "$path belongs to $($acl.Owner)"
+    $others = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object {
+        $_.AccessControlType -eq 'Allow' -and -not ($_.PropagationFlags -band 2) -and
+        ([int]$_.FileSystemRights -band $rights) -and $_.IdentityReference.Value -notmatch $trusted
+    }
+    Assert (-not $others) "others can replace ${path}: $($others.IdentityReference -join ', ')"
 }
-Assert (-not $others) "others can replace the copy: $($others.IdentityReference -join ', ')"
-Invoke-Setup $copy $arguments
+Assert ((Value $machine User) -eq $person) 'the record does not name the first user'
+
+# The second administrator signs in first. The version of the first user stays
+# complete until that user runs a setup.
+Invoke-AsSecond $copy $arguments
 Remove-ItemProperty -LiteralPath "Registry::$machineOnce" -Name "!$id-setup" -ErrorAction SilentlyContinue
-Assert-UserFiles $second 'The repair for all users'
+Assert ((Value "HKLM:\Software\$id" InstallLocation) -eq $third) 'the repair did not register the app for all users'
+Assert (Test-Path -LiteralPath (Join-Path $third 'EVB Viewer.exe')) 'the repair left no app for all users'
+foreach ($name in 'EVB Viewer.exe', 'evb-engine.exe', 'Uninstall EVB Viewer.exe') {
+    Assert (Test-Path -LiteralPath (Join-Path $second $name)) "a second administrator removed $name of the first user"
+}
+Assert ((Value "HKCU:\Software\$id" InstallLocation) -eq $second) 'a second administrator changed the entries of the first user'
+Assert ((Value "HKCU:\$uninstall" DisplayVersion) -eq $Version) 'a second administrator removed the entry of the first user'
+Assert-UserFiles $second 'The repair of a second administrator'
+Assert ((Value $machine User) -eq $person) 'the repair of a second administrator forgot the first user'
+Write-Host 'ok: a second administrator leaves the first user alone'
+
+Invoke-Setup $Setup '--updated /S /allusers'
+Assert-UserFiles $second 'Setup for all users'
 Assert (-not (Test-Path -LiteralPath "HKCU:\$uninstall")) 'the version of the user is still registered'
 Assert (-not (Test-Path -LiteralPath (Join-Path $second 'EVB Viewer.exe'))) 'the version of the user is still there'
-Invoke-Setup $Setup '--updated /S /allusers'
+Assert (-not (Test-Path -LiteralPath $combine)) 'the Combine command of the removed version is still there'
 Assert-Installed $third 'Setup for all users' 'HKLM:'
 Assert (-not (Test-Path -LiteralPath (Split-Path $copy))) 'the copy of the setup is still there'
 Write-Host 'ok: one user to all users'
 
-# In a repair for all users, the Combine command of another version stays.
+# For all users, the Combine command of another version of a user stays.
+$elsewhere = '"C:\Elsewhere\EVB Viewer.exe" %*'
 New-Item -Force $combine | Out-Null
-Set-ItemProperty -LiteralPath $combine -Name '(default)' -Value '"C:\Elsewhere\EVB Viewer.exe" %*'
-New-Item -Force "HKLM:\$record" | Out-Null
-Set-ItemProperty -LiteralPath "HKLM:\$record" -Name Folder -Value $third
+Set-ItemProperty -LiteralPath $combine -Name '(default)' -Value $elsewhere
+New-Item -Force $machine | Out-Null
+Set-ItemProperty -LiteralPath $machine -Name Folder -Value $third
 Invoke-Setup $Setup '--evb-repair --updated /S /allusers'
 Assert-Installed $third 'A repair for all users' 'HKLM:'
-Assert (Test-Path -LiteralPath $combine) 'a repair for all users removed the Combine command of another version'
+Assert ((Value $combine '') -eq $elsewhere) 'a repair for all users changed the Combine command of another version'
+$shared = Value $combine.Replace('HKCU:', 'HKLM:') ''
+Assert ($shared -eq "`"$third\EVB Viewer.exe`" --combine `"%1`"") "the Combine command for all users is $shared"
+Invoke-Setup (Join-Path $third 'Uninstall EVB Viewer.exe') "/S /allusers _?=$third"
+Assert ((Value $combine '') -eq $elsewhere) 'the removal for all users changed the Combine command of another version'
+Assert (-not (Test-Path -LiteralPath $combine.Replace('HKCU:', 'HKLM:'))) 'the removal left the Combine command for all users'
 Write-Host 'ok: all users'
+
+# Everybody may write to the folder above the app. Nothing may start with
+# administrator rights by itself, and the change is finished after a question.
+$open = Join-Path $root 'open\app'
+New-Item -ItemType Directory -Force (Split-Path $open) | Out-Null
+icacls (Split-Path $open) /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+Assert ($LASTEXITCODE -eq 0) 'the folder could not be opened to everybody'
+Invoke-Setup $old "/S /allusers /D=$open"
+Add-UserFiles $open
+$process = Start-Setup $Setup '--updated /S /allusers'
+$watch = [Diagnostics.Stopwatch]::StartNew()
+$elevated = $null
+while (-not $elevated -and -not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 120 -and
+    [IO.Directory]::GetDirectories((Split-Path $open), 'app.old-*').Length -eq 0) {
+    $elevated = [Microsoft.Win32.Registry]::GetValue($machineOnce, "!$id-setup", $null)
+}
+$process.Kill($true)
+$process.WaitForExit()
+Assert (-not $elevated) "Windows would start this without a question: $elevated"
+Assert ($null -eq [Microsoft.Win32.Registry]::GetValue($machineOnce, "!$id-setup", $null)) 'an entry with administrator rights is there'
+Assert ((Value $machine Folder) -eq $open) 'setup in an open folder has no record'
+$aside = @(Get-Leftovers $open | Where-Object Name -Match '\.old-')
+Assert ($aside.Count -eq 1) 'setup in an open folder never moved the old version'
+Assert-UserFiles $aside[0].FullName 'A kill in an open folder'
+$entry = Value $runOnce "!$id-setup-all"
+Assert ($entry -match '^"(.+?)" (.+)$') "unexpected entry with a question $entry"
+Assert ($Matches[1].Replace('/', '\') -eq $Setup.Replace('/', '\')) "the entry with a question starts $($Matches[1])"
+Invoke-Setup $Matches[1] $Matches[2]
+Remove-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-all" -ErrorAction SilentlyContinue
+Assert-Installed $open 'The setup after a kill in an open folder' 'HKLM:'
+Assert-UserFiles $open 'The setup after a kill in an open folder'
+Write-Host 'ok: a folder that everybody can write to'

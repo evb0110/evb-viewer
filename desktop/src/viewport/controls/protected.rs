@@ -4,7 +4,8 @@
 //! copy. Cancelling the password question is not a failure of the file: it says nothing and leaves the
 //! view empty. The typed password lives in a `Secret`: the field shows a dot per character, and
 //! neither the log nor the agent snapshot ever sees it.
-use super::{Dialog, Panel, Status, Viewer};
+use super::{AfterOcr, Dialog, Panel, Status, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{CancelPassword, CommitPassword, Field},
     pilot_edit::{MAX_PASSWORD_BYTES, PilotEdit, Secret, Unlock, opens_prepared},
@@ -17,8 +18,8 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Subscription, Window,
+    div, prelude::*, px,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -335,6 +336,19 @@ impl Viewer {
         self.password_dialog().unwrap().checking = checking;
     }
 
+    /// The answer to this view's password question: the engine decrypted the PDF.
+    #[cfg(test)]
+    pub(crate) fn unlock_for_test(
+        &mut self,
+        path: PathBuf,
+        edits: PilotEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_document;
+        self.unlocked(id, path, Ok(Unlock::Opened(Box::new(edits))), window, cx);
+    }
+
     fn password_dialog(&mut self) -> Option<&mut PasswordDialog> {
         match &mut self.controls.dialog {
             Some(Dialog {
@@ -561,11 +575,19 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         // A clean Save writes nothing, so it has nothing to warn about.
-        let asks = self.shared().is_some_and(|shared| {
+        let writes = self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
-            shared.asks_before_save(cx)
-                && (!matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed())
+            !matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed()
         });
+        // The question before a close can have said already that this run stops.
+        if writes && self.save_stops_unnamed_ocr(cx) {
+            self.controls.after_ocr = Some(AfterOcr::Save(saving, receipt));
+            return self.show_stop_ocr(window, cx);
+        }
+        let asks = writes
+            && self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).asks_before_save(cx));
         if !asks {
             return self.run_save(saving, receipt, cx);
         }
@@ -637,7 +659,8 @@ impl Viewer {
                     Settings::suppress_unencrypted_notice(cx);
                 }
                 self.record(json!({"event": "unprotected-accepted", "dontShow": dont_show}));
-                self.run_save(saving, receipt, cx);
+                // OCR can have begun in another pane while this question was open.
+                self.save_guarded_with_receipt(saving, receipt, window, cx);
             }
             _ => self.dismiss(window, cx),
         }
@@ -720,8 +743,7 @@ impl Viewer {
             div()
                 .id("password-error")
                 .debug_selector(|| "password-error".into())
-                .role(Role::Alert)
-                .aria_label(SharedString::from(err.clone()))
+                .message(Voice::Alert, err.clone())
                 .mt(pad(tokens::SPACE_3XL))
                 .text_size(pad(tokens::FONT_SIZE_SM))
                 .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))

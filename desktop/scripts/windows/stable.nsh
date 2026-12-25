@@ -23,21 +23,20 @@
   WriteRegStr SHELL_CONTEXT "Software\${APP_ID}\Capabilities\FileAssociations" ".${EXT}" "${EXT}"
 !macroend
 
-; The Electron setup's Explorer command. The native app opens each picture as
-; a document of its own, so it must not promise to combine them.
-!macro evbRemoveCombine
-  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf"
-!macroend
-
 !macro customInstall
-  ; A repair for all users can run for another administrator, whose own version
-  ; keeps its command.
-  ReadRegStr $R0 HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf\command" ""
-  ${if} $evbRepair == "false"
-  ${orIf} $installMode != "all"
-  ${orIf} $R0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" %*'
-    !insertmacro evbRemoveCombine
+  ; The Explorer command on pictures. Explorer starts the app once for each
+  ; selected picture; --combine makes them one list. The Electron app ignores the
+  ; option, so going back stays possible. It is written where this installation is
+  ; registered. For all users, the current user can be the administrator who
+  ; confirmed, so of that user's commands only one for this installation goes:
+  ; it would hide the new one.
+  ${if} $installMode == "all"
+    !insertmacro evbRemoveCombine HKCU "$INSTDIR"
   ${endIf}
+  WriteRegStr SHELL_CONTEXT "${EVB_COMBINE_KEY}" "" "Combine into PDF with EVB Viewer"
+  WriteRegStr SHELL_CONTEXT "${EVB_COMBINE_KEY}" "Icon" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr SHELL_CONTEXT "${EVB_COMBINE_KEY}" "MultiSelectModel" "Player"
+  WriteRegStr SHELL_CONTEXT "${EVB_COMBINE_KEY}\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --combine "%1"'
   WriteRegStr SHELL_CONTEXT "Software\${APP_ID}\Capabilities" "ApplicationName" "${PRODUCT_NAME}"
   WriteRegStr SHELL_CONTEXT "Software\${APP_ID}\Capabilities" "ApplicationDescription" "${PRODUCT_NAME}"
   WriteRegStr SHELL_CONTEXT "Software\RegisteredApplications" "${PRODUCT_NAME}" "Software\${APP_ID}\Capabilities"
@@ -49,7 +48,8 @@
 
 !macro customUnInstall
   !insertmacro evbCancelRepair
-  !insertmacro evbRemoveCombine
+  !insertmacro evbRemoveCombine SHELL_CONTEXT "$INSTDIR"
+  !insertmacro evbRemoveCombine HKCU "$INSTDIR"
   DeleteRegValue SHELL_CONTEXT "Software\RegisteredApplications" "${PRODUCT_NAME}"
   DeleteRegKey SHELL_CONTEXT "Software\${APP_ID}\Capabilities"
 !macroend
