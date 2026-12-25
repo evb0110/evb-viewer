@@ -1412,6 +1412,31 @@ fn imported_markup_note_mutation(markup_id: ObjectId) -> NativeMutationsFile {
     }
 }
 
+#[test]
+fn saves_a_changed_markup_comment_whose_popup_is_not_in_the_file() {
+    let (mut document, _page_id, markup_id) = create_test_markup_pdf("Highlight");
+    document
+        .get_dictionary_mut(markup_id)
+        .unwrap()
+        .set("Popup", Object::Reference((999, 0)));
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).unwrap();
+
+    let saved = append_native_mutations_to_bytes(
+        &bytes,
+        &imported_markup_note_mutation(markup_id),
+        "D:20260829120500+04'00'",
+    )
+    .unwrap();
+
+    let saved = Document::load_mem(&saved.data).unwrap();
+    let markup = saved.get_dictionary(markup_id).unwrap();
+    assert_eq!(
+        markup.get(b"Contents").ok().and_then(pdf_string_to_text).as_deref(),
+        Some("edited imported markup note"),
+    );
+}
+
 fn assert_markup_note_and_popup(
     document: &Document,
     markup_id: ObjectId,
@@ -2847,6 +2872,43 @@ fn recolours_a_line_of_the_file_that_ends_past_the_page_edge() {
 }
 
 #[test]
+fn saves_shapes_dragged_to_the_page_edge_within_rounding() {
+    let (mut document, _) = create_test_document();
+    let pdf_path = seed_shape_pdf(&mut document, "shape-edge-rounding");
+
+    let mut rectangle = rectangle_shape("evb-shape:edge-rectangle", "#ff0000");
+    rectangle.x = 0.4;
+    rectangle.width = 0.6 + 8e-10;
+    let mut arrow = rectangle_shape("evb-shape:edge-arrow", "#ff0000");
+    arrow.shape_type = "arrow".to_string();
+    arrow.fill_color = None;
+    arrow.x2 = Some(1.0 + 8e-10);
+    arrow.y2 = Some(0.4);
+
+    let mutation = shapes_mutation(vec![rectangle.clone(), arrow]);
+    validate_shapes_mutation(mutation.shapes.as_ref().unwrap()).unwrap();
+    append_native_mutations(&pdf_path, &pdf_path, &mutation, "D:20260609123456+03'00'").unwrap();
+
+    let loaded = Document::load(&pdf_path).unwrap();
+    let last_x = |name: &str, key: &[u8]| {
+        let values = shape_dict(&loaded, name)
+            .get(key)
+            .unwrap()
+            .as_array()
+            .unwrap();
+        f64::from(values[2].as_float().unwrap())
+    };
+    assert_approximately(last_x("evb-shape:edge-rectangle", b"Rect"), 200.0);
+    assert_approximately(last_x("evb-shape:edge-arrow", b"L"), 200.0);
+
+    rectangle.width = 0.61;
+    let outside = shapes_mutation(vec![rectangle]);
+    assert!(validate_shapes_mutation(outside.shapes.as_ref().unwrap()).is_err());
+
+    let _ = remove_file(pdf_path);
+}
+
+#[test]
 fn drops_a_stale_line_interior_color_and_keeps_a_polygon_fill() {
     let line_dict = dictionary! {
         "Type" => "Annot",
@@ -3893,5 +3955,61 @@ fn line_marks_paint_the_same_line_across_words_and_spaces() {
             paint(&quad(24., 92.)),
             "{subtype} must keep both lines"
         );
+    }
+}
+
+#[test]
+fn copies_of_a_shape_with_one_key_each_keep_their_own_edit() {
+    // The pages are visited in no fixed order, so every case runs often enough to meet both.
+    for copy_is_edited in [true, false].repeat(16) {
+        let (mut document, original_page) = create_test_document();
+        let copied_page =
+            document.add_object(document.get_dictionary(original_page).unwrap().clone());
+        let pages = document
+            .get_dictionary(original_page)
+            .unwrap()
+            .get(b"Parent")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let tree = document.get_dictionary_mut(pages).unwrap();
+        tree.set("Kids", vec![original_page.into(), copied_page.into()]);
+        tree.set("Count", 2);
+        let [original, copy] = [original_page, copied_page].map(|page| {
+            let mut dict = shape_with_stale_appearance("Square");
+            dict.set("P", page);
+            write_managed_shape_stable_key(&mut dict, Some("evb-shape:copied"));
+            let id = document.add_object(dict);
+            document
+                .get_dictionary_mut(page)
+                .unwrap()
+                .set("Annots", vec![id.into()]);
+            id
+        });
+        let copy_before = document.get_dictionary(copy).unwrap().clone();
+
+        let mut first = rectangle_shape("evb-shape:copied", "#112233");
+        first.annotation_id = Some(format_pdf_object_ref(original));
+        let mut second = rectangle_shape("evb-shape:other", "#445566");
+        second.page_index = 1;
+        second.x = 0.5;
+        second.annotation_id = copy_is_edited.then(|| format_pdf_object_ref(copy));
+        let edit = ShapesMutation {
+            total_pages: 2,
+            rewrite_shape_state: true,
+            shapes: vec![first, second],
+            deleted_annotation_ids: Vec::new(),
+            deleted_stable_keys: Vec::new(),
+        };
+        apply_shape_annotations(&mut document, &edit, "D:20260831130000Z", &mut None).unwrap();
+
+        validate_shapes_document_postconditions(&document, &edit).unwrap();
+        let on_copied_page = get_page_annots(&document, copied_page).unwrap();
+        if copy_is_edited {
+            assert_eq!(on_copied_page, vec![Object::Reference(copy)]);
+        } else {
+            assert_eq!(on_copied_page.len(), 2);
+            assert_eq!(document.get_dictionary(copy).unwrap(), &copy_before);
+        }
     }
 }
