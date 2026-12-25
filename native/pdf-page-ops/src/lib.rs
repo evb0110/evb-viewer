@@ -202,6 +202,7 @@ mod tests {
     include!("tests/rotation.rs");
     include!("tests/catalog.rs");
     include!("tests/page_tree_ops.rs");
+    include!("tests/page_lists.rs");
 }
 
 #[cfg(test)]
