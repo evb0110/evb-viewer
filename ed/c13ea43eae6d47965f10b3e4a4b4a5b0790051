@@ -1,0 +1,9 @@
+desktop/src/jobs/tests.rs
+  ai_agent 639-640
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "edc13ea43eae6d47965f10b3e4a4b4a5b0790051",
+  "prompts": {}
+}
