@@ -2655,6 +2655,9 @@ export default {
                 '{file} wurde während des Exports geändert und deshalb beibehalten. Die frühere Version liegt daneben als {kept}.',
             restoredOnNextStart:
                 'Einige vom Export ersetzte Dateien konnten noch nicht wiederhergestellt werden. EVB Viewer stellt sie beim nächsten Start wieder her.',
+            stillHidden:
+                'Ein unterbrochener Export hat frühere Versionen Ihrer Dateien unter versteckten Namen in {folder} hinterlassen: {files}. EVB Viewer versucht es bei jedem Start erneut. Sie können sie auch selbst zurückbenennen.',
+            settledOnStart: 'Ein unterbrochener Export wurde jetzt bereinigt. Sie müssen nichts tun.',
         },
         browser: {
             documentTooLarge:
