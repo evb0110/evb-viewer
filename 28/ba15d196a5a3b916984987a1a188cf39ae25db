@@ -1,0 +1,11 @@
+.github/workflows/drill-mac-linux.yml
+  ai_agent 54-57
+drill/tls.sh
+  ai_agent 5-27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "28ba15d196a5a3b916984987a1a188cf39ae25db",
+  "prompts": {}
+}
