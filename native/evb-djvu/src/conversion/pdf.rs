@@ -246,15 +246,7 @@ impl<W: Write> Pdf<W> {
         )?;
         let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => PAGES };
         if bookmarks && !doc.outline.is_empty() {
-            let mut components = BTreeMap::new();
-            for file in &doc.files {
-                if let Some(n) = file.page_number {
-                    components.insert(file.id.as_str(), n);
-                    if !file.name.is_empty() {
-                        components.entry(file.name.as_str()).or_insert(n);
-                    }
-                }
-            }
+            let components = doc.pages_by_name();
             let id = self.reserve();
             let mut outlines = dictionary! { "Type" => "Outlines" };
             self.outline(id, &mut outlines, &doc.outline, &components, 1)?;

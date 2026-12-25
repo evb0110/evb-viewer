@@ -104,6 +104,28 @@ fn read_directory(data: &[u8]) -> Result<(Vec<File>, Vec<usize>)> {
     }
     Ok((files, pages))
 }
+
+fn pages_by_name(files: &[File]) -> BTreeMap<&str, usize> {
+    let mut names = BTreeMap::new();
+    let mut titles = Vec::new();
+    for file in files {
+        let Some(page) = file.page_number else {
+            continue;
+        };
+        names.insert(file.id.as_str(), page);
+        if !file.name.is_empty() {
+            names.entry(file.name.as_str()).or_insert(page);
+        }
+        if !file.title.is_empty() {
+            titles.push((file.title.as_str(), page));
+        }
+    }
+    for (title, page) in titles {
+        names.entry(title).or_insert(page);
+    }
+    names
+}
+
 fn be24(b: &[u8]) -> usize {
     u32::from_be_bytes([0, b[0], b[1], b[2]]) as usize
 }
@@ -192,6 +214,12 @@ fn parse_document(data: &[u8]) -> Result<DjVuDocument> {
 }
 
 impl Document {
+    /// The page numbers, counted from 1, that a bookmark's `#name` can mean. A page's id wins over
+    /// another page's file name, and both over a page title.
+    pub fn pages_by_name(&self) -> BTreeMap<&str, usize> {
+        pages_by_name(&self.files)
+    }
+
     fn legacy(data: &[u8], mut directory: &[u8]) -> Result<Self> {
         let mut files = vec![];
         let mut pages = vec![];

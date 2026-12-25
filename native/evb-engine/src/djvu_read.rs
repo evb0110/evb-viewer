@@ -739,23 +739,10 @@ fn convert_bookmarks(items: &[DjVuBookmark]) -> Vec<DjvuOutlineItemReport> {
 }
 
 fn build_page_components(doc: &Document) -> Result<BTreeMap<String, u32>> {
-    let mut map = BTreeMap::new();
-    for file in &doc.files {
-        if file.kind != "page" {
-            continue;
-        }
-        let Some(page_number) = file.page_number.filter(|&n| n >= 1) else {
-            continue;
-        };
-        let page_index = u32::try_from(page_number - 1)?;
-        if !file.id.is_empty() {
-            map.insert(file.id.clone(), page_index);
-        }
-        if !file.name.is_empty() && !map.contains_key(&file.name) {
-            map.insert(file.name.clone(), page_index);
-        }
-    }
-    Ok(map)
+    doc.pages_by_name()
+        .into_iter()
+        .map(|(name, number)| Ok((name.to_owned(), u32::try_from(number - 1)?)))
+        .collect()
 }
 
 fn write_fill(writer: &mut impl Write, total_bytes: usize, byte: u8) -> std::io::Result<()> {

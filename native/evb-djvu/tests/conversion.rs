@@ -286,6 +286,71 @@ fn unicode_source_metadata_survives_the_pdf_round_trip() {
 }
 
 #[test]
+fn a_bookmark_can_name_a_page_by_its_title() {
+    // The second page is titled "1", which is not the file's first page.
+    let mut directory = vec![0; 6];
+    directory.extend([0x41, 0x41]);
+    directory.extend(b"low-dpi.djvu\0iv\0high-dpi.djvu\x001\0");
+    let mut outline = vec![0, 3];
+    for (title, url) in [
+        ("Preface", "#iv"),
+        ("Start", "#1"),
+        ("By id", "#low-dpi.djvu"),
+    ] {
+        outline.push(0);
+        for text in [title, url] {
+            outline.extend([0, 0, text.len() as u8]);
+            outline.extend(text.as_bytes());
+        }
+    }
+    let mut index = b"AT&TFORM\0\0\0\0DJVM".to_vec();
+    let mut chunk = |name: &[u8], head: &[u8], packed: &[u8]| {
+        if !index.len().is_multiple_of(2) {
+            index.push(0);
+        }
+        index.extend(name);
+        index.extend(((head.len() + packed.len()) as u32).to_be_bytes());
+        index.extend(head);
+        index.extend(packed);
+    };
+    chunk(
+        b"DIRM",
+        &[1, 0, 2],
+        &djvu_rs::bzz_encode::bzz_encode(&directory),
+    );
+    chunk(b"NAVM", &[], &djvu_rs::bzz_encode::bzz_encode(&outline));
+    let length = (index.len() - 12) as u32;
+    index[8..12].copy_from_slice(&length.to_be_bytes());
+    let dir = std::path::Path::new("../../tests/fixtures/djvu/sources/indirect");
+    let result = convert_with_resolver(
+        &index,
+        &compact(),
+        |id| Ok(fs::read(dir.join(id))?),
+        |_, _| true,
+    )
+    .unwrap();
+    let pdf = read(&result.pdf);
+    let pages = pdf.get_pages();
+    let root = dictionary(&pdf, reference(pdf.catalog().unwrap(), b"Outlines"));
+    let mut item = dictionary(&pdf, reference(root, b"First"));
+    let mut targets = Vec::new();
+    loop {
+        let place = item
+            .get(b"Dest")
+            .ok()
+            .map(|dest| dest.as_array().unwrap()[0].as_reference().unwrap());
+        targets.push(
+            place
+                .and_then(|id| pages.iter().find(|(_, page)| **page == id))
+                .map(|(n, _)| *n),
+        );
+        let Ok(next) = item.get(b"Next") else { break };
+        item = dictionary(&pdf, next.as_reference().unwrap());
+    }
+    assert_eq!(targets, [Some(1), Some(2), Some(1)]);
+}
+
+#[test]
 fn nested_indirect_outline_keeps_a_heading_without_a_selected_destination() {
     let mut tree = vec![0, 2];
     for (children, title, url) in [
