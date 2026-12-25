@@ -80,9 +80,19 @@ impl Fixture {
     }
 
     fn run(&self, platform: &FakePlatform, selector: &dyn Recheck) -> Outcome {
+        self.run_waiting(Duration::from_millis(30), platform, selector)
+    }
+
+    /// Waits up to `residual` for processes and locks in the installation to go.
+    fn run_waiting(
+        &self,
+        residual: Duration,
+        platform: &FakePlatform,
+        selector: &dyn Recheck,
+    ) -> Outcome {
         let timeouts = Timeouts {
             app_exit: Duration::from_secs(1),
-            residual: Duration::from_millis(30),
+            residual,
             installer: Duration::from_secs(1),
             poll: Duration::from_millis(5),
         };
@@ -589,6 +599,60 @@ fn stale_launcher_cannot_update_or_restart_a_different_installation() {
     assert!(platform.events.borrow().is_empty());
 }
 
+/// Replaces the installed app while the selector checks the staged one.
+struct InstalledMeanwhile<'a>(FakeSelector, &'a Path);
+
+impl Recheck for InstalledMeanwhile<'_> {
+    fn policy(&self) -> PublisherPolicy {
+        self.0.policy()
+    }
+
+    fn recheck(
+        &self,
+        staging: &Path,
+        handoff: &Handoff,
+        verifier: &dyn PublisherVerifier,
+    ) -> Result<Box<dyn StagedInstaller>, Refusal> {
+        fs::write(self.1.join(APP_EXECUTABLE), b"installed by hand").unwrap();
+        self.0.recheck(staging, handoff, verifier)
+    }
+}
+
+#[test]
+fn a_version_installed_by_hand_during_the_recheck_is_left_alone() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+    let selector = InstalledMeanwhile(FakeSelector::new(UNENROLLED), &fixture.install);
+    let outcome = fixture.run(&platform, &selector);
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Rejected {
+                discarded: false,
+                relaunched: false,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(!platform.ran_installer());
+}
+
+#[test]
+fn an_app_the_user_already_opened_is_not_opened_again() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+    // Quiet before setup, opened by the user right after it.
+    *platform.residual.borrow_mut() = vec![vec![], vec![fixture.install.join(APP_EXECUTABLE)]];
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+    assert!(
+        matches!(outcome, Outcome::InstalledUnverified { .. }),
+        "{outcome:?}"
+    );
+    assert!(platform.ran_installer());
+    assert!(platform.launches.borrow().is_empty());
+}
+
 #[test]
 fn failed_spawn_corrects_the_result_on_disk() {
     let fixture = Fixture::new();
@@ -959,7 +1023,9 @@ fn worker_that_exits_within_the_wait_lets_the_install_proceed() {
         fixture.install.join("resources").join("evb-engine.exe"),
     ]];
 
-    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+    // Far longer than a busy machine may pause between two looks.
+    let wait = Duration::from_secs(10);
+    let outcome = fixture.run_waiting(wait, &platform, &FakeSelector::new(UNENROLLED));
 
     assert_eq!(outcome, Outcome::Installed);
 }
