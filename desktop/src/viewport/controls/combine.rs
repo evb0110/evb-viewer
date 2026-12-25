@@ -19,8 +19,11 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, SwitchSize, ToastItem, ToastTone, TooltipExt as _, tokens},
-    workspace::{document, session},
+    ui::{self, Heading as _, SwitchSize, ToastItem, ToastTone, TooltipExt as _, tokens},
+    workspace::{
+        close::{Job, JobKind},
+        document, session,
+    },
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Hsla, KeyDownEvent, MouseButton,
@@ -380,6 +383,16 @@ impl Viewer {
             .combine_page
             .as_ref()
             .is_some_and(CombinePage::is_busy)
+    }
+
+    /// The combining that ends with this view.
+    pub(super) fn combine_job(&self) -> Option<Job> {
+        let (stop, ..) = self.controls.combine_page.as_ref()?.running.as_ref()?;
+        (!stop.stopped()).then(|| Job {
+            document: 0,
+            kind: JobKind::Combine,
+            run: stop.run(),
+        })
     }
 
     pub(crate) fn combine_running(&self) -> bool {
@@ -769,11 +782,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let strings = &active.strings;
         let t = |key: &'static str| text(cx, key);
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let primary_fg: Hsla = gpui::rgba(palette.primary_fg).into();
         let primary_hover: Hsla = gpui::rgba(palette.primary_hover).into();
         let app_bg: Hsla = gpui::rgba(palette.bg).into();
@@ -888,7 +897,7 @@ impl Viewer {
             .child(
                 div()
                     .id("combine-drop-title")
-                    .role(Role::Heading)
+                    .heading(2)
                     .aria_label(t("combinePdf.dropTitle"))
                     .when(!has_files, |d| {
                         d.font_family(ui::display_font(cx))
@@ -1060,7 +1069,7 @@ impl Viewer {
                             div()
                                 .id("combine-list-title")
                                 .debug_selector(|| "combine-list-title".into())
-                                .role(Role::Heading)
+                                .heading(2)
                                 .aria_label(list_title.clone())
                                 .font_family(ui::display_font(cx))
                                 .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
@@ -1896,6 +1905,26 @@ mod tests {
             assert!(viewer.combine_key(&esc, window, cx));
             assert!(!viewer.is_combine_page());
         });
+    }
+
+    #[gpui::test]
+    fn closing_asks_before_it_stops_a_running_combine(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-close", cx);
+        let stop = Stop::default();
+        let decision = view.update_in(cx, |viewer, window, cx| {
+            let mut page = CombinePage::new();
+            page.running = Some((stop.clone(), 0, 2));
+            viewer.controls.combine_page = Some(page);
+            viewer.may_close(Scope::Quit, false, &Confirmations::default(), window, cx)
+        });
+        assert_eq!(decision, Decision::Prompted);
+        assert_eq!(
+            cx.read(|cx| view.read(cx).dialog_kind()),
+            Some("confirm-close")
+        );
+        assert!(!stop.stopped());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

@@ -125,6 +125,9 @@ inputs. The Store edition stays on Electron.
 - Release: `pnpm release -- --native`, or `cut-release.yml` with
   `desktop=native`. To resume an unpublished native tag, pass `desktop=native`
   again; the default would rebuild it with Electron.
+- Every native release also carries `evb-viewer-native.json`. The last EVB Viewer
+  Next offers the move to EVB Viewer only from a release that has this file.
+  Never add it to an Electron release or remove it from a native one.
 - Way back: publish a higher version with `desktop=electron`. Installed native
   apps take it from the same update files on Windows and macOS. On macOS the
   native helper keeps the native app until Electron has run for 10 seconds,

@@ -16,7 +16,7 @@ use crate::{
         theme::Theme,
     },
     store::witness::{self, file_witness, is_approved},
-    workspace::document::FailedSave,
+    workspace::{close::Job, document::FailedSave},
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
 use label::Label;
@@ -316,7 +316,6 @@ impl Editor {
             && owner != tab
         {
             self.draft = None;
-            self.busy = None;
             self.feedback_key("");
         }
     }
@@ -709,6 +708,16 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
+        self.history_stopping_ocr(redo, None, cx);
+    }
+
+    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`.
+    pub(super) fn history_stopping_ocr(
+        &mut self,
+        redo: bool,
+        stops: Option<Job>,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.busy() {
             return;
         }
@@ -733,7 +742,11 @@ impl Viewer {
                 self.stepped(redo, cx);
             }
             Ok(Step::Done(false)) => self.editor.feedback_key(""),
-            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, cx),
+            // Nothing ran yet: the answer asks for the step again.
+            Ok(Step::File(ticket)) if self.ocr_reading(cx) && self.ocr_now(cx) != stops => {
+                self.ask_after_ocr(AfterOcr::Step { redo, ticket }, cx);
+            }
+            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, stops, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {
                 self.editor.feedback_key("errors.annotation.finishPicture");
             }
@@ -744,7 +757,13 @@ impl Viewer {
 
     /// A step that changes the bytes reads whole files: the shared document runs it on a worker, and
     /// every view follows when it is done.
-    fn run_step(&mut self, ticket: StepTicket, redo: bool, cx: &mut Context<Self>) {
+    fn run_step(
+        &mut self,
+        ticket: StepTicket,
+        redo: bool,
+        stops: Option<Job>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(shared) = self.shared().cloned() else {
             return self.step_failed(&StepTicket::busy());
         };
@@ -754,6 +773,14 @@ impl Viewer {
         };
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            // Only now: a step that was refused or failed leaves OCR and its result alone.
+            if result.is_ok() && stops.is_some() {
+                shared.update(cx, |shared, cx| {
+                    if shared.ocr_job() == stops {
+                        shared.cancel_ocr(cx);
+                    }
+                });
+            }
             let _ = this.update(cx, |viewer, cx| {
                 if viewer.shared() != Some(&shared) {
                     return;
@@ -1127,8 +1154,26 @@ impl Viewer {
         }
     }
 
+    /// Ends the commit of a draft that is gone, with the close or Optimize that waited on it. Its
+    /// worker still runs, but ends nothing itself: by then another command may be under way.
+    pub(super) fn end_dropped_commit(&mut self, cx: &mut Context<Self>) {
+        if self.editor.draft.is_none() && self.editor.busy == Some(BusyKind::Other) {
+            self.editor.busy = None;
+            self.sync_loading_delays(cx);
+            self.settle_close(false, cx);
+        }
+    }
+
+    /// A new editor, for another document or after a confirmed discard.
+    pub(super) fn reset_editor(&mut self, cx: &mut Context<Self>) {
+        self.editor.draft = None;
+        self.end_dropped_commit(cx);
+        self.editor = Editor::default();
+    }
+
     fn close_draft_silently(&mut self, cx: &mut Context<Self>) {
         if let Some(draft) = self.editor.draft.take() {
+            self.end_dropped_commit(cx);
             let closed_id = draft.note.id().to_owned();
             if self.editor.selected() == Some(closed_id.as_str()) {
                 self.editor.select(None);
@@ -1585,9 +1630,8 @@ impl Viewer {
         cx.spawn_in(window, async move |this, cx| {
             let result = worker.await;
             let _ = this.update_in(cx, |viewer, window, cx| {
-                // Another view can take this draft while the engine shapes it.
+                // This draft went while the engine shaped it: `end_dropped_commit` ended its command.
                 if viewer.editor.draft.as_ref().map(|d| d.field.entity_id()) != Some(field_id) {
-                    viewer.settle_close(false, cx);
                     return;
                 }
                 viewer.editor.busy = None;
@@ -1660,9 +1704,14 @@ impl Viewer {
             self.save_as(cx);
             return;
         }
-        let failed = self
-            .shared()
-            .and_then(|shared| shared.read(cx).failed_save.clone());
+        let (failed, unplaced) = self.shared().map_or((None, false), |shared| {
+            let shared = shared.read(cx);
+            let edits = shared.edits.as_ref();
+            (
+                shared.failed_save.clone(),
+                edits.is_some_and(PilotEdit::unplaced),
+            )
+        });
         match failed {
             Some(intent @ FailedSave::SaveAs { .. }) => {
                 if let FailedSave::SaveAs { path, fact } = &intent
@@ -1674,6 +1723,8 @@ impl Viewer {
                 }
             }
             Some(FailedSave::PickSaveAs) => self.save_as(cx),
+            // It has no place of its own that a Save could write to.
+            _ if unplaced => self.save_as(cx),
             Some(FailedSave::Repair) => self.publish(FailedSave::Repair, cx),
             Some(FailedSave::Save) | None => self.publish(FailedSave::Save, cx),
         }

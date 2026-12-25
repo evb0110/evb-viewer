@@ -4,14 +4,15 @@
 //! `left-out.json` names documents whose directory has no manifest, which stay where they are. A
 //! window record that cannot be read is moved into the folder, so it never stops another start. Of
 //! unsaved changes read only in part, a copy goes there before the next edit replaces them. Its notice
-//! counts as told when the reader closes it, and the first Save of the document names it once more.
+//! counts as told when the reader closes it, and the first Save of the document names it once more. A
+//! second store of the same profile stays in its own place, and only its path is noted.
 //!
 //! A folder of the store that cannot be read is renamed beside its place, and its contents return at
 //! the first start that can read it. An unreadable store is renamed too. It returns as a whole while
 //! the new one holds no unsaved work, and the windows of the new one open beside its own. The new one
-//! is renamed and never deleted. Otherwise both stay, and every start names the place. The signed originals stay in place, because without them Save could replace a
-//! signed file. For a damaged record of one of those, the document gets a new record once the
-//! damaged one is safe in the folder.
+//! is renamed and never deleted. Otherwise both stay, and every start names the place. The signed
+//! originals stay in place, because without them Save could replace a signed file. For a damaged
+//! record of one of those, the document gets a new record once the damaged one is safe in the folder.
 //!
 //! Nothing here stops a start. What cannot be set aside stays in place, and this session leaves the
 //! documents it concerns alone.
@@ -54,7 +55,8 @@ struct LeftOut {
     told_windows: BTreeSet<String>,
     /// The copy of unsaved changes of each document that was not saved since, by its file name.
     unsaved: BTreeMap<String, String>,
-    /// Unreadable folders, by their path from the folder that holds the store.
+    /// Unreadable folders, by their path from the folder that holds the store, and other stores of
+    /// this profile with work in them, by their whole path.
     folders: BTreeMap<String, Notice>,
     /// Damaged records of signed originals, by their file name in `left-out/signed-originals`.
     originals: BTreeMap<String, Notice>,
@@ -148,15 +150,24 @@ fn set_aside(folder: &Path, target: &Path) -> io::Result<()> {
 }
 
 /// Stores an earlier start could not read, beside `root`.
-fn stores_aside(root: &Path) -> Vec<PathBuf> {
+pub(super) fn stores_aside(root: &Path) -> io::Result<Vec<PathBuf>> {
     let name = root.file_name().unwrap_or_default().to_string_lossy();
     let prefix = format!("{name}{UNREAD}");
-    fsio::list(above(root))
-        .unwrap_or_default()
+    let mut names = fsio::list(above(root))?;
+    names.retain(|name| name.starts_with(&prefix));
+    Ok(names
         .into_iter()
-        .filter(|name| name.starts_with(&prefix))
         .map(|name| above(root).join(name))
-        .collect()
+        .collect())
+}
+
+/// The folders that hold the work of another store: what an earlier start moved aside, and the store.
+fn places(store: &Path) -> Vec<PathBuf> {
+    let mut places = stores_aside(store).unwrap_or_default();
+    if !matches!(super::work_inside(store), Ok(None)) {
+        places.push(store.to_owned());
+    }
+    places
 }
 
 /// The windows of a store without unsaved work, by the names of their records, or `None` when it holds
@@ -238,6 +249,7 @@ fn carry_windows(store: &Path, windows: Vec<(String, Stored)>) -> (Vec<PathBuf>,
 pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
     // Something in it can still be unreadable. Its own folders come back by themselves.
     let aside = stores_aside(root)
+        .unwrap_or_default()
         .into_iter()
         .filter(|store| fsio::assert_no_symlink(store).is_ok() && fsio::list(store).is_ok());
     let modified = |store: &PathBuf| store.metadata().and_then(|meta| meta.modified()).ok();
@@ -339,8 +351,8 @@ fn record(root: &Path, left: &mut LeftOut) -> io::Result<()> {
 }
 
 /// Records what was left out, sets unreadable folders and records aside, and returns every document
-/// this session must leave alone.
-pub(super) fn keep(root: &Path, mut checked: Checked) -> BTreeSet<String> {
+/// this session must leave alone. `store` is another store of this profile with work in it.
+pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> BTreeSet<String> {
     let mut refused = checked.refused;
     if checked.unread_folders.iter().any(|folder| folder == root) {
         // `untold` finds it by its name.
@@ -378,6 +390,14 @@ pub(super) fn keep(root: &Path, mut checked: Checked) -> BTreeSet<String> {
     let known = left.clone();
     for (id, notice) in checked.left_out {
         left.documents.entry(id).or_insert(notice);
+    }
+    for place in store.map(places).unwrap_or_default() {
+        let name = listed_name(root, &place);
+        if super::last_work(&place).is_err() {
+            left.folders.insert(name, Notice::Due);
+        } else {
+            left.folders.entry(name).or_insert(Notice::Due);
+        }
     }
     let mut folders = Vec::new();
     for folder in checked.unread_folders {
@@ -570,12 +590,15 @@ pub(crate) struct Untold {
     originals: Vec<String>,
 }
 
-/// The entries nobody was told about whose place exists. An interrupted start can name one that does
-/// not.
+/// The entries nobody was told about, without those whose place is missing. An interrupted start can
+/// name one.
 fn due(entries: BTreeMap<String, Notice>, place: impl Fn(&str) -> PathBuf) -> Vec<String> {
     entries
         .into_iter()
-        .filter(|(name, notice)| *notice == Notice::Due && place(name).symlink_metadata().is_ok())
+        .filter(|(name, notice)| {
+            let found = place(name).symlink_metadata();
+            *notice == Notice::Due && !found.is_err_and(|error| fsio::is_missing(&error))
+        })
         .map(|(name, _)| name)
         .collect()
 }
@@ -598,7 +621,7 @@ pub(crate) fn untold(root: &Path) -> Untold {
             ..Untold::default()
         }
     });
-    for store in stores_aside(root) {
+    for store in stores_aside(root).unwrap_or_default() {
         untold.folders.push(listed_name(root, &store));
     }
     untold
@@ -657,7 +680,9 @@ impl Untold {
             text(key, dir(root).join(name))
         });
         let folders = self.folders.iter().map(|name| {
-            let key = if name.contains(REPLACED) {
+            let key = if Path::new(name).is_absolute() {
+                "errors.workspace.storeLeftOut"
+            } else if name.contains(REPLACED) {
                 "errors.workspace.windowLeftOut"
             } else {
                 "errors.workspace.folderLeftOut"
@@ -685,6 +710,11 @@ impl Untold {
             }
             left.told_windows.extend(self.files);
             for name in self.folders {
+                // Another store that cannot be read is named at every start, and once more when it can.
+                let store = Path::new(&name);
+                if store.is_absolute() && super::last_work(store).is_err() {
+                    continue;
+                }
                 left.folders.insert(name, Notice::Settled);
             }
             for name in self.originals {

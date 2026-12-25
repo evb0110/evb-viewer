@@ -967,6 +967,66 @@ fn draft_commands_cancel_a_close_if_submission_is_already_busy(cx: &mut gpui::Te
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// A label being shaped loses its draft, then a later close begins: the old worker ends neither it
+/// nor the work under way.
+#[gpui::test]
+fn a_dropped_label_commit_never_cancels_a_later_close(cx: &mut gpui::TestAppContext) {
+    use crate::viewport::TabEvent;
+    use crate::workspace::close::{Changes, Scope};
+
+    let (dir, view, cx) = editable_tab("stale-label-close", cx);
+    let cancelled = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observed = cancelled.clone();
+    let _events = cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &TabEvent, _| {
+            if let TabEvent::Cancelled(scope) = event {
+                observed.borrow_mut().push(*scope);
+            }
+        })
+    });
+    for way in ["removed", "taken by another view", "document closed"] {
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let mut label = NoteDraft::new(0, PAGE, [45., 200., 320., 260.], 22.).unwrap();
+                label.text = "In progress".into();
+                viewer.edit_draft(label.clone(), window, cx);
+                viewer.save_and_close(Scope::Tab, Changes::default(), window, cx);
+                assert!(viewer.editor.busy(), "the label is being shaped");
+                assert!(viewer.controls.closing.is_some());
+                match way {
+                    "removed" => viewer.close_draft_silently(cx),
+                    "document closed" => viewer.close(cx),
+                    _ => {
+                        let shared = viewer.shared().unwrap().clone();
+                        shared.update(cx, |doc, cx| doc.edit_note("another", label, cx));
+                    }
+                }
+            })
+        });
+        // The worker has not returned yet.
+        view.update_in(cx, |viewer, _, _| {
+            assert!(viewer.editor.draft.is_none(), "{way}");
+            viewer.controls.closing = Some((Scope::Window, Changes::default()));
+            viewer.editor.set_busy_for_test(true);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, _, _| {
+            let later = viewer.controls.closing.take();
+            assert!(
+                matches!(later, Some((Scope::Window, _))),
+                "{way}: the later close still waits"
+            );
+            assert!(viewer.editor.busy(), "{way}: the later work still runs");
+            viewer.editor.set_busy_for_test(false);
+        });
+        assert!(
+            matches!(cancelled.take()[..], [Scope::Tab]),
+            "{way}: only the close that waited on the label is cancelled"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn open_note_and_label_unsaved_tracks_real_changes_undo_style_place_and_backup(
     cx: &mut gpui::TestAppContext,
@@ -2117,6 +2177,60 @@ fn note_follow_typed_text_survives_linked_undo_and_does_not_coalesce_undone_step
         });
     });
 
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// The label goes in the other view while this one still shapes its text: the tab must not stay busy.
+#[gpui::test]
+fn a_label_removed_elsewhere_during_its_commit_leaves_the_tab_usable(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (views, cx) = linked(cx, "label-removed-during-commit");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let id = "removed-during-commit";
+    let seed = saved_label_entity(id, 3, "Label");
+    cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            let edits = doc.edits.as_mut().unwrap();
+            edits.import(vec![seed.clone()], &revision).unwrap();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            let draft = NoteDraft::editing(&seed).unwrap();
+            viewer.edit_draft(draft, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.commit_note(window, cx);
+            assert!(viewer.editor.busy(), "the worker shapes the text");
+        });
+        b.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.remove(id).unwrap();
+            viewer.commit_edits(edits, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        assert!(!viewer.editor.composing(), "the label is gone");
+        assert!(!viewer.editor.busy(), "nothing is under way any more");
+    });
     let _ = fs::remove_dir_all(dir);
 }
 

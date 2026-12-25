@@ -18,7 +18,7 @@ pub use history::{
 
 use super::{
     checkpoint::{self, Checkpoints, Claim, Stored},
-    close::{Changes, Confirmations, Decision, Scope},
+    close::{self, Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
     recent::{ReadingView, Recent},
     window::{self, Seed, WorkspaceHandle},
@@ -27,6 +27,7 @@ use crate::{
     assistant::providers::store::UnreadSecrets,
     engine::Error,
     pilot_edit::{PilotEdit, Unrecovered, recovery},
+    scan::completed::{Brought, Waiting},
     store::{Store, directory::DocumentDirectory, installed::left_out},
     viewport::{Opened, Options},
 };
@@ -61,6 +62,8 @@ enum Job {
     },
     Remove {
         window: String,
+        /// The window its last tab went to.
+        heir: String,
         tag: &'static str,
     },
     /// Answers once every job queued before it is done: true when every open window's last write succeeded.
@@ -121,10 +124,10 @@ impl Writer {
                             let _ = done.send(unwritten.lock().unwrap().is_empty());
                             continue;
                         }
-                        Job::Remove { window, tag } => {
+                        Job::Remove { window, heir, tag } => {
                             let _closed = shut.lock().unwrap();
                             unwritten.lock().unwrap().remove(&window);
-                            if let Err(error) = store.remove(&window) {
+                            if let Err(error) = store.hand_over(&window, &[heir]) {
                                 stderr_line!(
                                     "evb-viewer-next: cannot remove a workspace checkpoint: {error}"
                                 );
@@ -246,9 +249,24 @@ struct Quitting {
     answers: Confirmations,
     allow_unpreserved: bool,
     preserving: bool,
+    /// No window is left to ask in, and it waits for the pages still being extracted. A window that
+    /// opens calls it off.
+    windowless: bool,
     /// The windows closed; only the background jobs still end.
     ended: bool,
 }
+
+struct Extraction {
+    job: close::Job,
+    /// The name of the document the pages come from.
+    from: String,
+    stop: crate::jobs::Stop,
+}
+
+/// How long a quit without windows lets the extractions run, and then how long it waits for the
+/// stopped ones to end.
+const EXTRACTION_GRACE: Duration = Duration::from_secs(10);
+const EXTRACTION_STOP: Duration = Duration::from_secs(5);
 
 pub struct Session {
     writer: Option<Writer>,
@@ -269,6 +287,9 @@ pub struct Session {
     restarting: Option<Restarting>,
     /// Windows still asking which changes to keep before they close, with the answers so far.
     closing: std::collections::HashMap<WindowId, Confirmations>,
+    /// Pages being written to a file of their own. They go on after their tab closes, and only the
+    /// end of the app stops them.
+    extracting: Vec<Extraction>,
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
@@ -282,6 +303,7 @@ pub struct Session {
     /// Documents whose own Scan Cleanup choices are being stored, by the write's serial. A closed
     /// document's write outlives it.
     scan_writes: Vec<(u64, PathBuf, ScanWrite)>,
+    next_import: Option<crate::store::installed::next::Notice>,
     pub options: Options,
     pub size: Option<(f32, f32)>,
 }
@@ -341,12 +363,14 @@ pub fn install(
         quitting: None,
         closing: Default::default(),
         restarting: None,
+        extracting: Vec::new(),
         closed_tabs: Vec::new(),
         front: None,
         combining: None,
         held: Vec::new(),
         stable_import: None,
         scan_writes: Vec::new(),
+        next_import: None,
         options,
         size,
     });
@@ -383,6 +407,10 @@ pub fn has_closed_tabs(cx: &App) -> bool {
 /// Records the synchronous Stable-to-Next profile import outcome for startup notice delivery.
 pub fn set_stable_import(outcome: crate::stable_import::SyncOutcome, cx: &mut App) {
     cx.global_mut::<Session>().stable_import = Some(outcome);
+}
+
+pub fn set_next_import(notice: crate::store::installed::next::Notice, cx: &mut App) {
+    cx.global_mut::<Session>().next_import = Some(notice);
 }
 
 /// Calls `callback` once the start-up claim has inspected the session; at once when it already has.
@@ -549,12 +577,13 @@ pub fn retire_checkpoint(window: &str, cx: &App) {
 }
 
 /// As `retire_checkpoint`, in order after the writes already queued: the source of a move whose last tab
-/// left. `tag` names a crash drill point.
-pub fn retire_checkpoint_tagged(window: &str, tag: &'static str, cx: &App) {
+/// left for `heir`. `tag` names a crash drill point.
+pub fn retire_checkpoint_tagged(window: &str, heir: String, tag: &'static str, cx: &App) {
     if let Some(writer) = &cx.global::<Session>().writer {
         writer.closed.lock().unwrap().insert(window.to_owned());
         let _ = writer.sender.send(Job::Remove {
             window: window.to_owned(),
+            heir,
             tag,
         });
     }
@@ -730,6 +759,7 @@ fn restart_state(cx: &App) -> crate::viewport::RestartState {
     let windows = workspaces(cx);
     if session.inspected.is_none()
         || session.quitting.is_some()
+        || !session.extracting.is_empty()
         || windows.is_empty()
         || windows.len() != cx.windows().len()
     {
@@ -1397,9 +1427,93 @@ fn start_quit(allow_unpreserved: bool, cx: &mut App) {
         answers: Confirmations::default(),
         allow_unpreserved,
         preserving: false,
+        windowless: false,
         ended: false,
     });
     cx.defer(continue_quit);
+}
+
+pub(super) fn extraction_started(
+    job: close::Job,
+    from: String,
+    stop: crate::jobs::Stop,
+    cx: &mut App,
+) {
+    let running = Extraction { job, from, stop };
+    cx.global_mut::<Session>().extracting.push(running);
+}
+
+pub(super) fn extraction_ended(job: close::Job, cx: &mut App) {
+    let session = cx.global_mut::<Session>();
+    session.extracting.retain(|running| running.job != job);
+    if session
+        .quitting
+        .as_ref()
+        .is_some_and(|quit| quit.windowless)
+    {
+        cx.defer(continue_quit);
+    }
+}
+
+fn stop_extractions(cx: &App) {
+    for running in &cx.global::<Session>().extracting {
+        running.stop.stop();
+    }
+}
+
+/// Ends the extractions that a quit without windows waits for: nobody is there to end them.
+fn limit_extractions(attempt: u64, cx: &mut App) {
+    let waits = move |cx: &App| {
+        let quitting = &cx.global::<Session>().quitting;
+        quitting
+            .as_ref()
+            .is_some_and(|quit| quit.attempt == attempt && quit.windowless)
+    };
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(EXTRACTION_GRACE).await;
+        cx.update(|cx| {
+            if waits(cx) {
+                stop_extractions(cx);
+            }
+        });
+        cx.background_executor().timer(EXTRACTION_STOP).await;
+        cx.update(|cx| {
+            // A read that hangs does not answer the stop. The exit ends it.
+            if waits(cx) {
+                cx.global_mut::<Session>().extracting.clear();
+                continue_quit(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// A window opens, so the app goes on: a quit that waited without one is called off.
+pub(super) fn window_opens(cx: &mut App) {
+    let quitting = &cx.global::<Session>().quitting;
+    if quitting.as_ref().is_some_and(|quit| quit.windowless) {
+        cancel_quit(cx);
+    }
+}
+
+/// The extractions that a close of `scope` stops: those running when it ends the app.
+pub fn stopped_extractions(scope: Scope, cx: &App) -> Vec<close::Job> {
+    // Only on macOS does the app go on without a window.
+    let ends = match scope {
+        Scope::Tab => false,
+        Scope::Window => !cfg!(target_os = "macos") && cx.windows().len() <= 1,
+        Scope::Quit | Scope::UpdateRestart => true,
+    };
+    let running = &cx.global::<Session>().extracting;
+    let jobs = running.iter().filter(|_| ends);
+    jobs.map(|running| running.job).collect()
+}
+
+/// The name of the document whose pages `job` extracts.
+pub fn extracted_from(job: &close::Job, cx: &App) -> Option<String> {
+    let running = &cx.global::<Session>().extracting;
+    let found = running.iter().find(|running| running.job == *job)?;
+    Some(found.from.clone())
 }
 
 pub fn confirm_quit(changes: &Changes, cx: &mut App) {
@@ -1439,6 +1553,19 @@ fn continue_quit(cx: &mut App) {
         }
     }
     if windows.is_empty() {
+        if !cx.global::<Session>().extracting.is_empty() {
+            let waited = std::mem::replace(&mut quitting.windowless, true);
+            let attempt = quitting.attempt;
+            cx.global_mut::<Session>().quitting = Some(quitting);
+            if !waited {
+                limit_extractions(attempt, cx);
+            }
+            return;
+        }
+        // Nothing takes this quit back: a window that opened now would close with the app.
+        quitting.windowless = false;
+        quitting.ended = true;
+        cx.global_mut::<Session>().quitting = Some(quitting);
         crate::application::shutdown::quit(cx);
         return;
     }
@@ -1602,6 +1729,7 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
         return;
     }
     let answers = std::mem::take(&mut quitting.answers);
+    stop_extractions(cx);
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
             if clean {
@@ -1861,12 +1989,17 @@ struct Restore {
     kept_originals: Vec<crate::store::kept_notices::KeptOriginal>,
 }
 
+#[cfg(test)]
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
+    claim_with(checkpoints, &Waiting::default())
+}
+
+fn claim_with(checkpoints: &Checkpoints, waiting: &Waiting) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
-    let mut claim = checkpoints.plan_claim()?;
+    let mut claim = checkpoints.plan_claim_with(waiting)?;
     // The claim reads the last published destination before a clean private copy is retired.
-    checkpoints.remove_leftovers();
+    checkpoints.remove_leftovers_but(waiting);
     let mut recovered = BTreeMap::new();
     let mut kept_originals = std::mem::take(&mut claim.kept_originals);
     for stored in &claim.windows {
@@ -1874,8 +2007,23 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
             let Some(directory) = stored.directories.get(&tab.tab_id) else {
                 continue;
             };
+            if claim.uncopied.contains(directory)
+                && let Some(source) = &tab.source_ref
+            {
+                recovered.entry(directory.clone()).or_insert_with(|| {
+                    let source = PathBuf::from(source);
+                    let edits = PilotEdit::new(source.clone(), Some(store.clone()));
+                    edits.set_unplaced();
+                    Ok(Recovered {
+                        edits,
+                        notes: Default::default(),
+                        source,
+                    })
+                });
+                continue;
+            }
             if recovered.contains_key(directory)
-                || (!checkpoint::holds_unsaved_work(root, directory)
+                || (!waiting.unsaved(root, directory)
                     && !(tab.has_document() && tab.source_ref.is_none()))
             {
                 continue;
@@ -1911,6 +2059,9 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                         .collect::<Vec<_>>();
                     edits.seat_notes(&mut notes, &tab.tab_id, &owners);
                     edits.regenerate_previews(page);
+                    if waiting.copies.contains(directory) {
+                        edits.set_unplaced();
+                    }
                     Ok(Recovered {
                         edits,
                         notes,
@@ -1962,10 +2113,13 @@ pub async fn start(
     if let Some(checkpoints) = checkpoints {
         let profile = profile_dir.clone();
         let task = cx.background_executor().spawn(async move {
-            if let Some(profile) = profile {
-                crate::scan::completed::bring_in(&profile, &checkpoints.store);
-            }
-            claim(&checkpoints).map(|restore| (restore, checkpoints))
+            let Brought { kept, waiting } = profile
+                .map(|profile| crate::scan::completed::bring_in(&profile, &checkpoints))
+                .unwrap_or_default();
+            claim_with(&checkpoints, &waiting).map(|mut restore| {
+                restore.kept_originals.splice(..0, kept);
+                (restore, checkpoints)
+            })
         });
         match task.await {
             Ok((mut restore, checkpoints)) => {
@@ -2218,6 +2372,7 @@ pub async fn start(
         }
     }
     finish_stable_import(cx);
+    cx.update(finish_next_import);
     empty_start
 }
 
@@ -2270,6 +2425,47 @@ fn finish_stable_import(cx: &mut AsyncApp) {
     });
 }
 
+fn finish_next_import(cx: &mut App) {
+    let Some(notice) = cx.global_mut::<Session>().next_import.take() else {
+        return;
+    };
+    tell_about_next(notice, cx);
+}
+
+/// Once there is a window to tell it in.
+pub fn tell_about_next_app(notice: crate::store::installed::next::Notice, cx: &mut App) {
+    on_session_inspected(move |_, cx| tell_about_next(notice, cx), cx);
+}
+
+fn tell_about_next(notice: crate::store::installed::next::Notice, cx: &mut App) {
+    use crate::store::installed::next::{self, Notice};
+    let told = notice.clone();
+    let shown = front(cx)
+        .or_else(|| workspaces(cx).into_iter().next())
+        .is_some_and(|handle| {
+            handle
+                .update(cx, |workspace, _, cx| {
+                    workspace.show_next_import_notice(notice, cx);
+                })
+                .is_ok()
+        });
+    if shown && let Some(profile) = profile(cx) {
+        cx.background_executor()
+            .spawn(async move {
+                match told {
+                    Notice::Moved(_) => next::acknowledge(&profile),
+                    Notice::AppKept(folder) => next::acknowledge_kept_app(&profile, &folder),
+                    Notice::Later
+                    | Notice::Full
+                    | Notice::Shared(_)
+                    | Notice::Linked(_)
+                    | Notice::Unfinished(_) => {}
+                }
+            })
+            .detach();
+    }
+}
+
 /// A working copy the predecessor decrypted says so in its tab only, not in its manifest.
 fn restore_protection(
     windows: &[Stored],
@@ -2302,6 +2498,12 @@ fn restore_windows(
     let mut shared: BTreeMap<String, Entity<SharedDocument>> = BTreeMap::new();
     let mut lost = false;
     let mut notices = BTreeMap::new();
+    let documents = cx
+        .global::<Session>()
+        .store
+        .as_ref()
+        .map(|store| store.root().join(crate::store::manifest::DOCUMENTS_DIR))
+        .unwrap_or_default();
     for (directory, result) in recovered {
         match result {
             Ok(recovered) => {
@@ -2322,13 +2524,14 @@ fn restore_windows(
                     cx,
                 );
                 lost = true;
-                notices.insert(
-                    directory,
-                    match error {
-                        Unrecovered::OtherPages => "errors.workspace.changesDoNotFitDescription",
-                        Unrecovered::Failed(_) => "errors.workspace.workingCopyLostDescription",
-                    },
-                );
+                let notice = match error {
+                    Unrecovered::OtherPages => "errors.workspace.changesDoNotFitDescription",
+                    Unrecovered::Failed(_) if documents.join(&directory).is_dir() => {
+                        "errors.workspace.unsavedWorkKeptDescription"
+                    }
+                    Unrecovered::Failed(_) => "errors.workspace.workingCopyLostDescription",
+                };
+                notices.insert(directory, notice);
             }
         }
     }
@@ -2348,8 +2551,9 @@ fn restore_windows(
             windows_ready: false,
         });
     }
+    let mut ids = Vec::with_capacity(claim.windows.len());
     for stored in claim.windows {
-        let seeds = window::seeds(&stored, &shared, &notices, cx);
+        let seeds = window::seeds(&stored, &shared, &notices, &documents, cx);
         log(
             json!({"event": "restore-window", "tabs": seeds.len(),
             "notReopened": stored.workspace.not_reopened.as_ref().map_or(0, Vec::len)}),
@@ -2357,6 +2561,7 @@ fn restore_windows(
         );
         // The window's own checkpoint, marked restoring, is durable before the claimed ones go.
         let id = super::model::new_id("window");
+        ids.push(id.clone());
         let mut marked = stored.clone();
         marked.workspace.restoring = true;
         if let Err(error) = checkpoints.write(&id, &marked) {
@@ -2377,7 +2582,14 @@ fn restore_windows(
         return windows;
     }
     for owner in claim.taken {
-        if let Err(error) = checkpoints.remove(&owner) {
+        let removed = match claim.heirs.get(&owner) {
+            Some(heirs) => {
+                let heirs: Vec<_> = heirs.iter().map(|place| ids[*place].clone()).collect();
+                checkpoints.hand_over(&owner, &heirs)
+            }
+            None => checkpoints.discard(&owner),
+        };
+        if let Err(error) = removed {
             stderr_line!("evb-viewer-next: cannot remove a claimed checkpoint: {error}");
         }
     }
