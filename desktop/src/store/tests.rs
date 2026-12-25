@@ -1214,8 +1214,8 @@ fn hold_child() {
 }
 
 #[cfg(windows)]
-fn hold(fixture: &Fixture, path: &Path, share: &str) -> std::process::Child {
-    let marker = fixture.base.join(format!(
+fn hold(base: &Path, path: &Path, share: &str) -> std::process::Child {
+    let marker = base.join(format!(
         "held-{}",
         path.file_name().unwrap().to_string_lossy()
     ));
@@ -1263,7 +1263,10 @@ fn a_file_held_without_delete_sharing_is_never_replaced() {
         let other = fixture.file("Other.pdf", EXTERNAL);
         let mut doc = fixture.open_from(&book);
         append(&mut doc, EDIT_A);
-        let holders = [hold(&fixture, &book, share), hold(&fixture, &other, share)];
+        let holders = [
+            hold(&fixture.base, &book, share),
+            hold(&fixture.base, &other, share),
+        ];
         let state = doc.state();
         let saved = doc.save(SaveOptions {
             expected: state.current.as_ref().map(|current| current.id),
@@ -1303,6 +1306,106 @@ fn a_file_held_without_delete_sharing_is_never_replaced() {
         assert_eq!(fixture.beside(), ["Book.pdf", "Other.pdf"], "{share}");
         assert!(!doc.state().dirty, "{share}");
     }
+}
+
+/// A scanner opens the new staging file without delete sharing and outlasts the retries. On a volume with hard
+/// links the new file takes the name and only its staging name cannot go; without them the promotion itself
+/// fails. Either way the Save fails, and after Discard the original can be read while the file is still held.
+#[cfg(windows)]
+#[test]
+fn a_held_staging_file_never_costs_the_original() {
+    use std::{cell::RefCell, rc::Rc};
+    for hard_links in [true, false] {
+        let fixture = Fixture::new("held-staging");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let holder = Rc::new(RefCell::new(None));
+        let (base, files, held) = (fixture.base.clone(), fixture.files.clone(), holder.clone());
+        hooks::on("s3-staged", move || {
+            let staged = fs::read_dir(&files)?
+                .map(|entry| entry.unwrap())
+                .find(|entry| replace::is_sibling_temp_name(&entry.file_name().to_string_lossy()))
+                .unwrap();
+            *held.borrow_mut() = Some(hold(&base, &staged.path(), "read-write"));
+            Ok(())
+        });
+        if !hard_links {
+            // What `CreateHardLinkW` answers on exFAT; the exclusive rename after it is the real one.
+            hooks::on("move-hard-link", || Err(io::Error::from_raw_os_error(1)));
+        }
+        let state = doc.state();
+        let saved = doc.save(SaveOptions {
+            expected: state.current.as_ref().map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        assert!(
+            matches!(saved, Err(StoreError::Publication(_))),
+            "hard links: {hard_links}, {saved:?}"
+        );
+        let (kept, at_book) = if hard_links {
+            ("Book (original).pdf", concat(&[ORIGINAL, EDIT_A]))
+        } else {
+            ("Book.pdf", ORIGINAL.to_vec())
+        };
+        assert_eq!(
+            fs::read(&book).unwrap(),
+            at_book,
+            "hard links: {hard_links}"
+        );
+        // The staging file cannot go yet, so the record stays for the next start.
+        assert!(doc.remove().is_err(), "hard links: {hard_links}");
+        assert_eq!(fs::read(fixture.files.join(kept)).unwrap(), ORIGINAL);
+        assert_eq!(
+            fs::read(&book).unwrap(),
+            at_book,
+            "hard links: {hard_links}"
+        );
+        let mut holder = holder.borrow_mut().take().unwrap();
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+        fixture.reopen().remove().unwrap();
+        let expected: &[&str] = if hard_links {
+            &["Book (original).pdf", "Book.pdf"]
+        } else {
+            &["Book.pdf"]
+        };
+        assert_eq!(fixture.beside(), expected);
+        assert_eq!(fs::read(fixture.files.join(kept)).unwrap(), ORIGINAL);
+    }
+}
+
+/// An unplugged drive answers "not found" for the original and for its hidden name alike. That is no proof
+/// that nothing was moved aside: Discard keeps the record, and the next start puts the original back.
+#[test]
+fn a_volume_that_is_away_keeps_the_record_through_a_discard() {
+    let fixture = Fixture::new("away");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
+    hooks::on("move-hard-link", || Err(io::Error::other(drill::Forced)));
+    let state = doc.state();
+    assert!(
+        doc.save(SaveOptions {
+            expected: state.current.as_ref().map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        })
+        .is_err()
+    );
+    hooks::clear();
+    assert!(!book.exists());
+    let away = fixture.files.with_file_name("away");
+    fs::rename(&fixture.files, &away).unwrap();
+    assert!(doc.remove().is_err());
+    fs::rename(&away, &fixture.files).unwrap();
+    let doc = fixture.reopen();
+    assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+    doc.remove().unwrap();
+    assert_eq!(fixture.beside(), ["Book.pdf"]);
 }
 
 // ---- Copies for the old reader (D14): `desktop/scripts/old-reader-check.mjs` opens them with the

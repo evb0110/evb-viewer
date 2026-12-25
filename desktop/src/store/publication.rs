@@ -233,9 +233,11 @@ pub struct Settled {
 /// destination's witness afterwards, along with any kept-original files moved beside it (ED-24).
 /// `expected` verifies the pending revision's bytes where a rename renumbers files. Errors while the
 /// destination cannot be read, so the record stays for later.
+/// `discard`: the reader gave up a Save reported as failed, so the version it replaced is never removed.
 pub fn settle(
     record: &PendingPublish,
     baseline: Option<&str>,
+    discard: bool,
     expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)>,
 ) -> io::Result<Settled> {
     let baseline = record.baseline.as_deref().or(baseline);
@@ -243,7 +245,15 @@ pub fn settle(
     let _lock = lease::lock_destination(destination);
     replace::recover(destination)?;
     let published = record.witness.as_deref();
+    let folder = || match destination.parent() {
+        // Windows also reports an unreachable share or drive as "not found". While the folder is away, a
+        // missing file says nothing, and a staged save may have moved the original aside.
+        Some(folder) if published.is_some() => fs::metadata(folder).map(drop),
+        _ => Ok(()),
+    };
+    folder()?;
     let mut kept_originals = Vec::new();
+    let mut staging_removed = Ok(());
     if let Some(temp) = record.temp.as_deref().map(Path::new) {
         let ours = temp.parent() == destination.parent()
             && temp
@@ -251,7 +261,8 @@ pub fn settle(
                 .is_some_and(|name| replace::is_sibling_temp_name(&name.to_string_lossy()));
         if ours {
             if holds_only_staged(temp, published) {
-                fsio::remove(temp)?;
+                // Another program may still hold it: that must not keep the original under its hidden name.
+                staging_removed = fsio::remove(temp);
             } else {
                 // An exchange left the version it displaced at the staging name: keep it, never delete it.
                 match fsio::move_to_missing(temp, &displaced_path(destination), false) {
@@ -280,10 +291,12 @@ pub fn settle(
         }
     }
     let installed = witness::same(after.as_deref(), published) || renumbered_content.is_some();
-    if let Some(kept) = settle_displaced(destination, baseline, installed, None)? {
+    if let Some(kept) = settle_displaced(destination, baseline, installed && !discard, None)? {
         kept_originals.push(kept);
     }
     let last = witness::path_fact(destination)?;
+    folder()?;
+    staging_removed?;
     let witness = match renumbered_content {
         Some(content) if last == after => last.map(|fact| format!("{fact} {content}")),
         _ => last,
@@ -441,6 +454,14 @@ pub fn publish(
             _ => Outcome::Conflict { kept_original },
         })
     })();
+    // A failure between the two moves left no file under this name: put the old one back now. What cannot be
+    // moved stays recorded for `settle`.
+    if result.is_err()
+        && replace::inspect(destination) == PathState::Missing
+        && let Err(error) = settle_displaced(destination, None, false, None)
+    {
+        stderr_line!("evb-viewer-next: cannot put back a file a failed Save moved aside: {error}");
+    }
     // A displaced version left at the staging name stays for `settle`.
     if holds_only_staged(&temp, staged.as_deref()) {
         let _ = fsio::remove(&temp);

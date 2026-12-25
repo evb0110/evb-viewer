@@ -433,7 +433,7 @@ impl DocumentDirectory {
             .map_err(unreadable_drafts)?;
         }
         // 3. Settle a publish that was under way.
-        self.resolve_pending()
+        self.resolve_pending(false)
     }
 
     pub fn id(&self) -> &str {
@@ -983,7 +983,14 @@ impl DocumentDirectory {
 
     /// Removes the directory and its signed-original record: the reader discarded its unsaved work, or
     /// its last view closed with nothing unsaved (`clearAllWorkingCopies` for one document).
-    pub fn remove(self) -> Result<(), StoreError> {
+    /// A publish that cannot be settled keeps the directory, the only record of where its files are.
+    pub fn remove(mut self) -> Result<(), StoreError> {
+        self.resolve_pending(true)?;
+        if self.manifest.pending_publish.is_some() || self.manifest.unsettled.is_some() {
+            return Err(StoreError::Io(io::Error::other(
+                "an interrupted save is not settled yet",
+            )));
+        }
         fsio::remove(&self.dir)?;
         signed::clear(&self.root, &self.id);
         Ok(())
@@ -1074,7 +1081,7 @@ impl DocumentDirectory {
                 ..manifest
             })?;
         }
-        self.resolve_pending()?;
+        self.resolve_pending(false)?;
         let saved = self.manifest.destination.clone();
         let baseline = self.manifest.baseline.clone();
         let destination = save_as
@@ -1483,7 +1490,7 @@ impl DocumentDirectory {
     /// Recovery step 3, also run before every Save: settles each publish whose outcome is unknown, adopting
     /// the latest when its destination holds what it published. A record whose destination cannot be read
     /// now stays for the next open or Save.
-    fn resolve_pending(&mut self) -> Result<(), StoreError> {
+    fn resolve_pending(&mut self, discard: bool) -> Result<(), StoreError> {
         let manifest = self.manifest.clone();
         let pending = manifest.pending_publish.clone();
         let unsettled = manifest.unsettled.clone().unwrap_or_default();
@@ -1538,7 +1545,7 @@ impl DocumentDirectory {
                     (Some((_, length)), true) => Some((*length, &mut expected)),
                     _ => None,
                 };
-            publication::settle(record, baseline, expected).ok()
+            publication::settle(record, baseline, discard, expected).ok()
         };
         let mut kept_originals = Vec::new();
         let mut left = Vec::new();
