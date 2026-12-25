@@ -250,6 +250,16 @@ export const CI_LANES = [
         afterMerge: true,
     },
 
+    {
+        id: 'desktop_engine_tests',
+        workflows: [{ file: 'ci.yml', jobId: 'desktop_engine_tests' }],
+        tier: { full: 'push', 'desktop-focus': 'push' },
+        inputs: [...DESKTOP_NATIVE_INPUTS, 'native/**'],
+        platform: 'linux-x64',
+        reason: 'Page, combine and protected-file tests of EVB Viewer Next against the real evb-engine on Linux and Windows; after every merge',
+        afterMerge: true,
+    },
+
     // --- platform-breakpoint.yml orchestration & unsigned package dry-runs ---
     {
         id: 'breakpoint_select',
@@ -790,7 +800,7 @@ export function buildCiRunLaneSummary(options: {
         if (lane.matrix) {
             return matrixLabels.has(lane.matrix.label);
         }
-        if (lane.id === 'desktop_native_windows_exe') {
+        if (lane.id === 'desktop_native_windows_exe' || lane.id === 'desktop_engine_tests') {
             return options.completeSet && matrixLabels.size > 0;
         }
         return options.selected.includes(lane.id === 'browser_integration_esbuild' ? 'browser_integration' : lane.id);
