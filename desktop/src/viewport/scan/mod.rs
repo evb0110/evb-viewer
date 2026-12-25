@@ -1192,7 +1192,7 @@ impl Viewer {
                 .message(Voice::Quiet, status_aria.clone())
                 .flex()
                 .flex_col()
-                .w(s(if self.scan_narrow() { 180. } else { 280. }))
+                .w_full()
                 .px(s(tokens::SPACE_3XL))
                 .py(s(tokens::SPACE_SM))
                 .gap(s(tokens::SPACE_SM))
@@ -1365,7 +1365,14 @@ impl Viewer {
                 .items_center()
                 .justify_center()
                 .gap(s(tokens::SPACE_SM))
-                .child(meter)
+                // The meter gives way before it covers the title beside it.
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .max_w(s(if self.scan_narrow() { 180. } else { 280. }))
+                        .child(meter),
+                )
                 .when(detecting.is_some() && !is_running, |el| {
                     el.child(
                         ui::IconButton::new(

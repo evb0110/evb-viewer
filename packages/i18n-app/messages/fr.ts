@@ -1418,6 +1418,7 @@ export default {
     menu: {
         noRecentFiles: 'Aucun fichier récent',
         clearRecentFiles: 'Effacer les fichiers récents',
+        removeUnavailableRecentFiles: 'Retirer les fichiers indisponibles',
         file: 'Fichier',
         openFile: 'Ouvrir un fichier...',
         openRecent: 'Ouvrir un fichier récent',
@@ -1818,7 +1819,7 @@ export default {
         pageEyebrow: 'Outils PDF',
         dropTitle: 'Déposez des fichiers à combiner',
         dropDescription:
-            'Utilisez des PDF, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF ou APNG. Chaque fichier est intégré au PDF de sortie dans l’ordre affiché.',
+            'Utilisez des PDF, DjVu, PNG, JPG, TIFF, WebP, GIF ou BMP. Chaque fichier est intégré au PDF de sortie dans l’ordre affiché.',
         chooseFiles: 'Choisir des fichiers',
         addMore: 'Ajouter d’autres',
         listTitle: 'Ordre de sortie',
@@ -1950,12 +1951,16 @@ export default {
         recentFiles: 'Fichiers récents',
         clearRecentFiles: 'Effacer les fichiers récents',
         removeFromRecent: 'Retirer des fichiers récents',
+        removeUnavailable: 'Retirer les indisponibles',
+        removeUnavailableHint:
+            'Retire de cette liste les fichiers qui n’existent plus. Ceux qui ne peuvent pas être vérifiés pour le moment, par exemple sur un disque déconnecté, sont conservés.',
+        unavailableRemoved: 'Les fichiers indisponibles ont été retirés des fichiers récents',
         searchRecentFiles: 'Rechercher dans les fichiers récents',
         noRecentFiles: 'Aucun fichier récent pour le moment',
         noSearchResults: 'Aucun fichier récent correspondant',
         preparingBatch: 'Préparation du document...',
         preparingBatchEta: 'Temps restant estimé : {eta}',
-        start: 'Démarrer',
+        start: 'Accueil',
         workspace: 'Espace de travail',
         openSubtitle: 'Choisissez un PDF, un DjVu ou une image à ouvrir.',
         openFileEllipsis: 'Ouvrir un fichier',
@@ -2305,7 +2310,7 @@ export default {
         performanceDescription: 'Contrôlez la manière dont EVB Viewer équilibre la réactivité et les tâches en arrière-plan.',
         performanceMode: 'Mode de performances',
         performanceModeDescription:
-            'Le mode automatique s’adapte à cet appareil. Les modifications manuelles s’appliquent après le redémarrage de l’application de bureau ou le rechargement de l’application web.',
+            'Le mode automatique s’adapte à cet appareil. Les modifications manuelles s’appliquent au prochain démarrage d’EVB Viewer.',
         performanceModeAuto: 'Auto (recommandé)',
         performanceModeLow: 'Faible — réduire les tâches en arrière-plan',
         performanceModeMedium: 'Moyen — équilibré',
@@ -2420,6 +2425,7 @@ export default {
             clear: 'Échec de l’effacement des fichiers récents',
             notFoundTitle: 'Le fichier récent n’est plus disponible',
             notFoundDescription: '« {name} » est introuvable et a été retiré des fichiers récents',
+            restore: 'Impossible de restaurer les fichiers récents',
         },
         file: {
             renderFailedDescription: 'La page n’a pas pu être affichée. Réessayez.',
@@ -2670,6 +2676,8 @@ export default {
                 'Les onglets de votre dernière session n’ont pas pu être rouverts. Leurs données de récupération ont été conservées.',
             documentLeftOut: 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers sont conservés dans {path}.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
+            graphicsDriverFailed:
+                'Le pilote graphique a échoué et l’application affiche désormais sans lui. Vos documents ne sont pas affectés, mais le défilement peut être plus lent. Mettre à jour le pilote graphique aide souvent.',
             documentNotReopenedTitle: 'Document non rouvert',
             documentNotReopenedDescription:
                 '{fileName} a arrêté la visionneuse pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
@@ -2843,7 +2851,10 @@ export default {
         restartTooltip: 'Redémarrer ce lecteur de pages à la même page et au même zoom',
         restartBusyTooltip: 'Impossible de redémarrer pendant l’enregistrement ou la modification',
         total: 'Total',
-        processCount: '{count} processus',
+        processCount: plural({
+            one: '{count} processus',
+            other: '{count} processus',
+        }),
         sectionTasks: 'Tâches actives',
         sectionCaches: 'Caches mémoire et graphique',
         sectionComputer: 'Ordinateur et mode',
