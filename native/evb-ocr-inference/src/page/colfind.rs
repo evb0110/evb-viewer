@@ -1476,7 +1476,9 @@ pub struct AutoSegOut {
     pub diacritic_blobs: ListId,
 }
 
-/// [`auto_page_seg`]; `release`: the caller does not need `bin` afterwards, its memory is freed (`bin` becomes
+/// `Tesseract::AutoPageSeg` (+ `SetupPageSegAndDetectOrientation`): column/block finding on the binary image
+/// `bin` (lines are removed). `rtl`: the main language is right-to-left (`right_to_left()`).
+/// Returns the Heap and the block lists; if the blocks are empty the page is empty. `release`: the caller does not need `bin` afterwards, its memory is freed (`bin` becomes
 /// empty) as soon as the components have been found (the rest of the analysis works on the blobs and the
 /// packed masks).
 pub(crate) fn auto_page_seg_in(

@@ -212,7 +212,8 @@ impl PBits {
         }
     }
 
-    /// ORs the byte image `s` in with its origin at (`dx`, `dy`), clipped to this image ([`lept::or_at`]).
+    /// ORs the byte image `s` in with its origin at (`dx`, `dy`), clipped to this image
+    /// (`pixRasterop` with `PIX_SRC | PIX_DST`).
     pub fn or_bitmap_at(&mut self, dx: i32, dy: i32, s: &Bitmap) {
         for y in 0..s.h {
             let ty = dy + y;

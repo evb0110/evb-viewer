@@ -33,7 +33,8 @@ const TEXTORD_NOISE_SNCOUNT: i32 = 1;
 const TEXTORD_BLSHIFT_MAXSHIFT: f64 = 0.0;
 const TEXTORD_BLSHIFT_XFRACTION: f64 = 9.99;
 
-/// [`find_components`] with the language configuration's page layout parameters (`edges_*`,
+/// `find_components` (whole page block): block, TO_BLOCK and size-classified blob lists from a binary image.
+/// Returns: (BLOCK id, TO_BLOCK id). If `stroke_widths` is true, `SetBlobStrokeWidth` is computed. Uses the language configuration's page layout parameters (`edges_*`,
 /// `textord_max_noise_size`); `lp` is copied into the heap (`Heap::lp`).
 pub fn find_components_lp(
     bin: &Bitmap,

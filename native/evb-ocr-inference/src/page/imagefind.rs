@@ -26,7 +26,7 @@ use super::pbits::WordCounts;
 
 const K_MIN_IMAGE_FIND_SIZE: i32 = 100;
 
-/// [`generate_halftone_mask`] on packed images.
+/// `pixGenerateHalftoneMask(pixs, NULL, &htfound, NULL)` on packed images: (mask, found); None if the image is < 100.
 fn generate_halftone_mask_p(pixs: &PBits) -> Option<(PBits, bool)> {
     if pixs.w < 100 || pixs.h < 100 {
         return None;
@@ -43,7 +43,7 @@ fn generate_halftone_mask_p(pixs: &PBits) -> Option<(PBits, bool)> {
     Some((pixd, found))
 }
 
-/// [`find_images_bits`] on the packed image.
+/// `ImageFind::FindImages` on the packed image: photo mask the same size as the input (all zero if none is found).
 pub fn find_images_packed(pixp: &PBits) -> PBits {
     let (width, height) = (pixp.w, pixp.h);
     if width / 2 < K_MIN_IMAGE_FIND_SIZE || height / 2 < K_MIN_IMAGE_FIND_SIZE {

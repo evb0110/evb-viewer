@@ -174,7 +174,9 @@ pub fn rows_and_baselines(h: &mut Heap, tbs: &[u32], pageseg_mode: i32, reskew: 
     gradient
 }
 
-/// [`textord_page_auto`]; `release`: `bin` is not needed afterwards (see `colfind::auto_page_seg_in`).
+/// `AutoPageSeg` + `TextordPage` (PSM 1-4, 11, 12): column finding, lines, words, cleanup and diacritic transfer.
+/// `bin` ends up with the lines erased. Returns: the heap, the remaining BLOCK ids (reading order) and the
+/// AutoPageSeg output (deskew/reskew, estimated resolution). `release`: `bin` is not needed afterwards (see `colfind::auto_page_seg_in`).
 pub(crate) fn textord_page_auto_in(
     bin: &mut Bitmap,
     release: bool,

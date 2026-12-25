@@ -1535,7 +1535,7 @@ impl Outlines {
     }
 }
 
-/// The `outlines_to_blobs` part of [`extract_edges_into_p`]: the outlines of [`block_edges`] (image `w` x `h`)
+/// The `outlines_to_blobs` part of `extract_edges`: the outlines of [`block_edges`] (image `w` x `h`)
 /// into good and rejected blobs.
 pub fn outlines_to_blobs_p(
     edges: Vec<(TBox, ICoord, Vec<u8>)>,

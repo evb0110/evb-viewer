@@ -19,9 +19,6 @@
 //!  * AVX2: widened to i16, k-pair interleave + vpmaddwd.
 //!  * aarch64 (gemm_neon.rs): i8mm `smmla`, dotprod `sdot`, plain NEON `smull+sadalp`.
 //!  * Scalar: k-pair layout, weights read sequentially (the compiler vectorizes).
-//!
-//! f32 (tessdata_best): the addition order of the `DotProduct` variant Tesseract selects for the CPU (NEON, AVX,
-//! AVX512F, FMA, SSE, Generic) is imitated bit-exact ([`DotKind`], [`gemm_f32`]).
 use std::sync::OnceLock;
 
 #[cfg(target_arch = "aarch64")]
@@ -622,17 +619,6 @@ thread_local! {
     static FBUF: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
     static RBUF: std::cell::RefCell<Vec<*const f32>> = const { std::cell::RefCell::new(Vec::new()) };
 }
-
-// ---------------------------------------------------------------------------------------------
-// f32 dot product (tessdata_best): the addition order of Tesseract's `DotProduct` variants, bit-exact.
-//
-// Tesseract `WeightMatrix::MatrixDotVector` (float) computes `DotProduct(w[i], u, k) + bias` for each output;
-// it selects the `DotProduct` pointer according to the CPU in `SIMDDetect` (src/arch/simddetect.cpp):
-//   x86: AVX-512F -> DotProductAVX512F, AVX2/AVX -> DotProductAVX, SSE4.1 -> DotProductSSE, otherwise Generic
-//        (DotProductFMA is selected only with `dotproduct=fma`!)
-//   aarch64: DotProductNEON
-// Each variant sums in a different order; the scalar emulations below write that order bit-exact, and the SIMD
-// kernels perform the same per-lane operations and pass the reduction through the same scalar code.
 
 /// Computes `out[j * out_stride + r] (+)= sum_c W[r][c] * rows[j][c]`, optionally adding
 /// `bias_after[r]` AFTER the `k`-loop (`(sum_c w*x) + bias`, preserving sequential `k` rounding).

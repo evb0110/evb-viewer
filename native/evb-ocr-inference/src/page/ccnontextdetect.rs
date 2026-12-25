@@ -33,7 +33,7 @@ pub fn insert_blob_list(g: &mut BBGrid, h: &Heap, l: ListId) {
     }
 }
 
-/// [`bounds_within_rect`] on a packed image.
+/// `ImageFind::BoundsWithinRect(pix, &x_start, &y_start, &x_end, &y_end)` on a packed image.
 fn bounds_within_rect_bits(
     pix: &PBits,
     x_start: &mut i32,

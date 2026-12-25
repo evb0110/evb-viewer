@@ -96,7 +96,8 @@ pub fn effective_dpi(image_dpi: i32, user_dpi: i32) -> i32 {
     }
 }
 
-/// [`threshold`] on a borrowed image (a gray image is not copied).
+/// Binarizes the image like Tesseract (1 = black). `dpi`: the result of [`effective_dpi`] (Tesseract `yres_`).
+/// The image is borrowed (a gray image is not copied).
 pub fn threshold_ref(img: ImageRef<'_>, dpi: i32, p: &ThresholdParams) -> Bitmap {
     let (w, h) = (img.width() as i32, img.height() as i32);
     let gray = img.as_gray_parts();

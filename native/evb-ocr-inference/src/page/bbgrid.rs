@@ -126,7 +126,7 @@ impl IntGrid {
         false
     }
     /// `ThresholdToPix` (page-sized, rows from the top)
-    /// [`IntGrid::threshold_to_pix`] as a packed image.
+    /// `IntGrid::ThresholdToPix` as a packed image.
     pub fn threshold_to_bits(&self, threshold: i32) -> super::pbits::PBits {
         let b = &self.base;
         let (w, h) = (b.tright.x - b.bleft.x, b.tright.y - b.bleft.y);

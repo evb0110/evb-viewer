@@ -66,7 +66,7 @@ pub enum Site {
     /// dotproductfma.cpp / dotproductavx512.cpp tail `result += *u++ * *v++` (these files are compiled
     /// with `-mfma` / `-mavx512f`, which also enables FMA). This entry is only the *default* of the
     /// scalar remainder; the exact shape of the tail depends on the compiler AND the optimization
-    /// level and is selected at runtime by [`crate::gemm::x86_tail`] (disassembly, GCC 11–15 / clang 18–21):
+    /// level (disassembly, GCC 11–15 / clang 18–21):
     /// clang: every element fused; GCC `-O3` (cmake Release): an unfused 8-wide (`vmulps`) block,
     /// for DotProductFMA also an unfused 4-wide block, the rest fused; GCC `-O2` (autotools /
     /// distribution packages, e.g. Ubuntu `libtesseract5`): vectorized but never contracted -> all unfused.
@@ -118,7 +118,7 @@ pub const fn x86_level() -> X86Level {
 /// | x86_64 + GCC, x86-64-v3 ([`fused_in`]) | yes | — | no | yes | yes | yes¹ |
 /// | x86_64 + MSVC | no | — | no | no | no | no (not verified) |
 ///
-/// ¹ the scalar remainder only; see [`Site::X86DotTail`] and [`crate::gemm::X86Tail`].
+/// ¹ the scalar remainder only; see [`Site::X86DotTail`].
 pub const fn fused_default(site: Site) -> bool {
     if let Site::X86DotTail = site {
         return cfg!(target_arch = "x86_64") && !matches!(CXX, Cxx::Msvc);
@@ -138,8 +138,7 @@ pub const fn fused_default(site: Site) -> bool {
 /// from the disassembly of Tesseract 5.5.4 built by Ubuntu 26.04's amd64v3 `gcc-15` (cmake Release, -O3):
 /// `Tanh`/`Logistic` interpolation `vfmadd132ss`/`vfnmsub132ss`, the LSTM `MultiplyAccumulate` and
 /// `LTRResultIterator::Confidence` `vfmadd`, the hOCR choice confidence `vfnmadd132sd`, `LLSQ::add` as in
-/// [`Site::LlsqAdd`]/[`Site::LlsqAddPair`], `LLSQ::remove` `vfnmadd`; DotProductAVX/SSE tails see
-/// [`crate::gemm::avx_sse_tail`].
+/// [`Site::LlsqAdd`]/[`Site::LlsqAddPair`], `LLSQ::remove` `vfnmadd`.
 pub const fn fused_in(level: X86Level, site: Site) -> bool {
     match level {
         X86Level::Baseline => matches!(site, Site::X86DotTail),
