@@ -480,7 +480,7 @@ fn known(kind: Kind, key: &str) -> bool {
             ),
             Kind::Note => matches!(
                 key,
-                "contents" | "position" | "color" | "open" | "recoveryData"
+                "contents" | "position" | "color" | "open" | "readOnly" | "recoveryData"
             ),
             Kind::TextMarkup => matches!(
                 key,

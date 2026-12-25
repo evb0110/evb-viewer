@@ -2617,6 +2617,11 @@ export default {
             unencryptedDontShowAgain: 'Do not ask again',
             unencryptedContinue: 'Save Without Password',
             unencryptedSaveCopy: 'Save a Copy…',
+            assistantRemovedTitle: 'Save without the removed pages?',
+            assistantRemovedDescription: plural({
+                one: 'The Assistant removed {count} page from this document since the last Save. If you save now, that page is gone from the file too. If you cancel, the file and your unsaved changes stay as they are.',
+                other: 'The Assistant removed {count} pages from this document since the last Save. If you save now, those pages are gone from the file too. If you cancel, the file and your unsaved changes stay as they are.',
+            }),
         },
         export: {
             documentChanged: 'The document changed before export. Nothing was written. Reopen it and try again.',
@@ -2624,6 +2629,7 @@ export default {
             multiPageTiff: 'Could not export the TIFF',
             alreadyRunning: 'An export is already running',
             permissionDenied: 'EVB Viewer was not allowed to write in that folder. Choose another folder or check its permissions.',
+            whiteboardName: 'Names like this are kept for whiteboards. Choose a different name.',
             fileBusy: 'A file in that folder is in use by another program. Close that program and export again.',
             diskFull: 'The disk is full. Free up space or export to another disk.',
             writeFailed: 'The files could not be written. Check the folder and the free disk space, then export again.',
@@ -2706,6 +2712,7 @@ export default {
         },
         annotation: {
             gone: 'That annotation is no longer here.',
+            lockedNote: 'This comment is locked in the file. It can be read here, but not changed.',
             readOnlyLabel: 'This text box’s border style cannot be edited here. Its original appearance is kept.',
             enterText: 'Enter text for this text box.',
             textBoxMoved: 'The text box moved. Your draft was kept.',

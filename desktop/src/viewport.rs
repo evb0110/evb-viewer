@@ -40,7 +40,7 @@ mod scrollbar;
 mod stretched;
 mod styles;
 pub(crate) use chrome::SharedChrome;
-pub(crate) use controls::{ChoiceRow, RestartState};
+pub(crate) use controls::{AgentSaveAnswer, ChoiceRow, RestartState};
 pub(crate) use export::text_lost_in_files;
 pub(crate) use reader::Readers;
 mod tab;
@@ -6441,12 +6441,13 @@ mod tests {
             let anchor = doc
                 .note_anchor(&draft)
                 .expect("note anchor on scaled outlier page");
-            // `note_anchor` returns the top-right corner of the 20-pt sticky icon at [2478, 3520].
-            let icon_w_px = (20.0 * 2.0 * (559.0 / 4956.0)) as f32;
+            // `note_anchor` returns the top-right corner of the 20-pt sticky icon around
+            // [2478, 3520].
+            let half = (20.0 * (559.0 / 4956.0)) as f32;
             assert!(
-                (f32::from(anchor.x) - (f32::from(center.x) + icon_w_px)).abs() <= 1.5
-                    && (f32::from(anchor.y) - f32::from(center.y)).abs() <= 1.5,
-                "real PDF sticky note top-right must map to scaled screen center+{icon_w_px}px, got {anchor:?} vs {center:?}"
+                (f32::from(anchor.x) - (f32::from(center.x) + half)).abs() <= 1.5
+                    && (f32::from(anchor.y) - (f32::from(center.y) - half)).abs() <= 1.5,
+                "real PDF sticky note must stand around the scaled screen center, {half}px each way, got {anchor:?} vs {center:?}"
             );
         });
     }
@@ -7864,6 +7865,14 @@ mod tests {
         let length = word.encode_utf16().count();
         let (dir, view, cx) = tab::tests::editable_tab("held-turn-marks", cx);
         let mut generation = 1000;
+        // Takes the search request, so that no search thread replaces the match given below.
+        let _search = view.update(cx, |viewer, cx| {
+            let revision = viewer.document.as_ref().unwrap().revision.clone();
+            viewer
+                .shared()
+                .unwrap()
+                .update(cx, |shared, _| shared.search.observe_requests(&revision))
+        });
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let document = viewer.document.as_mut().unwrap();
@@ -9637,6 +9646,8 @@ mod tests {
         let mut delay = DelayedLoading::default();
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY - Duration::from_millis(1));
+        // The set time stands still, however long a slow machine takes to look.
+        std::thread::sleep(Duration::from_millis(5));
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY);
         assert!(delay.is_shown());

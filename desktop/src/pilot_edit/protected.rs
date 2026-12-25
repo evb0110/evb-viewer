@@ -239,6 +239,17 @@ impl PilotEdit {
             .as_ref()
             .is_some_and(|directory| directory.snapshot().opened_decrypted())
     }
+
+    /// The pages the Assistant took out of the unsaved work, by the store's record.
+    pub fn removed_by_assistant(&self) -> u32 {
+        let slot = self.document.directory.lock().unwrap();
+        slot.as_ref()
+            .map_or(0, |directory| directory.snapshot().removed_by_assistant())
+    }
+
+    pub fn set_removed_by_assistant(&mut self, pages: u32) {
+        self.removed_by_assistant = pages;
+    }
 }
 
 /// The file at `path` before the engine reads it.

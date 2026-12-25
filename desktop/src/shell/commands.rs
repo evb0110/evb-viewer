@@ -803,7 +803,7 @@ impl Action {
             | InsertPagesBefore
             | InsertPagesAfter => (focus.pdf, editing && !focus.saving),
             AddWhiteboardPage => (focus.pdf && focus.whiteboard, editing),
-            ExtractPages => (focus.pdf, editing),
+            ExtractPages => (focus.pdf, editing && !focus.exporting),
             // The page list's Alt+Up and Alt+Down; the menu leaves them out.
             MovePagesUp | MovePagesDown => (focus.pdf, editing && !focus.saving),
             NumberPages => (focus.pdf, editing && focus.labels),
@@ -843,7 +843,7 @@ impl Action {
             ReopenClosedTab => (true, focus.can_reopen_closed_tab),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),
-            SplitRight | SplitDown => (focus.pdf, focus.can_split),
+            SplitRight | SplitDown => (open, focus.can_split),
             ToggleAssistant => (
                 focus.assistant_enabled,
                 focus.assistant_enabled && open && !composing,

@@ -2664,6 +2664,11 @@ export default {
             unencryptedDontShowAgain: 'Niet meer vragen',
             unencryptedContinue: 'Opslaan zonder wachtwoord',
             unencryptedSaveCopy: 'Kopie opslaan…',
+            assistantRemovedTitle: 'Opslaan zonder de verwijderde pagina’s?',
+            assistantRemovedDescription: plural({
+                one: 'De assistent heeft sinds de laatste keer opslaan {count} pagina uit dit document verwijderd. Als u nu opslaat, verdwijnt die pagina ook uit het bestand. Als u annuleert, blijven het bestand en uw niet-opgeslagen wijzigingen zoals ze zijn.',
+                other: 'De assistent heeft sinds de laatste keer opslaan {count} pagina’s uit dit document verwijderd. Als u nu opslaat, verdwijnen die pagina’s ook uit het bestand. Als u annuleert, blijven het bestand en uw niet-opgeslagen wijzigingen zoals ze zijn.',
+            }),
         },
         export: {
             documentChanged:
@@ -2672,6 +2677,7 @@ export default {
             multiPageTiff: 'Kan TIFF niet exporteren',
             alreadyRunning: 'Er wordt al geëxporteerd',
             permissionDenied: 'EVB Viewer mocht niet in die map schrijven. Kies een andere map of controleer de rechten van de map.',
+            whiteboardName: 'Zulke namen zijn gereserveerd voor whiteboards. Kies een andere naam.',
             fileBusy: 'Een bestand in die map wordt gebruikt door een ander programma. Sluit dat programma en exporteer opnieuw.',
             diskFull: 'De schijf is vol. Maak ruimte vrij of exporteer naar een andere schijf.',
             writeFailed: 'De bestanden konden niet worden geschreven. Controleer de map en de vrije schijfruimte en exporteer opnieuw.',
@@ -2757,6 +2763,7 @@ export default {
         },
         annotation: {
             gone: 'Deze annotatie is niet meer aanwezig.',
+            lockedNote: 'Deze opmerking is in het bestand vergrendeld. Ze kan hier worden gelezen, maar niet gewijzigd.',
             readOnlyLabel: 'De randstijl van dit tekstvak kan hier niet worden bewerkt. Het oorspronkelijke uiterlijk blijft behouden.',
             enterText: 'Voer tekst in voor dit tekstvak.',
             textBoxMoved: 'Het tekstvak is verplaatst. Uw concept is bewaard.',

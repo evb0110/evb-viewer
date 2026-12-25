@@ -2650,6 +2650,11 @@ export default {
             unencryptedDontShowAgain: 'No volver a preguntar',
             unencryptedContinue: 'Guardar sin contraseña',
             unencryptedSaveCopy: 'Guardar una copia…',
+            assistantRemovedTitle: '¿Guardar sin las páginas eliminadas?',
+            assistantRemovedDescription: plural({
+                one: 'El asistente eliminó {count} página de este documento desde el último guardado. Si guarda ahora, esa página también desaparecerá del archivo. Si cancela, el archivo y sus cambios sin guardar quedan como están.',
+                other: 'El asistente eliminó {count} páginas de este documento desde el último guardado. Si guarda ahora, esas páginas también desaparecerán del archivo. Si cancela, el archivo y sus cambios sin guardar quedan como están.',
+            }),
         },
         export: {
             documentChanged: 'El documento cambió antes de exportarlo. No se escribió nada. Vuelve a abrirlo e inténtalo de nuevo.',
@@ -2657,6 +2662,7 @@ export default {
             multiPageTiff: 'No se pudo exportar el TIFF',
             alreadyRunning: 'Ya hay una exportación en curso',
             permissionDenied: 'EVB Viewer no tiene permiso para escribir en esa carpeta. Elige otra carpeta o revisa sus permisos.',
+            whiteboardName: 'Los nombres como este se reservan para las pizarras. Elige otro nombre.',
             fileBusy: 'Otro programa está usando un archivo de esa carpeta. Cierra ese programa y vuelve a exportar.',
             diskFull: 'El disco está lleno. Libera espacio o exporta a otro disco.',
             writeFailed: 'No se pudieron escribir los archivos. Comprueba la carpeta y el espacio libre, y vuelve a exportar.',
@@ -2742,6 +2748,7 @@ export default {
         },
         annotation: {
             gone: 'Esa anotación ya no está disponible.',
+            lockedNote: 'Este comentario está bloqueado en el archivo. Aquí se puede leer, pero no modificar.',
             readOnlyLabel: 'Aquí no se puede editar el estilo del borde de este cuadro de texto. Se conserva su aspecto original.',
             enterText: 'Introduce texto en este cuadro de texto.',
             textBoxMoved: 'El cuadro de texto se ha movido. Se ha conservado tu borrador.',

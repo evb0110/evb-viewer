@@ -24,6 +24,8 @@ const OPENED_MARKS: &str = "evbOpenedMarks";
 const BASELINE_APPROVAL: &str = "evbBaselineApproval";
 /// The last `meanwhile` number whose files later drafts replaced.
 const MEANWHILE_ENDED: &str = "evbMeanwhileEnded";
+/// How many pages the Assistant took out that the destination still has.
+const REMOVED_BY_ASSISTANT: &str = "evbRemovedByAssistant";
 /// The reader gave up the unsaved work in this revision, but an interrupted Save still needs the record.
 const DISCARDED: &str = "evbDiscarded";
 
@@ -358,11 +360,25 @@ impl Manifest {
         self.extra.get(DECRYPTED_OPEN) == Some(&Value::Bool(true))
     }
 
+    pub(super) fn note_removed_by_assistant(&mut self, pages: u32) {
+        if pages == 0 {
+            self.extra.remove(REMOVED_BY_ASSISTANT);
+        } else {
+            self.extra.insert(REMOVED_BY_ASSISTANT.into(), pages.into());
+        }
+    }
+
+    pub fn removed_by_assistant(&self) -> u32 {
+        let pages = self.extra.get(REMOVED_BY_ASSISTANT).and_then(Value::as_u64);
+        pages.map_or(0, |pages| pages.try_into().unwrap_or(u32::MAX))
+    }
+
     /// A confirmed publication makes the unprotected file the new baseline, even after a crash.
     pub(super) fn acknowledge_publication(&mut self, destination: String, witness: String) {
         self.destination = Some(destination);
         self.baseline = Some(witness);
         self.extra.remove(DECRYPTED_OPEN);
+        self.extra.remove(REMOVED_BY_ASSISTANT);
         self.extra.remove(TAKING);
         self.extra.remove(PAGES_MISSING);
         self.mark_pages_complete();

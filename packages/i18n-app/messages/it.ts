@@ -2657,6 +2657,11 @@ export default {
             unencryptedDontShowAgain: 'Non chiedere più',
             unencryptedContinue: 'Salva senza password',
             unencryptedSaveCopy: 'Salva una copia…',
+            assistantRemovedTitle: 'Salvare senza le pagine rimosse?',
+            assistantRemovedDescription: plural({
+                one: 'L’assistente ha rimosso {count} pagina da questo documento dopo l’ultimo salvataggio. Se salvi ora, la pagina sparirà anche dal file. Se annulli, il file e le modifiche non salvate restano come sono.',
+                other: 'L’assistente ha rimosso {count} pagine da questo documento dopo l’ultimo salvataggio. Se salvi ora, le pagine spariranno anche dal file. Se annulli, il file e le modifiche non salvate restano come sono.',
+            }),
         },
         export: {
             documentChanged: 'Il documento è stato modificato prima dell’esportazione. Non è stato scritto nulla. Riaprilo e riprova.',
@@ -2665,6 +2670,7 @@ export default {
             alreadyRunning: 'Un’esportazione è già in corso',
             permissionDenied:
                 'EVB Viewer non ha il permesso di scrivere in quella cartella. Scegli un’altra cartella o controllane i permessi.',
+            whiteboardName: 'I nomi come questo sono riservati alle lavagne. Scegli un altro nome.',
             fileBusy: 'Un file in quella cartella è in uso da un altro programma. Chiudi quel programma ed esporta di nuovo.',
             diskFull: 'Il disco è pieno. Libera spazio o esporta su un altro disco.',
             writeFailed: 'Impossibile scrivere i file. Controlla la cartella e lo spazio libero, poi esporta di nuovo.',
@@ -2750,6 +2756,7 @@ export default {
         },
         annotation: {
             gone: 'Questa annotazione non è più presente.',
+            lockedNote: 'Questo commento è bloccato nel file. Qui può essere letto, ma non modificato.',
             readOnlyLabel:
                 'Lo stile del bordo di questa casella di testo non può essere modificato qui. L’aspetto originale viene mantenuto.',
             enterText: 'Inserisci il testo per questa casella di testo.',
