@@ -742,6 +742,7 @@ fn render_pdf_page_dark_pixels(
             evb_pdf_tile::TileBackground::OpaqueWhite,
             matrix,
         )
+        .and_then(evb_pdf_tile::Rendered::complete)
         .map_err(|e| e.to_string())?;
     let mut dark = 0usize;
     let mut min_gray = 255u8;
@@ -2505,6 +2506,7 @@ fn cleared_manual_crop_and_reincluded_page_match_plain_output(
                     TileBackground::OpaqueWhite,
                     [sx, 0.0, 0.0, -sy, -x * sx, (y + h) * sy],
                 )
+                .and_then(evb_pdf_tile::Rendered::complete)
                 .map_err(|e| e.to_string())?;
             pages.push(((w, h), rgba));
         }
@@ -3262,6 +3264,41 @@ fn a_page_is_drawn_without_reading_the_index_of_the_book_again(
     assert!(
         detected(4)?.0 == one,
         "the number of workers changed the records"
+    );
+    fs::remove_dir_all(&root)?;
+    Ok(())
+}
+
+#[test]
+fn a_damaged_picture_stops_detection_with_its_own_code() -> Result<(), Box<dyn std::error::Error>> {
+    let text = "BT /F1 12 Tf 60 340 Td (Some text) Tj ET q 200 0 0 150 50 60 cm /Im Do Q";
+    let pdf = write_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec()),
+            (3, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec()),
+            (4, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << /Font << /F1 3 0 R >> /XObject << /Im 6 0 R >> >> /Contents 5 0 R >>".to_vec()),
+            (5, format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()).into_bytes()),
+            (6, b"<< /Type /XObject /Subtype /Image /Width 100 /Height 100 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 10 >>\nstream\n0123456789\nendstream".to_vec()),
+        ],
+        1,
+    );
+    let root = std::env::temp_dir().join(format!("scan-damaged-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir(&root)?;
+    let src = root.join("book.pdf");
+    fs::write(&src, pdf)?;
+    let host = Files {
+        dir: root.clone(),
+        src,
+    };
+    let settings = serde_json::json!({"layoutMode":"auto","outputMode":"auto","crop":true,"matchPageSize":true,"pageAlignment":"ink","marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}});
+    let error = detect(&host, &DetectOptions { settings }).err().unwrap();
+    // The page is drawn on a worker; its error keeps the code across the threads.
+    assert_eq!(
+        evb_native_support::NativeErrorEnvelope::from_error(error.as_ref()).code,
+        evb_native_support::NativeErrorCode::DamagedImage,
+        "{error}"
     );
     fs::remove_dir_all(&root)?;
     Ok(())

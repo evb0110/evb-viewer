@@ -1291,18 +1291,15 @@ impl SliceRegion {
             height,
             matrix,
         } = self;
-        let mut slice = SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job())
-            .map_err(|e| e.to_string())?;
+        let mut slice = SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job())?;
         let mut data = format!("P6\n{width} {height}\n255\n").into_bytes();
         data.try_reserve_exact(width as usize * height as usize * 3)?;
-        slice
-            .render_rows(width, height, TileBackground::OpaqueWhite, matrix, |rows| {
-                for px in rows.chunks_exact(4) {
-                    data.extend_from_slice(&px[..3]);
-                }
-                Ok::<_, evb_native_support::NativeError>(())
-            })
-            .map_err(|e| e.to_string())?;
+        slice.render_rows(width, height, TileBackground::OpaqueWhite, matrix, |rows| {
+            for px in rows.chunks_exact(4) {
+                data.extend_from_slice(&px[..3]);
+            }
+            Ok::<_, evb_native_support::NativeError>(())
+        })?;
         Ok(data)
     }
 }

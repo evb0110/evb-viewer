@@ -2,12 +2,12 @@ use crate::{
     detect, export, policy::*, source::*, ConvertOptions, PreviewStage, Report, Result, Summary,
     WINDOW,
 };
-use evb_native_support::{job::Host, NativeError, NativeErrorEnvelope};
+use evb_native_support::{job::Host, NativeError};
 use evb_pdf_page_ops::ScanSource;
 use evb_scan_cleanup::{
     ink_consistency::PageInkConsistencyContext,
     io::{png, raster::decode_image_bytes},
-    job::{self, Page, Rasters},
+    job::{self, sendable, Page, Rasters},
     protocol::manifest_v3::DocumentCanvas,
 };
 use serde_json::{json, Value as V};
@@ -140,14 +140,6 @@ fn fetch_page_rasters(
         canonical,
         layers,
     })
-}
-
-/// Page workers run on other threads, so their errors must be `Send`. Keep
-/// each error's native code, such as `invalid-request` or `too-large`, which
-/// the engine envelope reads from the error type.
-fn sendable(error: Box<dyn std::error::Error>) -> NativeError {
-    let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
-    NativeError::new(code, message)
 }
 
 fn render_and_export_page(

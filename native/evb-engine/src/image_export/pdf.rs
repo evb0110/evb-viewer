@@ -236,12 +236,14 @@ impl Page {
             for y in (0..size.height).step_by(tile_height as usize) {
                 let mut matrix = transform;
                 matrix[5] -= y as f64;
-                let mut tile = pdf.render_tile(
-                    size.width,
-                    tile_height.min(size.height - y),
-                    TileBackground::OpaqueWhite,
-                    matrix,
-                )?;
+                let mut tile = pdf
+                    .render_tile(
+                        size.width,
+                        tile_height.min(size.height - y),
+                        TileBackground::OpaqueWhite,
+                        matrix,
+                    )?
+                    .complete()?;
                 on_strip(&mut tile)?;
             }
             return Ok(size);
@@ -255,7 +257,9 @@ impl Page {
                 let mut matrix = transform;
                 matrix[4] -= x as f64;
                 matrix[5] -= y as f64;
-                let tile = pdf.render_tile(tw, th, TileBackground::OpaqueWhite, matrix)?;
+                let tile = pdf
+                    .render_tile(tw, th, TileBackground::OpaqueWhite, matrix)?
+                    .complete()?;
                 let tile_stride = tw as usize * 4;
                 for row in 0..th as usize {
                     let dst_offset = row * stride + x as usize * 4;

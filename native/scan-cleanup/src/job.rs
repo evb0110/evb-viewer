@@ -15,6 +15,7 @@ use crate::protocol::manifest_v3::{
 use crate::{io::raster, CleanupOptions};
 use evb_native_support::{
     bounded_io::deserialize_json_slice, job::Host, NativeError, NativeErrorCode,
+    NativeErrorEnvelope,
 };
 use scan_primitives::parallel::{prelude::*, ThreadPool, ThreadPoolBuilder};
 use scan_primitives::GrayImage;
@@ -55,6 +56,14 @@ impl<'a> Rasters<'a> {
         }
     }
 }
+/// Page workers run on other threads, so their errors must be `Send`. Keep
+/// each error's native code, such as `invalid-request` or `too-large`, which
+/// the engine envelope reads from the error type.
+pub fn sendable(error: Box<dyn std::error::Error>) -> NativeError {
+    let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
+    NativeError::new(code, message)
+}
+
 /// `raster` reads a page on this thread, `pixels` finishes it on the page's worker.
 pub fn analyze<R: Send>(
     host: &impl Host,
@@ -150,7 +159,7 @@ pub fn analyze<R: Send>(
                     }
                     let classify_one = |item: Prepared<R>| -> Result<
                         (Option<String>, Option<PageResultMetadata>),
-                        String,
+                        NativeError,
                     > {
                         match item {
                             Prepared::Ready(m) => Ok((None, m.map(|m| *m))),
@@ -164,14 +173,19 @@ pub fn analyze<R: Send>(
                                 let input = match pixels(input) {
                                     Ok(input) => input,
                                     Err(_) if alternate => return Ok((None, None)),
-                                    Err(error) => return Err(error.to_string()),
+                                    Err(error) => return Err(sendable(error)),
                                 };
                                 let page = &pages[page_index];
                                 let options = if alternate {
                                     &page
                                         .alternate
                                         .as_ref()
-                                        .ok_or_else(|| "Missing alternate view".to_string())?
+                                        .ok_or_else(|| {
+                                            NativeError::new(
+                                                NativeErrorCode::NativeFailure,
+                                                "Missing alternate view",
+                                            )
+                                        })?
                                         .options
                                 } else {
                                     &page.options
@@ -192,7 +206,7 @@ pub fn analyze<R: Send>(
                                     true,
                                     &RUNNING,
                                 )
-                                .map_err(|e| e.to_string())?;
+                                .map_err(sendable)?;
                                 Ok((Some(key), Some(m)))
                             }
                         }
