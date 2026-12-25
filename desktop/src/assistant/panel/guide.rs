@@ -1,5 +1,6 @@
 //! External MCP setup guide and pending confirmation dialog.
 use super::{button, text};
+use crate::ui::ControlStates as _;
 use crate::{
     assistant::{
         codex_registration::State as Registration,
@@ -371,7 +372,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
             .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
             .font_weight(FontWeight::MEDIUM)
             .text_color(if copied { theme.success } else { theme.text })
-            .hover(move |s| s.bg(theme.hover))
+            .control_states(theme.raised, false)
             .keyboard_control(theme)
             .child(
                 svg()

@@ -21,6 +21,7 @@ use super::{
     runtime::{self, Assistant, Panel},
     workspace::Guard,
 };
+use crate::ui::ControlStates as _;
 use crate::{
     field::Field,
     shell::{
@@ -261,7 +262,7 @@ pub(super) fn control(
         .py_1()
         .rounded_md()
         .text_color(theme.primary)
-        .hover(move |s| s.bg(theme.selected))
+        .control_states(theme.raised, false)
         .keyboard_control(theme)
         .child(body)
         .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
@@ -292,7 +293,7 @@ pub(super) fn secret_control(
         .px_1()
         .rounded_md()
         .text_color(theme.primary)
-        .hover(move |s| s.bg(theme.selected))
+        .control_states(theme.raised, false)
         .keyboard_control(theme)
         .child(body)
         .on_click(move |_: &ClickEvent, window, cx| act(window, cx))

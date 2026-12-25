@@ -2,6 +2,7 @@
 //! live elapsed status, Stable error cards, and scroll-follow state machine
 //! (`AssistantTimeline.vue` and `AssistantMessage.vue` parity).
 use super::{Target, composer, picker, text, work};
+use crate::ui::ControlStates as _;
 use crate::{
     assistant::{
         chat::{Conversation, DocumentTab, Key, Message, Notice, Role, Status, WorkItem},
@@ -804,7 +805,7 @@ fn render_timeline_contents(
                                                         .bg(theme.elevated)
                                                         .text_size(px(tokens::TEXT_SIZE_KICKER))
                                                         .text_color(theme.text)
-                                                        .hover(move |s| s.bg(theme.hover))
+                                                        .control_states(theme.raised, false)
                                                         .on_click(
                                                             move |_: &ClickEvent, window, cx| {
                                                                 match action {
@@ -1003,7 +1004,7 @@ fn render_timeline_contents(
                                                 .icon_size(px(tokens::ICON_SIZE_XS))
                                                 .radius(px(tokens::RADIUS_SM))
                                                 .icon_color(theme.muted)
-                                                .hover_bg(theme.hover)
+                                                .states(theme.raised)
                                                 .hover_fg(theme.text)
                                                 .on_click(move |_: &ClickEvent, _, cx| {
                                                     copy_message_at(&copy_owner, index, cx);
@@ -1135,7 +1136,7 @@ fn render_timeline_contents(
                     .text_color(theme.text)
                     .text_size(px(tokens::TEXT_SIZE_KICKER))
                     .shadow_sm()
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.raised, false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_: &ClickEvent, _, cx| {
                         jump(&click_scroll, &click_state, cx);
