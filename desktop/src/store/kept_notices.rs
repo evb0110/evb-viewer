@@ -368,24 +368,27 @@ fn add(notices: &mut Notices, copy: Copy) {
     notices.insert(pdf, kept);
 }
 
-/// Puts a copy of `wanted` under its plain key if that is free, so that the old app tells it.
-fn offer(notices: &mut Notices, wanted: &Wanted) {
-    if notices.contains_key(&wanted.key) {
-        return;
-    }
-    let copies = wanted.copies(notices);
-    if let Some(copy) = copies
-        .into_iter()
-        .find(|copy| fs::metadata(&copy.kept).is_ok())
-    {
-        remove(notices, wanted, &copy.kept);
+/// Makes `told` the copies the list tells of `wanted`. The plain key keeps its copy; a free one gets the
+/// first that is there, so that the old app tells it.
+fn tell(notices: &mut Notices, wanted: &Wanted, mut told: Vec<Copy>) {
+    let plain = notices.get(&wanted.key).cloned();
+    told.sort_by_key(|copy| {
+        let is_plain = plain.as_ref() == Some(&copy.kept);
+        (!is_plain, fs::metadata(&copy.kept).is_err())
+    });
+    notices.retain(|key, kept| {
+        let (pdf, name) = parts(key, kept);
+        let known = [
+            MARK,
+            KeptCause::OtherProgram.name(),
+            KeptCause::FailedSave.name(),
+        ];
+        name.is_some_and(|name| !known.contains(&name)) || !wanted.is(pdf, kept)
+    });
+    for copy in told {
         let pdf = wanted.key.clone();
         add(notices, Copy { pdf, ..copy });
     }
-}
-
-fn remove(notices: &mut Notices, wanted: &Wanted, copy: &str) {
-    notices.retain(|key, kept| kept != copy || !wanted.is(parts(key, kept).0, kept));
 }
 
 /// Remembers a copy a save kept, beside those remembered before.
@@ -398,15 +401,15 @@ pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
     let before = notices.clone();
     let wanted = Wanted::new(&notice.original);
     let kept = notice.kept.to_string_lossy().into_owned();
-    if !wanted.copies(&notices).iter().any(|copy| copy.kept == kept) {
-        let copy = Copy {
+    let mut told = wanted.copies(&notices);
+    if !told.iter().any(|copy| copy.kept == kept) {
+        told.push(Copy {
             pdf: wanted.key.clone(),
             kept,
             cause: notice.cause,
-        };
-        add(&mut notices, copy);
+        });
     }
-    offer(&mut notices, &wanted);
+    tell(&mut notices, &wanted, told);
     if notices == before {
         return Ok(());
     }
@@ -467,8 +470,10 @@ pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
     let mut notices = read_to_change(&file)?;
     let before = notices.clone();
     let wanted = Wanted::new(&notice.original);
-    remove(&mut notices, &wanted, &notice.kept.to_string_lossy());
-    offer(&mut notices, &wanted);
+    let kept = notice.kept.to_string_lossy();
+    let mut told = wanted.copies(&notices);
+    told.retain(|copy| copy.kept != kept);
+    tell(&mut notices, &wanted, told);
     if notices != before {
         write_map(&file, &notices)?;
     }
