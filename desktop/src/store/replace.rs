@@ -505,9 +505,20 @@ pub fn atomic_replace(
     }
     if let Target::BackUp(backup) = target {
         fsio::assert_no_symlink(backup)?;
+        let staged = witness::path_fact(temp)?;
         if !cfg!(windows) && drill::point("s4-exchange").is_ok() && exchange(temp, destination) {
-            drill::point("s4-exchanged")?;
-            fsio::move_to_missing(temp, backup, false)?;
+            if let Err(error) = drill::point("s4-exchanged")
+                .and_then(|()| fsio::move_to_missing(temp, backup, false))
+            {
+                // Swap back, unless another program has replaced the new file: then both stay as they are.
+                if inspect(temp) == PathState::File
+                    && staged.is_some()
+                    && witness::path_fact(destination).ok() == Some(staged)
+                {
+                    exchange(temp, destination);
+                }
+                return Err(error);
+            }
             fsync_path(backup);
             fsio::sync_parent(destination);
             return Ok(());
