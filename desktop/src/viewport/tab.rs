@@ -98,6 +98,8 @@ pub struct TabSeed {
     /// How many windows took this tab from another one (`TabState::holders`).
     pub holders: u64,
     pub lost_work: Option<LostWork>,
+    /// The version a moved cold tab was released at.
+    pub slept_at: Option<std::sync::Arc<str>>,
     /// The Settings, Combine or Task Manager page of a moved tab.
     pub tool: Option<super::controls::ToolPage>,
 }
@@ -543,12 +545,14 @@ impl Viewer {
             export_outcome,
             holders,
             lost_work,
+            slept_at,
             tool,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         viewer.export.outcome = export_outcome;
         viewer.tab.holders = holders;
         viewer.tab.lost_work = lost_work;
+        viewer.tab.slept_at = slept_at;
         let path = match &shared {
             Some(shared) => Some(shared.read(cx).view_path()),
             None => path,
@@ -1001,6 +1005,11 @@ impl Viewer {
             export_outcome: self.export.outcome.clone(),
             holders: self.tab.holders,
             lost_work: self.tab.lost_work.clone(),
+            slept_at: self
+                .tab
+                .cold
+                .as_ref()
+                .and_then(|cold| cold.revision.clone()),
             tool: self.tool_page(),
             ..TabSeed::default()
         })
@@ -1206,6 +1215,9 @@ impl Viewer {
         if replaced {
             let history = std::mem::take(&mut self.tab.history);
             self.detach(false, cx);
+            // A moved tab names the old document before it is attached to one.
+            self.tab.shared = None;
+            self.tab.joins_at = None;
             self.tab.history = history;
             self.reset_editor(cx);
             self.rail.selection = Default::default();
@@ -4868,6 +4880,83 @@ pub(super) mod tests {
             });
         });
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn a_file_replaced_while_its_tab_was_cold_opens_as_a_new_document_in_another_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = crate::store::testing::scratch("cold-replaced-moved");
+        let file = dir.join("report.pdf");
+        fs::write(&file, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let options = test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::application::install_test_workspace(cx);
+            session::install(
+                None,
+                None,
+                Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1000.0, 760.0),
+                cx,
+            );
+        });
+        let readers = cx.update(|cx| cx.global::<session::Session>().readers.clone());
+        let opened = readers.inert_pdf_pages(file.clone(), vec![PAGE; 5]);
+        let _old = opened.reader.clone();
+        let (viewer, cx) = cx.add_window_view(|window, cx| {
+            Viewer::tab(
+                options.clone(),
+                TabSeed {
+                    tab_id: Some("replaced".into()),
+                    initial: Some(Ok(opened)),
+                    ..TabSeed::default()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let box_on_page_5 = json!({
+            "kind": "text-box", "identity": {"id": "last", "pdfRef": "15 0 R"}, "pageIndex": 4,
+            "revision": 1, "persistedRevision": 1, "deleted": false,
+            "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2},
+            "text": "end", "color": "#ff0000", "fontSize": 12, "rotation": 0
+        });
+        // A visible cold tab wakes on its next draw, so the file changes in the same update.
+        let (old_key, _new, seed) = cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                let shared = v.shared().unwrap().clone();
+                shared.update(cx, |shared, cx| {
+                    shared.cancel_import(cx);
+                    let edits = shared.edits.as_mut().unwrap();
+                    edits
+                        .import(vec![serde_json::from_value(box_on_page_5).unwrap()], "old")
+                        .unwrap();
+                    cx.notify();
+                });
+                v.jump(5);
+                v.editor.selected = vec!["last".into()];
+                assert!(v.release_cold(cx));
+                // Another program writes a shorter version in place.
+                fs::write(&file, b"%PDF-1.4\n%shorter\n%%EOF\n").unwrap();
+                let new = readers.inert_pdf_pages(file.clone(), vec![PAGE; 2]).reader;
+                let seed = v.snapshot(cx).expect("a cold tab can move");
+                (shared.read(cx).key, new, seed)
+            })
+        });
+        let (moved, cx) = cx.add_window_view(|window, cx| Viewer::tab(options, seed, window, cx));
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let v = moved.read(cx);
+            assert_eq!(v.pages().len(), 2);
+            assert_ne!(v.shared().unwrap().read(cx).key, old_key);
+            let edits = v.document.as_ref().unwrap().edits.as_ref().unwrap();
+            assert!(edits.get("last").is_none());
+        });
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// Opening leaves the bookmarks out for speed; the import must still read them.
