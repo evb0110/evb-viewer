@@ -1439,6 +1439,32 @@ fn a_store_set_aside_returns_when_the_new_one_only_shows_unchanged_files() {
     assert_eq!(replaced(&copy), kept);
 }
 
+/// A version left at an unknown place and a damaged list in the profile lie outside of both stores.
+#[test]
+fn a_store_that_returns_takes_over_what_lies_outside_of_the_new_one() {
+    let (copy, _) = set_aside_store();
+    copy.window("two", &[]);
+    left_out::untold(&copy.root).told(&copy.root).unwrap();
+    let list = copy.base.join("kept-original-notices.json.5.corrupt");
+    fs::write(&list, b"{ damaged").unwrap();
+    let lists = || left_out::Untold::default().with_lists(&copy.root, &copy.base);
+    assert!(!lists().is_empty());
+    lists().told(&copy.root).unwrap();
+    let record = copy.root.join("left-out/left-out.json");
+    let mut left: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let publish = left_out::publish("/files/half.pdf", None);
+    left["publishes"] = json!({ publish: "due" });
+    fs::write(&record, left.to_string()).unwrap();
+    assert!(copy.start().unwrap().0.is_empty());
+    assert!(stores_beside(&copy).is_empty(), "the old store is back");
+    let strings = crate::shell::catalog::Strings::new(0);
+    let untold = left_out::untold(&copy.root);
+    let notices = untold.notices(&copy.root, &strings);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("/files"), "{notices:?}");
+    assert!(lists().is_empty(), "the reader knows of this one");
+}
+
 /// A window that cannot be carried over is told with the place of its record.
 #[test]
 fn a_window_not_carried_over_is_named_once() {
