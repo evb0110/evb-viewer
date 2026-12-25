@@ -38,6 +38,14 @@ async function powershell(script: string) {
     });
     return result.stdout.trim();
 }
+async function script(name: string, ...args: string[]) {
+    const file = join('scripts', 'release', 'rehearsal', name);
+    const result = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, ...args], {
+        timeout: 60_000,
+        encoding: 'utf8',
+    });
+    return result.stdout.trim();
+}
 const ok = (message: string) => console.log('ok: ' + message);
 
 async function setup(file: string, args: string[]) {
@@ -48,11 +56,8 @@ async function setup(file: string, args: string[]) {
 }
 
 async function shot(name: string) {
-    await powershell(
-        `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; ` +
-            `$i=New-Object Drawing.Bitmap $b.Width,$b.Height; $g=[Drawing.Graphics]::FromImage($i); ` +
-            `$g.CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size); $i.Save('${join(shots, name + '.png')}')`,
-    ).catch((error: unknown) => console.log('no picture', name, String(error).slice(0, 300)));
+    const said = await script('armPicture.ps1', executable, join(shots, name + '.png')).catch((error: unknown) => String(error).slice(0, 300));
+    console.log('picture', name, said);
 }
 
 async function machine(file: string) {
@@ -151,26 +156,17 @@ const health = join(profile, 'update-candidate-health.json');
 console.log('start record:', existsSync(health) ? await readFile(health, 'utf8') : 'none');
 ok('native started from the taken-over profile');
 
-// Real key presses in the foreground window.
-const keys = async (send: string) =>
-    console.log(
-        'keys',
-        send,
-        await powershell(
-            `Add-Type 'using System; using System.Runtime.InteropServices; public static class F { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }'; ` +
-                `$p=Get-Process -Id ${child.pid}; $null=(New-Object -ComObject WScript.Shell).AppActivate($p.Id); $null=[F]::SetForegroundWindow($p.MainWindowHandle); Start-Sleep 1; ` +
-                `"in front: $([F]::GetForegroundWindow() -eq $p.MainWindowHandle)"; Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait('${send}')`,
-        ),
-    );
+// Posted to the queue of the app's window, like the rehearsal of Next.
+const keys = async (name: string) => console.log('keys', name, await script('armWindow.ps1', executable, name));
 try {
-    await keys('^s');
+    await keys('save');
     await waitUntil('the draft in the PDF', async () => (await fingerprint(source)) !== original, 40_000);
 } finally {
     await shot('3-saved');
 }
 assert.deepEqual(await savedNotes(source), [{ annotation, kind: 'text-box', text }]);
 ok('native took the draft over and Save wrote it into the PDF');
-await keys('^q');
+await keys('quit');
 await waitUntil('a normal end', async () => (await processes()) === '0', 60_000);
 ok('native ended, no process left');
 
