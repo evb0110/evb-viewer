@@ -636,6 +636,107 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
     rig.finish();
 }
 
+/// Windows enlarges everything by the display scale. The automatic size takes part of that back, by
+/// the numbers of Stable (`useUiScale.ts`), and changes with the display.
+#[gpui::test]
+fn the_automatic_size_follows_the_display_scale(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(crate::store::testing::scratch("display-scale"), cx);
+    rig.view.update(|window, cx| {
+        window.activate_window();
+        cx.global_mut::<Settings>().active.follow_display_for_test();
+    });
+    let size = |rig: &mut Rig, display: f32| {
+        rig.view.simulate_scale_factor_change(display);
+        rig.view.run_until_parked();
+        rig.view.read(|cx| cx.global::<Settings>().active.scale())
+    };
+    for (display, expected) in [
+        (1., 1.),
+        (1.25, 0.92),
+        (1.5, 0.866_67),
+        (1.75, 0.85),
+        (3., 0.85),
+        (1.25, 0.92),
+    ] {
+        let size = size(&mut rig, display);
+        assert!((size - expected).abs() < 1e-4, "{display}: {size}");
+    }
+    // Reading the settings again does not lose the display.
+    rig.view.update(|_, cx| Settings::reload(cx));
+    let kept = rig.view.read(|cx| cx.global::<Settings>().active.scale());
+    assert!((kept - 0.92).abs() < 1e-4, "{kept}");
+    // A size the user chose is that size on every display.
+    rig.view
+        .update(|_, cx| Settings::set_preference(PreferenceEdit::UiScale(2), cx));
+    assert_eq!(size(&mut rig, 1.5), 1.);
+}
+
+/// Two windows on displays of different scales each have the size for their own.
+#[gpui::test]
+fn every_window_has_the_automatic_size_of_its_own_display(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(crate::store::testing::scratch("two-displays"), cx);
+    rig.view.update(|_, cx| {
+        cx.global_mut::<Settings>().active.follow_display_for_test();
+    });
+    let toolbar = |view: &mut VisualTestContext| {
+        view.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        view.debug_bounds("reader-toolbar").unwrap().size.height
+    };
+    let mut on = |scale: f32| {
+        rig.view.simulate_scale_factor_change(scale);
+        rig.view.run_until_parked();
+        toolbar(&mut rig.view)
+    };
+    let (small, full) = (on(1.5), on(1.));
+    assert!(small < full, "{small:?} {full:?}");
+
+    rig.run(Action::MoveTabToNewWindow);
+    rig.view.run_until_parked();
+    let first = rig.handle.window_id();
+    let second = rig
+        .view
+        .read(session::workspaces)
+        .into_iter()
+        .find(|window| window.window_id() != first)
+        .unwrap();
+    let mut other = VisualTestContext::from_window(second.window(), cx);
+    other.simulate_scale_factor_change(1.5);
+    other.run_until_parked();
+    for _ in 0..2 {
+        assert_eq!(toolbar(&mut rig.view), full);
+        assert_eq!(toolbar(&mut other), small);
+    }
+
+    // The second window was drawn last. Input in the first one still reads the first one's size.
+    let size = |view: &VisualTestContext| view.read(|cx| cx.global::<Settings>().active.scale());
+    let at = gpui::point(px(400.), px(400.));
+    let mut first_reads_its_own = |input: &str, act: &dyn Fn(&mut VisualTestContext)| {
+        toolbar(&mut other);
+        assert!(size(&rig.view) < 0.9, "{input}");
+        act(&mut rig.view);
+        assert_eq!(size(&rig.view), 1., "{input}");
+    };
+    first_reads_its_own("move", &|view| {
+        view.simulate_mouse_move(at, None::<MouseButton>, Modifiers::none());
+    });
+    first_reads_its_own("scroll", &|view| {
+        view.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1.))),
+            ..Default::default()
+        });
+    });
+    first_reads_its_own("mouse up", &|view| {
+        view.simulate_event(gpui::MouseUpEvent {
+            position: at,
+            ..Default::default()
+        });
+    });
+}
+
 /// The toolbar fits the pages to the area it computes before the layout. That area is the measured
 /// one to the pixel, so a change of one pixel counts and the pages are fitted once.
 #[gpui::test]

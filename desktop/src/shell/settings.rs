@@ -40,6 +40,16 @@ const SCALES: &[(&str, &str, f32)] = &[
     ("comfortable", "settings.uiScaleComfortable", 1.1),
     ("large", "settings.uiScaleLarge", 1.25),
 ];
+
+/// Stable's `resolveAutoScale`: display scaling enlarges everything, and the automatic size takes
+/// part of that back.
+fn auto_scale(display: f32) -> f32 {
+    if !display.is_finite() || display <= 1.0 {
+        return 1.0;
+    }
+    (1.0 + (1.0 / display - 1.0) * 0.4).clamp(0.85, 1.0)
+}
+
 pub const ZOOMS: &[&str] = &["fit-width", "fit-height", "100", "125", "150"];
 
 /// `defaultViewMode` (`packages/contracts/settings.ts`, handoff 4 for B3).
@@ -258,6 +268,22 @@ impl Default for AnnotationStyles {
 }
 
 impl AnnotationStyles {
+    /// Lets every tool that can inherit the default colour do so. Says whether one had its own.
+    fn forget_inherited_colors(&mut self) -> bool {
+        let mut had = false;
+        for color in [
+            &mut self.highlight_color,
+            &mut self.underline_color,
+            &mut self.strikethrough_color,
+            &mut self.squiggly_color,
+            &mut self.ink_color,
+            &mut self.shape_color,
+        ] {
+            had |= color.take().is_some();
+        }
+        had
+    }
+
     pub fn normalized(self) -> Self {
         let defaults = Self::default();
         let opt = |c: Option<String>| c.and_then(|s| normalize_hex_color_opt(&s));
@@ -556,6 +582,12 @@ pub struct Preferences {
     /// `assistantWidth`: persisted assistant panel width in logical pixels (240..=560, default 384, W34).
     pub assistant_width: f64,
     scale: usize,
+    /// Whether the automatic size makes up for the display scale: on Windows only, as in Stable.
+    /// Tests lay out the same on every platform.
+    follows_display: bool,
+    /// The display scale of the window being drawn or handling input; `follow_display` sets it.
+    /// Windows draw one at a time, so each gets the size for its own display.
+    display_scale: std::cell::Cell<f32>,
     #[cfg(test)]
     scale_override: Option<f32>,
 }
@@ -665,6 +697,8 @@ impl Preferences {
                 .iter()
                 .position(|(id, _, _)| data["uiScale"] == *id)
                 .unwrap_or(0),
+            follows_display: cfg!(all(windows, not(test))),
+            display_scale: std::cell::Cell::new(1.0),
             #[cfg(test)]
             scale_override: None,
         }
@@ -675,7 +709,16 @@ impl Preferences {
         if let Some(scale) = self.scale_override {
             return scale;
         }
-        SCALES[self.scale].2
+        match SCALES[self.scale] {
+            ("auto", ..) if self.follows_display => auto_scale(self.display_scale.get()),
+            (_, _, scale) => scale,
+        }
+    }
+
+    /// Lets a test take part in what only Windows does.
+    #[cfg(test)]
+    pub fn follow_display_for_test(&mut self) {
+        self.follows_display = true;
     }
 
     #[cfg(test)]
@@ -1008,6 +1051,9 @@ impl Settings {
             )
         };
         let mut reloaded = Self::load(profile.as_deref());
+        let shown = &cx.global::<Self>().active;
+        reloaded.active.follows_display = shown.follows_display;
+        reloaded.active.display_scale = shown.display_scale.clone();
         let ok = reloaded.error.is_none();
         let language_changed = reloaded.active.strings.language != prev_language;
         for waiter in waiters {
@@ -1027,6 +1073,13 @@ impl Settings {
             super::menus(cx);
         }
         cx.refresh_windows();
+    }
+
+    /// `scale` is for this window from here on. Nothing needs to be drawn again for it: a window whose
+    /// own display scale changes is redrawn by GPUI.
+    pub fn follow_display(window: &gpui::Window, cx: &App) {
+        let active = &cx.global::<Self>().active;
+        active.display_scale.set(window.scale_factor());
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1215,6 +1268,11 @@ impl Settings {
                 let normalized = normalize_annotation_color(&color);
                 store.active.default_annotation_color = normalized.clone();
                 store.data["defaultAnnotationColor"] = normalized.into();
+                // The tools that start from the default take the new one.
+                let styles = &mut store.active.annotation_styles;
+                if styles.forget_inherited_colors() {
+                    store.data["annotationStyles"] = styles.to_json();
+                }
             }
             PreferenceEdit::AnnotationStyles(styles) => {
                 let normalized = styles.normalized();
