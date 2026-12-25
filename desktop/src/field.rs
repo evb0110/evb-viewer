@@ -215,7 +215,7 @@ pub fn focused_edit_state(window: &Window, cx: &App) -> Option<EditState> {
     if field.disabled || !field.focus_handle.is_focused(window) {
         return None;
     }
-    let writable = !field.read_only && field.mode != Mode::Pending;
+    let writable = !field.is_locked();
     let has_selection = field.mode != Mode::Password && !field.selection().is_empty();
     Some(EditState {
         can_cut: writable && has_selection,
@@ -690,6 +690,16 @@ impl Field {
         self.disabled
     }
 
+    /// Whether the text cannot change now: by its owner's wish, or while it is being saved.
+    fn is_locked(&self) -> bool {
+        self.read_only || self.mode == Mode::Pending
+    }
+
+    /// Whether the user can change the text, by typing or through an assistive tool.
+    fn takes_input(&self) -> bool {
+        !self.disabled && !self.is_locked()
+    }
+
     pub(crate) fn set_disabled(
         &mut self,
         disabled: bool,
@@ -1012,6 +1022,19 @@ impl Field {
         self.typing = false;
         self.edit(0..self.text.len(), text, window, cx);
         self.set_caret(0, Affinity::Downstream, false, window, cx);
+    }
+
+    /// The whole new text from an assistive tool: one undo step, with the caret after it.
+    fn accept_value(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.takes_input() || self.composition.is_some() {
+            return;
+        }
+        // A field that keeps its text when it loses focus needs the focus first.
+        window.focus(&self.focus_handle, cx);
+        let text = self.sanitize_paste(text);
+        self.typing = false;
+        self.edit(0..self.text.len(), &text, window, cx);
+        self.typing = false;
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -1808,7 +1831,7 @@ impl Field {
 
 impl EntityInputHandler for Field {
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.mode != Mode::Pending && !self.read_only && !self.disabled
+        self.takes_input()
     }
 
     fn text_for_range(
@@ -2110,13 +2133,32 @@ impl Render for Field {
             .when(self.mode != Mode::Password, |el| {
                 el.aria_value(SharedString::from(self.text.clone()))
             })
-            .when(self.disabled, |el| {
-                el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            // GPUI keeps one closure per element, so the state and the text share it.
+            .a11y_synthetic_children({
+                let (disabled, read_only) = (self.disabled, self.is_locked());
+                let access = access.clone();
+                move |tree| {
+                    if disabled {
+                        tree.parent_node().set_disabled();
+                    }
+                    if read_only {
+                        tree.parent_node().set_read_only();
+                    }
+                    if let Some(access) = access {
+                        access.publish(tree);
+                    }
+                }
             })
             .when(!self.disabled, |el| {
                 el.key_context(context).track_focus(&self.focus_handle)
             })
-            .when_some(access.clone(), |input, access| access.attach(input, cx))
+            .when_some(
+                access.clone().filter(|_| !self.disabled),
+                |input, access| access.attach(input, cx),
+            )
+            .when(self.takes_input(), |input| {
+                accessibility::accept_value(input, cx)
+            })
             .cursor(if self.disabled {
                 CursorStyle::Arrow
             } else {
@@ -2789,6 +2831,126 @@ mod tests {
         let light = colors(Theme::new(false));
         assert_eq!(light.background, rgba(0xfcfbf8ff).into());
         assert_eq!(light.caret, rgba(0x222321ff).into());
+    }
+
+    /// Dictation hands over the whole text through the accessibility tree.
+    #[gpui::test]
+    fn an_assistive_tool_can_set_the_text(cx: &mut TestAppContext) {
+        fn takes_text(cx: &mut VisualTestContext) -> bool {
+            cx.run_until_parked();
+            cx.update(|window, _| {
+                let nodes = crate::ui::a11y_nodes(window);
+                let field = nodes
+                    .values()
+                    .find(|node| node["aria"]["role"] == "MultilineTextInput")
+                    .expect("the field is in the tree");
+                field["aria"]["on_action"]
+                    .as_array()
+                    .is_some_and(|actions| actions.iter().any(|action| action == "SetValue"))
+            })
+        }
+        cx.update(|cx| {
+            install(cx);
+            cx.set_global(Settings::load(None));
+        });
+        let (field, cx) = cx.add_window_view(|_, cx| Field::composer(280., cx));
+        cx.simulate_accessibility_activation();
+        assert!(takes_text(cx));
+
+        let say = |text: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                field.update(cx, |field, cx| field.accept_value(text, window, cx));
+            });
+        };
+        say("first words", cx);
+        say("first words, then more", cx);
+        assert_eq!(text(&field, cx), "first words, then more");
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                assert!(field.focus_handle.is_focused(window));
+                assert_eq!(field.caret(), (22, 22));
+                field.undo(&Undo, window, cx);
+                assert_eq!(
+                    field.text(),
+                    "first words",
+                    "each dictation is one undo step"
+                );
+            });
+        });
+
+        compose(&field, cx, &[("に", 1)]);
+        let composing = text(&field, cx);
+        say("lost", cx);
+        assert_eq!(text(&field, cx), composing, "a composition is left alone");
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.unmark_text(window, cx);
+                field.set_read_only(true, cx);
+            });
+        });
+        assert!(
+            !takes_text(cx),
+            "a field that cannot be edited does not offer it"
+        );
+        say("lost", cx);
+        assert_eq!(text(&field, cx), composing);
+    }
+
+    #[gpui::test]
+    fn an_assistive_tool_is_told_what_a_field_refuses(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            install(cx);
+            cx.set_global(Settings::load(None));
+        });
+        let (field, cx) = cx.add_window_view(|_, cx| Field::note("a note", "Text".into(), cx));
+        cx.simulate_accessibility_activation();
+        // Whether it takes a value and a selection. GPUI's test tree does not show read-only.
+        let told = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| {
+                let nodes = crate::ui::a11y_nodes(window);
+                let node = nodes
+                    .values()
+                    .find(|node| node["aria"]["role"] == "MultilineTextInput")
+                    .expect("the field is in the tree");
+                let offers = |name: &str| {
+                    node["aria"]["on_action"]
+                        .as_array()
+                        .is_some_and(|actions| actions.iter().any(|action| action == name))
+                };
+                [offers("SetValue"), offers("SetTextSelection")]
+            })
+        };
+        assert_eq!(told(cx), [true, true]);
+
+        field.update(cx, |field, cx| {
+            assert!(!field.is_locked());
+            assert!(field.begin_commit(cx).is_some());
+            assert!(field.is_locked());
+        });
+        assert_eq!(told(cx), [false, true]);
+
+        field.update(cx, |field, cx| {
+            field.finish_commit(false, cx);
+            assert!(!field.is_locked());
+            field.set_disabled(true, None, cx);
+        });
+        assert_eq!(told(cx), [false, false]);
+    }
+
+    #[gpui::test]
+    fn text_set_for_a_one_line_field_stays_on_one_line(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            install(cx);
+            cx.set_global(Settings::load(None));
+        });
+        let (field, cx) = cx.add_window_view(|_, cx| Field::search("old", cx));
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.accept_value("two\r\nlines", window, cx)
+            });
+        });
+        assert_eq!(text(&field, cx), "two lines");
     }
 
     #[gpui::test]
