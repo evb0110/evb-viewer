@@ -130,16 +130,13 @@ pub enum Original {
 }
 
 impl Original {
-    /// Reads the whole file. One that cannot be read counts as different, so it is kept.
+    /// Reads the whole file. One that cannot be read, or changes meanwhile, counts as different, so it is kept.
     pub(super) fn is_at(&self, path: &Path) -> bool {
-        let same = (|| {
-            let length = fs::metadata(path)?.len();
-            match self {
-                Self::Copy(copy) => {
-                    Ok(length == copy.length && witness::same_bytes(path, &copy.path, length)?)
-                }
-                Self::Content(content) => Ok(witness::content_of_path(path, length)? == *content),
-            }
+        let same = (|| match self {
+            Self::Copy(copy) => Ok(witness::read_unchanged(path, |file, length| {
+                Ok(length == copy.length && witness::same_as_file(&copy.path, file, length)?)
+            })? == Some(true)),
+            Self::Content(content) => witness::holds(path, content),
         })();
         same.unwrap_or_else(|error: io::Error| {
             log::warn!("Cannot compare a replaced file, so it is kept: {error}");
@@ -382,10 +379,11 @@ pub fn settle(
             let is_staged = |found: &str| match &mut expected {
                 _ if published.is_none() => true,
                 None => witness::same(Some(found), published),
-                Some((length, expected)) => {
+                Some((_, expected)) => {
                     witness::same_version(Some(found), published)
-                        && witness::content_of_path(temp, *length)
-                            .is_ok_and(|content| expected().is_ok_and(|known| known == content))
+                        && expected()
+                            .and_then(|known| witness::holds(temp, &known))
+                            .unwrap_or(false)
                 }
             };
             if holds_only_staged(temp, is_staged) {
@@ -591,12 +589,17 @@ pub fn publish(
     }
     // What is left at the staging name, a displaced version or a copy that cannot be removed now, stays for
     // `settle`: the caller keeps its record while there is something.
-    let is_staged = |found: &str| {
-        staged.as_deref().is_none_or(|staged| {
-            found == staged
-                && witness::same_bytes(source.path, &temp, source.length).unwrap_or(false)
-        })
-    };
+    let is_staged =
+        |found: &str| {
+            staged.as_deref().is_none_or(|staged| {
+                found == staged
+                    && witness::read_unchanged(&temp, |file, length| {
+                        Ok(length == source.length
+                            && witness::same_as_file(source.path, file, length)?)
+                    })
+                    .is_ok_and(|same| same == Some(true))
+            })
+        };
     if holds_only_staged(&temp, is_staged) {
         let _ = drill::point("staged-removal").and_then(|()| fsio::remove(&temp));
     }

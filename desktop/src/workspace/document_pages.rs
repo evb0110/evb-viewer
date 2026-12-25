@@ -9,6 +9,7 @@ use crate::{
     engine::Error,
     history::pages::PageMap,
     layout::PageBox,
+    output::pdf_copy::PdfCopy,
     pilot_edit::{PageOp, Paged, PagesDone, StepDone, StepTicket},
     scan::review::Carried,
 };
@@ -270,13 +271,13 @@ impl SharedDocument {
     }
 
     /// Writes `pages` of the bytes the views show, chosen on the bytes of `generation`, with the unsaved
-    /// edits, into a new PDF at `destination`. The document is not changed. The task answers with the
+    /// edits, into the approved `copy`. The document is not changed. The task answers with the
     /// file written.
     pub fn extract(
         &self,
         pages: Vec<u32>,
         generation: u64,
-        destination: PathBuf,
+        copy: PdfCopy,
         source: crate::output::Source,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<PathBuf, Error>>, Error> {
@@ -291,7 +292,7 @@ impl SharedDocument {
             .clone();
         let task = cx
             .background_executor()
-            .spawn(async move { source.extract(pages, destination, &strings) });
+            .spawn(async move { source.extract(pages, copy, &strings) });
         Ok(cx.spawn(async move |this, cx| {
             let written = task.await;
             let _ = this.update(cx, |_, cx| {

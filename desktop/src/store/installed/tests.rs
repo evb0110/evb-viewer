@@ -291,6 +291,72 @@ fn a_draft_comes_back_on_a_pdf_that_only_got_another_device_or_file_id() {
     }
 }
 
+/// The predecessor keeps the path as the user opened it, for example through a Documents folder that was
+/// moved and left a link behind.
+#[cfg(unix)]
+#[test]
+fn a_document_opened_through_a_linked_folder_opens_and_saves_to_the_real_one() {
+    for (case, resolves) in [
+        ("same", true),
+        ("known", true),
+        ("changed", false),
+        ("same size and time", false),
+        ("gone", false),
+    ] {
+        let copy = Copy::new();
+        let real = copy.base.join("moved");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("same.pdf"), b"%PDF-1.4\n").unwrap();
+        let link = copy.base.join("Documents");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let opened = link.join("same.pdf");
+        let dir = copy.document("book");
+        let path = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&path).unwrap()).unwrap();
+        manifest.destination = Some(opened.to_string_lossy().into());
+        manifest.baseline = witness::file_witness(&opened, false).unwrap();
+        assert!(manifest.baseline.is_some());
+        // What this app adds: the content of the opening, which the baseline does not name.
+        let content = match case {
+            "known" => Some(b"%PDF-1.4\n"),
+            "same size and time" => Some(b"%PDF-1.5\n"),
+            _ => None,
+        };
+        if let Some(content) = content {
+            let was = copy.base.join("was.pdf");
+            fs::write(&was, content).unwrap();
+            let content = witness::content_of_path(&was, content.len() as u64).unwrap();
+            manifest
+                .extra
+                .insert("evbOpenedContent".into(), content.into());
+        }
+        fs::write(&path, manifest::encode_bytes(&manifest)).unwrap();
+        match case {
+            "changed" => fs::write(real.join("same.pdf"), b"%PDF-1.4\nother\n").unwrap(),
+            "gone" => fs::remove_dir_all(&real).unwrap(),
+            _ => {}
+        }
+        let (refused, _) = copy.start().unwrap();
+        assert!(refused.is_empty(), "{case}: {refused:?}");
+        let store = Store {
+            root: copy.root.clone(),
+            refused: refused.into(),
+            owner: None,
+        };
+        let document = DocumentDirectory::open(&store, "book").unwrap();
+        let expected = if resolves {
+            fsio::resolve_destination(&opened).unwrap()
+        } else {
+            opened
+        };
+        assert_eq!(
+            document.state().destination.map(PathBuf::from),
+            Some(expected),
+            "{case}"
+        );
+    }
+}
+
 #[test]
 fn activation_records_renderer_exclusions_without_importing_or_resetting_electron_data() {
     let copy = Copy::new();
@@ -1032,4 +1098,77 @@ fn what_can_be_neither_read_nor_moved_stays_and_the_app_starts() {
         assert!(copy.start().unwrap().0.is_empty(), "{point}");
         assert_eq!(copy.files(), before, "{point}");
     }
+}
+
+/// The copy counts only once it holds the same bytes. Whatever else took its name stays.
+#[test]
+fn a_copy_of_unsaved_changes_is_whole_and_named_until_the_reader_closes_it() {
+    let copy = Copy::new();
+    copy.document("plain");
+    copy.document("book");
+    assert!(copy.start().unwrap().0.is_empty());
+    let drafts = copy.base.join("drafts-1.json");
+    fs::write(&drafts, b"{\"all\":1}").unwrap();
+    let keep = |document| left_out::keep_changes(&copy.root, document, "drafts-1.json", &drafts);
+    let folder = copy.root.join("left-out");
+    let usual = folder.join("plain.drafts-1.json");
+    let first = keep("plain").unwrap();
+    assert_eq!(first, usual);
+    assert_eq!(keep("plain").unwrap(), usual);
+    fs::write(&usual, b"{\"al").unwrap();
+    let second = keep("plain").unwrap();
+    assert_ne!(second, usual);
+    assert_eq!(fs::read(&second).unwrap(), fs::read(&drafts).unwrap());
+    assert_eq!(fs::read(&usual).unwrap(), b"{\"al");
+    assert_eq!(keep("plain").unwrap(), second);
+    fs::remove_file(&usual).unwrap();
+    let taken = folder.join("book.drafts-1.json");
+    fs::create_dir(&taken).unwrap();
+    let third = keep("book").unwrap();
+    assert_eq!(fs::read(&third).unwrap(), fs::read(&drafts).unwrap());
+    assert!(taken.is_dir());
+    fs::remove_dir(&taken).unwrap();
+    // Without the draft nothing is written, and the error keeps the caller from going on.
+    let gone = copy.base.join("gone.json");
+    assert!(left_out::keep_changes(&copy.root, "book", "gone.json", &gone).is_err());
+
+    // Shown is not closed.
+    let due = || {
+        let mut untold = left_out::untold(&copy.root);
+        let mut copies = untold.take_copies(&copy.root);
+        untold.told(&copy.root).unwrap();
+        copies.sort();
+        copies
+    };
+    let mut both = vec![second.clone(), third.clone()];
+    both.sort();
+    assert_eq!(due(), both);
+    assert_eq!(due(), both);
+    left_out::seen(&second).unwrap();
+    left_out::seen(&third).unwrap();
+    assert!(due().is_empty());
+    // The first Save names it once more, and only the first.
+    assert_eq!(
+        left_out::name_again(&copy.root, "book").unwrap(),
+        Some(third.clone())
+    );
+    assert_eq!(due(), [third]);
+    assert_eq!(left_out::name_again(&copy.root, "book").unwrap(), None);
+}
+
+/// A Mac share that knows no full sync: the copy of an earlier start is found again, not made once more.
+#[cfg(unix)]
+#[test]
+fn a_share_without_a_full_sync_gets_no_second_copy_of_left_out_changes() {
+    use crate::store::drill::testing;
+    let copy = Copy::new();
+    copy.document("book");
+    let drafts = copy.base.join("drafts-1.json");
+    fs::write(&drafts, b"unsaved").unwrap();
+    testing::full_sync_answers(testing::ENOTSUP);
+    let keep = || left_out::keep_changes(&copy.root, "book", "drafts-1.json", &drafts).unwrap();
+    let (first, second) = (keep(), keep());
+    testing::clear();
+    assert_eq!(first, second);
+    assert_eq!(fs::read(first).unwrap(), b"unsaved");
 }
