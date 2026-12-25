@@ -47,8 +47,9 @@ mod tab;
 pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;
 pub use tab::{
     LostWork, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, WorkspaceContext,
-    opening_state, resolve_tab_lifecycle,
+    resolve_tab_lifecycle,
 };
+pub(crate) use tab::opening_state;
 pub(crate) mod pilot;
 mod thumbnails;
 mod unit;
