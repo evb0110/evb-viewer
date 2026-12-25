@@ -2,12 +2,14 @@
 //!
 //! The app starts itself with `--draw-svg` for each one: a few bytes of SVG can ask for hours of work
 //! or all the memory there is, and a drawing on a thread of the app cannot be stopped. The child ends
-//! itself at `TIME` or `MEMORY`. It reads the picture from its input, opens no file or address the
-//! picture names, and answers with `Drawn` on its output.
+//! itself at `TIME` or `MEMORY`, and when its input closes, as it does with the end of the app. It
+//! reads the length and bytes of the picture from its input, opens no file or address the picture
+//! names, and answers with `Drawn` on its output.
 use resvg::{tiny_skia, usvg};
 use std::{
     io::{self, Read as _, Write as _},
-    sync::Arc,
+    process::{Command, Stdio},
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
@@ -17,6 +19,9 @@ const MAX_BYTES: usize = 4 << 20;
 /// larger than it is placed, and a huge one no larger than a page can show.
 const SIDE: (f32, f32) = (2048., 4096.);
 const TIME: Duration = Duration::from_secs(20);
+/// How long the app waits for a child that did not end itself.
+#[cfg(not(test))]
+const PATIENCE: Duration = Duration::from_secs(23);
 const MEMORY: u64 = 1 << 30;
 /// The child's exit code for a picture beyond the limits. Every other failure is an unreadable one.
 const TOO_LARGE: i32 = 3;
@@ -48,34 +53,49 @@ pub fn is_svg(bytes: &[u8]) -> bool {
 /// Draws the picture in a process of its own.
 #[cfg(not(test))]
 pub fn drawn(bytes: &[u8]) -> io::Result<Result<Drawn, Refused>> {
-    use std::process::{Command, Stdio};
-
     if bytes.len() > MAX_BYTES {
         return Ok(Err(Refused::TooLarge));
     }
     let mut command = Command::new(std::env::current_exe()?);
-    command
-        .arg("--draw-svg")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    command.arg("--draw-svg");
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(
         &mut command,
         windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
     );
-    let mut child = command.spawn()?;
-    // The child reads everything before it answers. One that ended early says why with its code.
-    if let Some(mut input) = child.stdin.take() {
-        let _ = input.write_all(bytes);
-    }
-    let mut answer = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .map_or(Ok(0), |mut output| output.read_to_end(&mut answer));
+    ask(command, bytes, PATIENCE)
+}
+
+fn ask(
+    mut command: Command,
+    bytes: &[u8],
+    patience: Duration,
+) -> io::Result<Result<Drawn, Refused>> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let (Some(mut input), Some(mut output)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err(io::Error::other("no pipes to the drawing process"));
+    };
+    let picture = [&(bytes.len() as u32).to_le_bytes()[..], bytes].concat();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        // The child reads everything before it answers. One that ended early says why with its code.
+        let _ = input.write_all(&picture);
+        let mut answer = Vec::new();
+        let read = output.read_to_end(&mut answer);
+        // The input stays open until the child has ended: closing it would end the child.
+        let _ = tx.send((read.map(|_| answer), input));
+    });
+    let Ok((answer, _input)) = rx.recv_timeout(patience) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(Err(Refused::TooLarge));
+    };
     let status = child.wait()?;
-    read?;
+    let answer = answer?;
     Ok(match (status.code(), answer.split_first_chunk::<8>()) {
         (Some(0), Some((&[a, b, c, d, e, f, g, h], png))) => Ok(Drawn {
             png: png.to_vec(),
@@ -106,12 +126,11 @@ pub fn main() -> i32 {
     });
     // Groups are drawn by recursion, up to 1024 deep.
     let drawing = std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
-        let mut bytes = Vec::new();
-        io::stdin()
-            .lock()
-            .take(MAX_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| Refused::Unreadable)?;
+        let bytes = picture(&mut io::stdin().lock()).map_err(|_| Refused::Unreadable)?;
+        std::thread::spawn(|| {
+            let _ = io::stdin().read(&mut [0]);
+            std::process::exit(1);
+        });
         draw(&bytes)
     });
     match drawing.map(|thread| thread.join()) {
@@ -126,6 +145,18 @@ pub fn main() -> i32 {
         Ok(Ok(Err(Refused::TooLarge))) => TOO_LARGE,
         _ => 1,
     }
+}
+
+fn picture(input: &mut impl io::Read) -> io::Result<Vec<u8>> {
+    let mut length = [0; 4];
+    input.read_exact(&mut length)?;
+    let length = u32::from_le_bytes(length) as usize;
+    if length > MAX_BYTES {
+        return Err(io::Error::other("oversized picture"));
+    }
+    let mut bytes = vec![0; length];
+    input.read_exact(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn draw(bytes: &[u8]) -> Result<Drawn, Refused> {
@@ -214,6 +245,24 @@ mod tests {
         let drawn = draw(bytes).unwrap();
         let image = image::load_from_memory(&drawn.png).unwrap().to_rgba8();
         (image, drawn.size)
+    }
+
+    #[test]
+    fn a_process_that_does_not_end_is_stopped() {
+        let mut command = if cfg!(windows) {
+            Command::new("ping")
+        } else {
+            Command::new("sleep")
+        };
+        if cfg!(windows) {
+            command.args(["-n", "60", "127.0.0.1"]);
+        } else {
+            command.arg("60");
+        }
+        let started = Instant::now();
+        let answer = ask(command, b"<svg/>", Duration::from_millis(200)).unwrap();
+        assert_eq!(answer.err(), Some(Refused::TooLarge));
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     #[test]
