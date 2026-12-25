@@ -216,6 +216,8 @@ impl Viewer {
                     let Ok(Some(path)) = path else {
                         return;
                     };
+                    #[cfg(test)]
+                    crate::store::drill::point("annotations:chosen").unwrap();
                     Some((source, form, path))
                 }
             };
@@ -238,8 +240,6 @@ impl Viewer {
                 let target = target
                     .map(|(source, form, path)| Target::choose(source, form, &path, &strings))
                     .transpose()?;
-                #[cfg(test)]
-                crate::store::drill::point("annotations:chosen").unwrap();
                 words.read(grant, revision, &stop, &|done| {
                     let _ = tx.unbounded_send((done, pages));
                 });
