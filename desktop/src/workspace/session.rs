@@ -2053,6 +2053,24 @@ fn finish_stable_import(cx: &mut AsyncApp) {
     });
 }
 
+/// A working copy the predecessor decrypted says so in its tab only, not in its manifest.
+fn restore_protection(
+    windows: &[Stored],
+    shared: &BTreeMap<String, Entity<SharedDocument>>,
+    cx: &mut App,
+) {
+    for stored in windows {
+        for tab in &stored.workspace.tabs {
+            if tab.was_encrypted == Some(true)
+                && let Some(directory) = stored.directories.get(&tab.tab_id)
+                && let Some(document) = shared.get(directory)
+            {
+                document.update(cx, |document, _| document.protected = true);
+            }
+        }
+    }
+}
+
 fn restore_windows(
     restore: Restore,
     checkpoints: &Checkpoints,
@@ -2097,6 +2115,7 @@ fn restore_windows(
             }
         }
     }
+    restore_protection(&claim.windows, &shared, cx);
     let mut windows = Vec::with_capacity(claim.windows.len());
     let mut durable = true;
     if !lost && claim.unreadable.is_empty() {
