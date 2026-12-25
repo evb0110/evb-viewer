@@ -1,0 +1,31 @@
+desktop/src/workspace/session/tests.rs
+  s_fb7e263c258a8e::t_e502139bd0f8e1 4555,4557-4573,4575-4576,4578,4584-4594,4596-4610
+desktop/ARCHITECTURE.md
+  s_fb7e263c258a8e::t_24e3c352685295 98
+desktop/src/application/shutdown/quit_event.rs
+  s_fb7e263c258a8e::t_e502139bd0f8e1 1-85
+desktop/src/application/shutdown.rs
+  s_fb7e263c258a8e::t_e502139bd0f8e1 19-20,504,703-708,1011-1080
+  s_fb7e263c258a8e::t_f0d388fcea4c1c 34,498-503,557,661,709-712,715
+  s_fb7e263c258a8e::t_24e3c352685295 81-84,92-93,139,195,205-218,257,373,527,534-537,554-556,558-561,564,570,645-648,802,817-818,829-830,840
+desktop/src/application/update.rs
+  s_fb7e263c258a8e::t_24e3c352685295 669-672,803-810,812-813,815-823,829-830
+desktop/src/workspace/session/tests/recovery.rs
+  s_fb7e263c258a8e::t_f0d388fcea4c1c 425-427
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "fad2709262f8cb366593acc84e462383db9c07eb",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
