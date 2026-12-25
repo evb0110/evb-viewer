@@ -1,0 +1,26 @@
+docs/gpui-migration.md
+  ai_agent 109
+desktop/src/updates/tests/linux.rs
+  s_1f15482e47b125::t_445d1709caf4d5 358-360,389-392,409
+desktop/updater/src/linux.rs
+  s_1f15482e47b125::t_445d1709caf4d5 52-53,355-357,359-365
+desktop/updater/src/linux/system.rs
+  s_1f15482e47b125::t_445d1709caf4d5 307
+  s_1f15482e47b125::t_2668d22f82f4b1 17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "3665b0d788aea315457706cdc9c740a80251d14c",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
