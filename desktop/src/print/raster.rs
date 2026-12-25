@@ -46,17 +46,41 @@ pub(super) struct Place {
     pub(super) size: (f64, f64),
 }
 
+/// Shrinks a page that is too large, never enlarges one, and turns it where that prints it larger:
+/// a landscape page on portrait paper. It stands in the middle of the paper, not of the printable
+/// area, whose margins can differ from side to side.
 pub(super) fn place(page: &PageSize, paper: &Paper) -> Place {
-    let (area_w, area_h) = paper.printable;
-    let natural_w = page.width_pts / 72.0 * paper.dpi.0;
-    let natural_h = page.height_pts / 72.0 * paper.dpi.1;
-    let scale = (area_w / natural_w).min(area_h / natural_h).min(1.0);
-    let (w, h) = (natural_w * scale, natural_h * scale);
+    let fit = |width_pts: f64, height_pts: f64| {
+        let natural_w = width_pts / 72.0 * paper.dpi.0;
+        let natural_h = height_pts / 72.0 * paper.dpi.1;
+        let scale = (paper.printable.0 / natural_w)
+            .min(paper.printable.1 / natural_h)
+            .min(1.0);
+        (scale, (natural_w * scale, natural_h * scale))
+    };
+    let (upright, size) = fit(page.width_pts, page.height_pts);
+    let (sideways, turned_size) = fit(page.height_pts, page.width_pts);
+    // A gain of less than one percent is rounding, not a reason to turn a page.
+    let turned = sideways > upright * 1.01;
+    let size = if turned { turned_size } else { size };
+    let middle = |paper: f64, offset: f64, printable: f64, size: f64| {
+        ((paper - size) / 2.0 - offset)
+            .min(printable - size)
+            .max(0.0)
+    };
     Place {
-        turned: false,
-        origin: ((area_w - w) / 2.0, (area_h - h) / 2.0),
-        size: (w, h),
+        turned,
+        origin: (
+            middle(paper.size.0, paper.offset.0, paper.printable.0, size.0),
+            middle(paper.size.1, paper.offset.1, paper.printable.1, size.1),
+        ),
+        size,
     }
+}
+
+/// Turns a page a quarter to the left.
+pub(super) fn turn(page: image::RgbaImage) -> image::RgbaImage {
+    image::imageops::rotate270(&page)
 }
 
 pub(super) fn check(stop: &Stop) -> Result<(), Error> {
@@ -183,6 +207,19 @@ mod tests {
             assert!(origin.0 >= 0. && origin.0 + size.0 <= paper.printable.0 + 1e-6);
             assert!(origin.1 >= 0. && origin.1 + size.1 <= paper.printable.1 + 1e-6);
         }
+    }
+
+    #[test]
+    fn a_turned_page_has_its_top_at_the_left_edge() {
+        // One row: the left pixel, then the right one.
+        let row = image::RgbaImage::from_raw(2, 1, vec![1, 1, 1, 255, 2, 2, 2, 255]).unwrap();
+        let column = turn(row);
+        assert_eq!(column.dimensions(), (1, 2));
+        assert_eq!(
+            column.get_pixel(0, 1).0[0],
+            1,
+            "the left side is at the foot"
+        );
     }
 
     // Echo the requested sheet number as its content marker. A whole-book

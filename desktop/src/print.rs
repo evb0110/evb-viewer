@@ -648,19 +648,11 @@ mod platform {
         }
 
         fn page(&self, png: &[u8], size: &raster::PageSize) -> Result<(), Error> {
-            let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
-                .map_err(|error| Error::new("protocol", error))?
-                .into_rgba8();
-            let (width, height) = image.dimensions();
-            let mut bgra = image.into_raw();
-            for pixel in bgra.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
-            }
             let cap = |index| f64::from(self.cap(index));
             let raster::Place {
                 origin: (x, y),
                 size: (w, h),
-                ..
+                turned,
             } = raster::place(
                 size,
                 &raster::Paper {
@@ -670,6 +662,17 @@ mod platform {
                     offset: (cap(PHYSICALOFFSETX), cap(PHYSICALOFFSETY)),
                 },
             );
+            let mut image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+                .map_err(|error| Error::new("protocol", error))?
+                .into_rgba8();
+            if turned {
+                image = raster::turn(image);
+            }
+            let (width, height) = image.dimensions();
+            let mut bgra = image.into_raw();
+            for pixel in bgra.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
             let header = BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: width as i32,
