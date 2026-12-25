@@ -1669,6 +1669,7 @@ fn rotate_streams_without_eager_full_file_read() {
 #[cfg(all(test, not(target_family = "wasm")))]
 #[test]
 fn optimize_keeps_empty_streams_and_drops_unused_decode_parameters() {
+    use lopdf::dictionary;
     let content = b"0 0 10 10 re f\n".repeat(20);
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
@@ -1676,7 +1677,7 @@ fn optimize_keeps_empty_streams_and_drops_unused_decode_parameters() {
     let note_id = doc.new_object_id();
     let popup_id = doc.new_object_id();
     let blank_id = doc.add_object(Stream::new(
-        lopdf::dictionary! {
+        dictionary! {
             "Type" => "XObject",
             "Subtype" => "Form",
             "BBox" => vec![0.into(), 0.into(), 0.into(), 0.into()],
@@ -1684,25 +1685,25 @@ fn optimize_keeps_empty_streams_and_drops_unused_decode_parameters() {
         Vec::new(),
     ));
     let content_id = doc.add_object(Stream::new(
-        lopdf::dictionary! {
-            "DecodeParms" => lopdf::dictionary! { "Predictor" => 15, "Columns" => 4 },
+        dictionary! {
+            "DecodeParms" => dictionary! { "Predictor" => 15, "Columns" => 4 },
         },
         content.clone(),
     ));
     doc.set_object(
         note_id,
-        lopdf::dictionary! {
+        dictionary! {
             "Type" => "Annot",
             "Subtype" => "FreeText",
             "Rect" => vec![100.into(), 100.into(), 106.into(), 106.into()],
             "Contents" => Object::string_literal("Old note"),
             "Popup" => popup_id,
-            "AP" => lopdf::dictionary! { "N" => blank_id },
+            "AP" => dictionary! { "N" => blank_id },
         },
     );
     doc.set_object(
         popup_id,
-        lopdf::dictionary! {
+        dictionary! {
             "Type" => "Annot",
             "Subtype" => "Popup",
             "Parent" => note_id,
@@ -1711,7 +1712,7 @@ fn optimize_keeps_empty_streams_and_drops_unused_decode_parameters() {
     );
     doc.set_object(
         page_id,
-        lopdf::dictionary! {
+        dictionary! {
             "Type" => "Page",
             "Parent" => pages_id,
             "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
@@ -1721,9 +1722,9 @@ fn optimize_keeps_empty_streams_and_drops_unused_decode_parameters() {
     );
     doc.set_object(
         pages_id,
-        lopdf::dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+        dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
     );
-    let catalog_id = doc.add_object(lopdf::dictionary! {
+    let catalog_id = doc.add_object(dictionary! {
         "Type" => "Catalog",
         "Pages" => pages_id,
     });
