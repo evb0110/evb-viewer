@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { cloneProfile } from '@scripts/release/roundtrip/cloneProfile';
 import { bytesOf, DRAFT, jsonDigest, payloadDigest } from '@scripts/release/roundtrip/payloads';
 import { writeFixture } from '@scripts/release/roundtrip/runChild';
-import { checkTakenBack, readStored, runRoundtrip, runScenario } from '@scripts/release/roundtrip/roundtrip';
+import { checkTakenBack, dropCopiedNotes, readStored, runRoundtrip, runScenario } from '@scripts/release/roundtrip/roundtrip';
 import { createSandbox, createWorkDir, REPO_ROOT, STORE } from '@scripts/release/roundtrip/sandbox';
 import type { TFault } from '../../fixtures/release/roundtrip/faultyApp';
 
@@ -232,6 +232,28 @@ describe('private legacy recovery', () => {
         ] as const)('refuses %s beside the note', async (_, change) => {
             await expect(takeBack(OLD, NOTED, 'native', change)).rejects.toThrow('Taking the work back changed persisted bytes');
         });
+    });
+
+    it('drops a copied note only if it names the file of the fixture', async () => {
+        const fixture = await createSandbox(join(root, 'fixture'));
+        const clone = await createSandbox(join(root, 'clone'));
+        const file = join(fixture.external, 'report.pdf');
+        await writeFile(file, 'pdf');
+        const { size, mtimeNs, dev, ino } = await stat(file, { bigint: true });
+        const copied = `file-v2:${size}:${mtimeNs}:${dev}:${ino} changed-v1:5`;
+        const notes = { copied, first: copied, other: `file-v2:${size}:${mtimeNs}:${dev}:${ino + 1n} changed-v1:5`, none: undefined };
+        const manifest = (id: string) => join(clone.storeRoot, 'documents', id, 'manifest.json');
+        const text = (note?: string) => JSON.stringify({ version: 1, evbBaselineApproval: note, drafts: 'drafts.1.json' });
+        const noteFirst = JSON.stringify({ evbBaselineApproval: copied, version: 1, drafts: 'drafts.1.json' });
+        for (const [id, note] of Object.entries(notes)) {
+            await mkdir(join(clone.storeRoot, 'documents', id), { recursive: true });
+            await writeFile(manifest(id), id === 'first' ? noteFirst : text(note));
+        }
+        expect(await dropCopiedNotes(fixture, clone)).toEqual(['copied', 'first'].map((id) => `${STORE}/documents/${id}/manifest.json`));
+        expect(await readFile(manifest('copied'), 'utf8')).toBe(text());
+        expect(await readFile(manifest('first'), 'utf8')).toBe(text());
+        expect(await readFile(manifest('other'), 'utf8')).toBe(text(notes.other));
+        expect(await readFile(manifest('none'), 'utf8')).toBe(text());
     });
 
     it('keeps the last good state through a stale record, a full disk and a file that is away', async () => {

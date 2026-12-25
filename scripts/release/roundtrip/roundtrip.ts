@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import * as v from 'valibot';
@@ -39,6 +39,38 @@ export async function readStored(clone: TSandbox) {
 }
 type TStored = Awaited<ReturnType<typeof readStored>>;
 
+/** The text of a manifest without its note and one comma, every other byte as it was. */
+function withoutNote(text: string, note: string) {
+    const entry = `${JSON.stringify(APPROVAL)}:${JSON.stringify(note)}`;
+    const [before, after, ...more] = text.split(entry);
+    assert.ok(before && after && !more.length, 'A manifest must hold its note once');
+    return before.endsWith(',') ? before.slice(0, -1) + after : before + after.replace(/^,/u, '');
+}
+const factOf = (note: string) => note.split(' ')[0] ?? '';
+
+/**
+ * A copied file is another one to the app, so a note about the fixture's file says nothing in the clone. Only such a
+ * note goes, any other stays. Returns the manifests that lost theirs.
+ */
+export async function dropCopiedNotes(fixture: TSandbox, clone: TSandbox) {
+    const files = [...(await snapshot(fixture))].filter(([key, { digest }]) => key.startsWith('external/') && digest);
+    const facts = await Promise.all(
+        files.map(async ([key]) => {
+            const { size, mtimeNs, dev, ino } = await lstat(join(fixture.root, key), { bigint: true });
+            return `file-v2:${size}:${mtimeNs}:${dev}:${ino}`;
+        }),
+    );
+    const dropped: string[] = [];
+    for (const [path, text] of (await readStored(clone)).manifests) {
+        const { [APPROVAL]: note } = v.parse(v.looseObject({ [APPROVAL]: v.optional(v.string()) }), JSON.parse(text));
+        if (note && facts.includes(factOf(note))) {
+            await writeFile(join(clone.root, path), withoutNote(text, note));
+            dropped.push(path);
+        }
+    }
+    return dropped;
+}
+
 /** The manifest in which the native app noted that the file is still its baseline, and changed nothing else. */
 function notedManifest(before: TStored, after: TStored) {
     const [change, ...others] = diffSnapshots(before.files, after.files);
@@ -47,12 +79,11 @@ function notedManifest(before: TStored, after: TStored) {
         return null;
     }
     const noted = v.safeParse(notedSchema, JSON.parse(next));
-    if (!noted.success || !noted.output.baseline.split(' ').includes(noted.output[APPROVAL].split(' ')[0] ?? '')) {
+    if (!noted.success || !noted.output.baseline.split(' ').includes(factOf(noted.output[APPROVAL]))) {
         return null;
     }
     // By bytes: without the one new entry, the manifest is the old one.
-    const entry = `,${JSON.stringify(APPROVAL)}:${JSON.stringify(noted.output[APPROVAL])}`;
-    return next.split(entry).length === 2 && next.replace(entry, '') === old ? change.path : null;
+    return !old.includes(APPROVAL) && withoutNote(next, noted.output[APPROVAL]) === old ? change.path : null;
 }
 
 /**
@@ -136,6 +167,8 @@ export async function runScenario(root: string, name: TScenario, direction: IDir
             return { writer, copy, status: 'blocked', reason: 'unresolved-reference' };
         }
         assert.notEqual(name, 'reference-outside-sandbox');
+        const dropped = await dropCopiedNotes(fixture, clone);
+        assert.ok(late !== 'writer' || dropped.length === 1, 'The late native app did not note the file it opened');
         const whole = await snapshot(clone);
         const parked = join(clone.root, 'away');
         if (away) {
@@ -178,6 +211,7 @@ export async function runScenario(root: string, name: TScenario, direction: IDir
         await mkdir(join(root, 'cancel'));
         const second = await createSandbox(join(root, 'cancel', 'clone'));
         await cloneProfile(fixture, second);
+        await dropCopiedNotes(fixture, second);
         const cancelled = await handBack(second, name, 'cancel', direction, late);
         return { ...evidence, reread, ...handedBack, cancelled, status: 'pass' };
     } finally {
