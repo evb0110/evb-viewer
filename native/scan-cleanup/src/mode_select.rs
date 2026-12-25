@@ -1,6 +1,6 @@
 pub(crate) mod chroma;
 
-use crate::coherent_edges::has_coherent_edge_structure;
+use crate::coherent_edges::{has_coherent_edge_structure, has_faint_written_line};
 use crate::protocol::manifest_v3::ContentBlockEvidence;
 use crate::{calibration::PageCalibration, io::png::RgbImage, OutputMode};
 pub(crate) use chroma::independent_chroma_mask;
@@ -76,7 +76,7 @@ const VERY_DENSE_TEXT_MIN_MODE_DISTANCE: f64 = 60.0;
 // Dense book spreads can devote a sizeable fraction of the raster to antialiased
 // glyph edges, gutter shade, and show-through. This broader ceiling is safe only
 // behind the very-high line-count, bimodality, separation, and no-picture gates
-// below; the spatial-tone veto still gets the final word before B&W is applied.
+// below, which are its only guard: the spatial-tone veto is diagnostic.
 const VERY_DENSE_TEXT_MAX_MIDTONE_FRACTION: f64 = 0.16;
 const STRONG_SINGLE_LINE_BIMODALITY: f64 = 0.85;
 const STRONG_SINGLE_LINE_MODE_DISTANCE: f64 = 144.0;
@@ -1382,6 +1382,7 @@ pub(crate) fn is_blank_scan_candidate(
     is_blank_luminance_region(analysis, interior)
         && !has_pale_tonal_structure_in_region(analysis, interior)
         && !has_coherent_edge_structure(analysis)
+        && !has_faint_written_line(analysis, interior)
         && !has_significant_chroma(chroma_evidence(analysis, analysis_rgb, 0))
 }
 
