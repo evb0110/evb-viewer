@@ -1,0 +1,11 @@
+native/pdf-page-ops/src/tests/resource_pruning.rs
+  ai_agent 271-412
+native/pdf-page-ops/src/resource_pruning.rs
+  ai_agent 32-34,365-384,386,390-392,396-410,420-433,436,439-469,472-477,480,546-548,550,561-564,586,607,629-633,636-640
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "4d8e381770b7eaab65ccf0d41b37b09bef776044",
+  "prompts": {}
+}
