@@ -182,6 +182,12 @@ impl PageCalibration {
             .min(self.mm_to_analysis_px(1.8) as f64)
     }
 
+    /// Below five pixels of text height a folio, a comma and a speck are the
+    /// same few pixels, so mark sizes say nothing.
+    pub(crate) fn tells_print_from_dust(self) -> bool {
+        self.valid && self.small_mark_text_height() >= 5.0
+    }
+
     pub(crate) fn content_neighborhood(self) -> (usize, usize) {
         if self.config.content_neighborhood && self.valid {
             (self.mm_to_analysis_px(6.8), self.mm_to_analysis_px(4.1))

@@ -598,6 +598,8 @@ fn detect_content_at_analysis_scale(
         analysis_picture_mask,
         &distance_peaks,
         calibration,
+        matches!(purpose, ContentAnalysisPurpose::Crop { .. })
+            && calibration.tells_print_from_dust(),
     );
     let mut retained = clustered.retained;
     let all_candidates_retained = clustered.all_candidates_retained;
@@ -1146,8 +1148,13 @@ fn cluster_content_blocks(
     picture_mask: Option<&BinaryImage>,
     distance_peaks: &[(usize, usize)],
     calibration: PageCalibration,
+    judge_marks: bool,
 ) -> ClusteredContent {
-    let loose = loose_marks(map, candidates, calibration);
+    let loose = if judge_marks {
+        loose_marks(map, candidates, calibration)
+    } else {
+        vec![false; map.components().len() + 1]
+    };
     let mut candidate_labels = vec![false; map.components().len() + 1];
     for candidate in candidates {
         let label = candidate.component.label as usize;
@@ -1252,13 +1259,17 @@ fn cluster_content_blocks(
         .filter(|block| block.initialized)
         .max_by_key(|block| block.ink_area);
     let frame_band_bottom = block_map.height() / 20;
-    let mark_kinds = classify_block_marks(
-        map,
-        &component_blocks,
-        &blocks,
-        (block_map.width(), block_map.height()),
-        calibration,
-    );
+    let mark_kinds = if judge_marks {
+        classify_block_marks(
+            map,
+            &component_blocks,
+            &blocks,
+            (block_map.width(), block_map.height()),
+            calibration,
+        )
+    } else {
+        vec![BlockMarks::Ordinary; blocks.len()]
+    };
     let mut kept_blocks = blocks
         .iter()
         .enumerate()
@@ -1376,12 +1387,16 @@ fn classify_block_marks(
             let above_or_below = block.bottom < edge_strip || block.top + edge_strip >= page_height;
             let beside = block.right < edge_strip || block.left + edge_strip >= page_width;
             let strip = (above_or_below && width >= 4 * height) || (beside && height >= 4 * width);
+            // A bar along the whole edge is left to the artifact trim, which
+            // also keeps pictures from bringing that side back.
+            let short = 2 * width < page_width && 2 * height < page_height;
             let reaches_corner = (block.top < edge_strip
                 || block.bottom + edge_strip >= page_height)
                 && block.bottom.min(page_height - 1 - block.top) < page_height / 12;
             let dark_corner =
                 reaches_corner && glyphs <= 1 && width.max(height) as f64 >= 2.0 * nominal;
-            if (strip && (width.min(height) as f64) < 0.85 * nominal && glyphs < 3) || dark_corner {
+            let thin_strip = strip && (width.min(height) as f64) < 0.85 * nominal && glyphs < 3;
+            if short && (thin_strip || dark_corner) {
                 BlockMarks::RasterEnd
             } else if glyphs >= PRINTED_LINE_GLYPHS {
                 BlockMarks::PrintedLine
@@ -1524,15 +1539,17 @@ fn loose_marks(
         small[label] = speck || hairline(component);
     }
     let reach = (1.25 * nominal).round() as usize;
-    let near_letters = map.mask_counts_by_component(&dilate(
-        &map.retain(|component| letters[component.label as usize]),
-        reach,
-        reach,
-    ));
-    let detached = map.retain(|component| {
+    let letter_image = map.retain(|component| letters[component.label as usize]);
+    let near_letters = map.mask_counts_by_component(&dilate(&letter_image, reach, reach));
+    // A thin "I" or "1" may stand a wide word space from the rest of its line.
+    let in_row =
+        map.mask_counts_by_component(&dilate(&letter_image, (2.0 * nominal).round() as usize, 0));
+    let stands_alone = |component: &Component| {
         let label = component.label as usize;
-        small[label] && near_letters[label] == 0
-    });
+        let letter_tall = (component.bottom - component.top + 1) as f64 >= 0.8 * nominal;
+        small[label] && near_letters[label] == 0 && !(letter_tall && in_row[label] > 0)
+    };
+    let detached = map.retain(stands_alone);
     let mut loose = vec![false; map.components().len() + 1];
     if detached.count_black() == 0 {
         return loose;
@@ -1541,10 +1558,7 @@ fn loose_marks(
     let marks = map
         .components()
         .iter()
-        .filter(|component| {
-            let label = component.label as usize;
-            small[label] && near_letters[label] == 0
-        })
+        .filter(|component| stands_alone(component))
         .map(|component| (component, content_block_label(map, component, &groups)))
         .collect::<Vec<_>>();
     let leaders = dot_leader_rows(map, &detached, &marks, nominal);
@@ -5088,6 +5102,9 @@ mod tests {
         verse.extend([(1200, 700, 3, 14), (1209, 700, 3, 14), (1200, 700, 12, 3)]);
         let verse = crop_of(&two_column_page(&verse));
         assert!(verse.right() >= 1212.0, "{verse:?}");
+        // A thin numeral a word space from the end of its line.
+        let numeral = crop_of(&two_column_page(&[(1138, 700, 2, 14)]));
+        assert!(numeral.right() >= 1140.0, "{numeral:?}");
         let stop = crop_of(&two_column_page(&[(1123, 709, 4, 4)]));
         assert!(stop.right() >= 1127.0, "{stop:?}");
         let vowel = crop_of(&two_column_page(&[(1110, 1513, 7, 4)]));

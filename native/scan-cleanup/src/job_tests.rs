@@ -1285,7 +1285,7 @@ fn l7_ocr_clean_parity_scenarios() {
         ExpectedScenario {
             label: "glyph-ocr",
             page: 0x22b7_8240_0942_10e0,
-            meta: 0xd80c_09c0_595b_0ad9,
+            meta: 0x4947_64b4_0b33_3b1e,
             mode: "bw",
             skew: true,
             planes: &[(1, 1, 0, 680, 600, 11_601_276_819_947_190_145)],
