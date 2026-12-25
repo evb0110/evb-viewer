@@ -451,7 +451,7 @@ fn retry_after_failed_save_as_prompts_again_after_an_unseen_change(cx: &mut gpui
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Some volumes cannot tell when a file last changed, and on some that time moves by itself. The reader is
+/// Some volumes cannot tell when a file last changed, and a sync program can keep moving that time. The reader is
 /// asked again at most once.
 #[gpui::test]
 fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::TestAppContext) {
@@ -498,6 +498,9 @@ fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::Tes
         hooks::on("change-time", move || {
             if !moves {
                 return Err(io::Error::other(Forced));
+            }
+            if fs::read(&target)? != b"approved" {
+                return Ok(());
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
             let file = fs::File::options().write(true).open(&target)?;
@@ -940,7 +943,6 @@ fn draft_commands_save_from_a_sibling_keeps_the_focused_label_on_the_new_revisio
 }
 
 #[gpui::test]
-#[ignore = "requires evb-engine beside the test executable"]
 fn draft_commands_do_not_run_after_a_history_change_or_close(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "pending-draft-command");
     let (a, b, dir) = cx.read(|cx| {

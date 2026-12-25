@@ -677,6 +677,23 @@ impl Viewer {
         self.pages().len().max(1) as u32
     }
 
+    /// Cleanup waits for the choices saved for this document.
+    fn scan_loading(&self, cx: &App) -> bool {
+        self.shared()
+            .is_some_and(|shared| shared.read(cx).scan.loading())
+    }
+
+    /// The reason why turns, cuts, boxes and zones cannot be changed yet.
+    fn scan_geometry_wait(&self, cx: &App) -> Option<SharedString> {
+        self.shared()?.read(cx).scan_geometry_held(cx).then(|| {
+            let strings = &cx.global::<Settings>().active.strings;
+            strings
+                .text("scanCleanup.runDisabled.loadingChoices")
+                .to_owned()
+                .into()
+        })
+    }
+
     fn scan_has_included_page(&self, cx: &App) -> bool {
         self.shared().is_some_and(|shared| {
             let options = &shared.read(cx).scan.options;
@@ -1108,7 +1125,8 @@ impl Viewer {
             .map(|left| crate::jobs::eta::phrase(left, &strings));
 
         let is_running = running.is_some() || queued;
-        let can_run = self.scan_has_included_page(cx);
+        let loading = self.scan_loading(cx);
+        let can_run = !loading && self.scan_has_included_page(cx);
         let back_label = strings.text("common.back").to_owned();
         let title_text = strings.text("scanCleanup.workspaceTitle").to_owned();
         let hover_bg = theme.hover;
@@ -1442,7 +1460,7 @@ impl Viewer {
                 .map(|k| strings.text(k).to_owned());
             let det_err = matches!(ended, Some(Ended::Failed(_)))
                 .then(|| strings.text("scanCleanup.detectAll.failed").to_owned());
-            let estimate = if can_run {
+            let estimate = if can_run || loading {
                 self.scan_output_estimate(cx)
             } else {
                 Some(
@@ -1566,13 +1584,23 @@ impl Viewer {
                     }))
                     .child(cancel_label)
             } else {
+                // The label stays while the choices load, so the bar does not move when they arrive.
                 let run_label = strings.text("scanCleanup.cleanUp").to_owned();
+                let wait_label = strings
+                    .text("scanCleanup.runDisabled.loadingChoices")
+                    .to_owned();
+                let run_name = if loading {
+                    format!("{run_label}: {wait_label}")
+                } else {
+                    run_label.clone()
+                };
                 let primary_hover = theme.primary.opacity(0.90);
                 div()
                     .id("scan-run-button")
                     .debug_selector(|| "scan-cleanup".into())
                     .role(Role::Button)
-                    .aria_label(SharedString::from(run_label.clone()))
+                    .aria_label(SharedString::from(run_name))
+                    .app_tooltip_when(wait_label, "", "", ui::TOOLTIP_DELAY, move || loading)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1739,19 +1767,45 @@ impl Viewer {
         item = item
             .on_dismiss(move |_, cx| {
                 let _ = weak.update(cx, |document, cx| {
-                    document.scan.made = None;
-                    document.scan.made_partial = false;
+                    document.scan.close_notice();
                     cx.notify();
                 });
             })
             .on_expire(move |cx| {
                 let _ = expire_weak.update(cx, |document, cx| {
-                    document.scan.made = None;
-                    document.scan.made_partial = false;
+                    document.scan.close_notice();
                     cx.notify();
                 });
             });
         Some(item)
+    }
+
+    /// Says that the document's own choices will not be there when it opens again.
+    pub(super) fn scan_choices_toast(&self, cx: &gpui::App) -> Option<crate::ui::ToastItem> {
+        use crate::{
+            scan::preferences::{DOCUMENT_MAX_PAGES, NotStored},
+            ui::{ToastItem, ToastLifetime, ToastTone},
+        };
+        let shared = self.shared()?;
+        let reason = shared.read(cx).scan.not_stored?;
+        let strings = &cx.global::<Settings>().active.strings;
+        let key = match reason {
+            NotStored::FileChanged => "scanCleanup.choicesNotStored.fileChanged",
+            NotStored::TooManyPages => "scanCleanup.choicesNotStored.tooManyPages",
+            NotStored::Failed => "scanCleanup.choicesNotStored.failed",
+        };
+        let max = DOCUMENT_MAX_PAGES.to_string();
+        Some(
+            ToastItem::new(
+                format!("scan-choices-{}", shared.entity_id()),
+                ToastTone::Warning,
+                strings
+                    .text("scanCleanup.choicesNotStored.title")
+                    .to_owned(),
+            )
+            .description(fill(strings.text(key), &[("max", max)]))
+            .lifetime(ToastLifetime::Persistent),
+        )
     }
 
     /// The view has read text on each of these pages, numbered from one.
@@ -2525,11 +2579,17 @@ mod tests {
     fn scan_rail_label_height_fits_two_text_lines_without_clipping() {
         // Two text_xs lines (~18 px each with Noto Sans descenders) plus top padding need >= 40 px
         // so the summary line ("Einzelseite · S/W", "Page simple · N&B", "Одна · Ч/Б") is never clipped.
-        let label_allowance = ScanRail::row_total_height(100.0) - 100.0;
-        assert!(
-            label_allowance >= 42.0,
-            "scan rail label allowance={label_allowance} clips the second label line"
-        );
+        for scale in [0.8_f32, 1.0, 1.25, 1.5] {
+            let rail = ScanRail {
+                label_height: ScanRail::label_height_at(scale),
+                ..Default::default()
+            };
+            let label_allowance = rail.row_total_height(100.0) - 100.0;
+            assert!(
+                label_allowance >= 42.0 * f64::from(scale.max(1.0)),
+                "scan rail label allowance={label_allowance} clips the second label line at {scale}"
+            );
+        }
         const {
             assert!(SCAN_RAIL_GAP >= 12.0);
         }
@@ -2563,6 +2623,148 @@ mod tests {
                 assert!(viewer.scan_has_included_page(cx));
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn choices_that_are_not_stored_are_named_until_a_write_stores_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::scan::preferences::NotStored;
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-not-stored", cx);
+        for (reason, says) in [
+            (NotStored::FileChanged, "changed after it was opened"),
+            (NotStored::TooManyPages, "more than 20000 pages"),
+            (NotStored::Failed, "could not be saved"),
+        ] {
+            cx.update(|_, cx| {
+                let shared = view.read(cx).shared().cloned().unwrap();
+                shared.update(cx, |document, _| document.scan.not_stored = Some(reason));
+                let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
+                let toast = toasts
+                    .iter()
+                    .find(|toast| toast.id.starts_with("scan-choices-"))
+                    .expect("a notice");
+                assert!(toast.description.as_ref().unwrap().contains(says));
+                shared.update(cx, |document, _| document.scan.not_stored = None);
+                assert!(view.read(cx).scan_choices_toast(cx).is_none());
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn cleanup_buttons_wait_for_the_saved_choices_and_say_so(cx: &mut gpui::TestAppContext) {
+        use crate::scan::review::LoadState;
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-loading", cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.simulate_resize(size(px(1280.), px(2400.)));
+        cx.simulate_accessibility_activation();
+        for tab in [SettingsTab::Document, SettingsTab::Page] {
+            for (state, held) in [
+                (LoadState::Loading, true),
+                (LoadState::Loaded, false),
+                (LoadState::Loading, true),
+                (LoadState::Failed, false),
+            ] {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.scan.settings_tab = tab;
+                        viewer.scan.refused = None;
+                        viewer
+                            .shared()
+                            .unwrap()
+                            .clone()
+                            .update(cx, |document, _| document.scan.load_state = state);
+                        cx.notify();
+                    });
+                });
+                cx.refresh().unwrap();
+                cx.run_until_parked();
+                let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+                assert_eq!(tree.contains("Loading settings"), held, "{state:?}");
+                let id = if tab == SettingsTab::Document {
+                    "scan-cleanup"
+                } else {
+                    "scan-cleanuppage"
+                };
+                let button = cx.debug_bounds(id).unwrap();
+                cx.simulate_click(button.center(), gpui::Modifiers::none());
+                // The sample cannot be cleaned, so a press that gets through is refused.
+                let pressed = cx.read(|cx| view.read(cx).scan.refused.is_some());
+                assert_eq!(pressed, !held, "{id} {state:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn turns_cuts_and_boxes_wait_for_the_saved_choices_and_say_so(cx: &mut gpui::TestAppContext) {
+        use crate::scan::review::LoadState;
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-held-tools", cx);
+        // Only a session with a profile has saved choices to wait for.
+        crate::viewport::tab::tests::install(cx, Some(dir.join("profile")), None);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.simulate_resize(size(px(1280.), px(2400.)));
+        cx.run_until_parked();
+        for (state, held) in [
+            (LoadState::Loading, true),
+            (LoadState::Loaded, false),
+            (LoadState::Loading, true),
+            (LoadState::Failed, false),
+        ] {
+            for (tab, control) in [
+                (SettingsTab::Document, "scan-doc-rotation-1"),
+                (SettingsTab::Page, "scan-page-rotation-seg-1"),
+            ] {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.scan.settings_tab = tab;
+                        viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                        viewer.shared().unwrap().clone().update(cx, |document, _| {
+                            document.scan.options = Options::default();
+                            document.scan.load_state = state;
+                        });
+                        cx.notify();
+                    });
+                });
+                cx.refresh().unwrap();
+                cx.run_until_parked();
+                let wait = cx.read(|cx| view.read(cx).scan_geometry_wait(cx));
+                assert_eq!(wait.as_deref(), held.then_some("Loading settings…"));
+
+                let turn = cx.debug_bounds(control).unwrap();
+                cx.simulate_click(turn.center(), gpui::Modifiers::none());
+                let turned = cx.read(|cx| view.read(cx).scan_options(cx).page(1).rotation_degrees);
+                assert_eq!(turned, if held { 0 } else { 90 }, "{control} {state:?}");
+            }
+
+            // A pull at the spread cutter of the original.
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.shared().unwrap().clone().update(cx, |document, _| {
+                        document.scan.options = Options::default();
+                        document
+                            .scan
+                            .options
+                            .edit_page(1, |page| page.layout_override = PageLayout::Spread);
+                        document.scan.load_state = state;
+                    });
+                    viewer.scan.image = Some(Bounds::new(
+                        point(px(100.), px(50.)),
+                        size(px(400.), px(300.)),
+                    ));
+                    viewer.scan.preview_ui.stage_bounds = None;
+                    let press = gpui::MouseDownEvent {
+                        position: point(px(300.), px(150.)),
+                        button: MouseButton::Left,
+                        ..Default::default()
+                    };
+                    assert_eq!(viewer.scan_press(&press, cx), !held, "{state:?}");
+                    assert_eq!(viewer.scan.cutter_drag.take().is_some(), !held, "{state:?}");
+                });
+            });
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4712,6 +4914,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_large_interface_keeps_the_page_status_and_the_header_on_their_lines(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-large-interface", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan.page_list_width = PAGE_LIST_MIN;
+            });
+        });
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let label = |scale: f32, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                cx.global_mut::<Settings>()
+                    .active
+                    .set_scale_override_for_test(Some(scale));
+                view.update(cx, |_, cx| cx.notify());
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            let header = cx.debug_bounds("scan-pages-header").unwrap();
+            assert!(
+                f32::from(header.size.height) <= tokens::SCAN_HEADER_HEIGHT * scale + 1.0,
+                "the header wraps at {scale}: {header:?}"
+            );
+            f32::from(cx.debug_bounds("scan-row-label-1").unwrap().size.height)
+        };
+        let normal = label(1.0, cx);
+        let large = label(1.5, cx);
+        assert!(large >= normal * 1.5 - 1.0, "{normal} grows to {large}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn size_warning_banner_hides_on_sole_warned_page_without_shifting_stage(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -4891,7 +5129,7 @@ mod tests {
                 assert_eq!(
                     viewer.scan_output_estimate(cx).unwrap(),
                     format!(
-                        "{} source pages → {} output pages",
+                        "Source pages: {} → output pages: {}",
                         total - 1,
                         2 * (total - 1)
                     )
@@ -4964,7 +5202,12 @@ mod tests {
                 toast.actions.len()
             };
             assert_eq!(
-                buttons(&|document, cx| document.end_ocr(Finish::Cancelled, 1, cx)),
+                buttons(&|document, cx| document.end_ocr(
+                    Finish::Cancelled,
+                    1,
+                    &Pages::All { count: 8 },
+                    cx
+                )),
                 2
             );
             let mut applied = |first, last, errors: &[&str]| {
@@ -4974,7 +5217,7 @@ mod tests {
                         ..Outline::default()
                     };
                     let pages = Pages::Ranges(vec![(first, last)]);
-                    document.ocr_committed(Adopted { after: 2 }, pages, outline, cx);
+                    document.ocr_committed(Adopted { after: 2 }, &pages, outline, cx);
                 })
             };
             assert_eq!(applied(1, 1, &[]), 2, "seven pages are left");
@@ -4999,6 +5242,7 @@ mod tests {
                         accessibility_tags_removed: Some(true),
                         ..Summary::default()
                     });
+                    document.scan.ocr_offer = Some(OcrOffer::new(1));
                     if let Some(saved) = saved {
                         let edits = document.edits.as_mut().unwrap();
                         edits.fake_publish_as_for_test(saved);
@@ -5021,6 +5265,7 @@ mod tests {
             "the tab still holds the unsaved result"
         );
         assert!(save(Some(|| Saved::Done)).is_none());
+        assert!(cx.read(|cx| shared.read(cx).scan.ocr_offer.is_none()));
         let _ = std::fs::remove_dir_all(dir);
     }
 

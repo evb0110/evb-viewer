@@ -642,7 +642,7 @@ impl Viewer {
         self.record(
             json!({"event": "combine-started", "files": files.len(), "matchWidths": match_widths}),
         );
-        let (reporter, mut events) = combine_progress::reports(cx.background_executor().clone());
+        let (reporter, events) = combine_progress::reports(cx.background_executor().clone());
         let run = stop.clone();
         std::thread::spawn(move || {
             let result = jobs::app()
@@ -671,6 +671,16 @@ impl Viewer {
                 });
             reporter.done(Box::new(result));
         });
+        self.follow_combine(run, events, cx);
+        cx.notify();
+    }
+
+    fn follow_combine(
+        &self,
+        run: Stop,
+        mut events: impl futures::Stream<Item = Ran> + Unpin + 'static,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             while let Some(event) = events.next().await {
@@ -700,7 +710,6 @@ impl Viewer {
             });
         })
         .detach();
-        cx.notify();
     }
 
     fn combining(&self, run: &Stop) -> bool {
@@ -1975,6 +1984,70 @@ mod tests {
         );
         assert!(!stop.stopped());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The window is gone when the result comes: it opens nothing and leaves nothing in the store. The version
+    /// of a file kept meanwhile is still told when that file is opened next.
+    #[gpui::test]
+    fn a_result_after_its_window_closed_leaves_a_kept_original_told(cx: &mut gpui::TestAppContext) {
+        use crate::store::{
+            Store,
+            kept_notices::{self, KeptCause, KeptOriginal},
+        };
+        let root = crate::store::testing::scratch("combine-window-gone");
+        let store = Store::open(&root.join("store")).unwrap();
+        crate::viewport::tab::tests::install(cx, Some(root.clone()), Some(store.clone()));
+        cx.update(crate::field::install);
+        let (view, window) = cx.add_window_view(|window, cx| {
+            let seed = crate::viewport::TabSeed::default();
+            Viewer::tab(
+                crate::viewport::tab::tests::test_options(),
+                seed,
+                window,
+                cx,
+            )
+        });
+        let run = Stop::default();
+        let reporter = view.update(window, |viewer, cx| {
+            let mut page = CombinePage::new();
+            page.running = Some((run.clone(), Progress::new(2)));
+            viewer.controls.combine_page = Some(page);
+            let (reporter, events) = combine_progress::reports(cx.background_executor().clone());
+            viewer.follow_combine(run, events, cx);
+            reporter
+        });
+        let made = root.join("made.pdf");
+        std::fs::write(&made, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let name = PathBuf::from("combined.pdf");
+        let edits = PilotEdit::generated_in(&store, name.clone(), &made).unwrap();
+        let documents = store.root().join("documents");
+        let stored = || std::fs::read_dir(&documents).unwrap().count();
+        assert_eq!(stored(), 1);
+
+        window.update(|window, _| window.remove_window());
+        let gone = view.downgrade();
+        drop(view);
+        cx.run_until_parked();
+        assert!(gone.upgrade().is_none());
+        let book = root.join("book.pdf");
+        let copy = root.join("book (original).pdf");
+        std::fs::write(&book, b"%PDF-1.4\n").unwrap();
+        std::fs::write(&copy, b"%PDF-1.4 earlier\n").unwrap();
+        let kept = KeptOriginal::new(&book, copy.clone(), KeptCause::OtherProgram);
+        cx.update(|cx| session::remember_kept_originals(vec![kept.clone()], cx));
+        reporter.done(Box::new(Ok(CombinedResult {
+            edits,
+            name,
+            pages: 1,
+            text_lost: Vec::new(),
+        })));
+        cx.run_until_parked();
+
+        assert_eq!(cx.read(|cx| cx.windows().len()), 0);
+        assert_eq!(stored(), 0);
+        assert_eq!(std::fs::read(&copy).unwrap(), b"%PDF-1.4 earlier\n");
+        assert_eq!(kept_notices::find(&root, &book), [kept]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[gpui::test]

@@ -684,6 +684,7 @@ pub(super) fn encode(
     }
     let token = revision.to_string();
     // M18: the metadata parts the bytes lack, as `captureRecovery` keeps them; one-based opening page.
+    // A part nobody changed is absent, a removed one is there and empty.
     let metadata = metadata_parts(edits.history.metadata().unsaved(), edits.generation);
     if entities.is_empty() && drafts.is_empty() && metadata.is_empty() {
         return Ok(None);
