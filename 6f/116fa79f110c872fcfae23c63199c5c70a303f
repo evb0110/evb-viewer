@@ -1,0 +1,140 @@
+desktop/src/viewport/thumbnails.rs
+  s_46c21a6026d8e9::t_7163f34afdbc63 213,1547
+desktop/src/viewport/controls/combine.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 647
+desktop/src/ui/progress_bar.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 72
+desktop/src/viewport/scan/rail.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 692
+desktop/vendor/gpui_platform_windows/README.md
+  ai_agent 33-35
+desktop/src/ui/select.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 322
+  s_46c21a6026d8e9::t_419001ef8fb5c0 10-12
+desktop/src/shell/theme.rs
+  s_46c21a6026d8e9::t_7163f34afdbc63 133,176,178-203
+desktop/src/viewport/controls/settings_page.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 156,1038,2038
+desktop/src/assistant/panel/guide.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 54
+desktop/src/ui/segmented.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 178
+desktop/Cargo.toml
+  s_451c95bed59f39::t_587b8809410006 107
+desktop/src/viewport/export.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 673
+desktop/src/viewport/bookmarks.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 2478
+desktop/src/viewport/controls/task_manager_page.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 756
+desktop/src/ui/dialog.rs
+  s_46c21a6026d8e9::t_a510edf0f600fc 610
+  s_46c21a6026d8e9::t_e19a27b491ad63 402
+desktop/src/viewport/controls/crop.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 840
+desktop/src/viewport/scan/mod.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 1076
+desktop/src/ui/checkbox.rs
+  s_46c21a6026d8e9::t_419001ef8fb5c0 11-13
+  s_46c21a6026d8e9::t_e19a27b491ad63 215
+desktop/src/ui/mod.rs
+  s_46c21a6026d8e9::t_7163f34afdbc63 10,330,364,367
+  s_46c21a6026d8e9::t_e19a27b491ad63 339
+  s_46c21a6026d8e9::t_a510edf0f600fc 365-366
+desktop/src/application.rs
+  s_46c21a6026d8e9::t_7163f34afdbc63 679
+desktop/src/viewport/controls/equalize.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 1277
+desktop/src/ui/popover.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 266
+  s_46c21a6026d8e9::t_419001ef8fb5c0 11
+desktop/src/ui/search_field.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 319
+desktop/src/ui/chrome.rs
+  s_46c21a6026d8e9::t_a510edf0f600fc 256-258,284-289
+desktop/src/ui/README.md
+  s_46c21a6026d8e9::t_419001ef8fb5c0 33
+desktop/src/viewport/scan/controls.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 1104,2579,4422
+  s_46c21a6026d8e9::t_a510edf0f600fc 3533
+desktop/src/assistant/panel/timeline.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 568
+desktop/src/viewport/scrollbar.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 277
+desktop/src/viewport/capture.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 251,369
+desktop/src/viewport/controls/crop/selection.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 455
+desktop/src/viewport/controls/optimize.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 1789,3629
+desktop/src/ui/contrast.rs
+  ai_agent 1-416
+desktop/src/ui/markdown.rs
+  s_46c21a6026d8e9::t_7163f34afdbc63 1161,1171
+  s_46c21a6026d8e9::t_e19a27b491ad63 588,734,883,1150,1192
+desktop/src/assistant/panel/picker.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 693
+desktop/ARCHITECTURE.md
+  s_46c21a6026d8e9::t_419001ef8fb5c0 82
+desktop/src/ui/toast.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 1039,1072
+desktop/src/ui/menu.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 1289
+desktop/src/ui/choice.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 99,429
+  s_46c21a6026d8e9::t_7163f34afdbc63 892,992
+desktop/src/viewport/scan/preview.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 1236,1500,1773,1866
+desktop/src/viewport/results.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 92,686
+  s_46c21a6026d8e9::t_7163f34afdbc63 603
+desktop/src/viewport/controls/view.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 118
+desktop/src/viewport/controls/numbering.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 595
+desktop/src/viewport/review.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 1453
+desktop/src/viewport/controls/ocr.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 1177
+  s_46c21a6026d8e9::t_7163f34afdbc63 970
+desktop/src/viewport/editor/label.rs
+  s_46c21a6026d8e9::t_574c2f243162af 269
+desktop/src/viewport/annotations_panel.rs
+  s_46c21a6026d8e9::t_7163f34afdbc63 515
+  s_46c21a6026d8e9::t_574c2f243162af 204,252,455,577,699
+desktop/src/workspace/window.rs
+  s_46c21a6026d8e9::t_7163f34afdbc63 665,679-681
+desktop/src/viewport/comments.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 742
+desktop/vendor/gpui_platform_windows/src/events.rs
+  ai_agent 368,1525-1527,1567-1573
+desktop/src/assistant/panel/composer.rs
+  s_46c21a6026d8e9::t_7163f34afdbc63 315
+  s_46c21a6026d8e9::t_e19a27b491ad63 396,732
+desktop/src/viewport/controls/settings_assistant.rs
+  s_46c21a6026d8e9::t_e19a27b491ad63 368,455,649,2370,2620
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "6f116fa79f110c872fcfae23c63199c5c70a303f",
+  "prompts": {},
+  "sessions": {
+    "s_451c95bed59f39": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4e8e8bc1-d415-420b-9090-f54545fab618",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_46c21a6026d8e9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86170dd8-987c-4b0b-b620-e9bb56eed0d5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
