@@ -1,8 +1,8 @@
 //! The saved scan cleanup choices, `<profile>/scan-cleanup-settings.json` (schema 2): only the
-//! reader's document-wide preferences. Per-document choices made here stay in memory while a file is
-//! open and are never saved to disk. The old app's `documentOverrides` are only read: the entry for a
-//! file's exact bytes gives that file its starting choices. They, and any other block or setting this
-//! app does not know, stay in the file unchanged on every write. A file that cannot be read is moved
+//! reader's document-wide preferences, and per document, under the SHA-256 of its bytes, its pages'
+//! own choices, margins, layout and output (`documentOverrides`), in the old app's format: 50
+//! documents, 180 days. A write replaces only the entry of the document that changed. Any block,
+//! setting or entry this app does not know stays in the file unchanged. A file that cannot be read is moved
 //! aside as `<file>.<ms>.corrupt` and the defaults are used, as at BASE.
 use super::{
     findings::{MANUAL_SPLIT_MAX, MANUAL_SPLIT_MIN},
@@ -29,6 +29,8 @@ const PRE_INK_SCHEMA: u64 = 1;
 const DOCUMENTS: &str = "documentOverrides";
 /// How long the old app keeps an entry after its last use.
 const DOCUMENT_MAX_AGE_MS: f64 = 180.0 * 24.0 * 60.0 * 60.0 * 1000.0;
+/// More than this and the old app refuses the whole file.
+const MAX_DOCUMENTS: usize = 50;
 /// The old app's limits for one entry.
 const DOCUMENT_MAX_PAGES: usize = 20_000;
 const PAGE_MAX_ZONES: usize = 256;
@@ -479,7 +481,125 @@ fn stored_page(value: &Value) -> Option<PageOverride> {
     valid.then_some(page)
 }
 
+/// One document's own choices to write, for its file as it was at `revision`.
+#[derive(Clone, Debug)]
+pub struct DocumentWrite {
+    pub path: PathBuf,
+    pub revision: String,
+    /// The file's SHA-256, when it is known already.
+    pub sha256: Option<String>,
+    pub options: Options,
+}
+
+impl DocumentWrite {
+    /// The file's SHA-256, or `None` when it is no longer the file the choices were made for.
+    fn hash(&self) -> Option<String> {
+        let same =
+            || crate::engine::file_revision(&self.path).ok().as_ref() == Some(&self.revision);
+        if !same() {
+            return None;
+        }
+        if self.sha256.is_some() {
+            return self.sha256.clone();
+        }
+        let sha256 = crate::preview_cache::hash_file(&self.path).ok()?;
+        same().then_some(sha256)
+    }
+}
+
+/// Whether two sets of choices differ in what belongs to one document.
+pub fn document_choices_differ(a: &Options, b: &Options) -> bool {
+    a.page_overrides != b.page_overrides
+        || a.page_override_defaults != b.page_override_defaults
+        || a.margins_mm != b.margins_mm
+        || a.layout_mode != b.layout_mode
+        || a.output_mode != b.output_mode
+}
+
+fn last_used(entry: &RawValue) -> Option<f64> {
+    serde_json::from_str::<Value>(entry.get()).ok()?["lastUsedAtMs"].as_f64()
+}
+
 impl Saved {
+    /// Replaces the entry of the document with this SHA-256; one without choices of its own keeps
+    /// none. Entries past 180 days, then the oldest beyond 50, make room. An entry that cannot be
+    /// read is never removed.
+    fn record_document(&mut self, sha256: &str, options: &Options, now_ms: f64) {
+        let mut entries: Unknown = match self.other_blocks.get(DOCUMENTS) {
+            None => Unknown::new(),
+            Some(block) => match serde_json::from_str(block.get()) {
+                Ok(entries) => entries,
+                Err(_) => return,
+            },
+        };
+        let mut entry = self
+            .document_entry(sha256)
+            .and_then(|entry| match entry {
+                Value::Object(entry) => Some(entry),
+                _ => None,
+            })
+            .unwrap_or_default();
+        entries.retain(|key, _| !key.eq_ignore_ascii_case(sha256));
+        let mut own = false;
+        for (key, value) in [
+            (
+                "overrides",
+                (!options.page_overrides.is_empty()).then(|| json!(options.page_overrides)),
+            ),
+            (
+                "pageOverrideDefaults",
+                (!options.page_override_defaults.is_default())
+                    .then(|| json!(options.page_override_defaults)),
+            ),
+            (
+                "marginsMm",
+                (options.margins_mm != self.preferences.margins_mm)
+                    .then(|| json!(options.margins_mm)),
+            ),
+            (
+                "layoutMode",
+                (options.layout_mode != LayoutMode::Auto).then(|| json!(options.layout_mode)),
+            ),
+            (
+                "outputMode",
+                (options.output_mode != OutputMode::Auto).then(|| json!(options.output_mode)),
+            ),
+        ] {
+            match value {
+                Some(value) => {
+                    own = true;
+                    entry.insert(key.into(), value);
+                }
+                None => {
+                    entry.remove(key);
+                }
+            }
+        }
+        entries.retain(|_, entry| {
+            last_used(entry).is_none_or(|used| now_ms - used <= DOCUMENT_MAX_AGE_MS)
+        });
+        if own {
+            entry.insert("lastUsedAtMs".into(), json!(now_ms));
+            let Ok(entry) = serde_json::value::to_raw_value(&entry) else {
+                return;
+            };
+            while entries.len() >= MAX_DOCUMENTS {
+                let oldest = entries
+                    .iter()
+                    .filter_map(|(key, entry)| Some((key.clone(), last_used(entry)?)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                let Some((oldest, _)) = oldest else {
+                    return;
+                };
+                entries.remove(&oldest);
+            }
+            entries.insert(sha256.to_ascii_lowercase(), entry);
+        }
+        if let Ok(block) = serde_json::value::to_raw_value(&entries) {
+            self.other_blocks.insert(DOCUMENTS.into(), block);
+        }
+    }
+
     /// The old app's entry for the document with this SHA-256.
     fn document_entry(&self, sha256: &str) -> Option<Value> {
         let entries: Unknown =
@@ -538,7 +658,7 @@ impl Saved {
     }
 
     /// Records `options`' document-wide preferences for every document. Per-document choices
-    /// (page overrides, layout mode, output mode, margins) are never persisted.
+    /// (page overrides, layout mode, output mode, margins) go to `record_document`.
     #[cfg(test)]
     pub fn record(&mut self, options: &Options) {
         self.apply_patch(&GeneralPatch::diff(&self.preferences, options));
@@ -613,16 +733,28 @@ pub fn update(profile: &Path, options: &Options, now_ms: f64) -> std::io::Result
     save(profile, &saved)
 }
 
-/// Reads the current profile file, overlays only the changed fields in `patch`, and saves.
-pub fn update_patch(profile: &Path, patch: &GeneralPatch, now_ms: f64) -> std::io::Result<()> {
-    if patch.is_empty() {
-        return Ok(());
+/// Reads the current profile file, overlays only the changed fields in `patch` and the entry of
+/// `document`, and saves. Returns the document's SHA-256 when its entry was written.
+pub fn write(
+    profile: &Path,
+    patch: &GeneralPatch,
+    document: Option<&DocumentWrite>,
+    now_ms: f64,
+) -> std::io::Result<Option<String>> {
+    // Hashing can take long; other documents may write meanwhile.
+    let document = document.and_then(|document| Some((document.hash()?, &document.options)));
+    if patch.is_empty() && document.is_none() {
+        return Ok(None);
     }
     static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut saved = load(profile, now_ms)?;
     saved.apply_patch(patch);
-    save(profile, &saved)
+    if let Some((sha256, options)) = &document {
+        saved.record_document(sha256, options, now_ms);
+    }
+    save(profile, &saved)?;
+    Ok(document.map(|(sha256, _)| sha256))
 }
 
 pub fn now_ms() -> f64 {
@@ -645,7 +777,7 @@ mod tests {
     }
 
     #[test]
-    fn general_preferences_persist_and_per_document_choices_never_do() {
+    fn general_preferences_carry_no_per_document_choices() {
         let dir = scratch("round-trip");
         let mut options = Options {
             binarization: Binarization::Wolf,
@@ -826,7 +958,7 @@ mod tests {
                 auto_dewarp_depth: Some(None),
                 ..Default::default()
             };
-            update_patch(&dir, &patch, 20.0).unwrap();
+            write(&dir, &patch, None, 20.0).unwrap();
             let text = std::fs::read_to_string(path(&dir)).unwrap();
             let blocks: BTreeMap<String, Box<RawValue>> = serde_json::from_str(&text).unwrap();
             assert_eq!(blocks["documentOverrides"].get(), overrides);
@@ -936,5 +1068,91 @@ mod tests {
             assert!(!used(entry.clone()), "{entry}");
         }
         assert!(!Saved::default().has_documents());
+    }
+
+    #[test]
+    fn a_documents_choices_come_back_and_other_entries_stay_as_they_are() {
+        let dir = scratch("documents");
+        let foreign = r#"{"lastUsedAtMs":  9.0, "future": [1e2]}"#;
+        std::fs::write(
+            path(&dir),
+            format!(
+                r#"{{"schemaVersion": 2, "settings": {{}}, "documentOverrides": {{"{}": {foreign}}}}}"#,
+                "b".repeat(64)
+            ),
+        )
+        .unwrap();
+        let file = dir.join("book.pdf");
+        std::fs::write(&file, b"book").unwrap();
+        let sha256 = crate::preview_cache::hash_file(&file).unwrap();
+        let mut options = Options {
+            margins_mm: Margins::all(9.0),
+            layout_mode: LayoutMode::ForceSingle,
+            ..Default::default()
+        };
+        options.edit_page(4, |page| page.rotate_to(90));
+        let mut document = DocumentWrite {
+            revision: crate::engine::file_revision(&file).unwrap(),
+            path: file,
+            sha256: None,
+            options: options.clone(),
+        };
+        let patch = GeneralPatch::default();
+        assert_eq!(
+            write(&dir, &patch, Some(&document), 10.0).unwrap(),
+            Some(sha256.clone())
+        );
+        let saved = load(&dir, 11.0).unwrap();
+        assert_eq!(saved.document_options(&sha256, 11.0), Some(options));
+        assert_eq!(saved.preferences, Options::default());
+        let text = std::fs::read_to_string(path(&dir)).unwrap();
+        assert!(text.contains(foreign), "{text}");
+
+        // Back at the preferences, the document keeps no entry.
+        document.options = Options::default();
+        write(&dir, &patch, Some(&document), 12.0).unwrap();
+        let text = std::fs::read_to_string(path(&dir)).unwrap();
+        assert!(!text.contains(&sha256));
+        assert!(text.contains(foreign));
+
+        // A file replaced since is not the document the choices were made for.
+        document.options.layout_mode = LayoutMode::ForceSingle;
+        document.revision = "older".into();
+        assert_eq!(write(&dir, &patch, Some(&document), 13.0).unwrap(), None);
+        assert_eq!(std::fs::read_to_string(path(&dir)).unwrap(), text);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn old_entries_make_room_and_unreadable_ones_stay() {
+        let options = Options {
+            layout_mode: LayoutMode::ForceSingle,
+            ..Default::default()
+        };
+        let count = |saved: &Saved| {
+            serde_json::from_str::<Unknown>(saved.other_blocks[DOCUMENTS].get())
+                .unwrap()
+                .len()
+        };
+        let mut saved =
+            decode(br#"{"schemaVersion": 2, "settings": {}, "documentOverrides": {"odd": 1}}"#)
+                .unwrap();
+        for i in 0..60u32 {
+            saved.record_document(&format!("{i:064x}"), &options, f64::from(i));
+        }
+        assert_eq!(count(&saved), MAX_DOCUMENTS);
+        assert!(
+            saved
+                .document_options(&format!("{:064x}", 10), 60.0)
+                .is_none()
+        );
+        assert!(
+            saved
+                .document_options(&format!("{:064x}", 11), 60.0)
+                .is_some()
+        );
+        assert!(saved.other_blocks[DOCUMENTS].get().contains("odd"));
+        saved.record_document(BOOK, &options, DOCUMENT_MAX_AGE_MS + 100.0);
+        assert_eq!(count(&saved), 2, "the unreadable entry and the new one");
     }
 }

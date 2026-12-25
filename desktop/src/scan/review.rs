@@ -232,6 +232,16 @@ pub enum LoadState {
     Failed,
 }
 
+/// The document's file, as the key of its saved choices.
+#[derive(Clone, Debug)]
+pub struct OnDisk {
+    /// The generation of the document whose pages are the file's.
+    pub generation: u64,
+    pub revision: String,
+    /// Known once it was needed.
+    pub sha256: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Review {
     pub options: Options,
@@ -270,6 +280,10 @@ pub struct Review {
     pub made_partial: bool,
     /// Whether the saved choices have been read (or failed to read).
     pub load_state: LoadState,
+    /// The file whose pages the choices fit: as opened, or as last saved.
+    pub on_disk: Option<OnDisk>,
+    /// This document's own choices changed since they were last written.
+    pub document_dirty: bool,
     /// A flush read the general preferences before the first load brought this document's own
     /// choices, so that load still has to add them.
     pub choices_due: bool,
@@ -277,7 +291,7 @@ pub struct Review {
     pub saves: u64,
     /// Monotonic edit generation awaiting persistence; compared with `prefs_saved`.
     pub prefs_dirty: u64,
-    /// Only the document-wide preference fields changed since the last write.
+    /// The document-wide preference fields changed since the last write.
     pub pending_prefs_patch: preferences::GeneralPatch,
     /// Highest `prefs_dirty` generation confirmed written to disk.
     pub prefs_saved: u64,
@@ -290,9 +304,11 @@ pub struct Review {
 }
 
 impl Review {
-    fn note_general_prefs_change(&mut self, before: &Options) {
+    fn note_prefs_change(&mut self, before: &Options) {
         let patch = preferences::GeneralPatch::diff(before, &self.options);
-        if !patch.is_empty() {
+        let own = preferences::document_choices_differ(before, &self.options);
+        self.document_dirty |= own;
+        if own || !patch.is_empty() {
             self.pending_prefs_patch.merge_from(&patch);
             self.prefs_dirty += 1;
             self.prefs_retries = 0;
@@ -319,7 +335,7 @@ impl Review {
         {
             self.acknowledged_size_keys.clear();
         }
-        self.note_general_prefs_change(&before);
+        self.note_prefs_change(&before);
         self.invalidate_processed();
         self.undo.push(delta);
         if self.undo.len() > UNDO_LIMIT {
@@ -344,7 +360,7 @@ impl Review {
         };
         let before = self.options.clone();
         delta.undo(&mut self.options);
-        self.note_general_prefs_change(&before);
+        self.note_prefs_change(&before);
         self.invalidate_processed();
         self.redo.push(delta);
         self.rebuild_size_warnings();
@@ -357,7 +373,7 @@ impl Review {
         };
         let before = self.options.clone();
         delta.redo(&mut self.options);
-        self.note_general_prefs_change(&before);
+        self.note_prefs_change(&before);
         self.invalidate_processed();
         self.undo.push(delta);
         self.rebuild_size_warnings();

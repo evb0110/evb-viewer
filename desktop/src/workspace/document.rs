@@ -964,6 +964,9 @@ impl SharedDocument {
         if changed_bytes {
             self.advance_generation();
         }
+        if matches!(&result, Ok(saved) if !matches!(saved, crate::pilot_edit::Saved::Unadopted)) {
+            self.scan_file_saved(cx);
+        }
         self.drafts.stored = None;
         self.persist_drafts(cx);
         if !changed_bytes {
