@@ -1,9 +1,9 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
-import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { parseArgs } from 'node:util';
 import * as v from 'valibot';
 import { requireDocumentRef } from '@contracts/documentRef';
-import { workspaceAnnotationRecoverySchema } from '@contracts/workspaceCheckpoint';
+import { decodeStoredWorkspaceCheckpoint, workspaceAnnotationRecoverySchema } from '@contracts/workspaceCheckpoint';
 import { decodeManifest, hasFile, isDirty, MANIFEST_NAME, STORE_ID_PATTERN, type IRevision } from '@document-store/manifest';
 import { createNodeStorePort } from '@document-store/nodeStorePort';
 import { readWorkspaceCheckpoints, type IUnreadableEntry } from '@document-store/workspaceCheckpoint';
@@ -16,7 +16,8 @@ const { values } = parseArgs({ options: { mode: { type: 'string' } } });
 const mode = v.parse(readerModeSchema, values.mode);
 const sandbox = childSandbox();
 // Who claims a document continues the window record that names it; both writers use window 7.
-const owner = mode === 'claim' ? 7 : 9;
+const stores = mode === 'claim' || mode === 'cancel';
+const owner = stores ? 7 : 9;
 const port = createNodeStorePort(sandbox.storeRoot);
 
 function external(path: string) {
@@ -32,6 +33,10 @@ const settingsSchema = v.object({
     nativeRoundTripPreference: v.optional(v.object({ version: v.number(), enabled: v.boolean() })),
 });
 const recentSchema = v.object({ files: v.array(v.object({ originalPath: v.string() })) });
+const windowSchema = v.object({
+    layout: v.nullable(v.object({ checkpoint: v.unknown() })),
+    tabs: v.record(v.string(), v.object({ directory: v.string() })),
+});
 const draftSchema = v.object({ annotationRecovery: workspaceAnnotationRecoverySchema });
 const files = await readdir(sandbox.userData);
 const present = files.includes('settings.json');
@@ -50,14 +55,6 @@ const recent = legacy
       ? v.parse(recentSchema, await json(join(sandbox.userData, 'recentFiles.json')))
       : { files: [] };
 
-/** What a read of the opaque document reports, as `read_metadata` of the native reader. */
-const READ = {
-    bookmarks: [],
-    pageLabels: [{ startPage: 1, style: 'D', prefix: '', startNumber: 1 }],
-};
-/** Drafts may repeat what the bytes hold; only a difference is work. */
-const changed = (value: unknown, read: unknown): unknown => (isDeepStrictEqual(value, read) ? null : (value ?? null));
-
 const metadataSchema = v.looseObject({ metadata: v.optional(v.unknown()) });
 interface IStoredWork {
     readonly annotationMutationGeneration: number;
@@ -71,8 +68,10 @@ function replay(app: NonNullable<typeof legacy>, stored: unknown, revision: stri
     }
     const annotations = new app.AnnotationStore();
     annotations.replaceFromDocument(SAVED, [], undefined, [], [], false, revision);
-    const { drafts, draftErrors } = app.restoreCanonicalAnnotationRecovery(annotations, annotationRecovery.payload);
-    const metadata = app.readWorkspaceRecoveryMetadata(annotationRecovery.payload);
+    const restored = app.restoreCanonicalAnnotationRecovery(annotations, annotationRecovery.payload);
+    const drafts = mode === 'cancel' ? [] : restored.drafts;
+    // The released app marks every part it finds as changed, so a part that only repeats the file is a fault.
+    const { bookmarks, pageLabels, openingPage } = app.readWorkspaceRecoveryMetadata(annotationRecovery.payload) ?? {};
     const payload = {
         ...app.captureCanonicalAnnotationRecovery(
             annotations,
@@ -97,12 +96,14 @@ function replay(app: NonNullable<typeof legacy>, stored: unknown, revision: stri
                 ? { ...annotation, text: draft.text, rect: draft.geometry ?? annotation.rect }
                 : { ...annotation, contents: draft.text };
         }),
+        editors: drafts.map(({ annotationId }) => ({ annotationId, accepted: annotations.get(annotationId) })),
         metadata: {
-            bookmarks: changed(metadata?.bookmarks?.items, READ.bookmarks),
-            pageLabels: changed(metadata?.pageLabels?.ranges, READ.pageLabels),
-            openingPage: metadata?.openingPage?.page ?? null,
+            ...(bookmarks ? { bookmarks: bookmarks.items } : {}),
+            ...(pageLabels ? { pageLabels: pageLabels.ranges } : {}),
+            ...(openingPage ? { openingPage: openingPage.page } : {}),
         },
-        lostEditors: draftErrors?.length ?? 0,
+        lostEditors:
+            (restored.draftErrors?.length ?? 0) + restored.drafts.filter(({ annotationId }) => !annotations.get(annotationId)).length,
     };
     return { work, payload };
 }
@@ -111,10 +112,20 @@ const removedDocuments = (await legacy?.store.collectStaleDocuments()) ?? 0;
 const unreadable: IUnreadableEntry[] = [];
 const checkpoints = await readWorkspaceCheckpoints(port, unreadable);
 const ids = (await port.list('documents')).sort();
-const referenced = [...checkpoints.values()].flatMap((item) => Object.values(item?.tabs ?? {}).map((tab) => tab.directory)).sort();
-if (unreadable.length || referenced.some((id) => !ids.includes(id))) {
-    throw new Error('Unreadable or dangling workspace checkpoint');
-}
+const named = [...checkpoints.values()].flatMap((item) => Object.values(item?.tabs ?? {}).map((tab) => tab.directory)).sort();
+const referenced = named.filter((id) => ids.includes(id));
+/** The documents whose tab says they have a password; the released app keeps that nowhere else. */
+const passwords = new Set(
+    [...checkpoints.values()].flatMap((item) => {
+        if (!item) {
+            return [];
+        }
+        const { layout, tabs } = v.parse(windowSchema, item);
+        return (decodeStoredWorkspaceCheckpoint(layout?.checkpoint)?.tabs ?? []).flatMap(({ tabId, wasEncrypted }) =>
+            wasEncrypted ? [tabs[tabId]?.directory] : [],
+        );
+    }),
+);
 const documents: TObservation['documents'] = [];
 for (const id of ids) {
     if (!STORE_ID_PATTERN.test(id)) {
@@ -143,8 +154,15 @@ for (const id of ids) {
     }
     // Until a document has bytes of its own, its file is revision 1.
     const revision = current?.id ?? 1;
-    const digest = current ? await prefixDigest(current) : digestOf(await readFile(destination));
-    if (legacy && entry && digestOf(await legacy.store.readOpenDocument(entry, 0, legacy.store.statOpenDocument(entry).size)) !== digest) {
+    const saved = await readFile(destination).catch((error: unknown) => {
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+            return null;
+        }
+        throw error;
+    });
+    const destinationDigest = saved && digestOf(saved);
+    const digest = current ? await prefixDigest(current) : destinationDigest;
+    if (digest && legacy && entry && digestOf(await legacy.store.readOpenDocument(entry, 0, legacy.store.statOpenDocument(entry).size)) !== digest) {
         throw new Error('Reopened bytes differ from the committed prefix');
     }
     let drafts = null;
@@ -167,7 +185,7 @@ for (const id of ids) {
             const token = legacy.store.documentRevisionToken(entry);
             const replayed = replay(legacy, draft, token);
             work = replayed.work;
-            if (mode === 'claim') {
+            if (stores) {
                 const { payload } = replayed;
                 const stored = await legacy.checkpoints.setWorkspaceDocumentDrafts(
                     {
@@ -194,10 +212,11 @@ for (const id of ids) {
         work,
         dirty: entry?.doc.state().dirty ?? isDirty(manifest),
         destination: path,
-        destinationDigest: digestOf(await readFile(destination)),
+        destinationDigest,
         history: await Promise.all(manifest.history.filter(hasFile).map(async (rev) => ({ id: rev.id, digest: await prefixDigest(rev) }))),
         pendingPublish: !!pendingPublish,
         unsettled: unsettled?.length ?? 0,
+        protected: passwords.has(id),
     });
 }
 await legacy?.store.settleOpenDocuments();
@@ -207,6 +226,7 @@ const result: TObservation = {
     mode,
     documents,
     checkpoints: referenced,
+    strays: { unreadable: unreadable.length, dangling: named.length - referenced.length },
     removedDocuments,
     recentFiles: recent.files.map((file) => external(file.originalPath)),
     settings: {
