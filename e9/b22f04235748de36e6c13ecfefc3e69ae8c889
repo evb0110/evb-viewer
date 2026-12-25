@@ -1,0 +1,29 @@
+desktop/src/updates.rs
+  s_dd2d4ad2f18bf9::t_f0b02d2c8be157 74-75,86-92,350,388,504-505,514,520-525
+desktop/updater/tests/macos_handoff.rs
+  s_dd2d4ad2f18bf9::t_f0b02d2c8be157 12,435-461
+desktop/src/application/update.rs
+  s_dd2d4ad2f18bf9::t_f0b02d2c8be157 491-503,800,803,2526-2534
+desktop/src/updates/macos.rs
+  s_dd2d4ad2f18bf9::t_f0b02d2c8be157 75-80,96
+desktop/src/updates/tests.rs
+  s_dd2d4ad2f18bf9::t_f0b02d2c8be157 978-1024
+desktop/updater/src/macos/install.rs
+  s_dd2d4ad2f18bf9::t_f0b02d2c8be157 238-239,247-258,263-271,418,813,836,850-855,995,997-998,1030,1040-1042,1192-1204
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e9b22f04235748de36e6c13ecfefc3e69ae8c889",
+  "prompts": {},
+  "sessions": {
+    "s_dd2d4ad2f18bf9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "066dddaf-f30f-4676-9d95-1c0749c2ce76",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
