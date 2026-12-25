@@ -391,10 +391,10 @@ describe('ghaOffload route decisions', () => {
     });
 
     it('does not hold a Windows run back for busy macOS runners', () => {
-        const target = (name: string) =>
+        const target = (name: 'win-x64' | 'macos-arm64') =>
             validateLaneRequest({ lane: 'desktop-build', target: name, suite: 'default', filter: '', runEmulator: false });
         const concurrency = makeConcurrency({ activeTotalJobs: 12, activeMacosJobs: 8 });
-        const route = (name: string) =>
+        const route = (name: 'win-x64' | 'macos-arm64') =>
             decideOffloadRoute({
                 request: target(name),
                 flags: { benchmark: false, visibleUi: false, privateData: false },
@@ -413,7 +413,7 @@ describe('ghaOffload route decisions', () => {
             head_sha: SAMPLE_SHA,
             html_url: `https://github.com/${CANONICAL_REPOSITORY}/actions/runs/7`,
         };
-        const dispatch = (name: string) =>
+        const dispatch = (name: 'win-x64' | 'macos-arm64') =>
             dispatchOffloadWorkflow({
                 request: target(name),
                 gitState: { branch: 'topic', headSha: SAMPLE_SHA, remoteSha: SAMPLE_SHA },
