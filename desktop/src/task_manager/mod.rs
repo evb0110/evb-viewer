@@ -8,14 +8,21 @@ use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
     fmt::Write as _,
-    path::PathBuf,
-    sync::OnceLock,
+    path::{Path, PathBuf},
+    sync::{
+        OnceLock,
+        mpsc::{self, Receiver, TryRecvError},
+    },
     time::{Duration, Instant},
 };
 use sys::SystemSnapshot;
 
 /// Minimum interval between automatic reorders while sorting by live numeric columns.
 pub const REORDER_COOLDOWN: Duration = Duration::from_secs(3);
+
+/// How long a sample waits for the size of the open files. A network folder whose server is gone
+/// can hold one question for minutes, and the rows must not wait for it.
+const FILE_SIZE_WAIT: Duration = Duration::from_millis(200);
 
 /// High-level category for a Task Manager table row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -194,8 +201,8 @@ pub struct Snapshot {
     pub total_process_count: usize,
     pub caches: CacheSummary,
     pub engine_version: Option<&'static str>,
-    /// Size on disk of the open documents.
-    pub open_document_bytes: u64,
+    /// Size on disk of the open documents, or `None` while a disk does not answer.
+    pub open_document_bytes: Option<u64>,
 }
 
 /// Keeps the last processor times, so the next sample can tell the use in between.
@@ -203,6 +210,8 @@ pub struct Snapshot {
 pub struct Sampler {
     previous_cpu_ns: HashMap<u32, u128>,
     previous_at: Option<Instant>,
+    /// The last question for the size of the open files, until its answer is seen.
+    file_sizes: Option<Receiver<u64>>,
 }
 
 impl Sampler {
@@ -212,6 +221,18 @@ impl Sampler {
         descriptors: Vec<RowDescriptor>,
         caches: CacheSummary,
         files: &[PathBuf],
+    ) -> Snapshot {
+        self.sample_with(descriptors, caches, files, |path| {
+            std::fs::metadata(path).map_or(0, |file| file.len())
+        })
+    }
+
+    fn sample_with(
+        &mut self,
+        descriptors: Vec<RowDescriptor>,
+        caches: CacheSummary,
+        files: &[PathBuf],
+        file_size: fn(&Path) -> u64,
     ) -> Snapshot {
         let system = SystemSnapshot::capture(descriptors.iter().filter_map(|row| row.root_pid));
         let now = Instant::now();
@@ -231,11 +252,7 @@ impl Sampler {
             total_process_count: 0,
             caches,
             engine_version: engine_version(),
-            open_document_bytes: files
-                .iter()
-                .filter_map(|path| std::fs::metadata(path).ok())
-                .map(|file| file.len())
-                .sum(),
+            open_document_bytes: self.open_document_bytes(files, file_size),
         };
         for descriptor in descriptors {
             let mut memory_bytes = None;
@@ -270,6 +287,30 @@ impl Sampler {
         }
         self.previous_cpu_ns = cpu_ns;
         snapshot
+    }
+
+    /// Asks on a thread of its own, one question at a time, so a dead disk holds one thread.
+    fn open_document_bytes(
+        &mut self,
+        files: &[PathBuf],
+        file_size: fn(&Path) -> u64,
+    ) -> Option<u64> {
+        if let Some(asked) = &self.file_sizes
+            && asked.try_recv() == Err(TryRecvError::Empty)
+        {
+            return None;
+        }
+        let (answer, asked) = mpsc::channel();
+        let files = files.to_vec();
+        std::thread::Builder::new()
+            .name("evb-open-file-sizes".into())
+            .spawn(move || {
+                let _ = answer.send(files.iter().map(|path| file_size(path)).sum());
+            })
+            .ok()?;
+        let bytes = asked.recv_timeout(FILE_SIZE_WAIT).ok();
+        self.file_sizes = bytes.is_none().then_some(asked);
+        bytes
     }
 }
 
@@ -424,7 +465,10 @@ pub fn format_report(
         "Open documents: {} ({} pages, {} total)",
         ctx.open_document_count,
         ctx.open_document_pages,
-        format_bytes(snapshot.open_document_bytes)
+        snapshot
+            .open_document_bytes
+            .map(&format_bytes)
+            .unwrap_or_else(|| "unknown".into())
     );
     let _ = writeln!(out, "Memory metric: {}", sys::MEMORY_METRIC);
     let host_total = snapshot
@@ -594,6 +638,37 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_that_does_not_answer_keeps_no_rows_back() {
+        fn silent(_: &Path) -> u64 {
+            std::thread::sleep(Duration::from_secs(5));
+            7
+        }
+        let files = [PathBuf::from("document.pdf")];
+        let rows = vec![
+            RowDescriptor {
+                root_pid: Some(std::process::id()),
+                in_process: false,
+                ..row("app", ProcessKind::App, "App", None, None, None).descriptor
+            };
+            1
+        ];
+        let mut sampler = Sampler::default();
+        engine_version();
+        let started = Instant::now();
+        // The second sample finds the first question still open.
+        for _ in 0..2 {
+            let snapshot =
+                sampler.sample_with(rows.clone(), CacheSummary::default(), &files, silent);
+            assert!(snapshot.rows[0].memory_bytes.unwrap() > 0);
+            assert_eq!(snapshot.open_document_bytes, None);
+        }
+        assert!(started.elapsed() < Duration::from_secs(4));
+
+        let snapshot = Sampler::default().sample_with(rows, CacheSummary::default(), &files, |_| 7);
+        assert_eq!(snapshot.open_document_bytes, Some(7));
+    }
+
+    #[test]
     fn memory_sort_respects_cooldown_and_never_reorders_under_pointer() {
         let t0 = Instant::now();
         let mut sort = SortState::default();
@@ -709,7 +784,7 @@ mod tests {
                 ..CacheSummary::default()
             },
             engine_version: Some("evb-engine 0.1.0"),
-            open_document_bytes: 987_654,
+            open_document_bytes: Some(987_654),
         };
         assert_eq!(snap.rows[2].descriptor.title(), "OCR: SecretTaxReturn.pdf");
         let ctx = ReportContext {
