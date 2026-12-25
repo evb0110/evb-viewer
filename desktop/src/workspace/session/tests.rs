@@ -11554,3 +11554,115 @@ fn closing_a_waiting_tab_does_not_end_a_merge(cx: &mut gpui::TestAppContext) {
     });
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// A volume that gives its files other numbers after a crash. The unsaved whiteboard always comes back.
+/// Where its bytes are known a close saves it as ever, without a word; where nothing is known the close
+/// stays open and says so once, and Save As writes the same file.
+#[gpui::test]
+fn a_restored_whiteboard_on_a_renumbered_volume_is_saved_where_its_bytes_are_known(
+    cx: &mut gpui::TestAppContext,
+) {
+    restored_on_a_renumbered_volume(true, cx);
+}
+
+#[gpui::test]
+fn a_restored_whiteboard_on_a_renumbered_volume_asks_once_where_nothing_is_known(
+    cx: &mut gpui::TestAppContext,
+) {
+    restored_on_a_renumbered_volume(false, cx);
+}
+
+fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().canonicalize().unwrap();
+    let store = Store::open(&root.join("store")).unwrap();
+    let path = crate::whiteboard::create_whiteboard_file(&root).unwrap();
+    let opened = std::fs::read(&path).unwrap();
+    let edited = crate::whiteboard::build_blank_pdf(3);
+    let fact = crate::store::witness::path_fact(&path).unwrap().unwrap();
+    let elsewhere = {
+        let parts: Vec<_> = fact.split(':').collect();
+        [parts[0], parts[1], parts[2], "1", "2"].join(":")
+    };
+    let named = crate::store::witness::file_witness(&path, true).unwrap();
+    let baseline = if known {
+        named.unwrap().replace(&fact, &elsewhere)
+    } else {
+        elsewhere
+    };
+    let directory = store.root().join("documents/board");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("r2.pdf"), &edited).unwrap();
+    let manifest = json!({
+        "version": 1, "ext": "pdf", "next": 3, "destination": path, "baseline": baseline,
+        "history": [{"id": 1, "witness": baseline}],
+        "current": {"id": 2, "file": "r2.pdf", "length": edited.len()},
+    });
+    std::fs::write(directory.join("manifest.json"), manifest.to_string()).unwrap();
+
+    let mut restore = claim(&Checkpoints::new(store)).unwrap();
+    let mut recovered = restore.recovered.remove("board").unwrap().ok().unwrap();
+    let working = recovered.edits.working().unwrap();
+    assert_eq!(std::fs::read(&working.path).unwrap(), edited, "{known}");
+    // The test's reader reads no annotations, and Save As waits for them.
+    let revision = crate::engine::file_revision(&working.path).unwrap();
+    recovered.edits.import(vec![], &revision).unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let doc = document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
+        let working = doc.read(cx).view_path();
+        let opened = cx.global::<Session>().readers.inert_pdf(working, page);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(doc.clone());
+        window::open(options, vec![seed], None, cx);
+        doc
+    });
+    cx.run_until_parked();
+    assert!(cx.read(|cx| shared.read(cx).dirty()), "{known}");
+    let handle = cx.read(|cx| *workspaces(cx).last().unwrap());
+    let (tab, viewer) = handle
+        .update(cx, |w, _, _| {
+            let (_, tabs) = w.agent_tabs();
+            (tabs[0].0.clone(), tabs[0].3.clone())
+        })
+        .unwrap();
+    handle
+        .update(cx, |w, window, cx| w.close_tab(&tab, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path(), "{known}");
+    assert_eq!(cx.read(|cx| viewer.read(cx).dialog_kind()), None, "{known}");
+    if known {
+        assert_eq!(std::fs::read(&path).unwrap(), edited);
+        assert!(!cx.read(|cx| shared.read(cx).dirty()));
+    } else {
+        assert_eq!(std::fs::read(&path).unwrap(), opened);
+        assert!(cx.read(|cx| shared.read(cx).dirty()));
+        assert!(
+            cx.read(|cx| viewer.read(cx).has_editor_feedback_for_test()),
+            "the tab stays and says why"
+        );
+        let save_as = if cfg!(target_os = "macos") {
+            "cmd-shift-s"
+        } else {
+            "ctrl-shift-s"
+        };
+        cx.simulate_keystrokes(handle.window(), save_as);
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), edited);
+        cx.read(|cx| {
+            let shared = shared.read(cx);
+            assert!(!shared.dirty() && !shared.save_failed());
+            assert_eq!(shared.saved_path(), Some(path.as_path()));
+        });
+    }
+    let _ = handle.update(cx, |_, window, _| window.remove_window());
+    cx.run_until_parked();
+}
