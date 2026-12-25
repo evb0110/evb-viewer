@@ -470,6 +470,7 @@ export default {
         completedTitle: 'Scanopschoning voltooid',
         completedPartialTitle: "Geselecteerde pagina's opgeschoond",
         openResultFailed: 'De opgeschoonde PDF kon niet worden geopend',
+        notSavedYet: 'Nog niet opgeslagen.',
         outputClosedBeforeSaveAs:
             'Opslaan als is niet meer beschikbaar via deze melding. Gebruik Opslaan als op het tabblad van de opgeschoonde PDF of open de PDF opnieuw.',
         saveAs: 'Opslaan als…',
@@ -896,8 +897,8 @@ export default {
         saveOptions: 'Opslagopties',
         print: 'Afdrukken',
         printCurrentPage: 'Huidige pagina afdrukken',
-        exportDocx: 'DOCX exporteren',
-        cancelDocxExport: 'DOCX-export annuleren',
+        exportDocx: 'Word-document exporteren',
+        cancelDocxExport: 'Word-export annuleren',
         undo: 'Ongedaan maken',
         redo: 'Opnieuw',
         navigateBack: 'Terug',
@@ -1322,8 +1323,9 @@ export default {
         partialComplete: 'OCR voltooid met waarschuwingen',
         existingTextKept: 'Pagina’s die hun bestaande tekst hebben behouden: {count}',
         noPagesToProcess: 'Geen pagina’s hadden OCR nodig',
-        exportDocx: 'DOCX exporteren',
+        exportDocx: 'Word-document exporteren',
         start: 'OCR starten',
+        keepReading: 'U kunt dit venster sluiten en verder lezen of notities toevoegen.',
         cancel: 'OCR annuleren',
         stillRunning: {
             title: 'OCR is nog bezig',
@@ -2543,12 +2545,16 @@ export default {
             readingAnnotations: 'Wacht tot alle annotaties zijn ingelezen voordat je het bestand opslaat.',
             applyingOperation: 'Er worden nog wijzigingen toegepast. Probeer over een ogenblik opnieuw op te slaan.',
             signedOriginal: 'Dit bestand is een ondertekend origineel. Kies een andere naam. Je wijzigingen staan nog open.',
+            incompleteOriginal:
+                'Dit bestand is beschadigd en bevat misschien nog pagina’s die hier ontbreken. Kies een andere naam. Je wijzigingen staan nog open.',
             reservedTarget: 'Het bestand kan daar niet worden opgeslagen. Kies een andere map. Je wijzigingen staan nog open.',
             chooseName: 'Kies een nieuwe bestandsnaam om een kopie op te slaan.',
             noPendingEdits: 'Er zijn geen wijzigingen die nog moeten worden opgeslagen.',
             reopenFailed: 'Het bestand is opgeslagen, maar kon niet opnieuw worden geopend. Je wijzigingen staan nog open.',
             savedWithoutRecovered:
                 'Opgeslagen, behalve herstelde wijzigingen in bladwijzers, paginalabels of de openingspagina. Deze PDF kon niet volledig worden gelezen. Deze wijzigingen blijven bewaard en bij de volgende start wordt het opnieuw geprobeerd.',
+            savedWithoutLeftOut:
+                'Opgeslagen, behalve herstelde wijzigingen die niet konden worden gelezen. Een volledige kopie is bewaard in {path}.',
             savedLostRights:
                 'Opgeslagen. De toegangsrechten van dit bestand konden niet worden behouden. Het heeft nu de toegangsrechten van de map.',
             savedOtherKept: 'Opgeslagen. Een ander programma heeft het bestand intussen gewijzigd. Die versie is bewaard als {fileName}.',
@@ -2731,6 +2737,8 @@ export default {
             sessionRestoreDescription:
                 'De tabbladen van je vorige sessie konden niet opnieuw worden geopend. De herstelgegevens zijn bewaard.',
             documentLeftOut: 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan nog in {path}.',
+            changesLeftOut:
+                'Sommige niet-opgeslagen wijzigingen konden niet worden gelezen. De andere zijn geopend en een volledige kopie is bewaard in {path}.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
             folderLeftOut: 'Sommige herstelgegevens uit eerdere sessies konden niet worden gelezen. Ze zijn bewaard in {path}.',
             protectionLeftOut:
@@ -2740,6 +2748,8 @@ export default {
             graphicsDriverFailed:
                 'Het grafische stuurprogramma werkte niet meer, dus de app tekent nu zonder. Je documenten zijn niet geraakt, maar scrollen kan trager zijn. Het grafische stuurprogramma bijwerken helpt vaak.',
             documentNotReopenedTitle: 'Document niet opnieuw geopend',
+            pagesMissingDescription:
+                '{fileName} is beschadigd of onvolledig. Er is een herstelde kopie geopend waarin pagina’s kunnen ontbreken. Sla deze op onder een nieuwe naam. Het originele bestand blijft ongewijzigd.',
             documentNotReopenedDescription:
                 '{fileName} liet de viewer stoppen tijdens het openen en is daarom niet opnieuw geopend. Je kunt het opnieuw openen via Recente bestanden.',
             workingCopyLostTitle: 'Niet-opgeslagen wijzigingen niet gevonden',

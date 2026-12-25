@@ -354,6 +354,30 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
     assert_eq!(eligible.get(), Some(true));
 }
 
+/// A diagnostic run can have the store of the real profile, but does not own it. The records of
+/// interrupted exports wait for the app that does.
+#[gpui::test]
+fn only_a_session_with_a_profile_settles_interrupted_exports(cx: &mut gpui::TestAppContext) {
+    let in_store = crate::output::Interrupted::new();
+    let in_profile = crate::output::Interrupted::new();
+    for owner in [false, true] {
+        let app = cx.new_app();
+        let options = app.update(|cx| {
+            let options = test_session(cx);
+            let session = cx.global_mut::<Session>();
+            session.store = Some(Store::open(&in_store.root).unwrap());
+            session.profile = owner.then(|| in_profile.root.clone());
+            options
+        });
+        app.spawn(async move |mut cx| start(options, None, &mut cx).await)
+            .detach();
+        app.run_until_parked();
+        assert_eq!(app.read(|cx| workspaces(cx).len()), 1);
+        assert_eq!(in_store.settled(), owner);
+        assert_eq!(in_profile.settled(), owner);
+    }
+}
+
 #[gpui::test]
 fn settings_load_failure_toast_has_a_title_and_storage_detail(cx: &mut gpui::TestAppContext) {
     let profile = tempfile::tempdir().unwrap();
@@ -1178,6 +1202,41 @@ fn held_combined_pdf_keeps_its_name_save_as_and_close_prompt(cx: &mut gpui::Test
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn a_file_that_appears_or_changes_after_the_choice_is_not_replaced_by_the_log(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::drill::testing;
+    let root = crate::store::testing::scratch("save-log-late")
+        .canonicalize()
+        .unwrap();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&root.join("store")).unwrap());
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let path = root.join("log.txt");
+    let save = |cx: &mut gpui::TestAppContext| {
+        cx.update(save_log);
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        std::fs::read_to_string(&path).unwrap()
+    };
+    // First the file appears, then the file there changes.
+    for late in ["appeared", "changed by another app"] {
+        let file = path.clone();
+        testing::on("export:chosen", move || std::fs::write(&file, late));
+        assert_eq!(save(cx), late);
+        testing::clear();
+    }
+    // The reader chose this file as it is.
+    assert!(save(cx).contains("This log may contain document names."));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Plays the checkpoint writer on the test thread: the test scheduler admits no other thread.
 fn write_queued(writes: &mpsc::Receiver<Job>, checkpoints: &Checkpoints) {
     for job in writes.try_iter() {
@@ -1588,6 +1647,26 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
             .unwrap();
     });
     assert_eq!(crate::store::kept_notices::find(&root, &pdf), [failed]);
+
+    // The copy of recovered changes a Save did not write is named until its notice is closed.
+    let store = root.join("document-store");
+    let drafts = root.join("drafts-1.json");
+    std::fs::create_dir_all(store.join("documents/book")).unwrap();
+    std::fs::write(&drafts, b"{}").unwrap();
+    left_out::keep_changes(&store, "book", "drafts-1.json", &drafts).unwrap();
+    let copy = left_out::name_again(&store, "book").unwrap().unwrap();
+    let place = copy.to_string_lossy().into_owned();
+    cx.update(|cx| add_unsaved_copy_notice(copy.clone(), cx));
+    cx.run_until_parked();
+    let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+    let index = notices.iter().position(|n| n.contains(&place)).unwrap();
+    assert!(!left_out::untold(&store).is_empty());
+    cx.update(|cx| {
+        workspaces(cx)[0]
+            .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
+            .unwrap();
+    });
+    assert!(left_out::untold(&store).is_empty());
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -10880,6 +10959,111 @@ fn signed_published_document_keeps_its_disk_grant(cx: &mut gpui::TestAppContext)
         assert_eq!(doc.published_path(), Some(full_name(&source).as_path()));
         assert!(doc.shows(&Grant::acquire(source).unwrap()));
     });
+}
+
+/// A repaired copy that may lack pages, brought back after a crash: its window says so once, Save leaves
+/// the damaged file as it is, and Save As proposes another name.
+#[gpui::test]
+fn a_recovered_incomplete_copy_says_so_and_never_replaces_its_file(cx: &mut gpui::TestAppContext) {
+    use crate::store::directory::{Change, Init, Mutation, Name, Source};
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let source = root.path().join("Cut.pdf");
+    std::fs::write(&source, b"%PDF-1.4 cut off").unwrap();
+    let id = {
+        let mut dir = DocumentDirectory::create(
+            &store,
+            Name::File("Cut.pdf"),
+            None,
+            Init::Prepared(&source, crate::store::manifest::PreparedOpen::Incomplete),
+        )
+        .unwrap();
+        dir.mutate(
+            None,
+            Mutation::new(Change::Rewrite {
+                source: Source::Bytes(b"%PDF-1.4 repaired"),
+                imported: false,
+                open_only: true,
+                destination: None,
+            }),
+        )
+        .unwrap();
+        dir.protect_incomplete_original(&source).unwrap();
+        let expected = dir.state().current.map(|revision| revision.id);
+        dir.mutate(expected, Mutation::new(Change::Append(b"\n% edit\n")))
+            .unwrap();
+        dir.id().to_owned()
+    };
+    let dir = DocumentDirectory::open(&store, &id).unwrap();
+    let (edits, notes) = PilotEdit::recover(source.clone(), &store, dir, "tab", |_| None).unwrap();
+    let shared = cx.update(|cx| {
+        test_session(cx);
+        document::recovered(source.clone(), edits, notes, cx)
+    });
+    cx.update(|cx| {
+        assert!(shared.read(cx).requires_save_as);
+        assert_eq!(
+            shared.read(cx).save_as_name().as_deref(),
+            Some("Cut-repaired.pdf")
+        );
+    });
+    for (intent, code) in [
+        (document::FailedSave::Save, "save-as"),
+        (
+            document::FailedSave::SaveAs {
+                path: source.clone(),
+                fact: crate::store::witness::approval(&source).unwrap(),
+            },
+            "incomplete-original",
+        ),
+    ] {
+        let ticket = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.begin_save(intent, "", std::sync::Arc::from([]), cx)
+                    .unwrap()
+                    .unwrap()
+            })
+        });
+        let done = ticket.run();
+        cx.update(|cx| {
+            let refused = shared.update(cx, |doc, cx| doc.finish_save(done, cx));
+            assert_eq!(refused.unwrap_err().code, code);
+            assert!(shared.read(cx).pages_missing);
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&source).unwrap(), b"%PDF-1.4 cut off");
+    }
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = cx.global::<Session>().options.clone();
+        let working = shared.read(cx).view_path();
+        let opened = cx.global::<Session>().readers.inert_pdf(working, page);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let expected = cx.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        strings
+            .text("errors.workspace.pagesMissingDescription")
+            .replace("{fileName}", "Cut.pdf")
+    });
+    let notices =
+        |cx: &mut gpui::TestAppContext| handle.update(cx, |w, _, _| w.notice_texts()).unwrap();
+    assert_eq!(notices(cx), [expected]);
+    handle
+        .update(cx, |w, _, cx| w.dismiss_notice(0, cx))
+        .unwrap();
+
+    shared.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(notices(cx).is_empty(), "a dismissed notice stays away");
 }
 
 /// A first Save As can commit before the previous generated-tab checkpoint is rewritten.

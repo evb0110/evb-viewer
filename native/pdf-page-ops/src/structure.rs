@@ -5,13 +5,17 @@ use crate::{
     parse_complete_content_with_inline_images, ByteSource, NativeError, NativeErrorCode,
     PageTreeResolver, Reader, Result, SourcePdf, TargetedLoader,
 };
-use evb_pdf_reader::{pdf_source::RangeCacheSource, types::PdfObjectSource};
+use evb_pdf_reader::{
+    pdf_source::RangeCacheSource,
+    types::{PdfObjectSource, PAGE_TREE_DEPTH_LIMIT},
+};
 use flate2::{write::ZlibEncoder, Compression, Decompress, FlushDecompress, Status};
 use lopdf::{xref::XrefEntry, Dictionary, Document, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 
 mod pages;
+mod recovery;
 mod write;
 pub(crate) use write::write_packed_document;
 
@@ -70,6 +74,10 @@ pub struct Rotation {
 pub struct Report {
     pub page_count: u32,
     pub warnings: Vec<String>,
+    // A repair that may lack pages of the file it was made from: the file is
+    // cut off, or its page tree names more pages than it has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pages_missing: bool,
 }
 
 pub fn execute(operation: &Operation, inputs: &[&[u8]], output: &mut impl Write) -> Result<Report> {
@@ -234,6 +242,7 @@ fn page_count<S: ByteSource>(source: &S, len: u64) -> Result<Report> {
         Ok(page_count) => Ok(Report {
             page_count,
             warnings: Vec::new(),
+            pages_missing: false,
         }),
         Err(error) if is_terminal_native_error(error.as_ref()) || len > MAX_EAGER_BYTES => {
             Err(error)
@@ -245,6 +254,7 @@ fn page_count<S: ByteSource>(source: &S, len: u64) -> Result<Report> {
             Ok(Report {
                 page_count: u32::try_from(pages.len())?,
                 warnings,
+                pages_missing: false,
             })
         }
     }
@@ -280,6 +290,7 @@ fn check_and_inspect<S: ByteSource>(source: &S, len: u64, objects: &[String]) ->
             Ok(Report {
                 page_count: u32::try_from(pages.len())?,
                 warnings,
+                pages_missing: false,
             })
         }
         Err(error) => {
@@ -308,6 +319,7 @@ fn check_and_inspect<S: ByteSource>(source: &S, len: u64, objects: &[String]) ->
             Ok(Report {
                 page_count: u32::try_from(pages.len())?,
                 warnings,
+                pages_missing: false,
             })
         }
     }
@@ -471,6 +483,7 @@ fn assemble_sources<S: ByteSource>(
     Ok(Report {
         page_count,
         warnings,
+        pages_missing: false,
     })
 }
 
@@ -582,6 +595,7 @@ fn execute_classic_indexed<S: ByteSource>(
             Ok(Report {
                 page_count,
                 warnings: Vec::new(),
+                pages_missing: false,
             })
         }
         Err(error) => {
@@ -673,6 +687,7 @@ fn execute_rewrite_modern<S: ByteSource>(
             Ok(Report {
                 page_count,
                 warnings: Vec::new(),
+                pages_missing: false,
             })
         }
         Err(error) => {
@@ -708,7 +723,11 @@ fn execute_mutating<S: ByteSource>(
 
     let bytes = read_eager(&inputs[0].0, inputs[0].1)?;
     let mut warnings = Vec::new();
-    let (mut doc, pages) = load(&bytes, &mut warnings)?;
+    let mut pages_missing = false;
+    let (mut doc, pages) = match operation {
+        Operation::ConformanceRepair => load_for_repair(&bytes, &mut warnings, &mut pages_missing)?,
+        _ => load(&bytes, &mut warnings)?,
+    };
     let page_count = u32::try_from(pages.len())?;
     assert_plaintext_base(&doc, "Cannot rewrite an encrypted PDF")?;
     let reals = write::spellings(&bytes, &doc)?;
@@ -752,6 +771,7 @@ fn execute_mutating<S: ByteSource>(
     Ok(Report {
         page_count,
         warnings,
+        pages_missing,
     })
 }
 
@@ -814,64 +834,100 @@ fn missing_objects(doc: &Document) -> bool {
 }
 
 fn load(bytes: &[u8], warnings: &mut Vec<String>) -> Result<(Document, Vec<ObjectId>)> {
-    let loaded = load_pdf_bytes(bytes);
+    let doc = load_document(bytes, warnings, load_pdf_bytes)?;
+    let pages = page_ids(&doc)?;
+    Ok((doc, pages))
+}
+
+/// `load` for the copy that an unreadable document opens as: here, and only
+/// here, a damaged page tree is mended. `pages_missing`: pages of the document
+/// may not be among those that are left. A file whose own index and page tree
+/// agree has them all. One that was rebuilt or mended may lack some unless all
+/// of it is accounted for.
+fn load_for_repair(
+    bytes: &[u8],
+    warnings: &mut Vec<String>,
+    pages_missing: &mut bool,
+) -> Result<(Document, Vec<ObjectId>)> {
+    let mut found = Vec::new();
+    let (doc, pages) = match load(bytes, &mut found) {
+        Ok(loaded) => loaded,
+        Err(error) if is_page_tree_error(error.as_ref()) => {
+            found.clear();
+            let mut doc = load_document(bytes, &mut found, recovery::load_with_any_page_tree)?;
+            *pages_missing = recovery::mend_page_tree(&mut doc)?;
+            found.push("PDF page tree is damaged, kept the pages that are in the file".into());
+            let pages = page_ids(&doc)?;
+            (doc, pages)
+        }
+        Err(error) => return Err(error),
+    };
+    // Every step of a repair leaves a warning.
+    *pages_missing |= recovery::is_cut_off(bytes)
+        || (!found.is_empty() && !recovery::is_all_there(bytes, &doc, &pages));
+    warnings.append(&mut found);
+    Ok((doc, pages))
+}
+
+/// The code of `page_tree_damaged`, which no other refusal of a load has.
+fn is_page_tree_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    error
+        .downcast_ref::<NativeError>()
+        .is_some_and(|e| e.code == NativeErrorCode::InvalidRequest)
+}
+
+fn page_ids(doc: &Document) -> Result<Vec<ObjectId>> {
+    let tree = PageTreeResolver::validated(doc)?;
+    let pages = tree.validated_pages().ok_or("Missing page tree")?;
+    if pages.is_empty() {
+        return Err(no_pages_error());
+    }
+    Ok(pages.to_vec())
+}
+
+fn load_document(
+    bytes: &[u8],
+    warnings: &mut Vec<String>,
+    parse: fn(&[u8]) -> Result<Document>,
+) -> Result<Document> {
+    let loaded = parse(bytes);
     let damaged = match &loaded {
         Ok(doc) => !doc.is_encrypted() && doc.xref_recovery.is_none() && missing_objects(doc),
-        Err(error) => error
-            .downcast_ref::<NativeError>()
-            .is_some_and(|e| e.code == NativeErrorCode::CorruptXref),
+        // A wrong offset or section start can surface as any refusal: a missing
+        // page tree, a stream without an end, or too many objects.
+        Err(error) => !error.downcast_ref::<NativeError>().is_some_and(|e| {
+            matches!(
+                e.code,
+                NativeErrorCode::Encrypted | NativeErrorCode::NeedsPassword
+            )
+        }),
     };
-    let doc = if damaged {
-        // Hide only the unusable terminal pointer. The normal reader still
-        // applies structural, object and stream limits, then lopdf reconstructs
-        // from object headers and the newest trailer, including incremental data.
-        drop(loaded);
-        let mut copy = bytes.to_vec();
-        let marker = copy
-            .windows(9)
-            .rposition(|w| w == b"startxref")
-            .ok_or("Missing startxref")?;
-        copy[marker] = b'%';
-        // A linearized PDF also has a first-page trailer with a dummy
-        // startxref of zero. It cannot serve as a previous revision.
-        if copy[..marker.min(1024)]
-            .windows(11)
-            .any(|w| w == b"/Linearized")
-        {
-            if let Some(first) = copy[..marker].windows(9).position(|w| w == b"startxref") {
-                if copy[first + 9..]
-                    .trim_ascii_start()
-                    .strip_prefix(b"0")
-                    .is_some_and(|tail| tail.trim_ascii_start().starts_with(b"%%EOF"))
+    let doc = match loaded {
+        Ok(doc) if !damaged => doc,
+        Err(error) if !damaged => return Err(error),
+        loaded => {
+            // Keeps the refusal only: two parsed copies of a large file are too much.
+            let first = loaded.err();
+            match (parse(&recovery::without_index(bytes)), first) {
+                (Ok(doc), _) => doc,
+                // A rebuild that finds no document says less than the first refusal,
+                // and a damaged page tree is what the repair can still mend.
+                (Err(rebuild), Some(first))
+                    if !rebuild.is::<NativeError>() || is_page_tree_error(first.as_ref()) =>
                 {
-                    copy[first] = b'%';
+                    return Err(first)
                 }
+                (Err(rebuild), _) => return Err(rebuild),
             }
         }
-        load_pdf_bytes(&copy)?
-    } else {
-        loaded?
     };
     if doc.is_encrypted() || is_encrypted_trailer(&doc.trailer) {
         return Err(encrypted_error());
     }
     if damaged || doc.xref_recovery.is_some() {
-        if !bytes.windows(7).any(|w| w == b"trailer")
-            && !doc
-                .objects
-                .values()
-                .any(|o| o.type_name().ok() == Some(b"XRef"))
-        {
-            return Err("Cannot recover PDF without a trailer".into());
-        }
         warnings.push("PDF file is damaged, recovered cross-reference table".into());
     }
-    let tree = PageTreeResolver::validated(&doc)?;
-    let pages = tree.validated_pages().ok_or("Missing page tree")?;
-    if pages.is_empty() {
-        return Err(no_pages_error());
-    }
-    Ok((doc, pages.to_vec()))
+    Ok(doc)
 }
 
 fn check(doc: &Document, pages: &[ObjectId], warnings: &mut Vec<String>) -> Result<()> {

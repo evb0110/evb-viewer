@@ -63,6 +63,13 @@ impl Drop for Batch {
     }
 }
 
+/// The originals kept while every record under `store` was settled.
+fn settled(store: &Path) -> Vec<Kept> {
+    let recovered = recover([store]);
+    assert!(recovered.problems.is_empty(), "{:?}", recovered.problems);
+    recovered.kept
+}
+
 fn fail_second() {
     let mut seen = 0;
     testing::on("export-promote", move || {
@@ -357,7 +364,7 @@ fn a_failed_restore_keeps_the_old_bytes_until_the_next_owner_can_recover() {
     assert_eq!(pending, [b.path("one.png")]);
     assert_eq!(fs::read(&files[0].backup).unwrap(), b"old one.png");
     testing::clear();
-    assert!(recover(&b.store).unwrap().is_empty());
+    assert!(settled(&b.store).is_empty());
     assert!(
         files[0].backup.exists(),
         "a live owner's batch is untouched"
@@ -368,9 +375,108 @@ fn a_failed_restore_keeps_the_old_bytes_until_the_next_owner_can_recover() {
     File::create_new(abandoned.join(scratch::OWNER_FILE)).unwrap();
     fs::copy(journal.path().join(PLAN), abandoned.join(PLAN)).unwrap();
     drop(journal);
-    assert!(recover(&b.store).unwrap().is_empty());
+    assert!(settled(&b.store).is_empty());
     assert_eq!(fs::read(b.path("one.png")).unwrap(), b"old one.png");
     assert!(!files[0].backup.exists() && !abandoned.exists());
+}
+
+/// A batch whose owner died after it installed its first file.
+fn abandoned() -> (Batch, Vec<Entry>, PathBuf) {
+    let batch = Batch::new();
+    let (journal, files) = batch.prepare();
+    files[0].install().unwrap();
+    assert_eq!(fs::read(batch.path("one.png")).unwrap(), b"first");
+    let folder = journal.path().with_file_name("evb-job-abandoned");
+    fs::create_dir(&folder).unwrap();
+    File::create_new(folder.join(scratch::OWNER_FILE)).unwrap();
+    fs::copy(journal.path().join(PLAN), folder.join(PLAN)).unwrap();
+    (batch, files, folder)
+}
+
+/// An interrupted write under `root`, for the tests of start-up. Settling it gives `target` its
+/// old bytes and removes `record`.
+pub(crate) struct Interrupted {
+    pub root: PathBuf,
+    pub target: PathBuf,
+    pub record: PathBuf,
+    _batch: Batch,
+}
+
+impl Interrupted {
+    pub fn new() -> Self {
+        let (batch, files, record) = abandoned();
+        Self {
+            root: batch.store.clone(),
+            target: files[0].target.clone(),
+            record,
+            _batch: batch,
+        }
+    }
+
+    pub fn settled(&self) -> bool {
+        let old = fs::read(&self.target).unwrap() == b"old one.png";
+        assert_eq!(old, !self.record.exists());
+        old
+    }
+}
+
+/// A root whose records cannot be read.
+fn unreadable() -> Batch {
+    let batch = Batch::new();
+    fs::create_dir_all(&batch.store).unwrap();
+    fs::write(batch.store.join("export-recovery"), b"not a folder").unwrap();
+    batch
+}
+
+/// A log saved without the store records its write in the profile. The original comes back at the
+/// next start, whether the store opens then or not, and although the store's own records fail.
+#[test]
+fn a_record_outside_the_store_is_settled_whatever_the_store_does() {
+    for (store, problems) in [(None, 0), (Some(Batch::new()), 0), (Some(unreadable()), 1)] {
+        let (profile, files, folder) = abandoned();
+        let store = store.as_ref().map(|batch| batch.store.as_path());
+        let recovered = recover(store.into_iter().chain([profile.store.as_path()]));
+        assert_eq!(recovered.problems.len(), problems);
+        assert!(recovered.kept.is_empty());
+        assert_eq!(fs::read(profile.path("one.png")).unwrap(), b"old one.png");
+        assert!(!files[0].backup.exists() && !folder.exists());
+    }
+}
+
+/// The record of a kept original is gone after this start. So the reader is told where it is now,
+/// also when another root or another record under the same root fails.
+#[test]
+fn a_kept_original_is_told_beside_a_failure_elsewhere() {
+    let strings = crate::shell::catalog::Strings::default();
+    for failure in ["root before", "root after", "record"] {
+        let (batch, files, folder) = abandoned();
+        let replacement = batch.path("other");
+        fs::write(&replacement, b"third party").unwrap();
+        fs::rename(replacement, &files[0].target).unwrap();
+        let broken = unreadable();
+        let (good, bad) = (batch.store.as_path(), broken.store.as_path());
+        let recovered = match failure {
+            "root before" => recover([bad, good]),
+            "root after" => recover([good, bad]),
+            _ => {
+                let damaged = folder.with_file_name("evb-job-damaged");
+                fs::create_dir(&damaged).unwrap();
+                File::create_new(damaged.join(scratch::OWNER_FILE)).unwrap();
+                fs::write(damaged.join(PLAN), b"damaged").unwrap();
+                recover([good])
+            }
+        };
+        assert!(!folder.exists(), "{failure}");
+        let copy = batch.path("one (original).png");
+        assert_eq!(fs::read(&copy).unwrap(), b"old one.png");
+        let notices = recovered.notices(&strings);
+        assert_eq!(notices.len(), 2, "{failure}: {notices:?}");
+        assert!(notices[0].contains(&copy.display().to_string()));
+        assert_eq!(
+            notices[1],
+            strings.text("errors.export.restoredOnNextStart")
+        );
+    }
 }
 
 #[test]
@@ -398,13 +504,13 @@ fn recovery_undoes_only_uncommitted_batches_and_refuses_a_foreign_temp() {
         let mut bad = serde_json::to_value(&files).unwrap();
         bad[1]["temp"] = serde_json::json!(b.output);
         fs::write(abandoned.join(PLAN), serde_json::to_vec(&bad).unwrap()).unwrap();
-        assert!(recover(&b.store).is_err());
+        assert_eq!(recover([b.store.as_path()]).problems.len(), 1);
         assert_eq!(fs::read(b.path("one.png")).unwrap(), b"first");
         assert_eq!(fs::read(&b.output).unwrap(), b"firstsecond");
         fs::copy(journal.path().join(PLAN), abandoned.join(PLAN)).unwrap();
         drop(journal);
-        recover(&b.store).unwrap();
-        recover(&b.store).unwrap();
+        settled(&b.store);
+        settled(&b.store);
         assert_eq!(
             fs::read(b.path("one.png")).unwrap(),
             if committed { "first" } else { "old one.png" }.as_bytes()
@@ -488,7 +594,7 @@ fn interrupted_batch() {
         assert!(marker.exists(), "did not reach {at}");
         let installed = at == "export-committed";
         for _ in 0..2 {
-            assert!(recover(&b.store).unwrap().is_empty());
+            assert!(settled(&b.store).is_empty());
             assert_eq!(
                 fs::read(b.path("old.tif")).unwrap(),
                 if installed {
@@ -518,4 +624,22 @@ fn interrupted_batch() {
             );
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_share_without_a_full_sync_takes_an_export_and_a_disk_error_stops_it() {
+    let batch = Batch::new();
+    let first = batch.path("out-001.png");
+    fs::write(&first, b"old").unwrap();
+    testing::full_sync_answers(testing::EIO);
+    assert!(batch.publish(&|| Ok(())).is_err());
+    assert_eq!(fs::read(&first).unwrap(), b"old");
+    assert!(!batch.path("out-002.png").exists());
+    fs::remove_file(&first).unwrap();
+
+    testing::full_sync_answers(testing::ENOTSUP);
+    let written = batch.publish(&|| Ok(())).unwrap();
+    assert_eq!(fs::read(&written[0]).unwrap(), b"first");
+    assert_eq!(fs::read(&written[1]).unwrap(), b"second");
 }

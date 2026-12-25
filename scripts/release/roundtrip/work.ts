@@ -8,11 +8,14 @@ export const workScenarioSchema = v.picklist([
     'draft-shapes-crash',
     'draft-picture-crash',
     'draft-comment-crash',
+    'draft-comments-crash',
     'draft-highlight-crash',
     'draft-highlight-comment-crash',
     'draft-text-box-crash',
+    'draft-text-box-reopened-crash',
     'draft-metadata-crash',
     'draft-saved-crash',
+    'draft-raced-save-crash',
     'draft-saved-label-crash',
     'draft-saved-label-style-crash',
     'draft-page-change-crash',
@@ -31,10 +34,14 @@ interface IWorkAnnotation {
 interface IWork {
     /** Added on top of the saved ones. */
     readonly added: readonly IWorkAnnotation[];
-    /** The last added annotation still has its editor open when the app dies: its text is only typed. */
-    readonly editing?: true;
+    /** So many of the last added annotations still have their editor open when the app dies: their text is only typed. */
+    readonly editing?: number;
+    /** The text the first of those had when it was accepted, before its editor was opened again. */
+    readonly accepted?: string;
     /** What becomes of the saved notes, by their order in `SAVED`. Kept as they are when absent. */
     readonly saved?: readonly [string, null];
+    /** The released app read the file again after a Save that ended while the saved notes were being changed. */
+    readonly raced?: true;
     /**
      * The saved label got the accepted text, if there is one; then its editor was opened again for another text, size
      * and colour, and is still open when the app dies.
@@ -211,7 +218,19 @@ export const WORK = {
                 open: false,
             },
         ],
-        editing: true,
+        editing: 1,
+    },
+    'draft-comments-crash': {
+        added: [0.2, 0.4, 0.6].map((left, index) => ({
+            kind: 'note',
+            pageIndex: index,
+            author,
+            contents: `Typed in window ${index + 1}`,
+            position: { left, top: 0.5, width: 20 / 600, height: 0.025 },
+            color: '#ffd54f',
+            open: false,
+        })),
+        editing: 3,
     },
     'draft-highlight-crash': {
         added: [
@@ -225,7 +244,7 @@ export const WORK = {
             },
         ],
     },
-    'draft-highlight-comment-crash': { added: [highlight('Typed on a highlight')], editing: true },
+    'draft-highlight-comment-crash': { added: [highlight('Typed on a highlight')], editing: 1 },
     'draft-text-box-crash': {
         added: [
             {
@@ -249,7 +268,23 @@ export const WORK = {
                 color: '#111827',
             },
         ],
-        editing: true,
+        editing: 1,
+    },
+    'draft-text-box-reopened-crash': {
+        added: [
+            {
+                kind: 'text-box',
+                pageIndex: 1,
+                author,
+                text: 'Typed after it was opened again',
+                rect: { left: 0.2, top: 0.4, width: 0.4, height: 0.05 },
+                rotation: 0,
+                fontSize: 18,
+                color: '#111827',
+            },
+        ],
+        editing: 1,
+        accepted: 'Accepted first',
     },
     'draft-metadata-crash': {
         added: [],
@@ -284,6 +319,7 @@ export const WORK = {
         },
     },
     'draft-saved-crash': { added: [], saved: ['Changed after the last save', null] },
+    'draft-raced-save-crash': { added: [], saved: ['Changed during the save', null], raced: true },
     'draft-saved-label-crash': {
         added: [],
         label: { accepted: 'Accepted first', text: 'Then typed again', fontSize: 19, color: '#dc2626' },

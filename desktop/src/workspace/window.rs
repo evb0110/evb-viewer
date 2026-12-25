@@ -38,7 +38,10 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    store::kept_notices::{self, KeptOriginal},
+    store::{
+        installed::left_out,
+        kept_notices::{self, KeptOriginal},
+    },
     ui::{
         self, TooltipExt as _,
         chrome::{self, Frame},
@@ -329,6 +332,8 @@ pub(super) struct WindowNotice {
     pub persistent: bool,
     /// If set, dismissing this notice forgets this persisted kept-original notice (ED-24).
     pub kept_original: Option<KeptOriginal>,
+    /// A copy of unsaved changes. Its notice counts as told once dismissed.
+    pub copy: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -411,6 +416,8 @@ pub struct WorkspaceWindow {
     toasts: Entity<ui::ToastHost>,
     /// Last document destination checked for a persisted kept-original notice per tab (ED-24).
     checked_kept_notices: HashMap<String, PathBuf>,
+    /// The documents this window has said may lack pages, by key: a dismissed notice stays away.
+    noticed_missing_pages: BTreeSet<u64>,
     split_bounds: HashMap<String, (Orientation, Bounds<Pixels>, [Pixels; 2])>,
     /// Each tab as last painted: its menu opens under it from the keyboard.
     tab_bounds: HashMap<String, Bounds<Pixels>>,
@@ -724,6 +731,7 @@ impl WorkspaceWindow {
             chrome,
             toasts,
             checked_kept_notices: HashMap::new(),
+            noticed_missing_pages: BTreeSet::new(),
             split_bounds: HashMap::new(),
             tab_bounds: HashMap::new(),
             tab_focuses: HashMap::new(),
@@ -896,6 +904,7 @@ impl WorkspaceWindow {
             let id = id.clone();
             move |workspace, _, window, cx| {
                 workspace.check_kept_notice(&id, cx);
+                workspace.check_missing_pages(&id, cx);
                 workspace.sync_toasts(cx);
                 if workspace
                     .model
@@ -910,6 +919,7 @@ impl WorkspaceWindow {
         self.subscriptions.insert(id.clone(), vec![events, changes]);
         self.tabs.insert(id.clone(), viewer);
         self.check_kept_notice(&id, cx);
+        self.check_missing_pages(&id, cx);
         if !placed || self.model.pane_of(&id).is_none() {
             self.model.insert(id.clone(), pane.as_deref(), true);
         }
@@ -1006,7 +1016,14 @@ impl WorkspaceWindow {
                         v.release_cold(cx);
                     });
                 }
-                TabTemperature::Warm => {}
+                TabTemperature::Warm => {
+                    let area = (self.model.pane_of(&id))
+                        .and_then(|pane| self.tabs.get(pane.active.as_ref()?))
+                        .and_then(|shown| shown.read(cx).drawn_area());
+                    if let Some((bounds, scale)) = area {
+                        viewer.update(cx, |v, cx| v.draw_behind(bounds, scale, cx));
+                    }
+                }
             }
         }
     }
@@ -1700,6 +1717,7 @@ impl WorkspaceWindow {
                 detail,
                 persistent: false,
                 kept_original: None,
+                copy: None,
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
@@ -1722,6 +1740,7 @@ impl WorkspaceWindow {
                     detail: None,
                     persistent,
                     kept_original: None,
+                    copy: None,
                 };
                 self.push_window_notice_toast(&notice, cx);
                 self.notices.push(notice);
@@ -1762,11 +1781,44 @@ impl WorkspaceWindow {
                 detail: None,
                 persistent: true,
                 kept_original: Some(kept),
+                copy: None,
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
         }
         session::log(json!({"event": "kept-original-notice-shown"}), cx);
+        cx.notify();
+    }
+
+    /// Names a kept copy of unsaved changes. A later notice of the same copy replaces the shown one.
+    pub(super) fn add_copy_notice(
+        &mut self,
+        key: &'static str,
+        copy: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let text = left_out::notice(&cx.global::<Settings>().active.strings, key, &copy);
+        let shown = self
+            .notices
+            .iter()
+            .position(|notice| notice.copy.as_ref() == Some(&copy));
+        let notice = WindowNotice {
+            id: shown.map_or(self.next_notice_id, |index| self.notices[index].id),
+            text,
+            detail: None,
+            persistent: true,
+            kept_original: None,
+            copy: Some(copy),
+        };
+        self.push_window_notice_toast(&notice, cx);
+        match shown {
+            Some(index) => self.notices[index] = notice,
+            None => {
+                self.next_notice_id += 1;
+                self.notices.push(notice);
+            }
+        }
+        session::log(json!({"event": "unsaved-copy-notice-shown"}), cx);
         cx.notify();
     }
 
@@ -2052,6 +2104,22 @@ impl WorkspaceWindow {
         }
     }
 
+    /// Says once for each document that its repaired copy may lack pages, until dismissed.
+    fn check_missing_pages(&mut self, tab: &str, cx: &mut Context<Self>) {
+        let missing = self
+            .tabs
+            .get(tab)
+            .and_then(|viewer| viewer.read(cx).owner())
+            .map(|owner| owner.read(cx))
+            .filter(|document| document.pages_missing)
+            .map(|document| (document.key, document.name()));
+        if let Some((key, name)) = missing
+            && self.noticed_missing_pages.insert(key)
+        {
+            self.persistent_notice("errors.workspace.pagesMissingDescription", &name, cx);
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn dismiss_notice(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(id) = self.notices.get(index).map(|notice| notice.id) {
@@ -2065,6 +2133,11 @@ impl WorkspaceWindow {
     fn dismiss_notice_by_id(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(index) = self.notices.iter().position(|notice| notice.id == id) {
             let removed = self.notices.remove(index);
+            if let Some(copy) = &removed.copy
+                && let Err(error) = left_out::seen(copy)
+            {
+                stderr_line!("evb-viewer-next: a copy of unsaved changes is named again: {error}");
+            }
             if let Some(kept) = removed.kept_original
                 && let Some(profile) = session::profile(cx)
                 && let Err(error) = kept_notices::forget(&profile, &kept)
@@ -2468,7 +2541,11 @@ impl WorkspaceWindow {
                     self.remove_tab(tab, window, cx);
                 }
             }
-            TabEvent::FileOpened(path) => self.clear_open_failure(path, cx),
+            TabEvent::FileOpened(path) => {
+                self.clear_open_failure(path, cx);
+                // Once the tab in front shows its page, those kept warm behind it draw theirs.
+                self.reconcile_tab_lifecycle(cx);
+            }
             TabEvent::Workspace(action) => self.run(*action, window, cx),
             TabEvent::Chosen(index) => {
                 let surface = self.tabs.get(tab).map(Entity::entity_id);
