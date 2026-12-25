@@ -1,0 +1,19 @@
+desktop/src/workspace/session/tests/update_restart.rs
+  s_1f15482e47b125::t_fc49b21687c6f0 543-544,547,585-611
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "d984bd80067f255b0d45543b5e9fcc94a1bd3113",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
