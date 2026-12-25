@@ -387,6 +387,15 @@ impl PageOverride {
         self.manual_zones = ManualZones::default();
     }
 
+    /// Whether both turn the page alike and place the same things on it by coordinates.
+    pub fn same_geometry(&self, other: &Self) -> bool {
+        self.rotation_degrees == other.rotation_degrees
+            && self.manual_split == other.manual_split
+            && self.manual_skew_degrees == other.manual_skew_degrees
+            && self.manual_content_boxes == other.manual_content_boxes
+            && self.manual_zones == other.manual_zones
+    }
+
     fn detection_signature(&self) -> Value {
         json!({
             "layoutOverride": self.layout_override,
@@ -479,6 +488,17 @@ impl Options {
             .get(&page)
             .cloned()
             .unwrap_or_else(|| self.page_override_defaults.clone())
+    }
+
+    /// `PageOverride::same_geometry` on every page.
+    pub fn same_geometry(&self, other: &Self) -> bool {
+        self.page_override_defaults
+            .same_geometry(&other.page_override_defaults)
+            && self
+                .page_overrides
+                .keys()
+                .chain(other.page_overrides.keys())
+                .all(|page| self.page(*page).same_geometry(&other.page(*page)))
     }
 
     /// `setScanCleanupPageOverride`: a page equal to the inherited defaults keeps no entry, and its

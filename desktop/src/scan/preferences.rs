@@ -301,7 +301,8 @@ pub fn merge_edits(loaded: &Options, edited: &Options) -> Options {
 
 fn merge_page_override(loaded: &PageOverride, edited_page: &PageOverride) -> PageOverride {
     let mut target = loaded.clone();
-    if edited_page.rotation_degrees != 0 {
+    // Coordinates fit only the turn they were made at.
+    if !edited_page.same_geometry(&PageOverride::default()) {
         target.rotate_to(edited_page.rotation_degrees);
     }
     if edited_page.layout_override != PageLayout::Auto {
@@ -758,6 +759,29 @@ mod tests {
         assert!(!merged.crop);
         assert!(merged.page(2).excluded);
         assert_eq!(merged.page(3).output_mode_override, Some(OutputMode::Color));
+    }
+
+    #[test]
+    fn a_cut_never_joins_a_turn_it_was_not_made_at() {
+        let mut loaded = Options::default();
+        loaded.edit_page(1, |page| page.rotate_to(90));
+        loaded.edit_page(2, |page| page.rotate_to(90));
+        let mut edited = Options::default();
+        edited.edit_page(1, |page| {
+            page.manual_split = Some(Split {
+                x_normalized: 0.4,
+                rotation_degrees: 0,
+            });
+        });
+        edited.edit_page(2, |page| page.excluded = true);
+        let merged = merge_edits(&loaded, &edited);
+        assert_eq!(merged.page(1).rotation_degrees, 0);
+        assert!(merged.page(1).manual_split.is_some());
+        assert_eq!(merged.page(2).rotation_degrees, 90);
+        for page in [1, 2] {
+            let stored = json!(merged.page(page));
+            assert_eq!(stored_page(&stored), Some(merged.page(page)));
+        }
     }
 
     /// An older file with `documentOverrides` (schema 1 or 2) still loads its general
