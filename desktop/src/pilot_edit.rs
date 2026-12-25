@@ -3319,49 +3319,67 @@ fn keep_incomplete_original(
     Ok(())
 }
 
-/// Refuses a plain Save over a signed file, or one that may be signed (`shouldForceSaveAsForWorkingCopy`).
-/// `input` can have lost the page with the signature, so the file the first Save would replace must answer for
-/// itself. The opening did so for a damaged or encrypted one, by its copy.
+/// Refuses to replace a signed file, or one that may be signed (`shouldForceSaveAsForWorkingCopy`), by a plain
+/// Save or by a Save As to the document's own file. `input` can have lost the page with the signature, so the
+/// file the first Save would replace must answer for itself. The opening did so for a damaged or encrypted one,
+/// by its copy. Only a clear signature is remembered: the next Save asks again after an unclear answer.
 fn keep_signed_original(
     document: &mut DocumentDirectory,
     slot: &Slot,
     input: &Path,
+    save_as: Option<&Path>,
 ) -> Result<(), Error> {
+    use crate::{engine::UserReason, store::signed};
     let state = document.state();
     let Some(destination) = state.destination.map(PathBuf::from) else {
         return Ok(());
     };
+    if save_as.is_some_and(|target| !signed::is_same(target, &signed::capture(&destination))) {
+        return Ok(());
+    }
     let unsigned = slot.unsigned.load(Ordering::Relaxed);
     if unsigned == history_revision(document) {
         return Ok(());
     }
-    let mut signed = protected::signed(input);
+    let mut answer = protected::signed(input);
     // Without a baseline the store lets no plain Save write there.
-    if signed == Some(false) && unsigned == 0 && destination != input && state.baseline.is_some() {
-        // The store would refuse a file that is gone, but not one that is back by then.
+    if answer == Some(false) && unsigned == 0 && destination != input && state.baseline.is_some() {
         if matches!(store::witness::path_fact(&destination), Ok(None)) {
-            return Err(Error::new(
-                "conflict",
-                "The file is no longer there. Your edits are still open: use Save As.",
-            ));
+            // The store would refuse a file that is gone, but not one that is back by then. For a Save As
+            // it is approved as gone.
+            return if save_as.is_some() {
+                Ok(())
+            } else {
+                Err(Error::new(
+                    "conflict",
+                    "The file is no longer there. Your edits are still open: use Save As.",
+                ))
+            };
         }
-        signed = protected::signed(&destination);
+        answer = protected::signed(&destination);
     }
-    let (reason, message) = match signed {
+    let (reason, message) = match answer {
         Some(false) => return Ok(()),
-        Some(true) => (
-            crate::engine::UserReason::SignedOriginal,
-            "The file is signed. Choose a new file name to save a copy.",
-        ),
+        Some(true) => {
+            document
+                .protect_signed_original(&destination)
+                .map_err(store_error)?;
+            (
+                UserReason::SignedOriginal,
+                "The file is signed. Choose a new file name to save a copy.",
+            )
+        }
         None => (
-            crate::engine::UserReason::SignatureUnknown,
+            UserReason::SignatureUnknown,
             "The file may be signed. Choose a new file name to save a copy.",
         ),
     };
-    document
-        .protect_signed_original(&destination)
-        .map_err(store_error)?;
-    Err(Error::new("save-as", message).with_reason(reason))
+    let code = if save_as.is_some() {
+        "signed-original"
+    } else {
+        "save-as"
+    };
+    Err(Error::new(code, message).with_reason(reason))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3394,9 +3412,7 @@ fn publish(
     let state = document.state();
     let expected = state.current.as_ref().map(|current| current.id);
     let input = base.path.clone();
-    if save_as.is_none()
-        && let Err(error) = keep_signed_original(document, slot, &input)
-    {
+    if let Err(error) = keep_signed_original(document, slot, &input, save_as) {
         return (Outcome::Unwritten, Err(error), Vec::new());
     }
     // Before the bytes lose them.

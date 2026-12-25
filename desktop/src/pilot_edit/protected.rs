@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
+    time::Duration,
 };
 
 /// The engine's ceiling for a password, in UTF-8 bytes (`PDF_DECRYPT_PASSWORD_MAX_BYTES`).
@@ -84,24 +85,37 @@ impl Drop for Secret {
 
 #[cfg(test)]
 thread_local! {
-    /// For the unit tests, which have no engine to ask.
+    /// For the unit tests, which have no engine to ask: a file is signed when it names a `/ByteRange`.
     pub static NO_SIGNATURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether the PDF at `path` is signed; `None` where that cannot be told.
+/// Whether the PDF at `path` is signed; `None` where that cannot be told. Another program can hold a file for
+/// a moment, as a virus scanner does, so for about a second it is asked again: call it on a worker.
 pub(super) fn signed(path: &Path) -> Option<bool> {
-    crate::store::drill::point("signature-asked").ok()?;
+    for pause in [0, 150, 300, 500] {
+        std::thread::sleep(Duration::from_millis(pause));
+        match ask_signed(path) {
+            Ok(signed) => return signed,
+            // The file itself is the reason.
+            Err(error) if opens_prepared(&error.code) => return None,
+            Err(_) => {}
+        }
+    }
+    None
+}
+
+fn ask_signed(path: &Path) -> Result<Option<bool>, Error> {
+    crate::store::drill::point("signature-asked")?;
     #[cfg(test)]
     if NO_SIGNATURE.get() {
-        let bytes = std::fs::read(path).ok()?;
-        return Some(bytes.windows(10).any(|part| part == b"/ByteRange"));
+        let bytes = std::fs::read(path)?;
+        return Ok(Some(bytes.windows(10).any(|part| part == b"/ByteRange")));
     }
-    let scratch = Scratch::create().ok()?;
+    let scratch = Scratch::create()?;
     let job =
         json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 0}});
-    engine::run(&[path], &scratch, job)
-        .ok()
-        .and_then(|result| result.report["data"]["isSigned"].as_bool())
+    let result = engine::run(&[path], &scratch, job)?;
+    Ok(result.report["data"]["isSigned"].as_bool())
 }
 
 /// `isSourceSignedOrInconclusive`: a signature, or a probe that could not tell, protects the original.
@@ -387,7 +401,8 @@ mod secret_tests {
                 .join(crate::store::manifest::DOCUMENTS_DIR)
                 .join(&id)
                 .join(directory.state().current.unwrap().file);
-            let answer = super::super::keep_signed_original(directory, &edits.document, &input);
+            let answer =
+                super::super::keep_signed_original(directory, &edits.document, &input, None);
             // An unclear answer is never kept as "not signed".
             assert_eq!(directory.state().protected_original.is_some(), unclear);
             assert_eq!(answer.is_ok(), !unclear);
