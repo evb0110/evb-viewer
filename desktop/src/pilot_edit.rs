@@ -2861,7 +2861,7 @@ fn keep_pictures(input: &Path, pictures: &[SavedPicture]) -> Vec<(String, Arc<st
         )?;
         let size = pixels.size(0);
         let mut bytes = pixels.as_bytes(0).unwrap_or_default().to_vec();
-        for pixel in bytes.chunks_exact_mut(4) {
+        for pixel in bytes.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         let mut png = Vec::new();

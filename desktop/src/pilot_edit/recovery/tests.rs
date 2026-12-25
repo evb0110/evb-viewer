@@ -629,9 +629,13 @@ fn a_new_image_without_its_bytes_or_on_a_missing_page_is_refused() {
         })
     };
     assert!(image(raster.clone(), 0).is_ok());
-    // A stored image's reference alone cannot create a new annotation: its bytes are unresolved.
+    // A saved picture whose saved deletion was undone has only its reference. The engine finds that
+    // image in the file and refuses one with another length or digest.
     let stored = json!({"objectNumber": 12, "generationNumber": 0, "byteLength": 8, "sha256": "a".repeat(64)});
-    assert!(image(stored, 0).is_err());
+    assert!(image(stored.clone(), 0).is_ok());
+    let mut no_object = stored;
+    no_object["objectNumber"] = json!(0);
+    assert!(image(no_object, 0).is_err());
     let mut without_bytes = raster.clone();
     without_bytes.as_object_mut().unwrap().remove("dataBase64");
     assert!(image(without_bytes, 0).is_err());
