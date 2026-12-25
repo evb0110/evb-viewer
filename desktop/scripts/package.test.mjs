@@ -1192,21 +1192,22 @@ test(
         const program = path.join(folder, plan.executable);
         const marker = path.join(folder, 'resources/app.asar');
         mkdirSync(path.dirname(marker), { recursive: true });
-        copyFileSync('/bin/sleep', program);
+        // A coreutils program may be one for all of them, which ends under another name.
+        copyFileSync('/bin/sh', program);
         const run = (...args) => {
             const script = preinst({ ...plan, installRoot });
             const { status, stderr } = spawnSync('/bin/sh', ['-c', script, 'preinst', ...args], { encoding: 'utf8' });
             return [status, stderr];
         };
         const open = async (file) => {
-            const app = spawn(file, ['60']);
+            const app = spawn(file, ['-c', 'read line']);
             t.after(() => app.kill());
             await once(app, 'spawn');
             return app;
         };
 
         writeFileSync(marker, '');
-        await open('/bin/sleep');
+        await open('/bin/sh');
         assert.deepEqual(run('upgrade', '0.1.637'), [0, ''], 'closed');
         const app = await open(program);
         const [status, message] = run('upgrade', '0.1.637');
