@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{self, BufRead, BufReader, BufWriter, Seek, Write},
+    io::{self, BufRead, BufReader, BufWriter, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -504,9 +504,39 @@ struct Follow<'a> {
     finished: bool,
 }
 
+/// The page records a cancelled build left whole at the start of the records file. The next build reads
+/// on from here, so a new query does not read the document from its first page again.
+#[derive(Default)]
+struct Kept {
+    /// The last page of the records; 0 for none.
+    page: u32,
+    /// Bytes of the records file.
+    length: u64,
+    /// What the pages took of `MAX_TOTAL_TEXT_BYTES`.
+    text_bytes: usize,
+    /// The page count the engine reported, when it is less than the document's.
+    page_limit: Option<u32>,
+}
+
+impl Kept {
+    /// Every record written so far is whole, and `page` is the last.
+    fn commit(
+        &mut self,
+        page: u32,
+        text_bytes: usize,
+        file: &mut BufWriter<File>,
+    ) -> io::Result<()> {
+        file.flush()?;
+        self.length = file.stream_position()?;
+        (self.page, self.text_bytes) = (page, text_bytes);
+        Ok(())
+    }
+}
+
 impl Index {
     fn run(self, inbox: mpsc::Receiver<Work>) {
         let mut index = None;
+        let mut kept = Kept::default();
         for work in inbox {
             let worker = Worker {
                 index: &self,
@@ -539,9 +569,12 @@ impl Index {
                         results: Vec::new(),
                         finished: false,
                     });
-                match worker.build(&mut follow) {
+                match worker.build(&mut follow, &mut kept) {
                     Ok(path) => index = Some(path),
                     Err(error) => {
+                        if !worker.cancelled() {
+                            kept = Kept::default();
+                        }
                         if let Some(request) = &work.request
                             && !worker.cancelled()
                         {
@@ -726,19 +759,26 @@ impl Worker<'_> {
         });
     }
 
-    fn build(&self, follow: &mut Option<Follow>) -> Result<PathBuf, Error> {
+    fn build(&self, follow: &mut Option<Follow>, kept: &mut Kept) -> Result<PathBuf, Error> {
         let records = self.index.scratch.path().join("pages");
-        let raw_file = File::options()
-            // A cancelled build may have left a prefix in this index's private scratch.
+        let mut raw_file = File::options()
             .create(true)
-            .truncate(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(&records)?;
+        if raw_file.metadata()?.len() < kept.length {
+            *kept = Kept::default();
+        }
+        // A cancelled build can also have left records past those it committed.
+        raw_file.set_len(kept.length)?;
+        raw_file.seek(SeekFrom::End(0))?;
         let mut file = BufWriter::with_capacity(RECORD_WRITER_CAPACITY, raw_file);
+        // The pages read before are searched for the new query at once.
+        self.follow(follow, &records, &mut file)?;
         let page_count = match &self.index.source {
             Source::Pdf { path, pages } => {
-                self.read_pdf(path, *pages, &mut file, &records, follow)?;
+                self.read_pdf(path, *pages, &mut file, &records, follow, kept)?;
                 Some(*pages)
             }
             // Coverage counts the whole document, also when the index ends early.
@@ -746,7 +786,10 @@ impl Worker<'_> {
                 grant,
                 revision,
                 components,
-            } => Some(self.read_djvu(grant, revision, components, &mut file, &records, follow)?),
+            } => {
+                let source = (grant, revision.as_str(), &components[..]);
+                Some(self.read_djvu(source, &mut file, &records, follow, kept)?)
+            }
         };
         file.flush()?;
         drop(file);
@@ -819,12 +862,17 @@ impl Worker<'_> {
         file: &mut BufWriter<File>,
         records: &Path,
         follow: &mut Option<Follow>,
+        kept: &mut Kept,
     ) -> Result<(), Error> {
-        let mut total_bytes = 0usize;
+        let mut total_bytes = kept.text_bytes;
         let sidecar = std::sync::Mutex::new(None);
-        let mut effective_pages = pages;
-        let mut next = 1u32;
-        let mut batch_index = 0usize;
+        let mut effective_pages = kept.page_limit.unwrap_or(pages);
+        let mut next = kept.page + 1;
+        // The small first batch is for early matches, which the kept pages have given.
+        let mut batch_index = usize::from(kept.page > 0);
+        if kept.page > 0 {
+            self.progress(kept.page, pages);
+        }
         let max_wave = thread::available_parallelism()
             .map_or(1, usize::from)
             .clamp(1, 4);
@@ -861,6 +909,7 @@ impl Worker<'_> {
                 let (mut decoded, mut texts, reported_count) = res?;
                 if let Some(count) = reported_count {
                     effective_pages = effective_pages.min(count);
+                    kept.page_limit = Some(effective_pages);
                 }
                 let mut last_reported = 0u32;
                 let batch_last = *batch.last().unwrap();
@@ -885,6 +934,7 @@ impl Worker<'_> {
                         return Ok(());
                     }
                 }
+                kept.commit(batch_last, total_bytes, file)?;
             }
             self.follow(follow, records, file)?;
         }
@@ -978,20 +1028,19 @@ impl Worker<'_> {
     /// Electron's `djvuSearchDocument`: every page's zones, in order.
     fn read_djvu(
         &self,
-        grant: &Grant,
-        revision: &str,
-        components: &[(engine::ComponentGrant, String)],
+        (grant, revision, components): (&Grant, &str, &[(engine::ComponentGrant, String)]),
         file: &mut BufWriter<File>,
         records: &Path,
         follow: &mut Option<Follow>,
+        kept: &mut Kept,
     ) -> Result<u32, Error> {
         let (mut session, document) = djvu::reopen(grant, revision, components, DJVU_TIMEOUT)?;
         let total = document.page_count;
         let mut result = Ok(total);
-        let mut total_bytes = 0;
+        let mut total_bytes = kept.text_bytes;
         let mut follow_batch = 0usize;
-        let mut next_follow = FIRST_BATCH as u32;
-        for page in 1..=total {
+        let mut next_follow = kept.page.saturating_add(FIRST_BATCH as u32);
+        for page in kept.page + 1..=total {
             if self.cancelled() {
                 result = Err(Error::new("cancelled", "search cancelled"));
                 break;
@@ -1021,6 +1070,7 @@ impl Worker<'_> {
             if over {
                 break;
             }
+            kept.commit(page, total_bytes, file)?;
         }
         let _ = session.close();
         result
