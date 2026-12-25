@@ -1,0 +1,9 @@
+desktop/src/updates/tests/linux.rs
+  ai_agent 519-522
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "9a785596585806e66e77b4dd734419b46bd77563",
+  "prompts": {}
+}
