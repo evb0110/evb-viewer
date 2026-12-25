@@ -144,8 +144,8 @@ fn tokens(script: &str) -> Option<Vec<Token<'_>>> {
         if next.is_whitespace() {
         } else if rest.starts_with("//") {
             at = start + rest.find(['\n', '\r']).unwrap_or(rest.len());
-        } else if rest.starts_with("/*") {
-            at = start + 2 + rest[2..].find("*/")? + 2;
+        } else if let Some(comment) = rest.strip_prefix("/*") {
+            at = start + 2 + comment.find("*/")? + 2;
         } else if matches!(next, '"' | '\'') {
             let end = literal_end(rest, next)?;
             tokens.push(Token::Text(start + 1..start + end));
