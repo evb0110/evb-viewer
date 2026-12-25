@@ -1,0 +1,29 @@
+desktop/tests/pilot_edit/process.rs
+  s_eb308f48f68db5::t_d0755e96de1600 3-4,12-15,19-28,30-122,128,153,155,157,349,353,356,450,453-455,610,613-615,708,710,712
+desktop/src/scan/process_tests.rs
+  s_eb308f48f68db5::t_d0755e96de1600 354-359
+desktop/src/print.rs
+  s_eb308f48f68db5::t_d0755e96de1600 369-370,372-376,380-381,386-390
+native/pdf-page-ops/tests/compat_suite/ws09d_precision.rs
+  s_eb308f48f68db5::t_d0755e96de1600 160-164
+native/evb-native-support/src/batch.rs
+  s_eb308f48f68db5::t_d0755e96de1600 385
+desktop/src/pilot_edit/combine_process_tests.rs
+  s_eb308f48f68db5::t_d0755e96de1600 802-805,809-814,816,848,863,866
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "7076ef00d0d7b6ef35e7ac072b9114b29b382b9f",
+  "prompts": {},
+  "sessions": {
+    "s_eb308f48f68db5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b3850051-ad57-4612-bb2d-ed0d120bbf61",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
