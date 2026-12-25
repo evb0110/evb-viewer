@@ -112,6 +112,22 @@ fn paragraphs_past_a_faint_gutter_end_stay_in_their_column() {
 }
 
 #[test]
+fn a_last_row_past_the_gutter_end_stays_in_its_column() {
+    let order = ordered(
+        gutter(0.2, 0.5),
+        &[
+            ("left", [100., 200., 450., 500.], 9),
+            ("12.50", [100., 505., 450., 535.], 1),
+            ("right", [550., 200., 900., 500.], 9),
+            ("48.00", [550., 505., 900., 535.], 1),
+            ("Total", [100., 580., 450., 610.], 1),
+            ("60.50", [550., 580., 900., 610.], 1),
+        ],
+    );
+    assert_eq!(order, ["left", "12.50", "right", "48.00", "Total", "60.50"]);
+}
+
+#[test]
 fn an_address_above_the_columns_does_not_join_them() {
     let order = ordered(
         gutter(0.4, 0.8),

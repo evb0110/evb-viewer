@@ -280,8 +280,13 @@ impl<'a> Layout<'a> {
             let mut bottom = g.y_bottom as f64 * self.height;
             let mut apart: Vec<_> = main
                 .iter()
-                .filter(|(b, block)| side(*b).is_some() && block.lines.len() > 2)
-                .map(|(b, block)| (*b, 2. * median(block.lines.iter().map(height).collect())))
+                .filter(|(b, _)| side(*b).is_some())
+                .map(|(b, block)| {
+                    // A short block can be a form field: it must follow directly.
+                    let lines = if block.lines.len() > 2 { 2. } else { 0.5 };
+                    let line = median(block.lines.iter().map(height).collect());
+                    (*b, lines * line)
+                })
                 .collect();
             loop {
                 let before = apart.len();
