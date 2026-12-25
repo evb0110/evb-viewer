@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Freezes the persistence code of a released Electron app into one file, so the checks that hand documents
+// Freezes the persistence code and the unsaved-work model of a released Electron app into one file, so the checks that hand documents
 // between the old app and the native one keep running the code people have, without `electron/` in this checkout.
 //
 //   node desktop/scripts/old-reader/freeze.mjs v0.1.637
@@ -21,7 +21,7 @@ const commit = execFileSync('git', ['rev-parse', '--verify', `${ref}^{commit}`],
 // Inside the checkout, so the modules resolve the installed packages.
 const source = mkdtempSync(path.join(root, '.old-reader-'));
 try {
-    const archive = execFileSync('git', ['archive', commit, 'electron', 'packages', 'package.json', 'tsconfig.base.json'], {
+    const archive = execFileSync('git', ['archive', commit, 'app', 'electron', 'packages', 'package.json', 'tsconfig.base.json'], {
         cwd: root,
         maxBuffer: 1024 ** 3,
     });
@@ -37,6 +37,12 @@ try {
                 export { contentWitness } from '@document-store/contentWitness';
                 export { openDocument } from '@document-store/documentDirectory';
                 export { createNodeStorePort } from '@document-store/nodeStorePort';
+                export { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+                export {
+                    captureCanonicalAnnotationRecovery,
+                    restoreCanonicalAnnotationRecovery,
+                } from '@app/modules/pdf-viewer/annotations/domain/annotationRecovery';
+                export { decodeWorkspaceTabDrafts, readWorkspaceRecoveryMetadata } from '@contracts/workspaceCheckpoint';
             `,
             loader: 'ts',
             resolveDir: source,
