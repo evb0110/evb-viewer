@@ -89,6 +89,7 @@ pub mod testing {
         static HAS_NO_IDS: Cell<bool> = const { Cell::new(false) };
         static NAME_LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
         static LATER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+        static CLOCK_IS_SLOW: Cell<bool> = const { Cell::new(false) };
     }
 
     /// A volume that answers a swap with success, but renames the staged file over `target`.
@@ -170,10 +171,21 @@ pub mod testing {
         READ.replace(0)
     }
 
+    /// The volume's clock moves in steps of 10 ms, until `clear`.
+    pub fn slow_clock() {
+        CLOCK_IS_SLOW.set(true);
+    }
+
     /// The change time a file shows by this clock.
-    pub fn clock<T: Default>(told: T) -> T {
+    pub fn clock(told: i128) -> i128 {
+        // The system tells the time in units of 100 ns on Windows, of 1 ns elsewhere.
+        const STEP: i128 = if cfg!(windows) { 100_000 } else { 10_000_000 };
         if CLOCK_STANDS.get() {
-            T::default()
+            // No whole second: those stand for a slower clock.
+            1
+        } else if CLOCK_IS_SLOW.get() {
+            // No whole second here either.
+            told - told % STEP + 1
         } else {
             told
         }
@@ -184,6 +196,7 @@ pub mod testing {
         HAS_NO_IDS.set(false);
         NAME_LIMIT.set(usize::MAX);
         LATER.set(Duration::ZERO);
+        CLOCK_IS_SLOW.set(false);
         HOOKS.with(|hooks| hooks.borrow_mut().clear());
         SEEN.with(|seen| seen.borrow_mut().clear());
     }

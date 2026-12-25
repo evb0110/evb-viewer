@@ -291,7 +291,7 @@ pub fn one_pdf_reporting(
             let mut converted_lost = Vec::new();
             let (effective, _converted) = expand_indirect(sources, &stopped, &mut |files, job| {
                 let source = files[0].clone();
-                let scratch = Scratch::swept().map_err(Error::from)?;
+                let scratch = Scratch::create().map_err(Error::from)?;
                 let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
                 let result = engine::run_cancellable(&files, &scratch, job, &stopped, |_, _| {})
                     .map_err(ended)?;
@@ -300,7 +300,7 @@ pub fn one_pdf_reporting(
                 let output = result.output.ok_or_else(no_pdf)?;
                 Ok((output, scratch))
             })?;
-            let scratch = Scratch::swept().map_err(Error::from)?;
+            let scratch = Scratch::create().map_err(Error::from)?;
             let mut place = Counter::new(sources.len());
             let result = engine::run_reporting(
                 &effective.iter().map(PathBuf::as_path).collect::<Vec<_>>(),

@@ -312,7 +312,7 @@ impl DocumentDirectory {
         let created = (|| match init {
             Init::Destination(destination) | Init::Prepared(destination, _) => {
                 let destination = &fsio::resolve_destination(destination)?;
-                let look = witness::Look::at_path(destination)?.ok_or_else(|| {
+                let look = witness::Seen::at_path(destination)?.ok_or_else(|| {
                     StoreError::Invalid("the destination has no readable content".into())
                 })?;
                 let mut initial = Manifest {
@@ -947,7 +947,7 @@ impl DocumentDirectory {
         self.rebaseline_seen(fact, None)
     }
 
-    /// As `rebaseline`, with the `witness::Look::lasting` of the file whose bytes were compared.
+    /// As `rebaseline`, with the `witness::Seen::lasting` of the file whose bytes were compared.
     pub fn rebaseline_seen(
         &mut self,
         mut fact: String,
@@ -1082,7 +1082,7 @@ impl DocumentDirectory {
 
     /// As `judge_destination`, to show the document after a crash. Where the system tells that nothing has
     /// changed the file since it became the baseline, that settles it without a read; otherwise the file is
-    /// read once, and its `witness::Look::lasting` comes along for `rebaseline_seen`. Neither is enough to
+    /// read once, and its `witness::Seen::lasting` comes along for `rebaseline_seen`. Neither is enough to
     /// replace the file: a Save compares the bytes itself.
     pub fn judge_destination_to_show(
         &self,

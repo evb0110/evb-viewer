@@ -111,18 +111,62 @@ pub fn ensure_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Creates `dir` for this user alone, or takes the rights of others from the one there. Windows
+/// needs nothing: the folders we use this for are in the user's own profile.
+pub fn private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)?;
+    keep_private(dir);
+    Ok(())
+}
+
+/// Takes the rights of other users from our own file or folder at `path`. A link or something of
+/// another user stays as it is, and so does all on a disk without rights.
+pub fn keep_private(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let Ok(metadata) = fs::symlink_metadata(path) else {
+            return;
+        };
+        // SAFETY: geteuid takes no arguments.
+        let ours = metadata.uid() == unsafe { libc::geteuid() };
+        if ours && !metadata.is_symlink() && metadata.mode() & 0o077 != 0 {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(metadata.mode() & 0o700));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// New files opened with `options` are for this user alone.
+pub fn private_file(options: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
+    options
+}
+
 /// `writeAtomic`: replaces `target` with `bytes` all-or-nothing, durable when it returns.
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_with(target, bytes, &mut OpenOptions::new())
+}
+
+/// `write_atomic` of a file for this user alone.
+pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_with(target, bytes, private_file(&mut OpenOptions::new()))
+}
+
+fn replace_with(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::Result<()> {
     let parent = target.parent().ok_or_else(|| invalid("no parent"))?;
     ensure_dir(parent)?;
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", random_uuid()));
     let temp = parent.join(name);
     let written = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
+        let mut file = options.write(true).create_new(true).open(&temp)?;
         file.write_all(bytes)?;
         sync_file(&file)?;
         drop(file);

@@ -142,7 +142,7 @@ impl Original {
     }
 
     /// As `compare`, by a single read, which is enough to show a document but not to replace the file. One
-    /// of another length is not read. `lasting` takes the `witness::Look::lasting` of a file that is the same.
+    /// of another length is not read. `lasting` takes the `witness::Seen::lasting` of a file that is the same.
     fn compare_once(&self, path: &Path, lasting: &mut Option<String>) -> io::Result<bool> {
         let read = witness::read_once(path, |file, length| match self {
             Self::Copy(copy) => {
@@ -192,7 +192,7 @@ pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Res
 }
 
 /// As `judge`, to show the document after a crash: reads the file once. A Save judges it again. With the
-/// `witness::Look::lasting` of the file, where a read proved it to be `Same`.
+/// `witness::Seen::lasting` of the file, where a read proved it to be `Same`.
 pub fn judge_to_show(
     path: &Path,
     baseline: &str,
