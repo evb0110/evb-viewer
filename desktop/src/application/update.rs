@@ -1303,7 +1303,6 @@ fn project_panel_status(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Opens or closes `DialogPresentation::detail`.
 fn details_item(strings: &Strings) -> DialogActionItem {
     DialogActionItem {
@@ -1314,6 +1313,7 @@ fn details_item(strings: &Strings) -> DialogActionItem {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn project_dialog(
     state: &StateSummary,
     changing: bool,

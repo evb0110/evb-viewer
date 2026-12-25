@@ -212,7 +212,10 @@ fn prepare(
     let checked = if bytes.limit() == 0 {
         admit(site, deb, &tag, updater.target().arch.debian())
     } else {
-        Err(Blocked::from("the app sent more than the release holds"))
+        Err(Blocked::new(
+            Problem::Unverified,
+            "the app sent more than the release holds",
+        ))
     };
     if let Err(refused) = checked {
         drop(stage);

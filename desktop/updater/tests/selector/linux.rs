@@ -217,7 +217,7 @@ fn bytes_other_than_the_published_ones_never_reach_dpkg() {
     for bytes in [&changed[..], &longer] {
         let dpkg = Dpkg::new();
         let replies = serve_with(&release, &dpkg, &sent(TAG, bytes, COMMIT));
-        assert_eq!(refusal(&replies).0, Problem::Other);
+        assert_eq!(refusal(&replies).0, Problem::Unverified);
         assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (0, 0));
     }
 }
@@ -225,16 +225,16 @@ fn bytes_other_than_the_published_ones_never_reach_dpkg() {
 #[test]
 fn only_the_selected_release_is_accepted() {
     let release = Release::new(LINUX, TAG);
-    for wanted in [
-        "v0.1.631-nightly.20261220.1",
-        "v0.1.631-nightly.20261221.1",
-        "v0.1.632",
-        "../../etc/passwd",
-        "next-v0.1.631-nightly.20261220.2",
+    for (wanted, problem) in [
+        ("v0.1.631-nightly.20261220.1", Problem::Changed),
+        ("v0.1.631-nightly.20261221.1", Problem::Changed),
+        ("v0.1.632", Problem::Changed),
+        ("../../etc/passwd", Problem::Other),
+        ("next-v0.1.631-nightly.20261220.2", Problem::Other),
     ] {
         let dpkg = Dpkg::new();
         let replies = serve_with(&release, &dpkg, &sent(wanted, BYTES, COMMIT));
-        assert_eq!(refusal(&replies).0, Problem::Other, "{wanted}");
+        assert_eq!(refusal(&replies).0, problem, "{wanted}");
         assert_eq!(dpkg.installs.get(), 0);
     }
     landing(&release.server, NEXT, "next-v0.1.631-nightly.20261219.1");

@@ -1801,7 +1801,7 @@ fn a_newer_evb_viewer_that_does_not_run_is_not_replaced_by_an_older_one() {
     moving.computer.put("0.1.701", Start::Silent);
     assert!(matches!(
         moving.install(),
-        Event::InstallBlocked(Problem::Changed, _)
+        Event::InstallBlocked(Problem::DidNotStart, _)
     ));
     let installed = moving.computer.native().unwrap().version;
     assert_eq!(installed, Some(release("0.1.701")));
