@@ -67,6 +67,32 @@ function Assert-UserFiles($folder, $when) {
         Assert ((Get-Content -LiteralPath $file -Raw).Trim() -eq "$name of the user") "$when changed $file"
     }
 }
+# Every file of the version in a folder with its hash, without those of the user.
+function Get-Whole($folder) {
+    $files = @{}
+    Get-ChildItem -LiteralPath $folder -Recurse -File | ForEach-Object {
+        $name = $_.FullName.Substring($folder.Length + 1)
+        if ($name -notin $userFiles) { $files[$name] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
+    }
+    Assert ($files.Count -gt 10) "$folder holds no version"
+    $files
+}
+# After a cut this version is whole, in its place or in a folder set aside.
+function Assert-OneWhole($files, $folder, $when) {
+    $missing = @()
+    foreach ($place in @($folder) + @(Get-Leftovers $folder | Where-Object Name -Match '\.old-' | ForEach-Object FullName)) {
+        $lost = @($files.Keys | Where-Object {
+                $file = Join-Path $place $_
+                -not (Test-Path -LiteralPath $file) -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $files[$_]
+            })
+        if ($lost.Count -eq 0) {
+            Write-Host "whole ($($files.Count) files) in $(Split-Path $place -Leaf): $when"
+            return
+        }
+        $missing += "$(Split-Path $place -Leaf) lacks $($lost.Count), such as $($lost[0])"
+    }
+    throw "Failed: $when left no whole app: $($missing -join '; ')"
+}
 function Get-Leftovers($folder) {
     @(Get-ChildItem -LiteralPath (Split-Path $folder) -Directory |
         Where-Object { $_.Name -match ('^' + [regex]::Escape((Split-Path $folder -Leaf)) + '\.(new|old)-') })
@@ -186,6 +212,7 @@ function Reset-Old {
 
 # Kills a setup once a folder of this kind is there.
 function Stop-Setup($arguments, $folder, $kind) {
+    $whole = Get-Whole $folder
     $process = Start-Setup $Setup $arguments
     $parent, $filter = (Split-Path $folder), "$(Split-Path $folder -Leaf).$kind-*"
     $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -196,6 +223,7 @@ function Stop-Setup($arguments, $folder, $kind) {
     $process.Kill($true)
     $process.WaitForExit()
     Assert $seen "setup never made $filter"
+    Assert-OneWhole $whole $folder "a cut when $filter appeared"
 }
 
 # Holds a program as Windows does while it runs: it can be read, not deleted, and
@@ -417,6 +445,7 @@ switch ($Part) {
             if ($moment -ne 'entry') {
                 Reset-Old
             }
+            $whole = Get-Whole $app
             $process = Start-Setup $Setup '--updated /S /currentuser'
             $watch = [Diagnostics.Stopwatch]::StartNew()
             $seen = $false
@@ -431,9 +460,8 @@ switch ($Part) {
             $process.Kill($true)
             $process.WaitForExit()
 
+            Assert-OneWhole $whole $app "a kill at '$moment'"
             $aside = @(Get-Leftovers $app | Where-Object Name -Match '\.old-')
-            $complete = @($app) + @($aside.FullName) | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'EVB Viewer.exe')) }
-            Assert ($complete.Count -gt 0) "a kill at '$moment' left no app"
             foreach ($name in $userFiles) {
                 $kept = @($app) + @($aside.FullName) | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ $name)) }
                 Assert ($kept.Count -gt 0) "a kill at '$moment' lost $name"
@@ -461,6 +489,7 @@ switch ($Part) {
         # new one is held open, and somebody else takes the name at the moment it is free.
         Invoke-Setup $old "/S /currentuser /D=$app"
         Add-UserFiles $app
+        $whole = Get-Whole $app
         $process = Start-Setup $Setup '--updated /S /currentuser'
         $null = $process.Handle
         $held = $null
@@ -477,6 +506,7 @@ switch ($Part) {
         $held.Dispose()
         Assert ([NameTaker]::Taken) 'the name of the app was never free'
         Assert ($process.ExitCode -eq 32) "setup with a blocked folder ended with $($process.ExitCode)"
+        Assert-OneWhole $whole $app 'a setup with a blocked folder'
         Close-Notice 'A setup with a blocked folder' 'notice-blocked'
         $aside = Value "HKCU:\$record" Aside
         Assert ((Value "HKCU:\$record" Folder) -eq $app) 'setup forgot a replacement that has no complete app'
@@ -579,6 +609,7 @@ switch ($Part) {
         Invoke-Setup $old "/S /currentuser /D=$first"
         Add-UserFiles $first
         $names = Get-Names $first
+        $whole = Get-Whole $first
         $oldSize = Value "HKCU:\$uninstall" EstimatedSize
 
         # A scanner takes a file of the new version once that is registered, so the last
@@ -589,6 +620,7 @@ switch ($Part) {
         Assert ([Scanner]::Taken) 'no file of the version in the other folder was taken'
         $when = 'A damaged version in another folder'
         Assert (-not (Compare-Object $names (Get-Names $first))) "$when changed the old one"
+        Assert-OneWhole $whole $first $when
         Assert-UserFiles $first $when
         Assert ((Value $settings InstallLocation) -eq $first) "$when stayed registered"
         Assert ((Value "HKCU:\$uninstall" DisplayVersion) -eq $oldVersion) "$when left its number"
@@ -934,6 +966,7 @@ switch ($Part) {
         if (Test-Path -LiteralPath $app) { Remove-Item -LiteralPath $app -Recurse -Force }
         Invoke-Setup $old "/S /currentuser /D=$app"
         Add-UserFiles $app
+        $whole = Get-Whole $app
         $oldSize = Value "HKCU:\$uninstall" EstimatedSize
         Assert $oldSize 'the old version is registered without its size'
         function Assert-Old($when) {
@@ -941,6 +974,7 @@ switch ($Part) {
                 Assert (Test-Path -LiteralPath (Join-Path $app $name)) "$when has no $name of the old version"
             }
             Assert (-not (Test-Path -LiteralPath (Join-Path $app 'evb-engine.exe'))) "$when kept the new version"
+            Assert-OneWhole $whole $app $when
             Assert-UserFiles $app $when
             Assert ((Value "HKCU:\$uninstall" DisplayVersion) -eq $oldVersion) "$when is not registered as $oldVersion"
             Assert ((Value "HKCU:\$uninstall" DisplayName) -eq "EVB Viewer $oldVersion") "$when is not named as $oldVersion"
@@ -985,6 +1019,7 @@ switch ($Part) {
         [Scanner]::End()
         Assert ([Scanner]::Taken -and [Scanner]::Held) 'the damaged version was not held'
         Close-Notice 'A setup whose damaged version was held' 'notice-one-user'
+        Assert-OneWhole $whole $app 'a setup whose damaged version was held'
         $aside = Value "HKCU:\$record" Aside
         Assert (Test-Path -LiteralPath (Join-Path $app 'EVB Viewer.exe')) 'the held version is gone'
         Assert (Test-Path -LiteralPath (Join-Path $aside 'EVB Viewer.exe')) 'the complete old version is gone'
