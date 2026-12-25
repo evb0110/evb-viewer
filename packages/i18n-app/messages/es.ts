@@ -2768,6 +2768,7 @@ export default {
         scopeRange: 'Rango de páginas',
         rangePlaceholder: 'p. ej. 3-12',
         scopeSelected: 'Páginas seleccionadas ({count})',
+        scopeSelectedPage: 'Página seleccionada ({page})',
         apply: 'Aplicar recorte',
         removeCrop: 'Quitar recorte',
     },

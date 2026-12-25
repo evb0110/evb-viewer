@@ -597,49 +597,57 @@ impl Viewer {
             self.restyle_label("color", json!(color), cx);
             return;
         }
+        if self.editor.tool.is_none() && self.editor.selected().is_some() {
+            self.recolor_selection(color, cx);
+            return;
+        }
         if self.editor.busy() {
             return;
         }
-        if self.editor.tool.is_none() && self.editor.selected().is_some() {
-            let Some((_, mut edits)) = self.edit_snapshot() else {
-                return;
-            };
-            match edits.change_selection(
-                self.editor
-                    .selected
-                    .iter()
-                    .map(|id| (id.as_str(), AnnotationEdit::Color(color))),
-            ) {
-                Ok(true) => {
-                    self.commit_edits(edits, cx);
-                    self.record(json!({"event":"annotation-recolored","color":color}));
+        match self.editor.tool {
+            Some(tool) => {
+                let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
+                match tool {
+                    Tool::Note => styles.note_color = color.into(),
+                    Tool::Highlight => styles.highlight_color = Some(color.into()),
+                    Tool::Underline => styles.underline_color = Some(color.into()),
+                    Tool::StrikeOut => styles.strikethrough_color = Some(color.into()),
+                    Tool::Squiggly => styles.squiggly_color = Some(color.into()),
+                    Tool::Text => styles.text_color = color.into(),
+                    Tool::Draw => styles.ink_color = Some(color.into()),
+                    Tool::Shape(_) => styles.shape_color = Some(color.into()),
                 }
-                Ok(false) => {}
-                Err(error) => self
-                    .editor
-                    .feedback_error("errors.annotation.update", &error),
+                Settings::set_annotation_styles(styles, cx);
             }
-        } else {
-            match self.editor.tool {
-                Some(tool) => {
-                    let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
-                    match tool {
-                        Tool::Note => styles.note_color = color.into(),
-                        Tool::Highlight => styles.highlight_color = Some(color.into()),
-                        Tool::Underline => styles.underline_color = Some(color.into()),
-                        Tool::StrikeOut => styles.strikethrough_color = Some(color.into()),
-                        Tool::Squiggly => styles.squiggly_color = Some(color.into()),
-                        Tool::Text => styles.text_color = color.into(),
-                        Tool::Draw => styles.ink_color = Some(color.into()),
-                        Tool::Shape(_) => styles.shape_color = Some(color.into()),
-                    }
-                    Settings::set_annotation_styles(styles, cx);
-                }
-                None => Settings::set_preference(
-                    PreferenceEdit::DefaultAnnotationColor(color.into()),
-                    cx,
-                ),
+            None => {
+                Settings::set_preference(PreferenceEdit::DefaultAnnotationColor(color.into()), cx)
             }
+        }
+        cx.notify();
+    }
+
+    /// Recolour the selected annotations, whichever tool is armed.
+    pub(super) fn recolor_selection(&mut self, color: &str, cx: &mut Context<Self>) {
+        if self.editor.busy() {
+            return;
+        }
+        let Some((_, mut edits)) = self.edit_snapshot() else {
+            return;
+        };
+        match edits.change_selection(
+            self.editor
+                .selected
+                .iter()
+                .map(|id| (id.as_str(), AnnotationEdit::Color(color))),
+        ) {
+            Ok(true) => {
+                self.commit_edits(edits, cx);
+                self.record(json!({"event":"annotation-recolored","color":color}));
+            }
+            Ok(false) => {}
+            Err(error) => self
+                .editor
+                .feedback_error("errors.annotation.update", &error),
         }
         cx.notify();
     }

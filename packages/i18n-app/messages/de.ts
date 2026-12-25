@@ -2821,6 +2821,7 @@ export default {
         scopeRange: 'Seitenbereich',
         rangePlaceholder: 'z. B. 3-12',
         scopeSelected: 'Ausgewählte Seiten ({count})',
+        scopeSelectedPage: 'Ausgewählte Seite ({page})',
         apply: 'Zuschnitt anwenden',
         removeCrop: 'Zuschnitt entfernen',
     },

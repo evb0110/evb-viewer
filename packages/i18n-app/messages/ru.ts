@@ -2836,6 +2836,7 @@ export default {
         scopeRange: 'Диапазон страниц',
         rangePlaceholder: 'например, 3-12',
         scopeSelected: 'Выбранные страницы ({count})',
+        scopeSelectedPage: 'Выбранная страница ({page})',
         apply: 'Обрезать',
         removeCrop: 'Убрать обрезку',
     },

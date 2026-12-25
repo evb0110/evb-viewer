@@ -2067,6 +2067,19 @@ mod tests {
                         }).expect("page command is present").item.disabled
                     });
                     assert_eq!(disabled, expected, "{selected} selected pages");
+                    let crop_pages = groups
+                        .iter()
+                        .flat_map(|group| &group.tools)
+                        .find_map(|tool| match &tool.item.value {
+                            Choice::Command {
+                                action: Action::Reader(Command::Crop),
+                                pages: Some(targets),
+                                ..
+                            } => Some(targets.pages.clone()),
+                            _ => None,
+                        })
+                        .expect("Crop is present");
+                    assert_eq!(crop_pages, (0..selected as u32).collect::<Vec<_>>());
                 }
             });
         });

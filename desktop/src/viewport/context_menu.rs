@@ -570,7 +570,12 @@ impl Viewer {
         {
             self.select_menu_target(id);
         }
-        self.pick_color(color, cx);
+        // The menu is about the annotations: an armed tool keeps its own colour.
+        if self.editor.composing() {
+            self.pick_color(color, cx);
+        } else {
+            self.recolor_selection(color, cx);
+        }
         let now = match self.editor.sticky_draft() {
             Some(draft) if draft.id() == id => annotation_color(draft.annotation()),
             _ => shared_color(self.selected_annotations()),

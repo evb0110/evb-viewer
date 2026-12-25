@@ -1671,6 +1671,46 @@ fn a_right_click_on_one_of_several_selected_annotations_is_about_all_of_them(
 }
 
 #[gpui::test]
+fn a_menu_colour_is_for_the_annotation_while_a_tool_is_armed(cx: &mut gpui::TestAppContext) {
+    use crate::{shell::settings::Settings, viewport::context_menu::CanvasChoice};
+    let (dir, view, cx) = editable_tab("menu-colour-armed", cx);
+    let [p, _] = group(&view, cx);
+    view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Highlight, cx));
+    cx.simulate_mouse_down(p, gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(p, gpui::MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let tool_color = |cx: &gpui::App| {
+                let settings = &cx.global::<Settings>().active;
+                (
+                    settings.annotation_styles.highlight_color.clone(),
+                    settings.default_annotation_color.clone(),
+                )
+            };
+            let before = tool_color(cx);
+            let generation = viewer.shown_generation();
+            viewer.run_canvas_choice(
+                CanvasChoice::SetAnnotationColor {
+                    id: ID.into(),
+                    color: "#22c55e",
+                    generation,
+                },
+                window,
+                cx,
+            );
+            assert!(tool_color(cx) == before, "the tool keeps its colour");
+            assert!(viewer.editor.tool == Some(Tool::Highlight));
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            assert_eq!(edits.get(ID).unwrap().fields["strokeColor"], "#22c55e");
+            assert_eq!(edits.get("pin").unwrap().fields["color"], "#00aa00");
+            assert!(edits.undo() && !edits.dirty());
+        })
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn click_jitter_selects_without_a_move_or_an_undo_step(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("carry-jitter", cx);
     let p = saved_square(&view, cx);

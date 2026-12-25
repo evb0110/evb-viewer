@@ -2802,6 +2802,7 @@ export default {
         scopeRange: 'Plage de pages',
         rangePlaceholder: 'ex. 3-12',
         scopeSelected: 'Pages sélectionnées ({count})',
+        scopeSelectedPage: 'Page sélectionnée ({page})',
         apply: 'Appliquer le recadrage',
         removeCrop: 'Supprimer le recadrage',
     },

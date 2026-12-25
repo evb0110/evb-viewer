@@ -2730,6 +2730,7 @@ export default {
         scopeRange: 'Page range',
         rangePlaceholder: 'e.g. 3-12',
         scopeSelected: 'Selected pages ({count})',
+        scopeSelectedPage: 'Selected page ({page})',
         apply: 'Apply Crop',
         removeCrop: 'Remove Crop',
     },

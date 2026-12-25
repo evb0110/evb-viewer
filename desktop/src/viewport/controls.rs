@@ -1997,6 +1997,12 @@ impl Viewer {
         pages: Targets,
         cx: &App,
     ) -> ui::MenuItem<Choice> {
+        // With no page selected a crop is for the page it is drawn on, not for the current page.
+        let pages = if action == Action::Reader(Command::Crop) {
+            self.selected_page_targets()
+        } else {
+            pages
+        };
         let item = ui::MenuItem::new(
             Choice::Command {
                 action,
@@ -2539,7 +2545,7 @@ impl Viewer {
             }
             Reader(OptimizePdfForInteraction) => self.optimize_open(window, cx),
             Reader(Crop) => {
-                let targets = pages.unwrap_or_else(|| self.page_targets());
+                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 let dialog = crop::CropDialog::new(targets, self.page, self.pages());
                 self.show_panel(Panel::Crop(dialog), window, cx);
             }

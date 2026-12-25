@@ -2782,6 +2782,7 @@ export default {
         scopeRange: 'Intervallo di pagine',
         rangePlaceholder: 'es. 3-12',
         scopeSelected: 'Pagine selezionate ({count})',
+        scopeSelectedPage: 'Pagina selezionata ({page})',
         apply: 'Applica ritaglio',
         removeCrop: 'Rimuovi ritaglio',
     },

@@ -2784,6 +2784,7 @@ export default {
         scopeRange: 'Paginabereik',
         rangePlaceholder: 'bijv. 3-12',
         scopeSelected: "Geselecteerde pagina's ({count})",
+        scopeSelectedPage: 'Geselecteerde pagina ({page})',
         apply: 'Bijsnijden toepassen',
         removeCrop: 'Bijsnijden verwijderen',
     },
