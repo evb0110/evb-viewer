@@ -1323,21 +1323,22 @@ fn a_picture_save_cannot_write_is_refused_or_written_anew_when_it_is_placed() {
         "a PNG with changed bytes was placed"
     );
 
-    // Every pixel is there, only the mark of the end is not.
-    let rewritten = placed(&whole[..whole.len() - 12]).unwrap();
-    assert!(rewritten.ends_with(b"IEND\xAE\x42\x60\x82"));
-    let pixels = |png: &[u8]| image::load_from_memory(png).unwrap().to_rgba8();
-    assert_eq!(pixels(&rewritten), pixels(&whole));
+    assert!(
+        placed(&whole[..whole.len() - 12]).is_err(),
+        "a PNG without the mark of its end was placed"
+    );
 
     // Save writes grey and RGB JPEGs only. Print work often has CMYK ones.
     let cmyk =
         super::prepare_image(include_bytes!("../../tests/fixtures/images/cmyk.jpg")).unwrap();
     assert_eq!(cmyk.raster["mimeType"], "image/png");
-    let [r, g, b, _] = pixels(
+    let [r, g, b, _] = image::load_from_memory(
         &base64::engine::general_purpose::STANDARD
             .decode(cmyk.raster["dataBase64"].as_str().unwrap())
             .unwrap(),
     )
+    .unwrap()
+    .to_rgba8()
     .get_pixel(8, 4)
     .0;
     assert!(r > 180 && g < 80 && b < 80, "red became {r} {g} {b}");

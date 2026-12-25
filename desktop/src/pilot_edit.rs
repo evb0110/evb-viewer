@@ -3541,7 +3541,7 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
         return Err(too_large());
     }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    // The others become a PNG of what can be read of them.
+    // The others become a PNG, or are damaged.
     if let Some(mime) = direct_mime.filter(|mime| save_writes(bytes, *mime == "image/jpeg")) {
         match orientation {
             Orientation::NoTransforms => {
