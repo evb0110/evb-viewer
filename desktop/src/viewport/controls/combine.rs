@@ -10,6 +10,7 @@
 use super::{Viewer, settings_page::StartRailSection, status_bar::format_bytes};
 use crate::shell::status::{Message as _, Voice};
 use crate::{
+    application::update,
     engine::Error,
     jobs::{self, Stop},
     pilot_edit::{
@@ -605,6 +606,10 @@ impl Viewer {
     }
 
     fn combine_run(&mut self, cx: &mut Context<Self>) {
+        // A restart for an update would stop this run and lose the list.
+        if !update::accepting(cx) {
+            return;
+        }
         if let Some(page) = self.controls.combine_page.as_mut() {
             if page.is_running() {
                 return;
@@ -1851,6 +1856,32 @@ mod tests {
             });
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Without a store a run ends at once with a notice, so the notice tells that it started.
+    #[gpui::test]
+    fn combine_waits_while_an_update_restarts_the_app(cx: &mut gpui::TestAppContext) {
+        use crate::updates::StateSummary;
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            let version = String::from("0.1.638");
+            let held = StateSummary::Held {
+                version: version.clone(),
+            };
+            update::test_support::install_mock(held, cx);
+            viewer.open_combine_page(window, cx);
+            viewer.combine_add_paths(vec!["one.pdf".into()], cx);
+            let page = |viewer: &Viewer| {
+                let page = viewer.controls.combine_page.as_ref().unwrap();
+                (page.is_running(), page.notice.is_some(), page.files.len())
+            };
+
+            viewer.combine_run(cx);
+            assert_eq!(page(viewer), (false, false, 1));
+
+            update::test_support::set_state(StateSummary::Ready { version }, cx);
+            viewer.combine_run(cx);
+            assert_eq!(page(viewer), (false, true, 1));
+        });
     }
 
     #[gpui::test]
