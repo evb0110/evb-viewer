@@ -43,9 +43,13 @@ if (process.argv[2] === '--witness-goldens') {
 }
 
 if (process.argv[2] === '--restore') {
-    // What the old app offers when it starts on a profile: the tabs of its own workspace recovery.
-    process.env.EVB_OLD_READER_USER_DATA = process.argv[3];
-    const { checkpoints } = await import('./old-reader/generated/app.mjs');
+    // What the old app offers when it starts on a store: the tabs of its own workspace recovery.
+    // Its own folders stay beside the copy, never where an installed app keeps its state.
+    const root = process.argv[3];
+    process.env.EVB_OLD_READER_USER_DATA = path.dirname(root);
+    process.env.EVB_APP_STATE_DIR = path.dirname(root);
+    const { checkpoints, store } = await import('./old-reader/generated/app.mjs');
+    await store.setDocumentStoreRootForTests(root);
     const claimed = await checkpoints.claimWorkspaceCheckpoint(1);
     process.stdout.write(`\nRESTORED ${JSON.stringify(claimed?.tabs ?? [])}\n`);
     process.exit(0);
@@ -61,8 +65,8 @@ mkdirSync(process.env.EVB_OLD_READER_USER_DATA, { recursive: true });
 const { createDesktopPublication, createNodeStorePort, openDocument } = await import('./old-reader/generated/app.mjs');
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
-const restoredTabs = (userData) => {
-    const output = execFileSync(process.execPath, [...process.execArgv, process.argv[1], '--restore', userData], { encoding: 'utf8' });
+const restoredTabs = (root) => {
+    const output = execFileSync(process.execPath, [...process.execArgv, process.argv[1], '--restore', root], { encoding: 'utf8' });
     return JSON.parse(output.match(/^RESTORED (.*)$/mu)[1]);
 };
 const cases = JSON.parse(readFileSync(path.join(dir, 'expect.json'), 'utf8'));
@@ -73,7 +77,7 @@ for (const expected of cases) {
     const fail = (what) => failures.push(`${expected.case}: ${what}`);
     const root = expected.storeRoot;
     if (expected.protectedOriginal) {
-        const tabs = restoredTabs(path.dirname(root));
+        const tabs = restoredTabs(root);
         if (tabs.length !== 1 || !tabs[0].isDirty || tabs[0].requiresSaveAsOnFirstSave !== true) {
             fail('the old app offers a plain Save over the protected original');
         }
