@@ -177,4 +177,25 @@ mod tests {
             assert!(from_slice::<Value>(broken).is_err());
         }
     }
+
+    /// Only the raw text tells half a character from a real U+FFFD.
+    #[test]
+    fn a_path_with_half_a_character_is_no_file() {
+        let stored = br#"{"fileName":"a \ud83d","sourceRef":"/a \ud83d","list":[
+            {"originalPath":"/a \ud83e"},{"originalPath":"/a \ufffd"}]}"#;
+        let read: Value = from_slice(stored).unwrap();
+        assert_eq!(read["fileName"], "a \u{fffd}");
+        let paths = [
+            &read["sourceRef"],
+            &read["list"][0]["originalPath"],
+            &read["list"][1]["originalPath"],
+        ]
+        .map(|path| path.as_str().unwrap());
+        assert_eq!(paths[2], "/a \u{fffd}");
+        assert_ne!(paths[0], paths[1]);
+        for half in &paths[..2] {
+            let error = std::fs::metadata(half).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{half:?}");
+        }
+    }
 }

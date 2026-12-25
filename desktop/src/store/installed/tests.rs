@@ -691,6 +691,58 @@ fn unresolved_references_and_unknown_drafts_are_never_consumed() {
     assert_eq!(fs::read(&witness).unwrap(), b"owner bytes");
 }
 
+/// Settling would remove the staging file and rename what lies hidden beside it.
+#[test]
+fn an_interrupted_save_to_a_name_with_half_a_character_touches_nothing_beside_it() {
+    let copy = Copy::new();
+    let dir = copy.document("book");
+    let files = copy.base.join("files");
+    fs::create_dir(&files).unwrap();
+    let neighbour = files.join("half \u{fffd}.pdf");
+    let temp = files.join(".0123456789abcdef.tmp");
+    let displaced = crate::store::publication::displaced_path(&neighbour);
+    for path in [&neighbour, &temp, &displaced] {
+        fs::write(path, path.to_str().unwrap()).unwrap();
+    }
+    let original = dir.join("manifest.json");
+    let sound = fs::read(&original).unwrap();
+    let publish = manifest::PendingPublish {
+        destination: neighbour.to_string_lossy().into_owned(),
+        temp: Some(temp.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    // Of a Save, of a Save As, and of one that an earlier start could not settle.
+    for (own, late) in [(true, false), (false, false), (false, true)] {
+        let mut manifest = manifest::decode_bytes(&sound).unwrap();
+        if own {
+            manifest.destination = Some(publish.destination.clone());
+        }
+        if late {
+            manifest.unsettled = Some(vec![publish.clone()]);
+        } else {
+            manifest.pending_publish = Some(publish.clone());
+        }
+        let text = String::from_utf8(manifest::encode_bytes(&manifest)).unwrap();
+        fs::write(&original, text.replace('\u{fffd}', r"\ud83d")).unwrap();
+        assert!(copy.start().unwrap().0.is_empty(), "{own} {late}");
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let document = DocumentDirectory::open(&store, "book").unwrap();
+        for path in [&neighbour, &temp, &displaced] {
+            let bytes = fs::read(path).ok();
+            assert_eq!(bytes.as_deref(), Some(path.to_str().unwrap().as_bytes()));
+        }
+        assert_eq!(document.state().destination.is_none(), own);
+        assert!(document.state().dirty);
+        document.remove().unwrap();
+        copy.document("book");
+    }
+    assert_eq!(fsio::list(&files).unwrap().len(), 3);
+}
+
 #[test]
 fn a_damaged_signed_record_is_kept_and_its_document_stays_protected() {
     let copy = Copy::new();

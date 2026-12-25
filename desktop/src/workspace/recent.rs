@@ -1651,4 +1651,37 @@ pub(super) mod tests {
         );
         fs::remove_dir_all(dir).unwrap();
     }
+
+    /// Windows allows half of a surrogate pair in a file name. Such an entry is not the file that has U+FFFD there.
+    #[test]
+    fn half_a_character_in_a_path_does_not_name_its_neighbour() {
+        let dir = crate::store::testing::scratch("recent-half-path");
+        let neighbour = dir.join("half \u{fffd}.pdf");
+        fs::write(&neighbour, b"bytes").unwrap();
+        stable_list(&dir, &serde_json::json!({}));
+        let text = fs::read_to_string(dir.join(FILE)).unwrap();
+        let text = text.replace("second.pdf", r"half \ud83d.pdf");
+        fs::write(dir.join(FILE), text).unwrap();
+        let half = |recent: &Recent| {
+            let mut entries = recent.entries().iter();
+            entries
+                .find(|e| e.file_name == "half \u{fffd}.pdf")
+                .cloned()
+        };
+        let mut recent = Recent::load(Some(&dir), true).unwrap();
+        let stored = half(&recent).unwrap();
+        // It is not listed as gone, which "Remove unavailable" takes off the list.
+        let found = availability(Path::new(&stored.original_path));
+        assert_eq!(found, Availability::Unreachable);
+        assert!(!stored.location(recent.entries()).contains('\0'));
+
+        assert!(recent.opened(&neighbour).unwrap());
+        assert_eq!(recent.entries().len(), 4);
+        assert!(recent.entries()[0].reading_view.is_none());
+        assert!(recent.remove(&neighbour).unwrap());
+        let recent = Recent::load(Some(&dir), true).unwrap();
+        assert_eq!(half(&recent), Some(stored));
+        assert_eq!(recent.entries().len(), 3);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -9,6 +9,7 @@ use gpui::AppContext;
 mod ahead;
 mod pictures;
 mod scan_results;
+mod unknown_place;
 
 pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
     crate::field::install(cx);
@@ -1689,6 +1690,60 @@ fn failed_session_claim_surfaces_session_restore_notice(cx: &mut gpui::TestAppCo
         notices.contains(&expected),
         "expected session restore notice in {notices:?}"
     );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A damaged list of kept originals is set aside at the start, or by a Save during the session. The reader
+/// learns its place once.
+#[gpui::test]
+fn a_damaged_list_of_kept_originals_is_named_once(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("kept-notices-told");
+    let store = Store::open(&root.join("document-store")).unwrap();
+    let list = crate::store::kept_notices::path(&root);
+    std::fs::write(&list, b"{ damaged").unwrap();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        install(
+            Some(root.clone()),
+            Some(store.clone()),
+            Recent::load(Some(&root), false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let aside = || {
+        let names = crate::store::fsio::list(&root).unwrap();
+        let names = names.into_iter().filter(|name| name.ends_with(".corrupt"));
+        names.map(|name| root.join(name)).collect::<Vec<_>>()
+    };
+    let first = aside();
+    assert_eq!(first.len(), 1, "{first:?}");
+    let shown = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+    let place = first[0].to_str().unwrap();
+    let named = shown.iter().filter(|text| text.contains(place));
+    assert_eq!(named.count(), 1, "{shown:?}");
+    assert!(left_out::untold(store.root()).is_empty());
+
+    std::fs::write(&list, b"[]").unwrap();
+    let kept = KeptOriginal::new(
+        &root.join("book.pdf"),
+        root.join("book (original).pdf"),
+        KeptCause::FailedSave,
+    );
+    crate::store::kept_notices::remember(&root, &kept).unwrap();
+    let second = aside().into_iter().find(|path| !first.contains(path));
+    let untold = left_out::untold(store.root());
+    let strings = crate::shell::catalog::Strings::new(0);
+    let notices = untold.notices(store.root(), &strings);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(second.unwrap().to_str().unwrap()));
+    untold.told(store.root()).unwrap();
+    assert!(left_out::untold(store.root()).is_empty());
     std::fs::remove_dir_all(root).unwrap();
 }
 

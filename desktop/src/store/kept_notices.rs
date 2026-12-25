@@ -362,4 +362,30 @@ mod tests {
         assert_eq!(find(&dir, &original), [notice]);
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn half_a_character_in_a_path_does_not_name_its_neighbour() {
+        let dir = crate::store::testing::scratch("kept-notices-half");
+        let write = |name: &str| {
+            fs::write(dir.join(name), b"%PDF-1.4\n").unwrap();
+            dir.join(name)
+        };
+        let neighbour = write("half \u{fffd}.pdf");
+        let kept = write("half \u{fffd} (original).pdf");
+        let whole = write("whole.pdf");
+        let of = |pdf: &Path| KeptOriginal::new(pdf, kept.clone(), KeptCause::OtherProgram);
+        remember(&dir, &of(&neighbour)).unwrap();
+        remember(&dir, &of(&whole)).unwrap();
+        let text = fs::read_to_string(path(&dir)).unwrap();
+        fs::write(path(&dir), text.replace('\u{fffd}', r"\ud83d")).unwrap();
+        assert_eq!(find(&dir, &neighbour), []);
+        assert_eq!(find(&dir, &whole), []);
+        // What it says stays beside a new notice.
+        let copy = write("whole (original).pdf");
+        let new = KeptOriginal::new(&whole, copy, KeptCause::FailedSave);
+        remember(&dir, &new).unwrap();
+        assert_eq!(find(&dir, &whole), [new]);
+        assert_eq!(read_map(&path(&dir)).unwrap().len(), 3);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
