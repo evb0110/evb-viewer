@@ -3057,7 +3057,7 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
         )
         .unwrap(),
         Paged::Done {
-            source_text_not_preserved: false,
+            text_lost: Vec::new(),
         }
     );
     let pages = boxes(&doc);
