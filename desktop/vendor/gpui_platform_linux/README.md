@@ -13,8 +13,16 @@ Its `picker` gives `prompt_for_paths` a title and the file types to list.
 including its visual selection test in a new test module for 0.3.0.
 On X11 without a compositing manager, prefer an opaque visual so Mesa
 23.2 lavapipe can present the window. Keep the transparent visual when the
-screen has a compositing manager. This does not address the composited case
-in [GPUI #192](https://github.com/zed-industries/gpui/issues/192).
+screen has a compositing manager.
+
+**Software drawing under a compositor (EVB Viewer).** `src/linux/x11/window.rs`
+takes the opaque visual under a compositing manager too when the chosen adapter
+is a CPU one: Mesa's lavapipe before 24.0 presents nothing into an ARGB window,
+so the whole window showed the desktop behind it
+([GPUI #192](https://github.com/zed-industries/gpui/issues/192)). Such a window
+gets the window manager's own frame, as without a compositor. The adapter is
+known once the first window has a renderer; if it is a CPU one, that window is
+made again before it is shown.
 
 **XI2 tablet input (EVB Viewer, ED-05).** `src/linux/x11/client.rs` retains
 non-scrolling tablet devices. The XI2 source id distinguishes stylus, eraser
