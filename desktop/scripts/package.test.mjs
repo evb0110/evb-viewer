@@ -241,7 +241,11 @@ test('EVB Viewer opens the file types of the Electron app under the same names',
         extensions,
     );
     assert.match(setup, /\$\{if\} \$R0 < 17134/u);
-    assert.doesNotMatch(setup, /WriteRegStr .*CombineToPdf/u);
+    // The Explorer command keeps the Electron setup's key, so an update replaces it.
+    const electron = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
+    const key = setup.match(/^!define EVB_COMBINE_KEY "(.+)"$/mu)[1];
+    assert.ok(electron.includes(`WriteRegStr HKCU "${key}" ""`));
+    assert.match(setup, /\{EVB_COMBINE_KEY\}\\command" "" '"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}" --combine "%1"'/u);
 });
 
 test('a signed EVB Viewer comes only from the protected stable workflow', () => {
