@@ -1498,6 +1498,58 @@ fn appends_free_text_note_as_text_annotation_for_legacy_callers() {
 }
 
 #[test]
+fn a_note_is_saved_on_a_page_of_fewer_units_than_its_icon() {
+    let (mut document, page_id) = create_test_document();
+    let page = document.get_dictionary_mut(page_id).unwrap();
+    // A plan of 11 by 17 inches in a program that measures in inches.
+    page.set("MediaBox", vec![0.into(), 0.into(), 11.into(), 17.into()]);
+    page.set("UserUnit", 72);
+    let input_path = temp_pdf_path("append-inch-note-input");
+    let output_path = temp_pdf_path("append-inch-note-output");
+    let _files = RemovePdfFilesOnDrop([input_path.clone(), output_path.clone()]);
+    let mut original_bytes = Vec::new();
+    document.save_to(&mut original_bytes).unwrap();
+    write(&input_path, &original_bytes).unwrap();
+    write(&output_path, &original_bytes).unwrap();
+
+    append_native_mutations(
+        &input_path,
+        &output_path,
+        &NativeMutationsFile {
+            notes: vec![TextNote {
+                recovery_data: None,
+                page_index: 0,
+                stable_key: "inch-note".to_string(),
+                text: "door is too narrow".to_string(),
+                marker_rect: MarkerRect {
+                    left: 0.5,
+                    top: 0.5,
+                    width: 0.025,
+                    height: 0.016,
+                },
+                author: None,
+                color: None,
+                created_at: None,
+                open: false,
+            }],
+            ..NativeMutationsFile::default()
+        },
+        "D:20260831120000Z",
+    )
+    .unwrap();
+
+    let loaded = Document::load(&output_path).unwrap();
+    let note = get_page_annots(&loaded, page_id)
+        .unwrap()
+        .iter()
+        .filter_map(|object| loaded.get_dictionary(object.as_reference().ok()?).ok())
+        .find(|dict| annotation_subtype(dict) == "text")
+        .unwrap();
+    let rect = parse_rect(note.get(b"Rect").unwrap()).unwrap();
+    assert_eq!((rect.x1, rect.y1, rect.x2, rect.y2), (0.0, 0.0, 11.0, 17.0));
+}
+
+#[test]
 fn canonical_notes_input_also_writes_a_text_annotation() {
     let (mut document, page_id) = create_test_document();
     let input_path = temp_pdf_path("append-canonical-text-note-input");

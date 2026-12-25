@@ -110,15 +110,12 @@ pub(crate) fn text_note_pdf_rect(
             TEXT_NOTE_ICON_SIZE_PT / page_view.height(),
         ),
     };
-    if !width.is_finite()
-        || !height.is_finite()
-        || width <= 0.0
-        || height <= 0.0
-        || width > 1.0
-        || height > 1.0
-    {
-        return Err("Text note icon does not fit within the PDF page dimensions".into());
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Err("The PDF page has no room for a text note".into());
     }
+    // A page can have fewer than 20 units: a small one, or a plan whose
+    // UserUnit makes one unit an inch. There the page is the icon's side.
+    let (width, height) = (width.min(1.0), height.min(1.0));
 
     // Expand around the marker's centre, keeping the icon inside the page.
     let anchor = MarkerRect {
@@ -136,6 +133,10 @@ fn text_note_pdf_rect_from_existing(
     page_view: PdfRect,
     page_rotation: i64,
 ) -> Result<PdfRect> {
+    // A legacy marker becomes a note only where the whole icon has room.
+    if page_view.width().min(page_view.height()) < TEXT_NOTE_ICON_SIZE_PT {
+        return Err("Text note icon does not fit within the PDF page dimensions".into());
+    }
     let existing_rect = parse_rect(document.resolved(dict.get(b"Rect")?)?)?;
     let marker_rect = pdf_rect_to_marker_rect(existing_rect, page_view, page_rotation)?;
     text_note_pdf_rect(marker_rect, page_view, page_rotation)
