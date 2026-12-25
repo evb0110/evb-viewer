@@ -1487,6 +1487,9 @@ jobs:
         working-directory: desktop
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
+      - name: Set up the fixture codec for the scan pages
+        uses: ./.github/actions/setup-fixture-codec
+
       - name: Run the tests against the engine
         shell: bash
         run: |
