@@ -474,9 +474,11 @@ impl Viewer {
         }
         let started = shared.update(cx, |document, cx| {
             document.ocr.settings = settings;
-            document
-                .start_ocr(pages, cx)
-                .inspect(|run| document.ocr.awaited = Arc::downgrade(run))
+            document.start_ocr(pages, cx).map(|run| {
+                let request = Arc::new(run);
+                document.ocr.awaited = Arc::downgrade(&request);
+                request
+            })
         });
         let run = match started {
             Ok(run) => run,
