@@ -151,11 +151,76 @@ const STRIP: usize = 64;
 /// would take 35 to 104 MB.
 pub(super) const QUEUE: usize = 24 << 20;
 
-/// A part of the page with something on it, in its pixels.
+/// One direction of a page: its pixels, and the device pixels they are scaled to. A part is cut out
+/// along the coarser of the two grids. So it is scaled as within the whole page, and a line of one
+/// pixel never shrinks to nothing.
+struct Axis {
+    pixels: usize,
+    start: i32,
+    device: usize,
+}
+
+impl Axis {
+    fn new(pixels: u32, origin: f64, size: f64) -> Self {
+        let start = origin.round() as i32;
+        let end = (origin + size).round() as i32;
+        Self {
+            pixels: pixels as usize,
+            start,
+            device: (end - start).max(1) as usize,
+        }
+    }
+
+    fn shrinks(&self) -> bool {
+        self.device < self.pixels
+    }
+
+    /// The parts between these device edges, or between these pixels where the page is not shrunk.
+    fn part(&self, coarse: Range<usize>) -> (Range<usize>, Range<i32>) {
+        let map = |at: usize, from: usize, to: usize| (at * to + from / 2) / from;
+        let (pixels, device) = if self.shrinks() {
+            let pixel = |at| map(at, self.device, self.pixels);
+            (pixel(coarse.start)..pixel(coarse.end), coarse)
+        } else {
+            let device = |at| map(at, self.pixels, self.device);
+            (coarse.clone(), device(coarse.start)..device(coarse.end))
+        };
+        let on_paper = |at: usize| self.start + at as i32;
+        (pixels, on_paper(device.start)..on_paper(device.end))
+    }
+
+    /// The smallest part that holds `ink`.
+    fn around(&self, ink: Range<usize>) -> (Range<usize>, Range<i32>) {
+        if self.shrinks() {
+            let first = ink.start * self.device / self.pixels;
+            self.part(first..(ink.end * self.device).div_ceil(self.pixels))
+        } else {
+            self.part(ink)
+        }
+    }
+
+    /// The whole length in parts of about `STRIP` pixels, each at the end of the one before.
+    fn strips(&self) -> impl Iterator<Item = (Range<usize>, Range<i32>)> + '_ {
+        let (length, step) = if self.shrinks() {
+            (self.device, (STRIP * self.device / self.pixels).max(1))
+        } else {
+            (self.pixels, STRIP)
+        };
+        (0..length)
+            .step_by(step)
+            .map(move |start| self.part(start..(start + step).min(length)))
+    }
+}
+
+/// A part of the page with something on it.
 #[derive(Debug, PartialEq)]
 pub(super) struct Area {
+    /// Its pixels in the page.
     pub(super) rows: Range<usize>,
     pub(super) columns: Range<usize>,
+    /// Its device pixels in the printable area.
+    pub(super) down: Range<i32>,
+    pub(super) across: Range<i32>,
     /// Without colour, so it is sent as grey even where the page has colour elsewhere.
     pub(super) grey: bool,
 }
@@ -174,12 +239,15 @@ impl Bitmap {
 
     /// The strips with something on them, without their white sides. The paper is white already, so
     /// the rest stays out of the print queue.
-    pub(super) fn areas(&self) -> Vec<Area> {
+    pub(super) fn areas(&self, place: &Place) -> Vec<Area> {
         let depth = self.depth();
         let line = self.width as usize * depth;
         let stride = line.next_multiple_of(4);
+        let width = Axis::new(self.width, place.origin.0, place.size.0);
+        let height = Axis::new(self.height, place.origin.1, place.size.1);
         let mut areas = Vec::new();
-        for (index, strip) in self.rows.chunks(stride * STRIP).enumerate() {
+        for (rows, down) in height.strips() {
+            let strip = &self.rows[rows.start * stride..rows.end * stride];
             let (mut left, mut right) = (line, 0);
             for row in strip.chunks_exact(stride).map(|row| &row[..line]) {
                 if let Some(first) = row.iter().position(|&level| level != 255) {
@@ -189,8 +257,7 @@ impl Bitmap {
                 }
             }
             if left < right {
-                let first = index * STRIP;
-                let columns = left / depth..right.div_ceil(depth);
+                let (columns, across) = width.around(left / depth..right.div_ceil(depth));
                 let bytes = columns.start * depth..columns.end * depth;
                 let grey = self.grey
                     || strip.chunks_exact(stride).all(|row| {
@@ -200,8 +267,10 @@ impl Bitmap {
                             .all(|[blue, green, red]| blue == green && green == red)
                     });
                 areas.push(Area {
-                    rows: first..first + strip.len() / stride,
+                    rows,
                     columns,
+                    down,
+                    across,
                     grey,
                 });
             }
@@ -227,20 +296,6 @@ impl Bitmap {
             }
         }
         bytes
-    }
-
-    /// The device columns and rows an area covers, as a part of the place of the whole page. Areas
-    /// meet on the same device row, so no gap shows between them.
-    pub(super) fn on_paper(&self, area: &Area, place: &Place) -> (Range<i32>, Range<i32>) {
-        let at = |origin: f64, size: f64, pixel: usize, pixels: u32| {
-            (origin + size * pixel as f64 / f64::from(pixels)).round() as i32
-        };
-        let column = |pixel| at(place.origin.0, place.size.0, pixel, self.width);
-        let row = |pixel| at(place.origin.1, place.size.1, pixel, self.height);
-        (
-            column(area.columns.start)..column(area.columns.end),
-            row(area.rows.start)..row(area.rows.end),
-        )
     }
 
     /// What the areas take in the print queue.
@@ -431,27 +486,41 @@ mod tests {
         assert_eq!(page.rows, [7, 7, 7, 0, 30, 20, 10, 0]);
     }
 
+    /// Where a page goes that is printed pixel by pixel.
+    fn unscaled(page: &Bitmap) -> Place {
+        Place {
+            turned: false,
+            origin: (0., 0.),
+            size: (page.width.into(), page.height.into()),
+        }
+    }
+
     #[test]
     fn white_paper_stays_out_of_the_print_queue() {
         let strip = STRIP as u32;
         let mut page = image::RgbImage::from_pixel(9, strip * 3 + 7, image::Rgb([255; 3]));
-        assert!(bitmap(&encoded(&page), false).unwrap().areas().is_empty());
+        let white = bitmap(&encoded(&page), false).unwrap();
+        assert!(white.areas(&unscaled(&white)).is_empty());
         page.put_pixel(4, strip, image::Rgb([0; 3]));
         page.put_pixel(6, strip + 1, image::Rgb([5; 3]));
         page.put_pixel(0, strip * 3 + 6, image::Rgb([9, 0, 0]));
         let page = bitmap(&encoded(&page), false).unwrap();
-        let areas = page.areas();
+        let areas = page.areas(&unscaled(&page));
         assert_eq!(
             areas,
             [
                 Area {
                     rows: STRIP..STRIP * 2,
                     columns: 4..7,
+                    down: STRIP as i32..STRIP as i32 * 2,
+                    across: 4..7,
                     grey: true,
                 },
                 Area {
                     rows: STRIP * 3..STRIP * 3 + 7,
                     columns: 0..1,
+                    down: STRIP as i32 * 3..STRIP as i32 * 3 + 7,
+                    across: 0..1,
                     grey: false,
                 },
             ]
@@ -492,17 +561,7 @@ mod tests {
                     grey: true,
                     rows,
                 };
-                let areas = page.areas();
-                let whole = Area {
-                    rows: 0..down as usize,
-                    columns: 0..across as usize,
-                    grey: true,
-                };
-                let (sheet_x, sheet_y) = page.on_paper(&whole, &place);
-                assert_eq!(sheet_x.start, place.origin.0.round() as i32);
-                assert_eq!(sheet_x.end, (place.origin.0 + place.size.0).round() as i32);
-                assert_eq!(sheet_y.start, place.origin.1.round() as i32);
-                assert_eq!(sheet_y.end, (place.origin.1 + place.size.1).round() as i32);
+                let areas = page.areas(&place);
                 let scale = place.size.0 / (upright.0 / 72.);
                 let near = |found: i32, origin: f64, inches: f64| {
                     let wanted = origin + inches * scale;
@@ -513,28 +572,130 @@ mod tests {
                 };
                 let first = &areas[0];
                 for area in &areas {
-                    let (x, _) = page.on_paper(area, &place);
-                    near(x.start, place.origin.0, mark[0].0);
-                    near(x.end, place.origin.0, mark[0].1);
+                    near(area.across.start, place.origin.0, mark[0].0);
+                    near(area.across.end, place.origin.0, mark[0].1);
                 }
                 for pair in areas.windows(2) {
-                    let end = page.on_paper(&pair[0], &place).1.end;
-                    assert_eq!(end, page.on_paper(&pair[1], &place).1.start, "no gap");
+                    assert_eq!(pair[0].rows.end, pair[1].rows.start);
+                    assert_eq!(pair[0].down.end, pair[1].down.start, "no gap");
                 }
                 // The first row with ink in the first strip.
                 let line = first.columns.len().next_multiple_of(4);
                 let bytes = page.cut(first);
                 let ink = bytes.chunks(line).position(|row| row[0] == 0).unwrap();
-                let ink = Area {
-                    rows: first.rows.start + ink..first.rows.end,
-                    columns: first.columns.clone(),
+                let ink = ink * first.down.len() / first.rows.len();
+                near(first.down.start + ink as i32, place.origin.1, mark[1].0);
+            }
+        }
+    }
+
+    /// The device pixels of `size` as the printer shows them: each the mean of the pixels it covers.
+    fn printed(page: &Bitmap, areas: &[Area], size: (usize, usize)) -> Vec<f64> {
+        let mut paper = vec![255.; size.0 * size.1];
+        // How much of pixel `from` the device pixel `to` covers, of `pixels` scaled to `device`.
+        let covers = |from: usize, pixels: usize, to: usize, device: usize| {
+            let scale = pixels as f64 / device as f64;
+            let end = ((to + 1) as f64 * scale).min((from + 1) as f64);
+            (end - (to as f64 * scale).max(from as f64)).max(0.) / scale
+        };
+        for area in areas {
+            let bytes = page.cut(area);
+            let (rows, columns) = (area.rows.len(), area.columns.len());
+            let (down, across) = (area.down.len(), area.across.len());
+            for y in 0..down {
+                for x in 0..across {
+                    let mut level = 0.;
+                    for row in y * rows / down..((y + 1) * rows).div_ceil(down) {
+                        let high = covers(row, rows, y, down);
+                        if high > 0. {
+                            for column in x * columns / across..((x + 1) * columns).div_ceil(across)
+                            {
+                                let wide = covers(column, columns, x, across);
+                                level +=
+                                    high * wide * f64::from(bytes[row * area.stride() + column]);
+                            }
+                        }
+                    }
+                    let at = (area.down.start as usize + y) * size.0;
+                    paper[at + area.across.start as usize + x] = level;
+                }
+            }
+        }
+        paper
+    }
+
+    /// A rule of one pixel, upright and lying, at each place a rounding can meet it, on pages printed
+    /// smaller, as large and larger than their pixels: it is on the paper, where the whole page has it.
+    #[test]
+    fn a_rule_of_one_pixel_is_printed_as_in_the_whole_page() {
+        let (width, height) = (100_usize, 2 * STRIP + 2);
+        for (across, down) in [
+            (width / 2, height / 2),
+            (width / 2 + 1, height / 2 + 1),
+            (width / 3, height / 3),
+            (width * 7 / 10, height * 7 / 10),
+            (width, height),
+            (width * 3 / 2, height * 3 / 2),
+            (width * 2, height * 2),
+        ] {
+            let paper = (across + 3, down + 2);
+            let place = Place {
+                turned: false,
+                origin: (2.4, 1.4),
+                size: (across as f64, down as f64),
+            };
+            let stride = width.next_multiple_of(4);
+            // Across the middle and the end of the page, and across the seam of its strips.
+            let upright = (40..49).chain([0, width - 1]);
+            let lying = (STRIP - 5..STRIP + 5).chain([0, height - 1]);
+            let rules = upright
+                .map(|x| (x..x + 1, 20..90))
+                .chain(lying.map(|y| (10..60, y..y + 1)));
+            for (columns, lines) in rules {
+                let mut rows = vec![255; stride * height];
+                for y in lines.clone() {
+                    rows[y * stride..][columns.clone()].fill(0);
+                }
+                let page = Bitmap {
+                    width: width as u32,
+                    height: height as u32,
+                    grey: true,
+                    rows,
+                };
+                let whole = Area {
+                    rows: 0..height,
+                    columns: 0..width,
+                    down: 1..1 + down as i32,
+                    across: 2..2 + across as i32,
                     grey: true,
                 };
-                near(
-                    page.on_paper(&ink, &place).1.start,
-                    place.origin.1,
-                    mark[1].0,
+                let case = format!("{columns:?} {lines:?} on {across} x {down}");
+                let wanted = printed(&page, &[whole], paper);
+                let areas = page.areas(&place);
+                assert!(!areas.is_empty(), "{case}");
+                assert!(
+                    areas
+                        .iter()
+                        .all(|area| !area.across.is_empty() && !area.down.is_empty()),
+                    "{case}: {areas:?}"
                 );
+                let found = printed(&page, &areas, paper);
+                let ink = |paper: &[f64]| paper.iter().map(|level| 255. - level).sum::<f64>();
+                let (all, cut) = (ink(&wanted), ink(&found));
+                assert!((all - cut).abs() < all / 3., "{case}: {cut} of {all}");
+                // No ink further than one device pixel from where the whole page has it.
+                for (at, _) in found.iter().enumerate().filter(|(_, level)| **level < 250.) {
+                    let (x, y) = (at % paper.0, at / paper.0);
+                    let near = (y.saturating_sub(1)..(y + 2).min(paper.1)).any(|y| {
+                        (x.saturating_sub(1)..(x + 2).min(paper.0))
+                            .any(|x| wanted[y * paper.0 + x] < 255.)
+                    });
+                    assert!(near, "{case}: ink at {x}, {y}");
+                }
+                // At half the size and at its own size nothing differs at all.
+                if width.is_multiple_of(across) && height.is_multiple_of(down) {
+                    assert_eq!(found, wanted, "{case}");
+                }
             }
         }
     }
@@ -570,7 +731,7 @@ mod tests {
                 grey: !colour,
                 rows: padded,
             };
-            Bitmap::queued(&page.areas())
+            Bitmap::queued(&page.areas(&unscaled(&page)))
         };
         assert!(page(600, 255, false) < QUEUE, "text on white paper");
         assert!(page(600, 240, false) > QUEUE, "a tinted scan");
@@ -597,7 +758,7 @@ mod tests {
         }
         let page = bitmap(&encoded(&page), false).unwrap();
         assert!(!page.grey);
-        let areas = page.areas();
+        let areas = page.areas(&unscaled(&page));
         let coloured: Vec<_> = areas.iter().filter(|area| !area.grey).collect();
         let strips = 3000 / STRIP..3059 / STRIP + 1;
         assert_eq!(coloured.len(), strips.len());
@@ -606,6 +767,8 @@ mod tests {
         let whole = |area: &Area| Area {
             rows: area.rows.clone(),
             columns: area.columns.clone(),
+            down: area.down.clone(),
+            across: area.across.clone(),
             grey: false,
         };
         assert!(Bitmap::queued(&areas.iter().map(whole).collect::<Vec<_>>()) > QUEUE);
@@ -619,15 +782,13 @@ mod tests {
             &a4(),
         );
         let mut seams = 0;
-        for pair in areas.windows(2) {
-            let [(above_x, above), (below_x, below)] =
-                [&pair[0], &pair[1]].map(|area| page.on_paper(area, &place));
+        for pair in page.areas(&place).windows(2) {
             if pair[0].rows.end == pair[1].rows.start {
-                assert_eq!(above.end, below.start, "no gap and no overlap");
+                assert_eq!(pair[0].down.end, pair[1].down.start, "no gap, no overlap");
                 seams += usize::from(pair[0].grey != pair[1].grey);
             }
             if pair[0].columns == pair[1].columns {
-                assert_eq!(above_x, below_x, "no shift");
+                assert_eq!(pair[0].across, pair[1].across, "no shift");
             }
         }
         assert_eq!(seams, 2, "above and below the mark");
