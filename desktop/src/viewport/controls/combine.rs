@@ -143,6 +143,9 @@ impl CombinePage {
         page.next_id = self.next_id;
         page.match_widths = self.match_widths;
         page.selected = self.selected;
+        // The toast keeps its id, so the next one cannot take over its countdown.
+        page.notice = self.notice.clone();
+        page.next_notice_seq = self.next_notice_seq;
         page
     }
 
