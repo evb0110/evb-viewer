@@ -15,7 +15,8 @@ const PARENT_RUN_URL = 'https://github.com/evb0110/evb-viewer/actions/runs/31313
 interface IScriptedMinute {
     status: 'in_progress' | 'completed' | 'absent';
     conclusion?: string;
-    event?: 'push' | 'workflow_dispatch';
+    /** null: the API answer carries no event field. */
+    event?: 'push' | 'pull_request' | 'workflow_dispatch' | null;
     gatesOk?: string;
 }
 
@@ -48,7 +49,7 @@ function createHarness(timeline: (elapsedMs: number) => IScriptedMinute) {
                 workflow_runs: [
                     {
                         conclusion: frame.status === 'completed' ? (frame.conclusion ?? 'success') : null,
-                        event: frame.event ?? 'push',
+                        event: frame.event === null ? undefined : (frame.event ?? 'push'),
                         head_branch: 'main',
                         head_sha: TARGET_SHA,
                         html_url: RUN_URL,
@@ -229,6 +230,14 @@ describe('waitForExactShaCiGates', () => {
                     },
                     {
                         conclusion: 'success',
+                        event: 'pull_request',
+                        head_branch: 'main',
+                        head_sha: TARGET_SHA,
+                        id: 6,
+                        run_number: 8,
+                    },
+                    {
+                        conclusion: 'success',
                         event: 'push',
                         head_branch: 'main',
                         head_sha: TARGET_SHA,
@@ -240,6 +249,25 @@ describe('waitForExactShaCiGates', () => {
         });
 
         expect(runs.map((runInfo) => runInfo.id)).toEqual([3, 1]);
+    });
+
+    // A pull request's gates_ok covers the merge gate only, and its head can be
+    // the same commit as main, or a fork branch that is also named main.
+    it.each(['pull_request', 'workflow_dispatch', null] as const)(
+        'never releases from a green gates_ok whose run event is %s',
+        async (event) => {
+            const harness = createHarness(() => ({ conclusion: 'success', event, gatesOk: 'success', status: 'completed' }));
+
+            await expect(waitForExactShaCiGates(TARGET_SHA, harness)).rejects.toThrow(/No ci\.yml push run appeared/u);
+        },
+    );
+
+    it('never lets a pull request run vouch for the parent of a release commit', async () => {
+        const harness = createParentVerificationHarness({ parentEvent: 'pull_request' });
+
+        await expect(waitForExactShaCiGates(TARGET_SHA, { ...harness, appearanceTimeoutMs: 0 })).rejects.toThrow(
+            /No ci\.yml run appeared for release parent/u,
+        );
     });
 
     it('stops when the exact target run was cancelled', async () => {

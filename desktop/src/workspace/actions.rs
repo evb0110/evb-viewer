@@ -2,7 +2,7 @@
 //! A tab view receives them first; window actions reach the window root, application actions the app.
 use super::session;
 use crate::{application::update, shell::menus::MenuContext};
-use gpui::{Action, App, MenuItem};
+use gpui::{Action, App, MenuItem, actions};
 
 pub use crate::shell::commands::{
     ClearRecent, MergeWindows, MoveTabToNewWindow, NewPaneDown, NewPaneRight, NewTab, NextTab,
@@ -14,6 +14,8 @@ pub use crate::shell::commands::{
 pub struct OpenRecent {
     pub path: std::path::PathBuf,
 }
+
+actions!(workspace, [RemoveUnavailableRecent]);
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
@@ -30,6 +32,7 @@ pub struct MergeWindowInto {
 pub fn install(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| session::quit(cx));
     cx.on_action(|action: &OpenRecent, cx| session::open_recent(action.path.clone(), cx));
+    cx.on_action(|_: &RemoveUnavailableRecent, cx| session::remove_gone_recent(cx));
 }
 
 /// Builds the full menu context from the active workspace window, recent files
@@ -51,6 +54,12 @@ pub fn context(cx: &App, label: impl Fn(&'static str) -> String) -> MenuContext 
         open_recent.push(MenuItem::action(label("menu.noRecentFiles"), ClearRecent).disabled(true));
     } else {
         open_recent.push(MenuItem::separator());
+        if session::has_gone_recent(cx) {
+            open_recent.push(MenuItem::action(
+                label("menu.removeUnavailableRecentFiles"),
+                RemoveUnavailableRecent,
+            ));
+        }
         open_recent.push(MenuItem::action(
             label("menu.clearRecentFiles"),
             ClearRecent,

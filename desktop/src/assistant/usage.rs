@@ -46,6 +46,12 @@ impl State {
     }
 }
 
+/// EVB Viewer counts, EVB Viewer Next never does. Settings shows the switch
+/// under the same rule.
+pub fn counts(product: &str) -> bool {
+    product != crate::version::NEXT_NAME
+}
+
 pub struct Runtime {
     /// `version::product_name()`; EVB Viewer Next never sends.
     pub product: &'static str,
@@ -57,11 +63,7 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn allowed(&self) -> bool {
-        self.product != crate::version::NEXT_NAME
-            && self.packaged
-            && !self.automation
-            && !self.ci
-            && !self.disabled
+        counts(self.product) && self.packaged && !self.automation && !self.ci && !self.disabled
     }
 
     pub fn current(automation: bool) -> Self {

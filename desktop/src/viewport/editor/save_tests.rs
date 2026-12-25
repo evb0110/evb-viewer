@@ -1,4 +1,5 @@
 use super::{Action, Command, FailedSave, NoteDraft, PilotEdit, Tool};
+use crate::pilot_edit::Saved;
 use crate::shell::commands::Origin;
 use crate::viewport::tab::tests::{PAGE, editable_tab, linked};
 use std::fs;
@@ -15,10 +16,7 @@ fn an_open_note_blocks_file_undo_but_allows_annotation_undo(cx: &mut gpui::TestA
     cx.update(|window, cx| {
         a.update(cx, |viewer, cx| {
             let (_, mut edits) = viewer.edit_snapshot().unwrap();
-            edits.ocr_adopted(crate::pilot_edit::Adopted {
-                before: 1,
-                after: 2,
-            });
+            edits.ocr_adopted(crate::pilot_edit::Adopted { after: 2 });
             edits
                 .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
                 .unwrap();
@@ -37,6 +35,94 @@ fn an_open_note_blocks_file_undo_but_allows_annotation_undo(cx: &mut gpui::TestA
         });
         assert_eq!(b.read(cx).note_draft(cx), Some(note));
     });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Undo of a change of the bytes runs on a worker: the view stays usable, no second step slips in, both
+/// views follow, and an agent gets its answer when the step is done.
+#[gpui::test]
+fn a_file_step_runs_off_the_ui_thread_and_every_view_follows(cx: &mut gpui::TestAppContext) {
+    use crate::{pilot_edit::NoteDrafts, store::Store};
+    let (views, cx) = linked(cx, "history-file-step");
+    let (a, b, shared, dir, log) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+            views.log.clone(),
+        )
+    });
+    let source = dir.join("pages.pdf");
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = Store::open(&dir.join("store")).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    edits.import(Vec::new(), &revision).unwrap();
+    let basis = edits.ocr_basis().unwrap();
+    let candidate = dir.join("candidate.pdf");
+    fs::write(&candidate, b"%PDF-1.4\n% searchable\n").unwrap();
+    let adopted = edits
+        .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+        .unwrap();
+    edits.ocr_adopted(adopted);
+    let held = edits.clone();
+    cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.commit_edits(edits, cx)));
+    cx.run_until_parked();
+
+    let generation = cx.read(|cx| shared.read(cx).generation);
+    // A worker holds the document's directory; the view does not wait for it.
+    held.with_directory_held_for_test(|| {
+        cx.update(|_, cx| {
+            a.update(cx, |viewer, cx| viewer.history(false, cx));
+            assert!(shared.read(cx).paging);
+            b.update(cx, |viewer, cx| {
+                viewer.history(false, cx);
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.annotation.historyBusy")
+                );
+            });
+        });
+    });
+    cx.run_until_parked();
+    let steps = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert!(!doc.paging);
+            for view in [&a, &b] {
+                let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+                assert_eq!(edits.generation(), doc.edits.as_ref().unwrap().generation());
+                assert!(edits.editable());
+            }
+            let edits = doc.edits.as_ref().unwrap();
+            (doc.generation, edits.can_undo(), edits.can_redo())
+        })
+    };
+    assert_eq!(steps(cx), (generation + 1, false, true));
+    // The view went on to read the new bytes, which this fixture has no engine for.
+    assert_eq!(
+        cx.read(|cx| a.read(cx).editor.feedback_state().map(|n| n.key())),
+        Some("errors.save.reopenFailed")
+    );
+    let logged = crate::viewport::tab::tests::logged;
+    assert_eq!(logged(&log, "tab-a", "undo").len(), 1);
+    assert_eq!(logged(&log, "tab-b", "undo").len(), 0);
+
+    let run = cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.agent_action("history.redo", &serde_json::Map::new(), false, window, cx)
+        })
+    });
+    let Ok(crate::viewport::agent::Run::Wait(mut wait)) = run else {
+        panic!("the agent waits for a file step");
+    };
+    assert!(cx.update(|_, cx| (wait.poll)(cx)).is_none());
+    cx.run_until_parked();
+    let answer = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
+    assert_eq!(answer["canUndo"], true);
+    assert_eq!(answer["canRedo"], false);
+    assert_eq!(steps(cx), (generation + 2, true, false));
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -274,6 +360,286 @@ fn retry_after_failed_save_as_prompts_before_replacing_a_new_file(cx: &mut gpui:
     cx.simulate_new_path_selection(|_| None);
     cx.run_until_parked();
     assert_eq!(fs::read(&path).unwrap(), b"new file");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The answer in the dialog was for the file as it was then. A retry must notice a write that left its size
+/// and time as they were.
+#[gpui::test]
+fn retry_after_failed_save_as_prompts_again_after_an_unseen_change(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("failed-save-as-unseen-change", cx);
+    let path = dir.join("copy.pdf");
+    fs::write(&path, b"approved").unwrap();
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| view.read(cx).shared().unwrap().read(cx).save_failed()));
+
+    // Unchanged, the answer still stands.
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path());
+
+    // Systems stamp a change with a clock that ticks every few milliseconds.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, b"replaced").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert_eq!(fs::read(&path).unwrap(), b"replaced");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Some volumes cannot tell when a file last changed, and on some that time moves by itself. The reader is
+/// asked again at most once.
+#[gpui::test]
+fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::{Forced, testing as hooks};
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::{document::SharedDocument, session::Session};
+    use gpui::AppContext as _;
+    use std::io;
+
+    let dir = crate::store::testing::scratch("save-as-change-time");
+    let source = dir.join("sample.pdf");
+    let original = crate::whiteboard::build_blank_pdf(4);
+    fs::write(&source, &original).unwrap();
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    install(cx, None, Some(store.clone()));
+    cx.update(crate::field::install);
+    cx.update(|cx| {
+        let settings = cx.global_mut::<crate::shell::settings::Settings>();
+        settings.active.optimize_pdf_on_save_as = false;
+    });
+    for moves in [false, true] {
+        let copy = dir.join(format!("copy-{moves}.pdf"));
+        fs::write(&copy, b"approved").unwrap();
+        let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+        let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let shared =
+                cx.new(|cx| SharedDocument::new(source.clone(), revision.clone(), Some(edits), cx));
+            let view = cx.new(|cx| {
+                let mut viewer = test_tab("save-as-change-time", shared, &grant, window, cx);
+                viewer.document.as_mut().unwrap().revision = revision.clone().into();
+                viewer
+            });
+            crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+        });
+        let view = cx.update(|_, cx| host.read(cx).viewer());
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+
+        let target = copy.clone();
+        hooks::on("change-time", move || {
+            if !moves {
+                return Err(io::Error::other(Forced));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let file = fs::File::options().write(true).open(&target)?;
+            file.set_modified(file.metadata()?.modified()?)
+        });
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|_| Some(copy.clone()));
+        cx.run_until_parked();
+        assert_eq!(cx.did_prompt_for_new_path(), moves);
+        if moves {
+            assert_eq!(fs::read(&copy).unwrap(), b"approved");
+            cx.simulate_new_path_selection(|_| Some(copy.clone()));
+            cx.run_until_parked();
+            assert!(!cx.did_prompt_for_new_path());
+        }
+        hooks::clear();
+        assert_eq!(fs::read(&copy).unwrap(), original);
+        // Opening the copy would start a real reader, whose thread this test's scheduler does not allow.
+        let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+        cx.run_until_parked();
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_save_that_lost_the_files_own_rights_says_so(cx: &mut gpui::TestAppContext) {
+    use crate::shell::catalog::{LANGUAGES, Strings};
+    let (views, cx) = linked(cx, "save-lost-rights");
+    let (view, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.shared.clone(), views.dir.clone())
+    });
+    cx.update(|_, cx| {
+        shared.update(cx, |doc, cx| {
+            let edits = doc.edits.as_mut().unwrap();
+            edits.fake_publish_as_for_test(|| crate::pilot_edit::Saved::LostRights);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            let mut edits = viewer.edit_snapshot().unwrap().1;
+            edits
+                .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+            viewer.save(cx);
+        });
+    });
+    cx.run_until_parked();
+    let key = "errors.save.savedLostRights";
+    cx.update(|_, cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.editor.feedback_state().map(|n| n.key()), Some(key));
+        // It stays until the reader closes it.
+        assert!(viewer.editor.feedback_persistent_warning());
+        let toasts = viewer.collect_toasts("tab-1", &view, cx);
+        let shown = toasts
+            .iter()
+            .filter(|t| t.id.as_ref() == "viewer-editor-tab-1");
+        assert_eq!(shown.count(), 1);
+    });
+    let texts: std::collections::HashSet<_> = (0..LANGUAGES.len())
+        .map(|index| Strings::new(index).text(key).to_owned())
+        .collect();
+    assert_eq!(texts.len(), LANGUAGES.len());
+    assert!(!texts.contains(key));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Bookmarks recovered after a crash, on a PDF whose own cannot be read: Save says that they are not in the
+/// file, and a close that follows leaves them stored without asking again.
+#[gpui::test]
+fn a_close_after_a_save_keeps_recovered_bookmarks_it_could_not_write(
+    cx: &mut gpui::TestAppContext,
+) {
+    close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered", false, || Saved::Done);
+}
+
+/// With newer work the close asks, and the answer counts for the bookmarks too.
+#[gpui::test]
+fn newer_work_after_such_a_save_is_asked_about(cx: &mut gpui::TestAppContext) {
+    close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered-newer", true, || Saved::Done);
+}
+
+/// What else the Save has to say does not hide it: the close asks nothing here either.
+#[gpui::test]
+fn a_save_with_another_notice_still_tells_of_the_bookmarks(cx: &mut gpui::TestAppContext) {
+    close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered-rights", false, || {
+        Saved::LostRights
+    });
+}
+
+fn close_after_a_save_that_left_bookmarks(
+    cx: &mut gpui::TestAppContext,
+    name: &str,
+    newer: bool,
+    outcome: fn() -> Saved,
+) {
+    use crate::{
+        history::metadata::Recovered,
+        workspace::{
+            checkpoint::holds_unsaved_work,
+            close::{Confirmations, Decision, Scope},
+        },
+    };
+    let (views, cx) = linked(cx, name);
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let source = dir.join("pages.pdf");
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    let mut edits = PilotEdit::new(source, Some(store.clone()));
+    edits.import(Vec::new(), &revision).unwrap();
+    edits.recover_metadata_for_test(Recovered {
+        bookmarks: Some(vec![serde_json::json!({"title": "Mine", "items": []})]),
+        ..Recovered::default()
+    });
+    edits.import_metadata(Default::default());
+    edits.fake_publish_as_for_test(outcome);
+    let permit = std::sync::Arc::new(());
+    let id = edits
+        .clone()
+        .store_drafts(
+            &revision,
+            &Default::default(),
+            &std::sync::Arc::downgrade(&permit),
+        )
+        .unwrap()
+        .unwrap();
+    cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.commit_edits(edits, cx)));
+    cx.run_until_parked();
+
+    let ask = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let answers = Confirmations::default();
+                let decision = viewer.may_close(Scope::Tab, false, &answers, window, cx);
+                viewer.dismiss(window, cx);
+                decision
+            })
+        })
+    };
+    // Before any Save the reader is asked.
+    assert_eq!(ask(cx), Decision::Prompted);
+    let before = cx.read(|cx| a.read(cx).agent_tab(cx));
+    assert!(
+        cx.read(|cx| a.read(cx).agent_repaired(&before, cx))
+            .is_err()
+    );
+    cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.save(cx)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        let told = viewer.editor.feedback_state().map(|n| n.key());
+        let other = (outcome() == Saved::LostRights).then_some("errors.save.savedLostRights");
+        assert_eq!(told, other);
+        let toasts = viewer.collect_toasts("tab-1", &a, cx);
+        let shown = |id: &str| toasts.iter().any(|toast| toast.id.as_ref() == id);
+        assert!(shown("viewer-recovered-tab-1"));
+        assert_eq!(shown("viewer-editor-tab-1"), other.is_some());
+        // An assistant that waits for a repair Save learns the same.
+        assert!(viewer.agent_tab(cx).dirty);
+        let answer = viewer.agent_repaired(&before, cx).unwrap();
+        assert_eq!(answer["recoveredChangesNotWritten"], true);
+    });
+    assert_eq!(ask(cx), Decision::Ready);
+    if newer {
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                let edits = doc.edits.as_mut().unwrap();
+                edits.accept_sticky(sticky("Newer")).unwrap();
+            });
+        });
+        assert_eq!(ask(cx), Decision::Prompted);
+    }
+    cx.update(|_, cx| {
+        for view in [&a, &b] {
+            view.update(cx, |viewer, cx| viewer.close_confirmed(cx));
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| shared.read(cx).views()), 0);
+    assert_eq!(holds_unsaved_work(store.root(), &id), !newer);
     fs::remove_dir_all(dir).unwrap();
 }
 

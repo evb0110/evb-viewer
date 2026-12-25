@@ -2,6 +2,7 @@
 
 use super::super::{Placed, StretchedImages, Viewer, stretched::StretchedPictures, thumbnails};
 use super::{EditScope, SettingsTab, controls::short_mode_key};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     ocr::session::fill,
     scan::{
@@ -10,7 +11,10 @@ use crate::{
         review::PageRunState,
         settings::{Options, OutputMode, PageLayout, PageOverride},
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl as _, Theme},
+    },
     tiles::{self, TileKey},
     ui::{self, TooltipExt as _, tokens},
 };
@@ -32,7 +36,6 @@ const SCAN_RAIL_TOP: f32 = 25.0;
 pub(super) const SCAN_RAIL_GAP: f32 = 14.0;
 pub(super) const SCAN_RAIL_LABEL_HEIGHT: f32 = 42.0;
 pub(super) const SCAN_RAIL_SCROLLBAR: f32 = 8.0;
-pub(super) const SCAN_RAIL_MIN_THUMB: f64 = 24.0;
 
 /// One mounted virtualized row in the scan-cleanup thumbnail rail (PR-S14).
 #[derive(Clone)]
@@ -42,45 +45,6 @@ pub(in crate::viewport) struct ScanRailItem {
     pub(super) bounds: Bounds<Pixels>,
     pub(in crate::viewport) visible: bool,
     pub(in crate::viewport) key: Option<TileKey>,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct ScanRailBar {
-    pub(super) viewport: f64,
-    pub(super) range: f64,
-    pub(super) top: f64,
-    pub(super) length: f64,
-}
-
-impl ScanRailBar {
-    pub(super) fn new(viewport: f64, content: f64, scroll: f64) -> Option<Self> {
-        if content <= viewport || viewport <= SCAN_RAIL_MIN_THUMB {
-            return None;
-        }
-        let range = content - viewport;
-        let length = (viewport * viewport / content).max(SCAN_RAIL_MIN_THUMB);
-        let top = (viewport - length) * (scroll / range).clamp(0.0, 1.0);
-        Some(Self {
-            viewport,
-            range,
-            top,
-            length,
-        })
-    }
-
-    pub(super) fn scroll_at(&self, y: f64, grab: f64) -> f64 {
-        ((y - grab) / (self.viewport - self.length).max(1.0)).clamp(0.0, 1.0) * self.range
-    }
-
-    pub(super) fn page_delta(&self, y: f64) -> f64 {
-        if y < self.top {
-            -self.viewport
-        } else if y >= self.top + self.length {
-            self.viewport
-        } else {
-            0.0
-        }
-    }
 }
 
 /// Neutral inactive / soft-accent active colours for the "Needs review" filter button,
@@ -160,9 +124,9 @@ impl ScanRail {
         start..end.max(start)
     }
 
-    pub(super) fn bar(&self) -> Option<ScanRailBar> {
+    pub(super) fn bar(&self) -> Option<thumbnails::RailBar> {
         let shown = self.shown?;
-        ScanRailBar::new(
+        thumbnails::RailBar::new(
             f64::from(f32::from(shown.size.height)),
             self.content_height,
             f64::from(self.scroll),
@@ -816,21 +780,23 @@ impl Viewer {
                 .text_color(nr_fg)
                 .cursor_default()
                 .when(!busy, |el| {
-                    el.when(!filtered, |el| {
-                        el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
-                    })
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                        viewer.scan.rail.needs_review_only = !viewer.scan.rail.needs_review_only;
-                        viewer.scan.rail.followed_page = 0;
-                        viewer.record(json!({
-                            "event": "scan-rail-filter",
-                            "needsReviewOnly": viewer.scan.rail.needs_review_only
-                        }));
-                        cx.notify();
-                    }))
+                    el.keyboard_control(*theme)
+                        .when(!filtered, |el| {
+                            el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+                        })
+                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                            window.prevent_default()
+                        })
+                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                            viewer.scan.rail.needs_review_only =
+                                !viewer.scan.rail.needs_review_only;
+                            viewer.scan.rail.followed_page = 0;
+                            viewer.record(json!({
+                                "event": "scan-rail-filter",
+                                "needsReviewOnly": viewer.scan.rail.needs_review_only
+                            }));
+                            cx.notify();
+                        }))
                 })
                 .when(busy, |el| el.opacity(tokens::OPACITY_DISABLED))
                 .child(div().min_w_0().truncate().child(nr_lead));
@@ -874,8 +840,7 @@ impl Viewer {
                     .child(
                         div()
                             .id("scan-pages-count")
-                            .role(Role::Status)
-                            .aria_label(SharedString::from(count_aria))
+                            .message(Voice::Quiet, count_aria)
                             .flex()
                             .items_center()
                             .flex_none()
@@ -906,8 +871,7 @@ impl Viewer {
             header = header.child(
                 div()
                     .id("scan-pages-selected")
-                    .role(Role::Status)
-                    .aria_label(SharedString::from(selected_label.clone()))
+                    .message(Voice::Status, selected_label.clone())
                     .text_size(s(tokens::TEXT_SIZE_CAPTION))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.primary)
@@ -1216,6 +1180,7 @@ impl Viewer {
                                             .border_color(theme.error)
                                             .text_xs()
                                             .text_color(theme.error)
+                                            .keyboard_control(theme_copy)
                                             .cursor_default()
                                             .on_mouse_down(
                                                 MouseButton::Left,

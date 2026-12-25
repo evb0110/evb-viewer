@@ -215,6 +215,7 @@ export function createScanSession<T>(port: IScanPort<T>) {
         for (const [id, existing] of records) {
             if (id !== keepJobId && existing.request.ownerId === ownerId && existing.request.sourcePdfPath === sourcePdfPath) {
                 records.delete(id);
+                detections.delete(id);
                 void port.release(existing.file).catch((error: unknown) => console.error('Could not remove scan records', error));
             }
         }

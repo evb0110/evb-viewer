@@ -34,7 +34,9 @@ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
 use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
-use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
+use crate::linux::{
+    Globals, Output, PendingActivation, WaylandClientStatePtr, get_window, graphics_fallback,
+};
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
     FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
@@ -123,6 +125,7 @@ pub struct WaylandWindowState {
     /// Taken when the window is dropped. Its GPU objects use the Wayland connection, so they
     /// mustn't outlive the window, which a display mode switch relies on.
     renderer: Option<WgpuRenderer>,
+    gpu_context: gpui_renderer_wgpu::GpuContext,
     bounds: Bounds<Pixels>,
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
@@ -595,7 +598,7 @@ impl WaylandWindowState {
                 // Prefer Mailbox to avoid blocking. Falls back to FIFO if Mailbox is unsupported.
                 preferred_present_mode: Some(wgpu::PresentMode::Mailbox),
             };
-            WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu)?
+            WgpuRenderer::new(gpu_context.clone(), &raw_window, config, compositor_gpu)?
         };
 
         if let WaylandSurfaceState::Xdg(ref xdg_state) = surface_state {
@@ -628,6 +631,7 @@ impl WaylandWindowState {
             outputs: FxHashMap::default(),
             display: None,
             renderer: Some(renderer),
+            gpu_context,
             bounds,
             scale: 1.0,
             input_handler: None,
@@ -2083,7 +2087,7 @@ impl PlatformWindow for WaylandWindow {
                     .display_ptr()
                     .cast::<std::ffi::c_void>(),
             };
-            match renderer.recover(&raw_window) {
+            match graphics_fallback::recover(renderer, &state.gpu_context, &raw_window) {
                 Ok(()) => {}
                 Err(err) => {
                     log::warn!("GPU recovery failed, will retry on next frame: {err}");

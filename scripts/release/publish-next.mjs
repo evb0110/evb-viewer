@@ -13,19 +13,23 @@ import { nativeInstallerNames, nativeMatrix, verifyNativeMatrix } from './native
 
 const api = 'repos/{owner}/{repo}';
 
-/** @param {string} root @param {string} version */
-async function collect(root, version) {
+/**
+ * Sorts the five downloaded build artifacts into public files and receipts.
+ * @param {string} root @param {string} version @param {'next' | 'stable'} [channel]
+ */
+export async function collect(root, version, channel = 'next') {
     const assets = join(root, 'assets');
     const receipts = join(root, 'receipts');
     const input = join(root, 'legs');
     const legs = await readdir(input, { withFileTypes: true });
-    assert.equal(legs.length, Object.keys(nativeMatrix).length, 'Expected the five Next build artifacts');
+    assert.equal(legs.length, Object.keys(nativeMatrix).length, 'Expected the five native build artifacts');
     await mkdir(assets);
     await mkdir(receipts);
     for (const [name, target] of Object.entries(nativeMatrix)) {
         // A failed-jobs rerun can retain legs from earlier attempts of the same run.
-        const leg = legs.find((entry) => entry.isDirectory() && entry.name.startsWith('next-' + name + '-'));
-        assert.ok(leg, 'Missing Next build artifact for ' + name);
+        /** @type {import('node:fs').Dirent | undefined} */
+        const leg = legs.find((entry) => entry.isDirectory() && entry.name.startsWith(channel + '-' + name + '-'));
+        assert.ok(leg, 'Missing native build artifact for ' + name);
         const directory = join(input, leg.name);
         const { primary, other } = nativeInstallerNames(target, version);
         const receipt = 'native-build-binding-' + name + '.json';

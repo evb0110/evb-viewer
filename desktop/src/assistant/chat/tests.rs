@@ -532,6 +532,48 @@ fn ending_the_process_keeps_the_waiting_message_and_the_next_one_resumes() {
 }
 
 #[test]
+fn unexpected_provider_exit_during_an_answer_preserves_partial_text_and_next_turn() {
+    for driver in Driver::ALL {
+        let mut rig = rig("");
+        let key = rig.key(driver.id(), "tab-a");
+        let inst = instance(driver.id(), driver);
+        rig.chats
+            .send(
+                &key,
+                &inst,
+                1,
+                rig.guard("tab-a"),
+                say("[exit-mid-answer] first", None),
+            )
+            .unwrap();
+        // The synthetic child flushes partial text, then exits. Do not depend
+        // on how long the transient Streaming presentation lasts.
+        rig.pump(|chats| {
+            chats
+                .get(&key)
+                .is_some_and(|c| !c.busy() && c.process_id().is_none())
+        });
+        let chat = rig.chats.get(&key).unwrap();
+        assert!(
+            chat.messages
+                .iter()
+                .any(|m| m.role == Role::Assistant && m.text == "Partial answer"),
+            "{driver:?} partial answer lost"
+        );
+        assert!(
+            chat.messages.iter().any(|m| m.role == Role::Notice),
+            "{driver:?} no interruption notice"
+        );
+        rig.chats
+            .send(&key, &inst, 1, rig.guard("tab-a"), say("next", None))
+            .unwrap();
+        rig.settle(&key);
+        assert!(rig.last(&key).ends_with("you said: next"), "{driver:?}");
+        rig.chats.shutdown();
+    }
+}
+
+#[test]
 fn provider_error_keeps_its_original_text() {
     let mut rig = rig("");
     let key = rig.key("codex", "tab-a");
@@ -543,6 +585,42 @@ fn provider_error_keeps_its_original_text() {
         event: Ok(Event::Failed(detail.into())),
     }));
     assert_eq!(rig.last(&key), detail);
+}
+
+#[test]
+fn codex_network_error_settles_once_and_the_next_turn_answers() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let codex = instance("codex", Driver::Codex);
+    let send = |rig: &mut Rig, text: &str| {
+        rig.chats
+            .send(&key, &codex, 1, rig.guard("tab-a"), say(text, None))
+            .unwrap();
+    };
+    send(&mut rig, "[network-failure]");
+    rig.settle(&key);
+    assert!(
+        rig.chats
+            .get(&key)
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| { m.role == Role::Assistant && m.text == "Partial answer" })
+    );
+    assert_eq!(rig.last(&key), "Network unavailable.");
+    send(&mut rig, "next");
+    rig.settle(&key);
+    assert!(rig.last(&key).ends_with("you said: next"));
+    let notices = rig
+        .chats
+        .get(&key)
+        .unwrap()
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Notice && m.text == "Network unavailable.")
+        .count();
+    assert_eq!(notices, 1);
+    rig.chats.shutdown();
 }
 
 #[test]
@@ -1495,4 +1573,36 @@ fn identified_tool_results_settle_only_the_matching_call() {
         ]
     );
     assert_eq!(conversation.tool, None);
+}
+
+#[test]
+fn a_retry_shows_until_the_provider_goes_on() {
+    let mut rig = rig("");
+    let key = rig.key("claude", "tab-a");
+    rig.chats.open(&key, Driver::Claude).turn = Some(1);
+    let retry = Retry {
+        attempt: 1,
+        max: 10,
+        status: Some(529),
+    };
+    for next in [
+        Event::Retrying(None),
+        Event::Delta {
+            item_id: None,
+            text: "Hello".into(),
+        },
+        Event::Done,
+    ] {
+        for (event, shown) in [
+            (Event::Retrying(Some(retry.clone())), Some(&retry)),
+            (next, None),
+        ] {
+            assert!(rig.chats.apply_event(Tagged {
+                key: key.clone(),
+                generation: 0,
+                event: Ok(event)
+            }));
+            assert_eq!(rig.chats.get(&key).unwrap().retry.as_ref(), shown);
+        }
+    }
 }

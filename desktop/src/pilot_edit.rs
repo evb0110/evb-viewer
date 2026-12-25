@@ -16,9 +16,10 @@ use crate::{
     store::{
         self, Store, StoreError,
         directory::{
-            Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, Name, SaveOptions,
-            SaveResult, Source,
+            Change, DocumentDirectory, DraftGuard, DraftResult, DraftsAfter, Init, Mutation, Name,
+            SaveOptions, SaveResult, Source,
         },
+        kept_notices::{KeptCause, KeptOriginal},
         publication::Expected,
     },
 };
@@ -27,7 +28,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -42,6 +43,7 @@ pub mod combine;
 mod generated;
 pub(crate) mod geometry;
 pub(crate) mod kinds;
+mod late_edits;
 mod ocr;
 pub mod optimize;
 mod original_labels;
@@ -53,8 +55,10 @@ pub use pages::{
     EqualizeOutcome, EqualizePage, Margins, OutputEdits, PageOp, Paged, PagesDone, extract_name,
 };
 mod protected;
+mod step;
 pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
 pub use protected::{Secret, Unlock, opens_prepared};
+pub use step::{Step, StepDone, StepTicket};
 #[cfg(test)]
 mod combine_process_tests;
 #[cfg(test)]
@@ -86,6 +90,12 @@ fn modified_at() -> String {
     jiff::Timestamp::now()
         .strftime("D:%Y%m%d%H%M%SZ")
         .to_string()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Walks over the live annotations on this thread.
+    static LIVE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn entity(kind: Kind, page_index: u32, author: Option<String>, fields: Value) -> Entity {
@@ -149,6 +159,8 @@ fn compact_reference(pdf_ref: &str) -> Option<String> {
 #[derive(Debug, PartialEq)]
 pub enum Saved {
     Done,
+    /// Written, but the volume refused the access rights the file had of its own: it has its folder's now.
+    LostRights,
     /// Written; another program changed the file meanwhile, and its bytes were kept here.
     KeptOriginal(PathBuf),
     /// Written, but recording it failed; recovery settles it on the next start.
@@ -169,6 +181,9 @@ struct Slot {
     /// The metadata of `opened` at that moment, and its content witness once a worker has read it.
     fact: Option<String>,
     content: std::sync::OnceLock<String>,
+    /// What each store revision takes on the disk, as the last change of the kept ones left them. Apart
+    /// from `directory`, which a worker can hold for long: the UI thread reads this.
+    revision_bytes: Mutex<BTreeMap<u64, u64>>,
     /// Recovered edits whose file changed while the app was away: the views show the file as it is now,
     /// which is not the version a plain Save may replace.
     changed_since_crash: bool,
@@ -179,6 +194,14 @@ struct Slot {
 }
 
 impl Slot {
+    /// Keeps a copy of the stored draft, of which not everything came back, before an edit replaces it.
+    fn keep_draft_copy(&self) -> Result<(), String> {
+        let (Some(store), Some(directory)) = (&self.store, &*self.directory.lock().unwrap()) else {
+            return Ok(());
+        };
+        keep_draft_copy(store, directory)
+    }
+
     fn projection(&self, source: &Path) -> DocumentProjection {
         let slot = self.directory.lock().unwrap();
         self.projection_locked(source, &slot)
@@ -195,7 +218,9 @@ impl Slot {
                 published_destination: true,
                 directory: None,
                 requires_save_as: false,
+                pages_missing: false,
                 working: None,
+                version: self.fact.clone(),
             };
         };
         let state = document.state();
@@ -208,7 +233,9 @@ impl Slot {
             published_destination,
             directory: Some(state.id),
             requires_save_as: !published_destination || state.protected_original.is_some(),
+            pages_missing: document.snapshot().pages_missing(),
             working,
+            version: state.baseline,
         }
     }
 
@@ -264,6 +291,24 @@ impl Slot {
         &self,
         directory: &mut DocumentDirectory,
     ) -> Result<Option<(PathBuf, String)>, Error> {
+        self.find_destination(directory, false)
+    }
+
+    /// As `destination`, but the same size, date and file id do not settle it: the bytes are compared
+    /// with the store's copy of that version, or with what is known of the opened ones. Without either
+    /// the metadata decides. Reads whole files: only for a worker.
+    fn destination_by_content(
+        &self,
+        directory: &mut DocumentDirectory,
+    ) -> Result<Option<(PathBuf, String)>, Error> {
+        self.find_destination(directory, true)
+    }
+
+    fn find_destination(
+        &self,
+        directory: &mut DocumentDirectory,
+        by_content: bool,
+    ) -> Result<Option<(PathBuf, String)>, Error> {
         let manifest = directory.snapshot();
         let Some(path) = manifest.destination.clone().map(PathBuf::from) else {
             return Ok(None);
@@ -275,22 +320,64 @@ impl Slot {
                 revision.as_file().is_none()
                     && store::witness::same(revision.witness(), Some(&baseline))
             });
-        let found = if holds(&path, &baseline) {
+        let held = holds(&path, &baseline);
+        let found = if held && (!by_content || self.changed_since_crash) {
             Some(baseline)
         } else if self.changed_since_crash {
             store::witness::path_fact(&path)?
         } else {
             let same = match directory.baseline_copy() {
                 Some(copy) => holds_copy(&path, &copy),
-                None => as_opened.then(|| self.unchanged(&path)).flatten(),
+                None => match self.opened_content(directory).filter(|_| as_opened) {
+                    Some(opened) if by_content => holds_content(&path, &opened),
+                    _ if held => Some(baseline.clone()),
+                    _ => as_opened.then(|| self.unchanged(&path)).flatten(),
+                },
             };
-            if let Some(fact) = &same {
+            if let Some(fact) = same.as_ref().filter(|fact| **fact != baseline) {
                 directory.rebaseline(fact.clone()).map_err(store_error)?;
             }
             same
         };
         self.replaced.store(found.is_none(), Ordering::Relaxed);
         Ok(found.map(|fact| (path, fact)))
+    }
+
+    /// What is known of the bytes that were opened.
+    fn opened_content(&self, directory: &DocumentDirectory) -> Option<String> {
+        directory
+            .snapshot()
+            .opened_content()
+            .map(str::to_owned)
+            .or_else(|| self.content.get().cloned())
+    }
+
+    /// Makes the store know the opened bytes while the destination alone holds them: a Save replaces
+    /// them, and Undo must tell them from another program's.
+    fn describe_opened(&self, directory: &mut DocumentDirectory) -> Result<(), Error> {
+        let manifest = directory.snapshot();
+        let Some(path) = manifest.destination.as_ref().filter(|_| {
+            manifest.current.is_none()
+                && manifest.opened_content().is_none()
+                && !self.changed_since_crash
+        }) else {
+            return Ok(());
+        };
+        let opened = match self.content.get() {
+            Some(content) => content.clone(),
+            None => content(&mut File::open(path)?)?,
+        };
+        directory
+            .describe_opened(&opened, None)
+            .map_err(store_error)
+    }
+
+    /// Keeps the revisions the history names. A failure leaves more than that.
+    fn keep_revisions(&self, directory: &mut DocumentDirectory, kept: BTreeSet<u64>) {
+        if let Err(error) = directory.retain(&kept.into_iter().collect::<Vec<_>>()) {
+            log::warn!("Could not prune the document's history: {error}");
+        }
+        *self.revision_bytes.lock().unwrap() = directory.revision_bytes();
     }
 
     /// The bytes the edits belong to: the working revision, or without one the destination while it is
@@ -305,6 +392,7 @@ impl Slot {
             });
         }
         if let Some((path, fact)) = destination {
+            self.describe_opened(directory)?;
             return Ok(Base {
                 path,
                 kept: Kept::Destination(fact),
@@ -404,11 +492,11 @@ fn copy_version(
         target.write_all(&buffer[..read])?;
         unsynced += read;
         if unsynced >= SYNC_BYTES {
-            target.sync_data()?;
+            store::fsio::sync_file(&target)?;
             unsynced = 0;
         }
     }
-    target.sync_data()?;
+    store::fsio::sync_file(&target)?;
     Ok(same(&source))
 }
 
@@ -445,13 +533,19 @@ impl<T: Into<String>> From<T> for Unrecovered {
 
 /// The fact of the file at `path` when its bytes are those of `copy`.
 fn holds_copy(path: &Path, copy: &store::lease::ReadLease) -> Option<String> {
-    let mut file = File::open(path).ok()?;
+    let file = File::open(path).ok()?;
     let fact = store::witness::metadata_fact(&file).ok()?;
     (file.metadata().ok()?.len() == copy.length
-        && content(&mut file).ok()?
-            == store::witness::content_of_path(&copy.path, copy.length).ok()?
+        && store::witness::same_bytes(path, &copy.path, copy.length).ok()?
         && holds(path, &fact))
     .then_some(fact)
+}
+
+/// The fact of the file at `path` when its bytes are those `opened` names.
+fn holds_content(path: &Path, opened: &str) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let fact = store::witness::metadata_fact(&file).ok()?;
+    (content(&mut file).ok()? == opened && holds(path, &fact)).then_some(fact)
 }
 
 fn content(file: &mut File) -> std::io::Result<String> {
@@ -537,7 +631,11 @@ pub(crate) struct DocumentProjection {
     pub published_destination: bool,
     pub directory: Option<String>,
     pub requires_save_as: bool,
+    /// The bytes come from a damaged destination and may lack pages it still holds.
+    pub pages_missing: bool,
     pub working: Option<store::lease::ReadLease>,
+    /// The version of the destination's file these edits were made on.
+    pub(crate) version: Option<String>,
 }
 
 #[derive(Clone)]
@@ -563,19 +661,19 @@ pub struct PilotEdit {
     baseline: Baseline,
     /// Bumped when a file entry changes which bytes are current: the views read them again (M20).
     bytes: u64,
-    /// The store revision this history belongs to (1 for the originally opened bytes).
-    history_revision: u64,
     /// A page operation runs: editing waits for its result (M18).
     paging: bool,
     /// How the change that made `bytes` current affected page order.
     moved: Option<(u64, PageChange)>,
+    /// Recovered work that waits for the read of the bytes.
+    late: Vec<late_edits::LateEdit>,
     /// The title a bookmark without one is written with, in the reader's language (M18).
     untitled: Arc<str>,
     /// Author name stamped on newly created annotations (`authorName`, W25).
     author: Option<String>,
     /// Test-only: completes `SaveTicket::run` in-process as published without spawning `evb-engine`.
     #[cfg(test)]
-    fake_publish: bool,
+    fake_publish: Option<fn() -> Saved>,
 }
 
 /// A FreeText note checked by the engine off the UI thread, before it joins the history.
@@ -617,13 +715,15 @@ pub struct SaveTicket {
     written: Vec<Entity>,
     /// The metadata parts the working bytes lack (M18).
     metadata: serde_json::Map<String, Value>,
+    /// Recovered metadata this Save cannot write, and the edits' generation: the commit keeps it.
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: Arc<[PageBox]>,
     /// Repair PDF and Save (M18): the bytes are rebuilt and validated before they publish.
     repair: bool,
     /// W25 `optimizePdfOnSaveAs`: force lossless Save As rewrite when true.
     optimize_lossless: bool,
     #[cfg(test)]
-    fake_publish: bool,
+    fake_publish: Option<fn() -> Saved>,
 }
 
 /// A saved annotation a Save deletes, found again in the bytes by `/NM`, else by its bound object.
@@ -645,9 +745,26 @@ pub struct SaveDone {
     history_revision: Option<u64>,
     outcome: Outcome,
     result: Result<Saved, Error>,
-    /// Pairs of `(destination, kept_path)` produced by this save or by settling a prior interrupted
-    /// publish, so the UI can persist and display kept-original notices (ED-24).
-    pub kept_originals: Vec<(PathBuf, PathBuf)>,
+    /// What this save, or settling a prior interrupted publish, kept beside a destination, so the UI
+    /// can persist and display kept-original notices (ED-24).
+    pub kept_originals: Vec<KeptOriginal>,
+    /// The copy of changes that never came back, on the first Save since.
+    pub left_out: Option<PathBuf>,
+}
+
+/// Also marks the document, so that its next Save names the copy.
+fn keep_draft_copy(store: &Store, directory: &DocumentDirectory) -> Result<(), String> {
+    let Some(name) = directory.snapshot().drafts.as_deref() else {
+        return Ok(());
+    };
+    store::installed::left_out::keep_changes(
+        store.root(),
+        directory.id(),
+        name,
+        &directory.path(name),
+    )
+    .map(drop)
+    .map_err(|error| format!("the unsaved changes cannot be kept: {error}"))
 }
 
 /// A note being written that has not been added yet, kept with the drafts for a crash (P11).
@@ -1053,6 +1170,7 @@ impl PilotEdit {
                     .as_ref()
                     .and_then(|file| store::witness::metadata_fact(file).ok()),
                 content: Default::default(),
+                revision_bytes: Default::default(),
                 changed_since_crash: false,
                 replaced: Default::default(),
                 copied: Default::default(),
@@ -1069,13 +1187,13 @@ impl PilotEdit {
             kept: 0,
             baseline: Baseline::Fresh,
             bytes: 0,
-            history_revision: 1,
             paging: false,
             moved: None,
+            late: Vec::new(),
             untitled: Arc::from("Untitled Bookmark"),
             author: None,
             #[cfg(test)]
-            fake_publish: false,
+            fake_publish: None,
         }
     }
 
@@ -1149,7 +1267,12 @@ impl PilotEdit {
 
     #[cfg(test)]
     pub(crate) fn set_fake_publish_for_test(&mut self) {
-        self.fake_publish = true;
+        self.fake_publish_as_for_test(|| Saved::Done);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fake_publish_as_for_test(&mut self, saved: fn() -> Saved) {
+        self.fake_publish = Some(saved);
     }
 
     /// Sets the author name stamped on annotations created through this snapshot (W25).
@@ -1171,7 +1294,7 @@ impl PilotEdit {
     /// A generated document already holds its complete working bytes. It can
     /// still be published if the reader failed, until we have edits to apply.
     pub fn needs_import_for_save(&self) -> bool {
-        !self.ready() && (!self.unpublished || self.recovering_drafts() || self.history.dirty())
+        !self.ready() && (!self.unpublished || self.recovering_drafts() || self.history.pending())
     }
 
     pub fn recovering_drafts(&self) -> bool {
@@ -1212,6 +1335,7 @@ impl PilotEdit {
             .map_err(|error| Error::new("history", error))?;
         self.baseline = Baseline::Ready;
         self.content_kept();
+        self.apply_late_edits();
         Ok(())
     }
 
@@ -1250,6 +1374,10 @@ impl PilotEdit {
             Self::with_opened(source, Some(store.clone()), None)
         };
         edits.unpublished = directory.snapshot().needs_publication();
+        // On a failure the file counts as changed, and the edits still come back.
+        if let Err(error) = directory.follow_renumbered() {
+            log::warn!("Could not follow a renumbered file: {error}");
+        }
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         slot.changed_since_crash = directory.snapshot().current.is_none()
             && slot.fact.as_deref().is_some_and(|fact| {
@@ -1291,25 +1419,24 @@ impl PilotEdit {
         let mut notes = NoteDrafts::new();
         if let Some(drafts) = directory.drafts().map_err(|error| error.to_string())? {
             edits.baseline = Baseline::Recovering;
-            let recovered = if crate::version::product_name() == crate::version::NEXT_NAME
-                && drafts["annotationRecovery"]["payload"]["native"] == 1
-            {
-                recovery::legacy(&drafts, tab, &page)?
-            } else {
-                recovery::decode(
-                    &drafts,
-                    &directory.path(""),
-                    directory.snapshot(),
-                    tab,
-                    &page,
-                )?
-            };
+            let recovered = recovery::decode(
+                &drafts,
+                &directory.path(""),
+                directory.snapshot(),
+                tab,
+                &page,
+            )?;
             edits.generation = recovered.generation;
             Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
             notes = recovered.notes;
+            edits.late = recovered.late;
+            // The next edit replaces the stored draft.
+            if recovered.unread {
+                keep_draft_copy(store, &directory)?;
+            }
         }
-        edits.history_revision = history_revision(&directory);
+        Arc::make_mut(&mut edits.history).set_revision(history_revision(&directory));
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok((edits, notes))
     }
@@ -1914,11 +2041,11 @@ impl PilotEdit {
         prepared: PreparedImage,
         at: Option<[f64; 2]>,
     ) -> Entity {
-        let PreparedImage { raster, rotation } = prepared;
-        let (w, h) = (
-            raster["width"].as_f64().unwrap(),
-            raster["height"].as_f64().unwrap(),
-        );
+        let PreparedImage {
+            raster,
+            rotation,
+            size: [w, h],
+        } = prepared;
         let (_, pw, ph) =
             crate::layout::page_transform(page.view_box, page.user_unit, 1., page.rotation);
         // Points at 96 pixels to the inch. Fit the half-page limit to the turned
@@ -2036,6 +2163,8 @@ impl PilotEdit {
 
     /// Every annotation not deleted, in history order.
     pub fn live(&self) -> impl Iterator<Item = &Entity> {
+        #[cfg(test)]
+        LIVE_WALKS.set(LIVE_WALKS.get() + 1);
         self.history
             .annotations()
             .list()
@@ -2075,7 +2204,7 @@ impl PilotEdit {
     }
 
     pub fn dirty(&self) -> bool {
-        self.unpublished || self.history.dirty()
+        self.unpublished || !self.late.is_empty() || self.history.dirty()
     }
 
     /// Live annotations the working bytes do not hold yet.
@@ -2133,27 +2262,32 @@ impl PilotEdit {
         hide: Option<&'a [String]>,
         drawn: &'a dyn Fn(&Entity) -> bool,
     ) -> impl Iterator<Item = (u32, Value)> + 'a {
-        self.removed()
-            .map(|(page_index, _)| page_index)
-            .chain(self.pending().map(|entity| entity.page_index))
-            .chain(
-                hide.into_iter()
-                    .flatten()
-                    .filter_map(|id| self.get(id))
-                    .map(|entity| entity.page_index),
-            )
-            .map(|page_index| page_index + 1)
-            .collect::<BTreeSet<_>>()
+        let hidden: HashSet<&str> = hide.into_iter().flatten().map(String::as_str).collect();
+        // One pass over the document, not one per page: this runs on every edit in every view.
+        let mut pages: BTreeMap<u32, (Vec<String>, Vec<&Entity>)> = BTreeMap::new();
+        for (page_index, reference) in self.removed() {
+            pages.entry(page_index).or_default().0.push(reference);
+        }
+        for entity in self.live() {
+            if entity.is_dirty() || hidden.contains(entity.identity.id.as_str()) {
+                pages.entry(entity.page_index).or_default().1.push(entity);
+            }
+        }
+        pages
             .into_iter()
-            .filter_map(move |page| self.display(page, hide, drawn).map(|slice| (page, slice)))
+            .filter_map(move |(page_index, (removed, changed))| {
+                let slice = self.display(removed, changed, &hidden, drawn)?;
+                Some((page_index + 1, slice))
+            })
     }
 
     /// Every FreeText preview the slices name. A view interns them all, whichever page it renders.
     pub fn appearances(&self) -> Vec<Arc<Appearance>> {
         let mut previews: Vec<Arc<Appearance>> = Vec::new();
+        let mut known = HashSet::new();
         for entity in self.pending().filter(|entity| entity.kind == Kind::TextBox) {
             if let Some(pdf) = self.preview(entity)
-                && !previews.iter().any(|known| known.digest == pdf.digest)
+                && known.insert(pdf.digest.as_str())
             {
                 previews.push(pdf.clone());
             }
@@ -2229,26 +2363,24 @@ impl PilotEdit {
         !ids.is_empty()
     }
 
-    /// One page's edits for the view engine: a saved annotation removed or painted over by the view is
+    /// One page's edits for the view engine, from its `removed` references and its `changed` or hidden
+    /// annotations in history order: a saved annotation removed or painted over by the view is
     /// deleted from the slice, a FreeText preview replaces its saved note or appends a new one.
     /// A drag hides the original and its preview in this view alone.
     fn display(
         &self,
-        page: u32,
-        hide: Option<&[String]>,
+        removed: Vec<String>,
+        changed: Vec<&Entity>,
+        hidden: &HashSet<&str>,
         drawn: &dyn Fn(&Entity) -> bool,
     ) -> Option<Value> {
-        let mut entries: Vec<Value> = self
-            .removed()
-            .filter(|(page_index, _)| page_index + 1 == page)
-            .map(|(_, reference)| json!({"action":"delete", "id":reference}))
+        let mut entries: Vec<Value> = removed
+            .into_iter()
+            .map(|reference| json!({"action":"delete", "id":reference}))
             .collect();
         let mut documents: Vec<String> = Vec::new();
-        for entity in self.live().filter(|entity| entity.page_index + 1 == page) {
-            let hidden = hide.is_some_and(|ids| ids.contains(&entity.identity.id));
-            if !entity.is_dirty() && !hidden {
-                continue;
-            }
+        for entity in changed {
+            let hidden = hidden.contains(entity.identity.id.as_str());
             let saved = entity
                 .identity
                 .pdf_ref
@@ -2334,14 +2466,14 @@ impl PilotEdit {
         }
         // A real-app drill holds a draft write in flight while the system ends the session (W42).
         crate::store::drill::delay_at("drafts");
-        let pending = self.history.dirty() || !notes.is_empty();
+        let pending = self.history.pending() || !notes.is_empty();
         if slot.is_none() && !pending {
             return Ok(None);
         }
         let document = ensure_directory(slot, &self.document, &self.source, revision)?;
         // A page or OCR worker may have committed new bytes before the UI
         // has settled its history. Keep the drafts from that transaction.
-        if history_revision(document) != self.history_revision {
+        if history_revision(document) != self.history.revision() {
             return Err(Error::new("drafts-superseded", "the document changed"));
         }
         if document.snapshot().drafts.is_none() && !pending {
@@ -2458,6 +2590,11 @@ impl PilotEdit {
             deletes,
             written,
             metadata,
+            waiting: self
+                .history
+                .metadata()
+                .waiting()
+                .map(|parts| (parts.clone(), self.generation)),
             pages,
             repair,
             optimize_lossless,
@@ -2478,11 +2615,12 @@ impl PilotEdit {
             Outcome::Working(bindings) => Settled::Working(bindings),
             Outcome::Unwritten => Settled::Unwritten,
         };
-        Arc::make_mut(&mut self.history)
+        let history = Arc::make_mut(&mut self.history);
+        history
             .settle(done.pending, settled)
             .map_err(|error| Error::new("history", error))?;
         if let Some(revision) = done.history_revision {
-            self.history_revision = revision;
+            history.set_revision(revision);
         }
         match done.outcome {
             Outcome::Published(_) => self.unpublished = false,
@@ -2643,6 +2781,7 @@ impl SaveTicket {
             deletes,
             written,
             metadata,
+            waiting,
             pages,
             repair,
             optimize_lossless,
@@ -2650,13 +2789,14 @@ impl SaveTicket {
             fake_publish,
         } = self;
         #[cfg(test)]
-        if fake_publish {
+        if let Some(saved) = fake_publish {
             return SaveDone {
                 pending,
                 history_revision: None,
                 outcome: Outcome::Published(Vec::new()),
-                result: Ok(Saved::Done),
+                result: Ok(saved()),
                 kept_originals: Vec::new(),
+                left_out: None,
             };
         }
         if let Some(path) = &save_as
@@ -2668,6 +2808,7 @@ impl SaveTicket {
                 outcome: Outcome::Unwritten,
                 result: Err(store_error(error)),
                 kept_originals: Vec::new(),
+                left_out: None,
             };
         }
         let mut slot = document.directory.lock().unwrap();
@@ -2682,6 +2823,7 @@ impl SaveTicket {
                     &deletes,
                     &written,
                     &metadata,
+                    waiting,
                     &pages,
                     repair,
                     optimize_lossless,
@@ -2705,12 +2847,24 @@ impl SaveTicket {
             Outcome::Published(_) | Outcome::Working(_) => slot.as_ref().map(history_revision),
             Outcome::Unwritten => None,
         };
+        let left_out = match (&document.store, &*slot) {
+            (Some(store), Some(directory)) if result.is_ok() => {
+                store::installed::left_out::name_again(store.root(), directory.id()).unwrap_or_else(
+                    |error| {
+                        log::warn!("Cannot name the copy of unsaved changes: {error}");
+                        None
+                    },
+                )
+            }
+            _ => None,
+        };
         SaveDone {
             pending,
             history_revision,
             outcome,
             result,
             kept_originals,
+            left_out,
         }
     }
 }
@@ -2809,6 +2963,26 @@ fn try_optimize_save_as(
     Some((scratch, candidate))
 }
 
+/// The repaired bytes of a Save may lack pages the destination still holds: from now on it stays as it
+/// is. A plain Save ends here; the store refuses a Save As that names the same file.
+fn keep_incomplete_original(
+    document: &mut DocumentDirectory,
+    save_as: Option<&Path>,
+) -> Result<(), Error> {
+    if let Some(destination) = document.state().destination {
+        document
+            .protect_incomplete_original(Path::new(&destination))
+            .map_err(store_error)?;
+    }
+    if save_as.is_none() {
+        return Err(Error::new(
+            "save-as",
+            "Choose a new file name to save a copy.",
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
@@ -2818,13 +2992,22 @@ fn publish(
     deletes: &[Removal],
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: &[PageBox],
     repair: bool,
     optimize_lossless: bool,
-) -> (Outcome, Result<Saved, Error>, Vec<(PathBuf, PathBuf)>) {
+) -> (Outcome, Result<Saved, Error>, Vec<KeptOriginal>) {
     let base = match slot.base(document) {
         Ok(base) => base,
         Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
+    };
+    // Before the engine writes, which can take long: what the reader approved is the file as it is now.
+    let save_as_expected = match save_as {
+        Some(target) => match document.approve(target, save_as_expected) {
+            Ok(expected) => expected,
+            Err(error) => return (Outcome::Unwritten, Err(error.into()), Vec::new()),
+        },
+        None => save_as_expected,
     };
     let state = document.state();
     let expected = state.current.as_ref().map(|current| current.id);
@@ -2861,7 +3044,19 @@ fn publish(
                     Ok(repaired) => repaired,
                     Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
                 };
-                let written = write(&repaired.1, deletes, written, metadata, pages, Some(slot));
+                if repaired.pages_missing
+                    && let Err(error) = keep_incomplete_original(document, save_as)
+                {
+                    return (Outcome::Unwritten, Err(error), Vec::new());
+                }
+                let written = write(
+                    &repaired.path,
+                    deletes,
+                    written,
+                    metadata,
+                    pages,
+                    Some(slot),
+                );
                 rebuilt = Some(repaired);
                 match written {
                     Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
@@ -2883,7 +3078,14 @@ fn publish(
             Some(pages.len()),
             &|| false,
         ) {
-            Ok((scratch, repaired)) => (Some(scratch), Some(repaired)),
+            Ok(repaired) => {
+                if repaired.pages_missing
+                    && let Err(error) = keep_incomplete_original(document, save_as)
+                {
+                    return (Outcome::Unwritten, Err(error), Vec::new());
+                }
+                (Some(repaired.scratch), Some(repaired.path))
+            }
             Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
         }
     } else {
@@ -2910,11 +3112,21 @@ fn publish(
     let target_destination = save_as
         .map(Path::to_path_buf)
         .or_else(|| state.destination.as_ref().map(PathBuf::from));
+    let next = document.snapshot().next;
+    let drafts = waiting.map_or(DraftsAfter::Clear, |(parts, generation)| {
+        DraftsAfter::Replace(recovery::encode_waiting(
+            parts,
+            generation,
+            document.id(),
+            next,
+        ))
+    });
     let saved = document.save(SaveOptions {
         expected,
         byte_revision: Some(state.byte_revision),
-        commit: output.as_deref().map(|output| {
-            Mutation::new(Change::Rewrite {
+        commit: output.as_deref().map(|output| Mutation {
+            drafts,
+            ..Mutation::new(Change::Rewrite {
                 source: Source::Path(output),
                 imported: false,
                 open_only: false,
@@ -2938,16 +3150,23 @@ fn publish(
     match saved {
         Ok(SaveResult::Saved {
             kept_original,
+            lost_rights,
             acknowledgment_error,
             ..
         }) => {
             slot.replaced.store(false, Ordering::Relaxed);
             if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push((dest.clone(), kept.clone()));
+                kept_originals.push(KeptOriginal::new(
+                    dest,
+                    kept.clone(),
+                    KeptCause::OtherProgram,
+                ));
             }
             (
                 Outcome::Published(bindings),
+                // The window also shows `kept_originals`, so that notice is not lost.
                 Ok(match (kept_original, acknowledgment_error) {
+                    _ if lost_rights => Saved::LostRights,
                     (Some(kept), _) => Saved::KeptOriginal(kept),
                     (None, Some(_)) => Saved::Unacknowledged,
                     (None, None) => Saved::Done,
@@ -2957,7 +3176,11 @@ fn publish(
         }
         Ok(SaveResult::Conflict { kept_original, .. }) => {
             if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push((dest.clone(), kept.clone()));
+                kept_originals.push(KeptOriginal::new(
+                    dest,
+                    kept.clone(),
+                    KeptCause::OtherProgram,
+                ));
             }
             (
                 unsaved(bindings),
@@ -3175,6 +3398,10 @@ fn store_error(error: StoreError) -> Error {
             "signed-original",
             "That file is a signed original. Choose another name; your edits are still open.",
         ),
+        StoreError::IncompleteOriginal => Error::new(
+            "incomplete-original",
+            "The damaged original may hold more pages. Choose another name; your edits are still open.",
+        ),
         StoreError::ReservedTarget(_) => Error::new(
             "reserved-target",
             "The file cannot be saved there. Choose another folder; your edits are still open.",
@@ -3277,11 +3504,14 @@ fn resolve_targets(source: &Path, removals: &[Removal]) -> Result<Vec<Target>, E
         .collect())
 }
 
-const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, or BMP image.";
+const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, BMP or SVG image.";
 /// The largest image a placement takes (Electron's `ANNOTATION_RASTER_MAX_BYTES`).
 const MAX_RASTER: usize = kinds::limits::PLACED_IMAGE_BYTES;
 /// The largest image file read. A TIFF or BMP often holds bare pixels: as a PNG it is far smaller.
 const MAX_IMAGE_FILE: usize = 4 * MAX_RASTER;
+/// The most pixels a placed image may have: Save refuses a larger one (`placed_image_raster.rs`), and
+/// with it every other change of the document.
+const MAX_IMAGE_PIXELS: u64 = 80_000_000;
 
 /// A validated PNG or JPEG prepared off the UI thread: keeps original bytes and starting
 /// rotation (`0`, `90`, `180`, `270`) for upright and plain quarter-turn EXIF tags, and
@@ -3289,6 +3519,8 @@ const MAX_IMAGE_FILE: usize = 4 * MAX_RASTER;
 pub(crate) struct PreparedImage {
     pub raster: Value,
     pub rotation: u16,
+    /// The picture's own width and height: the raster's, except for a drawn SVG.
+    pub size: [f64; 2],
 }
 
 fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
@@ -3301,13 +3533,24 @@ fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
         "byteLength": bytes.len(), "sha256": sha256, "width": width, "height": height})
 }
 
-/// File name endings of the formats `places_image` takes, for the picker.
-pub(crate) const IMAGE_EXTENSIONS: [&str; 8] =
-    ["png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp"];
+/// File name endings of the formats `places_image` and `svg` take, for the picker.
+pub(crate) const IMAGE_EXTENSIONS: [&str; 10] = [
+    "png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp", "svg", "svgz",
+];
 
 pub(crate) fn places_image(format: image::ImageFormat) -> bool {
     use image::ImageFormat::*;
     matches!(format, Png | Jpeg | WebP | Tiff | Gif | Bmp)
+}
+
+/// Whether a GIF block follows the header and its colour table. Any bytes after the signature read as
+/// a picture size, so without this other data would be called too large.
+fn gif_has_block(bytes: &[u8]) -> bool {
+    let table: usize = match bytes.get(10) {
+        Some(flags) if flags & 0x80 != 0 => 3 << ((flags & 7) + 1),
+        _ => 0,
+    };
+    matches!(bytes.get(13 + table), Some(0x21 | 0x2C | 0x3B))
 }
 
 /// Reads the picture formats `ACCEPTED_IMAGES` names and resolves EXIF orientation; those a PDF does
@@ -3324,8 +3567,24 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     if bytes.len() > MAX_IMAGE_FILE {
         return Err(too_large());
     }
+    if crate::svg::is_svg(bytes) {
+        use crate::svg::{Drawn, Refused, drawn};
+        let Drawn { png, size } = drawn(bytes)?.map_err(|refused| match refused {
+            Refused::Unreadable => refuse(),
+            Refused::TooLarge => too_large(),
+            Refused::Html => Error::new(
+                "image",
+                "This SVG contains HTML text that cannot be placed. Export it as a PNG image.",
+            )
+            .with_reason(crate::engine::UserReason::ImageHtml),
+        })?;
+        return Ok(PreparedImage {
+            size: size.map(f64::from),
+            ..prepare_image(&png)?
+        });
+    }
     let format = image::guess_format(bytes).map_err(|_| refuse())?;
-    if !places_image(format) {
+    if !places_image(format) || (format == image::ImageFormat::Gif && !gif_has_block(bytes)) {
         return Err(refuse());
     }
     let direct_mime = match format {
@@ -3340,7 +3599,12 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
         .into_decoder()
         .map_err(|_| refuse())?;
     let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 || width > 32_768 || height > 32_768 {
+    if width == 0
+        || height == 0
+        || width > 32_768
+        || height > 32_768
+        || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS
+    {
         return Err(too_large());
     }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
@@ -3350,24 +3614,28 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 0,
+                    size: [width, height].map(f64::from),
                 });
             }
             Orientation::Rotate90 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 90,
+                    size: [width, height].map(f64::from),
                 });
             }
             Orientation::Rotate180 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 180,
+                    size: [width, height].map(f64::from),
                 });
             }
             Orientation::Rotate270 => {
                 return Ok(PreparedImage {
                     raster: raster_record(bytes, mime, width, height),
                     rotation: 270,
+                    size: [width, height].map(f64::from),
                 });
             }
             _ => {}
@@ -3389,6 +3657,7 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     Ok(PreparedImage {
         raster: raster_record(&png, "image/png", out_w, out_h),
         rotation: 0,
+        size: [out_w, out_h].map(f64::from),
     })
 }
 

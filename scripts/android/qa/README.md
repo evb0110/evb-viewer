@@ -97,7 +97,8 @@ The app's data and preference must survive. A missing confirmation or failed
 assertion fails the drill. Discard the entire AVD afterwards.
 
 For an additional **x86_64** CI run, put `[android-update-qa]` in a same-repo,
-non-draft Android PR body **before** applying `land`. This adds a fixture to
+non-draft Android PR body and add the `full-ci` label (Android Build runs after
+the merge otherwise) **before** the last push. This adds a fixture to
 the existing Android Build, not a separate job. Confirm that the Android Build
 was selected and the consent step passed for this PR; a docs-only run is not
 proof. The fixture verifies the tested merge SHA, uses a fresh hosted API 36

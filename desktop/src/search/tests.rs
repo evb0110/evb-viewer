@@ -875,11 +875,13 @@ fn djvu_character_zones_follow_raw_text_without_guessing_boxes() {
     let read = |raw| djvu_zones(&json!({"text":raw, "zones":zones}));
     let word = read("LETTER");
     assert_eq!(word.text, "LETTER");
-    assert_eq!(word.zones[2], ((2, 3), [2., 0., 3., 1.]));
-    assert_eq!(word.zones[3], ((3, 4), [3., 0., 4., 1.]));
+    let place = |zone: &super::DjvuZone| (zone.found, zone.rect);
+    assert_eq!(place(&word.zones[2]), ((2, 3), [2., 0., 3., 1.]));
+    assert_eq!(place(&word.zones[3]), ((3, 4), [3., 0., 4., 1.]));
     let spaced = read("LET TER");
     assert_eq!(spaced.text, "LET TER");
-    assert_eq!(spaced.zones[3].0, (4, 5));
+    assert_eq!(spaced.zones[3].found, (4, 5));
+    assert_eq!(spaced.zones[3].printed, 4..5);
     let mismatch = read("LETXTER");
     assert_eq!(mismatch.text, "LETXTER");
     assert!(mismatch.zones.is_empty());
@@ -933,4 +935,35 @@ fn each_visible_copy_of_a_label_is_findable_at_its_own_position() {
         .map(|(start, _)| mapped.range(start, start + 1).unwrap().0.start)
         .collect();
     assert_eq!(offsets, [0, label.len() as u32, 2 * label.len() as u32]);
+}
+
+#[test]
+fn a_refused_djvu_page_is_unavailable_but_a_changed_file_or_dead_worker_fails() {
+    use super::djvu_reply;
+    use crate::engine::{Error, Reply};
+    let refused = |generation| {
+        Some(Ok(Reply::Failed {
+            generation,
+            error: Error::new("failed", "corrupt text"),
+        }))
+    };
+    let code = |reply: Result<PageText, Error>| reply.unwrap_err().code;
+    assert_eq!(
+        djvu_reply(3, refused(Some(3)), || Ok(())),
+        Ok(PageText::Unavailable)
+    );
+    let changed = || Err(Error::new("stale-revision", "changed"));
+    assert_eq!(
+        code(djvu_reply(3, refused(Some(3)), changed)),
+        "stale-revision"
+    );
+    for generation in [None, Some(4)] {
+        assert_eq!(
+            code(djvu_reply(3, refused(generation), || Ok(()))),
+            "failed"
+        );
+    }
+    let ended = Some(Err(Error::new("exited", "gone")));
+    assert_eq!(code(djvu_reply(3, ended, || Ok(()))), "exited");
+    assert_eq!(code(djvu_reply(3, None, || Ok(()))), "timeout");
 }

@@ -10,14 +10,16 @@
 
 use crate::shell::{
     settings::Settings,
+    status::{Message as _, Voice},
     theme::{KeyboardControl, Theme},
 };
 use crate::ui::{tokens, tooltip::TooltipExt as _};
 use gpui::{
     AnyElement, App, AppContext as _, BoxShadow, ClickEvent, ClipboardItem, Context, Entity,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, deferred, div, point,
-    prelude::FluentBuilder as _, px, relative, rgba,
+    FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, WeakFocusHandle, Window, deferred, div, point, prelude::FluentBuilder as _, px,
+    relative, rgba,
 };
 use gpui_component::{Icon, Sizable as _, Size};
 use std::{
@@ -321,7 +323,12 @@ impl ToastItem {
         self
     }
 
-    fn signature(&self) -> u64 {
+    /// Work that reports its counts here until it ends.
+    fn running(&self) -> bool {
+        self.tone == ToastTone::Info && !self.dismissible
+    }
+
+    fn signature(&self) -> ToastSignature {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.id.hash(&mut hasher);
         self.tone.hash(&mut hasher);
@@ -341,14 +348,23 @@ impl ToastItem {
             action.style.hash(&mut hasher);
             action.icon.hash(&mut hasher);
         }
-        hasher.finish()
+        ToastSignature {
+            digest: hasher.finish(),
+            revision: self.revision,
+        }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ToastSignature {
+    digest: u64,
+    revision: Option<u64>,
 }
 
 struct Entry {
     group: Option<&'static str>,
     item: ToastItem,
-    signature: u64,
+    signature: ToastSignature,
     remaining: Option<Duration>,
     visible: bool,
     /// Has been on screen. The countdown starts then and keeps running in a hidden tab,
@@ -356,9 +372,32 @@ struct Entry {
     seen: bool,
     expanded: bool,
     copied: bool,
+    /// The first text of a running operation. Its later counts are not spoken.
+    announced: Option<SharedString>,
 }
 
 impl Entry {
+    fn text(&self) -> SharedString {
+        match &self.item.description {
+            Some(description) => format!("{}. {description}", self.item.title).into(),
+            None => self.item.title.clone(),
+        }
+    }
+
+    fn voice(&self) -> Voice {
+        if self
+            .announced
+            .as_ref()
+            .is_some_and(|text| *text != self.text())
+        {
+            Voice::Quiet
+        } else if self.item.tone.is_alert() {
+            Voice::Alert
+        } else {
+            Voice::Status
+        }
+    }
+
     fn counts_down(&self) -> bool {
         self.remaining.is_some() && self.item.progress_percent.is_none()
     }
@@ -374,8 +413,8 @@ impl Entry {
 /// Toast countdown and retirement state carried across a tab transfer to another window.
 #[derive(Clone, Default)]
 pub struct ToastCarryover {
-    retired: HashMap<SharedString, u64>,
-    remaining: HashMap<(SharedString, u64), Duration>,
+    retired: HashMap<SharedString, ToastSignature>,
+    remaining: HashMap<(SharedString, ToastSignature), Duration>,
 }
 
 /// Per-window toast stack host.
@@ -385,20 +424,26 @@ pub struct ToastHost {
     transient_slots: usize,
     /// Declarative `(group, id) -> signature` entries already dismissed or
     /// expired so steady-state renders do not immediately reopen them.
-    retired: HashMap<(&'static str, SharedString), u64>,
+    retired: HashMap<(&'static str, SharedString), ToastSignature>,
     /// Last language synced per group so a language change retranslates active and
     /// retired toasts in place without restarting timers or reviving dismissed ones.
     group_languages: HashMap<&'static str, usize>,
     /// Pending countdown / retirement carryover from a tab transferred into this window.
     carryover: HashMap<&'static str, ToastCarryover>,
     hovered: bool,
+    /// The stack. F8 moves the focus here, and Tab goes on to the buttons.
+    focus: FocusHandle,
+    focused: bool,
+    /// Where the focus was before F8.
+    previous_focus: Option<WeakFocusHandle>,
+    focus_watch: Option<[Subscription; 2]>,
     last_tick: Option<Instant>,
     clock_running: bool,
 }
 
 impl ToastHost {
     pub fn new(labels: ToastLabels, cx: &mut App) -> Entity<Self> {
-        cx.new(|_| Self {
+        cx.new(|cx| Self {
             labels,
             entries: Vec::new(),
             transient_slots: MAX_TRANSIENT_CARDS,
@@ -406,6 +451,10 @@ impl ToastHost {
             group_languages: HashMap::new(),
             carryover: HashMap::new(),
             hovered: false,
+            focus: cx.focus_handle(),
+            focused: false,
+            previous_focus: None,
+            focus_watch: None,
             last_tick: None,
             clock_running: false,
         })
@@ -506,6 +555,7 @@ impl ToastHost {
                 seen: visible,
                 expanded: false,
                 copied: false,
+                announced: None,
             });
             self.trim_transient();
         }
@@ -554,15 +604,17 @@ impl ToastHost {
             let key = (group, item.id.clone());
 
             if locale_changed {
-                if let Some(retired_sig) = self.retired.get_mut(&key) {
+                if let Some(retired_sig) = self.retired.get_mut(&key)
+                    && retired_sig.revision == item.revision
+                {
                     *retired_sig = signature;
                     continue;
                 }
-                if let Some(existing) = self
-                    .entries
-                    .iter_mut()
-                    .find(|entry| entry.group == Some(group) && entry.item.id == item.id)
-                {
+                if let Some(existing) = self.entries.iter_mut().find(|entry| {
+                    entry.group == Some(group)
+                        && entry.item.id == item.id
+                        && entry.signature.revision == item.revision
+                }) {
                     existing.item = item;
                     existing.signature = signature;
                     existing.visible = visible;
@@ -624,6 +676,7 @@ impl ToastHost {
                     seen: visible,
                     expanded: false,
                     copied: false,
+                    announced: None,
                 });
                 changed = true;
             }
@@ -782,6 +835,41 @@ impl ToastHost {
         cx.notify();
     }
 
+    fn set_focused(&mut self, focused: bool, cx: &mut Context<Self>) {
+        self.advance(cx);
+        self.focused = focused;
+        cx.notify();
+    }
+
+    /// Moves the keyboard to the visible toasts, as F8 does in Stable. False when there are none.
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        if !self.focused {
+            self.previous_focus = window.focused(cx).map(|handle| handle.downgrade());
+        }
+        self.focus.focus(window, cx);
+        true
+    }
+
+    /// A focused toast is gone. The stack takes the focus while other toasts remain.
+    pub fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.focused && !self.focus.is_focused(window) && self.focus(window, cx)
+    }
+
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_focused(false, cx);
+        match self
+            .previous_focus
+            .take()
+            .and_then(|handle| handle.upgrade())
+        {
+            Some(handle) => handle.focus(window, cx),
+            None => window.blur(cx),
+        }
+    }
+
     /// The time since the last tick, which the bars already show.
     fn since_tick(&self, cx: &App) -> Duration {
         if self.paused() {
@@ -802,6 +890,7 @@ impl ToastHost {
     fn paused(&self) -> bool {
         let mut visible = self.queued_visibility();
         self.hovered
+            || self.focused
             || self
                 .entries
                 .iter()
@@ -966,6 +1055,16 @@ impl Render for ToastHost {
         if self.is_empty() {
             return div().size_0().into_any_element();
         }
+        if self.focus_watch.is_none() {
+            let focus = self.focus.clone();
+            self.focus_watch = Some([
+                cx.on_focus_in(&focus, window, |host, _, cx| host.set_focused(true, cx)),
+                cx.on_focus_out(&focus, window, |host, _, _, cx| {
+                    host.previous_focus = None;
+                    host.set_focused(false, cx);
+                }),
+            ]);
+        }
         let dark = cx
             .try_global::<Settings>()
             .is_some_and(|settings| settings.active.dark);
@@ -1036,11 +1135,20 @@ impl Render for ToastHost {
             window.request_animation_frame();
         }
 
+        for entry in &mut self.entries {
+            if !entry.item.running() {
+                entry.announced = None;
+            } else if entry.announced.is_none() && entry.visible {
+                entry.announced = Some(entry.text());
+            }
+        }
+        let mut newest = None;
         let mut visible = self.queued_visibility();
         let cards: Vec<AnyElement> = self
             .entries
             .iter()
             .filter(|entry| visible(entry))
+            .inspect(|entry| newest = Some(entry.text()))
             .map(|entry| {
                 let item = &entry.item;
                 let id = item.id.clone();
@@ -1062,10 +1170,12 @@ impl Render for ToastHost {
                                 (left.as_secs_f32() / total.as_secs_f32()).clamp(0., 1.)
                             })
                     });
-                let aria_text = match &item.description {
-                    Some(desc) => SharedString::from(format!("{}. {}", item.title, desc)),
-                    None => item.title.clone(),
-                };
+                // A finished operation, and a new outcome with the same words, is a new message.
+                let message_id = SharedString::from(format!(
+                    "toast-message-{id}-{}-{}",
+                    item.running(),
+                    item.revision.unwrap_or_default()
+                ));
                 let expanded = entry.expanded;
                 let copied = entry.copied;
                 let details_text = item.details.clone();
@@ -1337,13 +1447,6 @@ impl Render for ToastHost {
                     }))
                     .child(
                         div()
-                            .id(SharedString::from(format!("toast-body-{id}")))
-                            .role(if item.tone.is_alert() {
-                                Role::Alert
-                            } else {
-                                Role::Status
-                            })
-                            .aria_label(aria_text)
                             .flex_1()
                             .min_w_0()
                             .flex()
@@ -1351,21 +1454,29 @@ impl Render for ToastHost {
                             .gap(px(tokens::SPACE_SM))
                             .child(
                                 div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(popover_fg)
-                                    .whitespace_normal()
-                                    .child(item.title.clone()),
+                                    .id(message_id)
+                                    .message(entry.voice(), entry.text())
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(tokens::SPACE_SM))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(popover_fg)
+                                            .whitespace_normal()
+                                            .child(item.title.clone()),
+                                    )
+                                    .when_some(item.description.clone(), |message, desc| {
+                                        message.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(muted_fg)
+                                                .whitespace_normal()
+                                                .child(desc),
+                                        )
+                                    }),
                             )
-                            .when_some(item.description.clone(), |body, desc| {
-                                body.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(muted_fg)
-                                        .whitespace_normal()
-                                        .child(desc),
-                                )
-                            })
                             .children(details_toggle)
                             .children(details_body)
                             .when(!action_buttons.is_empty(), |body| {
@@ -1451,6 +1562,17 @@ impl Render for ToastHost {
         let stack = div()
             .id("toast-stack")
             .debug_selector(|| "toast-stack".to_owned())
+            .role(Role::Group)
+            .when_some(newest, |stack, text| stack.aria_label(text))
+            .track_focus(&self.focus)
+            .focus_visible(move |style| style.shadow(super::swatch::focus_ring(theme)))
+            .on_key_down(cx.listener(|host, event: &KeyDownEvent, window, cx| {
+                let stroke = &event.keystroke;
+                if stroke.key == "escape" && !stroke.modifiers.modified() {
+                    host.leave(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .absolute()
             .right(px(tokens::TOAST_EDGE_GUTTER))
             .bottom(px(bottom))
@@ -1512,6 +1634,94 @@ mod tests {
         let host = toasts.clone();
         let (_, visual) = cx.add_window_view(move |_, _| LayerHost { toasts: host });
         (toasts, visual)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_toast_speaks_its_text_without_its_buttons(cx: &mut TestAppContext) {
+        let (toasts, cx) = setup(cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.push(
+                    ToastItem::new("fail", ToastTone::Error, "Open failed")
+                        .description("The file is damaged")
+                        .details("detail line")
+                        .action(ToastAction::new("retry", "Try again", |_, _| {})),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        let nodes = cx.update(|window, _| crate::ui::a11y_nodes(window));
+        let alert = nodes
+            .values()
+            .find(|node| node["aria"]["role"] == "Alert")
+            .expect("the message");
+        assert_eq!(alert["aria"]["label"], "Open failed. The file is damaged");
+        assert_eq!(alert["aria"]["value"], "Open failed. The file is damaged");
+        assert!(alert["children"].as_array().is_none_or(Vec::is_empty));
+        assert!(
+            nodes
+                .values()
+                .any(|node| node["aria"]["label"] == "Try again")
+        );
+    }
+
+    #[gpui::test]
+    fn a_running_toast_speaks_its_start_and_its_end_but_no_count(cx: &mut TestAppContext) {
+        let (toasts, cx) = setup(cx);
+        let show = |item: ToastItem, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                toasts.update(cx, |host, cx| host.sync_group("viewer", vec![item], cx));
+            });
+            draw(cx);
+            cx.read(|cx| toasts.read(cx).entries[0].voice())
+        };
+        let count = |text: &str| {
+            ToastItem::new("export", ToastTone::Info, text.to_owned())
+                .lifetime(ToastLifetime::Persistent)
+                .dismissible(false)
+        };
+        assert_eq!(show(count("Export 0/9"), cx), Voice::Status);
+        assert_eq!(show(count("Export 1/9"), cx), Voice::Quiet);
+        assert_eq!(show(count("Export 2/9"), cx), Voice::Quiet);
+        let done = ToastItem::new("export", ToastTone::Success, "Exported");
+        assert_eq!(show(done, cx), Voice::Status);
+        assert_eq!(show(count("Export 0/5"), cx), Voice::Status);
+    }
+
+    #[gpui::test]
+    fn the_countdown_waits_while_the_keyboard_is_in_the_toasts(cx: &mut TestAppContext) {
+        let (toasts, cx) = setup(cx);
+        cx.update(|window, _| window.activate_window());
+        let focus = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| toasts.update(cx, |host, cx| host.focus(window, cx)))
+        };
+        assert!(!focus(cx), "nothing to go to");
+        cx.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.push(ToastItem::new("one", ToastTone::Info, "One"), cx);
+                host.push(ToastItem::new("two", ToastTone::Info, "Two"), cx);
+            });
+        });
+        draw(cx);
+        assert!(focus(cx));
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_secs(20));
+        draw(cx);
+        assert_eq!(cx.read(|cx| toasts.read(cx).visible_ids().len()), 2);
+
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_millis(5200));
+        draw(cx);
+        assert!(cx.read(|cx| toasts.read(cx).is_empty()));
     }
 
     #[gpui::test]
@@ -1792,6 +2002,57 @@ mod tests {
         visual.read(|cx| {
             assert_eq!(toasts.read(cx).ids(), vec![SharedString::from("progress")]);
         });
+    }
+
+    #[gpui::test]
+    fn success_revision_restarts_countdown_in_place_and_dismissed_receipt_does_not_revive(
+        cx: &mut TestAppContext,
+    ) {
+        let (toasts, visual) = setup(cx);
+        let show = |revision, visual: &mut VisualTestContext| {
+            visual.update(|_, cx| {
+                toasts.update(cx, |host, cx| {
+                    host.sync_group(
+                        "viewer",
+                        vec![
+                            ToastItem::new("success", ToastTone::Success, "Copied")
+                                .revision(revision),
+                        ],
+                        cx,
+                    );
+                })
+            });
+            visual.run_until_parked();
+        };
+        show(1, visual);
+        let card = visual.debug_bounds("toast-success").unwrap();
+        visual
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+        visual.run_until_parked();
+        let before = visual.read(|cx| toasts.read(cx).remaining("success").unwrap());
+        assert!(before < DEFAULT_LIFETIME);
+        show(1, visual);
+        assert_eq!(
+            visual.read(|cx| toasts.read(cx).remaining("success")),
+            Some(before)
+        );
+        show(2, visual);
+        assert_eq!(
+            visual.read(|cx| toasts.read(cx).remaining("success")),
+            Some(DEFAULT_LIFETIME)
+        );
+        assert_eq!(visual.debug_bounds("toast-success"), Some(card));
+        assert_eq!(
+            visual.read(|cx| toasts.read(cx).ids()),
+            vec![SharedString::from("success")]
+        );
+        visual
+            .update(|window, cx| toasts.update(cx, |host, cx| host.dismiss("success", window, cx)));
+        show(2, visual);
+        assert!(visual.debug_bounds("toast-success").is_none());
+        show(3, visual);
+        assert!(visual.debug_bounds("toast-success").is_some());
     }
 
     #[gpui::test]
@@ -2099,6 +2360,51 @@ mod tests {
                 Some(remaining_before),
                 "language change must not restart active countdown"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn new_success_during_language_change_restarts_and_revives_its_receipt(
+        cx: &mut TestAppContext,
+    ) {
+        let (toasts, visual) = setup(cx);
+        let items = |title: &str, revision| {
+            vec![
+                ToastItem::new("active", ToastTone::Success, title.to_owned()).revision(revision),
+                ToastItem::new("dismissed", ToastTone::Success, title.to_owned())
+                    .revision(revision),
+            ]
+        };
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.sync_group("viewer", items("Copied", 1), cx)
+            })
+        });
+        visual
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            toasts.update(cx, |host, cx| {
+                assert!(host.remaining("active").unwrap() < DEFAULT_LIFETIME);
+                assert!(host.dismiss("dismissed", window, cx));
+            })
+        });
+        visual.update(|_, cx| {
+            cx.update_global::<Settings, _>(|settings, _| {
+                settings.active.strings =
+                    crate::shell::catalog::Strings::new(crate::shell::catalog::language("ru"));
+            });
+            toasts.update(cx, |host, cx| {
+                host.sync_group("viewer", items("Скопировано", 2), cx)
+            });
+        });
+        visual.read(|cx| {
+            let host = toasts.read(cx);
+            for id in ["active", "dismissed"] {
+                assert_eq!(host.remaining(id), Some(DEFAULT_LIFETIME));
+                assert_eq!(host.item_for_test(id).unwrap().revision, Some(2));
+            }
         });
     }
 

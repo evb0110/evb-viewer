@@ -7,7 +7,8 @@
     @keydown.esc="open && close(true)"
     @focusout="closeWhenFocusLeaves"
   >
-    <!-- The flag alone marks the current language; the menu lists the names. -->
+    <!-- The flag alone marks the current language; the menu lists the names.
+         Disabled until mounted, when the button can open the menu. -->
     <LandingButton
       ref="trigger"
       :icon="activeLanguage.icon"
@@ -19,6 +20,7 @@
       variant="ghost"
       size="md"
       square
+      :disabled="!mounted"
       class="language-switcher-trigger"
       @click="toggle"
     />
@@ -46,7 +48,7 @@
 </template>
 
 <script setup lang="ts">
-import { defaultDocument, useEventListener } from '@vueuse/core';
+import { defaultDocument, useEventListener, useMounted } from '@vueuse/core';
 import { DEFAULT_LOCALE, LOCALE_CODES, LOCALE_DEFINITIONS, type TLocale } from '~/i18n/locales';
 
 interface ILanguageOption {
@@ -74,6 +76,7 @@ const fallbackLanguageOption: ILanguageOption = {
 };
 
 const open = ref(false);
+const mounted = useMounted();
 const menuId = useId();
 const root = useTemplateRef('root');
 const trigger = useTemplateRef('trigger');

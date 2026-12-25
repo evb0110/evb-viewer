@@ -28,6 +28,7 @@ pub(crate) use figures::read_saved as read_saved_picture;
 mod find;
 mod health;
 mod input;
+mod marked_words;
 mod page_raster;
 mod pages;
 mod quiet;
@@ -40,6 +41,7 @@ mod stretched;
 mod styles;
 pub(crate) use chrome::SharedChrome;
 pub(crate) use controls::{ChoiceRow, RestartState};
+pub(crate) use export::text_lost_in_files;
 pub(crate) use reader::Readers;
 mod tab;
 pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;
@@ -51,6 +53,7 @@ pub(crate) mod pilot;
 mod thumbnails;
 mod unit;
 mod wheel;
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::{self, grant::Grant},
     djvu,
@@ -63,7 +66,7 @@ use crate::{
     ledger::{Ledger, Pool, Tier},
     page_labels::PageLabels,
     pilot_edit::PilotEdit,
-    selection::layer::{CURRENT_MARK, Layer, MARK, PageData, Placement, paint_at},
+    selection::layer::{Layer, PageData, Placement, paint_mark},
     session::{Session, TileRequest},
     shell::{settings::Settings, theme::Theme},
     tiles::{self, Delivery, PageReveal, TileKey, Tiles},
@@ -351,10 +354,14 @@ impl Document {
         width: u32,
         height: u32,
         pixels: Vec<u8>,
+        partial: bool,
         ledger: &mut Ledger,
     ) -> Result<Option<TileKey>, Error> {
         match self.tiles.delivered(generation, true, ledger) {
             Delivery::Ready(key) => {
+                if partial {
+                    self.tiles.note_damaged(&key);
+                }
                 let prepared = if key.rect[2] == width && key.rect[3] == height {
                     image::RgbaImage::from_raw(width, height, pixels)
                         .ok_or_else(|| {
@@ -575,6 +582,8 @@ struct Frame {
     /// so a page waiting on tiles is never mistaken for a blank book page.
     shell_labels: Vec<(Bounds<Pixels>, gpui::SharedString)>,
     refused: Vec<(u32, Bounds<Pixels>)>,
+    /// Pages that are painted, but miss rows of a damaged picture.
+    damaged: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
     /// `images` show the page before a turn. Everything placed by the new
     /// page's geometry (marks, annotations, notices) waits for its picture.
@@ -857,6 +866,9 @@ const ZOOM_HOLD_LIMIT: Duration = Duration::from_millis(250);
 
 struct PageTurnHold {
     frame: HeldFrame,
+    /// The search matches on this picture: page-space quads, and whether each is the current one.
+    /// The new view's text replaces the old page's, so they are taken as the hold begins.
+    marks: Vec<(Placement, Vec<[f64; 8]>, bool)>,
     /// A zoom or view mode change shows the same place, so marks and pointer
     /// input stay on the shown picture. A turn's belong to the new page.
     zoom: bool,
@@ -1094,6 +1106,7 @@ impl Viewer {
         if !visible {
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
+            self.scan.clear_caches();
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
@@ -1502,7 +1515,9 @@ impl Viewer {
                 {
                     // GPUI images are BGRA; the engine sends straight RGBA.
                     match &mut reply {
-                        Ok(Reply::Tile(tile)) => rgba_to_bgra(&mut tile.pixels),
+                        Ok(Reply::Tile(tile) | Reply::PartialTile(tile)) => {
+                            rgba_to_bgra(&mut tile.pixels)
+                        }
                         Ok(Reply::DjvuTile(tile)) => rgba_to_bgra(&mut tile.pixels),
                         _ => {}
                     }
@@ -1607,6 +1622,20 @@ impl Viewer {
                 }
                 return;
             }
+            // The disk cache cannot say that rows are missing.
+            Ok(Reply::PartialTile(tile))
+                if document
+                    .idle_preview_in_flight
+                    .as_ref()
+                    .is_some_and(|(gen_id, _)| *gen_id == tile.generation) =>
+            {
+                let (_, key) = document.idle_preview_in_flight.take().expect("matched");
+                document.preview_warm_failed_pages.insert(key.page);
+                if self.can_warm_preview_cache(cx) {
+                    self.schedule_preview_warm(crate::preview_cache::PAGE_PACE_DELAY, cx);
+                }
+                return;
+            }
             Ok(Reply::Failed {
                 generation: Some(gen_id),
                 error,
@@ -1629,8 +1658,11 @@ impl Viewer {
         }
         let mut tile_reply = false;
         let mut uploaded_tile: Option<TileKey> = None;
+        let partial = matches!(reply, Ok(Reply::PartialTile(_)));
         let result = match reply {
-            Ok(Reply::Tile(tile)) if matches!(document.source, Source::Pdf(_)) => {
+            Ok(Reply::Tile(tile) | Reply::PartialTile(tile))
+                if matches!(document.source, Source::Pdf(_)) =>
+            {
                 tile_reply = true;
                 document
                     .upload(
@@ -1638,6 +1670,7 @@ impl Viewer {
                         tile.width,
                         tile.height,
                         tile.pixels,
+                        partial,
                         &mut self.ledger,
                     )
                     .map(|key| {
@@ -1657,6 +1690,7 @@ impl Viewer {
                             tile.rect[2],
                             tile.rect[3],
                             tile.pixels,
+                            false,
                             &mut self.ledger,
                         )
                     })
@@ -1671,22 +1705,14 @@ impl Viewer {
                 }
                 Ok(())
             }
-            Ok(Reply::Data { generation, .. }) if matches!(document.source, Source::Djvu(_)) => {
-                if let Source::Djvu(view) = &mut document.source {
-                    let value = match &text {
-                        Some(PageData::DjvuText(value)) => Some(value),
-                        _ => None,
-                    };
-                    view.receive_zones(generation, value);
-                }
-                // Matches painted from the new zones: the next rest reports them.
-                self.rested = false;
-                Ok(())
-            }
             Ok(Reply::Data { generation, .. }) => {
-                if let Some(page) = document.text.receive(generation, self.generation, text) {
+                if let Some(page) = document.text.receive(generation, text) {
                     let status = document.text.status(page).as_str();
                     let bytes = document.text.bytes();
+                    if matches!(document.source, Source::Djvu(_)) {
+                        // Matches painted from the new text: the next rest reports them.
+                        self.rested = false;
+                    }
                     self.record(json!({"event":"page-text","document":id,"page":page,"status":status,"bytes":bytes}));
                 }
                 Ok(())
@@ -1723,13 +1749,7 @@ impl Viewer {
                 if let Some(generation) = generation
                     && text_owns_failure(&document.tiles, &document.text, generation, &error.code)
                 {
-                    document.text.receive(generation, self.generation, None);
-                } else if let Some(generation) = generation
-                    && let Source::Djvu(view) = &mut document.source
-                    && view.reading()
-                    && document.tiles.pending(generation).is_none()
-                {
-                    view.receive_zones(generation, None);
+                    document.text.receive(generation, None);
                 } else if let Some(generation) = generation {
                     if let Some(key) = document.tiles.pending(generation) {
                         match &mut document.source {
@@ -1771,7 +1791,9 @@ impl Viewer {
                 }
                 Ok(())
             }
-            Ok(Reply::Tile(_)) => Err(Error::new("protocol", "unexpected PDF tile")),
+            Ok(Reply::Tile(_) | Reply::PartialTile(_)) => {
+                Err(Error::new("protocol", "unexpected PDF tile"))
+            }
             Ok(_) => Ok(()),
             Err(error) => Err(error),
         };
@@ -2174,12 +2196,33 @@ impl Viewer {
                 .clone()
                 .filter(|frame| frame.document_id == document.id)
                 .map(|frame| PageTurnHold {
+                    marks: if zoom {
+                        Vec::new()
+                    } else {
+                        self.marks_on(document, &frame.places)
+                    },
                     frame,
                     zoom,
                     pressed: false,
                     deadline: None,
                 });
         }
+    }
+
+    /// The search matches on `places`, for a picture that outlives its pages' text.
+    fn marks_on(
+        &self,
+        document: &Document,
+        places: &[Placement],
+    ) -> Vec<(Placement, Vec<[f64; 8]>, bool)> {
+        let on = |page: usize| places.iter().find(|place| place.number == page).copied();
+        self.search_marks()
+            .iter()
+            .filter_map(|mark| {
+                let place = on(mark.page)?;
+                Some((place, document.text.mark_quads(mark)?, mark.current))
+            })
+            .collect()
     }
 
     /// The button went up, or its release was lost.
@@ -2498,6 +2541,33 @@ impl Viewer {
         self.scroll_delta(dx, dy, None);
     }
 
+    /// Space reads on by one screen, as in Stable, and keeps the last lines in
+    /// sight. A page shown whole gives way to the next one.
+    fn scroll_screen(&mut self, forward: bool) {
+        let height = self.viewport.1;
+        let page = self.geometry_page(self.page);
+        let whole = self.geometry.as_ref().is_some_and(|geometry| {
+            let row = geometry.rows.iter().find(|row| row.end_page >= page);
+            row.is_some_and(|row| {
+                let shown = row.rect.height <= height + 1.0;
+                // Rows several to a screen go by the screen too.
+                shown && (!self.continuous || row.rect.height * 2.0 > height)
+            })
+        });
+        if whole {
+            self.wheel.fence();
+            if self.continuous {
+                self.step_row(forward);
+            } else {
+                self.step_to_edge(forward);
+            }
+            return;
+        }
+        // Chromium's step for the same key.
+        let screen = (height * 0.875).max(height - 40.0);
+        self.scroll_by(0.0, if forward { screen } else { -screen });
+    }
+
     fn scroll_delta(&mut self, dx: f64, dy: f64, wheel: Option<(Instant, Option<f64>)>) {
         let Some(geometry) = &self.geometry else {
             return;
@@ -2784,8 +2854,13 @@ impl Viewer {
             // Match Stable (`usePageShortcuts.ts`): when a toolbar button has
             // keyboard focus from Tab (or Escape returning to the trigger),
             // PageDown/PageUp/Home/End still turn pages while Space and Enter
-            // press the focused button.
+            // press the focused button. So do the keys a bookmark or search
+            // list leaves alone after a click in it.
             let modifiers = event.keystroke.modifiers;
+            let in_list = self.tab.sidebar.as_ref().is_some_and(|sidebar| {
+                sidebar.focuses.outline.is_focused(window)
+                    || sidebar.focuses.list.is_focused(window)
+            });
             if self.document.is_some()
                 && !self.editor.composing()
                 && !self.controls.entering_page()
@@ -2797,7 +2872,7 @@ impl Viewer {
                 && !self.is_task_manager_page()
                 && !modifiers.modified()
                 && !event.prefer_character_input
-                && self.controls.toolbar_focus.contains_focused(window, cx)
+                && (in_list || self.controls.toolbar_focus.contains_focused(window, cx))
             {
                 let key = event.keystroke.key.as_str();
                 match key {
@@ -2918,8 +2993,9 @@ impl Viewer {
                 }
                 self.entry.clear();
             }
-            "pagedown" | "space" if !modifiers.shift => self.turn(true),
-            "pageup" | "space" => self.turn(false),
+            "pagedown" if !modifiers.shift => self.turn(true),
+            "pageup" => self.turn(false),
+            "space" => self.scroll_screen(!modifiers.shift),
             "home" => self.jump(1),
             "end" => self.jump(self.pages().len()),
             "down" => self.scroll_by(0.0, ARROW_STEP),
@@ -3017,6 +3093,11 @@ impl Viewer {
         let same = near(area.0, self.viewport.0) && near(area.1, self.viewport.1);
         if area.0 > 0.0 && area.1 > 0.0 && !same {
             self.geometry = Some(self.fit(area, window.scale_factor()));
+        } else if self.continuous
+            && let Some(geometry) = &self.geometry
+        {
+            // A fling passes several pages in a frame, so last frame's number is already wrong.
+            self.page = geometry.page_indicator(geometry.settled(self.scroll), self.page);
         }
     }
 
@@ -3140,6 +3221,29 @@ impl Viewer {
         frame
     }
 
+    /// The page area as last drawn, and its scale factor, once the first page is in it.
+    pub(crate) fn drawn_area(&self) -> Option<(Bounds<Pixels>, f32)> {
+        let area = (self.page_hitbox.as_ref()).filter(|_| matches!(self.status, Status::Open))?;
+        Some((area.bounds, self.scale_factor))
+    }
+
+    /// Draws the first view of a document that opened behind another tab, in the area that tab has,
+    /// so that the first switch to it shows the page. It is read-ahead: a host whose policy has none
+    /// goes without, and memory pressure takes it back (`release_if_hidden`).
+    pub(crate) fn draw_behind(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        scale_factor: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if self.geometry.is_none()
+            && matches!(self.status, Status::Open)
+            && self.ledger.policy().read_ahead
+        {
+            self.prepare(bounds, scale_factor, false, cx);
+        }
+    }
+
     /// Where the placed pages' text and marks sit in the window.
     fn placements(&self, placed: &[Placed], scale_factor: f32) -> Vec<Placement> {
         let pages = self.pages();
@@ -3178,18 +3282,13 @@ impl Viewer {
         let Some(document) = &mut self.document else {
             return;
         };
-        let places = places.iter().copied();
-        match &mut document.source {
-            Source::Pdf(_) => {
-                document.text.read_notes = read_notes;
-                document.text.place(places);
-                document.text.retain_visible_link(bounds);
-            }
-            // DjVu search matches paint on the same placements (M16).
-            Source::Djvu(view) => {
-                view.places = places.map(|place| (place.number as u32, place)).collect();
-            }
-        }
+        document.text.read_notes = read_notes;
+        document.text.djvu_turns = match &document.source {
+            Source::Pdf(_) => None,
+            Source::Djvu(view) => Some(view.turns.clone()),
+        };
+        document.text.place(places.iter().copied());
+        document.text.retain_visible_link(bounds);
     }
 
     /// The pages that meet the viewport, in device pixels.
@@ -3659,10 +3758,7 @@ impl Viewer {
         };
         // Do not advance the session generation past a read still owed.
         // Its page is held by the document, and its reply retires the slot.
-        if document.tiles.needs_plan()
-            || document.text.reading()
-            || matches!(&document.source, Source::Djvu(view) if view.reading())
-        {
+        if document.tiles.needs_plan() || document.text.reading() {
             return;
         }
         if self
@@ -3744,44 +3840,31 @@ impl Viewer {
                 break;
             }
         }
-        // Priority 2 (speed review R02.1): dispatch visible page text layer and
-        // DjVu search zones BEFORE offscreen read-ahead tiles or rail thumbnails,
+        // Priority 2 (speed review R02.1): dispatch visible page text layer
+        // BEFORE offscreen read-ahead tiles or rail thumbnails,
         // so selection/links/search hits never wait behind background decodes in
         // the single FIFO evb-engine pipe.
-        let mut started_text_or_zones = false;
+        let mut started_text = false;
         if failed.is_none()
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.visible_work_done()
             && asks.rest_of_page
             && let Some(query) = document.text.request(generation, self.page)
         {
-            if let Err(error) = document.session.read_viewer_data(generation, query) {
+            let sent = match &document.source {
+                Source::Pdf(_) => document.session.read_viewer_data(generation, query),
+                Source::Djvu(_) => document.session.read_djvu(generation, query),
+            };
+            if let Err(error) = sent {
                 failed = Some(error.to_string());
             } else {
-                started_text_or_zones = true;
-            }
-        }
-        // DjVu zones of pages in view with a match in the result window.
-        let wanted = self.djvu_mark_pages();
-        if failed.is_none()
-            && !started_text_or_zones
-            && let Some(document) = self.document.as_mut()
-            && document.tiles.wanted_in_flight() == 0
-            && document.tiles.visible_work_done()
-            && asks.rest_of_page
-            && let Source::Djvu(view) = &mut document.source
-            && let Some(task) = view.zone_request(generation, &wanted)
-        {
-            if let Err(error) = document.session.read_djvu(generation, task) {
-                failed = Some(error.to_string());
-            } else {
-                started_text_or_zones = true;
+                started_text = true;
             }
         }
         // Priority 3: one whole-page underlay, ahead of read-ahead and rail.
         // Do not queue speculative work behind the optional call.
         if failed.is_none()
-            && !started_text_or_zones
+            && !started_text
             && asks.rest_of_page
             && let Some(document) = self.document.as_mut()
             && document.tiles.wanted_in_flight() == 0
@@ -3803,7 +3886,7 @@ impl Viewer {
         // Priority 4: offscreen read-ahead tiles (only once visible tiles and the
         // current page's text/zone read are not waiting on the engine pipe).
         if failed.is_none()
-            && !started_text_or_zones
+            && !started_text
             && asks.rest_of_page
             && let Some(document) = self.document.as_mut()
             && document.tiles.wanted_in_flight() == 0
@@ -3826,7 +3909,7 @@ impl Viewer {
         // visible before overscan. Yield to an immediately-started text/zone read so
         // the visible page's text layer never queues behind thumbnails.
         if failed.is_none()
-            && !started_text_or_zones
+            && !started_text
             && let Some(document) = self.document.as_mut()
             && !document.tiles.base_in_flight()
         {
@@ -4190,6 +4273,9 @@ impl Viewer {
                 cannot_draw = true;
                 frame.refused.push((probe.page, page_bounds));
                 continue;
+            }
+            if document.tiles.damaged(&probe) {
+                frame.damaged.push((probe.page, page_bounds));
             }
             // D33 complete reveal: paint a visible page's sharp raster only as
             // a complete set; otherwise keep its stretched/rotated stand-ins
@@ -4792,6 +4878,16 @@ impl Viewer {
         cx.emit(TabEvent::FileOpened(path));
     }
 
+    #[cfg(test)]
+    pub(crate) fn first_view_ready_for_test(&self) -> bool {
+        self.opening_page_ready()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn painted_a_page_for_test(&self) -> bool {
+        self.painted_frames > 0
+    }
+
     /// Stands in for the first painted page: inert test readers never deliver one.
     #[cfg(test)]
     pub(crate) fn commit_open_for_test(&mut self, cx: &mut Context<Self>) {
@@ -5073,8 +5169,7 @@ impl Render for Viewer {
         let hint = hint_text.map(|hint_text| {
             div()
                 .id("zoom-area-hint")
-                .role(Role::Status)
-                .aria_label(hint_text.clone())
+                .message(Voice::Status, hint_text.clone())
                 .absolute()
                 .top(px(8.0))
                 .left_0()
@@ -5116,9 +5211,15 @@ impl Render for Viewer {
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
+                let note_label = cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .text("annotations.text")
+                    .to_owned();
                 move |builder| {
                     if let Some((id, scale, text, note)) = accessible.take() {
-                        links.set(text.accessible(id, scale, note, builder));
+                        links.set(text.accessible(id, scale, note, &note_label, builder));
                     }
                 }
             })
@@ -5261,15 +5362,17 @@ impl Render for Viewer {
                         #[cfg(test)]
                         entity.update(cx, |viewer, _| {
                             let marks = viewer.search_marks();
-                            let drawn = viewer.document.as_ref().map_or(0, |document| {
-                                marks
-                                    .iter()
-                                    .filter(|mark| {
-                                        !frame.held && document.text.mark_quads(mark).is_some()
-                                    })
-                                    .count()
-                            });
-                            viewer.painted_marks = drawn;
+                            viewer.painted_marks = match &viewer.page_turn_hold {
+                                Some(hold) if frame.held && !viewer.quiet.on => {
+                                    viewer.found().map_or(0, |_| hold.marks.len())
+                                }
+                                _ if frame.held => 0,
+                                _ => viewer.document.as_ref().map_or(0, |document| {
+                                    (marks.iter())
+                                        .filter(|mark| document.text.mark_quads(mark).is_some())
+                                        .count()
+                                }),
+                            };
                         });
                         let painted_annotations = {
                             let viewer = entity.read(cx);
@@ -5281,11 +5384,18 @@ impl Render for Viewer {
                                             .as_ref()
                                             .filter(|hold| hold.frame.document_id == document.id)
                                     {
-                                        viewer.paint_held_annotations(
+                                        let painted = viewer.paint_held_annotations(
                                             window,
                                             &hold.frame.places,
                                             cx,
-                                        )
+                                        );
+                                        // A search closed meanwhile takes its marks along.
+                                        if viewer.found().is_some() {
+                                            for (place, quads, current) in &hold.marks {
+                                                paint_mark(window, *place, quads, *current);
+                                            }
+                                        }
+                                        painted
                                     } else {
                                         Vec::new()
                                     }
@@ -5294,12 +5404,6 @@ impl Render for Viewer {
                                     viewer.paint_review_highlight(window, theme, cx);
                                     document.text.paint(window, &viewer.search_marks());
                                     viewer.text_pointer(window, &entity);
-                                    if let Source::Djvu(view) = &document.source {
-                                        for (page, quads, current) in viewer.djvu_marks(view) {
-                                            let color = if current { CURRENT_MARK } else { MARK };
-                                            paint_at(window, view.places[&page], &quads, color);
-                                        }
-                                    }
                                     painted
                                 }
                             } else {
@@ -5392,6 +5496,7 @@ impl Render for Viewer {
             .children(self.image_controls(cx))
             .children(self.note_window(cx))
             .children(self.note_marker_tooltip(window, cx))
+            .children(self.fullscreen_page_editor(window, cx))
             .children(self.capture_controls(theme, cx))
             .children(self.capture_flash(theme));
         div()
@@ -6728,6 +6833,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_page_with_a_cut_picture_is_painted_and_says_so(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("cut-picture", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("page-notice").is_none());
+        view.update(cx, |viewer, cx| {
+            let mut generation = 1000;
+            while let Some(key) = {
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                tiles.next_visible_request(generation, &viewer.ledger)
+            } {
+                let [_, _, width, height] = key.rect;
+                let tile = crate::engine::Tile {
+                    generation,
+                    width,
+                    height,
+                    reused: false,
+                    pixels: vec![200; (width * height * 4) as usize],
+                };
+                viewer.reply(key.document, None, Ok(Reply::PartialTile(tile)), None, cx);
+                generation += 1;
+            }
+            assert!(generation > 1000);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+            let frame = viewer.prepare(bounds, 1.0, false, cx);
+            assert!(!frame.damaged.is_empty());
+            assert!(frame.refused.is_empty());
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("page-notice").is_some());
+        assert!(cx.read(|cx| {
+            let doc = view.read(cx).document.as_ref().unwrap();
+            doc.tiles.counts.delivered > 0 && !doc.tiles.has_refusal_for_page(1)
+        }));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn refused_pdf_stops_requesting_sibling_tiles_and_the_next_page_still_renders(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -6977,6 +7119,45 @@ mod tests {
         });
     }
 
+    /// A scroll that brings another tile row into view changes the plan. A read
+    /// answered meanwhile still belongs to the page in view.
+    #[gpui::test]
+    fn a_page_read_answered_during_a_scroll_is_kept(cx: &mut gpui::TestAppContext) {
+        use crate::selection::{
+            layer::{Layer, PageData, TextStatus},
+            tests::inventory_partial,
+        };
+        let (dir, view, cx) = tab::tests::editable_tab("read-during-scroll", cx);
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(300.)));
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.text = Layer::default();
+            let id = doc.id;
+            viewer.zoom = Zoom::Manual(4.0);
+            viewer.prepare(bounds, 1.0, false, cx);
+            let sent = viewer.generation;
+            let text = &mut viewer.document.as_mut().unwrap().text;
+            assert!(text.request(sent, 1).is_some());
+
+            viewer.scroll.top += 700.;
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(viewer.generation > sent, "new tiles came into view");
+            let text = &viewer.document.as_ref().unwrap().text;
+            assert!(text.placement(1).is_some(), "the page is still in view");
+
+            let reply = Ok(Reply::Data {
+                generation: sent,
+                data: None,
+                payload: Vec::new(),
+            });
+            let read = Some(PageData::Text(inventory_partial()));
+            viewer.reply(id, None, reply, read, cx);
+            let text = &viewer.document.as_ref().unwrap().text;
+            assert_eq!(text.status(1), TextStatus::Partial);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn empty_partial_and_failed_page_text_paint_no_overlay_or_announcement(
         cx: &mut gpui::TestAppContext,
@@ -7017,9 +7198,7 @@ mod tests {
                         doc.text.request(viewer.generation, 1).is_some(),
                         "{label}: request page text"
                     );
-                    let received = doc
-                        .text
-                        .receive(viewer.generation, viewer.generation, payload);
+                    let received = doc.text.receive(viewer.generation, payload);
                     assert_eq!(received, Some(1), "{label}: text reply received");
                     assert_eq!(doc.text.status(1), expected_status, "{label}: enum status");
                     assert_eq!(
@@ -7645,7 +7824,7 @@ mod tests {
                     text.place(std::iter::once(placement));
                     assert!(text.request(1, 2).is_some());
                     assert_eq!(
-                        text.receive(1, 1, Some(PageData::Text(inventory_partial()))),
+                        text.receive(1, Some(PageData::Text(inventory_partial()))),
                         Some(2)
                     );
                     let [a, _, _, d, x, y] = placement.matrix;
@@ -7742,7 +7921,7 @@ mod tests {
                 let text = &mut viewer.document.as_mut().unwrap().text;
                 for read in 1..=4 {
                     if text.request(read, 25).is_some() {
-                        text.receive(read, read, Some(PageData::Text(inventory_partial())));
+                        text.receive(read, Some(PageData::Text(inventory_partial())));
                     }
                 }
             });
@@ -7760,6 +7939,33 @@ mod tests {
                 assert!(viewer.page_turn_hold.is_none());
                 assert_eq!(viewer.painted_marks, 1, "the mark comes with its page");
             });
+        });
+
+        // A turn away keeps the match on the picture that stays, until the search closes.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, _| viewer.jump(30));
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| {
+                assert!(viewer.page_turn_hold.is_some());
+                let text = &viewer.document.as_ref().unwrap().text;
+                let marks = viewer.search_marks();
+                assert!(marks.iter().all(|mark| text.mark_quads(mark).is_none()));
+                assert_eq!(viewer.painted_marks, 1, "the held page keeps its mark");
+                viewer.tab.sidebar.as_mut().unwrap().found = None;
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| {
+                assert!(viewer.page_turn_hold.is_some());
+                assert_eq!(viewer.painted_marks, 0, "a closed search has no marks");
+                deliver_tiles(viewer, &mut generation);
+            });
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).page_turn_hold.is_none());
+            view.update(cx, |viewer, _| viewer.jump(25));
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+            window.draw(cx).clear(cx);
         });
 
         // The completed turn left no timer behind to forget its frame.
@@ -8484,7 +8690,8 @@ mod tests {
             assert_eq!(doc.tiles.next_request(9001, ledger), Some(key.clone()));
             let pixels: Vec<u8> = (0..24).collect();
             assert_eq!(
-                doc.upload(9001, 2, 3, pixels.clone(), ledger).unwrap(),
+                doc.upload(9001, 2, 3, pixels.clone(), false, ledger)
+                    .unwrap(),
                 Some(key.clone())
             );
             let image = doc.tiles.image(&key).unwrap();
@@ -8801,6 +9008,31 @@ mod tests {
                 let key = doc.idle_preview_key(1).unwrap();
                 assert!(!doc.tiles.refused(&key));
             });
+        });
+
+        // A page with a cut picture is never stored, and not asked for again.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.idle_preview_in_flight = Some((601, doc.idle_preview_key(3).unwrap()));
+                let tile = crate::engine::Tile {
+                    generation: 601,
+                    width: 128,
+                    height: 166,
+                    reused: false,
+                    pixels: bgra.clone(),
+                };
+                viewer.reply(doc_id, None, Ok(Reply::PartialTile(tile)), None, cx);
+                let doc = viewer.document.as_mut().unwrap();
+                assert!(!doc.preview_writing_pages.contains(&3));
+                assert!(doc.preview_skip_warm(3));
+                doc._preview_warm_task = None;
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let doc = view.read(cx).document.as_ref().unwrap();
+            assert!(!doc.preview_cached_pages.contains(&3));
         });
 
         // 2. Successful write publishes membership and resumes pacing only after acknowledgement.
@@ -9471,7 +9703,7 @@ mod tests {
                 let text = &mut viewer.document.as_mut().unwrap().text;
                 for read in 1..=4 {
                     if text.request(read, 1000).is_some() {
-                        text.receive(read, read, Some(PageData::Text(inventory_partial())));
+                        text.receive(read, Some(PageData::Text(inventory_partial())));
                     }
                 }
                 let start = point(

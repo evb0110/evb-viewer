@@ -208,7 +208,7 @@ fn text(value: &Value, key: &str) -> Option<String> {
 
 static MANIFEST: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
-        "../../../electron/features/agent/t3ModelManifest.json"
+        "../../../packages/contracts/t3ModelManifest.json"
     ))
     .expect("valid model manifest")
 });

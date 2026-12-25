@@ -16,6 +16,7 @@
 //! root-end drops with auto-expand on collapsed parents and edge scrolling) and a trailing `⋯`
 //! actions menu trigger matching Stable's `DocumentBookmarkTreeItem.vue`.
 use super::{Source, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{self, Field},
     shell::{settings::Settings, theme::Theme},
@@ -28,7 +29,7 @@ use gpui::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
     time::Duration,
 };
@@ -310,6 +311,9 @@ pub(super) struct Outline {
     /// Branches the reader opened by hand (Stable's `expandedIds`).
     expanded: BTreeSet<Path>,
     pub scroll: UniformListScrollHandle,
+    /// The height of the drawn rows. The timers of a drag run without a window, when the current
+    /// scale can be that of another one.
+    row_height: f32,
     /// Stable's bookmark Edit Mode (`DocumentBookmarkToolbar.vue`): off in read mode,
     /// where right-click does nothing; on when editing bookmarks and opening the outline menu.
     pub edit_mode: bool,
@@ -360,6 +364,7 @@ impl Default for Outline {
             active: None,
             marked: None,
             local_source_key: None,
+            row_height: 0.,
             drag: None,
             suppress_next_click: false,
             cache: None,
@@ -674,8 +679,18 @@ pub(super) fn resolve_external_action(action: Option<&Value>) -> Option<External
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Walks over a whole tree on this thread.
+    static TREE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Every entry of the tree in order, with its path.
 fn walk_entries<'a>(items: &'a [Value], prefix: &mut Path, out: &mut Vec<(Path, &'a Value)>) {
+    #[cfg(test)]
+    if prefix.is_empty() {
+        TREE_WALKS.set(TREE_WALKS.get() + 1);
+    }
     for (index, item) in items.iter().enumerate() {
         prefix.push(index);
         out.push((prefix.clone(), item));
@@ -698,47 +713,80 @@ fn same_fields(a: &Value, b: &Value) -> bool {
             .all(|(key, value)| key == "items" || b.get(key) == Some(value))
 }
 
-fn capture_identity(items: &[Value], target_path: &[usize]) -> Option<BookmarkIdentity> {
-    let mut all = Vec::new();
-    walk_entries(items, &mut Vec::new(), &mut all);
-    let &(_, entry) = all.iter().find(|(path, _)| path == target_path)?;
-    let identical: Vec<&Path> = all
-        .iter()
-        .filter(|(_, other)| *other == entry)
-        .map(|(path, _)| path)
-        .collect();
-    Some(BookmarkIdentity {
-        entry: entry.clone(),
-        nth: identical.iter().position(|path| *path == target_path)?,
-        identical: identical.len(),
-        unique: all
-            .iter()
-            .filter(|(_, other)| same_fields(other, entry))
-            .count()
-            == 1,
-    })
+/// The entries of one tree by title and page, so that following many bookmarks walks it once.
+struct Entries<'a> {
+    items: &'a [Value],
+    alike: HashMap<(&'a Value, &'a Value), Vec<(Path, &'a Value)>>,
 }
 
-/// Where the captured bookmark is now, or `None` when the tree no longer tells it apart
-/// (§7 C7 Second review).
+impl<'a> Entries<'a> {
+    fn of(items: &'a [Value]) -> Self {
+        let mut all = Vec::new();
+        walk_entries(items, &mut Vec::new(), &mut all);
+        let mut alike: HashMap<_, Vec<_>> = HashMap::new();
+        for (path, entry) in all {
+            let key = (&entry["title"], &entry["pageIndex"]);
+            alike.entry(key).or_default().push((path, entry));
+        }
+        Self { items, alike }
+    }
+
+    /// The entries that may equal `entry`, or share its own fields, in tree order.
+    fn like<'s>(&'s self, entry: &'s Value) -> &'s [(Path, &'a Value)] {
+        self.alike
+            .get(&(&entry["title"], &entry["pageIndex"]))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    fn capture(&self, target_path: &[usize]) -> Option<BookmarkIdentity> {
+        let entry = entry_at(self.items, target_path)?;
+        let like = self.like(entry);
+        let identical: Vec<&Path> = like
+            .iter()
+            .filter(|(_, other)| *other == entry)
+            .map(|(path, _)| path)
+            .collect();
+        Some(BookmarkIdentity {
+            entry: entry.clone(),
+            nth: identical.iter().position(|path| *path == target_path)?,
+            identical: identical.len(),
+            unique: like
+                .iter()
+                .filter(|(_, other)| same_fields(other, entry))
+                .count()
+                == 1,
+        })
+    }
+
+    /// Where the captured bookmark is now, or `None` when the tree no longer tells it apart
+    /// (§7 C7 Second review).
+    fn relocate(&self, id: &BookmarkIdentity) -> Option<Path> {
+        let like = self.like(&id.entry);
+        let identical: Vec<&Path> = like
+            .iter()
+            .filter(|(_, other)| **other == id.entry)
+            .map(|(path, _)| path)
+            .collect();
+        if identical.len() == id.identical {
+            return Some(identical[id.nth].clone());
+        }
+        let mut alike = like
+            .iter()
+            .filter(|(_, other)| same_fields(other, &id.entry));
+        match (alike.next(), alike.next()) {
+            (Some((path, _)), None) if id.unique => Some(path.clone()),
+            _ => None,
+        }
+    }
+}
+
+fn capture_identity(items: &[Value], target_path: &[usize]) -> Option<BookmarkIdentity> {
+    Entries::of(items).capture(target_path)
+}
+
 fn relocate_identity(items: &[Value], id: &BookmarkIdentity) -> Option<Path> {
-    let mut all = Vec::new();
-    walk_entries(items, &mut Vec::new(), &mut all);
-    let mut identical: Vec<Path> = all
-        .iter()
-        .filter(|(_, other)| **other == id.entry)
-        .map(|(path, _)| path.clone())
-        .collect();
-    if identical.len() == id.identical {
-        return Some(identical.swap_remove(id.nth));
-    }
-    let mut alike = all
-        .into_iter()
-        .filter(|(_, other)| same_fields(other, &id.entry));
-    match (alike.next(), alike.next()) {
-        (Some((path, _)), None) if id.unique => Some(path),
-        _ => None,
-    }
+    Entries::of(items).relocate(id)
 }
 
 /// Whether two outlines differ at most in the bold, italic and colour of their entries.
@@ -773,9 +821,10 @@ fn follow_selection(selection: &mut Selection, old: &[Value], new: &[Value]) {
         return;
     }
     let same_shape = same_shape(old, new);
+    let (old, new) = (Entries::of(old), Entries::of(new));
     selection.retarget(|path| {
-        capture_identity(old, path)
-            .and_then(|identity| relocate_identity(new, &identity))
+        old.capture(path)
+            .and_then(|identity| new.relocate(&identity))
             .or_else(|| same_shape.then(|| path.clone()))
     });
 }
@@ -1917,7 +1966,7 @@ impl Viewer {
                 }
             }
         }
-        self.refresh_bookmark_drag_target(f32::from(event.position.y), cx);
+        self.refresh_bookmark_drag_target(f32::from(event.position.y));
         self.sync_bookmark_auto_scroll(cx);
         self.sync_bookmark_auto_expand(cx);
         cx.notify();
@@ -1940,8 +1989,7 @@ impl Viewer {
         }
     }
 
-    fn refresh_bookmark_drag_target(&mut self, pointer_y: f32, cx: &Context<Self>) {
-        let scale = cx.global::<Settings>().active.scale();
+    fn refresh_bookmark_drag_target(&mut self, pointer_y: f32) {
         let Some((shown, _, _)) = self.sync_outline() else {
             return;
         };
@@ -1958,7 +2006,7 @@ impl Viewer {
                 handle.max_offset().y.into(),
             )
         };
-        let row_height = BOOKMARK_ROW_HEIGHT * scale;
+        let row_height = outline.row_height;
         if let Some(drag) = outline.drag.as_mut() {
             drag.pointer_y = Some(pointer_y);
             drag.target = resolve_drop_destination(&drag.source, &shown, content_y, row_height)
@@ -2062,7 +2110,7 @@ impl Viewer {
                 .base_handle
                 .set_offset(point(current_offset.x, px(-next_y)));
         }
-        self.refresh_bookmark_drag_target(pointer_y, cx);
+        self.refresh_bookmark_drag_target(pointer_y);
         self.sync_bookmark_auto_expand(cx);
         cx.notify();
         true
@@ -2114,7 +2162,7 @@ impl Viewer {
                         drag.auto_expand_task = None;
                     }
                     if let Some(py) = pointer_y {
-                        viewer.refresh_bookmark_drag_target(py, cx);
+                        viewer.refresh_bookmark_drag_target(py);
                     }
                     cx.notify();
                 });
@@ -2419,11 +2467,15 @@ impl Viewer {
 
     /// The Bookmarks tab's body.
     pub(super) fn bookmarks_element(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let row_height = BOOKMARK_ROW_HEIGHT * cx.global::<Settings>().active.scale();
+        if let Some(outline) = self.outline() {
+            outline.row_height = row_height;
+        }
         if let Some(y) = self
             .outline()
             .and_then(|o| o.drag.as_ref().filter(|d| d.active)?.pointer_y)
         {
-            self.refresh_bookmark_drag_target(y, cx);
+            self.refresh_bookmark_drag_target(y);
             self.sync_bookmark_auto_expand(cx);
         }
         let active = &cx.global::<Settings>().active;
@@ -2485,7 +2537,12 @@ impl Viewer {
             return div()
                 .id("bookmarks-empty")
                 .debug_selector(|| "bookmarks-empty".into())
-                .role(Role::Status)
+                .message(
+                    Voice::Status,
+                    message
+                        .map(|key| strings.text(key).to_owned())
+                        .unwrap_or_default(),
+                )
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -2534,7 +2591,7 @@ impl Viewer {
                     "ph:rows",
                     true,
                 )
-                .selected(display == DisplayMode::TopLevelOnly)
+                .pressed(display == DisplayMode::TopLevelOnly)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                     viewer.set_display_mode(DisplayMode::TopLevelOnly, cx);
                 })),
@@ -2546,7 +2603,7 @@ impl Viewer {
                     "ph:tree-view",
                     true,
                 )
-                .selected(display == DisplayMode::ExpandAll)
+                .pressed(display == DisplayMode::ExpandAll)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                     viewer.set_display_mode(DisplayMode::ExpandAll, cx);
                 })),
@@ -2558,7 +2615,7 @@ impl Viewer {
                     "ph:crosshair-simple",
                     true,
                 )
-                .selected(display == DisplayMode::ExpandCurrentPath)
+                .pressed(display == DisplayMode::ExpandCurrentPath)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                     viewer.set_display_mode(DisplayMode::ExpandCurrentPath, cx);
                 })),
@@ -2628,7 +2685,7 @@ impl Viewer {
                         edit_mode_icon,
                         editable,
                     )
-                    .selected(edit_mode)
+                    .pressed(edit_mode)
                     .on_click(cx.listener(
                         |viewer, _: &ClickEvent, window, cx| {
                             viewer.toggle_bookmark_edit_mode(window, cx)
@@ -2677,7 +2734,7 @@ impl Viewer {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|viewer, event: &MouseUpEvent, _, cx| {
-                    viewer.refresh_bookmark_drag_target(event.position.y.into(), cx);
+                    viewer.refresh_bookmark_drag_target(event.position.y.into());
                     viewer.bookmark_drag_finish(cx);
                 }),
             )
@@ -2733,8 +2790,7 @@ impl Viewer {
             container.child(empty)
         } else {
             let entity = cx.entity();
-            // `--bookmark-row-height`.
-            let row_height = px(BOOKMARK_ROW_HEIGHT * scale);
+            let row_height = px(row_height);
             let color = |value: u32| -> gpui::Hsla { gpui::rgba(value).into() };
             let chosen_bg = color(tokens.choice_selected_bg);
             let chosen_border = color(tokens.choice_selected_border);
@@ -3367,6 +3423,23 @@ mod tests {
             json!({"title": "Results", "pageIndex": 5, "items": []}),
         ];
         assert_eq!(relocate_identity(&deleted, &target), None);
+    }
+
+    #[test]
+    fn following_many_bookmarks_walks_each_tree_a_fixed_number_of_times() {
+        let entry = |page: usize| json!({"title": "Same", "pageIndex": page, "items": []});
+        let old: Vec<Value> = (0..40).map(entry).collect();
+        let new: Vec<Value> = (0..40).rev().map(entry).collect();
+        let mut selection = Selection {
+            chosen: (0..30).map(|index| vec![index]).collect(),
+            ..Selection::single(Some(vec![0]))
+        };
+        TREE_WALKS.set(0);
+        follow_selection(&mut selection, &old, &new);
+        assert_eq!(TREE_WALKS.get(), 4, "two for the shapes, two for the rows");
+        assert_eq!(selection.cursor, Some(vec![39]));
+        let moved: BTreeSet<Path> = (10..40).map(|index| vec![index]).collect();
+        assert_eq!(selection.chosen, moved);
     }
 
     #[test]
@@ -4034,6 +4107,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_drag_that_scrolls_while_another_window_was_drawn_keeps_its_target(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let items = (0..200)
+            .map(|i| new_entry(&format!("Page {i}"), i))
+            .collect();
+        let (dir, view, cx) = outline_tab("bookmarks-two-displays", items, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_bookmark_edit_mode(window, cx)
+            });
+        });
+        cx.run_until_parked();
+        // One step of the timer with the pointer at the lower edge of the list.
+        let scrolled_to = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |viewer, cx| {
+                viewer.bookmark_drag_press(vec![0], point(px(40.), px(140.)), cx);
+                let outline = viewer.outline().unwrap();
+                let list = outline.scroll.0.borrow().base_handle.clone();
+                list.set_offset(point(px(0.), px(0.)));
+                let drag = outline.drag.as_mut().unwrap();
+                drag.active = true;
+                drag.pointer_y = Some(f32::from(list.bounds().bottom()) - 2.);
+                assert!(viewer.tick_bookmark_auto_scroll(cx));
+                viewer.outline().unwrap().drag.take().unwrap().target
+            })
+        };
+        let own = scrolled_to(cx);
+        assert!(matches!(own, Some(DropDestination::Target { .. })));
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>().active.follow_display_for_test();
+        });
+        let other = cx.add_window(|_, _| gpui::Empty);
+        let mut other = gpui::VisualTestContext::from_window(other.into(), cx);
+        other.simulate_scale_factor_change(2.0);
+        other.update(|window, cx| Settings::follow_display(window, cx));
+        assert_eq!(scrolled_to(cx), own);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn page_jumps_reuse_the_rows_when_only_the_highlight_changes(cx: &mut gpui::TestAppContext) {
         let items: Vec<_> = (0..4).map(|i| new_entry(&format!("Page {i}"), i)).collect();
         let (dir, view, cx) = outline_tab("bookmarks-row-reuse", items.clone(), cx);
@@ -4210,6 +4324,17 @@ mod tests {
                 assert!(shown.iter().all(|row| row.title != "Second"));
             })
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn page_keys_turn_pages_from_the_outline(cx: &mut gpui::TestAppContext) {
+        let items = vec![json!({"title": "First", "pageIndex": 0, "items": []})];
+        let (dir, view, cx) = outline_tab("bookmarks-page-keys", items, cx);
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(cx.read(|cx| view.read(cx).page), 2);
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -11,7 +11,7 @@ import { getAppTempDir } from '@electron/utils/appTempDir';
 import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
 import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
-import type { IPageText } from '@electron/features/search/pageText';
+import type { IPageText } from '@pdf-core/pageText';
 import { readOcrLayerLayout } from '@ocr-core/readOcrLayerLayout';
 import { isPureEvbOcrVisibility, readPdfPageText, resolvePdfPageCropStatus, type TPdfPageCropStatus } from '@pdf-core/pdfPageText';
 import type { IPdfPageRange, TExtractPdfPageTextPurpose } from '@electron/features/search/pdfTextExtraction';

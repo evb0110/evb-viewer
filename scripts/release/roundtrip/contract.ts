@@ -1,6 +1,15 @@
 import * as v from 'valibot';
 import { scenarioSchema } from './scenarios';
 
+/** What the reader's own app would show of the unsaved work. */
+const workSchema = v.object({
+    annotations: v.array(v.record(v.string(), v.unknown())),
+    metadata: v.object({ bookmarks: v.unknown(), pageLabels: v.unknown(), openingPage: v.unknown() }),
+    /** Open editors whose text the app could not put back. */
+    lostEditors: v.number(),
+});
+export type TObservedWork = v.InferOutput<typeof workSchema>;
+
 export const RESULT_PREFIX = 'ROUNDTRIP-RESULT ';
 const digest = v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/u));
 const role = v.picklist(['legacy', 'native']);
@@ -8,10 +17,14 @@ const path = v.pipe(v.string(), v.regex(/^external\/(?!.*(?:\.\.|\\))[^\0]+$/u))
 
 export const writerSchema = v.strictObject({ writer: role, scenario: scenarioSchema, end: v.picklist(['exit', 'crash']) });
 
+/** To claim is to recover and then store the work again, as the reader's own app does while the document is open. */
+export const readerModeSchema = v.picklist(['inspect', 'recover', 'claim']);
+export type TReaderMode = v.InferOutput<typeof readerModeSchema>;
+
 export const readerSchema = v.object({
     version: v.literal(1),
     reader: role,
-    mode: v.picklist(['inspect', 'recover']),
+    mode: readerModeSchema,
     settings: v.object({
         present: v.boolean(),
         author: v.boolean(),
@@ -31,6 +44,8 @@ export const readerSchema = v.object({
             current: digest,
             revision: v.number(),
             drafts: v.nullable(digest),
+            /** Null while inspecting, which replays nothing, and without drafts an app can replay. */
+            work: v.nullable(workSchema),
             history: v.array(v.object({ id: v.number(), digest })),
             pendingPublish: v.boolean(),
             unsettled: v.number(),

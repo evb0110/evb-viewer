@@ -1,7 +1,12 @@
 use evb_engine::{run, Control};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{cell::RefCell, fmt::Write, fs, path::Path};
+use std::{
+    cell::RefCell,
+    fmt::Write,
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[test]
 fn images_to_pdf() {
@@ -80,13 +85,19 @@ fn a_mixed_combine_writes_the_same_pdf_from_parts_on_disk() {
 }
 
 #[test]
-fn combine_reports_omitted_djvu_text_only_when_requested_and_present() {
+fn combine_reports_lost_djvu_text_only_when_requested_and_present() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scratch = std::env::temp_dir().join(format!("evb-combine-text-{}", std::process::id()));
+    let source = |file: &str| root.join("tests/fixtures/djvu/sources").join(file);
+    let damaged = std::env::temp_dir().join(format!("evb-lost-text-{}.djvu", std::process::id()));
+    fs::write(&damaged, damaged_text()).unwrap();
+    let named = json!([{ "input": 2, "pages": [1] }]);
     for (djvu, request_report, expected) in [
-        (Some("search-marker.djvu"), true, Some(&Value::Bool(true))),
-        (Some("search-marker.djvu"), false, None),
-        (Some("bitonal-faint-pencil.djvu"), true, None),
+        (Some(&damaged), true, Some(&named)),
+        (Some(&damaged), false, None),
+        // Text the PDF keeps is not lost.
+        (Some(&source("search-marker.djvu")), true, None),
+        (Some(&source("bitonal-faint-pencil.djvu")), true, None),
         (None, true, None),
     ] {
         let names = [
@@ -95,7 +106,7 @@ fn combine_reports_omitted_djvu_text_only_when_requested_and_present() {
         ];
         let names: Vec<_> = names
             .into_iter()
-            .chain(djvu.map(|file| format!("tests/fixtures/djvu/sources/{file}")))
+            .chain(djvu.map(|file: &PathBuf| file.to_str().unwrap().to_owned()))
             .collect();
         let mut request = json!({
             "inputs": names.iter().map(|name| root.join(name)).collect::<Vec<_>>(),
@@ -113,12 +124,99 @@ fn combine_reports_omitted_djvu_text_only_when_requested_and_present() {
         .unwrap();
         assert_eq!(event["type"], "result", "{event}");
         assert_eq!(
-            event["result"]["report"].get("sourceTextNotPreserved"),
+            event["result"]["report"].get("sourceTextLost"),
             expected,
             "{djvu:?}, report requested: {request_report}"
         );
         fs::remove_dir_all(&scratch).unwrap();
     }
+    fs::remove_file(damaged).unwrap();
+}
+
+/// A one-page DjVu whose text cannot be read.
+fn damaged_text() -> Vec<u8> {
+    let mut bytes = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/djvu/sources/search-marker.djvu"),
+    )
+    .unwrap();
+    let at = bytes.windows(4).position(|id| id == b"TXTz").unwrap();
+    // Read as plain text, the packed bytes claim far more than they hold.
+    bytes[at + 3] = b'a';
+    bytes
+}
+
+fn result_of(request: &Value) -> Value {
+    let event = serde_json::to_value(run(
+        &serde_json::to_vec(request).unwrap(),
+        &Control::default(),
+        &|_, _| {},
+    ))
+    .unwrap();
+    assert_eq!(event["type"], "result", "{event}");
+    event["result"].clone()
+}
+
+#[test]
+fn a_converted_djvu_keeps_its_text_in_its_places_and_names_the_pages_that_lost_it() {
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/djvu/sources");
+    let scratch = std::env::temp_dir().join(format!("evb-djvu-text-{}", std::process::id()));
+    fs::create_dir_all(&scratch).unwrap();
+    let convert = |source: &Path, strategy: &str| {
+        let result = result_of(&json!({
+            "inputs": [source], "scratch": scratch,
+            "job": {"kind": "djvu-to-pdf", "options": {
+                "pdfStrategy": strategy, "reportSourceText": true, "resumable": false}},
+        }));
+        let pdf = scratch.join("converted.pdf");
+        fs::rename(scratch.join(result["output"].as_str().unwrap()), &pdf).unwrap();
+        (pdf, result["report"].clone())
+    };
+    let pages = |pdf: &Path, pages: &[u32]| {
+        result_of(&json!({
+            "inputs": [pdf], "scratch": scratch,
+            "job": {"kind": "pdf-operation", "options": {"operation": "ocrTextVisibility",
+                "afterPage": 0, "pages": pages, "payload": "with-evb-ocr-text"}},
+        }))["report"]["data"]["pages"]
+            .clone()
+    };
+    for strategy in ["direct", "compact-djvu-aware"] {
+        // 300 by 140 pixels at 100 DPI, so a pixel is 0.72 points.
+        let (pdf, report) = convert(&sources.join("two-directions.djvu"), strategy);
+        assert_eq!(report["sourceTextNotPreserved"], false, "{report}");
+        assert_eq!(report["sourceTextLostPages"], json!([]), "{report}");
+        let page = &pages(&pdf, &[1])[0];
+        assert_eq!(page["evbOcrLayer"], true, "{page}");
+        assert_eq!(page["paintedText"], false, "{page}");
+        let lines = page["evbOcrLines"].as_array().unwrap();
+        let text: Vec<_> = lines.iter().map(|l| l["text"].as_str().unwrap()).collect();
+        assert_eq!(text, ["old maps", "שלום עולם"]);
+        let at = |line: usize, key: &str| lines[line][key].as_f64().unwrap() / 0.72;
+        assert!((at(0, "left") - 45.0).abs() < 1.0, "{page}");
+        assert!((93.0..116.0).contains(&at(0, "baseline")), "{page}");
+        assert!((39.0..62.0).contains(&at(1, "baseline")), "{page}");
+        for (line, right) in [(0, 165.0), (1, 255.0)] {
+            assert!(
+                at(line, "left").max(at(line, "right")) < right + 1.0,
+                "{page}"
+            );
+        }
+
+        // Only the first page has text. The second is not an error.
+        let (pdf, report) = convert(&sources.join("searchable-mixed-dpi.djvu"), strategy);
+        assert_eq!(report["sourceTextLostPages"], json!([]), "{report}");
+        let both = pages(&pdf, &[1, 2]);
+        assert_eq!(both[0]["evbOcrLines"][0]["text"], "djvuwin", "{both}");
+        assert_eq!(both[1]["evbOcrLayer"], false, "{both}");
+
+        let damaged = scratch.join("damaged.djvu");
+        fs::write(&damaged, damaged_text()).unwrap();
+        let (_, report) = convert(&damaged, strategy);
+        assert_eq!(report["pageCount"], 1);
+        assert_eq!(report["sourceTextNotPreserved"], true, "{report}");
+        assert_eq!(report["sourceTextLostPages"], json!([1]), "{report}");
+    }
+    fs::remove_dir_all(scratch).unwrap();
 }
 
 #[test]
@@ -308,6 +406,21 @@ fn a_djvu_conversion_nobody_resumes_writes_the_same_pdf_and_no_checkpoints() {
             (pdf, written)
         };
         let (kept, written) = convert(None);
+        // The second run in one scratch reads the pages, and their text, from the first.
+        let scratch = std::env::temp_dir().join(format!(
+            "evb-djvu-resumed-{strategy}-{}",
+            std::process::id()
+        ));
+        for _ in 0..2 {
+            let result = result_of(&json!({
+                "inputs": [source], "scratch": scratch,
+                "job": {"kind": "djvu-to-pdf", "options": {"pdfStrategy": strategy}},
+            }));
+            let output = scratch.join(result["output"].as_str().unwrap());
+            assert!(fs::read(&output).unwrap() == kept, "{strategy}");
+            fs::remove_file(output).unwrap();
+        }
+        fs::remove_dir_all(scratch).unwrap();
         assert_eq!(written, 2, "{strategy}");
         let (once, written) = convert(Some(false));
         assert_eq!(written, 0, "{strategy}");

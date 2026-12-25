@@ -49,7 +49,7 @@ describe('private release rehearsal', () => {
                 env: { ...process.env, GITHUB_REF_PROTECTED: 'false' },
                 timeout: 10000,
             }),
-        ).rejects.toThrow(/requires the exact protected Nightly checkout on a hosted runner/u);
+        ).rejects.toThrow(/requires a protected release run on a hosted runner/u);
     }, 15000);
 
     it('scrubs signing secrets while keeping package rejection reasons visible', () => {
@@ -106,6 +106,19 @@ describe('private release rehearsal', () => {
             ).toBe(true);
         }
     }, 35000);
+
+    it('keeps one drill certificate for packages that are built before the feed runs', async ({ onTestFinished }) => {
+        const root = await mkdtemp(join(tmpdir(), 'private-drill-'));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const tls = join(root, 'tls');
+        const feed = (...args: string[]) =>
+            run(process.execPath, ['--import', 'tsx', join(scripts, 'privateFeed.ts'), '--tls', tls, ...args], { timeout: 30000 });
+        const printed = (await feed()).stdout.trim();
+        expect(new X509Certificate(Buffer.from(printed, 'base64')).ca).toBe(true);
+        await expect(readFile(join(tls, 'ca.key'))).rejects.toMatchObject({ code: 'ENOENT' });
+        expect((await feed('--smoke', '--work', join(root, 'run'))).stdout).toContain('"ok":true');
+        expect((await feed()).stdout.trim()).toBe(printed);
+    }, 45000);
 
     it('rewrites only the private predecessor config and checks the recorded bytes after ASAR packaging', async ({ onTestFinished }) => {
         const root = await mkdtemp(join(tmpdir(), 'private-predecessor-'));

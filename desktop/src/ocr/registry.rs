@@ -33,6 +33,26 @@ pub fn model(code: &str) -> Option<&'static Model> {
     MODELS.iter().find(|model| model.code == code)
 }
 
+/// The registry's own codes for `codes`: known ones, once each, as many as one page may use.
+pub fn known<'a>(codes: impl IntoIterator<Item = &'a str>) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for language in codes.into_iter().filter_map(language) {
+        if !out.contains(&language.code) && out.len() < MAX_LANGUAGES_PER_PAGE {
+            out.push(language.code);
+        }
+    }
+    out
+}
+
+/// The recognition language of an interface language such as `de` or `pt-BR`.
+pub fn of_interface(locale: &str) -> Option<&'static str> {
+    let base = locale.split('-').next().unwrap_or(locale);
+    LANGUAGES
+        .iter()
+        .find(|language| language.short == Some(base))
+        .map(|language| language.code)
+}
+
 pub fn is_latin(code: &str) -> bool {
     language(code).is_some_and(|language| language.script == "latin")
 }
@@ -99,6 +119,27 @@ mod tests {
             assert_eq!(sorted, (0..LANGUAGES.len() as u16).collect::<Vec<_>>());
         }
         assert_eq!(NAME_ORDER.len(), crate::shell::catalog::LANGUAGES.len());
+    }
+
+    #[test]
+    fn every_interface_language_has_a_recognition_language() {
+        let codes = crate::shell::catalog::LANGUAGES
+            .iter()
+            .map(|(locale, _)| (*locale, of_interface(locale)));
+        for (locale, code) in codes {
+            let expected = match locale {
+                "en" => "eng",
+                "ru" => "rus",
+                "fr" => "fra",
+                "de" => "deu",
+                "es" => "spa",
+                "it" => "ita",
+                "pt" | "pt-BR" => "por",
+                "nl" => "nld",
+                other => panic!("which language does OCR read for {other}?"),
+            };
+            assert_eq!(code, Some(expected), "{locale}");
+        }
     }
 
     #[test]

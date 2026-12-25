@@ -5,6 +5,7 @@
 //! command of `shell/commands.rs`: availability, checked state and execution path
 //! (`Viewer::chosen`) come from there.
 use super::{Choice, Dialog, Panel, Viewer, status_bar::format_bytes};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{CancelSearch, CommitSearch, Down, End},
     shell::{
@@ -1032,7 +1033,7 @@ impl Viewer {
                     window,
                     cx,
                 );
-                self.select_first_menu_row(window, cx);
+                self.select_first_menu_row(cx);
                 cx.notify();
             }
             RowTarget::Submenu(submenu_index) => {
@@ -1249,7 +1250,7 @@ impl Viewer {
             .into_any_element()
         };
         let compact = f32::from(ui::content_size(window).width) <= COMPACT_WIDTH;
-        let modal = ui::Dialog::new(&dialog.focus, title)
+        let modal = ui::Dialog::new(&dialog.focus, title.clone())
             .width(SHEET_WIDTH)
             .fullscreen(compact)
             .flush_body()
@@ -1343,8 +1344,7 @@ impl Viewer {
             body = body.child(
                 div()
                     .id("more-tools-empty")
-                    .role(Role::Status)
-                    .aria_label(empty_text.clone())
+                    .message(Voice::Status, empty_text.clone())
                     .px(inset)
                     .py(px(tokens::SPACE_9XL * scale))
                     .text_size(px(tokens::TEXT_SIZE_BODY * scale))
@@ -1362,8 +1362,7 @@ impl Viewer {
             body = body.child(
                 div()
                     .id("more-tools-status")
-                    .role(Role::Status)
-                    .aria_label(status_text)
+                    .message(Voice::Status, status_text)
                     .h(px(0.0)),
             );
         }
@@ -1427,6 +1426,7 @@ impl Viewer {
             .id("more-tools-list")
             .debug_selector(|| "more-tools-list".into())
             .role(Role::Menu)
+            .aria_label(title)
             .flex()
             .flex_col()
             .flex_1()

@@ -19,6 +19,7 @@ const provisionalPageSizeNotice = 'Page size may still change until every page i
 export const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 export interface IProbe {
+    detectionStarts: number;
     holdNextBasePreviewPage: number | null;
     heldBasePreview: (() => void) | null;
     placementPointerId: number | null;
@@ -37,6 +38,7 @@ export async function installProbe(page: Page) {
             value: undefined,
         });
         const probe: IProbe = {
+            detectionStarts: 0,
             holdNextBasePreviewPage: null,
             heldBasePreview: null,
             placementPointerId: null,
@@ -67,6 +69,9 @@ export async function installProbe(page: Page) {
                     };
                 } | null
             )?.job;
+            if (job?.kind === 'scan-detect') {
+                probe.detectionStarts += 1;
+            }
             if (job?.kind === 'scan-convert' && typeof job.options?.preview === 'number' && job.options.review?.detail === undefined) {
                 basePreviewPages.set(this, job.options.preview);
             }

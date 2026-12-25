@@ -13,6 +13,7 @@ use super::{
     },
     tab::TabEvent,
 };
+use crate::shell::status::{Message as _, Voice};
 use crate::ui::swatch;
 use crate::{
     shell::{
@@ -290,7 +291,7 @@ impl Viewer {
                     .height(button_height)
                     .icon_size(icon_size)
                     .radius(button_radius)
-                    .selected(is_active)
+                    .pressed(is_active)
                     .disabled(disabled)
                     .on_click(move |_, window, cx| {
                         entity.update(cx, |viewer, cx| {
@@ -626,7 +627,7 @@ impl Viewer {
             };
             div()
                 .id("annotation-inspector-idle")
-                .role(Role::Status)
+                .message(Voice::Quiet, labels.text(idle_key).to_owned())
                 .flex()
                 .items_start()
                 .gap_2()
@@ -763,7 +764,7 @@ impl Viewer {
                     .focusable()
                     .tab_stop(true)
                     .aria_label(swatch_label.clone())
-                    .aria_selected(picked)
+                    .aria_toggled(gpui::Toggled::from(picked))
                     .app_tooltip(swatch_label, "")
                     .rounded(px(swatch_radius))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
@@ -808,7 +809,7 @@ impl Viewer {
                 .role(Role::Button)
                 .keyboard_swatch(theme)
                 .aria_label(custom_label.clone())
-                .aria_selected(custom_rgb.is_some())
+                .aria_toggled(gpui::Toggled::from(custom_rgb.is_some()))
                 .app_tooltip(custom_label, "")
                 .rounded(px(swatch_radius))
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
@@ -1155,7 +1156,7 @@ impl Viewer {
                 .role(Role::Button)
                 .keyboard_control(theme)
                 .aria_label(no_fill_label.clone())
-                .aria_selected(none)
+                .aria_toggled(gpui::Toggled::from(none))
                 .h(step_size)
                 .px(px(tokens::SPACE_3XL * scale))
                 .rounded(step_radius)

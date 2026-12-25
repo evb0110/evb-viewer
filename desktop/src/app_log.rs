@@ -3,6 +3,7 @@
 //! the UI thread to a size-bounded rotating log file when the process owns a
 //! profile. Diagnostic and test runs that claim no profile write no file.
 
+use crate::version::Identity;
 use regex::Regex;
 use std::{
     fmt, fs,
@@ -18,7 +19,10 @@ use std::{
 };
 
 /// Active log file name inside the platform log directory.
-pub const LOG_FILE_NAME: &str = "evb-viewer-next.log";
+pub const LOG_FILE_NAME: &str = match Identity::THIS_BUILD {
+    Identity::Development | Identity::Next => "evb-viewer-next.log",
+    Identity::Stable | Identity::Store => "evb-viewer.log",
+};
 const LOCK_FILE_NAME: &str = ".evb-viewer-next.log.lock";
 
 // Match Stable's rotation and queue bounds (`electron/utils/createLogger.ts`).
@@ -178,7 +182,7 @@ pub fn default_log_dir() -> Option<PathBuf> {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .or_else(|| dirs::home_dir().map(|home| home.join(".local").join("state")))
-            .map(|base| base.join("evb-viewer-next"))
+            .map(|base| base.join(Identity::THIS_BUILD.package_name()))
     }
 }
 
@@ -425,29 +429,31 @@ fn snapshot(
     Ok(output)
 }
 
-pub(crate) fn save_snapshot(path: &Path, language: &str, graphics: &str) -> io::Result<()> {
-    let config = SINK
-        .get()
+fn active_config() -> io::Result<Config> {
+    SINK.get()
         .map(|s| s.config.clone())
         .or_else(|| default_log_dir().map(Config::default_in))
-        .ok_or_else(|| io::Error::other("log directory unavailable"))?;
+        .ok_or_else(|| io::Error::other("log directory unavailable"))
+}
+
+pub(crate) fn log_dir() -> io::Result<PathBuf> {
+    active_config().map(|config| config.dir)
+}
+
+/// The log as it is now, without private paths and secrets.
+pub(crate) fn take_snapshot(language: &str, graphics: &str) -> io::Result<String> {
+    let config = active_config()?;
     if SINK.get().is_some_and(|sink| !sink.flush(FLUSH_TIMEOUT)) {
         return Err(io::Error::other("log flush did not finish"));
     }
-    let path = crate::store::fsio::resolve_destination(path)?;
-    if crate::store::guard::reserved_for_output(&path, &config.dir)? {
-        return Err(io::Error::other("cannot save in application state"));
-    }
-    crate::store::fsio::assert_no_symlink(&path)?;
-    let output = snapshot(
+    snapshot(
         &config,
         &crate::application::profile_root()?,
         dirs::home_dir().as_deref(),
         &export_header(language, graphics),
         LAST_UPDATE_HANDOFF.get().map(String::as_str),
         LOG_EXPORT_LIMIT,
-    )?;
-    crate::store::fsio::write_atomic(&path, output.as_bytes())
+    )
 }
 
 fn build_details() -> String {
@@ -495,7 +501,7 @@ fn macos_graphics_adapter() -> Option<String> {
         .map(|device| device.name().to_string())
 }
 
-fn system_version() -> String {
+pub(crate) fn system_version() -> String {
     #[cfg(target_os = "macos")]
     {
         let product = sysctl_string("kern.osproductversion");

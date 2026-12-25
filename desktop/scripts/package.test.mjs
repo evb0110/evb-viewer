@@ -10,7 +10,9 @@ import { loadImage } from '@napi-rs/canvas';
 import { parse } from 'yaml';
 import { parseMacUpdaterFileEntries } from '../../scripts/release/notarize-macos-dmgs.mjs';
 import { macBundleInfo, macDmgOptions, selectDeveloperId, stageLegacyLauncher } from './package-macos.mjs';
+import { nativeInstallerNames } from '../../scripts/release/nativeArtifacts.ts';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
+import { polkitPolicy } from './deb/polkit-policy.mjs';
 import { linuxFloor, linuxMimeTypes, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
 import { findRejectedWindowsDlls } from './windows-dll-policy.mjs';
@@ -72,7 +74,8 @@ test('Next releases keep a separate install, updater and profile on every target
         assert.equal(plan.packageName, 'evb-viewer-next');
         assert.equal(plan.prefix, 'EVB-Viewer-Next');
         assert.equal(plan.expected.distribution, 'direct');
-        assert.equal(plan.expected.rehearsal, platform !== 'linux');
+        assert.equal(plan.expected.rehearsal, true);
+        assert.equal(plan.helper, platform === 'win32' ? 'evb-update-launcher' : 'evb-update-helper');
         assert.equal(plan.files[0][1], plan.executable + plan.extension);
     }
     const info = macBundleInfo(rehearsal('darwin', 'arm64'), shipping);
@@ -137,7 +140,6 @@ test('rehearsal, Store validation and Nightly versions cannot cross lanes', () =
     assert.throws(() => win({ version: real.version }));
     assert.throws(() => win({ version: '0.0.1-nightly.20260231.1' }));
     assert.throws(() => win({ identity: 'next', developmentVersion: '0.1.0' }));
-    assert.throws(() => win({ identity: 'stable', version: '0.1.631' }));
     assert.throws(() => win({ identity: 'nightly' }));
     assert.throws(() => win({ ...real, env: {} }));
     assert.throws(() => win({ ...real, env: { ...env, EVB_NATIVE_DRILL: 'false' } }));
@@ -173,6 +175,144 @@ test('rehearsal, Store validation and Nightly versions cannot cross lanes', () =
     assert.throws(() => rehearsal('darwin', 'x64'));
     assert.throws(() => rehearsal('linux', 'ia32'));
     assert.throws(() => rehearsal('darwin', 'arm64', { env: {} }));
+});
+
+test('EVB Viewer takes the names and files an installed Electron version looks for', (t) => {
+    const dir = scratch(t);
+    const release = '0.1.638';
+    const names = [];
+    for (const [platform, arch] of targets) {
+        const plan = packagePlan({ identity: 'stable', unsigned: true, platform, arch, version: release, env: {} });
+        assert.equal(plan.appId, shipping.appId);
+        assert.equal(plan.productName, shipping.productName);
+        assert.equal(plan.packageName, 'evb-viewer');
+        assert.equal(plan.executable, platform === 'linux' ? 'evb-viewer' : 'EVB Viewer');
+        assert.equal(plan.expected.distribution, 'stable');
+        assert.equal(plan.expected.release, true);
+        assert.equal(plan.expected.rehearsal, false);
+        assert.equal(plan.expected.macTeam, null);
+        assert.equal(plan.legacyLauncher, platform === 'darwin' ? 'evb-shipit' : undefined);
+        const { primary, other } = nativeInstallerNames(plan, release);
+        for (const name of [primary, ...other].filter((name) => !name.endsWith('.yml'))) {
+            writeFileSync(path.join(dir, name), name);
+            names.push(name);
+        }
+        const metadata = updateMetadata(plan, dir);
+        if (metadata) {
+            names.push(metadata.name);
+            const windows = platform === 'win32';
+            const feed = parse(metadata.text);
+            assert.equal(feed.version, release);
+            assert.equal(feed.path, windows ? primary : other[0]);
+            // Electron on macOS compares it with the Darwin version, not with 14.0.
+            assert.equal(feed.minimumSystemVersion, windows ? '10.0.17134' : undefined);
+        }
+    }
+    // assert-final-release-assets.mjs requires the same nine.
+    assert.deepEqual(names.sort(), [
+        'EVB-Viewer-0.1.638-amd64.deb',
+        'EVB-Viewer-0.1.638-arm64-setup.exe',
+        'EVB-Viewer-0.1.638-arm64.deb',
+        'EVB-Viewer-0.1.638-arm64.dmg',
+        'EVB-Viewer-0.1.638-arm64.zip',
+        'EVB-Viewer-0.1.638-x64-setup.exe',
+        'latest-mac.yml',
+        'latest-win-arm64.yml',
+        'latest-win-x64.yml',
+    ]);
+});
+
+test('EVB Viewer opens the file types of the Electron app under the same names', () => {
+    const extensions = shipping.fileAssociations.map(({ ext }) => ext);
+    const plan = packagePlan({ identity: 'stable', unsigned: true, platform: 'darwin', arch: 'arm64', version: '0.1.638', env: {} });
+    const types = macBundleInfo(plan, shipping).CFBundleDocumentTypes;
+    assert.deepEqual(
+        types.map(({ CFBundleTypeExtensions: [ext], LSHandlerRank }) => [ext, LSHandlerRank]),
+        extensions.map((ext) => [ext, 'Default']),
+    );
+    // On Windows the builder writes the types from fileAssociations. The setup
+    // adds the list in Settings, which must name the same classes.
+    for (const [platform, arch] of targets) {
+        const { buildsAssociations } = packagePlan({ identity: 'stable', unsigned: true, platform, arch, version: '0.1.638', env: {} });
+        assert.equal(buildsAssociations, platform === 'win32');
+        assert.equal(rehearsal(platform, arch).buildsAssociations, false);
+    }
+    const setup = readFileSync(new URL('./windows/stable.nsh', import.meta.url), 'utf8');
+    assert.deepEqual(
+        [...setup.matchAll(/^ {2}!insertmacro evbCapability (\w+)$/gmu)].map(([, ext]) => ext),
+        extensions,
+    );
+    assert.match(setup, /\$\{if\} \$R0 < 17134/u);
+    // The Explorer command keeps the Electron setup's key, so an update replaces it.
+    const electron = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
+    const key = setup.match(/^!define EVB_COMBINE_KEY "(.+)"$/mu)[1];
+    assert.ok(electron.includes(`WriteRegStr HKCU "${key}" ""`));
+    assert.match(setup, /\{EVB_COMBINE_KEY\}\\command" "" '"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}" --combine "%1"'/u);
+});
+
+test('a signed EVB Viewer comes only from the protected stable workflow', () => {
+    const release = '0.1.638';
+    const stable = (patch) => packagePlan({ identity: 'stable', platform: 'win32', arch: 'x64', version: release, env: hosted, ...patch });
+    const hosted = {
+        ...env,
+        RUNNER_OS: 'Windows',
+        EVB_RELEASE_CHANNEL: 'stable',
+        EVB_RELEASE_DESKTOP: 'native',
+        EVB_NATIVE_DRILL: 'false',
+        EVB_RELEASE_VERSION: release,
+    };
+    assert.equal(stable().signed, true);
+    // A candidate may be an older commit of main than the workflow.
+    const older = '4'.repeat(40);
+    assert.equal(requireSigningRunner({ ...hosted, EVB_RELEASE_TARGET_SHA: older }, 'Windows', 'stable', release), older);
+    assert.equal(stable({ env: { ...hosted, EVB_RELEASE_DRY_RUN: 'false' } }).signed, true);
+    for (const patch of [
+        { EVB_RELEASE_CHANNEL: 'nightly' },
+        { EVB_RELEASE_DESKTOP: 'electron' },
+        { EVB_NATIVE_DRILL: 'true' },
+        { EVB_RELEASE_VERSION: '0.1.639' },
+        { EVB_RELEASE_TARGET_SHA: 'main' },
+        { GITHUB_REF: 'refs/heads/topic' },
+        { EVB_REHEARSAL_ORIGIN: 'https://127.0.0.1' },
+    ]) {
+        assert.throws(() => stable({ env: { ...hosted, ...patch } }));
+    }
+    assert.throws(() => stable({ version }));
+    assert.throws(() => stable({ version, unsigned: true }));
+    assert.throws(() => requireSigningRunner(hosted, 'Windows', 'nightly', '0.1.638-nightly.20261225.1'));
+    assert.throws(() => rehearsal('win32', 'x64', { unsigned: true }));
+});
+
+test('a private feed drill never shares a version or a build with a release', () => {
+    const stable = (patch) => packagePlan({ identity: 'stable', platform: 'win32', arch: 'x64', env: {}, ...patch });
+    const drill = { version: '0.1.60001', unsigned: true, drill: true };
+    for (const [platform, arch] of targets) {
+        const plan = stable({ ...drill, platform, arch });
+        assert.equal(plan.expected.rehearsal, true);
+        assert.equal(plan.expected.distribution, 'stable');
+        // A drill binary does not fit into a release package, nor the reverse.
+        const release = stable({ version: '0.1.638', unsigned: true, platform, arch });
+        const info = { ...release.expected, version: plan.version, binary: 'evb-viewer-next', fixture: false, debug: false };
+        assert.throws(() => verifyBuild(plan, 'evb-viewer-next', info), /compiled rehearsal/u);
+    }
+    for (const patch of [
+        { ...drill, drill: false },
+        { ...drill, unsigned: false },
+        { ...drill, version: '0.1.638' },
+        { ...drill, version: '0.1.65536' },
+        { ...drill, identity: 'next' },
+    ]) {
+        assert.throws(() => stable(patch));
+    }
+    const hosted = {
+        ...env,
+        RUNNER_OS: 'Windows',
+        EVB_RELEASE_CHANNEL: 'stable',
+        EVB_RELEASE_DESKTOP: 'native',
+        EVB_NATIVE_DRILL: 'false',
+        EVB_RELEASE_VERSION: drill.version,
+    };
+    assert.throws(() => requireSigningRunner(hosted, 'Windows', 'stable', drill.version));
 });
 
 test('compiled identity is checked independently for viewer and helper', () => {
@@ -223,6 +363,49 @@ test('Linux checks the newest glibc import of the entire payload numerically', (
     assert.throws(() => linuxFloor('GLIBC_2.35.1', false));
     assert.throws(() => linuxFloor('GLIBC_2.35 GLIBC_2.36', false));
     assert.throws(() => linuxFloor('GLIBC_PRIVATE', true));
+});
+
+test('the Linux password dialog allows one program of the package and nothing without a password', () => {
+    for (const [plan, appId, program] of [
+        [rehearsal('linux', 'x64'), 'com.evb.viewer.next', '/opt/EVB Viewer Next/evb-update-helper'],
+        [
+            packagePlan({ identity: 'stable', unsigned: true, platform: 'linux', arch: 'arm64', version: '0.1.638', env: {} }),
+            'com.evb.viewer',
+            '/opt/EVB Viewer/evb-update-helper',
+        ],
+    ]) {
+        const { path: file, helper, text } = polkitPolicy(plan);
+        assert.equal(file, `/usr/share/polkit-1/actions/${appId}.update.policy`);
+        assert.equal(helper, program);
+        assert.deepEqual(
+            [...text.matchAll(/<action id="([^"]+)">/gu)].map(([, id]) => id),
+            [`${appId}.update`],
+        );
+        assert.deepEqual(
+            [...text.matchAll(/<allow_\w+>(\w+)</gu)].map(([, answer]) => answer),
+            Array(3).fill('auth_admin'),
+        );
+        assert.deepEqual(
+            [...text.matchAll(/<annotate key="[^"]*\.(\w+)">([^<]+)</gu)].map(([, key, value]) => [key, value]),
+            [
+                ['path', program],
+                ['argv1', '--install'],
+            ],
+        );
+        const messages = [...text.matchAll(/<message(?: xml:lang="(\w+)")?>([^<]+)</gu)];
+        assert.deepEqual(messages.map(([, language]) => language ?? 'en').sort(), [
+            'de',
+            'en',
+            'es',
+            'fr',
+            'it',
+            'nl',
+            'pt',
+            'pt_BR',
+            'ru',
+        ]);
+        assert.ok(messages.every(([, , message]) => message.includes(plan.productName) && !message.includes('{')));
+    }
 });
 
 test('each Next feed describes the actual bytes and one architecture', (t) => {

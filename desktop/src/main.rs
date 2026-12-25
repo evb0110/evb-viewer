@@ -26,6 +26,7 @@
 //! M07: `--pilot-stdio [FILE]` takes the measurement harness's input over
 //! inherited pipes, and `--teardown-check LOG [CYCLES]` opens and closes a
 //! second window beside an idle first one.
+//! `--draw-svg` turns the SVG picture on its input into a PNG on its output (`svg`).
 // A detached terminal can no longer accept diagnostics. Keep the app running.
 macro_rules! stderr_line {
     ($($arg:tt)*) => {{
@@ -37,6 +38,7 @@ mod app_log;
 mod application;
 mod assistant;
 mod bounded_json;
+mod crash_report;
 mod default_app;
 mod djvu;
 mod djvu_check;
@@ -76,6 +78,7 @@ mod session;
 mod shell;
 mod stable_import;
 mod store;
+mod svg;
 mod task_manager;
 mod text_layout;
 mod tiles;
@@ -84,6 +87,8 @@ mod view_check;
 mod viewport;
 mod viewport_djvu;
 mod whiteboard;
+#[cfg(windows)]
+mod windows_job;
 mod workspace;
 
 use evb_desktop::version;
@@ -93,6 +98,22 @@ use std::path::PathBuf;
 fn in_markdown_parser(file: &str) -> bool {
     file.split(['/', '\\'])
         .any(|part| part.starts_with("markdown-1."))
+}
+
+/// Whether an argument is a switch and not a file, as in the Electron app: it starts with a dash, or
+/// on Windows with a slash and names nothing on the disk. A file with such a name opens by a path
+/// (`./-a.pdf`) or after "--".
+fn is_switch(option: &str, cwd: &std::path::Path, windows: bool) -> bool {
+    option.starts_with('-') || (windows && option.starts_with('/') && !cwd.join(option).exists())
+}
+
+/// The name of a switch for the log, without its value and without anything a path could hold.
+fn switch_name(option: &str) -> String {
+    option
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(64)
+        .collect()
 }
 
 fn main() {
@@ -141,6 +162,9 @@ fn main() {
     }
     if first.as_deref() == Some("--print".as_ref()) {
         std::process::exit(print::main(args));
+    }
+    if first.as_deref() == Some("--draw-svg".as_ref()) {
+        std::process::exit(svg::main());
     }
     if first.as_deref() == Some("--inspect-profile".as_ref()) {
         std::process::exit(profile_inspect::main(args));
@@ -206,15 +230,14 @@ fn main() {
         pause: std::time::Duration::ZERO,
         edits: None,
         // Lanes that cannot pass arguments (the pilot) set the tier this way.
-        memory: std::env::var("EVB_MEMORY_MIB")
-            .ok()
-            .and_then(|mib| mib.parse::<u64>().ok())
-            .map(|mib| mib << 20),
+        memory: ledger::resources::memory_override(),
     };
     let mut window_size = None;
     let cwd = std::env::current_dir().unwrap_or_default();
     let mut paths = Vec::new();
+    let mut unknown = Vec::new();
     let mut reader_teardown = None;
+    let mut combine = false;
     let mut next = first;
     while let Some(arg) = next {
         let mut value = || args.next().and_then(|value| value.into_string().ok());
@@ -222,7 +245,10 @@ fn main() {
             // NSIS passes this to the successor on relaunch. It confers no
             // update authority. A literal path after "--" is still a file.
             Some("--updated")
-                if cfg!(windows) && option_env!("EVB_APP_DISTRIBUTION") == Some("direct") => {}
+                if cfg!(windows) && evb_desktop::version::Identity::THIS_BUILD.updates_itself() => {
+            }
+            // Explorer starts one process with it for each selected picture.
+            Some("--combine") => combine = true,
             Some("--log") => options.log = value().map(PathBuf::from),
             Some("--reader-teardown") => {
                 reader_teardown = Some(value().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0));
@@ -263,10 +289,17 @@ fn main() {
                 paths.extend(args.map(|value| application::argument(value, &cwd)));
                 break;
             }
+            // A shortcut can still carry a switch of the Electron app or of
+            // Chromium, such as "--disable-gpu". It names no file.
+            Some(option) if is_switch(option, &cwd, cfg!(windows)) => {
+                unknown.push(switch_name(option));
+            }
             _ => paths.push(application::argument(arg, &cwd)),
         }
         next = args.next();
     }
+    // As in the Electron app, several pictures at once are to be one PDF.
+    combine |= paths.len() > 1 && paths.iter().all(|path| pilot_edit::combine::is_image(path));
     #[allow(clippy::print_stderr)]
     if let Some(cycles) = reader_teardown
         && (cycles == 0
@@ -294,12 +327,23 @@ fn main() {
             return;
         }
         application::record_panic();
+        crash_report::record_panic(info.location());
         app_log::record_panic(info);
         default_hook(info);
+        #[cfg(windows)]
+        application::graphics::report_panic(info);
         std::process::exit(70);
     }));
+    tiles::return_freed_buffers();
     let log = options.log.clone();
-    if let Err(failure) = application::run(options, window_size, paths, reader_teardown) {
+    if let Err(failure) = application::run(
+        options,
+        window_size,
+        paths,
+        unknown,
+        combine,
+        reader_teardown,
+    ) {
         failure.report(log.as_deref());
         app_log::flush();
         std::process::exit(1);
@@ -309,7 +353,39 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::in_markdown_parser;
+    use super::{in_markdown_parser, is_switch, switch_name};
+
+    #[test]
+    fn a_switch_is_not_a_file_but_a_path_to_a_dashed_name_is() {
+        let folder = std::env::temp_dir().join(format!("evb-switches-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("-a.pdf");
+        std::fs::write(&file, b"").unwrap();
+        for windows in [false, true] {
+            for option in ["--disable-gpu", "-psn_0_12345", "-n", "-"] {
+                assert!(is_switch(option, &folder, windows), "{option}");
+            }
+            for path in ["./-a.pdf", "a.pdf", "a-b.pdf", file.to_str().unwrap()] {
+                assert!(!is_switch(path, &folder, windows), "{path}");
+            }
+        }
+        assert!(is_switch("/evb-no-such-switch", &folder, true));
+        assert!(!is_switch("/evb-no-such-switch", &folder, false));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_unknown_switch_is_named_without_its_value_or_a_path() {
+        for (option, name) in [
+            ("--disable-gpu", "--disable-gpu"),
+            ("--user-data-dir=/home/a/private", "--user-data-dir"),
+            ("--/home/a/private.pdf", "--"),
+            ("--a\nb", "--a"),
+        ] {
+            assert_eq!(switch_name(option), name);
+        }
+        assert_eq!(switch_name(&format!("--{}", "a".repeat(900))).len(), 64);
+    }
 
     #[test]
     fn only_a_panic_of_the_markdown_crate_is_left_to_its_catcher() {

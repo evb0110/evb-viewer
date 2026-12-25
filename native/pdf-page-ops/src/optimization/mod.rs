@@ -226,7 +226,7 @@ pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
             Some(error.to_string()),
             Vec::new(),
         ),
-        Ok(notes) if optimized_bytes >= original_bytes => {
+        Ok(notes) if optimized_bytes >= options.comparison_bytes.unwrap_or(original_bytes) => {
             (OptimizeOutcome::NotSmaller, None, notes)
         }
         Ok(notes) => {
@@ -524,7 +524,7 @@ fn optimize_file_backed(
                 Vec::new(),
             )
         }
-        Ok(notes) if optimized_bytes >= original_bytes => {
+        Ok(notes) if optimized_bytes >= options.comparison_bytes.unwrap_or(original_bytes) => {
             let _ = host.remove("output");
             (OptimizeOutcome::NotSmaller, None, notes)
         }

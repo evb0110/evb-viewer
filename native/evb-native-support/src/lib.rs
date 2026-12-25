@@ -1,3 +1,4 @@
+pub mod allocator;
 pub mod batch;
 pub mod job;
 pub mod output;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import de from '@i18n-app/messages/de';
 import { checkDesktopLocaleSource } from '@scripts/checkDesktopLocales';
 import { checkLocaleParity, checkNoEnglishSchemaFallbackImport } from '@scripts/checkLocales';
 
@@ -11,6 +12,18 @@ const schema = {
 };
 
 describe('locale parity checker', () => {
+    it('uses German quotation marks in the German app messages', () => {
+        for (const message of [
+            de.errors.save.permissionDenied,
+            de.errors.save.fileReadOnly,
+            de.errors.save.fileBusy,
+            de.errors.save.diskFull,
+        ]) {
+            expect(message).toContain('„Speichern unter“');
+        }
+        expect(JSON.stringify(de)).not.toMatch(/[«»]/u);
+    });
+
     it('reports every missing key with its locale', () => {
         expect(checkLocaleParity('desktop', schema, { de: { actions: { cancel: 'Abbrechen' } } })).toEqual([
             'desktop locale "de" missing key "actions.save"',

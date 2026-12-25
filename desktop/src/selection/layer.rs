@@ -64,14 +64,12 @@ pub(crate) enum PageData {
     Structure(Option<Element>),
     PageIndex(Option<usize>),
     Destination(Value),
-    /// A DjVu `page-text` reply: the page's text zones (M16).
-    DjvuText(Value),
 }
 
 impl PageData {
     pub fn decode(mut data: Value) -> Option<Self> {
         if data.get("op").and_then(Value::as_str) == Some("page-text") {
-            return Some(Self::DjvuText(data.get_mut("value")?.take()));
+            return Inventory::from_data(data).ok().map(Self::Text);
         }
         match data.get("kind")?.as_str()? {
             "text" => Inventory::from_data(data).ok().map(Self::Text),
@@ -194,6 +192,10 @@ impl Inventory {
                 search.text.capacity()
                     + search.sources.capacity() * size_of::<crate::search::text::Source>()
             })
+            + self.zones.as_ref().map_or(0, |zones| {
+                zones.text.capacity() * size_of::<u16>()
+                    + zones.found.capacity() * size_of::<(usize, usize)>()
+            })
     }
 }
 
@@ -205,6 +207,13 @@ pub(crate) struct Placement {
     pub bounds: Bounds<Pixels>,
     /// The page's visible box in PDF space, which search text is clipped to.
     pub view: [f64; 4],
+}
+
+impl Placement {
+    pub(crate) fn pdf_point(self, position: Point<Pixels>) -> [f64; 2] {
+        let pointer = [position.x, position.y].map(|v| f64::from(f32::from(v)));
+        super::geometry::inverse(self.matrix, pointer)
+    }
 }
 
 #[derive(Clone)]
@@ -295,6 +304,9 @@ pub(crate) struct Layer {
     streamed_all: bool,
     pending: Option<(u64, usize, Read)>,
     pub read_notes: bool,
+    /// Set for a DjVu: the pages whose raw image is turned to show upright, by degrees. Such a
+    /// document has text to read, but no structure, notes or links.
+    pub djvu_turns: Option<Arc<BTreeMap<u32, u16>>>,
     range: Option<(End, End)>,
     drag: Option<Drag>,
     focused_link: Option<LinkKey>,
@@ -324,6 +336,7 @@ impl TextStatus {
 impl Layer {
     pub fn place(&mut self, placements: impl Iterator<Item = Placement>) {
         let mut old = std::mem::take(&mut self.pages);
+        let turns = self.djvu_turns.clone();
         for placement in placements {
             let number = placement.number;
             let mut page = old.remove(&number).unwrap_or_else(|| {
@@ -337,6 +350,7 @@ impl Layer {
                             // Text read off the page had no view box to index by.
                             if let Some(text) = Arc::get_mut(&mut text) {
                                 text.index_search(placement.view);
+                                text.place_zones(placement.view, turn_of(&turns, number));
                             }
                             State::Ready(text)
                         }),
@@ -371,6 +385,13 @@ impl Layer {
         }
     }
 
+    /// This view has read text on `number`. A page it has not read counts as one without.
+    pub fn has_text_on(&self, number: usize) -> bool {
+        self.pages.get(&number).is_some_and(
+            |page| matches!(&page.state, State::Ready(text) if !text.text().trim().is_empty()),
+        )
+    }
+
     pub fn reading(&self) -> bool {
         self.pending.is_some()
     }
@@ -380,11 +401,14 @@ impl Layer {
         self.pending.is_some_and(|(sent, _, _)| sent == generation)
     }
 
-    fn next_read(page: &Page, read_notes: bool) -> Option<(Read, u8)> {
+    fn next_read(&self, page: &Page) -> Option<(Read, u8)> {
         if matches!(page.state, State::Waiting) {
             return Some((Read::Text, 0));
         }
-        if let Some(start) = page.next_index.filter(|_| read_notes) {
+        if self.djvu_turns.is_some() {
+            return None;
+        }
+        if let Some(start) = page.next_index.filter(|_| self.read_notes) {
             return Some((Read::Annotations { start, notes: true }, 1));
         }
         if page.structure.is_none() {
@@ -432,12 +456,14 @@ impl Layer {
             .pages
             .iter()
             .filter_map(|(&number, page)| {
-                Self::next_read(page, self.read_notes).map(|(read, rank)| (number, read, rank * 2))
+                self.next_read(page)
+                    .map(|(read, rank)| (number, read, rank * 2))
             })
             .chain(self.missing().map(|number| (number, Read::Text, 1)))
             .min_by_key(|(number, _, rank)| (*rank, number.abs_diff(preferred)))
             .map(|(number, read, _)| (number, read))?;
         let query = match read {
+            Read::Text if self.djvu_turns.is_some() => super::djvu_text_query(number as u32),
             Read::Text => super::text_query(number as u32),
             Read::Structure => json!({"kind": "structure", "pageNumber": number}),
             Read::Annotations { start, .. } => json!({
@@ -447,6 +473,19 @@ impl Layer {
         };
         self.pending = Some((generation, number, read));
         Some(query)
+    }
+
+    /// Reads a DjVu page's text anew and answers, as its view session would.
+    #[cfg(test)]
+    pub fn answer_djvu_for_test(&mut self, number: usize, value: Value) {
+        if let Some(page) = self.pages.get_mut(&number) {
+            page.state = State::Waiting;
+        }
+        self.pending = Some((1, number, Read::Text));
+        self.receive(
+            1,
+            PageData::decode(json!({"op": "page-text", "value": value})),
+        );
     }
 
     pub fn lost_in_flight(&mut self) {
@@ -477,17 +516,30 @@ impl Layer {
         }
     }
 
-    /// The session has already checked the process epoch. The current plan
-    /// can have advanced without sending a new request during this read.
+    /// Whether `page` still waits for `read`. A page that left the view during
+    /// the read and came back starts over, so its cursors no longer match.
+    fn owes(page: &Page, read: Read) -> bool {
+        match read {
+            Read::Text => matches!(page.state, State::Waiting),
+            Read::Structure => page.structure.is_none(),
+            Read::Annotations { start, notes: true } => page.next_index == Some(start),
+            Read::Annotations {
+                start,
+                notes: false,
+            } => page.link_index == Some(start),
+            Read::Resolve(link) => page.links.get(link).is_some_and(|link| {
+                matches!(link.target, Target::Reference(..) | Target::Named(_))
+            }),
+        }
+    }
+
+    /// The session has already checked the process epoch. The view can have
+    /// scrolled during this read: a page that still waits for it keeps the
+    /// answer, as asking again would hold back the tiles that scrolled in.
     /// Returns the page whose text arrived.
-    pub fn receive(
-        &mut self,
-        generation: u64,
-        current: u64,
-        data: Option<PageData>,
-    ) -> Option<usize> {
+    pub fn receive(&mut self, generation: u64, data: Option<PageData>) -> Option<usize> {
         let (sent, number, read) = self.pending.take()?;
-        if sent != generation || sent != current {
+        if sent != generation {
             return None;
         }
         if matches!(read, Read::Text) && self.missing().any(|missing| missing == number) {
@@ -508,7 +560,7 @@ impl Layer {
             }
             return None;
         }
-        if !self.pages.contains_key(&number) {
+        if !(self.pages.get(&number)).is_some_and(|page| Self::owes(page, read)) {
             return None;
         }
         match (read, data) {
@@ -603,6 +655,7 @@ impl Layer {
                     Some(PageData::Text(mut text)) => {
                         let view = self.pages[&number].placement.view;
                         text.index_search(view);
+                        text.place_zones(view, turn_of(&self.djvu_turns, number));
                         let cost = text.retained_bytes();
                         // Evict off-screen retained pages furthest from this visible
                         // page before ever refusing a visible page's text.
@@ -707,11 +760,7 @@ impl Layer {
             .values()
             .map(|page| page.placement)
             .find(|place| place.bounds.contains(&position))?;
-        let pointer = [position.x, position.y].map(|v| f64::from(f32::from(v)));
-        Some((
-            place.number,
-            super::geometry::inverse(place.matrix, pointer),
-        ))
+        Some((place.number, place.pdf_point(position)))
     }
 
     /// Where a placed page is in the window, while it is laid out.
@@ -721,9 +770,7 @@ impl Layer {
 
     /// A window position in the PDF space of page `number`, even off the page.
     pub fn pdf_point_on(&self, number: usize, position: Point<Pixels>) -> Option<[f64; 2]> {
-        let place = self.pages.get(&number)?.placement;
-        let pointer = [position.x, position.y].map(|v| f64::from(f32::from(v)));
-        Some(super::geometry::inverse(place.matrix, pointer))
+        Some(self.pages.get(&number)?.placement.pdf_point(position))
     }
 
     fn link_key(&self, position: Point<Pixels>) -> Option<LinkKey> {
@@ -865,10 +912,17 @@ impl Layer {
             let State::Ready(text) = &self.pages[&anchor.page].state else {
                 return (anchor, anchor);
             };
-            let (start, end) = match clicks {
-                2 => text.word_at(anchor.offset),
-                n if n >= 3 => text.line_at(anchor.offset),
-                _ => return (anchor, anchor),
+            if clicks < 2 {
+                return (anchor, anchor);
+            }
+            let letter = self
+                .pdf_point(position)
+                .and_then(|(_, point)| text.letter_at(point))
+                .unwrap_or(anchor.offset);
+            let (start, end) = if clicks == 2 {
+                text.word_at(letter)
+            } else {
+                text.line_at(letter)
             };
             let at = |offset| End {
                 page: anchor.page,
@@ -979,12 +1033,12 @@ impl Layer {
     /// True once a non-empty selection is ready to copy, either completely in
     /// memory or backed by deferred/whole-document pages streamed on Copy.
     pub fn has_selection(&self) -> bool {
-        if !self.selected().is_empty() {
-            return true;
-        }
         let Some((a, b)) = self.range.filter(|(a, b)| a != b) else {
             return false;
         };
+        if self.holds_selected_text(a.min(b), a.max(b)) {
+            return true;
+        }
         if self.streamed_all {
             return true;
         }
@@ -992,6 +1046,34 @@ impl Layer {
         let has_deferred = self.deferred.iter().any(|p| span.contains(p))
             || self.retained_text_bytes() >= RETAINED_TEXT_BYTES;
         has_deferred && self.missing().next().is_none()
+    }
+
+    /// Whether `selected` finds text. The controls ask on every frame, so the pages between the ends,
+    /// which are selected whole, are not sliced and get no quads.
+    fn holds_selected_text(&self, first: End, last: End) -> bool {
+        let mut found = false;
+        for number in first.page..=last.page {
+            let Some(text) = self.resident(number) else {
+                return false;
+            };
+            found |= if number == first.page || number == last.page {
+                let Some(selected) = self.slice_page(text, number, first, last) else {
+                    return false;
+                };
+                !selected.text.is_empty()
+            } else {
+                text.end_offset() > 0
+            };
+        }
+        found
+    }
+
+    /// The text of a page, while it is placed or the selection keeps it.
+    pub fn resident(&self, number: usize) -> Option<&Inventory> {
+        match self.pages.get(&number).map(|p| &p.state) {
+            Some(State::Ready(text)) => Some(text.as_ref()),
+            _ => self.retained.get(&number).map(Arc::as_ref),
+        }
     }
 
     /// Selects the text of every page whose text is here, in order.
@@ -1025,7 +1107,7 @@ impl Layer {
         true
     }
 
-    /// Selects every page `1..=page_count` of a multi-page PDF without eagerly
+    /// Selects every page `1..=page_count` of a document without eagerly
     /// caching all pages in `retained`; off-screen pages stream in portions on Copy.
     pub fn select_all_document(&mut self, page_count: usize) -> bool {
         if page_count == 0 {
@@ -1101,12 +1183,8 @@ impl Layer {
         let (first, last) = (a.min(b), a.max(b));
         let mut result = Vec::new();
         for number in first.page..=last.page {
-            let text = match self.pages.get(&number).map(|p| &p.state) {
-                Some(State::Ready(text)) => text,
-                _ => match self.retained.get(&number) {
-                    Some(text) => text,
-                    None => return Vec::new(),
-                },
+            let Some(text) = self.resident(number) else {
+                return Vec::new();
             };
             let Some(selected) = self.slice_page(text, number, first, last) else {
                 return Vec::new();
@@ -1118,6 +1196,23 @@ impl Layer {
         result
     }
 
+    /// The first and last page the selection takes text from. A selection that only touches the
+    /// end of one page or the start of the next takes none from it.
+    pub fn copied_pages(&self) -> Option<(usize, usize)> {
+        let (a, b) = self.range.filter(|(a, b)| a != b)?;
+        let (first, last) = (a.min(b), a.max(b));
+        let blank = |number: usize| {
+            (number == last.page && last.offset == 0)
+                || self
+                    .resident(number)
+                    .and_then(|text| self.slice_page(text, number, first, last))
+                    .is_some_and(|selection| selection.text.trim().is_empty())
+        };
+        let start = (first.page..=last.page).find(|&number| !blank(number))?;
+        let end = (start..=last.page).rfind(|&number| !blank(number))?;
+        Some((start, end))
+    }
+
     /// Plans how Copy should read the current selection without double-buffering
     /// or silently dropping pages.
     pub fn copy_plan(&self) -> CopyPlan {
@@ -1125,12 +1220,7 @@ impl Layer {
             return CopyPlan::Empty;
         };
         let (first, last) = (a.min(b), a.max(b));
-        let lookup = |number: usize| -> Option<&Inventory> {
-            match self.pages.get(&number).map(|p| &p.state) {
-                Some(State::Ready(text)) => Some(text.as_ref()),
-                _ => self.retained.get(&number).map(Arc::as_ref),
-            }
-        };
+        let lookup = |number: usize| self.resident(number);
 
         let needs_stream = self.streamed_all
             || (first.page..=last.page).any(|number| {
@@ -1217,11 +1307,14 @@ impl Layer {
         out
     }
 
-    /// A search match's quads in the displayed PDF page.
+    /// A search match's quads on a displayed page.
     pub fn mark_quads(&self, mark: &Mark) -> Option<Vec<[f64; 8]>> {
         let State::Ready(text) = &self.pages.get(&mark.page)?.state else {
             return None;
         };
+        if self.djvu_turns.is_some() {
+            return text.zone_quads(mark.hit);
+        }
         let (start, end) =
             text.visual_hit_range(mark.visuals, mark.query, mark.results, mark.hit)?;
         Some(text.select(start, end).ok()?.quads)
@@ -1241,9 +1334,10 @@ impl Layer {
 
     pub fn paint(&self, window: &mut Window, marks: &[Mark]) {
         for mark in marks {
-            if let Some(quads) = self.mark_quads(mark) {
-                let color = if mark.current { CURRENT_MARK } else { MARK };
-                self.paint_quads(window, mark.page, &quads, color);
+            if let Some(quads) = self.mark_quads(mark)
+                && let Some(page) = self.pages.get(&mark.page)
+            {
+                paint_mark(window, page.placement, &quads, mark.current);
             }
         }
         for (number, selection) in self.visible_selected() {
@@ -1316,6 +1410,7 @@ impl Layer {
         document: u64,
         scale: f32,
         edits: NoteEdits,
+        note_label: &str,
         builder: &mut A11ySubtreeBuilder,
     ) -> Vec<LinkAction> {
         let mut actions = Vec::new();
@@ -1440,7 +1535,7 @@ impl Layer {
             };
             let id = builder.synthetic_node_id((document, "note", note.page, note.name.clone()));
             let mut node = accesskit::Node::new(Role::Note);
-            node.set_label("FreeText note");
+            node.set_label(note_label);
             // AT-SPI exposes a Note as a comment without the Text interface.
             // Its description is readable independently of the page text.
             node.set_description(note.text.clone());
@@ -1475,6 +1570,14 @@ impl Layer {
     }
 }
 
+fn turn_of(turns: &Option<Arc<BTreeMap<u32, u16>>>, number: usize) -> u16 {
+    turns
+        .as_ref()
+        .and_then(|turns| turns.get(&(number as u32)))
+        .copied()
+        .unwrap_or(0)
+}
+
 fn bounds_of(quads: &[[f64; 8]], matrix: [f64; 6], scale: f32) -> Option<accesskit::Rect> {
     let points: Vec<f64> = super::project(quads, matrix).flatten().collect();
     if points.is_empty() {
@@ -1494,11 +1597,26 @@ fn bounds_of(quads: &[[f64; 8]], matrix: [f64; 6], scale: f32) -> Option<accessk
 }
 
 /// The search match colours: the current one and the others in the window.
-pub(crate) const CURRENT_MARK: u32 = 0xff8c0090;
-pub(crate) const MARK: u32 = 0xffd23f5c;
+const CURRENT_MARK: u32 = 0xff8c0090;
+const MARK: u32 = 0xffd23f5c;
+
+/// A search match, on a page of the layer or on a picture that outlives its page's text.
+pub(crate) fn paint_mark(
+    window: &mut Window,
+    placement: Placement,
+    quads: &[[f64; 8]],
+    current: bool,
+) {
+    paint_at(
+        window,
+        placement,
+        quads,
+        if current { CURRENT_MARK } else { MARK },
+    );
+}
 
 /// Fills page-space quads on a placed page, clipped to the page.
-pub(crate) fn paint_at(window: &mut Window, placement: Placement, quads: &[[f64; 8]], color: u32) {
+fn paint_at(window: &mut Window, placement: Placement, quads: &[[f64; 8]], color: u32) {
     paint_at_color(window, placement, quads, rgba(color).into());
 }
 
@@ -1527,7 +1645,7 @@ pub(crate) fn paint_at_color(
 }
 
 /// A quad set's bounding box in window logical pixels.
-pub(crate) fn window_rect(placement: Placement, quads: &[[f64; 8]]) -> Option<[f64; 4]> {
+fn window_rect(placement: Placement, quads: &[[f64; 8]]) -> Option<[f64; 4]> {
     let points: Vec<f64> = super::project(quads, placement.matrix).flatten().collect();
     let xs = points.iter().step_by(2);
     let ys = points.iter().skip(1).step_by(2);
@@ -1538,7 +1656,7 @@ pub(crate) fn window_rect(placement: Placement, quads: &[[f64; 8]]) -> Option<[f
 
 /// The vertical centre of `quads` on their page, from 0 at the top to 1,
 /// and their bounding box in window coordinates.
-pub(crate) fn quads_fraction(placement: Placement, quads: &[[f64; 8]]) -> Option<(f64, [f64; 4])> {
+fn quads_fraction(placement: Placement, quads: &[[f64; 8]]) -> Option<(f64, [f64; 4])> {
     let rect = window_rect(placement, quads)?;
     let [_, top, _, bottom] = rect;
     let bounds = placement.bounds;

@@ -4,7 +4,6 @@ import path from 'node:path';
 import { notarizeMacDmgArtifacts } from '../../scripts/release/notarize-macos-dmgs.mjs';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
 
-const helperId = 'com.evb.viewer.next.update-helper';
 const launcherId = 'com.evb.viewer.legacy-launch';
 const framework = 'Contents/Frameworks/Squirrel.framework';
 
@@ -53,14 +52,14 @@ export function macBundleInfo(plan, shipping) {
         CFBundleVersion: plan.version,
         LSMinimumSystemVersion: shipping.mac.minimumSystemVersion,
         NSHighResolutionCapable: true,
-        // Finder offers Next under Open With. Alternate never takes the default
-        // from an installed Stable, Preview or another viewer.
+        // EVB Viewer keeps the rank its Electron versions had. Finder offers Next
+        // under Open With: Alternate never takes the default from another viewer.
         CFBundleDocumentTypes: shipping.fileAssociations.map(({ ext, role }) => ({
             CFBundleTypeName: ext,
             CFBundleTypeExtensions: [ext],
             CFBundleTypeRole: role,
             CFBundleTypeIconFile: 'icon.icns',
-            LSHandlerRank: 'Alternate',
+            LSHandlerRank: plan.identity === 'stable' ? 'Default' : 'Alternate',
         })),
         // Without Stable's DjVu type no app can become the DjVu default.
         UTImportedTypeDeclarations: shipping.mac.extendInfo.UTImportedTypeDeclarations,
@@ -91,6 +90,16 @@ function developerId(plan) {
     return selectDeveloperId(run('security', ['find-identity', '-v', '-p', 'codesigning']), plan.expected.macTeam);
 }
 
+const helperId = (plan) => plan.appId + '.update-helper';
+
+// Only EVB Viewer itself replaces an Electron app.
+function checkLegacyLauncher(plan, app) {
+    const present = ['', 'Resources/ShipIt', 'Versions/A/Resources/ShipIt'].map((file) => existsSync(path.join(app, framework, file)));
+    if (present.some((found) => found !== Boolean(plan.legacyLauncher))) {
+        throw new Error('The Electron update bridge belongs in EVB Viewer and nowhere else');
+    }
+}
+
 function verifyBundle(plan, app) {
     const check = (file, id) => {
         run('codesign', ['--verify', '--strict', '--deep', file]);
@@ -110,19 +119,23 @@ function verifyBundle(plan, app) {
         return hash;
     };
     const hash = check(app, plan.appId);
-    check(path.join(app, 'Contents', 'MacOS', plan.helper), helperId);
-    if (existsSync(path.join(app, framework))) {
-        throw new Error('Next must not include the Electron update bridge');
+    check(path.join(app, 'Contents', 'MacOS', plan.helper), helperId(plan));
+    checkLegacyLauncher(plan, app);
+    if (plan.legacyLauncher) {
+        check(path.join(app, framework), launcherId);
     }
     run('xcrun', ['stapler', 'validate', app]);
     run('spctl', ['--assess', '--type', 'execute', app]);
     return hash;
 }
 
-export function prepareMacBundle({ plan, stage, prepackaged, resources, payload, shipping, builder }) {
+export function prepareMacBundle({ plan, bin, stage, prepackaged, resources, payload, shipping, builder }) {
     copyFileSync(path.join(stage, 'icon.icns'), path.join(resources, 'icon.icns'));
     writeFileSync(path.join(prepackaged, 'Contents', 'Info.plist'), builder('plist').build(macBundleInfo(plan, shipping)));
-    if (!plan.direct) {
+    const bridge =
+        plan.legacyLauncher && stageLegacyLauncher(prepackaged, path.join(bin, plan.legacyLauncher), plan.version, builder('plist'));
+    checkLegacyLauncher(plan, prepackaged);
+    if (!plan.signed) {
         execFileSync('codesign', ['--force', '--deep', '--sign', '-', prepackaged], { stdio: 'inherit' });
         return;
     }
@@ -136,8 +149,11 @@ export function prepareMacBundle({ plan, stage, prepackaged, resources, payload,
     // Sign inside out, then notarize the finished bundle before either archive.
     for (const [, name] of plan.files) {
         if (name !== plan.executable) {
-            sign(path.join(payload, name), name === plan.helper ? helperId : plan.appId + '.' + name);
+            sign(path.join(payload, name), name === plan.helper ? helperId(plan) : plan.appId + '.' + name);
         }
+    }
+    if (bridge) {
+        sign(bridge, launcherId);
     }
     sign(prepackaged, plan.appId);
     const submission = path.join(stage, 'notarize.zip');

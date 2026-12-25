@@ -1,7 +1,7 @@
 import type { Page } from 'puppeteer-core';
 import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 import type { IPdfRenderTraceEntry } from '@contracts/pdfDiagnostics';
-import { areTimingBudgetsEnforced, reportTimingBudgetMiss } from '@tests/e2e/electron/helpers/timingBudget';
+import { areTimingBudgetsEnforced, reportTimingBudgetMiss } from '@tests/helpers/timingBudget';
 
 type TCommittedSurfaceKind =
     'blank' | 'committed-canvas' | 'committed-empty' | 'loader' | 'opening-progress' | 'page-shell' | 'tool-surface';

@@ -1,5 +1,5 @@
 // Loaded with `--import` before tsx in every round-trip child: resolves the bare `electron` specifier to the sandbox
-// stub. Every other specifier, `@electron/*` source included, resolves as it does in the app.
+// stub. Every other specifier resolves as usual.
 import { registerHooks } from 'node:module';
 
 const stubUrl = new URL('./electronStub.mjs', import.meta.url).href;

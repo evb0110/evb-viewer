@@ -109,8 +109,8 @@ pub(super) struct Rasters {
     previews: HashMap<String, Preview>,
     /// Saved pictures asked for, those that cannot be read too: each is read once.
     asked: HashSet<String>,
-    /// How many of those are being read now.
-    reading: usize,
+    /// Outstanding requests, including ones draining from a previous reader.
+    pending: HashSet<(u64, String)>,
     /// Pixels nothing paints any more, still in the renderer.
     retired: Vec<Arc<RenderImage>>,
 }
@@ -231,6 +231,12 @@ impl Rasters {
             .map(|preview| preview.pixels)
             .chain(self.turns.into_values().flatten().flatten())
             .chain(self.retired)
+    }
+
+    /// Retain already drawn pixels across the document's own revision change,
+    /// but requests for the previous reader do not belong to the new one.
+    pub(super) fn reset_reads(&mut self) {
+        self.asked.clear();
     }
 
     fn quarter_turn(
@@ -354,7 +360,9 @@ fn saved_pixels(
         opaque: false,
         slice: json!({"intent": "none", "stamp": object}),
     })?;
-    let Reply::Tile(mut tile) = answer(session, READ_TIMEOUT)? else {
+    // The page behind the picture carries the notice when rows are missing.
+    let (Reply::Tile(mut tile) | Reply::PartialTile(mut tile)) = answer(session, READ_TIMEOUT)?
+    else {
         return Err(unexpected());
     };
     super::rgba_to_bgra(&mut tile.pixels);
@@ -395,18 +403,21 @@ impl Viewer {
         }
         let pixels = (MAX_PAINTED_PIXELS / painted().count().max(1) as f64).min(MAX_READ_PIXELS);
         for picture in painted() {
-            if pictures.reading >= MAX_READS {
+            if pictures.pending.len() >= MAX_READS {
                 break;
             }
             let image = &picture.fields["image"];
             let (Some(key), Some(object)) = (raster_key(image), saved_object(image)) else {
                 continue;
             };
-            if pictures.holds(picture) || !pictures.asked.insert(key.clone()) {
+            let (id, page) = (doc.id, picture.page_index + 1);
+            if pictures.holds(picture)
+                || pictures.pending.contains(&(id, key.clone()))
+                || !pictures.asked.insert(key.clone())
+            {
                 continue;
             }
-            pictures.reading += 1;
-            let (id, page) = (doc.id, picture.page_index + 1);
+            pictures.pending.insert((id, key.clone()));
             let (path, revision) = (doc.path.clone(), doc.revision.to_string());
             cx.spawn(async move |this, cx| {
                 let read = cx
@@ -430,15 +441,19 @@ impl Viewer {
             return;
         };
         let pictures = doc.pictures.get_mut();
-        pictures.reading = pictures.reading.saturating_sub(1);
+        if !pictures.pending.remove(&(id, key.clone())) {
+            return;
+        }
+        if doc.id != id {
+            // A carried cache still owns the old request's slot, but its
+            // contents can no longer be used by the new reader.
+            cx.notify();
+            return;
+        }
         match read {
             Ok(image) => {
                 pictures.turns.entry(key).or_default()[0] = Some(Arc::new(image));
                 doc.update_slices();
-            }
-            // A Save replaced the file meanwhile: read it from the new one.
-            Err(_) if doc.id != id => {
-                pictures.asked.remove(&key);
             }
             Err(error) => log::warn!("saved picture not read: [{}] {}", error.code, error.message),
         }
@@ -776,20 +791,14 @@ impl Viewer {
             return false;
         };
         let image = item.entries().iter().find_map(|entry| match entry {
-            gpui::ClipboardEntry::Image(image)
-                if matches!(
-                    image.format,
-                    gpui::ImageFormat::Png
-                        | gpui::ImageFormat::Jpeg
-                        | gpui::ImageFormat::Webp
-                        | gpui::ImageFormat::Tiff
-                        | gpui::ImageFormat::Gif
-                        | gpui::ImageFormat::Bmp
-                ) =>
-            {
+            gpui::ClipboardEntry::Image(image) if PASTED.contains(&image.format) => {
                 Some(image.bytes.clone())
             }
             _ => None,
+        });
+        #[cfg(all(target_os = "macos", not(test)))]
+        let image = image.or_else(|| {
+            picture_beside_text(&item, &objc2_app_kit::NSPasteboard::generalPasteboard())
         });
         let Some(bytes) = image else {
             return false;
@@ -809,6 +818,31 @@ impl Viewer {
         .detach();
         true
     }
+}
+
+/// The picture formats Paste Image accepts, best first.
+const PASTED: [gpui::ImageFormat; 7] = [
+    gpui::ImageFormat::Png,
+    gpui::ImageFormat::Jpeg,
+    gpui::ImageFormat::Webp,
+    gpui::ImageFormat::Tiff,
+    gpui::ImageFormat::Gif,
+    gpui::ImageFormat::Bmp,
+    gpui::ImageFormat::Svg,
+];
+
+/// GPUI reads only the text when a picture was copied with its address or caption, as
+/// browsers and office apps do. Copied files are left alone: Finder adds their icon.
+#[cfg(target_os = "macos")]
+fn picture_beside_text(
+    item: &gpui::ClipboardItem,
+    pasteboard: &objc2_app_kit::NSPasteboard,
+) -> Option<Vec<u8>> {
+    item.entries()
+        .iter()
+        .all(|entry| matches!(entry, gpui::ClipboardEntry::String(_)))
+        .then(|| gpui_platform_macos::pasteboard_image(pasteboard, &PASTED))?
+        .map(|image| image.bytes)
 }
 
 struct PictureRequest {
@@ -955,10 +989,7 @@ mod tests {
         cx.update(|_, cx| {
             a.update(cx, |viewer, cx| {
                 let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                edits.ocr_adopted(crate::pilot_edit::Adopted {
-                    before: 1,
-                    after: 2,
-                });
+                edits.ocr_adopted(crate::pilot_edit::Adopted { after: 2 });
                 viewer.commit_edits(edits, cx);
             });
         });
@@ -1092,6 +1123,45 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[gpui::test]
+    fn cancelling_a_painted_picture_retires_its_editor_rasters(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("cancel-painted-picture", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                window.focus(&viewer.focus, cx);
+                viewer.place_image(test_png(), cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.editor.image.is_some());
+            let pictures = viewer.document.as_ref().unwrap().pictures.borrow();
+            assert!(
+                !pictures.turns.is_empty(),
+                "the picture must really have been painted"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.editor.image.is_none());
+            let pictures = viewer.document.as_ref().unwrap().pictures.borrow();
+            assert!(pictures.turns.is_empty());
+            assert!(pictures.previews.is_empty());
+            assert!(pictures.asked.is_empty());
+            let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+            assert!(!edits.dirty());
+            assert_eq!(edits.live().count(), 0);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A saved picture that is moved stays on its page until the view can paint it, and never vanishes
     /// when its pixels cannot be read.
     #[gpui::test]
@@ -1114,12 +1184,13 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
         view.update(cx, |viewer, cx| {
-            let doc = viewer.document.as_ref().unwrap();
+            let doc = viewer.document.as_mut().unwrap();
             assert_eq!(doc.painted_annotations().count(), 1);
             assert!(doc.changed_pages.is_empty(), "the page still shows it");
 
             let id = doc.id;
             let key = raster_key(&picture.fields["image"]).unwrap();
+            doc.pictures.get_mut().pending.insert((id, key.clone()));
             let pixels = || RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 2))]);
             viewer.picture_read(id, key, Ok(pixels()), cx);
             let doc = viewer.document.as_ref().unwrap();
@@ -1143,6 +1214,67 @@ mod tests {
             assert_eq!(viewer.retired_stand_ins.len(), 2);
             let doc = viewer.document.as_ref().unwrap();
             assert!(doc.changed_pages.is_empty());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_late_picture_receipt_does_not_hide_the_current_original(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("late-picture", cx);
+        let picture: Entity = serde_json::from_value(json!({
+            "kind": "placed-image", "identity": {"id": "picture", "pdfRef": "15 0 R"}, "pageIndex": 0,
+            "revision": 1, "persistedRevision": 1, "deleted": false, "rotation": 0,
+            "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2},
+            "image": {"objectNumber": 12, "generationNumber": 0, "byteLength": 8, "sha256": "ab"}
+        })).unwrap();
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.import(vec![picture.clone()], "rev-1").unwrap();
+            assert!(edits.move_by("picture", 0.3, 0.).unwrap());
+            viewer.commit_edits(edits, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            assert!(doc.changed_pages.is_empty());
+            let id = doc.id;
+            let key = raster_key(&picture.fields["image"]).unwrap();
+            let previous_id = id.wrapping_sub(1);
+            let rasters = doc.pictures.get_mut();
+            rasters.pending.insert((previous_id, key.clone()));
+            rasters.asked.insert(key.clone());
+            rasters.reset_reads();
+            assert_eq!(rasters.pending.len(), 1, "the old read still counts");
+            assert!(!rasters.asked.contains(&key));
+            rasters.pending.insert((id, key.clone()));
+            rasters.asked.insert(key.clone());
+            let pixels = || RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 2))]);
+            viewer.picture_read(id.wrapping_sub(2), key.clone(), Ok(pixels()), cx);
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .pictures
+                    .borrow()
+                    .pending
+                    .len(),
+                2
+            );
+            viewer.picture_read(previous_id, key.clone(), Ok(pixels()), cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(
+                doc.changed_pages.is_empty(),
+                "unrelated receipt must not hide the current original"
+            );
+            assert_eq!(doc.pictures.borrow().pending.len(), 1);
+            viewer.picture_read(id, key, Ok(pixels()), cx);
+            assert_eq!(
+                viewer.document.as_ref().unwrap().changed_pages[&1].0["edits"]["entries"],
+                json!([{"action": "delete", "id": "15R"}])
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1237,5 +1369,41 @@ mod tests {
         // BGRA. A clockwise turn puts the right (blue) half at bottom left.
         assert_eq!(sample(0.35, 0.70), [255, 0, 0, 255]);
         assert_eq!(sample(0.65, 0.30), [0, 0, 255, 255]);
+    }
+
+    /// Safari's Copy Image puts the address on the clipboard beside the picture.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_picture_copied_with_its_address_is_found_and_a_copied_file_is_not() {
+        use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths};
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSPasteboardTypeTIFF};
+        use objc2_foundation::{NSArray, NSData, NSString};
+        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        // SAFETY: AppKit's type names are constants, and no owner has to outlive the call.
+        let (text, tiff) = unsafe {
+            let kinds = (NSPasteboardTypeString, NSPasteboardTypeTIFF);
+            pasteboard.declareTypes_owner(&NSArray::from_slice(&[kinds.0, kinds.1]), None);
+            kinds
+        };
+        let address = "https://example.com/figure.png";
+        assert!(pasteboard.setString_forType(&NSString::from_str(address), text));
+        assert!(pasteboard.setData_forType(Some(&NSData::with_bytes(b"picture")), tiff));
+        let copied = ClipboardItem::new_string(address.into());
+        assert_eq!(
+            picture_beside_text(&copied, &pasteboard).as_deref(),
+            Some(b"picture".as_slice())
+        );
+        let file = ClipboardItem {
+            entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(
+                [std::path::PathBuf::from("/figure.pdf")]
+                    .into_iter()
+                    .collect(),
+            ))],
+        };
+        assert_eq!(picture_beside_text(&file, &pasteboard), None);
+        pasteboard.clearContents();
+        assert_eq!(picture_beside_text(&copied, &pasteboard), None);
+        // SAFETY: The pasteboard is this test's own and is not used again.
+        let _: () = unsafe { objc2::msg_send![&pasteboard, releaseGlobally] };
     }
 }

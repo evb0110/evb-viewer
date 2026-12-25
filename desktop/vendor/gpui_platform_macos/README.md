@@ -8,15 +8,28 @@ This is the source, normalized Cargo manifest and Apache 2.0 license from
 Its `picker` gives `prompt_for_paths` a title and the file types to list.
 
 `src/platform.rs` and the export of its two termination functions in
-`src/gpui_platform_macos.rs` carry the menu and shutdown patches.
+`src/gpui_platform_macos.rs` carry the menu, shutdown and pasteboard patches.
 `src/events.rs` preserves the scroll momentum phase.
 
-**Menu actions.** The action tables and tests from
-[GPUI #761](https://github.com/zed-industries/gpui/pull/761) for
-[issue #760](https://github.com/zed-industries/gpui/issues/760), including the
-[reserved AppKit tag range and unknown-tag handling](https://github.com/zed-industries/gpui/blob/0ca31732c30d6992615bc084acc6fcb2a7b36e8c/crates/gpui_platform_macos/src/platform.rs).
-Validation uses the 0.3 boolean callback. Rebuilding one menu releases its old
-actions while preserving the other menu's commands.
+**Menu actions (EVB Viewer).** Each `NSMenuItem` owns its action as a `MenuCommand`
+represented object. GPUI 0.3.0 keeps every action of every rebuilt menu, and the tables of
+[GPUI #761](https://github.com/zed-industries/gpui/pull/761) look an action up by a tag that
+the next build reuses, so a click in a menu that was open during a rebuild ran another
+command. Next's `an_open_native_menu_keeps_its_actions_when_it_is_rebuilt` covers it.
+
+**Window menu (EVB Viewer).** GPUI registers the window list only for a menu titled "Window".
+`set_windows_menu` registers it by its translated title.
+
+**Open panel (EVB Viewer).** The panel keeps AppKit's default of resolving Finder aliases.
+GPUI turns that off, and an alias to a PDF is then not selectable beside a list of types.
+
+**Pasteboard pictures (EVB Viewer).** `Pasteboard::read` returns only the string when a picture
+is copied with its address or caption. `pasteboard_image` reads the picture. Next's
+`a_picture_copied_with_its_address_is_found_and_a_copied_file_is_not` covers it.
+
+**Input method text.** `attributedSubstringForProposedRange:` returns an autoreleased string
+([GPUI #959](https://github.com/zed-industries/gpui/pull/959)). GPUI 0.3.0 leaked each one.
+It also wrote the adjusted range through `actualRange`, which AppKit may pass as NULL.
 
 **Termination requests (EVB Viewer, W42).** GPUI 0.3.0 implements only
 `applicationWillTerminate:`, so Dock-menu Quit, logout, restart and shutdown
@@ -57,6 +70,6 @@ outer height with a system title bar and the vertical offset on other screens.
 The inverse conversion is covered by `placement_round_trips_on_offset_screens`.
 
 Run the vendored tests from `desktop/` with
-`cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests menu_action_tests save_panel_tests`.
+`cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests save_panel_tests`.
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.

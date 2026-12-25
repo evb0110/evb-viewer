@@ -12,11 +12,12 @@
 //! proven stays locked until this process ends, and the next start's sweep
 //! removes it.
 pub mod checkpoint;
+pub mod eta;
 pub mod scratch;
 pub mod shutdown;
 
 use crate::engine::{
-    Error, Progress, RUN_EXIT_TIMEOUT, RunEvent, RunProcess, engine_path, job_budget,
+    Error, Progress, RUN_EXIT_TIMEOUT, RunEvent, RunProcess, engine_path, run_budget,
 };
 use checkpoint::{CheckpointStore, DirCheckpoints, Identity, Slot};
 use scratch::OwnedScratch;
@@ -164,6 +165,19 @@ pub fn root() -> PathBuf {
 }
 
 static APP: std::sync::OnceLock<Supervisor> = std::sync::OnceLock::new();
+// The UI subscribes at startup without creating an engine or sweeping diagnostic scratch.
+static ON_APP: Mutex<Option<futures::channel::oneshot::Sender<Supervisor>>> = Mutex::new(None);
+
+pub fn when_started() -> impl Future<Output = Option<Supervisor>> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let mut waiting = ON_APP.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(supervisor) = existing_app() {
+        let _ = tx.send(supervisor);
+    } else {
+        *waiting = Some(tx);
+    }
+    async { rx.await.ok() }
+}
 
 /// The process's supervisor, shared by every window: created, and its
 /// predecessors' scratch swept, on first use.
@@ -173,6 +187,9 @@ pub fn app() -> io::Result<Supervisor> {
     }
     let created = Supervisor::new(Config::for_app()?);
     let supervisor = APP.get_or_init(|| created).clone();
+    if let Some(waiting) = ON_APP.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = waiting.send(supervisor.clone());
+    }
     supervisor.sweep();
     Ok(supervisor)
 }
@@ -238,25 +255,17 @@ pub fn native_process_capacity_for(
     }
 }
 
-fn host_memory_bytes() -> Option<u64> {
-    env::var("EVB_MEMORY_MIB")
-        .ok()
-        .and_then(|mib| mib.parse::<u64>().ok())
-        .map(|mib| mib.saturating_mul(MIB))
-        .or_else(crate::ledger::host_memory)
-}
-
 /// Current host resource tier from logical cores and physical RAM (`EVB_MEMORY_MIB` aware).
 pub fn host_tier() -> HostTier {
-    let logical_cpus = thread::available_parallelism().map_or(1, usize::from);
-    detect_host_tier(logical_cpus, host_memory_bytes())
+    let host = crate::ledger::resources::Resources::current();
+    detect_host_tier(host.cpus, host.scheduling_memory())
 }
 
 /// Engines that may run at once across all windows, bounded by both cores and
 /// physical memory with BASE `resolveMainJobBrokerCapacity` tier caps and floors.
 pub fn native_process_capacity() -> usize {
-    let logical_cpus = thread::available_parallelism().map_or(1, usize::from);
-    native_process_capacity_for(logical_cpus, host_memory_bytes(), None)
+    let host = crate::ledger::resources::Resources::current();
+    native_process_capacity_for(host.cpus, host.scheduling_memory(), None)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -279,6 +288,8 @@ pub struct JobSummary {
     pub phase: Phase,
     pub engine_pid: Option<u32>,
     pub progress: Option<(u32, u32)>,
+    /// Seconds left, once the job has run long enough to tell.
+    pub left: Option<u64>,
 }
 
 /// The worker's ending, judged by the supervisor.
@@ -306,6 +317,7 @@ struct Job {
     phase: Phase,
     engine_pid: Option<u32>,
     progress: Option<(u32, u32)>,
+    estimate: eta::Estimate,
     updates: mpsc::Sender<Update>,
     control: Option<mpsc::Sender<Msg>>,
 }
@@ -320,6 +332,7 @@ struct State {
     closed: bool,
     /// Reports dropped because their attempt was stale or stopped.
     stale: u64,
+    sleep_changes: Option<futures::channel::mpsc::Sender<()>>,
 }
 
 struct Shared {
@@ -401,6 +414,7 @@ impl Supervisor {
             phase: Phase::Queued,
             engine_pid: None,
             progress: None,
+            estimate: Default::default(),
             updates,
             control: None,
         };
@@ -451,6 +465,7 @@ impl Supervisor {
         job.phase = Phase::Queued;
         job.engine_pid = None;
         job.progress = None;
+        job.estimate = Default::default();
         state.queue.push_back(id);
         self.shared.admit(&mut state);
         Ok(attempt)
@@ -509,6 +524,30 @@ impl Supervisor {
         self.shared.lock().running
     }
 
+    /// A bounded wake-up, not a second job ledger. Read the current phases after waking.
+    pub fn sleep_changes(&self) -> futures::channel::mpsc::Receiver<()> {
+        let (mut tx, rx) = futures::channel::mpsc::channel(0);
+        let mut state = self.shared.lock();
+        let _ = tx.try_send(());
+        state.sleep_changes = Some(tx);
+        rx
+    }
+
+    /// Whether a job runs that a user may leave alone. Reads and previews for a view are short.
+    pub fn prevents_idle_sleep(&self) -> bool {
+        self.shared.lock().jobs.values().any(|job| {
+            matches!(job.phase, Phase::Running | Phase::Stopping)
+                && match job.spec.job["kind"].as_str() {
+                    Some(
+                        "ocr" | "images-to-pdf" | "djvu-to-pdf" | "image-export" | "optimize"
+                        | "scan-detect",
+                    ) => true,
+                    Some("scan-convert") => job.spec.job["options"]["preview"].is_null(),
+                    _ => false,
+                }
+        })
+    }
+
     /// Snapshot of every queued, running, or stopping job for Task Manager sampling.
     pub fn active_jobs(&self) -> Vec<JobSummary> {
         let state = self.shared.lock();
@@ -524,6 +563,7 @@ impl Supervisor {
                 phase: job.phase,
                 engine_pid: job.engine_pid,
                 progress: job.progress,
+                left: job.estimate.left(),
             })
             .collect();
         out.sort_by_key(|j| j.id);
@@ -672,7 +712,7 @@ impl Shared {
     fn admit(self: &Arc<Self>, state: &mut State) {
         while state.running < self.config.max_running.max(1) {
             let Some(id) = state.queue.pop_front() else {
-                return;
+                break;
             };
             let Some(job) = state.jobs.get_mut(&id) else {
                 continue;
@@ -708,6 +748,9 @@ impl Shared {
                 }
             }
         }
+        if let Some(changes) = &mut state.sleep_changes {
+            let _ = changes.try_send(());
+        }
     }
 
     /// Forwards a running attempt's report; anything else is stale.
@@ -717,7 +760,10 @@ impl Shared {
             Some(job) if job.attempt == attempt && job.phase == Phase::Running => {
                 match &report {
                     Report::Started { engine, .. } => job.engine_pid = Some(*engine),
-                    Report::Progress(p) => job.progress = Some((p.completed, p.total)),
+                    Report::Progress(p) => {
+                        job.progress = Some((p.completed, p.total));
+                        job.estimate.observe(p.completed, p.total);
+                    }
                     _ => {}
                 }
                 Self::send_to(id, job, report)
@@ -789,8 +835,8 @@ impl Shared {
         let resumed = slot.as_ref().is_some_and(|slot| slot.resumed);
         let inputs: Vec<&Path> = spec.inputs.iter().map(PathBuf::as_path).collect();
         let events = control;
-        let budget = job_budget(active_jobs);
-        let process = match RunProcess::spawn_with_budget(
+        let budget = run_budget(active_jobs);
+        let mut process = match RunProcess::spawn_with_budget(
             &self.config.engine,
             &inputs,
             &dir,
@@ -862,6 +908,7 @@ impl Shared {
                 }
             }
             Err(error) => {
+                process.report_failure(&crate::engine::job_name(&spec.job), &error);
                 // A failed or crashed engine keeps its checkpoint for a retry.
                 let proven = process.kill().is_ok();
                 self.release(slot, scratch, true, proven);

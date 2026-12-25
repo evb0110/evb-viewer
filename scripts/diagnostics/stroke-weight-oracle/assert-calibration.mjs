@@ -57,6 +57,12 @@ for (const page of report.pages) {
     if (!isDeepStrictEqual(page.raster, expected.raster)) {
         throw new Error(`${page.imageName} raster geometry changed: ${JSON.stringify(expected.raster)} -> ${JSON.stringify(page.raster)}`);
     }
+    if (
+        (expected.eligibleComponentCount > 0 && page.eligibleComponentCount === 0) ||
+        (expected.measuredLineCount > 0 && page.measuredLineCount === 0)
+    ) {
+        throw new Error(`${page.imageName} lost its calibration ink evidence`);
+    }
     if (page.offenderCount !== 0) {
         throw new Error(`${page.imageName} has ${page.offenderCount} offenders`);
     }

@@ -5,6 +5,7 @@ mod selection;
 
 use self::selection::{Geometry, NormalizedRect, Stage};
 use super::{Dialog, Panel, Targets, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{self, Field},
     layout::PageBox,
@@ -1111,8 +1112,7 @@ impl Viewer {
                 div()
                     .id("crop-range-error")
                     .debug_selector(|| "crop-range-error".into())
-                    .role(Role::Alert)
-                    .aria_label(SharedString::from(msg.clone()))
+                    .message(Voice::Alert, msg.clone())
                     .flex_none()
                     .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
                     .line_height(relative(tokens::LINE_HEIGHT_XS))
@@ -1141,8 +1141,7 @@ impl Viewer {
                 div()
                     .id("crop-margins-error")
                     .debug_selector(|| "crop-margins-error".into())
-                    .role(Role::Alert)
-                    .aria_label(SharedString::from(msg.clone()))
+                    .message(Voice::Alert, msg.clone())
                     .flex_none()
                     .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
                     .line_height(relative(tokens::LINE_HEIGHT_XS))

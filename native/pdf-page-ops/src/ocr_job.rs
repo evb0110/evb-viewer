@@ -231,6 +231,19 @@ struct TextContentResponse {
     has_unsupported_actual_text: bool,
     #[serde(default)]
     has_unmapped_text: bool,
+    #[serde(default)]
+    unmapped_glyphs: usize,
+}
+
+/// The text a page already has, as OCR has to judge it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExistingText {
+    /// The readable text.
+    pub text: String,
+    /// `Some` when the page shows or hides more text than `text`: how many
+    /// characters have no known meaning, or 0 when the lost part has no count
+    /// (damaged content).
+    pub unreadable: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -343,17 +356,18 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
     }
 
     /// Extracts whole-page OCR classification text (`TextBox::Media`,
-    /// annotation text, `/ActualText`). Pages whose probe fails, returns
-    /// `null`, or reports unsupported `/ActualText` or unmapped text are
-    /// omitted (distinct from `Some("")` for an empty page).
-    pub fn probe_page_texts(&mut self, page_numbers: &[u32]) -> Result<HashMap<u32, String>> {
+    /// annotation text, `/ActualText`). Text that can be read only in part is
+    /// returned as such. Pages whose probe fails, returns `null`, or reports
+    /// unsupported `/ActualText` are omitted (distinct from an empty page).
+    pub fn probe_page_texts(&mut self, page_numbers: &[u32]) -> Result<HashMap<u32, ExistingText>> {
         let options = TextOptions {
             text_box: TextBox::Media,
             include_annotation_text: true,
             apply_actual_text: true,
             disable_normalization: true,
             include_marked_content: false,
-            omit_unmapped_text: false,
+            omit_unmapped_text: true,
+            count_unmapped_glyphs: true,
             include_char_metrics: false,
         };
         let mut texts = HashMap::with_capacity(page_numbers.len());
@@ -373,8 +387,16 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
                 continue;
             };
             if let Some(content) = parse_text_content(&bytes) {
-                if !content.has_unsupported_actual_text && !content.has_unmapped_text {
-                    texts.insert(page_number, concat_text_items(&content));
+                if !content.has_unsupported_actual_text {
+                    texts.insert(
+                        page_number,
+                        ExistingText {
+                            text: concat_text_items(&content),
+                            unreadable: content
+                                .has_unmapped_text
+                                .then_some(content.unmapped_glyphs),
+                        },
+                    );
                 }
             }
         }
@@ -383,6 +405,9 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
 
     /// Probes normalized `[0..1]` displayed-page painted text boxes for hybrid
     /// pages, optionally overlaid with an EVB-stripped incremental revision.
+    ///
+    /// On a page that can be read only in part, the boxes cover the readable
+    /// words. A word nobody can read has no box, so OCR may give it its text.
     pub fn probe_painted_text_boxes(
         &mut self,
         increment: Option<&[u8]>,
@@ -609,27 +634,32 @@ fn collect_painted_boxes<S: ByteSource>(
     page_numbers: &[u32],
     out: &mut HashMap<u32, Vec<[f64; 4]>>,
 ) {
-    let options = TextOptions::default();
+    let complete = TextOptions::default();
+    // Glyphs without a known character may still be read through /ActualText,
+    // as `probe_page_texts` does, so those words need a box too.
+    let readable = TextOptions {
+        omit_unmapped_text: true,
+        apply_actual_text: true,
+        ..TextOptions::default()
+    };
     for &page_number in page_numbers {
         if page_number == 0 || page_number > page_count {
             continue;
         }
         let geom = reader.execute_reader_query(ReaderQuery::Page { page_number }, Some(""));
-        let text = reader.execute_reader_query(
-            ReaderQuery::Text {
+        let content = [&complete, &readable].into_iter().find_map(|options| {
+            let query = ReaderQuery::Text {
                 page_number,
                 options: options.clone(),
-            },
-            Some(""),
-        );
+            };
+            parse_text_content(&reader.execute_reader_query(query, Some("")).ok()?)
+                .filter(|content| !content.has_unsupported_actual_text)
+        });
         reader.finish_request();
-        let (Ok(geom_bytes), Ok(text_bytes)) = (geom, text) else {
+        let (Ok(geom_bytes), Some(content)) = (geom, content) else {
             continue;
         };
         let Ok(page) = serde_json::from_slice::<PageQueryResponse>(&geom_bytes) else {
-            continue;
-        };
-        let Some(content) = parse_text_content(&text_bytes) else {
             continue;
         };
         if let Some(boxes) = project_painted_boxes(&page, &content) {
@@ -661,6 +691,11 @@ fn project_painted_boxes(
             continue;
         };
         if item.str.trim().is_empty() {
+            continue;
+        }
+        // A readable comma must not keep OCR from giving the unreadable word
+        // before it a text.
+        if content.has_unmapped_text && !item.str.contains(char::is_alphanumeric) {
             continue;
         }
         let Some([ta, tb, tc, td, te, tf]) = item.transform else {

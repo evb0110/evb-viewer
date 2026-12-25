@@ -413,6 +413,9 @@ impl Viewer {
                     viewer.release_annotation(event.position, event.modifiers.shift, window, cx)
                 };
                 if editing {
+                    if event.dragging() {
+                        viewer.sync_carry_scroll(event.position, event.modifiers.shift, cx);
+                    }
                     cx.notify();
                     return;
                 }
@@ -1112,7 +1115,6 @@ mod link_tests {
             ]));
             text.request(2, 1);
             text.receive(
-                2,
                 2,
                 PageData::decode(json!({
                     "kind":"destination", "destination":[2,{"name":"XYZ"},null,594,null]

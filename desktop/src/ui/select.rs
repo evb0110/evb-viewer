@@ -358,6 +358,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             .id(self.id.clone())
             .role(Role::ComboBox)
             .aria_label(self.label.clone())
+            .when(!is_placeholder, |el| el.aria_value(display_text.clone()))
             .aria_expanded(is_open)
             .track_focus(&trigger_focus)
             .relative()
@@ -1155,6 +1156,18 @@ mod tests {
             select_entity.read_with(&cx, |s, _| *s.selected().unwrap()),
             "de"
         );
+        // The closed control says what is chosen.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let nodes = crate::ui::a11y_nodes(window);
+            assert!(
+                nodes
+                    .values()
+                    .any(|node| node["aria"]["role"] == "ComboBox"
+                        && node["aria"]["value"] == "Deutsch"),
+                "{nodes:#?}"
+            );
+        });
         let seen: Vec<&'static str> = handle
             .entity(&cx)
             .unwrap()

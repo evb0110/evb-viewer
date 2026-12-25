@@ -2,9 +2,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
-import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
+import { afterEach, describe, expect, it } from 'vitest';
+import { runEngine } from '@scripts/lib/runEngine';
+import { getPdfPageCount } from '@tests/helpers/enginePdf';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 
 const TIMEOUT_MS = 180_000;
@@ -73,10 +73,6 @@ describe('getPdfPageCount parity with independent external PDF oracles', () => {
         }
     });
 
-    afterAll(async () => {
-        await shutdownDesktopEngine();
-    });
-
     it(
         'matches the external page count across all fixtures, including encrypted PDFs and damaged page trees',
         async () => {
@@ -111,7 +107,7 @@ describe('getPdfPageCount parity with independent external PDF oracles', () => {
             expect(await getPdfPageCount(overstatesPath)).toBe(5);
             expect(await getPdfPageCount(understatesPath)).toBe(2);
             for (const input of [overstatesPath, understatesPath]) {
-                await expect(runDesktopEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [input])).rejects.toThrow(/page tree is damaged/iu);
+                await expect(runEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [input])).rejects.toThrow(/page tree is damaged/iu);
             }
         },
         TIMEOUT_MS,

@@ -3,6 +3,10 @@ import { createScanSession } from '@document-store/scanSession';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { requireRequestId } from '@contracts/shared';
+import {
+    createScanCleanupDetectionSignature,
+    createScanCleanupMatchedSizeSignature,
+} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import type {
     IScanCleanupCapability,
     IScanCleanupDetectionResult,
@@ -126,6 +130,15 @@ function makePreviewReport(rawLength: number, outputLength: number) {
 }
 
 describe('createScanSession indexed detection, preview bases, and conversion publication', () => {
+    it('keeps measured detection when document margins change', () => {
+        const options = structuredClone(DEFAULT_OPTIONS);
+        const detection = createScanCleanupDetectionSignature(options);
+        const matched = createScanCleanupMatchedSizeSignature(options);
+        options.marginsMm = { leftMm: 4, topMm: 6, rightMm: 15, bottomMm: 0 };
+        expect(createScanCleanupDetectionSignature(options)).toBe(detection);
+        expect(createScanCleanupMatchedSizeSignature(options)).not.toBe(matched);
+    });
+
     it('reads indexed u64 detection records, counts blanks, and keeps calibration records until the session closes', async () => {
         const recordFile = encodeDetectionTable([makeDetectionRecord(1, false), makeDetectionRecord(2, true)]);
         const released: Uint8Array[] = [];
@@ -188,8 +201,19 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
         expect(completed.results.map((record) => record.pageNumber)).toEqual([1, 2]);
         expect(completed.detectionResultStoreId).toBe(completed.jobId);
         expect(released).toEqual([]);
-        session.close();
+        const second = await session.api.detectAll({
+            sourcePdfPath: requireDocumentRef('/docs/scan.pdf'),
+            ownerId: 'owner-1',
+            documentRevision: 'rev-1',
+            options: DEFAULT_OPTIONS,
+        });
+        await vi.waitFor(() => expect(states.at(-1)).toMatchObject({ jobId: second.jobId, status: 'completed' }));
+        const owner = { ownerId: 'owner-1', documentRevision: 'rev-1' };
+        expect(await session.api.getDetectionJobState(started.jobId, owner)).toBeNull();
+        expect(await session.api.getDetectionJobState(second.jobId, owner)).toMatchObject({ status: 'completed' });
         expect(released).toEqual([recordFile]);
+        session.close();
+        expect(released).toEqual([recordFile, recordFile]);
     });
 
     it('rejects stale detail bases across unknown, wrong page/owner/source/revision, and delivers raw previews once', async () => {

@@ -32,8 +32,7 @@ pub(crate) const WM_GPUI_DOCK_MENU_ACTION: u32 = WM_GPUI_TASK_DISPATCHED_ON_MAIN
 pub(crate) const WM_GPUI_FORCE_UPDATE_WINDOW: u32 = WM_GPUI_DOCK_MENU_ACTION + 1;
 pub(crate) const WM_GPUI_KEYBOARD_LAYOUT_CHANGED: u32 = WM_GPUI_FORCE_UPDATE_WINDOW + 1;
 pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_GPUI_KEYBOARD_LAYOUT_CHANGED + 1;
-pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_GPUI_GPU_DEVICE_LOST + 1;
-pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_GPUI_DISPLAYS_CHANGED + 1;
+pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_GPUI_GPU_DEVICE_LOST + 1;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 
@@ -269,6 +268,22 @@ mod pen_tests {
     }
 }
 
+fn should_suppress_syschar(wparam: WPARAM, is_iconic: bool) -> bool {
+    let ch = wparam.0;
+    if ch == VK_SPACE.0 as usize {
+        return false;
+    }
+    if ch == VK_RETURN.0 as usize && is_iconic {
+        return false;
+    }
+    true
+}
+
+fn should_suppress_syscommand(wparam: WPARAM, lparam: LPARAM) -> bool {
+    let cmd = (wparam.0 & 0xFFF0) as u32;
+    cmd == SC_KEYMENU && lparam.0 != VK_SPACE.0 as isize
+}
+
 impl WindowsWindowInner {
     pub(crate) fn handle_msg(
         self: &Rc<Self>,
@@ -276,8 +291,8 @@ impl WindowsWindowInner {
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
-    ) -> LRESULT {
-        let handled = match msg {
+    ) -> Option<isize> {
+        match msg {
             // `DefWindowProc` answers `MA_NOACTIVATE` for a left click on `HTCAPTION`.
             // The activation is only triggered when `DefWindowProc` handles the following `WM_NCLBUTTONDOWN`.
             // The GPUI event is dispatched in between, so a click handler runs while `active_window` is still
@@ -304,7 +319,7 @@ impl WindowsWindowInner {
                 self.handle_pen_msg(handle, msg, u32::from(wparam.loword()))
             }
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
-            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(),
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(handle),
             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
             // Treat double click as a second single click, since we track the double clicks ourselves.
             // If you don't interact with any elements, this will fall through to the windows default
@@ -344,6 +359,8 @@ impl WindowsWindowInner {
             WM_SYSKEYUP => self.handle_syskeyup_msg(wparam, lparam),
             WM_KEYUP => self.handle_keyup_msg(wparam, lparam),
             WM_CHAR => self.handle_char_msg(wparam),
+            WM_SYSCHAR => self.handle_syschar_msg(handle, wparam),
+            WM_SYSCOMMAND => should_suppress_syscommand(wparam, lparam).then_some(0),
             WM_IME_STARTCOMPOSITION => self.handle_ime_position(handle),
             WM_IME_COMPOSITION => self.handle_ime_composition(handle, lparam),
             WM_SETCURSOR => self.handle_set_cursor(handle, lparam),
@@ -359,11 +376,6 @@ impl WindowsWindowInner {
             #[cfg(feature = "d3d11")]
             WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(handle, msg, wparam, lparam),
             _ => None,
-        };
-        if let Some(n) = handled {
-            LRESULT(n)
-        } else {
-            unsafe { DefWindowProcW(handle, msg, wparam, lparam) }
         }
     }
 
@@ -379,23 +391,14 @@ impl WindowsWindowInner {
             self.state.scale_factor.get(),
         );
         self.state.origin.set(origin);
-        let size = self.state.logical_size.get();
-        let center_x = origin.x.as_f32() + size.width.as_f32() / 2.;
-        let center_y = origin.y.as_f32() + size.height.as_f32() / 2.;
-        let monitor_bounds = self.state.display.get().bounds();
-        if center_x < monitor_bounds.left().as_f32()
-            || center_x > monitor_bounds.right().as_f32()
-            || center_y < monitor_bounds.top().as_f32()
-            || center_y > monitor_bounds.bottom().as_f32()
-        {
-            // center of the window may have moved to another monitor
-            let monitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONULL) };
-            if !monitor.is_invalid() && self.state.display.get().handle != monitor {
-                // we will get the same monitor if we only have one
-                self.set_display(WindowsDisplay::new(
-                    WindowsDisplay::display_id_for_monitor(monitor),
-                )?);
-            }
+        // WM_MOVE can precede WM_SIZE, as when restoring a maximized window, so
+        // the previous client size can't tell whether the window changed monitor.
+        // SAFETY: `handle` is the live HWND receiving WM_MOVE on its UI thread.
+        let monitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONULL) };
+        if !monitor.is_invalid() && self.state.display.get().handle != monitor {
+            self.set_display(WindowsDisplay::new(
+                WindowsDisplay::display_id_for_monitor(monitor),
+            )?);
         }
         if let Some(mut callback) = self.state.callbacks.moved.take() {
             callback();
@@ -424,8 +427,8 @@ impl WindowsWindowInner {
         // reads `IsIconic` at delivery, so one call covers both directions.
         self.report_visibility();
 
-        // Don't resize the renderer when the window is minimized, but record that it was minimized so
-        // that on restore the swap chain can be recreated via `update_drawable_size_even_if_unchanged`.
+        // A minimized window draws no frames and keeps its swap chain. The frame callback waits
+        // here until the next size, which need not be the one it was minimized with.
         if wparam.0 == SIZE_MINIMIZED as usize {
             self.state
                 .restore_from_minimized
@@ -438,32 +441,22 @@ impl WindowsWindowInner {
         let new_size = size(DevicePixels(width), DevicePixels(height));
 
         let scale_factor = self.state.scale_factor.get();
-        let mut should_resize_renderer = false;
         if let Some(restore_from_minimized) = self.state.restore_from_minimized.take() {
             self.state
                 .callbacks
                 .request_frame
                 .set(Some(restore_from_minimized));
-        } else {
-            should_resize_renderer = true;
         }
 
-        self.handle_size_change(new_size, scale_factor, should_resize_renderer);
+        self.handle_size_change(new_size, scale_factor);
         Some(0)
     }
 
-    fn handle_size_change(
-        &self,
-        device_size: Size<DevicePixels>,
-        scale_factor: f32,
-        should_resize_renderer: bool,
-    ) {
+    fn handle_size_change(&self, device_size: Size<DevicePixels>, scale_factor: f32) {
         let new_logical_size = device_size.to_pixels(scale_factor);
 
         self.state.logical_size.set(new_logical_size);
-        if should_resize_renderer {
-            self.state.renderer.borrow_mut().resize(device_size);
-        }
+        self.state.renderer.borrow_mut().resize(device_size);
         if let Some(mut callback) = self.state.callbacks.resize.take() {
             callback(new_logical_size, scale_factor);
             self.state.callbacks.resize.set(Some(callback));
@@ -613,7 +606,7 @@ impl WindowsWindowInner {
             self.state.callbacks.input.set(Some(func));
         }
         if msg == WM_POINTERLEAVE {
-            self.handle_mouse_leave_msg();
+            self.pointer_left();
         }
         // DefWindowProc would promote the same pen contact to a mouse event.
         Some(0)
@@ -664,7 +657,33 @@ impl WindowsWindowInner {
         if handled { Some(0) } else { Some(1) }
     }
 
-    fn handle_mouse_leave_msg(&self) -> Option<isize> {
+    fn handle_mouse_leave_msg(&self, handle: HWND) -> Option<isize> {
+        self.state.mouse_tracking.set(false);
+        // WM_MOUSELEAVE is sent when the mouse moves between the client and non-client area.
+        // GPUI handles input in both, so it shouldn't count as leaving the window.
+        let mut cursor = POINT::default();
+        if unsafe { GetCursorPos(&mut cursor) }.is_ok()
+            && unsafe { WindowFromPoint(cursor) } == handle
+        {
+            return Some(0);
+        }
+        self.pointer_left();
+        if let Some(mut func) = self.state.callbacks.input.take() {
+            func(PlatformInput::MouseExited(MouseExitEvent {
+                position: self.state.mouse_position.get(),
+                pressed_button: None,
+                modifiers: current_modifiers(),
+            }));
+            self.state.callbacks.input.set(Some(func));
+        }
+
+        Some(0)
+    }
+
+    /// Clears the hover state. A pen that is lifted leaves too, with the cursor still over the
+    /// window, and `handle_pen_msg` sends its `MouseExited` itself.
+    fn pointer_left(&self) {
+        self.state.mouse_tracking.set(false);
         self.state.hovered.set(false);
         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
         // the flag for tight `is_cursor_visible()` semantics.
@@ -676,18 +695,23 @@ impl WindowsWindowInner {
                 .hovered_status_change
                 .set(Some(callback));
         }
-
-        Some(0)
     }
 
     fn handle_syskeyup_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         if is_synthetic_activate_alt(wparam) {
             return Some(0);
         }
-        let input = handle_key_event(wparam, lparam, &self.state, |keystroke, _| {
+        let virtual_key = VIRTUAL_KEY(wparam.loword());
+        let suppress_system_menu = matches!(virtual_key, VK_MENU | VK_LMENU | VK_RMENU | VK_F10);
+
+        let Some(input) = handle_key_event(wparam, lparam, &self.state, |keystroke, _| {
             PlatformInput::KeyUp(KeyUpEvent { keystroke })
-        })?;
-        let mut func = self.state.callbacks.input.take()?;
+        }) else {
+            return suppress_system_menu.then_some(0);
+        };
+        let Some(mut func) = self.state.callbacks.input.take() else {
+            return suppress_system_menu.then_some(0);
+        };
 
         func(input);
         self.state.callbacks.input.set(Some(func));
@@ -743,6 +767,13 @@ impl WindowsWindowInner {
         self.state.callbacks.input.set(Some(func));
 
         if handled { Some(0) } else { Some(1) }
+    }
+
+    fn handle_syschar_msg(&self, handle: HWND, wparam: WPARAM) -> Option<isize> {
+        // SAFETY: `handle` is this window, live while its own message is dispatched; `IsIconic`
+        // only reads its state.
+        let is_iconic = unsafe { IsIconic(handle).as_bool() };
+        should_suppress_syschar(wparam, is_iconic).then_some(0)
     }
 
     fn handle_char_msg(&self, wparam: WPARAM) -> Option<isize> {
@@ -1192,7 +1223,7 @@ impl WindowsWindowInner {
                 // SetWindowPos may not send WM_SIZE for maximized windows in some cases,
                 // so we manually update the size to ensure proper rendering
                 let device_size = size(DevicePixels(width), DevicePixels(height));
-                self.handle_size_change(device_size, new_scale_factor, true);
+                self.handle_size_change(device_size, new_scale_factor);
             }
         } else {
             // For non-maximized windows, use the suggested RECT from the system
@@ -1617,7 +1648,8 @@ impl WindowsWindowInner {
         // The sender keeps the graphics handle alive for the synchronous message.
         let graphics = unsafe { &*graphics };
         if let Err(err) = graphics.recover_renderer(&mut self.state.renderer.borrow_mut()) {
-            panic!("Device lost: {err}");
+            // The window stays open and blank, and the frame thread tries again.
+            log::error!("Device lost: {err:#}");
         }
         // Make sure the first `draw_window` after recovery (whether it comes
         // from the forced WM_GPUI_FORCE_UPDATE_WINDOW or a stray WM_PAINT in
@@ -1641,10 +1673,11 @@ impl WindowsWindowInner {
             }
             // Validate the region so a nested message pump doesn't keep
             // re-dispatching WM_PAINT for the still-invalid region in a busy
-            // loop until the in-progress draw unwinds. The vsync thread
-            // re-invalidates every window on each vsync (see
-            // `begin_vsync_thread`), so the deferred frame still gets drawn,
-            // at most one vsync late.
+            // loop until the in-progress draw unwinds. A presentable window is
+            // re-invalidated on each vsync (see `begin_vsync_thread`), so the
+            // deferred frame still gets drawn, at most one vsync late. A window
+            // that stops being presentable is not drawn again until it is
+            // shown, at which point the next vsync invalidates it.
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
             return Some(0);
         };
@@ -1728,8 +1761,7 @@ impl WindowsWindowInner {
     }
 
     fn start_tracking_mouse(&self, handle: HWND, flags: TRACKMOUSEEVENT_FLAGS) {
-        if !self.state.hovered.get() {
-            self.state.hovered.set(true);
+        if !self.state.mouse_tracking.replace(true) {
             unsafe {
                 TrackMouseEvent(&mut TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1739,6 +1771,8 @@ impl WindowsWindowInner {
                 })
                 .log_err()
             };
+        }
+        if !self.state.hovered.replace(true) {
             if let Some(mut callback) = self.state.callbacks.hovered_status_change.take() {
                 callback(true);
                 self.state
@@ -2008,25 +2042,39 @@ fn process_key(vkey: VIRTUAL_KEY, scan_code: u16) -> (Option<String>, bool) {
 }
 
 fn parse_ime_composition_string(ctx: HIMC, comp_type: IME_COMPOSITION_STRING) -> Option<Vec<u16>> {
-    unsafe {
-        let string_len = ImmGetCompositionStringW(ctx, comp_type, None, 0);
-        if string_len >= 0 {
-            let mut buffer = vec![0u8; string_len as usize + 2];
-            ImmGetCompositionStringW(
-                ctx,
-                comp_type,
-                Some(buffer.as_mut_ptr() as _),
-                string_len as _,
-            );
-            let wstring = std::slice::from_raw_parts::<u16>(
-                buffer.as_mut_ptr().cast::<u16>(),
-                string_len as usize / 2,
-            );
-            Some(wstring.to_vec())
-        } else {
-            None
-        }
+    let bytes = read_ime_composition(ctx, comp_type)?;
+    Some(utf16_from_bytes(&bytes))
+}
+
+fn read_ime_composition(ctx: HIMC, comp_type: IME_COMPOSITION_STRING) -> Option<Vec<u8>> {
+    read_sized(|buffer| {
+        let (ptr, len) = match buffer {
+            Some(buffer) => (Some(buffer.as_mut_ptr().cast()), buffer.len() as u32),
+            None => (None, 0),
+        };
+        // SAFETY: `ptr` is either null with a length of 0, or points to `len` writable bytes
+        // that outlive the call.
+        unsafe { ImmGetCompositionStringW(ctx, comp_type, ptr, len) }
+    })
+}
+
+/// Asks `read` for a size in bytes, then calls it again with a buffer of that size.
+///
+/// `read` returns what `ImmGetCompositionStringW` does: a number of bytes, or a negative
+/// `IMM_ERROR_*` code, for which this returns `None`.
+fn read_sized(mut read: impl FnMut(Option<&mut [u8]>) -> i32) -> Option<Vec<u8>> {
+    let size = usize::try_from(read(None)).ok()?;
+    let mut bytes = vec![0; size];
+    if size > 0 {
+        let written = usize::try_from(read(Some(&mut bytes))).ok()?;
+        bytes.truncate(written);
     }
+    Some(bytes)
+}
+
+fn utf16_from_bytes(bytes: &[u8]) -> Vec<u16> {
+    let (units, _) = bytes.as_chunks();
+    units.iter().copied().map(u16::from_ne_bytes).collect()
 }
 
 #[inline]
@@ -2035,23 +2083,9 @@ fn retrieve_composition_cursor_position(ctx: HIMC) -> usize {
 }
 
 fn should_use_ime_cursor_position(ctx: HIMC, cursor_pos: usize) -> bool {
-    let attrs_size = unsafe { ImmGetCompositionStringW(ctx, GCS_COMPATTR, None, 0) } as usize;
-    if attrs_size == 0 {
+    let Some(attrs) = read_ime_composition(ctx, GCS_COMPATTR) else {
         return false;
-    }
-
-    let mut attrs = vec![0u8; attrs_size];
-    let result = unsafe {
-        ImmGetCompositionStringW(
-            ctx,
-            GCS_COMPATTR,
-            Some(attrs.as_mut_ptr() as *mut _),
-            attrs_size as u32,
-        )
     };
-    if result <= 0 {
-        return false;
-    }
 
     // Keep the cursor adjacent to the inserted text by only using the suggested position
     // if it's adjacent to unconverted text.
@@ -2258,5 +2292,45 @@ mod hit_test_tests {
             ),
             Some(HTCAPTION as _),
         );
+    }
+}
+
+#[cfg(test)]
+mod ime_tests {
+    use super::{read_sized, utf16_from_bytes};
+    use windows::Win32::UI::Input::Ime::{IMM_ERROR_GENERAL, IMM_ERROR_NODATA};
+
+    #[test]
+    fn test_ime_composition_errors_are_not_sizes() {
+        for error in [IMM_ERROR_NODATA, IMM_ERROR_GENERAL] {
+            assert_eq!(read_sized(|_| error), None);
+            assert_eq!(
+                read_sized(|buffer| if buffer.is_some() { error } else { 4 }),
+                None
+            );
+        }
+
+        // An empty composition is still reported, so that it clears the marked text.
+        assert_eq!(read_sized(|_| 0), Some(Vec::new()));
+    }
+
+    #[test]
+    fn test_ime_composition_keeps_only_the_bytes_written() {
+        let read = read_sized(|buffer| {
+            let Some(buffer) = buffer else {
+                return 6;
+            };
+            buffer[..2].copy_from_slice(&[1, 2]);
+            2
+        });
+        assert_eq!(read, Some(vec![1, 2]));
+    }
+
+    #[test]
+    fn test_ime_composition_text_decodes_from_unaligned_bytes() {
+        let mut bytes = vec![0xff];
+        bytes.extend("にほ".encode_utf16().flat_map(u16::to_ne_bytes));
+        let text = utf16_from_bytes(&bytes[1..]);
+        assert_eq!(String::from_utf16(&text).unwrap(), "にほ");
     }
 }

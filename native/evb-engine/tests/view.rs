@@ -832,6 +832,28 @@ fn each_message_answers_once_and_malformed_requests_get_errors() {
 }
 
 #[test]
+fn a_panic_fails_its_own_request_and_the_session_serves_on() {
+    let scratch = Scratch::new("panic");
+    let pdf = scratch.0.join("freetext.pdf");
+    fs::write(&pdf, freetext_pdf()).unwrap();
+    let plain = r#"{"intent":"display"}"#;
+    let replies = view(&[
+        open(&pdf, "r"),
+        render(1, 1, (64, 64), 0.5, plain),
+        // The byte count of this tile overflows, which stands for any panic in a decoder.
+        render(2, 1, (u32::MAX, u32::MAX), 0.5, plain),
+        render(3, 1, (64, 64), 0.5, plain),
+        json!("close").to_string(),
+    ]);
+    assert_eq!(replies[2].header["type"], "error");
+    assert_eq!(replies[2].header["generation"], 2);
+    assert_eq!(replies[2].header["code"], "panic");
+    assert_eq!(replies[3].header["type"], "tile");
+    assert_eq!(replies[3].payload, replies[1].payload);
+    assert_eq!(replies[4].header["type"], "closed");
+}
+
+#[test]
 fn cancel_skips_queued_pdf_renders_without_restarting_the_session() {
     let scratch = Scratch::new("cancel-pdf");
     let pdf = scratch.0.join("freetext.pdf");
@@ -912,7 +934,7 @@ fn dense_viewer_data_preserves_all_fonts_and_resumes_after_invisible_annotations
 }
 
 #[test]
-fn desktop_direct_scan_checks_the_last_row_and_matches_both_tile_paths() {
+fn desktop_direct_scan_keeps_its_good_rows_and_matches_both_tile_paths() {
     use std::io::Write as _;
     let scratch = Scratch::new("direct-scan");
     let path = scratch.0.join("scan.pdf");
@@ -973,14 +995,26 @@ fn desktop_direct_scan_checks_the_last_row_and_matches_both_tile_paths() {
         }}),
     );
     assert_eq!(pixels.unwrap(), replies[1].payload);
-    plane.pop();
-    save(&plane);
-    let rejected = view(&[
-        open(&path, "v2"),
-        render(1, 1, (32, 32), 1., r#"{"intent":"display"}"#),
-    ]);
-    assert_eq!(rejected[1].header["code"], "too-large");
-    assert!(rejected[1].payload.is_empty());
+    // A damaged end leaves the rows before it. Without any row there is nothing to show.
+    let damaged = |bytes: &[u8], revision| {
+        save(bytes);
+        view(&[
+            open(&path, revision),
+            render(1, 1, (32, 32), 1., r#"{"intent":"display"}"#),
+        ])
+        .remove(1)
+    };
+    let whole = damaged(&plane[..plane.len() - 1], "v2");
+    assert_eq!(whole.payload, replies[1].payload);
+    // Only the checksum is cut, so every row is there.
+    assert_eq!(whole.header["partial"], false);
+    let cut = damaged(&plane[..plane.len() / 2], "v3");
+    assert_eq!(cut.header["partial"], true, "{}", cut.header);
+    // The window shows the last rows, which are lost.
+    assert_eq!(cut.payload, [255; 32 * 32 * 4]);
+    let rejected = damaged(&[0; 64], "v4");
+    assert_eq!(rejected.header["code"], "damaged-image");
+    assert!(rejected.payload.is_empty());
 }
 
 fn check_combine_limit(

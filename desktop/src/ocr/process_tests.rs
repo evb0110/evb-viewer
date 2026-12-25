@@ -513,8 +513,15 @@ fn docx_request(input: &Path) -> crate::output::docx::Request {
 }
 
 fn export_docx(input: &Path, out: &Path) -> (crate::output::docx::Outcome, Option<String>) {
-    let outcome = docx_request(input)
-        .run(out, &jobs::Stop::default(), &Default::default(), &|_, _| {})
+    let request = docx_request(input);
+    let chosen = request.choose(out, &Default::default()).unwrap();
+    let outcome = request
+        .run(
+            chosen,
+            &jobs::Stop::default(),
+            &Default::default(),
+            &|_, _| {},
+        )
         .unwrap();
     let xml = out.exists().then(|| {
         let bytes = fs::read(out).unwrap();
@@ -525,6 +532,27 @@ fn export_docx(input: &Path, out: &Path) -> (crate::output::docx::Outcome, Optio
             .1
     });
     (outcome, xml)
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn docx_exports_readable_text_but_names_incomplete_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("mixed.pdf");
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/electron/interop/print-semitic/reference.pdf"),
+        &input,
+    )
+    .unwrap();
+    let (outcome, xml) = export_docx(&input, &dir.path().join("mixed.docx"));
+    assert_eq!(
+        outcome,
+        crate::output::docx::Outcome::Saved {
+            unavailable: vec![1]
+        }
+    );
+    assert!(xml.unwrap().contains("ABC"));
 }
 
 /// Section 11.1, the required R15 counterexample: identical pixels and words, a structure only one
@@ -674,8 +702,10 @@ fn a05_exports_columns_and_right_to_left_and_a_stop_publishes_nothing() {
     // A stop before publication leaves no file and no private copy.
     let stopped = root.join("a05-stopped.docx");
     let stop = jobs::Stop::default();
-    let outcome = docx_request(&pdf)
-        .run(&stopped, &stop, &Default::default(), &|_, _| stop.stop())
+    let request = docx_request(&pdf);
+    let chosen = request.choose(&stopped, &Default::default()).unwrap();
+    let outcome = request
+        .run(chosen, &stop, &Default::default(), &|_, _| stop.stop())
         .unwrap();
     assert_eq!(outcome, Outcome::Cancelled);
     assert!(!stopped.exists());

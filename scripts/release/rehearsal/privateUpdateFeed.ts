@@ -14,10 +14,10 @@
  * fetch in this process to a non-loopback host is refused.
  */
 import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { join, resolve } from 'node:path';
@@ -166,6 +166,8 @@ export interface IStartPrivateFeedOptions {
     /** 0 picks an ephemeral port. A predecessor build bakes in a fixed HTTP port. */
     readonly httpPort?: number;
     readonly httpsPort?: number;
+    /** A directory of `openDrillTls`. The default is a new certificate for this run only. */
+    readonly tlsDir?: string;
 }
 
 function sha(algorithm: 'sha256' | 'sha512', bytes: Buffer, encoding: 'hex' | 'base64') {
@@ -258,8 +260,8 @@ async function storeRelease(input: IPrivateFeedReleaseInput): Promise<IStoredRel
     };
 }
 
-/** A per-run CA and a 127.0.0.1 leaf. The CA key is deleted once the leaf is signed. */
-async function createLoopbackTls(dir: string) {
+/** A CA and a 127.0.0.1 leaf. The CA key is deleted once the leaf is signed. */
+async function createLoopbackTls(dir: string, { days, keepLeafKey }: { readonly days: number; readonly keepLeafKey: boolean }) {
     await mkdir(dir, { mode: 0o700 });
     const path = (name: string) => join(dir, name);
     const run = (args: string[]) => execFileSync('openssl', args, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -290,7 +292,7 @@ async function createLoopbackTls(dir: string) {
             '-x509',
             ...ec,
             '-days',
-            '2',
+            String(days),
             '-subj',
             '/CN=EVB private update rehearsal CA',
             '-extensions',
@@ -318,7 +320,7 @@ async function createLoopbackTls(dir: string) {
             '-set_serial',
             `0x${randomBytes(12).toString('hex')}`,
             '-days',
-            '2',
+            String(days),
             '-extfile',
             path('leaf.ext'),
             '-out',
@@ -326,16 +328,36 @@ async function createLoopbackTls(dir: string) {
         ]);
         run(['x509', '-in', path('ca.pem'), '-outform', 'DER', '-out', path('ca.der')]);
 
-        return {
-            caPemPath: path('ca.pem'),
-            caDerPath: path('ca.der'),
-            caPem: await readFile(path('ca.pem'), 'utf8'),
-            key: await readFile(path('leaf.key')),
-            cert: await readFile(path('leaf.pem')),
-        };
+        await chmod(path('leaf.key'), 0o600);
+        return await readLoopbackTls(dir);
     } finally {
-        await Promise.all(['ca.key', 'leaf.key', 'leaf.csr', 'leaf.ext', 'requests.cnf'].map((name) => rm(path(name), { force: true })));
+        const spent = ['ca.key', 'leaf.csr', 'leaf.ext', 'requests.cnf', ...(keepLeafKey ? [] : ['leaf.key'])];
+        await Promise.all(spent.map((name) => rm(path(name), { force: true })));
     }
+}
+
+async function readLoopbackTls(dir: string) {
+    const path = (name: string) => join(dir, name);
+    const cert = await readFile(path('leaf.pem'));
+    if (Date.parse(new X509Certificate(cert).validTo) < Date.now()) {
+        throw new Error(`The drill certificate in ${dir} has expired. Create a new one and rebuild the drill packages.`);
+    }
+    return {
+        caPemPath: path('ca.pem'),
+        caDerPath: path('ca.der'),
+        caPem: await readFile(path('ca.pem'), 'utf8'),
+        key: await readFile(path('leaf.key')),
+        cert,
+    };
+}
+
+/** Packages built elsewhere embed the CA, so it must exist before them and outlive one run of the feed. */
+export async function openDrillTls(dir: string) {
+    const exists = await stat(dir).then(
+        () => true,
+        () => false,
+    );
+    return exists ? readLoopbackTls(dir) : createLoopbackTls(dir, { days: 14, keepLeafKey: true });
 }
 
 function corrupt(bytes: Buffer) {
@@ -495,7 +517,9 @@ export async function startPrivateUpdateFeed(options: IStartPrivateFeedOptions):
     const requests: IPrivateFeedRequest[] = [];
     const controlToken = randomUUID();
     await mkdir(options.workDir, { recursive: true, mode: 0o700 });
-    const tls = await createLoopbackTls(join(options.workDir, 'tls'));
+    const tls = options.tlsDir
+        ? await openDrillTls(options.tlsDir)
+        : await createLoopbackTls(join(options.workDir, 'tls'), { days: 2, keepLeafKey: false });
 
     // Process-local trust only: Landing's upstream reads go to the HTTPS listener.
     const previousDefaultCAs = getCACertificates('default');
@@ -981,7 +1005,8 @@ export function syntheticDesktopRelease(
 export async function releaseFromDirectory(tag: string, dir: string, publishedAt: string): Promise<IPrivateFeedReleaseInput> {
     const entries = await readdir(dir, { withFileTypes: true });
     const assets = entries
-        .filter((entry) => entry.isFile())
+        // The receipt that CI puts next to its packages is not a release file.
+        .filter((entry) => entry.isFile() && !entry.name.startsWith('native-build-binding-'))
         .map(({ name }) => {
             if (
                 !name.startsWith('EVB-Viewer-' + tag.slice(1) + '-') &&

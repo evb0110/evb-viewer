@@ -72,7 +72,6 @@ export function createScanCleanupDetectionSignature(options: IScanCleanupOptions
                 layoutMode: options.layoutMode,
                 preserveOriginalQuality: lossless,
                 crop: options.crop,
-                marginsMm: options.marginsMm,
                 normalizeIllumination: !lossless && (options.normalizeIllumination ?? true),
                 autoDewarp: !lossless && (options.autoDewarp ?? false),
                 autoDewarpDepth: options.autoDewarpDepth,
@@ -143,6 +142,7 @@ export function createScanCleanupMatchedSizeSignature(options: IScanCleanupOptio
     return scanCleanupSignatureToken(
         JSON.stringify({
             detection: createScanCleanupDetectionSignature(options),
+            marginsMm: options.marginsMm,
             matchPageSize: options.matchPageSize,
             outputMode: options.outputMode,
             skipBlankPages: options.skipBlankPages,

@@ -1,10 +1,10 @@
 //! Drive the same edits as legacyWriter.ts. The parent supplies the bytes and
 //! terminates this process at a real transaction boundary, before cleanup.
-use super::{Sandbox, emit};
+use super::{Sandbox, emit, work};
 use crate::store::{
     directory::{
-        Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, MutationResult, Name,
-        RestoreResult, SaveOptions, SaveResult, Source,
+        Change, DocumentDirectory, DraftGuard, DraftResult, DraftsAfter, Init, Mutation,
+        MutationResult, Name, RestoreResult, SaveOptions, SaveResult, Source,
     },
     drill::{self, testing as hooks},
     manifest::DOCUMENTS_DIR,
@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[derive(Deserialize)]
@@ -27,6 +27,8 @@ struct Inputs {
     append_b: String,
     partial_tail: String,
     draft: Value,
+    saved: Value,
+    work: Option<work::Work>,
 }
 
 fn crash(name: &str) -> ! {
@@ -49,7 +51,7 @@ fn edit(doc: &mut DocumentDirectory, change: Change<'_>) -> u64 {
     revision.id
 }
 
-fn rewrite(doc: &mut DocumentDirectory, bytes: &str) -> u64 {
+pub(super) fn rewrite(doc: &mut DocumentDirectory, bytes: &str) -> u64 {
     edit(
         doc,
         Change::Rewrite {
@@ -125,6 +127,18 @@ fn put(path: &Path, data: Value) {
     fs::write(path, serde_json::to_vec(&data).unwrap()).unwrap();
 }
 
+/// The workspace record that names the document of one open tab.
+fn name_document(sandbox: &Sandbox, id: &str) -> PathBuf {
+    let workspaces = sandbox.store.root().join("workspaces");
+    fs::create_dir_all(&workspaces).unwrap();
+    let checkpoint = workspaces.join("webcontents-7.json");
+    put(
+        &checkpoint,
+        json!({"version":1, "tabs":{(id):{"directory":id, "view":null}}, "layout":null}),
+    );
+    checkpoint
+}
+
 fn recent(sandbox: &Sandbox, paths: &[&Path]) {
     let files = paths
         .iter()
@@ -152,6 +166,11 @@ pub(super) fn write(sandbox: &Sandbox, name: &str) {
         let original = sandbox.external.join("report.pdf");
         let later = sandbox.external.join("later/report.pdf");
         assert_eq!(fs::read(&original).unwrap(), inputs.original.as_bytes());
+        if let Some(work) = &inputs.work {
+            let id = work::record(sandbox, &original, work, &inputs.saved, &inputs.edited);
+            name_document(sandbox, &id);
+            crash(name);
+        }
         let mut doc = DocumentDirectory::create(
             &sandbox.store,
             Name::File("report.pdf"),
@@ -160,13 +179,7 @@ pub(super) fn write(sandbox: &Sandbox, name: &str) {
         )
         .unwrap();
         let id = doc.id().to_owned();
-        let workspaces = sandbox.store.root().join("workspaces");
-        fs::create_dir_all(&workspaces).unwrap();
-        let checkpoint = workspaces.join("webcontents-7.json");
-        put(
-            &checkpoint,
-            json!({"version":1, "tabs":{(id.clone()):{"directory":id, "view":null}}, "layout":null}),
-        );
+        let checkpoint = name_document(sandbox, &id);
         if matches!(name, "partial-append-crash" | "redo-prefix-crash") {
             let first = edit(&mut doc, Change::Append(inputs.append_a.as_bytes()));
             if name == "partial-append-crash" {
@@ -177,7 +190,8 @@ pub(super) fn write(sandbox: &Sandbox, name: &str) {
                 let second = edit(&mut doc, Change::Append(inputs.append_b.as_bytes()));
                 doc.retain(&[first, second]).unwrap();
                 assert!(matches!(
-                    doc.restore(Some(second), first).unwrap(),
+                    doc.restore(Some(second), first, DraftsAfter::Clear)
+                        .unwrap(),
                     RestoreResult::Committed(_)
                 ));
                 // The Rust store splits longer redo prefixes on the next request

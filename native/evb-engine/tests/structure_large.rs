@@ -347,6 +347,7 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
         preset: OptimizePreset::BalancedScanned,
         settings: None,
         remove_pdfa: None,
+        comparison_bytes: None,
     };
     let opt_err = optimize(&zero_read_host, &opt_options).unwrap_err();
     let opt_native = opt_err

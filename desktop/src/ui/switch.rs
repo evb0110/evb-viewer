@@ -112,6 +112,7 @@ impl RenderOnce for Switch {
             .or_else(|| self.label.clone());
 
         let copy_id = (self.id.clone(), "label");
+        let selector = self.id.clone();
         let mut control = Base::new(self.id)
             .checked(self.checked)
             .with_size(self.size.to_library())
@@ -167,6 +168,7 @@ impl RenderOnce for Switch {
                     .flex()
                     .items_center()
                     .h(px(tokens::CONTROL_ICON_SM))
+                    .debug_selector(move || selector.to_string())
                     .child(control),
             )
             .child(

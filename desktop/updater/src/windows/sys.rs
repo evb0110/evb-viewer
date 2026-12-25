@@ -242,7 +242,11 @@ pub fn show_recovery_notice(installer: Option<&str>) {
     let message: Vec<u16> = format!(
         "The update was interrupted. Your documents and settings are safe. Wait until any running setup has finished.\n\n{repair}"
     ).encode_utf16().chain([0]).collect();
-    let title: Vec<u16> = "EVB Viewer Next".encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = crate::Identity::THIS_BUILD
+        .product_name()
+        .encode_utf16()
+        .chain([0])
+        .collect();
     // SAFETY: both UTF-16 strings are NUL-terminated and remain alive.
     unsafe {
         MessageBoxW(

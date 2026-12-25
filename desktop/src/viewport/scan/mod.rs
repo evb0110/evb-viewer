@@ -10,6 +10,7 @@
 //! A preview shows the choices it was rendered with; while a newer one renders the older stays,
 //! marked as updating, and a preview of other choices, bytes or detection never replaces a newer one.
 use super::Viewer;
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     ocr::session::fill,
     scan::{
@@ -20,7 +21,10 @@ use crate::{
             PictureZoneLayer, Rect,
         },
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl as _, Theme},
+    },
     ui::{self, Kept, TooltipExt as _, tokens},
 };
 use gpui::{
@@ -38,10 +42,7 @@ mod rail;
 
 use controls::NARROW_SETTINGS_HEIGHT;
 use overlays::nudge_alignment;
-use preview::{
-    NARROW_PREVIEW_HEIGHT, PREVIEW_CACHE_LIMIT, PREVIEW_ZOOM_FIT, RAW_CACHE_LIMIT,
-    step_preview_zoom,
-};
+use preview::{NARROW_PREVIEW_HEIGHT, PREVIEW_ZOOM_FIT, step_preview_zoom};
 use rail::{PAGE_LIST_DEFAULT, PAGE_LIST_MAX, PAGE_LIST_MIN, ScanRail};
 
 /// Under Stable's 40rem the settings go below the preview, beside an 8rem page
@@ -179,40 +180,51 @@ pub(super) struct ScanPreview {
     pub(super) error: Option<String>,
 }
 
-/// Bounded LRU cache keyed by `K` (most recently used at the back, PR-S13).
+impl Rendered {
+    /// Pixel bytes this preview keeps alive. An original shared with the raw
+    /// cache counts in both, so the two limits together are never exceeded.
+    fn bytes(&self) -> u64 {
+        self.outputs
+            .iter()
+            .map(|output| preview::image_bytes(&output.image))
+            .sum::<u64>()
+            + preview::image_bytes(&self.original)
+    }
+}
+
+/// LRU cache keyed by `K` and limited by the bytes of its values (most
+/// recently used at the back, PR-S13).
 pub(super) struct LruCache<K, V> {
-    pub(super) limit: usize,
-    pub(super) entries: Vec<(K, V)>,
+    pub(super) entries: Vec<(K, V, u64)>,
 }
 
 impl<K: PartialEq, V: Clone> LruCache<K, V> {
-    pub(super) fn new(limit: usize) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            limit,
             entries: Vec::new(),
         }
     }
 
     pub(super) fn get(&mut self, key: &K) -> Option<V> {
-        let idx = self.entries.iter().position(|(k, _)| k == key)?;
+        let idx = self.entries.iter().position(|(k, ..)| k == key)?;
         let entry = self.entries.remove(idx);
         let value = entry.1.clone();
         self.entries.push(entry);
         Some(value)
     }
 
-    pub(super) fn insert(&mut self, key: K, value: V) {
-        if let Some(idx) = self.entries.iter().position(|(k, _)| k == &key) {
-            self.entries.remove(idx);
-        }
-        self.entries.push((key, value));
-        while self.entries.len() > self.limit {
-            self.entries.remove(0);
+    /// Keeps `value` and drops the oldest others until all fit in `limit` bytes.
+    pub(super) fn insert(&mut self, key: K, value: V, bytes: u64, limit: u64) {
+        self.entries.retain(|(k, ..)| k != &key);
+        self.entries.push((key, value, bytes));
+        let mut held: u64 = self.entries.iter().map(|(.., bytes)| bytes).sum();
+        while held > limit && self.entries.len() > 1 {
+            held -= self.entries.remove(0).2;
         }
     }
 
     pub(super) fn retain(&mut self, mut predicate: impl FnMut(&K) -> bool) {
-        self.entries.retain(|(k, _)| predicate(k));
+        self.entries.retain(|(k, ..)| predicate(k));
     }
 }
 
@@ -341,7 +353,7 @@ pub(super) struct Workspace {
     /// while keeping the previously rendered frame painted.
     preview_retry: u64,
     /// Per-page raw original cache keyed by file edition and sampling policy (PR-S13, R2.4, R24.1).
-    raw_cache: LruCache<RawKey, Arc<image::RgbaImage>>,
+    raw_cache: LruCache<RawKey, Arc<RenderImage>>,
     /// Per-page rendered preview cache across page navigation & undo (PR-S13).
     preview_cache: LruCache<Key, Arc<Rendered>>,
     /// Preview zoom factor (`1.0` = Fit, up to `4.0`) and normalized pan offset (PR-S12).
@@ -403,8 +415,8 @@ impl Default for Workspace {
             scope: EditScope::Page,
             preview: Kept::new(),
             preview_retry: 0,
-            raw_cache: LruCache::new(RAW_CACHE_LIMIT),
-            preview_cache: LruCache::new(PREVIEW_CACHE_LIMIT),
+            raw_cache: LruCache::new(),
+            preview_cache: LruCache::new(),
             zoom: PREVIEW_ZOOM_FIT,
             pan: (0.0, 0.0),
             pan_slack: Default::default(),
@@ -468,8 +480,8 @@ impl Workspace {
 
     /// Empties rebuildable scan preview and raw page image caches.
     pub(super) fn clear_caches(&mut self) {
-        self.raw_cache = LruCache::new(RAW_CACHE_LIMIT);
-        self.preview_cache = LruCache::new(PREVIEW_CACHE_LIMIT);
+        self.raw_cache = LruCache::new();
+        self.preview_cache = LruCache::new();
     }
 
     /// Satisfies `key` from `preview` or `preview_cache` when possible, retiring any in-flight
@@ -959,6 +971,7 @@ impl Viewer {
             return None;
         }
         let records = document.scan.current(document.generation);
+        let mut input_pages: u32 = 0;
         let mut output_pages: u32 = 0;
         let mut exact = true;
         for page in 1..=total {
@@ -984,6 +997,7 @@ impl Viewer {
                     }
                 },
             };
+            input_pages += 1;
             output_pages += delta;
         }
         if options.skip_blank_pages {
@@ -998,7 +1012,7 @@ impl Viewer {
         Some(fill(
             strings.text(key),
             &[
-                ("input", total.to_string()),
+                ("input", input_pages.to_string()),
                 ("output", output_pages.to_string()),
             ],
         ))
@@ -1076,6 +1090,17 @@ impl Viewer {
             })
             .unwrap_or((None, None, false, None, None));
 
+        let estimate = self.shared().and_then(|shared| {
+            let rev = &shared.read(cx).scan;
+            match (&rev.run, &rev.detecting) {
+                (Some(run), _) => run.estimate.left(),
+                (None, detecting) => detecting.as_ref()?.estimate.left(),
+            }
+        });
+        let time_left = estimate
+            .filter(|_| !self.scan_narrow())
+            .map(|left| crate::jobs::eta::phrase(left, &strings));
+
         let is_running = running.is_some() || queued;
         let can_run = self.scan_has_included_page(cx);
         let back_label = strings.text("common.back").to_owned();
@@ -1111,6 +1136,7 @@ impl Viewer {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text)
                     .map(crate::ui::navigation_cursor)
+                    .keyboard_control(*theme)
                     .hover(move |st| st.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
@@ -1184,11 +1210,10 @@ impl Viewer {
             let trigger = div()
                 .id("scan-status")
                 .debug_selector(|| "scan-status".into())
-                .role(Role::Status)
-                .aria_label(SharedString::from(status_aria.clone()))
+                .message(Voice::Quiet, status_aria.clone())
                 .flex()
                 .flex_col()
-                .w(s(if self.scan_narrow() { 180. } else { 280. }))
+                .w_full()
                 .px(s(tokens::SPACE_3XL))
                 .py(s(tokens::SPACE_SM))
                 .gap(s(tokens::SPACE_SM))
@@ -1231,6 +1256,17 @@ impl Viewer {
                                             .text_color(theme.muted)
                                             .whitespace_nowrap()
                                             .child(format!("· {cnt}")),
+                                    )
+                                })
+                                .when_some(time_left, |el, time| {
+                                    el.child(
+                                        div()
+                                            .debug_selector(|| "scan-time-left".into())
+                                            .flex_none()
+                                            .text_size(s(tokens::TEXT_SIZE_KICKER))
+                                            .text_color(theme.muted)
+                                            .whitespace_nowrap()
+                                            .child(format!("· {time}")),
                                     )
                                 }),
                         )
@@ -1361,7 +1397,14 @@ impl Viewer {
                 .items_center()
                 .justify_center()
                 .gap(s(tokens::SPACE_SM))
-                .child(meter)
+                // The meter gives way before it covers the title beside it.
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .max_w(s(if self.scan_narrow() { 180. } else { 280. }))
+                        .child(meter),
+                )
                 .when(detecting.is_some() && !is_running, |el| {
                     el.child(
                         ui::IconButton::new(
@@ -1418,8 +1461,7 @@ impl Viewer {
                         div()
                             .id("scan-status")
                             .debug_selector(|| "scan-status".into())
-                            .role(Role::Alert)
-                            .aria_label(SharedString::from(err.clone()))
+                            .message(Voice::Alert, err.clone())
                             .app_tooltip(err.clone(), "")
                             .min_w_0()
                             .text_size(s(tokens::TEXT_SIZE_KICKER))
@@ -1454,8 +1496,7 @@ impl Viewer {
                     div()
                         .id("scan-status")
                         .debug_selector(|| "scan-status".into())
-                        .role(Role::Alert)
-                        .aria_label(SharedString::from(err.clone()))
+                        .message(Voice::Alert, err.clone())
                         .app_tooltip(err.clone(), "")
                         .min_w_0()
                         .text_size(s(tokens::TEXT_SIZE_KICKER))
@@ -1468,8 +1509,7 @@ impl Viewer {
                     div()
                         .id("scan-status")
                         .debug_selector(|| "scan-status".into())
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(est.clone()))
+                        .message(Voice::Status, est.clone())
                         .min_w_0()
                         .text_size(s(tokens::TEXT_SIZE_KICKER))
                         .text_color(theme.muted)
@@ -1510,6 +1550,7 @@ impl Viewer {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.strong)
                     .whitespace_nowrap()
+                    .keyboard_control(*theme)
                     .hover(move |st| st.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
@@ -1542,7 +1583,8 @@ impl Viewer {
                     .text_color(primary_fg)
                     .whitespace_nowrap()
                     .when(can_run, |el| {
-                        el.hover(move |st| st.bg(primary_hover))
+                        el.keyboard_control(*theme)
+                            .hover(move |st| st.bg(primary_hover))
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()
                             })
@@ -1640,7 +1682,8 @@ impl Viewer {
                 "scanCleanup.completedTitle"
             })
             .to_owned();
-        let line = summary_text(summary, strings);
+        let unsaved = document.dirty();
+        let line = summary_text(summary, unsaved, strings);
         let warning = summary.lost_source_content();
         let save_viewer = viewer.downgrade();
         let mut item = ToastItem::new(
@@ -1653,12 +1696,23 @@ impl Viewer {
             title,
         )
         .description(line)
-        .lifetime(if warning {
+        .lifetime(if warning || unsaved {
             ToastLifetime::Persistent
         } else {
             ToastLifetime::Default
-        })
-        .action(ToastAction::new(
+        });
+        // Neither button closes the notice: the picker or OCR can still be cancelled or fail.
+        if document.offers_ocr() {
+            let viewer = viewer.downgrade();
+            item = item.action(ToastAction::new(
+                "recognize-text",
+                strings.text("ocr.runTitle").to_owned(),
+                move |window, cx| {
+                    let _ = viewer.update(cx, |viewer, cx| viewer.open_ocr(window, cx));
+                },
+            ));
+        }
+        item = item.action(ToastAction::new(
             "save-as",
             strings.text("scanCleanup.saveAs").to_owned(),
             move |window, cx| {
@@ -1692,6 +1746,16 @@ impl Viewer {
                 });
             });
         Some(item)
+    }
+
+    /// The view has read text on each of these pages, numbered from one.
+    pub(crate) fn shows_text_on(&self, pages: &[u32]) -> bool {
+        self.document.as_ref().is_some_and(|document| {
+            !pages.is_empty()
+                && pages
+                    .iter()
+                    .all(|&page| document.text.has_text_on(page as usize))
+        })
     }
 
     /// The toolbar, drawn in the window's shared toolbar row.
@@ -1826,7 +1890,11 @@ impl Viewer {
 
 /// What a finished cleanup says (`scanCleanupRunCoordinator.ts` `handleTerminalState`): pages in and out,
 /// what was split, discarded, skipped or left out, and the source pages whose text was not kept.
-fn summary_text(summary: &Summary, strings: &crate::shell::catalog::Strings) -> String {
+fn summary_text(
+    summary: &Summary,
+    unsaved: bool,
+    strings: &crate::shell::catalog::Strings,
+) -> String {
     let mut lines = vec![fill(
         strings.text("scanCleanup.summary"),
         &[
@@ -1834,6 +1902,9 @@ fn summary_text(summary: &Summary, strings: &crate::shell::catalog::Strings) -> 
             ("output", summary.output_pages.to_string()),
         ],
     )];
+    if unsaved {
+        lines.push(strings.text("scanCleanup.notSavedYet").to_owned());
+    }
     for (key, count) in [
         ("scanCleanup.summaryDetails.spreads", summary.spreads_split),
         (
@@ -1916,10 +1987,18 @@ mod tests {
         },
         *,
     };
-    use crate::scan::{
-        findings,
-        job::{self, Layout},
-        review::PageRunState,
+    use crate::{
+        ocr::{
+            chooser::Pages,
+            run::{Finish, Outline},
+        },
+        pilot_edit::Adopted,
+        scan::{
+            findings,
+            job::{self, Layout},
+            review::{OcrOffer, PageRunState},
+        },
+        workspace::document::SharedDocument,
     };
     use gpui::{Modifiers, MouseMoveEvent, MouseUpEvent, point, size};
 
@@ -1989,7 +2068,7 @@ mod tests {
             accessibility_tags_removed: Some(true),
             ..Default::default()
         };
-        let line = summary_text(&summary, &strings);
+        let line = summary_text(&summary, false, &strings);
         assert!(
             line.contains(strings.text("scanCleanup.accessibilityTagsRemoved")),
             "expected accessibility tags notice in: {line}"
@@ -2091,7 +2170,8 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 let ws = &mut viewer.scan;
                 ws.set_shown_rendered(dummy(&key_a));
-                ws.preview_cache.insert(key_a.clone(), dummy(&key_a));
+                ws.preview_cache
+                    .insert(key_a.clone(), dummy(&key_a), 64, 1024);
 
                 // User edits to key_b -> key_b becomes pending.
                 let stop_b = crate::jobs::Stop::default();
@@ -2149,15 +2229,82 @@ mod tests {
 
     #[test]
     fn lru_cache_evicts_oldest_and_drops_stale_generations() {
-        let mut cache = LruCache::new(2);
-        cache.insert((1u64, 1u32), "p1");
-        cache.insert((1u64, 2u32), "p2");
+        let mut cache = LruCache::new();
+        cache.insert((1u64, 1u32), "p1", 10, 20);
+        cache.insert((1u64, 2u32), "p2", 10, 20);
         assert_eq!(cache.get(&(1, 1)), Some("p1")); // promotes (1, 1)
-        cache.insert((1u64, 3u32), "p3"); // evicts (1, 2)
+        cache.insert((1u64, 3u32), "p3", 10, 20); // evicts (1, 2)
         assert_eq!(cache.get(&(1, 2)), None);
         assert_eq!(cache.get(&(1, 1)), Some("p1"));
+        // Asking for a page again counts it once.
+        cache.insert((1u64, 3u32), "p3", 10, 20);
+        assert_eq!(cache.get(&(1, 1)), Some("p1"));
+        // A page over the limit replaces all others and still stays itself.
+        cache.insert((1u64, 4u32), "p4", 30, 20);
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.get(&(1, 4)), Some("p4"));
         cache.retain(|(gen_, _)| *gen_ == 2);
-        assert_eq!(cache.get(&(1, 1)), None);
+        assert_eq!(cache.get(&(1, 4)), None);
+    }
+
+    #[test]
+    fn an_unturned_preview_shares_the_cached_original() {
+        let key = Key {
+            page: 1,
+            settings: String::new(),
+            records: 0,
+            generation: 0,
+        };
+        let mut page = image::RgbaImage::new(3, 2);
+        page.put_pixel(0, 0, image::Rgba([1, 2, 3, 255]));
+        let raw = image_of(page.clone(), 0);
+        let build = |degrees: u16| {
+            Rendered::from_parts(
+                key.clone(),
+                &raw,
+                &json!({"rotationDegrees": degrees}),
+                Vec::new(),
+                true,
+            )
+        };
+        assert!(Arc::ptr_eq(&build(0).original, &raw));
+        for degrees in [90, 180, 270] {
+            let turned = build(degrees);
+            let expected = image_of(page.clone(), degrees);
+            assert_eq!(turned.original.size(0), expected.size(0));
+            assert_eq!(turned.original.as_bytes(0), expected.as_bytes(0));
+            assert_eq!(turned.bytes(), 3 * 2 * 4);
+        }
+    }
+
+    #[gpui::test]
+    fn a_hidden_scan_tab_keeps_only_the_shown_preview(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, _| {
+            let key = Key {
+                page: 1,
+                settings: String::new(),
+                records: 0,
+                generation: 0,
+            };
+            let raw = image_of(image::RgbaImage::new(4, 4), 0);
+            let shown = Arc::new(Rendered::from_parts(
+                key.clone(),
+                &raw,
+                &json!({}),
+                Vec::new(),
+                true,
+            ));
+            viewer.scan.set_shown_rendered(shown.clone());
+            viewer
+                .scan
+                .preview_cache
+                .insert(key, shown.clone(), 64, 1024);
+
+            viewer.set_pane_visible(false);
+
+            assert!(viewer.scan.preview_cache.entries.is_empty());
+            assert!(Arc::ptr_eq(viewer.scan.shown_rendered().unwrap(), &shown));
+        });
     }
 
     #[test]
@@ -2716,7 +2863,7 @@ mod tests {
             "foldClipLeftPx": 25,
             "foldClipRightPx": 50,
         });
-        let raw = image::RgbaImage::from_pixel(1600, 1000, image::Rgba([255, 255, 255, 255]));
+        let raw = image_of(image::RgbaImage::new(1600, 1000), 0);
         let out_img = image::RgbaImage::from_pixel(800, 1000, image::Rgba([255, 255, 255, 255]));
         let rendered = Rendered::from_parts(
             Key {
@@ -4427,11 +4574,76 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_unsaved_cleanup_says_so_and_its_notice_waits(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("scan-completion-unsaved", cx);
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().cloned().unwrap();
+            shared.update(cx, |doc, _| {
+                doc.scan.made = Some(Summary {
+                    input_pages: 4,
+                    output_pages: 8,
+                    ..Summary::default()
+                });
+            });
+            let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
+            assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Default);
+            assert!(!toast.description.unwrap().contains("Not saved yet."));
+
+            view.update(cx, |viewer, cx| {
+                let (document, mut edits) = viewer.edit_snapshot().unwrap();
+                let page = document.pages[0];
+                edits
+                    .highlight(0, page, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+            });
+            let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
+            assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Persistent);
+            assert!(toast.description.unwrap().contains("Not saved yet."));
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_output_estimate_counts_only_included_pages(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-estimate", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let total = viewer.scan_page_count();
+                assert!(total > 1);
+                viewer.scan_edit(
+                    |options| {
+                        options.layout_mode = LayoutMode::ForceTwoPage;
+                        options.skip_blank_pages = false;
+                        options.edit_page(1, |page| page.excluded = true);
+                    },
+                    cx,
+                );
+                assert_eq!(
+                    viewer.scan_output_estimate(cx).unwrap(),
+                    format!(
+                        "{} source pages → {} output pages",
+                        total - 1,
+                        2 * (total - 1)
+                    )
+                );
+            });
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn scan_completion_toast_has_title_description_and_save_as_action(
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-completion-toast", cx);
+        // The OCR dialog reads the model states on its own thread.
+        cx.executor().allow_parking();
         cx.update(|_, cx| {
             let shared = view.read(cx).shared().cloned().unwrap();
             shared.update(cx, |doc, _| {
@@ -4442,6 +4654,7 @@ mod tests {
                     ..Summary::default()
                 });
                 doc.scan.made_partial = false;
+                doc.scan.ocr_offer = Some(OcrOffer::new(1));
             });
             let toast = view
                 .read(cx)
@@ -4450,9 +4663,16 @@ mod tests {
             assert_eq!(toast.title.as_ref(), "Scan cleanup complete");
             let desc = toast.description.as_deref().unwrap_or("");
             assert!(desc.contains("4") && desc.contains("8"), "desc={desc}");
+            assert_eq!(toast.actions.len(), 2);
+            assert_eq!(toast.actions[0].id.as_ref(), "recognize-text");
+            assert_eq!(toast.actions[0].label.as_ref(), "Recognize text");
+            assert_eq!(toast.actions[1].id.as_ref(), "save-as");
+            assert_eq!(toast.actions[1].label.as_ref(), "Save as…");
+
+            // Pages that had text and kept it need no OCR.
+            shared.update(cx, |doc, _| doc.scan.ocr_offer = None);
+            let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
             assert_eq!(toast.actions.len(), 1);
-            assert_eq!(toast.actions[0].id.as_ref(), "save-as");
-            assert_eq!(toast.actions[0].label.as_ref(), "Save as…");
 
             shared.update(cx, |doc, _| doc.scan.made_partial = true);
             let partial_toast = view
@@ -4460,7 +4680,172 @@ mod tests {
                 .scan_toast("tab-1", &view, cx)
                 .expect("partial toast");
             assert_eq!(partial_toast.title.as_ref(), "Selected pages cleaned");
+            shared.update(cx, |doc, _| doc.scan.ocr_offer = Some(OcrOffer::new(1)));
         });
+
+        // The button opens OCR for this file. The notice waits, because OCR can still be cancelled.
+        cx.update(|window, cx| {
+            let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
+            (toast.actions[0].on_click)(window, cx);
+            assert_eq!(view.read(cx).controls.dialog_kind(), Some("ocr"));
+            assert!(view.read(cx).scan_toast("tab-1", &view, cx).is_some());
+
+            let shared = view.read(cx).shared().cloned().unwrap();
+            shared.update(cx, |document, _| document.set_total_pages(8));
+            let mut buttons = |end: &dyn Fn(&mut SharedDocument, &mut Context<SharedDocument>)| {
+                shared.update(cx, end);
+                let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
+                toast.actions.len()
+            };
+            assert_eq!(
+                buttons(&|document, cx| document.end_ocr(Finish::Cancelled, 1, cx)),
+                2
+            );
+            let mut applied = |first, last, errors: &[&str]| {
+                buttons(&|document, cx| {
+                    let outline = Outline {
+                        errors: errors.iter().map(ToString::to_string).collect(),
+                        ..Outline::default()
+                    };
+                    let pages = Pages::Ranges(vec![(first, last)]);
+                    document.ocr_committed(Adopted { after: 2 }, pages, outline, cx);
+                })
+            };
+            assert_eq!(applied(1, 1, &[]), 2, "seven pages are left");
+            assert_eq!(applied(1, 8, &["page 3 failed"]), 2);
+            assert_eq!(applied(2, 5, &[]), 2, "three pages are left");
+            assert_eq!(applied(6, 8, &[]), 1, "only Save as");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_notice_of_what_a_cleanup_lost_stays_until_its_result_is_saved(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{pilot_edit::Saved, workspace::document::FailedSave};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("scan-loss-notice", cx);
+        let shared = cx.read(|cx| view.read(cx).shared().cloned().unwrap());
+        let mut save = |saved: Option<fn() -> Saved>| {
+            cx.update(|_, cx| {
+                shared.update(cx, |document, _| {
+                    document.scan.made = Some(Summary {
+                        accessibility_tags_removed: Some(true),
+                        ..Summary::default()
+                    });
+                    if let Some(saved) = saved {
+                        let edits = document.edits.as_mut().unwrap();
+                        edits.fake_publish_as_for_test(saved);
+                    }
+                });
+                let copy = FailedSave::SaveAs {
+                    path: dir.join("copy.pdf"),
+                    fact: None,
+                };
+                view.update(cx, |viewer, cx| viewer.publish(copy, cx));
+            });
+            cx.run_until_parked();
+            cx.read(|cx| view.read(cx).scan_toast("tab-1", &view, cx))
+        };
+        // Without a store this Save As fails.
+        let toast = save(None).expect("a failed Save As keeps the notice");
+        assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Persistent);
+        assert!(
+            save(Some(|| Saved::Unadopted)).is_some(),
+            "the tab still holds the unsaved result"
+        );
+        assert!(save(Some(|| Saved::Done)).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_cleanup_offers_ocr_unless_every_cleaned_page_was_seen_to_have_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-text-of-cleaned-pages", cx);
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        let cleaned = dir.join("cleaned.pdf");
+        std::fs::write(&cleaned, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        // The reader shows page 1, which has text. Page 2 has not been read.
+        let mut offers_ocr =
+            |pages: Vec<u32>, changed: bool, summary: Summary, layout: PageLayout| {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, _| {
+                        viewer.document.as_mut().unwrap().text =
+                            crate::selection::tests::linked_page(json!([]));
+                    });
+                    let shared = view.read(cx).shared().cloned().unwrap();
+                    let name = dir.join("cleaned-output.pdf");
+                    let made =
+                        crate::pilot_edit::PilotEdit::generated_in(&store, name.clone(), &cleaned)
+                            .unwrap();
+                    shared.update(cx, |document, cx| {
+                        let mut options = document.scan.options.clone();
+                        options.edit_page(1, |page| page.layout_override = layout);
+                        let serial = document.scan.begin_run(pages, options).serial;
+                        let read = document.generation + u64::from(changed);
+                        document.end_scan_run(
+                            serial,
+                            read,
+                            Ok((made, summary, name)),
+                            true,
+                            view.downgrade(),
+                            cx,
+                        );
+                        let output = document.scan.output.take().expect("the cleanup's output");
+                        output.document.read(cx).offers_ocr()
+                    })
+                })
+            };
+        let whole = Summary::default;
+        assert!(
+            !offers_ocr(vec![1], false, whole(), PageLayout::Auto),
+            "its only page has text"
+        );
+        assert!(
+            offers_ocr(vec![2], false, whole(), PageLayout::Auto),
+            "the text is on another page"
+        );
+        assert!(
+            offers_ocr(vec![1, 2], false, whole(), PageLayout::Auto),
+            "one page is unknown"
+        );
+        assert!(
+            offers_ocr(vec![1], true, whole(), PageLayout::Auto),
+            "the pages changed during the run"
+        );
+        let split = Summary {
+            spreads_split: 1,
+            ..whole()
+        };
+        assert!(
+            offers_ocr(vec![1], false, split, PageLayout::Auto),
+            "the text may be on the other half"
+        );
+        let cut = Summary {
+            offcuts_discarded: 1,
+            ..whole()
+        };
+        assert!(
+            offers_ocr(vec![1], false, cut, PageLayout::Auto),
+            "the text may be on the discarded part"
+        );
+        let lost = Summary {
+            source_text_omission: Some(job::Omission {
+                count: 1,
+                pages: vec![1],
+            }),
+            ..whole()
+        };
+        assert!(
+            offers_ocr(vec![1], false, lost, PageLayout::Auto),
+            "a page lost its text"
+        );
+        assert!(
+            offers_ocr(vec![1], false, whole(), PageLayout::KeepLeft),
+            "the text may be on the half left out"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4678,8 +5063,8 @@ mod tests {
                 };
                 let r1 = make(key1.clone());
                 let r2 = make(key2.clone());
-                viewer.scan.preview_cache.insert(key1, r1.clone());
-                viewer.scan.preview_cache.insert(key2, r2);
+                viewer.scan.preview_cache.insert(key1, r1.clone(), 64, 1024);
+                viewer.scan.preview_cache.insert(key2, r2, 64, 1024);
                 viewer.scan.set_shown_rendered(r1);
             });
         });

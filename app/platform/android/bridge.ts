@@ -1,6 +1,6 @@
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { ANDROID_BRIDGE_METHODS, engineJobEvent } from '@contracts/androidBridge';
-import { appUpdateStatusSchema, type IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import { androidAppUpdateStatusSchema, type IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
 import * as v from 'valibot';
 
 type TMethods = typeof ANDROID_BRIDGE_METHODS;
@@ -55,6 +55,6 @@ export const evbShell = {
         await invoke('skipUpdateVersion', input);
     },
     addListener(event: 'updateStatus', listener: (status: IAppUpdateStatus) => void) {
-        return native.addListener(event, (status) => listener(v.parse(appUpdateStatusSchema, status)));
+        return native.addListener(event, (status) => listener(v.parse(androidAppUpdateStatusSchema, status)));
     },
 } satisfies Record<keyof TMethods | 'addListener' | 'onEngineJob', unknown>;

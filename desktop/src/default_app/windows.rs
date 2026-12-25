@@ -1,6 +1,7 @@
 //! Windows default-app queries via `AssocQueryStringW` and opening Windows Default Apps settings.
 
 use super::{MakeDefaultOutcome, Status};
+use crate::version::Identity;
 use std::{
     env,
     path::Path,
@@ -21,14 +22,17 @@ use windows_sys::Win32::{
     },
 };
 
-const REGISTERED_APP_NAME: &str = "EVB Viewer Next";
+const REGISTERED_APP_NAME: &str = Identity::THIS_BUILD.product_name();
 const REGISTERED_APPLICATIONS_KEY: &str = r"Software\RegisteredApplications";
-const PDF_OPEN_COMMAND_KEY: &str = r"Software\Classes\EVBViewerNext.pdf\shell\open\command";
-const SETTINGS_URI: &str = "ms-settings:defaultapps?registeredAppUser=EVB%20Viewer%20Next";
-const FILE_TYPES: &[(&str, &str)] = &[
-    (".pdf", "EVBViewerNext.pdf"),
-    (".djvu", "EVBViewerNext.djvu"),
-];
+/// EVB Viewer's program IDs are the bare extensions: Electron's installer named
+/// them so, and the defaults people chose point at them.
+const FILE_TYPES: &[(&str, &str)] = match Identity::THIS_BUILD {
+    Identity::Development | Identity::Next => &[
+        (".pdf", "EVBViewerNext.pdf"),
+        (".djvu", "EVBViewerNext.djvu"),
+    ],
+    Identity::Stable | Identity::Store => &[(".pdf", "pdf"), (".djvu", "djvu")],
+};
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -110,7 +114,7 @@ fn windows_paths_equal(a: &Path, b: &Path) -> bool {
     normalize_windows_path(a) == normalize_windows_path(b)
 }
 
-fn is_installed_next_exe(current_exe: &Path) -> bool {
+fn is_installed_exe(current_exe: &Path) -> bool {
     let has_registered_app = read_reg_string(
         HKEY_CURRENT_USER,
         REGISTERED_APPLICATIONS_KEY,
@@ -127,8 +131,9 @@ fn is_installed_next_exe(current_exe: &Path) -> bool {
     if !has_registered_app {
         return false;
     }
-    let command = read_reg_string(HKEY_CURRENT_USER, PDF_OPEN_COMMAND_KEY, None)
-        .or_else(|| read_reg_string(HKEY_LOCAL_MACHINE, PDF_OPEN_COMMAND_KEY, None));
+    let key = format!(r"Software\Classes\{}\shell\open\command", FILE_TYPES[0].1);
+    let command = read_reg_string(HKEY_CURRENT_USER, &key, None)
+        .or_else(|| read_reg_string(HKEY_LOCAL_MACHINE, &key, None));
     let Some(command) = command else {
         return false;
     };
@@ -170,7 +175,7 @@ pub(super) fn status() -> Status {
     let Ok(current_exe) = env::current_exe() else {
         return Status::Unknown;
     };
-    if !is_installed_next_exe(&current_exe) {
+    if !is_installed_exe(&current_exe) {
         return Status::Unknown;
     }
     for &(ext, expected_progid) in FILE_TYPES {
@@ -200,8 +205,10 @@ pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
     let Ok(current_exe) = env::current_exe() else {
         return Err("cannot determine current executable".to_owned());
     };
-    if !is_installed_next_exe(&current_exe) {
-        return Err("EVB Viewer Next is not registered in Windows Default Apps".to_owned());
+    if !is_installed_exe(&current_exe) {
+        return Err(format!(
+            "{REGISTERED_APP_NAME} is not registered in Windows Default Apps"
+        ));
     }
     // SAFETY: Initializing STA COM on this worker thread for the Shell protocol handler.
     let com_hr = unsafe {
@@ -213,7 +220,10 @@ pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
     let _com = ComGuard(com_hr >= 0);
 
     let verb = wide("open");
-    let uri = wide(SETTINGS_URI);
+    let uri = wide(&format!(
+        "ms-settings:defaultapps?registeredAppUser={}",
+        REGISTERED_APP_NAME.replace(' ', "%20")
+    ));
     // SAFETY: Both strings are NUL-terminated and live through the ShellExecuteW call.
     let result = unsafe {
         ShellExecuteW(

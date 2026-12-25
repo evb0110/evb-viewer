@@ -256,10 +256,11 @@ fn pump(
     thread: String,
     events: Events,
 ) {
+    let mut failure: Option<String> = None;
     while let Ok(message) = received.recv() {
         let event = match message {
             Incoming::Exited(reason) => {
-                let _ = events.send(Event::Exited(reason));
+                let _ = events.send(Event::Exited(failure.take().unwrap_or(reason)));
                 return;
             }
             Incoming::Request(id, method) => {
@@ -318,14 +319,22 @@ fn pump(
                         }
                     }
                     "error" if params["willRetry"] != true => {
-                        Event::Failed(crate::assistant::sanitize(
+                        let detail = crate::assistant::sanitize(
                             params["error"]["message"]
                                 .as_str()
                                 .unwrap_or("Codex reported an error."),
-                        ))
+                        );
+                        // The app server sends an error before the turn's terminal
+                        // completion. Settling here could dispatch the next turn.
+                        if turn.lock().unwrap().is_some() {
+                            failure = Some(detail);
+                            continue;
+                        }
+                        Event::Failed(detail)
                     }
                     "turn/completed" => {
                         let ended = turn.lock().unwrap().take();
+                        let failure = failure.take();
                         match params["turn"]["status"].as_str() {
                             Some("interrupted") => Event::Interrupted,
                             _ if ended.as_ref().is_some_and(|t| t.interrupted) => {
@@ -334,9 +343,10 @@ fn pump(
                             Some("failed") => Event::Failed(crate::assistant::sanitize(
                                 params["turn"]["error"]["message"]
                                     .as_str()
+                                    .or(failure.as_deref())
                                     .unwrap_or("The Codex turn failed."),
                             )),
-                            _ => Event::Done,
+                            _ => failure.map_or(Event::Done, Event::Failed),
                         }
                     }
                     _ => continue,

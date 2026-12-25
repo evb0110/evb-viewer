@@ -23,7 +23,11 @@ use super::{Error, HANDOFF_FILE, HANDOFF_SCHEMA, HELPER_EXECUTABLE, Reason};
 use crate::{Channel, PublisherPolicy, Refusal};
 
 const MAX_HANDOFF_BYTES: u64 = 64 * 1024;
-const STAGING_NAME: &str = "com.evb.viewer.next.update";
+
+/// Named after the app, so EVB Viewer and EVB Viewer Next never share it.
+fn staging_name() -> String {
+    format!("{}.update", crate::Identity::THIS_BUILD.bundle_id())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -87,8 +91,8 @@ impl HandoffManifest {
 }
 
 /// Where the selector stages updates for `installed`: on the same volume, so
-/// the swap is one atomic rename. `~/Library/Caches/com.evb.viewer.next.update`
-/// normally, `<parent>/.com.evb.viewer.next.update` for an app on another volume.
+/// the swap is one atomic rename. `~/Library/Caches/<bundle ID>.update`
+/// normally, `<parent>/.<bundle ID>.update` for an app on another volume.
 pub fn staging_dir(installed: &Path) -> io::Result<PathBuf> {
     let parent = installed
         .parent()
@@ -100,9 +104,9 @@ pub fn staging_dir(installed: &Path) -> io::Result<PathBuf> {
     let device = |path: &Path| fs::metadata(path).map(|metadata| metadata.dev());
     match caches {
         Some(caches) if device(&caches).ok() == Some(device(parent)?) => {
-            Ok(caches.join(STAGING_NAME))
+            Ok(caches.join(staging_name()))
         }
-        _ => Ok(parent.join(format!(".{STAGING_NAME}"))),
+        _ => Ok(parent.join(format!(".{}", staging_name()))),
     }
 }
 

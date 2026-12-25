@@ -430,6 +430,7 @@ export default {
             inkPlacementTooLarge:
                 'Die Tintenplatzierung ist für Dokumente mit mehr als 20.000 Seiten nicht verfügbar. Wählen Sie einen begrenzten Seitenbereich oder eine andere Ausrichtung.',
             corruptXref: 'Der PDF-Index ist beschädigt und konnte nicht gelesen werden.',
+            damagedImage: 'Ein Bild in dieser PDF ist beschädigt und konnte nicht gelesen werden.',
             unsupportedFilter: 'Diese PDF-Datei verwendet einen nicht unterstützten Bildfilter.',
             invalidRequest:
                 'Die Anfrage zur Scanbereinigung ist ungültig. Prüfen Sie Dokument und Einstellungen und versuchen Sie es erneut.',
@@ -473,6 +474,7 @@ export default {
         },
         completedTitle: 'Scanbereinigung abgeschlossen',
         completedPartialTitle: 'Ausgewählte Seiten bereinigt',
+        notSavedYet: 'Noch nicht gespeichert.',
         openResultFailed: 'Das bereinigte PDF konnte nicht geöffnet werden',
         outputClosedBeforeSaveAs:
             '„Speichern unter“ ist über diese Benachrichtigung nicht mehr verfügbar. Verwenden Sie „Speichern unter“ im Tab des bereinigten PDFs oder öffnen Sie das PDF erneut.',
@@ -903,8 +905,8 @@ export default {
         saveOptions: 'Speicheroptionen',
         print: 'Drucken',
         printCurrentPage: 'Aktuelle Seite drucken',
-        exportDocx: 'DOCX exportieren',
-        cancelDocxExport: 'DOCX-Export abbrechen',
+        exportDocx: 'Word-Dokument exportieren',
+        cancelDocxExport: 'Word-Export abbrechen',
         undo: 'Rückgängig',
         redo: 'Wiederholen',
         navigateBack: 'Zurück',
@@ -969,6 +971,13 @@ export default {
         confirmCloseWindowDirtyTitle: 'Fenster mit ungespeicherten Änderungen schließen?',
         confirmCloseWindowDirtyDescription: 'Es gibt ungespeicherte Änderungen. Vor dem Schließen speichern, verwerfen oder abbrechen.',
         discardChanges: 'Änderungen verwerfen',
+        stopOcrTitle: 'Texterkennung in {name} beenden?',
+        stopCleanupTitle: 'Bereinigung von {name} beenden?',
+        jobPagesDone: '{done} von {total} Seiten sind fertig.',
+        closeStopsOcr: 'Beim Schließen wird die OCR beendet.',
+        closeStopsCleanup: 'Beim Schließen wird die Bereinigung beendet.',
+        keepJobRunning: 'Weiterlaufen lassen',
+        closeAndStopJob: 'Schließen und beenden',
         transferErrors: {
             targetWindowsUnavailable: 'Die anderen Fenster konnten nicht aufgelistet werden.',
             sourceChanged: 'Das Dokument wurde während des Verschiebens geändert.',
@@ -1087,6 +1096,24 @@ export default {
         annotations: 'Anmerkungen',
         select: 'Zeichnung auswählen',
         searchAnnotations: 'Anmerkungen, Text, Autor, Seite suchen...',
+        copyOrSave: 'Anmerkungen kopieren oder speichern',
+        copyAll: 'Alle kopieren',
+        copyShown: plural({
+            one: '{count} angezeigte kopieren',
+            other: '{count} angezeigte kopieren',
+        }),
+        saveAsText: 'Als Text speichern…',
+        saveAsWord: 'Als Word-Datei speichern…',
+        copied: plural({
+            one: '{count} Anmerkung kopiert',
+            other: '{count} Anmerkungen kopiert',
+        }),
+        saved: 'Anmerkungen gespeichert',
+        onPage: 'S. {page}',
+        onPrintedPage: 'S. {printed} (PDF-Seite {page})',
+        noMarkedText: '[kein Text unter dieser Markierung]',
+        unreadMarkedText: '[der Text dieser Seite konnte nicht gelesen werden]',
+        unreadMarks: 'Markierungen, deren Text nicht gelesen werden konnte: {count}.',
         openNote: 'Notiz öffnen',
         delete: 'Löschen',
         inventoryIncompleteTitle: 'Unvollständige Anmerkungsliste',
@@ -1303,16 +1330,28 @@ export default {
         partialComplete: 'OCR mit Warnungen abgeschlossen',
         existingTextKept: 'Seiten, die ihren vorhandenen Text behalten haben: {count}',
         noPagesToProcess: 'Für keine Seite war OCR erforderlich',
-        exportDocx: 'DOCX exportieren',
+        exportDocx: 'Word-Dokument exportieren',
         start: 'OCR starten',
+        keepReading: 'Sie können dieses Fenster schließen und weiterlesen oder Notizen hinzufügen.',
         cancel: 'OCR abbrechen',
+        stillRunning: {
+            title: 'Die OCR läuft noch',
+            pages: 'Diese Änderung macht das OCR-Ergebnis unbrauchbar.',
+            save: 'Wenn Sie jetzt speichern, wird das OCR-Ergebnis unbrauchbar.',
+            wait: 'Auf OCR warten',
+            stop: 'OCR beenden und fortfahren',
+        },
         copyLogs: 'Protokolle kopieren',
         logsCopied: 'Protokolle kopiert',
         logsCopyFailed: 'Protokolle konnten nicht kopiert werden',
     },
     djvu: {
         sourceTextOmitted:
-            'Der Quelltext wurde nicht übernommen. Die konvertierte PDF enthält nur Seitenbilder. Führen Sie OCR aus, um Text für die Suche und das Kopieren hinzuzufügen.',
+            'Ein Teil des Quelltexts konnte nicht übernommen werden. Führen Sie OCR aus, um Text für die Suche und das Kopieren hinzuzufügen.',
+        textLostPages: plural({
+            one: 'Auf {count} Seite wurde der Text nicht übernommen: {pages}.',
+            other: 'Auf {count} Seiten wurde der Text nicht übernommen: {pages}.',
+        }),
         bannerHint: 'Diese DjVu-Datei ist schreibgeschützt – zum Bearbeiten in PDF konvertieren',
         convertToPdf: 'In PDF konvertieren...',
         overlayConverting: 'DjVu wird in PDF konvertiert...',
@@ -1367,6 +1406,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF-Seite {page}',
         pageRenderFailed: 'Diese Seite konnte nicht dargestellt werden',
+        pageImageIncomplete: 'Ein Bild auf dieser Seite ist beschädigt. Es wird nur teilweise angezeigt.',
         pageInteractionFailed: 'Links und Annotationsfunktionen auf Seite {page} konnten nicht geladen werden.',
     },
     print: {
@@ -1423,6 +1463,7 @@ export default {
     menu: {
         noRecentFiles: 'Keine zuletzt verwendeten Dateien',
         clearRecentFiles: 'Zuletzt verwendete Dateien löschen',
+        removeUnavailableRecentFiles: 'Nicht verfügbare Dateien entfernen',
         file: 'Datei',
         openFile: 'Datei öffnen...',
         openRecent: 'Zuletzt verwendet',
@@ -1827,7 +1868,7 @@ export default {
         pageEyebrow: 'PDF-Werkzeuge',
         dropTitle: 'Dateien zum Zusammenführen ablegen',
         dropDescription:
-            'Verwenden Sie PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF oder APNG. Jede Datei wird in der angezeigten Reihenfolge Teil des Ausgabe-PDFs.',
+            'Verwenden Sie PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF oder BMP. Jede Datei wird in der angezeigten Reihenfolge Teil des Ausgabe-PDFs.',
         chooseFiles: 'Dateien auswählen',
         addMore: 'Weitere hinzufügen',
         listTitle: 'Ausgabereihenfolge',
@@ -1855,6 +1896,10 @@ export default {
         unsupportedFiles: plural({
             one: '{count} nicht unterstützte Datei wurde übersprungen.',
             other: '{count} nicht unterstützte Dateien wurden übersprungen.',
+        }),
+        notAdded: plural({
+            one: '{count} Datei konnte nicht hinzugefügt werden. Öffnen Sie die App und versuchen Sie es erneut.',
+            other: '{count} Dateien konnten nicht hinzugefügt werden. Öffnen Sie die App und versuchen Sie es erneut.',
         }),
         discardPending: 'Ausstehendes Ergebnis verwerfen',
         leaveWhileRunning: 'Brechen Sie das Zusammenführen ab oder warten Sie, bis es abgeschlossen ist.',
@@ -1957,6 +2002,10 @@ export default {
         recentFiles: 'Zuletzt verwendete Dateien',
         clearRecentFiles: 'Zuletzt verwendete Dateien löschen',
         removeFromRecent: 'Aus zuletzt verwendet entfernen',
+        removeUnavailable: 'Nicht verfügbare entfernen',
+        removeUnavailableHint:
+            'Entfernt nicht mehr vorhandene Dateien aus dieser Liste. Dateien, die gerade nicht geprüft werden können, etwa auf einem getrennten Laufwerk, bleiben erhalten.',
+        unavailableRemoved: 'Nicht verfügbare Dateien wurden aus den zuletzt verwendeten Dateien entfernt',
         searchRecentFiles: 'Zuletzt verwendete Dateien suchen',
         noRecentFiles: 'Noch keine zuletzt verwendeten Dateien',
         noSearchResults: 'Keine passenden zuletzt verwendeten Dateien',
@@ -1996,6 +2045,9 @@ export default {
         deleteSquiggly: 'Wellenlinie löschen',
         openPopUpNote: 'Popup-Notiz öffnen',
         copyTextToClipboard: 'Text in Zwischenablage kopieren',
+        copyWithPageNumber: 'Mit Seitenzahl kopieren',
+        citedPage: '(S. {page})',
+        citedPages: '(S. {first}-{last})',
         copySelectionToClipboard: 'Auswahl in Zwischenablage kopieren',
         markupSelection: 'Auswahl markieren',
         highlight: 'Hervorheben',
@@ -2024,7 +2076,11 @@ export default {
         pageRange: 'Seitenbereich',
         style: 'Stil',
         prefix: 'Präfix',
+        printedAs: 'Gedruckte Zahl der angezeigten Seite',
         startAt: 'Beginnen bei',
+        startsTooEarly: 'Seite {page} kann nur dann die Zahl {number} tragen, wenn der Bereich erst ab Seite {first} beginnt.',
+        startsTooHigh:
+            'Seite {page} kann nicht die Zahl {number} tragen: Die Nummerierung würde bei {start} beginnen, dieser Stil beginnt aber höchstens bei {max}.',
         startAdjusted: 'Der Startwert wurde für diesen Nummerierungsstil auf {value} angepasst.',
         clear: 'Löschen',
         applyNumbering: 'Nummerierung anwenden',
@@ -2305,7 +2361,7 @@ export default {
         performanceDescription: 'Steuern Sie, wie EVB Viewer Reaktionsfähigkeit und Hintergrundarbeit ausbalanciert.',
         performanceMode: 'Leistungsmodus',
         performanceModeDescription:
-            'Automatisch passt sich an dieses Gerät an. Manuelle Änderungen gelten nach einem Neustart der Desktop-App oder einem Neuladen der Web-App.',
+            'Automatisch passt sich an dieses Gerät an. Manuelle Änderungen gelten ab dem nächsten Start von EVB Viewer.',
         performanceModeAuto: 'Automatisch (empfohlen)',
         performanceModeLow: 'Niedrig — Hintergrundarbeit minimieren',
         performanceModeMedium: 'Mittel — ausgewogen',
@@ -2327,6 +2383,8 @@ export default {
         availableTitle: 'Update verfügbar',
         availableDescription: 'Version {version} ist verfügbar. Im Hintergrund herunterladen?',
         offerDescription: 'Version {version} ist verfügbar.',
+        byHandDescription:
+            'Version {version} ist verfügbar. Diese Kopie von EVB Viewer kann sich nicht selbst aktualisieren: Laden Sie die neue Version herunter und installieren Sie sie.',
         toolbarAvailableTooltip: 'Update {version} ist verfügbar. Zum Herunterladen klicken.',
         toolbarDownloadFailedTooltip: 'Download für {version} fehlgeschlagen. Zum Wiederholen klicken.',
         toolbarReadyTooltip: 'Version {version} ist bereit. Zum Installieren und Neustarten klicken.',
@@ -2341,14 +2399,30 @@ export default {
         noNewerVersionWithLatestDescription: 'Es ist keine neuere Version verfügbar. Neueste veröffentlichte Version: {version}.',
         errorTitle: 'Update-Prüfung fehlgeschlagen',
         errorDescription: 'Updates konnten nicht geprüft werden: {message}',
-        checkFailed: 'Die Suche nach Updates ist fehlgeschlagen. Versuchen Sie es später erneut.',
+        checkFailed:
+            'Die Suche nach Updates ist fehlgeschlagen, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut.',
         checkTimedOut: 'Die Suche nach Updates hat das Zeitlimit überschritten. Versuchen Sie es später erneut.',
-        networkUnavailable: 'Der Update-Dienst ist nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es erneut.',
+        networkUnavailable:
+            'Der Update-Dienst ist nicht erreichbar, Ihre aktuelle Version funktioniert aber weiter: Prüfen Sie Ihre Internetverbindung und versuchen Sie es erneut.',
         feedUnavailable: 'Für Version {version} gibt es keinen Update-Feed. Laden Sie diese Version manuell herunter.',
-        downloadFailed: 'Der Download des Updates ist fehlgeschlagen. Versuchen Sie den Download erneut.',
+        downloadFailed:
+            'Das Update konnte nicht heruntergeladen werden, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut.',
+        downloadStorageFailed:
+            'Das Update konnte nicht gespeichert werden, Ihre aktuelle Version funktioniert aber weiter: Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
         installFailed: 'Das Update konnte nicht installiert werden. Laden Sie die Version manuell herunter.',
+        installNotConfirmed:
+            'Nach Anforderung des Updates wurde eine andere Version gestartet. Die Installation ist nicht bestätigt. Versuchen Sie die Aktualisierung erneut oder laden Sie die Version manuell herunter.',
         installPermissionDenied:
             'Sie haben keine Berechtigung, diese App zu aktualisieren. Bitten Sie Ihren Administrator, das Update zu installieren, oder verwenden Sie eine Kopie in Ihrem eigenen Programme-Ordner.',
+        installPasswordReason: 'Zum Aktualisieren von {name} wird das Administratorpasswort benötigt.',
+        installNotAuthorized:
+            'Das Update wurde nicht installiert, weil das Passwort nicht akzeptiert oder der Dialog geschlossen wurde. Ihre aktuelle Version funktioniert weiter: Versuchen Sie es erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
+        noPasswordDialog:
+            'Dieses System hat keinen Dialog, der nach dem Administratorpasswort fragen kann, Ihre aktuelle Version funktioniert aber weiter: Laden Sie die neue Version herunter und installieren Sie sie selbst.',
+        packagesBusy:
+            'Ein anderes Programm installiert gerade Software, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
+        dependenciesMissing:
+            'Das System konnte die für dieses Update benötigten Pakete nicht bereitstellen, Ihre aktuelle Version funktioniert aber weiter: Aktualisieren Sie Ihr System und versuchen Sie es erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         installPreparationFailed: 'Das Update konnte nicht für die Installation vorbereitet werden. Versuchen Sie es später erneut.',
         storeUpdates: 'Updates für diese Version werden über Microsoft Store bereitgestellt.',
         signedBuildRequired: 'Updates erfordern eine signierte, verpackte Anwendungsversion.',
@@ -2365,6 +2439,7 @@ export default {
         systemInstalling: 'Update wird installiert…',
         installAction: 'Installieren und neu starten',
         downloadAction: 'Herunterladen',
+        downloadPageAction: 'Downloadseite öffnen',
         deferAction: 'Später',
         skipAction: 'Diese Version überspringen',
         checkingAction: 'Prüfung...',
@@ -2414,6 +2489,7 @@ export default {
             clear: 'Zuletzt verwendete Dateien konnten nicht gelöscht werden',
             notFoundTitle: 'Zuletzt verwendete Datei ist nicht mehr verfügbar',
             notFoundDescription: '„{name}“ wurde nicht gefunden und aus den zuletzt verwendeten Dateien entfernt',
+            restore: 'Zuletzt verwendete Dateien konnten nicht wiederhergestellt werden',
         },
         file: {
             renderFailedDescription: 'Die Seite konnte nicht dargestellt werden. Versuchen Sie es erneut.',
@@ -2469,6 +2545,8 @@ export default {
             recoveryKeptOriginalTitle: 'Eine Fassung wurde neben dieser PDF aufbewahrt',
             recoveryKeptOriginal:
                 'Ein anderes Programm hat diese PDF geändert, nachdem EVB Viewer mit dem Speichern begonnen hatte, währenddessen oder später; daher wurde die Fassung von direkt vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist diese PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieser PDF erneut, bis Sie diesen Hinweis schließen.',
+            failedSaveKeptOriginal:
+                'Das Speichern dieser PDF ist fehlgeschlagen, nachdem die Datei bereits ersetzt worden war; daher wurde die Fassung von vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist diese PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieser PDF erneut, bis Sie diesen Hinweis schließen.',
             browserStorageTitle: 'Browserspeicher ist nicht verfügbar',
             browserStorageDescription: '„{name}“ ist im Arbeitsspeicher geöffnet, erscheint nach dem Neuladen aber nicht wieder.',
             xfaFormUnsupportedTitle: 'XFA-Formular nicht unterstützt',
@@ -2485,11 +2563,19 @@ export default {
             applyingOperation: 'Änderungen werden noch angewendet. Versuchen Sie in einem Moment erneut zu speichern.',
             signedOriginal:
                 'Diese Datei ist ein signiertes Original. Wählen Sie einen anderen Dateinamen. Ihre Änderungen sind weiterhin geöffnet.',
+            incompleteOriginal:
+                'Diese Datei ist beschädigt und enthält möglicherweise noch Seiten, die hier fehlen. Wählen Sie einen anderen Dateinamen. Ihre Änderungen sind weiterhin geöffnet.',
             reservedTarget:
                 'Die Datei kann dort nicht gespeichert werden. Wählen Sie einen anderen Ordner. Ihre Änderungen sind weiterhin geöffnet.',
             chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
             reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden. Ihre Änderungen sind weiterhin geöffnet.',
+            savedWithoutRecovered:
+                'Gespeichert, außer wiederhergestellten Änderungen an Lesezeichen, Seitenlabels oder der Startseite. Diese PDF konnte nicht vollständig gelesen werden. Die Änderungen bleiben erhalten, beim nächsten Start folgt ein neuer Versuch.',
+            savedWithoutLeftOut:
+                'Gespeichert, außer wiederhergestellten Änderungen, die nicht gelesen werden konnten. Eine vollständige Kopie liegt in {path}.',
+            savedLostRights:
+                'Gespeichert. Die Zugriffsrechte dieser Datei konnten nicht beibehalten werden. Sie hat jetzt die Zugriffsrechte ihres Ordners.',
             savedOtherKept:
                 'Gespeichert. Ein anderes Programm hat die Datei zwischenzeitlich geändert. Seine Version wurde als {fileName} beibehalten.',
             savedUnacknowledged:
@@ -2509,13 +2595,13 @@ export default {
                 'Die temporäre Kopie des Dokuments wurde entfernt, daher können diese Änderungen nicht gespeichert werden. Öffnen Sie die Datei erneut.',
             notCompleted: 'Das Dokument konnte nicht geschrieben werden.',
             permissionDenied:
-                'EVB Viewer kann nicht in den Ordner dieser PDF schreiben, daher wurde sie nicht gespeichert. Wählen Sie «Speichern unter», um Ihre Änderungen in einem anderen Ordner zu speichern.',
+                'EVB Viewer kann nicht in den Ordner dieser PDF schreiben, daher wurde sie nicht gespeichert. Wählen Sie „Speichern unter“, um Ihre Änderungen in einem anderen Ordner zu speichern.',
             fileReadOnly:
-                'Diese PDF ist schreibgeschützt oder gesperrt, daher konnte EVB Viewer sie nicht speichern. Heben Sie den Schreibschutz oder die Sperre der Datei auf und speichern Sie erneut, oder wählen Sie «Speichern unter», um Ihre Änderungen als neue Datei zu speichern.',
+                'Diese PDF ist schreibgeschützt oder gesperrt, daher konnte EVB Viewer sie nicht speichern. Heben Sie den Schreibschutz oder die Sperre der Datei auf und speichern Sie erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen als neue Datei zu speichern.',
             fileBusy:
-                'Die Datei wird gerade von einem anderen Programm verwendet, daher konnte sie nicht geschrieben werden. Schließen Sie das Programm und versuchen Sie es erneut, oder wählen Sie «Speichern unter», um Ihre Änderungen an einem anderen Ort zu speichern.',
+                'Die Datei wird gerade von einem anderen Programm verwendet, daher konnte sie nicht geschrieben werden. Schließen Sie das Programm und versuchen Sie es erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen an einem anderen Ort zu speichern.',
             diskFull:
-                'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie «Speichern unter» auf einem anderen Datenträger.',
+                'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             writeFailed:
                 'Die Datei konnte nicht geschrieben werden. Prüfen Sie Schreibberechtigungen und freien Speicherplatz oder speichern Sie die Datei an einem anderen Ort.',
             annotationIdentityTooLong:
@@ -2631,14 +2717,19 @@ export default {
             inkTooComplex: 'Diese Zeichnung ist zu komplex. Teilen Sie sie in einzelne Striche auf.',
             markupFragments:
                 'Diese Hervorhebung umfasst zu viele Textfragmente (maximal {limit}). Teilen Sie sie in kleinere Hervorhebungen auf.',
-            imageFormat: 'Wählen Sie ein Bild im Format PNG, JPEG, WebP, TIFF, GIF oder BMP.',
+            imageFormat: 'Wählen Sie ein Bild im Format PNG, JPEG, WebP, TIFF, GIF, BMP oder SVG.',
             imageTooLarge: 'Dieses Bild ist zu groß, um es einzufügen.',
+            imageHtml: 'Diese SVG-Datei enthält HTML-Text, der nicht eingefügt werden kann. Exportieren Sie sie als PNG-Bild.',
             imageBytesMissing: 'Die Bilddaten sind nicht mehr verfügbar. Das Bild bleibt ungespeichert.',
             finishNote: 'Schließen Sie zuerst die Eingabe der Notiz ab oder brechen Sie sie ab.',
             finishPicture: 'Schließen Sie zuerst das Platzieren des Bildes ab oder brechen Sie es ab.',
             finishPageOperation: 'Schließen Sie den Seitenvorgang ab, bevor Sie ein Bild platzieren.',
             pictureKept: 'Das Dokument wurde geändert. Ihr Bild wurde beibehalten.',
             documentNotEditable: 'Das Dokument kann derzeit nicht bearbeitet werden.',
+            historyBusy: 'Das Dokument ist gerade beschäftigt. Versuchen Sie es gleich noch einmal.',
+            historyAfterSave: 'Diese Änderung kann nach dem Speichern nicht rückgängig gemacht oder wiederholt werden.',
+            historyFileChanged:
+                'Die Datei wurde außerhalb der App geändert oder verschoben. Verwenden Sie „Speichern unter“ und versuchen Sie es erneut.',
             bookmarkDepth: 'Durch diese Änderung hätte die Lesezeichenstruktur mehr als {limit} Ebenen.',
             update: 'Diese Anmerkung konnte nicht aktualisiert werden.',
             history: 'Diese Änderung konnte nicht rückgängig gemacht oder wiederholt werden.',
@@ -2676,7 +2767,22 @@ export default {
             }),
             sessionRestoreDescription:
                 'Die Tabs Ihrer letzten Sitzung konnten nicht erneut geöffnet werden. Die Wiederherstellungsdaten wurden aufbewahrt.',
+            documentLeftOut:
+                'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
+            changesLeftOut:
+                'Einige nicht gespeicherte Änderungen konnten nicht gelesen werden. Die übrigen sind geöffnet, eine vollständige Kopie liegt in {path}.',
+            windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
+            folderLeftOut:
+                'Einige Wiederherstellungsdaten aus früheren Sitzungen konnten nicht gelesen werden. Sie liegen weiterhin in {path}.',
+            protectionLeftOut:
+                'Der Eintrag, der eine signierte Datei schützt, war beschädigt. Beim Speichern dieses Dokuments fragt EVB Viewer nach einer neuen Datei. Der Eintrag liegt in {path}.',
+            secretsNotCarried:
+                'Die von der früheren Version gespeicherten Geheimnisse des Assistenten können nicht gelesen werden. Geben Sie sie in den Einstellungen erneut ein für: {accounts}.',
+            graphicsDriverFailed:
+                'Der Grafiktreiber ist ausgefallen, deshalb zeichnet die App jetzt ohne ihn. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein. Oft hilft es, den Grafiktreiber zu aktualisieren.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
+            pagesMissingDescription:
+                '{fileName} ist beschädigt oder unvollständig. Geöffnet ist eine reparierte Kopie, in der Seiten fehlen können. Speichern Sie sie unter einem neuen Namen. Die Originaldatei bleibt unverändert.',
             documentNotReopenedDescription:
                 '{fileName} hat die Anzeige beim Öffnen beendet und wurde deshalb nicht wieder geöffnet. Sie können es über „Zuletzt verwendete Dateien“ erneut öffnen.',
             workingCopyLostTitle: 'Ungespeicherte Änderungen nicht gefunden',
@@ -2705,6 +2811,13 @@ export default {
                 'Die App ist auf einen unerwarteten Fehler gestoßen und funktioniert möglicherweise erst nach einem Neuladen wieder korrekt.',
             startupTitle: 'App-Start fehlgeschlagen',
             startupDescription: 'Die App konnte nicht vollständig gestartet werden. Laden Sie sie neu und versuchen Sie es erneut.',
+            startupOtherComputer:
+                'Dieses Profil ist als auf einem anderen Computer geöffnet markiert: „{name}“. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
+            startupSameNameComputer:
+                'Dieses Profil ist als geöffnet markiert, möglicherweise auf einem anderen Computer mit demselben Namen wie dieser. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
+            startupOpenAnyway: 'Trotzdem öffnen',
+            cannotDraw:
+                'Die App konnte ihr Fenster weder mit noch ohne den Grafiktreiber zeichnen. Starten Sie den Computer neu. Hilft das nicht, installieren Sie den neuesten Grafiktreiber und die Windows-Updates und starten Sie die App dann erneut.',
             reload: 'App neu laden',
             copy: 'Details kopieren',
             copied: 'Kopiert',
@@ -2848,7 +2961,10 @@ export default {
         restartTooltip: 'Diesen Seitenleser auf derselben Seite und Zoomstufe neu starten',
         restartBusyTooltip: 'Neustart während des Speicherns oder Änderns nicht möglich',
         total: 'Gesamt',
-        processCount: '{count} Prozesse',
+        processCount: plural({
+            one: '{count} Prozess',
+            other: '{count} Prozesse',
+        }),
         sectionTasks: 'Aktive Aufgaben',
         sectionCaches: 'Speichercaches & Grafik',
         sectionComputer: 'Computer & Modus',

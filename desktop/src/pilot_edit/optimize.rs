@@ -205,7 +205,8 @@ pub fn inspect(path: &Path) -> Result<Inspection, Error> {
 }
 
 /// The repaired copy of the PDF at `path`, which opens although its cross-reference table is damaged,
-/// every page kept. The file must still be at `revision`: another program may have replaced it since.
+/// every page kept: a copy that may lack some is refused. The file must still be at `revision`: another
+/// program may have replaced it since.
 pub(super) fn repaired(
     path: &Path,
     revision: &str,
@@ -216,7 +217,13 @@ pub(super) fn repaired(
     if engine::file_revision(path)? != revision {
         return Err(super::changed());
     }
-    Ok(copy)
+    if copy.pages_missing {
+        return Err(Error::new(
+            "validation",
+            "The PDF is cut off, so its repaired copy may lack pages.",
+        ));
+    }
+    Ok((copy.scratch, copy.path))
 }
 
 fn inspect_file(path: &Path) -> Result<Inspection, Error> {
@@ -658,7 +665,14 @@ fn optimize_file(
     stop: &Stop,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<Optimized, Option<Error>> {
-    let options = choice.options(remove_pdfa);
+    let mut options = choice.options(remove_pdfa);
+    if fs::metadata(input)
+        .map_err(|error| Some(error.into()))?
+        .len()
+        != original
+    {
+        options["comparisonBytes"] = json!(original);
+    }
     let spec = Spec {
         owner,
         job: json!({"kind": "optimize", "options": options}),

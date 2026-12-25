@@ -44,6 +44,19 @@ function serializeBrowserMap(cohorts) {
     )}\n`;
 }
 
+/**
+ * Writes a well-formed map for a checkout whose WASM is not staged, so modules
+ * that import it still load. Its digests name no real bytes: a test that loads
+ * WASM fails instead of passing on a stand-in.
+ * @param {string} root
+ */
+export function writeUnstagedBrowserWasmMap(root) {
+    if (existsSync(path.join(root, 'public/wasm'))) {
+        throw new Error('Browser WASM is staged; refusing to replace its map');
+    }
+    writeFileSync(path.join(root, mapPath), serializeBrowserMap(browserWasmCohorts((sourcePath) => sha256(`unstaged ${sourcePath}`))));
+}
+
 /** @param {string} root */
 export function assertBrowserWasmMap(root, cohorts = readStagedBrowserWasmCohorts(root)) {
     if (readFileSync(path.join(root, mapPath), 'utf8') !== serializeBrowserMap(cohorts)) {

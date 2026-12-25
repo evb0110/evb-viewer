@@ -111,7 +111,7 @@ The reports cover 222 behaviours: 89 present, 57 partial, 60 missing and 16 diff
 
 **D44. Fast scrolling beyond Stable (non-gating).** A scrollbar page bubble, an idle background preview cache for the page list (~5 KB/page, schema v2 with intrinsic `/Rotate` and aspect-preserving fit inside 512 px height, keyed by content hash) and a faint page number on a sheet that is late. Slow and medium reading speeds read two views ahead, so visible pages enter already sharp. No preview stands in for a page. When pages pass faster than 6 views a second and one in view is late, the page column fades in 120 ms into one plain strip with a page number that stands still. It fades back once, when the motion is below 4 views a second and the pages are sharp, or 400 ms after the view stops. Pages that are ready in time never go through this.
 
-**D45. Fast-platform push, slower platforms at breakpoints.** Develop on the fastest platform per push. Slower platforms run at breakpoints: before each Nightly, every 2 h on main when it changed, daily, and at release. One declarative lane table drives this (in progress).
+**D45. Fast-platform push, slower platforms at breakpoints.** Develop on the fastest platform per push. Slower platforms run at breakpoints: before each Nightly, daily on main when it changed, and at release. One declarative lane table drives this (in progress).
 
 **D46. Proven rules into docs at C10.** Rules proven here go into `AGENTS.md` (about 3 lines) and docs at C10. The CI code should make them obvious, and `AGENTS.md` only explains.
 - **Candidate rule (release freeze):** run release tooling from an up-to-date `origin/main`; no `.github/` merges until publish completes.

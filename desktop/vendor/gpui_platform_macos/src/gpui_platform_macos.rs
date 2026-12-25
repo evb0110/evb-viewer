@@ -44,9 +44,11 @@ pub(crate) use platform::*;
 pub(crate) use window::*;
 
 pub use platform::MacPlatform;
-// EVB Viewer patch: AppKit termination and native menu helpers (see `platform.rs`).
+// EVB Viewer patch: AppKit termination, native menu helpers and pasteboard pictures.
+pub use pasteboard::pasteboard_image;
 pub use platform::{
-    arrange_windows_in_front, cancel_termination, on_termination_request, show_about_panel,
+    MenuCommand, arrange_windows_in_front, cancel_termination, on_termination_request,
+    set_windows_menu, show_about_panel,
 };
 
 trait BoolExt {

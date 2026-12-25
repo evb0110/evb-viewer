@@ -1,26 +1,56 @@
 //! The saved scan cleanup choices, `<profile>/scan-cleanup-settings.json` (schema 2): only the
 //! reader's document-wide preferences. Per-document choices stay in memory while a file is open and
-//! are never saved to disk; legacy `documentOverrides` in older files are ignored on load and
-//! omitted on the next write. A file that cannot be read is moved aside as `<file>.<ms>.corrupt`
-//! and the defaults are used, as at BASE.
+//! are never saved to disk. The old app's `documentOverrides`, and any other block or setting this
+//! app does not know, are not used and stay in the file unchanged on every write. A file that cannot
+//! be read is moved aside as `<file>.<ms>.corrupt` and the defaults are used, as at BASE.
 use super::settings::{
     Alignment, Binarization, Despeckle, Half, MARGIN_MAX_MM, Margins, Options, PageLayout,
     PageOverride, ReadingOrder,
 };
 use crate::store::fsio;
-use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use serde::Serialize;
+use serde_json::{Value, json, value::RawValue};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 pub const FILE_NAME: &str = "scan-cleanup-settings.json";
 const SCHEMA: u64 = 2;
 /// Schema 1 predates the `ink` alignment: a stored `top-center` was that era's default.
 const PRE_INK_SCHEMA: u64 = 1;
 
-/// The file as read: the document-wide preferences.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Values this app does not know, as the exact text the file holds.
+type Unknown = BTreeMap<String, Box<RawValue>>;
+
+/// The file as read: the document-wide preferences, and what else it holds.
+#[derive(Clone, Debug, Default)]
 pub struct Saved {
     pub preferences: Options,
+    other_settings: Unknown,
+    other_blocks: Unknown,
 }
+
+/// The file as written.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct File<'a> {
+    schema_version: u64,
+    settings: Settings<'a>,
+    #[serde(flatten)]
+    other: &'a Unknown,
+}
+
+#[derive(Serialize)]
+struct Settings<'a> {
+    #[serde(flatten)]
+    known: Value,
+    #[serde(flatten)]
+    other: &'a Unknown,
+}
+
+/// Settings that `preferences` reads and `preferences_value` does not always write.
+const REPLACED_SETTINGS: [&str; 3] = ["autoDewarpDepth", "marginMm", "despeckle"];
 
 fn choice<T: serde::de::DeserializeOwned>(value: &Value, fallback: T) -> T {
     serde_json::from_value(value.clone()).unwrap_or(fallback)
@@ -139,9 +169,21 @@ pub(crate) fn decode_general(value: &Value) -> Option<Options> {
     ))
 }
 
-/// Decodes a schema 1 or 2 preferences file, ignoring any legacy `documentOverrides`.
-fn decode(value: &Value) -> Option<Saved> {
-    decode_general(value).map(|preferences| Saved { preferences })
+/// Decodes a schema 1 or 2 preferences file, keeping what it does not know as it is.
+fn decode(bytes: &[u8]) -> Option<Saved> {
+    let preferences = decode_general(&serde_json::from_slice(bytes).ok()?)?;
+    let mut other_blocks: Unknown = serde_json::from_slice(bytes).ok()?;
+    other_blocks.remove("schemaVersion");
+    let settings = other_blocks.remove("settings")?;
+    let mut other_settings: Unknown = serde_json::from_str(settings.get()).ok()?;
+    let known = preferences_value(&preferences);
+    other_settings
+        .retain(|key, _| known.get(key).is_none() && !REPLACED_SETTINGS.contains(&key.as_str()));
+    Some(Saved {
+        preferences,
+        other_settings,
+        other_blocks,
+    })
 }
 
 pub fn path(profile: &Path) -> PathBuf {
@@ -158,11 +200,7 @@ pub fn load(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
         Err(error) if fsio::is_missing(&error) => return Ok(Saved::default()),
         Err(error) => return Err(error),
     };
-    match serde_json::from_slice::<Value>(&bytes)
-        .ok()
-        .as_ref()
-        .and_then(decode)
-    {
+    match decode(&bytes) {
         Some(saved) => Ok(saved),
         None => {
             let _ = std::fs::rename(
@@ -420,17 +458,21 @@ impl Saved {
         }
     }
 
-    pub fn to_value(&self) -> Value {
-        json!({
-            "schemaVersion": SCHEMA,
-            "settings": preferences_value(&self.preferences),
-        })
+    fn file(&self) -> File<'_> {
+        File {
+            schema_version: SCHEMA,
+            settings: Settings {
+                known: preferences_value(&self.preferences),
+                other: &self.other_settings,
+            },
+            other: &self.other_blocks,
+        }
     }
 }
 
 /// Writes the file in one replacement.
 pub fn save(profile: &Path, saved: &Saved) -> std::io::Result<()> {
-    let mut bytes = serde_json::to_vec_pretty(&saved.to_value())?;
+    let mut bytes = serde_json::to_vec_pretty(&saved.file())?;
     bytes.push(b'\n');
     fsio::write_atomic(&path(profile), &bytes)
 }
@@ -519,7 +561,7 @@ mod tests {
     fn a_bad_file_is_moved_aside_and_defaults_are_used() {
         let dir = scratch("corrupt");
         std::fs::write(path(&dir), b"{ not json").unwrap();
-        assert_eq!(load(&dir, 7.0).unwrap(), Saved::default());
+        assert_eq!(load(&dir, 7.0).unwrap().preferences, Options::default());
         assert!(!path(&dir).exists());
         assert!(dir.join(format!("{FILE_NAME}.7.corrupt")).exists());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -593,9 +635,9 @@ mod tests {
     }
 
     /// An older file with `documentOverrides` (schema 1 or 2) still loads its general
-    /// preferences, ignores `documentOverrides`, and drops them on the next write.
+    /// preferences and does not use `documentOverrides`.
     #[test]
-    fn legacy_file_with_document_overrides_loads_ignores_and_drops_them_on_write() {
+    fn legacy_file_with_document_overrides_loads_its_general_preferences() {
         let dir = scratch("legacy-overrides");
         let file = json!({
             "schemaVersion": 1,
@@ -628,10 +670,48 @@ mod tests {
         let written: Value = serde_json::from_slice(&std::fs::read(path(&dir)).unwrap()).unwrap();
         assert_eq!(written["schemaVersion"], 2);
         assert_eq!(written["settings"]["binarization"], "wolf");
-        assert!(
-            written.get("documentOverrides").is_none(),
-            "legacy documentOverrides must be gone after the next write"
-        );
+        assert_eq!(written["settings"]["marginsMm"]["leftMm"], 7.0);
+        assert_eq!(written["settings"]["despeckleLevel"], "off");
+        assert!(written["settings"].get("marginMm").is_none());
+        assert!(written["settings"].get("despeckle").is_none());
+        assert_eq!(written["documentOverrides"], file["documentOverrides"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_changed_choice_keeps_every_unknown_block_byte_for_byte() {
+        let dir = scratch("unknown-blocks");
+        // Key order, spacing and number spelling that a decode and encode would not keep.
+        let overrides = r#"{"b0": {"lastUsedAtMs": 5.0,
+   "overrides": {"2":{"excluded":true}, "1":{"manualSkewDegrees":1.50}}}, "a0":{ }}"#;
+        let future = r#"[ 1e2, {"z":1,"a":"\u00e9"} ]"#;
+        let setting = r#"{"y":1.0,  "x":2}"#;
+        std::fs::write(
+            path(&dir),
+            format!(
+                r#"{{"documentOverrides": {overrides}, "schemaVersion": 2, "future": {future},
+"settings": {{"binarization": "sauvola", "autoDewarpDepth": 2, "futureSetting": {setting}}}}}"#
+            ),
+        )
+        .unwrap();
+        for (method, name) in [(Binarization::Wolf, "wolf"), (Binarization::Otsu, "otsu")] {
+            let patch = GeneralPatch {
+                binarization: Some(method),
+                auto_dewarp_depth: Some(None),
+                ..Default::default()
+            };
+            update_patch(&dir, &patch, 20.0).unwrap();
+            let text = std::fs::read_to_string(path(&dir)).unwrap();
+            let blocks: BTreeMap<String, Box<RawValue>> = serde_json::from_str(&text).unwrap();
+            assert_eq!(blocks["documentOverrides"].get(), overrides);
+            assert_eq!(blocks["future"].get(), future);
+            let settings: BTreeMap<String, Box<RawValue>> =
+                serde_json::from_str(blocks["settings"].get()).unwrap();
+            assert_eq!(settings["futureSetting"].get(), setting);
+            assert_eq!(settings["binarization"].get(), format!("\"{name}\""));
+            assert!(!settings.contains_key("autoDewarpDepth"));
+            assert_eq!(text.matches("\"binarization\"").count(), 1);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

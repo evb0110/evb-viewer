@@ -50,6 +50,7 @@ const updateReasonKeys = {
     'feed-unavailable': 'updates.feedUnavailable',
     'download-failed': 'updates.downloadFailed',
     'install-failed': 'updates.installFailed',
+    'install-not-confirmed': 'updates.installNotConfirmed',
     'install-permission-denied': 'updates.installPermissionDenied',
     'install-preparation-failed': 'updates.installPreparationFailed',
     'store-updates': 'updates.storeUpdates',

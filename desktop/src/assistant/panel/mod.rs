@@ -562,7 +562,17 @@ fn mount_with_state(
                     .on_action(|_: &PanelNext, window, cx| window.focus_next(cx))
                     .on_action(|_: &PanelPrevious, window, cx| window.focus_prev(cx))
                     .child(header_el)
-                    .when_some(banner_el, |el, banner| el.child(banner))
+                    .when_some(banner_el, |el, banner| {
+                        el.child(
+                            div()
+                                .id("assistant-provider-notice-scroll")
+                                .min_h_0()
+                                .flex_shrink(1.)
+                                .max_h(px(f32::from(window.viewport_size().height) * 0.25))
+                                .overflow_y_scroll()
+                                .child(banner),
+                        )
+                    })
                     .children(secret_rows)
                     .child(messages)
                     .child(composer_el),

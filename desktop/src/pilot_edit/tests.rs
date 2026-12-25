@@ -395,6 +395,46 @@ fn undo_restores_imported_freetext_paint_and_redo_uses_the_edit() {
 }
 
 #[test]
+fn page_slices_come_from_one_walk_over_the_annotations() {
+    let note = serde_json::from_str::<Vec<Value>>(include_str!("kinds.parse.json"))
+        .unwrap()
+        .iter()
+        .filter_map(kinds::from_parse)
+        .find(|entity| entity.kind == Kind::Note)
+        .unwrap();
+    let notes: Vec<Entity> = (0..8)
+        .map(|index| Entity {
+            identity: EntityIdentity {
+                id: format!("anno_{index}"),
+                pdf_ref: Some(format!("{} 0 R", 100 + index)),
+            },
+            page_index: index / 2,
+            ..note.clone()
+        })
+        .collect();
+    let ids: Vec<String> = notes.iter().map(|e| e.identity.id.clone()).collect();
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    edits.import(notes, "1").unwrap();
+    edits.remove("anno_7").unwrap();
+    LIVE_WALKS.set(0);
+    let slices: Vec<(u32, Value)> = edits.displays(Some(&ids), &|_| true).collect();
+    assert_eq!(LIVE_WALKS.get(), 1, "one walk, however many pages changed");
+    let entries = |first: &str, second: &str| json!([{"action":"delete","id":first}, {"action":"delete","id":second}]);
+    assert_eq!(
+        slices
+            .into_iter()
+            .map(|(page, slice)| (page, slice["edits"]["entries"].clone()))
+            .collect::<Vec<_>>(),
+        [
+            (1, entries("100R", "101R")),
+            (2, entries("102R", "103R")),
+            (3, entries("104R", "105R")),
+            (4, entries("107R", "106R")),
+        ]
+    );
+}
+
+#[test]
 fn saved_changes_hide_their_object_and_new_ones_paint_over_it() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let entities: Vec<Entity> =
@@ -502,6 +542,140 @@ fn recovered_working_bytes_are_publishable_without_replaying_annotations() {
     assert_eq!(recovered.save(None, "", &[]).unwrap_err().code, "unchanged");
     recovered.retire(false).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Saves into the failure `prepare` injects, then discards. Answers the files with their bytes after each
+/// of the two steps.
+fn save_fails_then_discard(prepare: impl FnOnce(&Path)) -> [Vec<(String, Vec<u8>)>; 2] {
+    let (root, mut edits) = recovered_working_copy();
+    let files = || {
+        let mut names = store::fsio::list(&root).unwrap();
+        names.retain(|name| name != "profile-copy");
+        names.sort();
+        names
+            .into_iter()
+            .map(|name| (name.clone(), std::fs::read(root.join(name)).unwrap()))
+            .collect()
+    };
+    prepare(&root);
+    let error = edits.save(None, "", &[]).unwrap_err();
+    store::drill::testing::clear();
+    assert_eq!(error.code, "publication");
+    let saved = files();
+    edits.retire(true).unwrap();
+    let discarded = files();
+    std::fs::remove_dir_all(root).unwrap();
+    [saved, discarded]
+}
+
+fn named(files: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
+    files
+        .iter()
+        .map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec()))
+        .collect()
+}
+
+/// Discard removes the only record of where a failed Save moved the original, so the original must be visible
+/// by then: under its own name, or beside a new file that had already taken that name.
+#[test]
+fn discard_after_a_failed_save_never_loses_the_original() {
+    use crate::store::drill::{Forced, testing};
+    let edited = [ORIGINAL, DELTA].concat();
+    for (points, installed) in [
+        (&["s4-exchange", "s4-displaced"][..], false),
+        (
+            &[
+                "s4-exchange",
+                "move-hard-link",
+                "move-exclusive-rename",
+                "move-plain-rename",
+            ],
+            false,
+        ),
+        (&["s4-exchanged"], false),
+        (&["s4-exchange", "move-linked"], true),
+        (&["s4-replaced"], true),
+    ] {
+        if cfg!(windows) && points == ["s4-exchanged"] {
+            continue;
+        }
+        for taken in [false, true] {
+            let [_, discarded] = save_fails_then_discard(|root| {
+                if taken {
+                    std::fs::write(root.join("source (original).pdf"), b"older copy").unwrap();
+                }
+                for point in points {
+                    testing::on(point, || Err(std::io::Error::other(Forced)));
+                }
+            });
+            let expected = match (installed, taken) {
+                (false, false) => named(&[("source.pdf", ORIGINAL)]),
+                (false, true) => named(&[
+                    ("source (original).pdf", b"older copy"),
+                    ("source.pdf", ORIGINAL),
+                ]),
+                (true, false) => {
+                    named(&[("source (original).pdf", ORIGINAL), ("source.pdf", &edited)])
+                }
+                (true, true) => named(&[
+                    ("source (original 2).pdf", ORIGINAL),
+                    ("source (original).pdf", b"older copy"),
+                    ("source.pdf", &edited),
+                ]),
+            };
+            assert_eq!(discarded, expected, "{points:?}, taken: {taken}");
+        }
+    }
+}
+
+/// Another program creates the name while the original is aside: neither the failed Save nor the Discard
+/// replaces that file, and the original stays beside it.
+#[test]
+fn a_file_created_during_a_failed_save_is_never_replaced() {
+    use crate::store::drill::{Forced, testing};
+    const FOREIGN: &[u8] = b"another program's file";
+    let refuse = |point: &str| testing::on(point, || Err(std::io::Error::other(Forced)));
+    // Before the new file takes the name; before the original takes it back; after the exchange.
+    for case in ["promotion", "restore", "exchange"] {
+        if cfg!(windows) && case == "exchange" {
+            continue;
+        }
+        let [saved, discarded] = save_fails_then_discard(|root| {
+            let (source, staged) = (root.join("source.pdf"), root.join("foreign"));
+            let create = move || {
+                std::fs::write(&staged, FOREIGN)?;
+                std::fs::rename(&staged, &source)
+            };
+            match case {
+                "promotion" => {
+                    refuse("s4-exchange");
+                    testing::on("s4-displaced", create);
+                }
+                "restore" => {
+                    refuse("s4-exchange");
+                    refuse("s4-displaced");
+                    testing::on("move-hard-link", create);
+                }
+                _ => testing::on("s4-exchanged", move || {
+                    create()?;
+                    Err(std::io::Error::other(Forced))
+                }),
+            }
+        });
+        let at_source = |files: &[(String, Vec<u8>)]| {
+            files
+                .iter()
+                .find(|(name, _)| name == "source.pdf")
+                .map(|(_, bytes)| bytes.clone())
+        };
+        assert_eq!(at_source(&saved).as_deref(), Some(FOREIGN), "{case}");
+        assert!(saved.iter().any(|(_, bytes)| bytes == ORIGINAL), "{case}");
+        assert_eq!(
+            discarded,
+            named(&[("source (original).pdf", ORIGINAL), ("source.pdf", FOREIGN)]),
+            "{case}"
+        );
+    }
 }
 
 #[test]
@@ -1112,6 +1286,72 @@ fn prepare_image_converts_webp_to_png_and_draft_clamps_clicked_point_inside_page
     );
 }
 
+#[test]
+fn an_svg_is_placed_at_its_own_size_with_the_pixels_to_enlarge_it() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#0a0"/></svg>"##;
+    let p = page();
+    let draft = PilotEdit::image_draft(0, p, svg).unwrap();
+    assert_eq!(draft.fields["image"]["mimeType"], "image/png");
+    assert_eq!(draft.fields["image"]["width"], 2048);
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgba8(40, 20)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let same_size = PilotEdit::image_draft(0, p, &png).unwrap();
+    for side in ["width", "height"] {
+        let of = |draft: &Entity| draft.fields["rect"][side].as_f64().unwrap();
+        assert!((of(&draft) - of(&same_size)).abs() < 1e-6, "{side}");
+    }
+    let error = super::prepare_image(b"<svg xmlns='http://www.w3.org/2000/svg'><g>")
+        .err()
+        .unwrap();
+    assert_eq!(error.message, super::ACCEPTED_IMAGES);
+    let labelled = b"<svg xmlns='http://www.w3.org/2000/svg'><foreignObject width='9' height='9'><p>A</p></foreignObject></svg>";
+    let error = super::prepare_image(labelled).err().unwrap();
+    assert_eq!(
+        error.user_reason,
+        Some(crate::engine::UserReason::ImageHtml)
+    );
+}
+
+#[test]
+fn a_long_thin_svg_keeps_its_proportions() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="8000" height="1"><rect width="8000" height="1"/></svg>"##;
+    let page = page();
+    let (_, pw, ph) =
+        crate::layout::page_transform(page.view_box, page.user_unit, 1., page.rotation);
+    let draft = PilotEdit::image_draft(0, page, svg).unwrap();
+    let side = |name: &str| draft.fields["rect"][name].as_f64().unwrap();
+    let ratio = side("width") * pw / (side("height") * ph);
+    assert!((ratio - 8000.).abs() < 1., "{ratio}");
+}
+
+#[test]
+fn prepare_image_refuses_the_pixel_count_that_save_refuses() {
+    // Only the header says how large the picture is, so nothing of that size is decoded here.
+    let sized = |width: u16, height: u16| {
+        let mut jpeg = exif_oriented_portrait_jpeg(1);
+        let frame = jpeg.windows(2).position(|m| m == [0xFF, 0xC0]).unwrap();
+        jpeg[frame + 5..frame + 7].copy_from_slice(&height.to_be_bytes());
+        jpeg[frame + 7..frame + 9].copy_from_slice(&width.to_be_bytes());
+        super::prepare_image(&jpeg)
+    };
+    let largest = sized(10_000, 8_000).unwrap();
+    assert_eq!(largest.raster["width"], 10_000);
+    assert_eq!(largest.raster["height"], 8_000);
+    let error = sized(10_000, 8_001).err().unwrap();
+    assert_eq!(error.message, "This image is too large to place.");
+
+    // A GIF of 32,768 x 32,768 pixels with one 1 x 1 frame: a few bytes that would unpack to 4 GB.
+    let mut gif = b"GIF89a".to_vec();
+    gif.extend([
+        0x00, 0x80, 0x00, 0x80, 0x80, 0x00, 0x00, 0, 0, 0, 255, 255, 255,
+    ]);
+    gif.extend([0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0, 0x3B]);
+    let error = super::prepare_image(&gif).err().unwrap();
+    assert_eq!(error.message, "This image is too large to place.");
+}
+
 /// The fixture as another program could rewrite it: the same two pages in form, other words on them.
 fn other_program_pdf() -> Vec<u8> {
     let mut bytes = std::fs::read("tests/fixtures/print/marked-two-page.pdf").unwrap();
@@ -1295,6 +1535,74 @@ fn the_private_copy_tells_a_touched_file_from_a_changed_one() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Where the disk cannot share blocks no copy of the opened bytes is left once they are replaced. The store
+/// still knows them, also after a restart, so Save keeps what another program wrote with the same time.
+#[test]
+fn a_save_without_a_private_copy_keeps_a_change_no_metadata_shows() {
+    use crate::store::directory::{Change, Mutation, SaveOptions, SaveResult, Source};
+    let root = tempfile::tempdir().unwrap();
+    for (foreign, restart) in [(false, false), (true, false), (true, true)] {
+        let case = format!("foreign {foreign}, restart {restart}");
+        let dir = root.path().join(&case);
+        std::fs::create_dir(&dir).unwrap();
+        let (source, store, edits) = with_stored_note(&dir, Copy::Absent);
+        crate::store::fsio::NO_CLONE.set(true);
+        let id = edits.directory_id().unwrap();
+        let mut slot = edits.document.directory.lock().unwrap();
+        let directory = slot.as_mut().unwrap();
+        drop(edits.document.base(directory).unwrap());
+        directory
+            .mutate(
+                None,
+                Mutation::new(Change::Rewrite {
+                    source: Source::Bytes(b"%PDF-1.7\nwith the note\n"),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                }),
+            )
+            .unwrap();
+        let mut changed = std::fs::read(&source).unwrap();
+        if foreign {
+            changed[10] ^= 1;
+            let fact = store::witness::path_fact(&source).unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&source)
+                .unwrap();
+            let modified = file.metadata().unwrap().modified().unwrap();
+            std::io::Write::write_all(&mut file, &changed).unwrap();
+            file.set_modified(modified).unwrap();
+            drop(file);
+            assert_eq!(store::witness::path_fact(&source).unwrap(), fact);
+        }
+        if restart {
+            *slot = None;
+            *slot = Some(DocumentDirectory::open(&store, &id).unwrap());
+        }
+        let directory = slot.as_mut().unwrap();
+        let expected = directory.state().current.map(|current| current.id);
+        let saved = directory.save(SaveOptions {
+            expected,
+            ..SaveOptions::default()
+        });
+        crate::store::fsio::NO_CLONE.set(false);
+        let SaveResult::Saved { kept_original, .. } = saved.unwrap() else {
+            panic!("{case}: not saved");
+        };
+        assert_eq!(
+            std::fs::read(&source).unwrap(),
+            b"%PDF-1.7\nwith the note\n",
+            "{case}"
+        );
+        assert_eq!(
+            kept_original.map(|path| std::fs::read(path).unwrap()),
+            foreign.then_some(changed),
+            "{case}"
+        );
+    }
+}
+
 /// A file replaced before the first edit: the edits and the copy are of the opened bytes, which only
 /// the open handle still has, and the file stays the destination that Save must not overwrite.
 #[test]
@@ -1441,6 +1749,83 @@ fn a_start_without_a_copy_judges_the_file_by_its_content_and_pages() {
                 let edits = recover(792., 3).unwrap();
                 assert!(edits.dirty() && !edits.changed_since_crash(), "{case}");
             }
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Where the opened bytes are known, the same size and time under another device and file id do not pass for
+/// the opened file: the bytes decide.
+#[test]
+fn a_renumbered_file_is_the_opened_one_only_with_its_known_bytes() {
+    use crate::store::{manifest, witness};
+    let root = crate::store::testing::scratch("renumbered");
+    let page = |index: u32| {
+        (index < 3).then_some(PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        })
+    };
+    for (index, (copy, same)) in [
+        (Copy::Absent, true),
+        (Copy::Absent, false),
+        (Copy::Background, true),
+        (Copy::Background, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case = format!("{copy:?}, same bytes {same}");
+        let dir = root.join(index.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let (source, store, edits) = with_stored_note(&dir, copy);
+        if copy == Copy::Absent {
+            crate::store::fsio::NO_CLONE.set(true);
+            edits
+                .document
+                .copied
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            edits.keep_copy_with(|_, _| false, page);
+            crate::store::fsio::NO_CLONE.set(false);
+        }
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        if !same {
+            let modified = source.metadata().unwrap().modified().unwrap();
+            let mut bytes = std::fs::read(&source).unwrap();
+            *bytes.last_mut().unwrap() = b'!';
+            std::fs::write(&source, bytes).unwrap();
+            let file = File::options().write(true).open(&source).unwrap();
+            file.set_modified(modified).unwrap();
+        }
+        let fact = witness::path_fact(&source).unwrap().unwrap();
+        // The store wrote the fact the file had on the other disk, in every place.
+        let elsewhere = {
+            let parts: Vec<_> = fact.split(':').collect();
+            [parts[0], parts[1], parts[2], "1", "2"].join(":")
+        };
+        let path = dir.join("store/documents").join(&id).join("manifest.json");
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains(&fact), "{case}");
+        std::fs::write(&path, written.replace(&fact, &elsewhere)).unwrap();
+
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (edits, _) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", page).unwrap();
+        assert!(edits.dirty(), "{case}");
+        let found = manifest::decode_bytes(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(found.baseline == Some(fact), same, "{case}");
+        if copy == Copy::Absent {
+            assert_eq!(edits.changed_since_crash(), !same, "{case}");
+        } else {
+            let mut slot = edits.document.directory.lock().unwrap();
+            let directory = slot.as_mut().unwrap();
+            assert_eq!(
+                edits.document.destination(directory).unwrap().is_some(),
+                same,
+                "{case}"
+            );
         }
     }
     std::fs::remove_dir_all(root).unwrap();
@@ -2059,4 +2444,475 @@ fn cr2_reducing_imported_outline_cannot_undo_to_unsaveable_depth() {
     assert_eq!(edits.metadata(), &reduced);
     assert!(!edits.dirty());
     assert!(!edits.can_redo());
+}
+
+/// An adopted result over a small file: one undoable file entry, without the engine.
+fn with_file_entry(root: &std::path::Path) -> PilotEdit {
+    let path = root.join("source.pdf");
+    std::fs::write(&path, ORIGINAL).unwrap();
+    let revision = engine::file_revision(&path).unwrap();
+    let mut edits = PilotEdit::new(path, Some(Store::open(&root.join("store")).unwrap()));
+    edits.import(Vec::new(), &revision).unwrap();
+    let basis = edits.ocr_basis().unwrap();
+    let candidate = root.join("candidate.pdf");
+    std::fs::write(&candidate, [ORIGINAL, b"% searchable\n"].concat()).unwrap();
+    let adopted = edits
+        .adopt_ocr(
+            &basis,
+            &revision,
+            &candidate,
+            &NoteDrafts::default(),
+            &|| false,
+        )
+        .unwrap();
+    edits.ocr_adopted(adopted);
+    edits
+}
+
+/// The UI thread begins and records a file step without the directory, which a worker can hold for long.
+#[test]
+fn undo_of_a_file_change_waits_for_a_worker_off_the_ui_thread() {
+    use super::Step;
+    use crate::history::ledger::Direction;
+    let root = tempfile::tempdir().unwrap();
+    let mut edits = with_file_entry(root.path());
+    let document = edits.document.clone();
+    let held = document.directory.lock().unwrap();
+    let Step::File(ticket) = edits.begin_step(Direction::Undo, false).unwrap() else {
+        panic!("a file step needs a worker");
+    };
+    assert!(ticket.belongs_to(&edits));
+    let worker = std::thread::spawn(move || ticket.run());
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(!worker.is_finished());
+    drop(held);
+    let done = worker.join().unwrap();
+    let held = document.directory.lock().unwrap();
+    edits.finish_step(done).unwrap();
+    drop(held);
+    assert!(edits.can_redo() && !edits.dirty());
+}
+
+/// An OCR result the store holds and the history does not yet: Undo would cross the wrong entry.
+#[test]
+fn undo_before_a_committed_result_is_recorded_can_be_tried_again() {
+    use crate::history::ledger::Direction;
+    let root = tempfile::tempdir().unwrap();
+    let mut edits = with_file_entry(root.path());
+    let basis = edits.ocr_basis().unwrap();
+    let candidate = root.path().join("second.pdf");
+    std::fs::copy(&basis.input, &candidate).unwrap();
+    let adopted = edits
+        .adopt_ocr(&basis, "", &candidate, &NoteDrafts::default(), &|| false)
+        .unwrap();
+    assert_eq!(edits.step(Direction::Undo, false).unwrap_err().code, "busy");
+    edits.ocr_adopted(adopted);
+    assert!(edits.step(Direction::Undo, false).unwrap());
+    assert!(edits.can_undo() && edits.can_redo());
+}
+
+/// A Save can fail before or after its bytes took the name, or land without being recorded. Undo then works
+/// on, a Discard after it leaves every version the file ever had, and another Save writes the undone bytes.
+#[test]
+fn undo_after_an_interrupted_save_loses_no_version() {
+    use crate::history::ledger::Direction;
+    use crate::store::drill::{Forced, testing};
+    let changed = [ORIGINAL, b"% searchable\n"].concat();
+    for (points, installed) in [
+        (&["s4-exchange", "s4-displaced"][..], false),
+        (&["s4-exchanged"], false),
+        (&["s4-exchange", "move-linked"], true),
+        (&["s4-replaced"], true),
+    ] {
+        if cfg!(windows) && points == ["s4-exchanged"] {
+            continue;
+        }
+        for shared in [true, false] {
+            for discard in [true, false] {
+                let case = format!("{points:?}, shared: {shared}, discard: {discard}");
+                let root = tempfile::tempdir().unwrap();
+                store::fsio::NO_CLONE.set(!shared);
+                let mut edits = with_file_entry(root.path());
+                let files = || {
+                    let mut names = store::fsio::list(root.path()).unwrap();
+                    names.retain(|name| name != "store" && name != "candidate.pdf");
+                    names.sort();
+                    names
+                        .into_iter()
+                        .map(|name| (name.clone(), std::fs::read(root.path().join(name)).unwrap()))
+                        .collect::<Vec<_>>()
+                };
+                for point in points {
+                    testing::on(point, || Err(std::io::Error::other(Forced)));
+                }
+                let failed = edits.save(None, "", &[]);
+                testing::clear();
+                store::fsio::NO_CLONE.set(false);
+                assert_eq!(failed.unwrap_err().code, "publication", "{case}");
+
+                assert_eq!(edits.step(Direction::Undo, false), Ok(true), "{case}");
+                assert!(edits.can_redo(), "{case}");
+                if let Some(working) = edits.working() {
+                    assert_eq!(std::fs::read(&working.path).unwrap(), ORIGINAL, "{case}");
+                }
+                if discard {
+                    edits.retire(true).unwrap();
+                    let expected = if installed {
+                        named(&[
+                            ("source (original).pdf", ORIGINAL),
+                            ("source.pdf", &changed),
+                        ])
+                    } else {
+                        named(&[("source.pdf", ORIGINAL)])
+                    };
+                    assert_eq!(files(), expected, "{case}");
+                    continue;
+                }
+                if edits.dirty() {
+                    edits.save(None, "", &[]).unwrap();
+                }
+                let kept = [("source (original).pdf", ORIGINAL)];
+                let kept = if installed { &kept[..] } else { &[] };
+                let with = |bytes| named(&[kept, &[("source.pdf", bytes)]].concat());
+                assert_eq!(files(), with(ORIGINAL), "{case}");
+                // The version the failed Save wrote is still one step away.
+                assert_eq!(edits.step(Direction::Redo, false), Ok(true), "{case}");
+                edits.save(None, "", &[]).unwrap();
+                assert_eq!(files(), with(&changed), "{case}");
+            }
+        }
+    }
+}
+
+/// The settling of the first Save must not remove the version it replaced while a Discard can still follow:
+/// after Undo, another Save can fail too, or the app can crash.
+#[test]
+fn a_discard_after_undo_and_a_second_failure_keeps_the_original() {
+    use crate::history::ledger::Direction;
+    use crate::store::drill::{Forced, testing};
+    let changed = [ORIGINAL, b"% searchable\n"].concat();
+    let fail = |point: &str| testing::on(point, || Err(std::io::Error::other(Forced)));
+    for crash in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let mut edits = with_file_entry(root.path());
+        fail("s4-replaced");
+        edits.save(None, "", &[]).unwrap_err();
+        testing::clear();
+        assert!(edits.step(Direction::Undo, false).unwrap());
+        if crash {
+            let id = edits.directory_id().unwrap();
+            drop(edits);
+            let store = Store::open(&root.path().join("store")).unwrap();
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            directory.remove().unwrap();
+        } else {
+            fail("s3-copied");
+            edits.save(None, "", &[]).unwrap_err();
+            testing::clear();
+            edits.retire(true).unwrap();
+        }
+        let read = |name: &str| std::fs::read(root.path().join(name)).ok();
+        assert_eq!(
+            read("source.pdf").as_ref(),
+            Some(&changed),
+            "crash: {crash}"
+        );
+        assert_eq!(
+            read("source (original).pdf").as_deref(),
+            Some(ORIGINAL),
+            "crash: {crash}"
+        );
+    }
+}
+
+/// Some volumes give a renamed file another id. The version an unfinished Save wrote there is still known by
+/// its content, so a touch of the timestamp is not another program's change.
+#[test]
+fn redo_knows_the_unfinished_save_on_a_volume_that_renumbers_files() {
+    use crate::history::ledger::Direction;
+    use crate::store::drill::{Forced, testing};
+    let changed = [ORIGINAL, b"% searchable\n"].concat();
+    let root = tempfile::tempdir().unwrap();
+    let mut edits = with_file_entry(root.path());
+    let path = root.path().join("source.pdf");
+    let renamed = path.clone();
+    testing::on("s4-replaced", move || {
+        let modified = std::fs::metadata(&renamed)?.modified()?;
+        let other = renamed.with_file_name("renumbered.pdf");
+        std::fs::write(&other, std::fs::read(&renamed)?)?;
+        File::options()
+            .write(true)
+            .open(&other)?
+            .set_modified(modified)?;
+        std::fs::rename(&other, &renamed)?;
+        Err(std::io::Error::other(Forced))
+    });
+    edits.save(None, "", &[]).unwrap_err();
+    testing::clear();
+    assert!(edits.step(Direction::Undo, false).unwrap());
+    testing::on("s3-copied", || Err(std::io::Error::other(Forced)));
+    edits.save(None, "", &[]).unwrap_err();
+    testing::clear();
+
+    let file = File::options().write(true).open(&path).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    file.set_modified(later).unwrap();
+    drop(file);
+    assert_eq!(edits.step(Direction::Redo, false), Ok(true));
+    assert_eq!(std::fs::read(&path).unwrap(), changed);
+    assert!(edits.step(Direction::Undo, false).unwrap());
+    edits.save(None, "", &[]).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
+}
+
+/// Without any Undo: more edits after a Save reported as failed, and a second failure. A Discard then
+/// leaves the original too, not only what the first Save wrote.
+#[test]
+fn a_discard_after_two_failed_saves_keeps_the_original() {
+    use crate::store::drill::{Forced, testing};
+    let first = [ORIGINAL, b"% searchable\n"].concat();
+    let second = [ORIGINAL, b"% searchable again\n"].concat();
+    for (point, installed) in [("s3-copied", &first), ("s4-replaced", &second)] {
+        let root = tempfile::tempdir().unwrap();
+        let mut edits = with_file_entry(root.path());
+        testing::on("s4-replaced", || Err(std::io::Error::other(Forced)));
+        edits.save(None, "", &[]).unwrap_err();
+        testing::clear();
+        let basis = edits.ocr_basis().unwrap();
+        let candidate = root.path().join("candidate.pdf");
+        std::fs::write(&candidate, &second).unwrap();
+        let adopted = edits
+            .adopt_ocr(&basis, "", &candidate, &NoteDrafts::default(), &|| false)
+            .unwrap();
+        edits.ocr_adopted(adopted);
+        testing::on(point, || Err(std::io::Error::other(Forced)));
+        edits.save(None, "", &[]).unwrap_err();
+        testing::clear();
+        edits.retire(true).unwrap();
+        let read = |name: &str| std::fs::read(root.path().join(name)).ok();
+        assert_eq!(read("source.pdf").as_ref(), Some(installed), "{point}");
+        assert_eq!(
+            read("source (original).pdf").as_deref(),
+            Some(ORIGINAL),
+            "{point}"
+        );
+    }
+}
+
+/// The record of a staged copy that could not be removed stays after a Save that changed nothing. It is no
+/// reason to refuse Undo or to name another program, and it does not hide a real change by one.
+#[test]
+fn undo_goes_on_over_the_record_of_a_staged_copy() {
+    use crate::history::ledger::Direction;
+    use crate::store::drill::{Forced, testing};
+    let changed = [ORIGINAL, b"% searchable\n"].concat();
+    let foreign = b"%PDF-1.7\n% another program\n%%EOF\n";
+    for conflict in [false, true] {
+        for then in ["save", "discard", "foreign"] {
+            let case = format!("conflict: {conflict}, then: {then}");
+            let root = tempfile::tempdir().unwrap();
+            let mut edits = with_file_entry(root.path());
+            let path = root.path().join("source.pdf");
+            testing::on("staged-removal", || Err(std::io::Error::other(Forced)));
+            if conflict {
+                // Another program writes the file during the Save, and then puts the version before back.
+                let racing = path.clone();
+                testing::on("s3-staged", move || std::fs::write(&racing, foreign));
+            } else {
+                testing::on("s3-copied", || Err(std::io::Error::other(Forced)));
+            }
+            let failed = edits.save(None, "", &[]).unwrap_err();
+            testing::clear();
+            assert_eq!(failed.code == "conflict", conflict, "{case}");
+            let recorded = |edits: &PilotEdit| {
+                let directory = edits.document.directory.lock().unwrap();
+                directory
+                    .as_ref()
+                    .unwrap()
+                    .snapshot()
+                    .pending_publish
+                    .is_some()
+            };
+            assert!(recorded(&edits), "{case}");
+            if conflict {
+                let refused = edits.step(Direction::Undo, false).unwrap_err();
+                assert_eq!(refused.code, "file-changed", "{case}");
+                std::fs::write(&path, ORIGINAL).unwrap();
+            }
+            for direction in [Direction::Undo, Direction::Redo, Direction::Undo] {
+                assert_eq!(edits.step(direction, false), Ok(true), "{case}");
+            }
+            assert!(recorded(&edits), "{case}");
+            let mut expected = ORIGINAL;
+            match then {
+                "save" => {
+                    assert_eq!(edits.step(Direction::Redo, false), Ok(true), "{case}");
+                    edits.save(None, "", &[]).unwrap();
+                    assert!(!edits.dirty(), "{case}");
+                    expected = &changed;
+                }
+                "foreign" => {
+                    std::fs::write(&path, foreign).unwrap();
+                    let refused = edits.step(Direction::Redo, false).unwrap_err();
+                    assert_eq!(refused.code, "file-changed", "{case}");
+                    expected = foreign;
+                    edits.retire(true).unwrap();
+                }
+                _ => edits.retire(true).unwrap(),
+            }
+            let mut names = store::fsio::list(root.path()).unwrap();
+            names.sort();
+            assert_eq!(names, ["candidate.pdf", "source.pdf", "store"], "{case}");
+            assert_eq!(std::fs::read(&path).unwrap(), expected, "{case}");
+        }
+    }
+}
+
+/// A Save that landed but could not be recorded is the document's own: Undo goes on. Once another program
+/// writes over it, even with the same size and time, Undo is refused.
+#[test]
+fn undo_knows_an_unrecorded_save_from_another_programs_file() {
+    use crate::history::ledger::Direction;
+    use crate::store::drill::{Forced, testing};
+    let changed = [ORIGINAL, b"% searchable\n"].concat();
+    for foreign in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let mut edits = with_file_entry(root.path());
+        testing::on("s4-replaced", || {
+            testing::on("commit", || Err(std::io::Error::other(Forced)));
+            Ok(())
+        });
+        let saved = edits.save(None, "", &[]);
+        testing::clear();
+        assert_eq!(saved.unwrap(), Saved::Unacknowledged);
+        let path = root.path().join("source.pdf");
+        assert_eq!(std::fs::read(&path).unwrap(), changed);
+        if foreign {
+            let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+            let mut other = changed.clone();
+            other[10] ^= 1;
+            std::fs::write(&path, &other).unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(modified).unwrap();
+            drop(file);
+            let error = edits.step(Direction::Undo, false).unwrap_err();
+            assert_eq!(error.code, "file-changed");
+            assert!(edits.can_undo());
+            assert_eq!(std::fs::read(&path).unwrap(), other);
+        } else {
+            assert!(edits.step(Direction::Undo, false).unwrap());
+            assert!(edits.dirty() && edits.can_redo());
+            edits.save(None, "", &[]).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
+        }
+    }
+}
+
+/// Each kept file is counted once, as the store has it, for the bound on what Undo may take.
+#[test]
+fn the_history_knows_what_its_revisions_take() {
+    let root = tempfile::tempdir().unwrap();
+    let edits = with_file_entry(root.path());
+    let directory = edits.document.directory.lock().unwrap();
+    let directory = directory.as_ref().unwrap();
+    let current = directory.snapshot().current.as_ref().unwrap();
+    let sizes = edits.document.revision_bytes.lock().unwrap();
+    assert_eq!(sizes.get(&current.id), Some(&current.length));
+    assert_eq!(*sizes, directory.revision_bytes());
+}
+
+#[test]
+fn undo_without_its_revision_is_refused_and_keeps_the_timeline() {
+    use crate::history::ledger::Direction;
+    let root = tempfile::tempdir().unwrap();
+    let mut edits = with_file_entry(root.path());
+    // Until a Save, the store keeps the copy of what the file holds, whatever the history names.
+    edits.save(None, "", &[]).unwrap();
+    edits
+        .document
+        .directory
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .retain(&[])
+        .unwrap();
+    let (bytes, generation) = (edits.bytes(), edits.generation());
+    for _ in 0..2 {
+        assert_eq!(
+            edits.step(Direction::Undo, false).unwrap_err().code,
+            "history-revision"
+        );
+    }
+    assert!(edits.can_undo() && !edits.can_redo());
+    assert_eq!((edits.bytes(), edits.generation()), (bytes, generation));
+}
+
+/// A crash leaves changed bookmarks, and the next start cannot read the catalog: they stay stored, are not
+/// shown or written, and come back once a start can read it.
+#[test]
+fn recovered_metadata_waits_until_the_catalog_can_be_read() {
+    use crate::history::metadata::{Metadata, Opening, normalize};
+    let root = store::testing::scratch("metadata-waits");
+    let source = root.join("open.pdf");
+    std::fs::write(&source, b"%PDF-1.7\nthe opened version\n").unwrap();
+    let store = Store::open(&root.join("store")).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let pages = |index: u32| (index < 4).then(page);
+    let read = Metadata {
+        labels: Some(normalize(&[], 4)),
+        bookmarks: Some(Vec::new()),
+        opening: Some(Opening(None)),
+    };
+    let persist = |edits: &PilotEdit| {
+        let permit = Arc::new(());
+        edits
+            .clone()
+            .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+            .unwrap();
+    };
+
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    edits.import_metadata(read.clone());
+    let changed = Metadata {
+        bookmarks: Some(cr2_tree(1)),
+        opening: Some(Opening(Some(2))),
+        ..read.clone()
+    };
+    assert!(edits.set_metadata(changed.clone()).unwrap());
+    persist(&edits);
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+
+    let recover = |read: Metadata| {
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (mut edits, _) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", pages).unwrap();
+        edits.import(vec![], &revision).unwrap();
+        edits.import_metadata(read);
+        edits
+    };
+    for _ in 0..2 {
+        let mut edits = recover(Metadata::default());
+        assert!(edits.dirty() && edits.metadata_waits());
+        assert_eq!(edits.metadata(), &Metadata::default());
+        let turn = PageOp::Rotate {
+            pages: vec![0],
+            angle: 90,
+        };
+        let four: Arc<[PageBox]> = vec![page(); 4].into();
+        assert!(edits.begin_pages(turn, &revision, four.clone()).is_err());
+        // The Save has nothing it could write.
+        edits.save(None, &revision, &four).unwrap();
+        assert!(edits.dirty() && edits.only_metadata_waits());
+        persist(&edits);
+    }
+    let edits = recover(read);
+    assert!(edits.dirty() && !edits.metadata_waits());
+    assert_eq!(edits.metadata().opening, changed.opening);
+    let shown = edits.metadata().bookmarks.as_ref().unwrap();
+    assert_eq!(shown[0]["title"], "Level 0");
+    drop(edits);
+    std::fs::remove_dir_all(root).unwrap();
 }

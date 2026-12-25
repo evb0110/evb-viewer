@@ -1,5 +1,5 @@
-// EVB Viewer backport of the bounded AppKit menu action tables (upstream #760, #761),
-// and the EVB Viewer `applicationShouldTerminate:` patch (see `Termination`).
+// EVB Viewer patches: menu items that own their action (see `MenuCommand`), and the
+// `applicationShouldTerminate:` patch (see `Termination`).
 use crate::{
     AppleActivity, AppleDispatcher, BoolExt, MacDisplay, MacKeyboardLayout, MacKeyboardMapper,
     MacWindow, events::key_to_menu_equivalent, main_thread_marker, ns_string,
@@ -27,7 +27,8 @@ use gpui_platform_apple::{
 use gpui_util::{ResultExt, new_std_command};
 use itertools::Itertools;
 use objc2::{
-    Encode, MainThreadMarker, MainThreadOnly, class, msg_send,
+    AnyThread, DefinedClass, Encode, MainThreadMarker, MainThreadOnly, class, define_class,
+    msg_send,
     rc::{Retained, autoreleasepool},
     runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Ivar, Sel},
     sel,
@@ -41,7 +42,7 @@ use objc2_app_kit::{
     NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
-    NSActivityOptions, NSArray, NSBundle, NSError, NSInteger, NSProcessInfo, NSString, NSUInteger,
+    NSActivityOptions, NSArray, NSBundle, NSError, NSObject, NSProcessInfo, NSString, NSUInteger,
     NSURL, NSUTF8StringEncoding,
 };
 use objc2_uniform_type_identifiers::UTType;
@@ -173,64 +174,40 @@ unsafe fn build_classes() {
 
 pub struct MacPlatform(Mutex<MacPlatformState>, MainThreadMarker);
 
-/// Per-surface action table for AppKit menu items.
+/// The action of one menu item, owned by the item as its represented object.
 ///
-/// AppKit identifies a fired or validated `NSMenuItem` only by its integer tag.
-/// Keeping one append-only `Vec` retains every boxed `Action` from replaced
-/// menus for the lifetime of the process, which grows without bound for apps
-/// that rebuild menus as UI state changes.
-///
-/// The main menu bar and the Dock menu keep separate tables so rebuilding one
-/// surface drops only its replaced actions and never re-points live items on
-/// the other surface at unrelated indices.
-#[derive(Default)]
-struct MenuActions {
-    main: Vec<(Box<dyn Action>, bool)>,
-    dock: Vec<(Box<dyn Action>, bool)>,
+/// The app may rebuild a menu while the user has the old one open. The open items keep
+/// their own actions, and a released menu releases its actions with it.
+pub struct MenuCommandIvars {
+    action: Box<dyn Action>,
+    disabled: bool,
 }
 
-#[derive(Copy, Clone)]
-enum MenuSurface {
-    Main,
-    Dock,
-}
+define_class!(
+    // SAFETY: `NSObject` has no subclassing requirements and `MenuCommand` does not
+    // implement `Drop`.
+    #[unsafe(super(NSObject))]
+    #[ivars = MenuCommandIvars]
+    pub struct MenuCommand;
+);
 
-// Keep both ranges away from the default zero tag and AppKit's own window menu entries.
-const MAIN_TAG_BASE: NSInteger = 1 << 32;
-const DOCK_TAG_BASE: NSInteger = 2 << 32;
-
-impl MenuActions {
-    fn table(&mut self, surface: MenuSurface) -> &mut Vec<(Box<dyn Action>, bool)> {
-        match surface {
-            MenuSurface::Main => &mut self.main,
-            MenuSurface::Dock => &mut self.dock,
+impl MenuCommand {
+    pub fn attach(item: &NSMenuItem, action: Box<dyn Action>, disabled: bool) {
+        let this = Self::alloc().set_ivars(MenuCommandIvars { action, disabled });
+        // SAFETY: `init` is `NSObject`'s initializer, and `of` checks the object's class.
+        unsafe {
+            let this: Retained<Self> = msg_send![super(this), init];
+            item.setRepresentedObject(Some(&this));
         }
     }
 
-    fn replace(&mut self, surface: MenuSurface) {
-        self.table(surface).clear();
+    /// `None` for items GPUI did not create, such as AppKit's own window menu entries.
+    pub fn of(item: &NSMenuItem) -> Option<Retained<Self>> {
+        item.representedObject()?.downcast().ok()
     }
 
-    fn push(&mut self, surface: MenuSurface, action: Box<dyn Action>, disabled: bool) -> NSInteger {
-        let table = self.table(surface);
-        let index = table.len() as NSInteger;
-        table.push((action, disabled));
-        match surface {
-            MenuSurface::Main => MAIN_TAG_BASE + index,
-            MenuSurface::Dock => DOCK_TAG_BASE + index,
-        }
-    }
-
-    fn get(&self, tag: NSInteger) -> Option<&(Box<dyn Action>, bool)> {
-        if tag < MAIN_TAG_BASE {
-            return None;
-        }
-        let (table, index) = if tag >= DOCK_TAG_BASE {
-            (&self.dock, tag - DOCK_TAG_BASE)
-        } else {
-            (&self.main, tag - MAIN_TAG_BASE)
-        };
-        table.get(index as usize)
+    pub fn action(&self) -> &dyn Action {
+        self.ivars().action.as_ref()
     }
 }
 
@@ -256,7 +233,6 @@ pub(crate) struct MacPlatformState {
     menu_command: Option<Box<dyn FnMut(&dyn Action)>>,
     validate_menu_command: Option<Box<dyn FnMut(&dyn Action) -> bool>>,
     will_open_menu: Option<Box<dyn FnMut()>>,
-    menu_actions: MenuActions,
     open_urls: Option<Box<dyn FnMut(Vec<String>)>>,
     finish_launching: Option<Box<dyn FnOnce()>>,
     dock_menu: Option<Retained<NSMenu>>,
@@ -319,7 +295,6 @@ impl MacPlatform {
             menu_command: None,
             validate_menu_command: None,
             will_open_menu: None,
-            menu_actions: Default::default(),
             open_urls: None,
             finish_launching: None,
             dock_menu: None,
@@ -342,7 +317,6 @@ impl MacPlatform {
         &self,
         menus: &Vec<Menu>,
         delegate: *mut AnyObject,
-        actions: &mut MenuActions,
         keymap: &Keymap,
     ) -> Retained<NSMenu> {
         unsafe {
@@ -356,24 +330,13 @@ impl MacPlatform {
                 let _: () = msg_send![&menu, setDelegate: delegate];
 
                 for item_config in &menu_config.items {
-                    menu.addItem(&self.create_menu_item(
-                        item_config,
-                        delegate,
-                        actions,
-                        MenuSurface::Main,
-                        keymap,
-                    ));
+                    menu.addItem(&self.create_menu_item(item_config, delegate, keymap));
                 }
 
                 let menu_item = NSMenuItem::new(self.1);
                 menu_item.setTitle(&menu_title);
                 menu_item.setSubmenu(Some(&menu));
                 application_menu.addItem(&menu_item);
-
-                if menu_config.name == "Window" {
-                    let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
-                    let _: () = msg_send![app, setWindowsMenu: &*menu];
-                }
             }
 
             application_menu
@@ -384,20 +347,13 @@ impl MacPlatform {
         &self,
         menu_items: Vec<MenuItem>,
         delegate: *mut AnyObject,
-        actions: &mut MenuActions,
         keymap: &Keymap,
     ) -> Retained<NSMenu> {
         unsafe {
             let dock_menu = NSMenu::new(self.1);
             let _: () = msg_send![&dock_menu, setDelegate: delegate];
             for item_config in menu_items {
-                dock_menu.addItem(&self.create_menu_item(
-                    &item_config,
-                    delegate,
-                    actions,
-                    MenuSurface::Dock,
-                    keymap,
-                ));
+                dock_menu.addItem(&self.create_menu_item(&item_config, delegate, keymap));
             }
 
             dock_menu
@@ -408,8 +364,6 @@ impl MacPlatform {
         &self,
         item: &MenuItem,
         delegate: *mut AnyObject,
-        actions: &mut MenuActions,
-        surface: MenuSurface,
         keymap: &Keymap,
     ) -> Retained<NSMenuItem> {
         static DEFAULT_CONTEXT: OnceLock<Vec<KeyContext>> = OnceLock::new();
@@ -518,8 +472,7 @@ impl MacPlatform {
                     }
                     item.setEnabled(!disabled);
 
-                    let tag = actions.push(surface, action.boxed_clone(), *disabled);
-                    item.setTag(tag);
+                    MenuCommand::attach(&item, action.boxed_clone(), *disabled);
                     item
                 }
                 MenuItem::Submenu(Menu {
@@ -531,9 +484,7 @@ impl MacPlatform {
                     let submenu = NSMenu::new(self.1);
                     let _: () = msg_send![&submenu, setDelegate: delegate];
                     for item in items {
-                        submenu.addItem(
-                            &self.create_menu_item(item, delegate, actions, surface, keymap),
-                        );
+                        submenu.addItem(&self.create_menu_item(item, delegate, keymap));
                     }
                     item.setSubmenu(Some(&submenu));
                     item.setEnabled(!disabled);
@@ -986,15 +937,12 @@ impl Platform for MacPlatform {
                     let types: Vec<_> = types
                         .extensions
                         .iter()
-                        .filter_map(|e| {
-                            UTType::typeWithFilenameExtension(&NSString::from_str(e))
-                        })
+                        .filter_map(|e| UTType::typeWithFilenameExtension(&NSString::from_str(e)))
                         .collect();
                     panel.setAllowedContentTypes(&NSArray::from_retained_slice(&types));
                 }
 
                 panel.setCanCreateDirectories(true);
-                panel.setResolvesAliases(false);
 
                 let done_tx = Cell::new(Some(done_tx));
                 let handler = RcBlock::new({
@@ -1269,12 +1217,8 @@ impl Platform for MacPlatform {
     fn set_menus(&self, menus: Vec<Menu>, keymap: &Keymap) {
         unsafe {
             let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
-            let mut state = self.0.lock();
-            let actions = &mut state.menu_actions;
-            actions.replace(MenuSurface::Main);
             let delegate: *mut AnyObject = msg_send![app, delegate];
-            let menu = self.create_menu_bar(&menus, delegate, actions, keymap);
-            drop(state);
+            let menu = self.create_menu_bar(&menus, delegate, keymap);
             let _: () = msg_send![app, setMainMenu: &*menu];
         }
         self.0.lock().menus = Some(menus.into_iter().map(|menu| menu.owned()).collect());
@@ -1287,11 +1231,9 @@ impl Platform for MacPlatform {
     fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap) {
         unsafe {
             let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
-            let mut state = self.0.lock();
-            let actions = &mut state.menu_actions;
-            actions.replace(MenuSurface::Dock);
             let delegate: *mut AnyObject = msg_send![app, delegate];
-            state.dock_menu = Some(self.create_dock_menu(menu, delegate, actions, keymap));
+            let menu = self.create_dock_menu(menu, delegate, keymap);
+            self.0.lock().dock_menu = Some(menu);
         }
     }
 
@@ -1620,6 +1562,20 @@ pub fn arrange_windows_in_front() {
     }
 }
 
+/// EVB Viewer patch: names the menu that AppKit fills with the open windows. GPUI knows it
+/// only by the English title "Window". Call it after each `set_menus`.
+pub fn set_windows_menu(title: &str) {
+    let Some(marker) = main_thread_marker() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(marker);
+    let menu = app
+        .mainMenu()
+        .and_then(|menu| menu.itemWithTitle(&NSString::from_str(title)))
+        .and_then(|item| item.submenu());
+    app.setWindowsMenu(menu.as_deref());
+}
+
 extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> NSUInteger {
     let request = TERMINATION_REQUEST.with_borrow_mut(Option::take);
     let reply = TERMINATION.with_borrow_mut(|state| state.should_terminate(request.is_some()));
@@ -1761,29 +1717,16 @@ extern "C-unwind" fn open_urls(this: &AnyObject, _: Sel, _: *mut AnyObject, urls
 }
 
 extern "C-unwind" fn handle_menu_item(this: &AnyObject, _: Sel, item: *mut AnyObject) {
-    unsafe {
-        let platform = get_mac_platform(this);
-        let mut lock = platform.0.lock();
-        if let Some(mut callback) = lock.menu_command.take() {
-            let tag: NSInteger = if item.is_null() {
-                0
-            } else {
-                msg_send![item, tag]
-            };
-            // Menu items GPUI didn't create, such as ones an application adds to
-            // the menu bar through AppKit, can reach this method with a tag that
-            // has no action. Release the lock on that path too, before taking it
-            // again below.
-            let action = lock
-                .menu_actions
-                .get(tag)
-                .map(|(action, _)| action.boxed_clone());
-            drop(lock);
-            if let Some(action) = action {
-                callback(&*action);
-            }
-            platform.0.lock().menu_command.get_or_insert(callback);
-        }
+    // SAFETY: The sender of this action is a live menu item, and the delegate owns the
+    // platform ivar.
+    let (item, platform) = unsafe { (item.cast::<NSMenuItem>().as_ref(), get_mac_platform(this)) };
+    let Some(command) = item.and_then(MenuCommand::of) else {
+        return;
+    };
+    let callback = platform.0.lock().menu_command.take();
+    if let Some(mut callback) = callback {
+        callback(command.action());
+        platform.0.lock().menu_command.get_or_insert(callback);
     }
 }
 
@@ -1794,19 +1737,14 @@ extern "C-unwind" fn validate_menu_item(this: &AnyObject, _: Sel, item: *mut NSM
     };
     // SAFETY: The delegate owns the platform ivar for its lifetime.
     let platform = unsafe { get_mac_platform(this) };
-    let tag = item.tag();
-    let (mut validate, action, disabled) = {
-        let mut lock = platform.0.lock();
-        let Some((action, disabled)) = lock.menu_actions.get(tag) else {
-            return Bool::NO;
-        };
-        let (action, disabled) = (action.boxed_clone(), *disabled);
-        let Some(validate) = lock.validate_menu_command.take() else {
-            return Bool::NO;
-        };
-        (validate, action, disabled)
+    let Some(command) = MenuCommand::of(item) else {
+        return Bool::NO;
     };
-    let enabled = !disabled && validate(action.as_ref());
+    let validate = platform.0.lock().validate_menu_command.take();
+    let Some(mut validate) = validate else {
+        return Bool::NO;
+    };
+    let enabled = !command.ivars().disabled && validate(command.action());
     platform
         .0
         .lock()
@@ -1922,76 +1860,6 @@ mod save_panel_tests {
         for name in ["scan", ".hidden", ""] {
             assert!(suggested_content_type(name).is_none(), "{name}");
         }
-    }
-}
-
-#[cfg(test)]
-mod menu_action_tests {
-    use super::{DOCK_TAG_BASE, MenuActions, MenuSurface};
-    use gpui::{Action, actions};
-    use objc2_foundation::NSInteger;
-
-    actions!(test_only, [First, Second, Third]);
-
-    fn push_many(actions: &mut MenuActions, surface: MenuSurface, count: usize) -> Vec<NSInteger> {
-        (0..count)
-            .map(|_| actions.push(surface, First.boxed_clone(), false))
-            .collect()
-    }
-
-    #[test]
-    fn rebuilding_a_menu_does_not_retain_previous_actions() {
-        let mut actions = MenuActions::default();
-        for _ in 0..50 {
-            actions.replace(MenuSurface::Main);
-            push_many(&mut actions, MenuSurface::Main, 131);
-        }
-        assert_eq!(actions.main.len(), 131);
-    }
-
-    #[test]
-    fn rebuilding_main_menu_preserves_dock_menu_actions() {
-        let mut actions = MenuActions::default();
-        push_many(&mut actions, MenuSurface::Main, 8);
-        let dock_tag = actions.push(MenuSurface::Dock, Second.boxed_clone(), true);
-
-        actions.replace(MenuSurface::Main);
-        actions.push(MenuSurface::Main, Third.boxed_clone(), false);
-
-        let (resolved, disabled) = actions.get(dock_tag).expect("dock action should remain");
-        assert!(resolved.partial_eq(&Second));
-        assert!(*disabled);
-    }
-
-    #[test]
-    fn tags_encode_their_surface() {
-        let mut actions = MenuActions::default();
-        let main_tag = actions.push(MenuSurface::Main, First.boxed_clone(), false);
-        let dock_tag = actions.push(MenuSurface::Dock, Second.boxed_clone(), true);
-
-        assert!(main_tag < DOCK_TAG_BASE);
-        assert!(dock_tag >= DOCK_TAG_BASE);
-        assert!(
-            actions
-                .get(main_tag)
-                .is_some_and(|(action, disabled)| action.partial_eq(&First) && !disabled)
-        );
-        assert!(
-            actions
-                .get(dock_tag)
-                .is_some_and(|(action, disabled)| action.partial_eq(&Second) && *disabled)
-        );
-    }
-
-    #[test]
-    fn unknown_and_negative_tags_resolve_to_none() {
-        let mut actions = MenuActions::default();
-        actions.push(MenuSurface::Main, First.boxed_clone(), false);
-
-        assert!(actions.get(0).is_none());
-        assert!(actions.get(9).is_none());
-        assert!(actions.get(DOCK_TAG_BASE).is_none());
-        assert!(actions.get(-1).is_none());
     }
 }
 

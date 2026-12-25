@@ -9,26 +9,11 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-    afterAll,
-    afterEach,
-    describe,
-    expect,
-    it,
-} from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { hasNativeErrorCode } from '@contracts/nativeErrors';
 import { requirePageIndex } from '@contracts/pageNumbers';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
-import {
-    validatePdfFile,
-    validatePdfFileForOpening,
-    validatePdfFileForSave,
-} from '@electron/features/documents/main/pdfConformance';
-import { analyzePdfConformancePath } from '@electron/features/documents/main/pdfConformancePathAnalysis';
-import { optimizePdfForSave } from '@electron/features/documents/main/pdfSaveAsOptimization';
-import { verifyPdfStructureStrict } from '@electron/features/page-ops/main/pdfStructure';
-import { rewritePdf } from '@electron/pdf/pdfAppendBase';
-import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
+import { runEngine } from '@scripts/lib/runEngine';
+import { getPdfPageCount, verifyPdfStructureStrict } from '@tests/helpers/enginePdf';
 
 const SINGLE_STREAM_OVER_2GIB_BYTES = 2_254_857_830; // ~2.1 GiB (> 2^31 - 1)
 
@@ -168,10 +153,6 @@ describe('desktop evb-engine large sparse PDF integration', () => {
         }
     });
 
-    afterAll(async () => {
-        await shutdownDesktopEngine();
-    });
-
     it('passes open, annotate, save (with all verification and inspect gates), and reopen on a 2.1 GiB single-stream PDF while failing closed on optimize/repair without truncation', async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-engine-2gib-stream-'));
         const pdfPath = join(tempRoot, 'single-stream-2.1gib.pdf');
@@ -179,8 +160,7 @@ describe('desktop evb-engine large sparse PDF integration', () => {
         expect(originalBytes).toBeGreaterThan(2_147_483_647);
 
         // 1. Open gate: range-backed validation and page count succeed cleanly.
-        const openValidation = await validatePdfFileForOpening(pdfPath);
-        expect(openValidation.isValid).toBe(true);
+        await verifyPdfStructureStrict(pdfPath);
         expect(await getPdfPageCount(pdfPath)).toBe(1);
 
         // 2. Annotate & Save: append a FreeText annotation via evb-engine.
@@ -202,7 +182,7 @@ describe('desktop evb-engine large sparse PDF integration', () => {
             }],
         };
 
-        const saved = await runDesktopEngine(
+        const saved = await runEngine(
             {
                 kind: 'pdf-operation',
                 options: {
@@ -225,16 +205,13 @@ describe('desktop evb-engine large sparse PDF integration', () => {
         // 3. ALL save verification and object-inspection gates pass via range-backed
         //    validation, and reopen parse reads back the persisted annotation with zero truncation.
         const parsedSidecarPath = join(tempRoot, 'parsed-annotations.ndjson');
-        const [saveValidation, fullValidation, inspectValidation, , inspectEngine] = await Promise.all([
-            validatePdfFileForSave(pdfPath),
-            validatePdfFile(pdfPath),
-            validatePdfFile(pdfPath, {}, ['1 0 R']),
+        const [, inspectEngine] = await Promise.all([
             verifyPdfStructureStrict(pdfPath),
-            runDesktopEngine(
+            runEngine(
                 { kind: 'pdf-structure', options: { kind: 'inspect', objects: ['1 0 R'] } },
                 [pdfPath],
             ),
-            runDesktopEngine(
+            runEngine(
                 {
                     kind: 'pdf-operation',
                     options: {
@@ -246,18 +223,15 @@ describe('desktop evb-engine large sparse PDF integration', () => {
                 { outputPath: parsedSidecarPath },
             ),
         ]);
-        expect(saveValidation.isValid).toBe(true);
-        expect(fullValidation.isValid).toBe(true);
-        expect(inspectValidation.isValid).toBe(true);
         expect(inspectEngine.report).toEqual({ pageCount: 1, warnings: [] });
 
         const parsedText = await readFile(parsedSidecarPath, 'utf8');
         expect(parsedText).toContain(expectedAnnotationText);
         expect((await stat(pdfPath)).size).toBe(savedStat.size);
 
-        // 4. Independent fail-closed repair, direct rewrite, lossless optimize, and
-        //    corrupt-xref conformance checks fail closed with too-large and leave no truncation.
+        // 4. Rewrite, lossless rewrite and the repair of a corrupt xref fail closed with too-large and leave no truncation.
         const repairOutputPath = join(tempRoot, 'repaired-should-not-exist.pdf');
+        const optimizedOutputPath = join(tempRoot, 'optimized-should-not-exist.pdf');
         const directRewriteOutputPath = join(tempRoot, 'direct-rewrite-should-not-exist.pdf');
         const corrupt2GibPath = join(tempRoot, 'corrupt-2.1gib.pdf');
         const captureError = async (operation: () => Promise<unknown>): Promise<unknown> => {
@@ -268,44 +242,44 @@ describe('desktop evb-engine large sparse PDF integration', () => {
                 return error;
             }
         };
-        const [repairError, directRewriteError, optimizeError, conformanceError] = await Promise.all([
-            captureError(() => rewritePdf(pdfPath, repairOutputPath)),
+        const [rewriteError, optimizeError, conformanceError] = await Promise.all([
             captureError(() =>
-                runDesktopEngine(
+                runEngine(
                     { kind: 'pdf-structure', options: { kind: 'rewrite' } },
                     [pdfPath],
                     { outputPath: directRewriteOutputPath },
                 ),
             ),
             captureError(() =>
-                optimizePdfForSave(pdfPath, {
-                    force: true,
-                    skipSemanticPreflight: true,
-                }),
+                runEngine(
+                    { kind: 'pdf-structure', options: { kind: 'lossless-rewrite' } },
+                    [pdfPath],
+                    { outputPath: optimizedOutputPath },
+                ),
             ),
             captureError(async () => {
                 await createSparseSingleStreamOver2GibPdf(corrupt2GibPath, SINGLE_STREAM_OVER_2GIB_BYTES, {
                     corruptXref: true,
                 });
-                await analyzePdfConformancePath(corrupt2GibPath, {
-                    markerEvidence: 'structural-only',
-                });
+                await runEngine(
+                    { kind: 'pdf-structure', options: { kind: 'conformance-repair' } },
+                    [corrupt2GibPath],
+                    { outputPath: repairOutputPath },
+                );
             }),
         ]);
 
-        expect(hasNativeErrorCode(repairError)).toBe(true);
-        expect(repairError).toMatchObject({ code: 'too-large' });
-        await expect(access(repairOutputPath)).rejects.toMatchObject({ code: 'ENOENT' });
-
-        expect(hasNativeErrorCode(directRewriteError)).toBe(true);
-        expect(directRewriteError).toMatchObject({ code: 'too-large' });
+        expect(hasNativeErrorCode(rewriteError)).toBe(true);
+        expect(rewriteError).toMatchObject({ code: 'too-large' });
         await expect(access(directRewriteOutputPath)).rejects.toMatchObject({ code: 'ENOENT' });
 
         expect(hasNativeErrorCode(optimizeError)).toBe(true);
         expect(optimizeError).toMatchObject({ code: 'too-large' });
+        await expect(access(optimizedOutputPath)).rejects.toMatchObject({ code: 'ENOENT' });
         expect((await stat(pdfPath)).size).toBe(savedStat.size);
 
-        expect(conformanceError).toMatchObject({ code: 'structural-output-too-large' });
+        expect(conformanceError).toMatchObject({ code: 'too-large' });
+        await expect(access(repairOutputPath)).rejects.toMatchObject({ code: 'ENOENT' });
 
         // Confirm no orphan staging temp files remain in tempRoot.
         const leftovers = (await readdir(tempRoot)).filter((name) => name.startsWith('engine-') || name.includes('.evb-'));
@@ -319,7 +293,7 @@ describe('desktop evb-engine large sparse PDF integration', () => {
         const length = await createMultiStreamSparsePdf(inputPath, boundary + 64 * 1024);
         expect(length).toBeGreaterThan(boundary);
 
-        const admission = await runDesktopEngine(
+        const admission = await runEngine(
             { kind: 'pdf-operation', options: { operation: 'appendAdmission', afterPage: 1 } },
             [inputPath],
         );
@@ -329,7 +303,7 @@ describe('desktop evb-engine large sparse PDF integration', () => {
         });
 
         const title = `Bookmark beyond ${gib} GiB`;
-        const reply = await runDesktopEngine(
+        const reply = await runEngine(
             {
                 kind: 'pdf-operation',
                 options: {
@@ -377,7 +351,7 @@ describe('desktop evb-engine large sparse PDF integration', () => {
             await file.close();
         }
 
-        const catalog = await runDesktopEngine(
+        const catalog = await runEngine(
             { kind: 'pdf-operation', options: { operation: 'readCatalog' } },
             [inputPath],
         );
@@ -385,7 +359,7 @@ describe('desktop evb-engine large sparse PDF integration', () => {
             bookmarks: [expect.objectContaining({ title })],
         });
 
-        const structure = await runDesktopEngine(
+        const structure = await runEngine(
             { kind: 'pdf-structure', options: { kind: 'check' } },
             [inputPath],
         );

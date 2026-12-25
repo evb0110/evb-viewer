@@ -25,11 +25,7 @@ import {
     clearScanCleanupLegacyStorage,
     exportScanCleanupLegacyStorage,
     hasScanCleanupLegacyDocumentEntry,
-    loadScanCleanupDocumentMargins,
-    loadScanCleanupDocumentLayoutMode,
-    loadScanCleanupDocumentPageOverrideDefaults,
-    loadScanCleanupDocumentOutputMode,
-    loadScanCleanupDocumentOverrides,
+    loadScanCleanupDocumentEntry,
     loadScanCleanupPreferences,
     saveScanCleanupDocumentPreferences,
     saveScanCleanupPreferencesPatch,
@@ -708,13 +704,16 @@ export function loadScanCleanupDocumentSettings(
     legacyDocumentKey: string | null | undefined,
 ): IScanCleanupDocumentSettingsSnapshot | Promise<IScanCleanupDocumentSettingsSnapshot> {
     if (!desktopStore) {
-        return adoptScanCleanupDocumentKey(sourceSha256, legacyDocumentKey).then((browserDocumentKey) => ({
-            overrides: loadScanCleanupDocumentOverrides(browserDocumentKey),
-            pageOverrideDefaults: loadScanCleanupDocumentPageOverrideDefaults(browserDocumentKey),
-            marginsMm: loadScanCleanupDocumentMargins(browserDocumentKey),
-            layoutMode: loadScanCleanupDocumentLayoutMode(browserDocumentKey),
-            outputMode: loadScanCleanupDocumentOutputMode(browserDocumentKey),
-        }));
+        return adoptScanCleanupDocumentKey(sourceSha256, legacyDocumentKey).then((browserDocumentKey) => {
+            const entry = loadScanCleanupDocumentEntry(browserDocumentKey);
+            return {
+                overrides: entry?.overrides ?? {},
+                pageOverrideDefaults: entry?.pageOverrideDefaults ?? null,
+                marginsMm: entry?.marginsMm ?? null,
+                layoutMode: entry?.layoutMode ?? 'auto',
+                outputMode: entry?.outputMode ?? 'auto',
+            };
+        });
     }
     promoteUnresolvedDocumentUpdate(sourceSha256, legacyDocumentKey);
     return whenScanCleanupPreferencesReady().then(async () => {

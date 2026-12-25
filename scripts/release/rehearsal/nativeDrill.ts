@@ -168,13 +168,14 @@ async function rehearse(directory: string, commit: string, signing: NodeJS.Proce
 }
 
 async function main() {
-    const identity = process.env.EVB_RELEASE_DESKTOP === 'native' ? 'nightly' : 'rehearsal';
+    const release = process.env.EVB_RELEASE_CHANNEL === 'stable' ? 'stable' : 'nightly';
+    const identity = process.env.EVB_RELEASE_DESKTOP === 'native' ? release : 'rehearsal';
     const commit = validateCheckout(identity);
     const signing = takeSigningEnvironment();
     const temp = v.parse(v.pipe(v.string(), v.nonEmpty()), process.env.RUNNER_TEMP);
     const directory = await mkdtemp(join(temp, 'evb-native-'));
     try {
-        if (identity === 'nightly') {
+        if (identity !== 'rehearsal') {
             const version = v.parse(v.string(), process.env.EVB_RELEASE_VERSION);
             await buildLeg({ identity, version, commit }, join(directory, version), 'native-nightly-assets', signing, {});
         } else {

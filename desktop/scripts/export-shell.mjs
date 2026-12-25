@@ -143,8 +143,12 @@ for (const { code, name } of LOCALE_DEFINITIONS) {
         throw new Error(`Missing Next About description for ${code}`);
     }
     values['settings.aboutDescription'] = aboutDescription;
+    // The messages name Next. The other editions carry the plain name.
+    const text = ['stable', 'store'].includes(process.env.EVB_APP_DISTRIBUTION)
+        ? JSON.stringify(values).replaceAll('EVB Viewer Next', 'EVB Viewer')
+        : JSON.stringify(values);
     // One zlib stream per locale. Loading the active language does not expand the others.
-    writeFileSync(join(output, `${code}.json.gz`), gzipSync(JSON.stringify(values), { level: 9 }));
+    writeFileSync(join(output, `${code}.json.gz`), gzipSync(text, { level: 9 }));
     names.push(`(${JSON.stringify(code)}, ${JSON.stringify(name)})`);
     chunks.push(`include_bytes!("${code}.json.gz")`);
     numberFormats.push(localNumberFormat(code));

@@ -9,6 +9,11 @@ use serde_json::{Map, Value};
 /// copy or a damaged PDF's repaired one. The predecessor keeps unknown keys.
 const PREPARED_OPEN: &str = "evbPreparedOpen";
 const DECRYPTED_OPEN: &str = "evbDecryptedOpen";
+/// The working copy may lack pages of the damaged destination.
+const PAGES_MISSING: &str = "evbPagesMissing";
+/// The repair found every page of the damaged destination, or the destination is this app's own file since.
+/// Drafts of versions that did not check have neither key.
+const PAGES_COMPLETE: &str = "evbPagesComplete";
 const OPENED_CONTENT: &str = "evbOpenedContent";
 const OPENED_PAGES: &str = "evbOpenedPages";
 
@@ -16,6 +21,8 @@ const OPENED_PAGES: &str = "evbOpenedPages";
 pub enum PreparedOpen {
     Decrypted,
     Repaired,
+    /// Repaired from a file that is cut off or names pages it does not have.
+    Incomplete,
 }
 
 pub const DOCUMENTS_DIR: &str = "documents";
@@ -164,6 +171,19 @@ pub struct PendingPublish {
     pub extra: Map<String, Value>,
 }
 
+/// The reader was told that this Save failed. Earlier builds keep the key and read the record as before.
+const REPORTED_FAILED: &str = "evbReportedFailed";
+
+impl PendingPublish {
+    pub fn mark_reported_failed(&mut self) {
+        self.extra.insert(REPORTED_FAILED.into(), true.into());
+    }
+
+    pub fn is_reported_failed(&self) -> bool {
+        self.extra.get(REPORTED_FAILED) == Some(&Value::Bool(true))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
     pub ext: String,
@@ -229,6 +249,12 @@ impl Manifest {
         }
     }
 
+    /// The baseline is no longer the opened version.
+    pub(super) fn forget_opened(&mut self) {
+        self.extra.remove(OPENED_CONTENT);
+        self.extra.remove(OPENED_PAGES);
+    }
+
     pub fn opened_content(&self) -> Option<&str> {
         self.extra.get(OPENED_CONTENT)?.as_str()
     }
@@ -240,9 +266,29 @@ impl Manifest {
     /// Record why the working copy was made before its first revision can be recovered.
     pub(super) fn mark_prepared_open(&mut self, kind: PreparedOpen) {
         self.extra.insert(PREPARED_OPEN.into(), Value::Bool(true));
-        if matches!(kind, PreparedOpen::Decrypted) {
-            self.extra.insert(DECRYPTED_OPEN.into(), Value::Bool(true));
+        match kind {
+            PreparedOpen::Decrypted => {
+                self.extra.insert(DECRYPTED_OPEN.into(), Value::Bool(true));
+            }
+            PreparedOpen::Incomplete => self.mark_pages_missing(),
+            PreparedOpen::Repaired => self.mark_pages_complete(),
         }
+    }
+
+    fn mark_pages_complete(&mut self) {
+        self.extra.insert(PAGES_COMPLETE.into(), Value::Bool(true));
+    }
+
+    pub(super) fn mark_pages_missing(&mut self) {
+        self.extra.insert(PAGES_MISSING.into(), Value::Bool(true));
+    }
+
+    /// Whether the damaged destination may hold pages the working copy lacks. So may that of a repaired
+    /// copy without a record that it is complete.
+    pub fn pages_missing(&self) -> bool {
+        let is_set = |key| self.extra.get(key) == Some(&Value::Bool(true));
+        is_set(PAGES_MISSING)
+            || (is_set(PREPARED_OPEN) && !is_set(DECRYPTED_OPEN) && !is_set(PAGES_COMPLETE))
     }
 
     /// Only a decrypted copy needs the warning. Consent belongs to the current open session.
@@ -255,6 +301,9 @@ impl Manifest {
         self.destination = Some(destination);
         self.baseline = Some(witness);
         self.extra.remove(DECRYPTED_OPEN);
+        self.extra.remove(PAGES_MISSING);
+        self.mark_pages_complete();
+        self.forget_opened();
     }
 
     /// An open's own decrypted or repaired copy the reader has not edited (M18): only the open made its bytes.

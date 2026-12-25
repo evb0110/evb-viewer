@@ -98,6 +98,7 @@ struct SourcePlan<'a> {
     id_tree_entries: Vec<(Vec<u8>, ObjectId)>,
     role_map: Dictionary,
     class_map: Dictionary,
+    namespaces: Vec<Object>,
     mark_info: Option<Dictionary>,
     had_parent_tree: bool,
     retained_pages: &'a HashMap<ObjectId, ObjectId>,
@@ -1514,6 +1515,17 @@ fn plan_source_structure<'a>(
         .and_then(|(_, o)| o.as_dict().ok())
         .cloned()
         .unwrap_or_default();
+    let namespaces = root_dict
+        .get(b"Namespaces")
+        .ok()
+        .and_then(|v| resolve_chain(src.document, v))
+        .and_then(|(_, o)| o.as_array().ok())
+        .into_iter()
+        .flatten()
+        // A broken entry must not refuse the whole edit.
+        .filter(|v| resolve_chain(src.document, v).is_some_and(|(_, o)| o.as_dict().is_ok()))
+        .cloned()
+        .collect();
     let mark_info = catalog
         .get(b"MarkInfo")
         .ok()
@@ -1533,6 +1545,7 @@ fn plan_source_structure<'a>(
             id_tree_entries,
             role_map,
             class_map,
+            namespaces,
             mark_info,
             had_parent_tree,
             retained_pages: &src.retained_pages,
@@ -2158,6 +2171,15 @@ pub(crate) fn rebuild_structure_tree(
     }
     if !merged_class_map.is_empty() {
         root_dict.set("ClassMap", Object::Dictionary(merged_class_map));
+    }
+    let mut namespaces = Vec::new();
+    for plan in &plans {
+        for namespace in &plan.namespaces {
+            namespaces.push(target.clone_metadata(plan.source_index, namespace.clone())?);
+        }
+    }
+    if !namespaces.is_empty() {
+        root_dict.set("Namespaces", namespaces);
     }
 
     target.set_object(output_root_id, Object::Dictionary(root_dict));

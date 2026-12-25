@@ -6,13 +6,16 @@
 //! it at handoff. Everything it trusts is pinned at build time; unsupported
 //! targets and trust paths are refused.
 //!
-//! Platform handoff lives in [`windows`] (launcher beside NSIS) and `macos`
-//! (signed helper); [`health`] owns the startup and failed-attempt markers.
+//! Platform handoff lives in [`windows`] (launcher beside NSIS), `macos`
+//! (signed helper) and [`linux`] (package installed by a root helper); [`health`] owns the startup and failed-attempt markers.
 
 #[cfg(all(feature = "fixture", not(debug_assertions)))]
 compile_error!("the `fixture` feature trusts a test CA and must never reach an optimized build");
 
+mod durable;
 pub mod health;
+mod identity;
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 mod selector;
@@ -23,7 +26,11 @@ pub mod windows;
 use std::fmt;
 use std::path::Path;
 
-pub use selector::{Candidate, CheckRequest, Selection, StageLock, Updater, VerifiedStage};
+pub use durable::{sync_file, sync_file_with};
+pub use identity::Identity;
+pub use selector::{
+    Candidate, CheckRequest, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
+};
 pub use version::{APP_VERSION, Channel, ReleaseTag};
 
 /// Package verification runs this before signing and again on the installed
@@ -65,6 +72,14 @@ impl Arch {
             Self::Arm64 => "arm64",
         }
     }
+
+    /// Debian's name, in package fields and in the names of debs.
+    fn debian(self) -> &'static str {
+        match self {
+            Self::X64 => "amd64",
+            Self::Arm64 => "arm64",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,39 +106,41 @@ impl Target {
         Some(Self { os, arch })
     }
 
-    /// The separate Next update assets for this target (D29).
+    /// The update assets of `tag` for this target. A dated Nightly belongs to
+    /// Next, which has its own files (D29). A Stable release is EVB Viewer
+    /// itself and uses the files that Electron reads too.
     fn feed(self, tag: &ReleaseTag) -> Result<Feed, Refusal> {
         let version = tag.version();
+        let (feed, product) = match tag.channel() {
+            Channel::Stable => ("latest", "EVB-Viewer"),
+            Channel::Nightly => ("next", "EVB-Viewer-Next"),
+        };
         match (self.os, self.arch) {
-            // Next ships Apple Silicon only.
+            // Both ship Apple Silicon only.
             (Os::MacOs, Arch::Arm64) => Ok(Feed {
-                metadata: "next-mac.yml".to_owned(),
-                artifact: format!("EVB-Viewer-Next-{version}-arm64.zip"),
+                metadata: Some(format!("{feed}-mac.yml")),
+                artifact: format!("{product}-{version}-arm64.zip"),
             }),
             (Os::Windows, arch) => Ok(Feed {
-                metadata: format!("next-win-{}.yml", arch.token()),
-                artifact: format!("EVB-Viewer-Next-{version}-{}-setup.exe", arch.token()),
+                metadata: Some(format!("{feed}-win-{}.yml", arch.token())),
+                artifact: format!("{product}-{version}-{}-setup.exe", arch.token()),
             }),
             (Os::MacOs, Arch::X64) => {
                 Err(Refusal::UnsupportedTarget("macOS x64 has no update feed"))
             }
-            (Os::Linux, _) => Err(Refusal::UnsupportedTarget(
-                "Linux updates through its package manager",
-            )),
+            // GitHub's release record names, sizes and hashes the deb itself.
+            (Os::Linux, arch) => Ok(Feed {
+                metadata: None,
+                artifact: format!("{product}-{version}-{}.deb", arch.debian()),
+            }),
         }
     }
 }
 
 pub(crate) struct Feed {
-    pub metadata: String,
+    /// The electron-builder file beside the artifact. A deb has none.
+    pub metadata: Option<String>,
     pub artifact: String,
-}
-
-/// Direct installs update here; Store installs are serviced by the Store.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Distribution {
-    Direct,
-    Store,
 }
 
 /// Who must have signed the installer. Pinned when the binary is built.
@@ -139,9 +156,10 @@ pub enum PublisherPolicy {
     /// The authorized unenrolled Windows stage (docs/release-channels.md):
     /// GitHub's own asset digest over pinned TLS is the trust path.
     WindowsUnenrolled,
+    /// A deb carries no publisher signature. It takes the same trust path as
+    /// unenrolled Windows, once in the app and again as root.
+    LinuxPackage,
 }
-
-pub(crate) const PRODUCTION_BUNDLE_ID: &str = "com.evb.viewer.next";
 
 impl PublisherPolicy {
     /// Reads `EVB_MACOS_DEVELOPER_TEAM_ID` and `EVB_WINDOWS_UPDATER_PUBLISHER`
@@ -169,7 +187,7 @@ impl PublisherPolicy {
                 {
                     Ok(Self::MacDeveloperId {
                         team_id,
-                        bundle_id: PRODUCTION_BUNDLE_ID,
+                        bundle_id: Identity::THIS_BUILD.bundle_id(),
                     })
                 }
                 Some(_) => Err(Refusal::UnsupportedTrustPath(
@@ -192,9 +210,7 @@ impl PublisherPolicy {
                 }
                 Some(publisher) => Ok(Self::WindowsAuthenticode { publisher }),
             },
-            Os::Linux => Err(Refusal::UnsupportedTarget(
-                "Linux updates through its package manager",
-            )),
+            Os::Linux => Ok(Self::LinuxPackage),
         }
     }
 
@@ -207,6 +223,7 @@ impl PublisherPolicy {
                     Self::WindowsAuthenticode { .. } | Self::WindowsUnenrolled,
                     Os::Windows
                 )
+                | (Self::LinuxPackage, Os::Linux)
         )
     }
 }
@@ -230,7 +247,7 @@ pub enum PublisherEvidence {
     Verified {
         subject: String,
     },
-    /// Unenrolled Windows: bytes matched GitHub's SHA-256 over pinned TLS.
+    /// Unenrolled Windows and Linux: bytes matched GitHub's SHA-256 over pinned TLS.
     UnenrolledIndependentDigest,
 }
 
@@ -280,6 +297,16 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    /// The staged release is no longer the one to install, because another
+    /// took its place, it was withdrawn or it already runs. Nothing failed:
+    /// a new check says what to do next.
+    pub fn replaced(&self) -> bool {
+        matches!(
+            self,
+            Self::Withdrawn { .. } | Self::Superseded { .. } | Self::NotNewer { .. }
+        )
+    }
+
     pub fn disposition(&self) -> Disposition {
         match self {
             Self::UnsupportedTarget(_) | Self::UnsupportedTrustPath(_) => Disposition::Unsupported,
@@ -329,7 +356,7 @@ impl std::error::Error for Refusal {}
 #[cfg(feature = "fixture")]
 pub mod fixture {
     //! Test-only construction against a loopback server and generated CA.
-    use super::{PublisherPolicy, Target};
+    use super::{Channel, PublisherPolicy, Target};
 
     pub struct FixtureConfig {
         /// `https://127.0.0.1:<port>`.
@@ -337,6 +364,8 @@ pub mod fixture {
         pub ca_der: Vec<u8>,
         pub target: Target,
         pub policy: PublisherPolicy,
+        /// The only channel this updater follows.
+        pub channel: Channel,
     }
 }
 
@@ -351,6 +380,10 @@ mod tests {
     const WIN_ARM: Target = Target {
         os: Os::Windows,
         arch: Arch::Arm64,
+    };
+    const LINUX: Target = Target {
+        os: Os::Linux,
+        arch: Arch::X64,
     };
 
     #[test]
@@ -369,7 +402,7 @@ mod tests {
             PublisherPolicy::from_pins(MAC, Some("ABCDE12345"), None),
             Ok(PublisherPolicy::MacDeveloperId {
                 team_id: "ABCDE12345",
-                bundle_id: "com.evb.viewer.next"
+                bundle_id: Identity::THIS_BUILD.bundle_id()
             })
         );
         assert_eq!(
@@ -388,35 +421,59 @@ mod tests {
                 publisher: "Éditions EVB, Inc."
             })
         );
-        assert!(matches!(
-            PublisherPolicy::from_pins(
-                Target {
-                    os: Os::Linux,
-                    arch: Arch::X64
-                },
-                None,
-                None
-            ),
-            Err(Refusal::UnsupportedTarget(_))
-        ));
+        assert_eq!(
+            PublisherPolicy::from_pins(LINUX, None, None),
+            Ok(PublisherPolicy::LinuxPackage)
+        );
     }
 
     #[test]
     fn feed_names_bind_architecture_and_version() {
-        let tag = ReleaseTag::parse_tag("v0.1.630").unwrap();
-        let feed = WIN_ARM.feed(&tag).unwrap();
-        assert_eq!(
-            (feed.metadata.as_str(), feed.artifact.as_str()),
+        let tag = ReleaseTag::parse_tag("v0.1.638").unwrap();
+        let next = ReleaseTag::parse_tag("v0.1.638-nightly.20261225.1").unwrap();
+        let linux_arm = Target {
+            arch: Arch::Arm64,
+            ..LINUX
+        };
+        for (target, tag, metadata, artifact) in [
             (
-                "next-win-arm64.yml",
-                "EVB-Viewer-Next-0.1.630-arm64-setup.exe"
-            )
-        );
-        let feed = MAC.feed(&tag).unwrap();
-        assert_eq!(
-            (feed.metadata.as_str(), feed.artifact.as_str()),
-            ("next-mac.yml", "EVB-Viewer-Next-0.1.630-arm64.zip")
-        );
+                WIN_ARM,
+                &tag,
+                Some("latest-win-arm64.yml"),
+                "EVB-Viewer-0.1.638-arm64-setup.exe",
+            ),
+            (
+                MAC,
+                &tag,
+                Some("latest-mac.yml"),
+                "EVB-Viewer-0.1.638-arm64.zip",
+            ),
+            (LINUX, &tag, None, "EVB-Viewer-0.1.638-amd64.deb"),
+            (
+                WIN_ARM,
+                &next,
+                Some("next-win-arm64.yml"),
+                "EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64-setup.exe",
+            ),
+            (
+                MAC,
+                &next,
+                Some("next-mac.yml"),
+                "EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64.zip",
+            ),
+            (
+                linux_arm,
+                &next,
+                None,
+                "EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64.deb",
+            ),
+        ] {
+            let feed = target.feed(tag).unwrap();
+            assert_eq!(
+                (feed.metadata.as_deref(), feed.artifact.as_str()),
+                (metadata, artifact)
+            );
+        }
         assert!(
             Target {
                 os: Os::MacOs,

@@ -1,7 +1,7 @@
 //! Closing is a decision about a particular set of edits. Keep confirmations
 //! separate from the documents until every affected view agrees to close.
 use crate::pilot_edit::{NoteDraft, NoteDrafts};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
@@ -18,18 +18,42 @@ pub enum Decision {
     Blocked,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum JobKind {
+    Ocr,
+    Cleanup,
+}
+
+/// One run of a document's long job. A later run of the same document is another decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Job {
+    pub document: u64,
+    pub kind: JobKind,
+    pub run: u64,
+}
+
 #[derive(Clone, Default)]
 pub struct Changes {
     /// Shared document key and edit generation, independent of its views.
     pub document: Option<(u64, u64)>,
     /// A composition belongs to one tab, even in a linked document.
     pub note: Option<(String, NoteDraft)>,
+    /// The jobs that closing would stop.
+    pub jobs: Vec<Job>,
+}
+
+impl Changes {
+    /// Nothing is unsaved: the question is about the running jobs alone.
+    pub fn only_jobs(&self) -> bool {
+        !self.jobs.is_empty() && self.document.is_none() && self.note.is_none()
+    }
 }
 
 #[derive(Default)]
 pub struct Confirmations {
     documents: BTreeMap<u64, u64>,
     notes: NoteDrafts,
+    jobs: BTreeSet<Job>,
 }
 
 impl Confirmations {
@@ -40,6 +64,7 @@ impl Confirmations {
         if let Some((tab, note)) = &changes.note {
             self.notes.insert(tab.clone(), note.clone());
         }
+        self.jobs.extend(&changes.jobs);
     }
 
     pub fn covers(&self, changes: &Changes) -> bool {
@@ -50,6 +75,7 @@ impl Confirmations {
                 .note
                 .as_ref()
                 .is_none_or(|(tab, note)| self.notes.get(tab) == Some(note))
+            && changes.jobs.iter().all(|job| self.jobs.contains(job))
     }
 
     pub fn covers_document(&self, key: u64, generation: u64) -> bool {
@@ -61,7 +87,7 @@ impl Confirmations {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.documents.is_empty() && self.notes.is_empty()
+        self.documents.is_empty() && self.notes.is_empty() && self.jobs.is_empty()
     }
 }
 
@@ -88,6 +114,7 @@ mod tests {
                 )
                 .unwrap(),
             )),
+            jobs: Vec::new(),
         };
         assert!(!answers.covers(&changes));
         answers.record(&changes);
@@ -100,5 +127,24 @@ mod tests {
         assert!(!answers.covers(&changes));
         changes.document = Some((9, 3));
         assert!(!answers.covers(&changes));
+    }
+
+    #[test]
+    fn an_answer_about_a_job_holds_for_that_run_only() {
+        let mut answers = Confirmations::default();
+        let run = |run| Changes {
+            jobs: vec![Job {
+                document: 7,
+                kind: JobKind::Ocr,
+                run,
+            }],
+            ..Default::default()
+        };
+        assert!(run(1).only_jobs() && !Changes::default().only_jobs());
+        assert!(!answers.covers(&run(1)));
+        answers.record(&run(1));
+        assert!(!answers.is_empty());
+        assert!(answers.covers(&run(1)));
+        assert!(!answers.covers(&run(2)), "a new run asks again");
     }
 }

@@ -531,7 +531,6 @@ pub(crate) fn strip_previous_ocr_text(
 
 #[path = "ocr_layer_emit.rs"]
 mod emit;
-#[cfg(test)]
 pub(crate) use emit::layer_content;
 pub(crate) use emit::replace_page_ocr_text;
 

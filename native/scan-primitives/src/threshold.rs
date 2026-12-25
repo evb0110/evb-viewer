@@ -64,6 +64,11 @@ pub fn otsu_from_histogram(histogram: &[u64; 256]) -> u8 {
             first_best = threshold as u8;
             last_best = threshold as u8;
         } else if (score - best_score).abs() <= tolerance {
+            if threshold != u16::from(last_best) + 1 {
+                // A separate, equally good plateau: do not average through a
+                // worse threshold. Prefer keeping more dark pixels on ties.
+                first_best = threshold as u8;
+            }
             last_best = threshold as u8;
         }
     }
@@ -1741,6 +1746,16 @@ mod tests {
         let image = GrayImage::from_vec(4, 1, 4, vec![10, 10, 200, 200]).unwrap();
         assert_eq!(otsu_threshold(&image), 105);
         assert_eq!(threshold_global(&image, 10).count_black(), 0);
+    }
+
+    #[test]
+    fn otsu_never_averages_across_an_inferior_gap() {
+        let image = GrayImage::from_vec(6, 1, 6, vec![0, 106, 106, 149, 149, 255]).unwrap();
+        let threshold = otsu_threshold(&image);
+        // Both optimal plateaus are disjoint. Prefer the darker-pixel
+        // preserving (higher threshold) optimum, not the inferior gap.
+        assert_eq!(threshold, 202);
+        assert_eq!(threshold_global(&image, threshold).count_black(), 5);
     }
 
     #[test]

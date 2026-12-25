@@ -61,12 +61,21 @@ pub fn retry_windows<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Res
     }
 }
 
+/// Brings the bytes of an open file or folder to the disk. Use it for every such write: `File::sync_all` alone
+/// fails on some network shares under macOS.
+pub fn sync_file(file: &File) -> io::Result<()> {
+    evb_updater::sync_file_with(file, |file| {
+        super::drill::point("full-sync")?;
+        file.sync_all()
+    })
+}
+
 /// Makes `dir`'s entries durable. Windows cannot open a directory for flushing; NTFS journals entries.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     if cfg!(windows) {
         return Ok(());
     }
-    File::open(dir)?.sync_all()
+    sync_file(&File::open(dir)?)
 }
 
 pub fn sync_parent(path: &Path) {
@@ -108,7 +117,7 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
             .create_new(true)
             .open(&temp)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        sync_file(&file)?;
         drop(file);
         super::drill::point("manifest-temp-written")?;
         retry_windows(|| fs::rename(&temp, target))
@@ -218,32 +227,39 @@ pub fn same_file(left: &Path, right: &Path) -> bool {
     }
 }
 
-/// `isNoHardLinkError`: what `link` reports on a volume without hard links (FAT32, exFAT, some shares) or
-/// across volumes: EXDEV, ENOTSUP, EOPNOTSUPP, EPERM, EMLINK, EISDIR, and the Windows errors Node maps to them.
-/// Also ENOSYS: FUSE drives without a link call answer it.
-fn is_no_hard_link(error: &io::Error) -> bool {
-    let codes: &[i32] = if cfg!(windows) {
-        &[1, 5, 17, 50, 1142]
-    } else if cfg!(target_vendor = "apple") {
-        &[1, 18, 21, 31, 45, 78, 102]
-    } else {
-        &[1, 18, 21, 31, 38, 95]
+/// `path` for a Windows call, NUL-terminated and free of the old length limit.
+#[cfg(windows)]
+pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+    let path = std::path::absolute(path)?;
+    let (prefix, skip) = match path.components().next() {
+        Some(Component::Prefix(part)) => match part.kind() {
+            Prefix::Disk(_) => (r"\\?\", 0),
+            Prefix::UNC(_, _) => (r"\\?\UNC\", 2),
+            _ => ("", 0),
+        },
+        _ => ("", 0),
     };
-    error
-        .raw_os_error()
-        .is_some_and(|code| codes.contains(&code))
+    Ok(prefix
+        .encode_utf16()
+        .chain(path.as_os_str().encode_wide().skip(skip))
+        .chain([0])
+        .collect())
 }
 
 /// `moveFileToMissingPath`: a hard link that refuses an existing entry, then the source's unlink, whose
-/// failure `keep_source_on_error` tolerates. If hard links and exclusive rename are unavailable,
-/// check the target immediately before renaming.
+/// failure `keep_source_on_error` tolerates. Volumes refuse a hard link or an exclusive rename with many
+/// different errors, so any failure but an existing entry goes on to the next way. The last one, a plain
+/// rename, checks the target immediately before: it is what moved a replaced file aside, so a Save that got
+/// that far can finish or be undone.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
-        Err(error) if is_no_hard_link(&error) => {
+        Err(_) => {
             return retry_windows(|| {
                 let exclusive = super::drill::point("move-exclusive-rename").and_then(|()| {
                     #[cfg(unix)]
@@ -273,26 +289,8 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
                     };
                     #[cfg(windows)]
                     let moved = {
-                        use std::os::windows::ffi::OsStrExt;
-                        use std::path::{Component, Prefix};
                         use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-                        let wide = |path: &Path| -> io::Result<Vec<u16>> {
-                            let path = std::path::absolute(path)?;
-                            let (prefix, skip) = match path.components().next() {
-                                Some(Component::Prefix(part)) => match part.kind() {
-                                    Prefix::Disk(_) => (r"\\?\", 0),
-                                    Prefix::UNC(_, _) => (r"\\?\UNC\", 2),
-                                    _ => ("", 0),
-                                },
-                                _ => ("", 0),
-                            };
-                            Ok(prefix
-                                .encode_utf16()
-                                .chain(path.as_os_str().encode_wide().skip(skip))
-                                .chain([0])
-                                .collect())
-                        };
                         let from = wide(source)?;
                         let to = wide(target)?;
                         // SAFETY: both paths are NUL-terminated and outlive the call.
@@ -304,18 +302,9 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
                         Err(io::Error::last_os_error())
                     }
                 });
-                let Err(error) = exclusive else {
-                    return Ok(());
-                };
-                #[cfg(unix)]
-                let unsupported = [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS];
-                #[cfg(windows)]
-                let unsupported = [87, 50, 120];
-                if !error
-                    .raw_os_error()
-                    .is_some_and(|code| unsupported.contains(&code))
-                {
-                    return Err(error);
+                match exclusive {
+                    Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
+                    result => return result,
                 }
                 match fs::symlink_metadata(target) {
                     Ok(_) => Err(io::Error::new(
@@ -323,13 +312,13 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
                         format!("file exists: {}", target.display()),
                     )),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        super::drill::point("move-plain-rename")?;
                         fs::rename(source, target)
                     }
                     Err(error) => Err(error),
                 }
             });
         }
-        Err(error) => return Err(error),
     }
     super::drill::point("move-linked")?;
     match retry_windows(|| fs::remove_file(source)) {
@@ -376,22 +365,10 @@ fn is_allowed_system_link(segment: &Path) -> bool {
     })
 }
 
-#[cfg(windows)]
-fn is_link(meta: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(unix)]
-fn is_link(meta: &fs::Metadata) -> bool {
-    meta.file_type().is_symlink()
-}
-
 /// `assertNoSymlinkPathSegments`: refuses a path any existing segment of which, the file itself included,
-/// is a symbolic link (on Windows also a junction), apart from the two macOS system links. Missing segments
-/// are skipped. A destination enters the store resolved (`resolve_destination`), so this refuses only a
-/// link swapped in after that.
+/// is a symbolic link (on Windows also a junction, but not the other reparse points, such as a OneDrive
+/// folder), apart from the two macOS system links. Missing segments are skipped. A destination enters the
+/// store resolved (`resolve_destination`), so this refuses only a link swapped in after that.
 pub fn assert_no_symlink(path: &Path) -> io::Result<()> {
     let path = std::path::absolute(path)?;
     if let Some(segment) = link_segment(&path)? {
@@ -409,7 +386,7 @@ fn link_segment(path: &Path) -> io::Result<Option<&Path>> {
         .filter(|segment| segment.parent().is_some())
     {
         match fs::symlink_metadata(segment) {
-            Ok(meta) if is_link(&meta) && !is_allowed_system_link(segment) => {
+            Ok(meta) if meta.file_type().is_symlink() && !is_allowed_system_link(segment) => {
                 return Ok(Some(segment));
             }
             Ok(_) => {}

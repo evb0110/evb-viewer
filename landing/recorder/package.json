@@ -2,7 +2,7 @@
   "name": "evb-landing-recorder",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@10.34.5",
+  "packageManager": "pnpm@10.34.9",
   "dependencies": {
     "@remotion/bundler": "4.0.527",
     "@remotion/renderer": "4.0.527",

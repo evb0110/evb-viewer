@@ -28,7 +28,7 @@ if (!out) {
 process.chdir(new URL('.', root).pathname);
 const { PDFDict, PDFDocument, PDFName, PDFNumber, StandardFonts } = await import('pdf-lib');
 const { createCanvas } = await import('@napi-rs/canvas');
-const { FIXTURE_SERIF_FONT_FAMILY } = await import('../../tests/e2e/electron/helpers/fixtureFonts.ts');
+const { FIXTURE_SERIF_FONT_FAMILY } = await import('../../tests/helpers/fixtureFonts.ts');
 const { createScanCleanupFacingFixture } = await import('../../tests/helpers/createScanCleanupFacingFixture.ts');
 
 // scanCleanupBornDigitalSpreads.e2e.test.ts

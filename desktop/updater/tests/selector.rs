@@ -5,11 +5,13 @@
 #[path = "selector/server.rs"]
 mod server;
 
+#[path = "selector/linux.rs"]
+mod linux;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use evb_updater::{
-    Arch, Candidate, Channel, CheckRequest, Disposition, Distribution, Os, PublisherEvidence,
-    PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag, Selection, Target, Updater,
-    fixture::FixtureConfig,
+    Arch, Candidate, Channel, CheckRequest, Disposition, Os, PublisherEvidence, PublisherPolicy,
+    PublisherVerifier, Refusal, ReleaseTag, Selection, Target, Updater, fixture::FixtureConfig,
 };
 use serde_json::{Value, json};
 use server::{Response, Server};
@@ -35,6 +37,10 @@ const ARM: Target = Target {
 const MAC: Target = Target {
     os: Os::MacOs,
     arch: Arch::Arm64,
+};
+const LINUX: Target = Target {
+    os: Os::Linux,
+    arch: Arch::X64,
 };
 const UNSIGNED: PublisherPolicy = PublisherPolicy::WindowsUnenrolled;
 const SIGNED: PublisherPolicy = PublisherPolicy::WindowsAuthenticode {
@@ -89,13 +95,18 @@ fn config(server: &Server, target: Target, policy: PublisherPolicy) -> FixtureCo
         ca_der: server.ca.clone(),
         target,
         policy,
+        channel: Channel::Nightly,
     }
 }
 
 fn landing(server: &Server, path: &str, selected: &str) {
+    answer(server, path, json!({"release":{"tag":selected}}));
+}
+
+fn answer(server: &Server, path: &str, body: Value) {
     server.set(
         path,
-        Response::ok(json!({"release":{"tag":selected}}).to_string())
+        Response::ok(body.to_string())
             .header(
                 "Set-Cookie",
                 &format!("evb_release_cohort={COHORT}; Path=/; HttpOnly"),
@@ -120,23 +131,37 @@ impl Release {
     fn new(target: Target, version_tag: &str) -> Self {
         let server = Server::new();
         let version = &version_tag[1..];
-        let (metadata, suffix) = match target {
-            WIN => ("next-win-x64.yml", "x64-setup.exe"),
-            ARM => ("next-win-arm64.yml", "arm64-setup.exe"),
-            MAC => ("next-mac.yml", "arm64.zip"),
+        let nightly = tag(version_tag).channel() == Channel::Nightly;
+        let (feed_name, product, github) = if nightly {
+            ("next", "EVB-Viewer-Next", format!("next-{version_tag}"))
+        } else {
+            ("latest", "EVB-Viewer", version_tag.to_owned())
+        };
+        let (system, suffix) = match target {
+            WIN => ("win-x64", "x64-setup.exe"),
+            ARM => ("win-arm64", "arm64-setup.exe"),
+            MAC => ("mac", "arm64.zip"),
+            // Only the deb. This name appears in no release.
+            LINUX => ("linux", "amd64.deb"),
             _ => unreachable!(),
         };
-        let artifact = format!("EVB-Viewer-Next-{version}-{suffix}");
+        let metadata = format!("{feed_name}-{system}.yml");
+        let artifact = format!("{product}-{version}-{suffix}");
         let digest = STANDARD.encode(Sha512::digest(BYTES));
         let feed = format!(
             "version: {version}\nfiles:\n  - url: {artifact}\n    sha512: {digest}\n    size: {}\npath: {artifact}\nsha512: {digest}\nreleaseDate: '2026-12-20T00:00:00.000Z'\n",
             BYTES.len()
         );
-        let nightly = tag(version_tag).channel() == Channel::Nightly;
-        landing(&server, LATEST, "v9.0.0");
-        landing(&server, NEXT, &format!("next-{version_tag}"));
-        let assets = [(metadata, feed.as_bytes()), (&artifact, BYTES)].map(|(name, bytes)| {
-            let download = format!("{DOWNLOAD}/next-{version_tag}/{name}");
+        if nightly {
+            landing(&server, LATEST, "v9.0.0");
+            landing(&server, NEXT, &github);
+        }
+        let mut files = vec![(&metadata, feed.as_bytes()), (&artifact, BYTES)];
+        if target == LINUX {
+            files.remove(0);
+        }
+        let assets = files.into_iter().map(|(name, bytes)| {
+            let download = format!("{DOWNLOAD}/{github}/{name}");
             let asset = format!("/assets/{version_tag}/{name}?signed=1");
             server.redirect(&download, 302, &asset);
             server.set(&asset, Response::ok(bytes));
@@ -147,16 +172,20 @@ impl Release {
             server.set(&object, Response::ok(bytes));
             json!({"name":name, "size":bytes.len(), "state":"uploaded", "digest":format!("sha256:{}",digest_hex(bytes)), "browser_download_url":format!("{}{download}",server.origin)})
         });
-        let record = json!({"tag_name":format!("next-{version_tag}"),"draft":false,"prerelease":nightly,"assets":assets});
+        let assets: Vec<Value> = assets.collect();
+        let record = json!({"tag_name":github,"draft":false,"prerelease":nightly,"assets":assets});
         let release = Self {
             server,
-            tag: format!("next-{version_tag}"),
+            tag: github,
             record,
             feed,
-            metadata: metadata.into(),
+            metadata,
             artifact,
         };
         release.publish();
+        if !nightly {
+            release.select();
+        }
         release
     }
 
@@ -165,6 +194,37 @@ impl Release {
             &format!("{REST}/{}", self.tag),
             Response::ok(self.record.to_string()),
         );
+    }
+
+    /// Landing's Stable answer, which relays the digests GitHub computed.
+    fn select(&self) {
+        let relayed = self.record["assets"].as_array().unwrap().iter();
+        let files: Vec<Value> = relayed
+            .map(|asset| {
+                let digest = asset["digest"].as_str().unwrap();
+                json!({"name":asset["name"],"size":asset["size"],"sha256":digest.replace("sha256:", "")})
+            })
+            .collect();
+        answer(
+            &self.server,
+            LATEST,
+            json!({"release":{"tag":self.tag},"updateFiles":files}),
+        );
+    }
+
+    fn mirrored(&self, name: &str) -> String {
+        format!("/objects/releases/{}/{name}?signature=1", self.tag)
+    }
+
+    /// GitHub answers nothing useful, neither its record nor its files.
+    fn block_github(&self, status: u16) {
+        for path in [
+            format!("{REST}/{}", self.tag),
+            self.download(&self.metadata),
+            self.download(&self.artifact),
+        ] {
+            self.server.set(&path, Response::status(status));
+        }
     }
 
     fn replace_feed(&mut self, feed: String) {
@@ -182,7 +242,16 @@ impl Release {
     }
 
     fn updater(&self, target: Target, policy: PublisherPolicy) -> Updater {
-        Updater::fixture(config(&self.server, target, policy)).unwrap()
+        let channel = if self.tag.starts_with("next-") {
+            Channel::Nightly
+        } else {
+            Channel::Stable
+        };
+        Updater::fixture(FixtureConfig {
+            channel,
+            ..config(&self.server, target, policy)
+        })
+        .unwrap()
     }
 }
 
@@ -242,6 +311,7 @@ fn authenticated_download_and_locked_handoff_for_each_direct_target() {
         (WIN, UNSIGNED, ""),
         (ARM, SIGNED, "Example"),
         (MAC, APPLE, "TEST000001"),
+        (LINUX, PublisherPolicy::LinuxPackage, ""),
     ] {
         let release = Release::new(target, TAG);
         let updater = release.updater(target, policy);
@@ -489,26 +559,27 @@ fn refuses_untrusted_tls_and_unsupported_distribution_or_policy() {
         ));
     }
     assert!(matches!(
-        Updater::for_this_build(Distribution::Store),
+        Updater::for_this_build(),
         Err(Refusal::UnsupportedTarget(_))
     ));
-    assert!(matches!(
-        Updater::fixture(config(&release.server, MAC, UNSIGNED)),
-        Err(Refusal::UnsupportedTrustPath(_))
-    ));
-    for os in [Os::Linux, Os::MacOs] {
+    for (target, policy) in [
+        (MAC, UNSIGNED),
+        (LINUX, UNSIGNED),
+        (WIN, PublisherPolicy::LinuxPackage),
+    ] {
         assert!(matches!(
-            Updater::fixture(config(
-                &release.server,
-                Target {
-                    os,
-                    arch: Arch::X64
-                },
-                UNSIGNED
-            )),
-            Err(Refusal::UnsupportedTarget(_))
+            Updater::fixture(config(&release.server, target, policy)),
+            Err(Refusal::UnsupportedTrustPath(_))
         ));
     }
+    let old_mac = Target {
+        arch: Arch::X64,
+        ..MAC
+    };
+    assert!(matches!(
+        Updater::fixture(config(&release.server, old_mac, UNSIGNED)),
+        Err(Refusal::UnsupportedTarget(_))
+    ));
 }
 
 #[test]
@@ -768,6 +839,220 @@ fn cancelling_mid_download_aborts_transfer_and_removes_partial() {
     assert!(!partial.exists(), ".partial file must be removed on cancel");
     assert!(!dir.join("stage.json").exists());
     assert!(!dir.join(&release.artifact).exists());
+}
+
+/// The version of the native app that replaces Electron, and one after it.
+const NATIVE: &str = "v0.1.638";
+const LATER: &str = "v0.1.639";
+
+fn stable(running: &ReleaseTag) -> CheckRequest<'_> {
+    CheckRequest {
+        channel: Channel::Stable,
+        ..check(running)
+    }
+}
+
+fn staged(
+    updater: &Updater,
+    request: &CheckRequest<'_>,
+    dir: &Path,
+    signer: &'static str,
+) -> Result<(), Refusal> {
+    let candidate = available(updater, request);
+    updater
+        .stage(request, &candidate, dir, &Signer(signer), |_| {
+            ControlFlow::Continue(())
+        })
+        .map(drop)
+}
+
+#[test]
+fn stable_reads_the_electron_feed_of_each_target_from_github() {
+    for (target, policy, signer) in [
+        (WIN, UNSIGNED, ""),
+        (ARM, SIGNED, "Example"),
+        (MAC, APPLE, "TEST000001"),
+    ] {
+        let release = Release::new(target, LATER);
+        let updater = release.updater(target, policy);
+        let running = tag(NATIVE);
+        let root = tempfile::tempdir().unwrap();
+        staged(&updater, &stable(&running), root.path(), signer).unwrap();
+        drop(
+            updater
+                .recheck(&stable(&running), root.path(), &Signer(signer))
+                .unwrap(),
+        );
+        assert!(
+            release
+                .server
+                .requests()
+                .iter()
+                .all(|(path, _)| !path.starts_with("/mirror/") && !path.starts_with(NEXT))
+        );
+        // Neither the version that runs nor an older one is offered.
+        for running in [tag(LATER), tag("v0.1.640")] {
+            assert!(matches!(
+                updater.check(&stable(&running)),
+                Ok(Selection::UpToDate { .. })
+            ));
+        }
+    }
+}
+
+#[test]
+fn stable_uses_the_mirror_only_while_github_cannot_be_reached() {
+    for (target, policy, signer) in [(WIN, UNSIGNED, ""), (MAC, APPLE, "TEST000001")] {
+        let release = Release::new(target, LATER);
+        let updater = release.updater(target, policy);
+        let running = tag(NATIVE);
+        let request = stable(&running);
+        let root = tempfile::tempdir().unwrap();
+        release.block_github(503);
+        staged(&updater, &request, root.path(), signer).unwrap();
+        drop(
+            updater
+                .recheck(&request, root.path(), &Signer(signer))
+                .unwrap(),
+        );
+        // The mirror cannot vouch for its own bytes.
+        Updater::discard(root.path()).unwrap();
+        release.server.set(
+            &release.mirrored(&release.artifact),
+            Response::ok(vec![0; BYTES.len()]),
+        );
+        assert!(matches!(
+            staged(&updater, &request, root.path(), signer),
+            Err(Refusal::Integrity(_))
+        ));
+        assert!(!root.path().join("stage.json").exists());
+        release.server.set(
+            &release.mirrored(&release.metadata),
+            Response::ok(vec![b' '; release.feed.len()]),
+        );
+        assert!(matches!(updater.check(&request), Err(Refusal::Metadata(_))));
+        // Without relayed digests nothing vouches for the bytes.
+        landing(&release.server, LATEST, LATER);
+        assert!(matches!(
+            updater.check(&request),
+            Err(Refusal::Unavailable(_))
+        ));
+    }
+}
+
+#[test]
+fn an_answer_from_github_is_never_replaced_by_the_mirror() {
+    let mut release = Release::new(WIN, LATER);
+    let updater = release.updater(WIN, UNSIGNED);
+    let running = tag(NATIVE);
+    let request = stable(&running);
+    release.server.set(
+        &release.download(&release.metadata),
+        Response::ok(vec![b' '; release.feed.len()]),
+    );
+    assert!(matches!(updater.check(&request), Err(Refusal::Metadata(_))));
+    release
+        .server
+        .set(&format!("{REST}/{LATER}"), Response::status(404));
+    assert!(matches!(updater.check(&request), Err(Refusal::Metadata(_))));
+    release.record["draft"] = json!(true);
+    release.publish();
+    assert!(matches!(updater.check(&request), Err(Refusal::Metadata(_))));
+    assert!(
+        release
+            .server
+            .requests()
+            .iter()
+            .all(|(path, _)| !path.starts_with("/mirror/"))
+    );
+}
+
+#[test]
+fn stable_obeys_percentage_and_withdrawal_on_the_mirror_path_too() {
+    let release = Release::new(WIN, LATER);
+    let updater = release.updater(WIN, UNSIGNED);
+    let running = tag(NATIVE);
+    let request = stable(&running);
+    let root = tempfile::tempdir().unwrap();
+    let handoff = || {
+        updater
+            .recheck(&request, root.path(), &Signer(""))
+            .map(drop)
+    };
+    let withdrawn = Response::status(503).header("x-evb-release-catalog", "none-eligible");
+    release.block_github(503);
+
+    // Outside the percentage Landing names the release that already runs.
+    landing(&release.server, LATEST, NATIVE);
+    assert!(matches!(
+        updater.check(&request),
+        Ok(Selection::UpToDate { .. })
+    ));
+    release.select();
+    staged(&updater, &request, root.path(), "").unwrap();
+    // An outage of the website is no withdrawal and keeps the download.
+    release.server.set(LATEST, Response::status(503));
+    assert_eq!(handoff().unwrap_err().disposition(), Disposition::Retry);
+    assert!(root.path().join("stage.json").exists());
+    release.server.set(LATEST, withdrawn.clone());
+    assert!(matches!(handoff(), Err(Refusal::Withdrawn { .. })));
+    assert!(!root.path().join("stage.json").exists());
+    release.select();
+    staged(&updater, &request, root.path(), "").unwrap();
+    landing(&release.server, LATEST, NATIVE);
+    assert!(matches!(handoff(), Err(Refusal::Withdrawn { .. })));
+    release.server.set(LATEST, withdrawn);
+    assert!(matches!(
+        updater.check(&request),
+        Ok(Selection::UpToDate { latest: None, .. })
+    ));
+}
+
+/// The way back. Electron's own feed lists its DMG and block map sizes, and
+/// names the oldest Windows it supports.
+#[test]
+fn a_higher_electron_release_on_the_same_feed_is_accepted() {
+    for (target, policy, signer) in [
+        (WIN, UNSIGNED, ""),
+        (ARM, UNSIGNED, ""),
+        (MAC, APPLE, "TEST000001"),
+    ] {
+        let mut release = Release::new(target, LATER);
+        let digest = STANDARD.encode(Sha512::digest(BYTES));
+        let mut feed = release.feed.replace(
+            &format!("    size: {}\n", BYTES.len()),
+            &format!("    size: {}\n    blockMapSize: 9\n", BYTES.len()),
+        );
+        assert_ne!(feed, release.feed);
+        if target == MAC {
+            let dmg = release.artifact.replace(".zip", ".dmg");
+            feed = feed.replace(
+                "path: ",
+                &format!("  - url: {dmg}\n    sha512: {digest}\n    size: 7\npath: "),
+            );
+        } else {
+            feed.push_str("minimumSystemVersion: 10.0.17134\n");
+        }
+        release.replace_feed(feed);
+        let updater = release.updater(target, policy);
+        let root = tempfile::tempdir().unwrap();
+        staged(&updater, &stable(&tag(NATIVE)), root.path(), signer).unwrap();
+    }
+}
+
+#[test]
+fn a_stable_app_takes_no_next_release() {
+    let release = Release::new(WIN, LATER);
+    let updater = release.updater(WIN, UNSIGNED);
+    let running = tag(NATIVE);
+    for foreign in [TAG, "next-v0.1.639-nightly.20261225.1", "next-v0.1.639"] {
+        landing(&release.server, LATEST, foreign);
+        assert!(updater.check(&stable(&running)).is_err(), "{foreign}");
+    }
+    assert!(matches!(
+        updater.check(&check(&running)),
+        Err(Refusal::UnsupportedTarget(_))
+    ));
 }
 
 #[cfg(unix)]

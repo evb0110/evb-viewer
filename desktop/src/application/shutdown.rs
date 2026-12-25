@@ -495,6 +495,8 @@ fn wait_preservation_settled(bound: Duration) -> Preservation {
 
 fn process_exit(exit: Exit, finish_quit: Option<bool>) {
     crate::app_log::flush();
+    #[cfg(windows)]
+    super::graphics::settled();
     match exit {
         Exit::Finished { code } => {
             // GPUI's quit gives its handlers 200 ms; the margin bounds a stalled one.

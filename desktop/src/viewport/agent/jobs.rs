@@ -1,7 +1,7 @@
 //! OCR, page operations, files, exports, printing and the page image (`useDocumentWorkspaceAgent.ts`,
 //! `createDocumentAgentFilePageHistoryActions.ts`, `createDocumentAgentPageImageCapture.ts`). Each runs
 //! the command the toolbar or menu runs; one that goes on after its step answers through a `Wait`.
-use super::{Run, Viewer, Wait, later};
+use super::{AgentTab, Run, Viewer, Wait, later, saved_in_part};
 use crate::{
     assistant::limits::{CAPTURE_TIMEOUT, OCR_TIMEOUT, PAGE_OP_TIMEOUT, SAVE_TIMEOUT},
     ocr::{
@@ -323,6 +323,22 @@ impl Viewer {
         }))
     }
 
+    /// How a repair Save that started at `before` ended.
+    pub(in crate::viewport) fn agent_repaired(
+        &self,
+        before: &AgentTab,
+        cx: &App,
+    ) -> Result<Value, String> {
+        let tab = self.agent_tab(cx);
+        if tab.partial_saves != before.partial_saves {
+            Ok(saved_in_part(self.agent_maintenance("repaired", cx)))
+        } else if tab.dirty || tab.revision == before.revision {
+            Err("Repair save did not complete.".into())
+        } else {
+            Ok(self.agent_maintenance("repaired", cx))
+        }
+    }
+
     fn agent_maintenance(&self, kind: &str, cx: &App) -> Value {
         let tab = self.agent_tab(cx);
         let path = tab.path.map(|p| p.to_string_lossy().into_owned());
@@ -422,7 +438,10 @@ impl Viewer {
                 cx,
             );
         }
-        let mut settings = shared.read(cx).ocr.settings.clone();
+        let mut settings = shared.update(cx, |document, cx| {
+            document.ocr.offer_languages(cx);
+            document.ocr.settings.clone()
+        });
         if let Some(quality) = options.quality {
             settings.set_quality(quality);
         }
@@ -603,19 +622,9 @@ impl Viewer {
                 Ok(Run::Wait(wait))
             }
             "file.repair_save" => {
-                let before = self.agent_revision(cx);
+                let before = self.agent_tab(cx);
                 self.agent_dispatch(Action::RepairAndSave, window, cx)?;
-                Ok(self.agent_save_wait(
-                    move |view, cx| {
-                        let tab = view.agent_tab(cx);
-                        if tab.dirty || tab.revision == before {
-                            Err("Repair save did not complete.".into())
-                        } else {
-                            Ok(view.agent_maintenance("repaired", cx))
-                        }
-                    },
-                    cx,
-                ))
+                Ok(self.agent_save_wait(move |view, cx| view.agent_repaired(&before, cx), cx))
             }
             "file.optimize_for_interaction" => {
                 let before = self.agent_tab(cx).path;

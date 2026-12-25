@@ -14,6 +14,8 @@ use std::collections::BTreeMap;
 pub struct Page {
     pub number: u32,
     pub text: String,
+    /// True when the source catalog omitted undecodable glyphs.
+    pub incomplete: bool,
     pub layout: Option<Layout>,
     /// Original stored EVB OCR word ordinal for each token of each layout paragraph (`layout::read_mapped`).
     pub word_map: Option<layout::WordMap>,
@@ -924,6 +926,7 @@ mod tests {
     fn page(text: &str, layout: Option<Layout>) -> Page {
         let word_map = layout.as_ref().map(sequential_word_map);
         Page {
+            incomplete: false,
             number: 2,
             text: text.to_owned(),
             layout,

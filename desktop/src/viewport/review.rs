@@ -9,6 +9,7 @@
 //! focus to the page). Copy and Apply feedback routes to the workspace toast stack without shifting
 //! the paragraph list.
 use super::Viewer;
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::Field,
     ocr::{
@@ -113,8 +114,9 @@ pub(super) struct Review {
     open: bool,
     /// User-chosen panel width before pane-width clamping; preserved across toggle/reopen.
     width: Option<f32>,
-    /// Effective panel width last applied to `Field`s so resize reflow runs only on change.
-    laid_out_width: f32,
+    /// The panel width and interface scale the `Field`s are laid out for. The page is read without a
+    /// window, so its fields can start with the scale of another one; drawing them corrects that.
+    laid_out: (f32, f32),
     /// Background-loaded page text, keyed by `(page, document generation, view path)`.
     content: ui::Kept<ReviewKey, Content>,
     focus: Option<FocusHandle>,
@@ -142,7 +144,7 @@ impl Default for Review {
         Self {
             open: false,
             width: None,
-            laid_out_width: 0.0,
+            laid_out: (0.0, 0.0),
             content: ui::Kept::new(),
             focus: None,
             tool: 0,
@@ -488,12 +490,17 @@ impl Viewer {
         let seq = toast.seq;
         let dismiss_viewer = viewer.downgrade();
         let expire_viewer = viewer.downgrade();
-        let id = format!("review-toast-{tab_id}-{seq}");
         let item = if toast.error {
+            let id = format!("review-toast-{tab_id}-{seq}");
             ui::ToastItem::error(id, title, Option::<String>::None, toast.detail.clone())
         } else {
-            ui::ToastItem::new(id, ui::ToastTone::Success, title)
-                .lifetime(ui::ToastLifetime::Default)
+            ui::ToastItem::new(
+                format!("review-toast-{tab_id}-{}", toast.key),
+                ui::ToastTone::Success,
+                title,
+            )
+            .revision(seq)
+            .lifetime(ui::ToastLifetime::Default)
         }
         .on_dismiss(move |_, cx| {
             let _ = dismiss_viewer.update(cx, |viewer, cx| {
@@ -824,7 +831,8 @@ impl Viewer {
     fn sync_review_field_widths(&mut self, cx: &mut Context<Self>) {
         let effective = self.review_effective_width(cx);
         let scale = cx.global::<Settings>().active.scale();
-        if (self.review.laid_out_width - effective).abs() < 0.5 {
+        let (width, laid_out_scale) = self.review.laid_out;
+        if (width - effective).abs() < 0.5 && laid_out_scale == scale {
             return;
         }
         let Some(Content::Ready { page, fields }) = self.review.content.shown() else {
@@ -834,7 +842,7 @@ impl Viewer {
         let fields = fields.clone();
         let draft = self.review_draft(&page, cx);
         let widths = paragraph_field_widths(&draft, effective);
-        self.review.laid_out_width = effective;
+        self.review.laid_out = (effective, scale);
         for (idx, (field, width)) in fields.iter().zip(widths).enumerate() {
             let (font_size, line_height) = review_paragraph_typography(&draft, idx, scale);
             field.update(cx, |f, _cx| {
@@ -850,7 +858,7 @@ impl Viewer {
         let effective = self.review_effective_width(cx);
         let scale = cx.global::<Settings>().active.scale();
         let widths = paragraph_field_widths(&draft, effective);
-        self.review.laid_out_width = effective;
+        self.review.laid_out = (effective, scale);
         let applying = self.review.applying;
         self.review._changes.clear();
         let strings = cx.global::<Settings>().active.strings.clone();
@@ -890,6 +898,13 @@ impl Viewer {
                         // Only a caret or text that moved chooses this paragraph. Locking and
                         // unlocking all of them, or a blinking caret, chooses none.
                         let now = (field.read(cx).caret(), field.read(cx).text().to_owned());
+                        if field.read(cx).is_composing() {
+                            if viewer.review.active != Some(index) {
+                                viewer.review.active = Some(index);
+                                cx.notify();
+                            }
+                            return;
+                        }
                         if previous == now {
                             return;
                         }
@@ -2003,7 +2018,7 @@ impl Viewer {
                 Some(
                     div()
                         .id("review-export-only")
-                        .role(Role::Status)
+                        .message(Voice::Status, text(cx, "textReview.exportOnly"))
                         .text_size(px(tokens::FONT_SIZE_XS))
                         .text_color(theme.muted)
                         .whitespace_normal()
@@ -2159,7 +2174,7 @@ impl Viewer {
                 };
                 div()
                     .id("review-empty")
-                    .role(Role::Status)
+                    .message(Voice::Status, key.map(|k| text(cx, k)).unwrap_or_default())
                     .flex_1()
                     .min_h_0()
                     .p(px(tokens::SPACE_9XL))
@@ -2357,6 +2372,7 @@ pub(super) mod tests {
     pub(in crate::viewport) fn sample_page(text: &str, layout: Option<Layout>) -> Page {
         let word_map = layout.as_ref().map(sequential_word_map);
         Page {
+            incomplete: false,
             number: 1,
             text: text.to_owned(),
             layout,
@@ -2558,6 +2574,51 @@ pub(super) mod tests {
                 "locale {code} common.pdfPage must keep {{page}}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn text_read_while_another_window_was_drawn_has_the_size_of_its_own(cx: &mut TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("review-two-displays", cx);
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>().active.follow_display_for_test();
+        });
+        let other = cx.add_window(|_, _| gpui::Empty);
+        let mut other = gpui::VisualTestContext::from_window(other.into(), cx);
+        other.simulate_scale_factor_change(2.0);
+        cx.simulate_scale_factor_change(1.0);
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                Settings::follow_display(window, cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        let line = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let Some(Content::Ready { fields, .. }) = view.read(cx).review.content.shown()
+                else {
+                    panic!("expected ready review state");
+                };
+                fields[0].read(cx).paragraph_line_height()
+            })
+        };
+        let page = sample_page("Intro paragraph", None);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.set_pane(gpui::size(px(1280.0), px(800.)));
+                ready_review_page(viewer, page.clone(), window, cx);
+            })
+        });
+        draw(cx);
+        let own = line(cx);
+
+        draw(&mut other);
+        view.update(cx, |viewer, cx| {
+            viewer.review_read(Ok(Read::Page(page)), cx)
+        });
+        draw(cx);
+        assert_eq!(line(cx), own);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -2959,9 +3020,28 @@ pub(super) mod tests {
             assert_eq!(copy_toast.lifetime, ToastLifetime::Default);
             assert_eq!(copy_toast.title.as_ref(), text(cx, "errors.runtime.copied"));
             let first_id = copy_toast.id.clone();
+            let first_revision = copy_toast.revision;
 
-            // Dismissing clears the toast; copying Paragraph emits a fresh toast with a new id.
-            if let Some(on_dismiss) = copy_toast.on_dismiss.clone() {
+            // Copy again while the success is visible; same animation/card key,
+            // fresh revision and callback. The previous callback is stale.
+            view.update(cx, |viewer, cx| viewer.review_copy(CopyMode::Paragraph, cx));
+            let repeated = view.read(cx).review_toast("tab-1", &view, cx).unwrap();
+            assert_eq!(repeated.id, first_id);
+            assert!(repeated.revision.is_some());
+            assert_ne!(repeated.revision, first_revision);
+            if let Some(old_dismiss) = copy_toast.on_dismiss.clone() {
+                old_dismiss(window, cx);
+            }
+            assert_eq!(
+                view.read(cx)
+                    .review_toast("tab-1", &view, cx)
+                    .unwrap()
+                    .revision,
+                repeated.revision
+            );
+
+            // Dismissing clears it; the next copy must be a distinct event.
+            if let Some(on_dismiss) = repeated.on_dismiss.clone() {
                 on_dismiss(window, cx);
             }
             assert!(
@@ -2979,7 +3059,8 @@ pub(super) mod tests {
                 .iter()
                 .find(|t| t.id.starts_with("review-toast-tab-1-"))
                 .expect("expected second copy toast");
-            assert_ne!(second_toast.id, first_id);
+            assert_eq!(second_toast.id, first_id);
+            assert_ne!(second_toast.revision, repeated.revision);
         });
 
         let _ = fs::remove_dir_all(dir);
@@ -3125,6 +3206,7 @@ pub(super) mod tests {
             }],
         };
         Page {
+            incomplete: false,
             number: 1,
             text: paragraphs.join("\n"),
             word_map: Some(sequential_word_map(&layout)),
@@ -3398,6 +3480,59 @@ pub(super) mod tests {
                 && t.title.as_ref() == text(cx, "textReview.applied")));
         });
 
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn review_does_not_record_uncommitted_ime_text(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("review-ime-history", cx);
+        let page = seeded_paragraphs_page(&["original text", "second paragraph"]);
+        view.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx)
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let field = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[0].clone());
+        let assert_original = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |viewer, cx| {
+                let draft = viewer.review_draft(&page, cx);
+                assert_eq!(draft.paragraphs[0].text, "original text");
+                assert!(draft.undo.is_empty());
+            });
+        };
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(Some(0..8), "漢字", None, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_original(cx);
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "", None, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_original(cx);
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(Some(0..8), "漢字", None, window, cx);
+                field.unmark_text(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            let draft = viewer.review_draft(&page, cx);
+            assert_eq!(draft.paragraphs[0].text, "漢字 text");
+            assert_eq!(draft.undo.len(), 1);
+        });
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.review_activate(Tool::Undo, window, cx);
+        });
+        cx.run_until_parked();
+        assert_original(cx);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -3780,11 +3915,8 @@ pub(super) mod tests {
                 let doc = viewer.document.as_mut().expect("document");
                 assert!(doc.text.request(generation, 1).is_some());
                 assert_eq!(
-                    doc.text.receive(
-                        generation,
-                        generation,
-                        Some(PageData::Text(make_inventory())),
-                    ),
+                    doc.text
+                        .receive(generation, Some(PageData::Text(make_inventory())),),
                     Some(1)
                 );
                 ready_review_page(viewer, page.clone(), window, cx);
@@ -3874,11 +4006,9 @@ pub(super) mod tests {
                 let generation = viewer.generation;
                 let doc = viewer.document.as_mut().expect("document");
                 if doc.text.request(generation, 1).is_some() {
-                    let _ = doc.text.receive(
-                        generation,
-                        generation,
-                        Some(PageData::Text(make_inventory())),
-                    );
+                    let _ = doc
+                        .text
+                        .receive(generation, Some(PageData::Text(make_inventory())));
                 }
                 ready_review_page(viewer, page, window, cx);
                 let fields = paragraph_fields(viewer);

@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { copyFile, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
+import { isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
 
 export interface INativeTarget {
     readonly platform: 'linux' | 'win32' | 'darwin';
@@ -20,29 +20,42 @@ export const nativeMatrix = {
     'linux-arm64': { platform: 'linux', arch: 'arm64' },
 } as const satisfies Readonly<Record<string, INativeTarget>>;
 
+// Windows 10 version 1803, the first the app runs on. The Electron updater
+// compares it with os.release(), so an older Windows is never offered an app
+// it cannot start. desktop/scripts/windows/stable.nsh checks it again.
+export const windowsFloor = '10.0.17134';
+
 export function nativeInstallerNames({ platform, arch }: INativeTarget, version: string) {
-    const base = 'EVB-Viewer-Next-' + version + '-';
+    // Next only has dated versions. A plain one is EVB Viewer itself, whose
+    // names installed Electron versions look for.
+    const stable = isReleaseTagForChannel('v' + version, 'stable');
+    const base = (stable ? 'EVB-Viewer-' : 'EVB-Viewer-Next-') + version + '-';
+    const feed = stable ? 'latest-' : 'next-';
     if (platform === 'linux') {
         return { primary: base + (arch === 'x64' ? 'amd64' : arch) + '.deb', other: [] };
     }
     if (platform === 'win32') {
-        return { primary: base + arch + '-setup.exe', other: ['next-win-' + arch + '.yml'] };
+        return { primary: base + arch + '-setup.exe', other: [feed + 'win-' + arch + '.yml'] };
     }
     if (arch !== 'arm64') {
         throw new Error('The native macOS package requires Apple silicon');
     }
-    return { primary: base + 'arm64.dmg', other: [base + 'arm64.zip', 'next-mac.yml'] };
+    return { primary: base + 'arm64.dmg', other: [base + 'arm64.zip', feed + 'mac.yml'] };
 }
 
 export interface INativeBuild {
-    readonly identity: 'nightly' | 'rehearsal';
+    readonly identity: 'nightly' | 'rehearsal' | 'stable';
     readonly version: string;
     readonly commit: string;
 }
 
 async function binding(target: INativeTarget, build: INativeBuild, directory: string) {
     const slot = parseNightlyTag('v' + build.version);
-    if (!slot || (slot.baseVersion === '0.0.1') !== (build.identity === 'rehearsal') || !/^[0-9a-f]{40}$/u.test(build.commit)) {
+    const versionFits =
+        build.identity === 'stable'
+            ? isReleaseTagForChannel('v' + build.version, 'stable')
+            : slot && (slot.baseVersion === '0.0.1') === (build.identity === 'rehearsal');
+    if (!versionFits || !/^[0-9a-f]{40}$/u.test(build.commit)) {
         throw new Error('Invalid native release version, identity or commit');
     }
     const leg = Object.entries(nativeMatrix).find(([, item]) => item.platform === target.platform && item.arch === target.arch)?.[0];
@@ -86,12 +99,18 @@ async function verifyNativeLeg(target: INativeTarget, build: INativeBuild, asset
     return expected;
 }
 
-export async function verifyNativeMatrix(commit: string, version: string, assets: string, receipts: string) {
+export async function verifyNativeMatrix(
+    commit: string,
+    version: string,
+    assets: string,
+    receipts: string,
+    identity: 'nightly' | 'stable' = 'nightly',
+) {
     const installers = new Set<string>();
     const verified = [];
     const bindings = new Set<string>();
     for (const target of Object.values(nativeMatrix)) {
-        const leg = await verifyNativeLeg(target, { identity: 'nightly', commit, version }, assets, receipts);
+        const leg = await verifyNativeLeg(target, { identity, commit, version }, assets, receipts);
         bindings.add(leg.name);
         verified.push(...leg.assets);
         for (const { name } of leg.assets) {

@@ -116,6 +116,27 @@ describe('private legacy recovery', () => {
         }
     }, 60_000);
 
+    it('keeps the unsaved work of the released app through a crash and a second start', async () => {
+        const { runs } = await runRoundtrip({
+            workDir: join(root, 'work'),
+            scenarios: [
+                'draft-comment-crash',
+                'draft-comments-crash',
+                'draft-text-box-reopened-crash',
+                'draft-raced-save-crash',
+                'draft-saved-crash',
+                'draft-saved-label-crash',
+                'draft-saved-label-style-crash',
+                'draft-metadata-crash',
+                'draft-page-change-crash',
+            ],
+        });
+        expect(runs).toHaveLength(9);
+        for (const run of runs) {
+            expect(run).toMatchObject({ status: 'pass', reread: { documents: [{ dirty: true, work: { lostEditors: 0 } }] } });
+        }
+    }, 60_000);
+
     it('settles interrupted publications privately before and after replacement', async () => {
         const { runs } = await runRoundtrip({
             workDir: join(root, 'transactions'),

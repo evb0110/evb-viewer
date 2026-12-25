@@ -125,6 +125,8 @@ pub fn menus(cx: &mut App) {
         .is_some_and(|current| menus::matches(&current, &menus))
     {
         cx.set_menus(menus);
+        #[cfg(target_os = "macos")]
+        gpui_platform_macos::set_windows_menu(strings.text("menu.window"));
     }
 }
 

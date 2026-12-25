@@ -25,6 +25,7 @@ use std::{
     fmt,
     fs::File,
     io::{self, BufRead, Read, Seek, SeekFrom, Write},
+    panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc, Arc,
@@ -129,6 +130,8 @@ enum Reply {
         height: u32,
         /// The executor reused the prepared page instead of preparing one.
         reused: bool,
+        /// The page draws a damaged picture. Its last rows are blank.
+        partial: bool,
     },
     Data {
         generation: u64,
@@ -288,6 +291,21 @@ impl View {
         Ok((document, session))
     }
 
+    /// Answers a request that panicked with the code `panic` and serves on. The reader thread
+    /// still waits for input, so a panic that left [`serve`] would hang the process instead of
+    /// ending it. What the request may have left half done is prepared again.
+    fn respond_or_recover(&mut self, request: Request) -> Result<(Reply, Vec<u8>)> {
+        catch_unwind(AssertUnwindSafe(|| self.respond(request))).unwrap_or_else(|payload| {
+            release_prepared_tile_pages();
+            self.pdf_reader = None;
+            if let Some(session) = &mut self.djvu {
+                session.release();
+            }
+            let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_panic(payload);
+            Err(NativeError::new(code, message).into())
+        })
+    }
+
     fn respond(&mut self, request: Request) -> Result<(Reply, Vec<u8>)> {
         match request {
             Request::Open {
@@ -389,12 +407,14 @@ impl View {
                     return Err("The tile does not cover its rectangle".into());
                 }
                 let reused = !host.expanded.get();
+                let partial = host.partial.get();
                 Ok((
                     Reply::Tile {
                         generation,
                         width,
                         height,
                         reused,
+                        partial,
                     },
                     pixels,
                 ))
@@ -551,6 +571,7 @@ struct Host<'a> {
     images: Option<evb_pdf_tile::ImageBudget>,
     pages_bytes: usize,
     expanded: Cell<bool>,
+    partial: Cell<bool>,
 }
 
 impl<'a> Host<'a> {
@@ -568,6 +589,7 @@ impl<'a> Host<'a> {
             images,
             pages_bytes: 0,
             expanded: Cell::new(false),
+            partial: Cell::new(false),
         }
     }
 
@@ -597,6 +619,11 @@ impl FileRequestIo for &Host<'_> {
     }
 
     fn holds_tile_picture(&self) -> bool {
+        true
+    }
+
+    fn shows_partial_tile(&self) -> bool {
+        self.partial.set(true);
         true
     }
 
@@ -748,7 +775,7 @@ pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
                 request
                     .map_err(|error| NativeError::new(NativeErrorCode::InvalidRequest, error))
                     .map_err(Into::into)
-                    .and_then(|request| view.respond(request))
+                    .and_then(|request| view.respond_or_recover(request))
             });
             let (reply, payload) = match reply {
                 Some(Ok(result)) => result,

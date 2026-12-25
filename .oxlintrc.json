@@ -13,6 +13,7 @@
     "**/dist/**",
     "**/nuxt-output/**",
     "**/*.generated.ts",
+    "desktop/scripts/old-reader/generated/app.mjs",
     "public/pdf/**",
     "scripts/release/generated-release-targets.cjs"
   ],

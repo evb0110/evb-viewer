@@ -1,16 +1,26 @@
 //! The history file has one writer. Preserve request order across opens, settled
 //! reading positions and Clear History, and publish a read-only view to the UI.
 use super::{App, Path, PathBuf, ReadingView, Recent, Session, oneshot};
-use crate::workspace::recent::{Entry, LIMIT};
+use crate::workspace::recent::{Availability, Entry, LIMIT, availability as look_up, is_missing};
 use futures::{FutureExt, StreamExt, channel::mpsc, future::Fuse};
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
+
+/// How long removing the unavailable files waits for their drives. A file without an answer stays.
+const CHECK_LIMIT: Duration = Duration::from_secs(3);
 
 enum Request {
     Opened(PathBuf),
     Position(PathBuf, ReadingView),
-    /// A recent file chosen, in a new tab or in the one in front.
-    Select(PathBuf, bool),
+    /// A recent file was chosen and is gone.
+    Missing(PathBuf),
     Remove(PathBuf),
+    /// New answers for the files known as gone: remove those that still are.
+    RemoveGone(HashMap<String, Availability>),
+    RestoreRemoved,
     Reload,
     Clear,
     Flush(oneshot::Sender<()>),
@@ -21,8 +31,9 @@ enum Update {
         entries: Arc<[Entry]>,
         load_failed: bool,
     },
-    Open(PathBuf, bool),
     Error(&'static str, Option<PathBuf>),
+    /// Whether gone files were just removed and Undo can bring them back.
+    CanRestore(bool),
 }
 
 pub(super) struct History {
@@ -60,7 +71,11 @@ impl History {
                         .spawn(async move {
                             paths
                                 .into_iter()
-                                .filter(|path| !Path::new(path).is_file())
+                                .map(|path| {
+                                    let found = look_up(Path::new(&path));
+                                    (path, found)
+                                })
+                                .filter(|(_, found)| *found != Availability::Present)
                                 .collect::<Vec<_>>()
                         })
                         .fuse()
@@ -72,8 +87,8 @@ impl History {
                         job = jobs.next() => job,
                         missing = availability => {
                             let mut changed = false;
-                            for path in missing {
-                                changed |= pending.remove(&path) && recent.mark_unavailable(&path);
+                            for (path, found) in missing {
+                                changed |= pending.remove(&path) && recent.mark(&path, found);
                             }
                             pending.clear();
                             if changed {
@@ -102,17 +117,10 @@ impl History {
                                 stderr_line!("Cannot save recent reading position: {error}")
                             }
                         },
-                        Request::Select(path, new_tab) => {
-                            // A native menu can outlive a reorder or a clear.
-                            if !recent
-                                .entries()
-                                .iter()
-                                .any(|e| Path::new(&e.original_path) == path)
-                            {
-                                continue;
-                            }
-                            let action = match recent.remove_missing(&path) {
-                                Ok(false) => Update::Open(path, new_tab),
+                        Request::Missing(path) => {
+                            let answer = match recent.remove(&path) {
+                                // Cleared or removed since the click.
+                                Ok(false) => continue,
                                 Ok(true) => {
                                     publish(&recent);
                                     Update::Error("errors.recent.notFoundDescription", Some(path))
@@ -125,7 +133,7 @@ impl History {
                                     Update::Error("errors.recent.remove", Some(path))
                                 }
                             };
-                            let _ = updates.unbounded_send(action);
+                            let _ = updates.unbounded_send(answer);
                             continue;
                         }
                         Request::Remove(path) => {
@@ -138,6 +146,25 @@ impl History {
                                     "errors.recent.remove",
                                     Some(path),
                                 ));
+                                continue;
+                            }
+                        }
+                        Request::RemoveGone(checked) => match recent.remove_gone(&checked) {
+                            Ok(true) => {
+                                let _ = updates.unbounded_send(Update::CanRestore(true));
+                            }
+                            Ok(false) => {}
+                            Err(error) => {
+                                stderr_line!("Cannot remove unavailable recent files: {error}");
+                                let _ = updates
+                                    .unbounded_send(Update::Error("errors.recent.remove", None));
+                            }
+                        },
+                        Request::RestoreRemoved => {
+                            if let Err(error) = recent.restore_removed() {
+                                stderr_line!("Cannot restore recent files: {error}");
+                                let _ = updates
+                                    .unbounded_send(Update::Error("errors.recent.restore", None));
                                 continue;
                             }
                         }
@@ -154,6 +181,7 @@ impl History {
                             }
                             availability = Fuse::terminated();
                             pending.clear();
+                            let _ = updates.unbounded_send(Update::CanRestore(false));
                         }
                         Request::Flush(done) => {
                             let _ = done.send(());
@@ -172,8 +200,10 @@ impl History {
                         load_failed,
                     } => {
                         let history = &mut cx.global_mut::<Session>().recent;
-                        fn label(e: &Entry) -> (&str, &str) {
-                            (&e.original_path, &e.file_name)
+                        // What the menu shows of an entry.
+                        fn label(e: &Entry) -> (&str, &str, bool) {
+                            let gone = e.availability == Availability::Gone;
+                            (&e.original_path, &e.file_name, gone)
                         }
                         let changed = !history
                             .entries
@@ -186,7 +216,7 @@ impl History {
                                 .entries
                                 .iter()
                                 .zip(entries.iter())
-                                .any(|(a, b)| a.unavailable != b.unavailable);
+                                .any(|(a, b)| a.availability != b.availability);
                         history.entries = entries;
                         history.load_failed = load_failed;
                         if changed {
@@ -196,9 +226,8 @@ impl History {
                             cx.refresh_windows();
                         }
                     }
-                    Update::Open(path, false) => crate::application::submit(vec![path], cx),
-                    Update::Open(path, true) => crate::application::submit_in_new_tab(path, cx),
                     Update::Error(key, path) => super::show_error(key, path, cx),
+                    Update::CanRestore(can) => super::offer_recent_restore(can, cx),
                 })
             }
         })
@@ -246,11 +275,55 @@ pub fn opened_file(path: &Path, cx: &App) {
 }
 
 pub fn open_recent(path: PathBuf, cx: &App) {
-    enqueue(Request::Select(path, false), cx);
+    choose(path, false, cx);
 }
 
 pub fn open_recent_in_new_tab(path: PathBuf, cx: &App) {
-    enqueue(Request::Select(path, true), cx);
+    choose(path, true, cx);
+}
+
+/// Opens a recent file, or takes it off the list when it is gone. A network folder can stall
+/// this check indefinitely, so neither the history writer nor the next file chosen waits for it.
+fn choose(path: PathBuf, new_tab: bool, cx: &App) {
+    let session = cx.global::<Session>();
+    // A native menu can outlive a reorder or a clear.
+    if session.profile.is_none()
+        || !session
+            .recent
+            .entries
+            .iter()
+            .any(|e| Path::new(&e.original_path) == path)
+    {
+        return;
+    }
+    let (tx, rx) = oneshot::channel();
+    let file = path.clone();
+    // Without a thread the open itself reports what is wrong with the file.
+    let _ = std::thread::Builder::new()
+        .name("evb-recent-check".into())
+        .spawn(move || {
+            let _ = tx.send(is_missing(&file));
+        });
+    cx.spawn(async move |cx| {
+        let missing = rx.await.unwrap_or(false);
+        cx.update(|cx| {
+            if missing {
+                enqueue(Request::Missing(path), cx);
+            } else if new_tab {
+                crate::application::submit_in_new_tab(path, cx);
+            } else {
+                crate::application::submit(vec![path], cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Ends the history writer: from here on it answers as little as one held up by a dead share.
+#[cfg(test)]
+pub(super) fn stop_writer_for_test(cx: &App) {
+    let (done, _) = oneshot::channel();
+    enqueue(Request::Flush(done), cx);
 }
 
 pub fn clear_recent(cx: &App) {
@@ -259,6 +332,58 @@ pub fn clear_recent(cx: &App) {
 
 pub fn remove_recent(path: PathBuf, cx: &App) {
     enqueue(Request::Remove(path), cx);
+}
+
+/// Whether the list holds a file that is certainly gone, not one that is only out of reach.
+pub fn has_gone_recent(cx: &App) -> bool {
+    recent_entries(cx)
+        .iter()
+        .any(|entry| entry.availability == Availability::Gone)
+}
+
+/// Takes the files that are gone off the list. Each is checked again first, on a thread of its own
+/// as in `choose`, because a hint may be old and a network folder can stall.
+pub fn remove_gone_recent(cx: &App) {
+    let mut checked: HashMap<_, _> = recent_entries(cx)
+        .iter()
+        .filter(|entry| entry.availability == Availability::Gone)
+        .map(|entry| (entry.original_path.clone(), Availability::Unreachable))
+        .collect();
+    if checked.is_empty() {
+        return;
+    }
+    let (tx, mut answers) = mpsc::unbounded();
+    for path in checked.keys().cloned() {
+        let tx = tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("evb-recent-check".into())
+            .spawn(move || {
+                let found = look_up(Path::new(&path));
+                let _ = tx.unbounded_send((path, found));
+            });
+    }
+    drop(tx);
+    let mut limit = cx.background_executor().timer(CHECK_LIMIT).fuse();
+    cx.spawn(async move |cx| {
+        loop {
+            futures::select_biased! {
+                answer = answers.next() => match answer {
+                    Some((path, found)) => {
+                        checked.insert(path, found);
+                    }
+                    None => break,
+                },
+                () = limit => break,
+            }
+        }
+        cx.update(|cx| enqueue(Request::RemoveGone(checked), cx));
+    })
+    .detach();
+}
+
+/// Undoes the last `remove_gone_recent`, unless the list was cleared since.
+pub fn restore_removed_recent(cx: &App) {
+    enqueue(Request::RestoreRemoved, cx);
 }
 
 pub fn retry_recent(cx: &App) {

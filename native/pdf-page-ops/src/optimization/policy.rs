@@ -61,6 +61,9 @@ pub struct OptimizeOptions {
     pub preset: OptimizePreset,
     pub settings: Option<OptimizeOverrides>,
     pub remove_pdfa: Option<bool>,
+    /// Original document bytes when the supplied input is a repaired copy.
+    /// Only the smaller-than-original comparison uses this value.
+    pub comparison_bytes: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]

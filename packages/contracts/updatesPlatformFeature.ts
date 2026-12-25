@@ -9,34 +9,31 @@ const appUpdatePhaseSchema = v.picklist(
     ['idle', 'checking', 'available', 'downloading', 'downloaded', 'installing', 'no-update', 'error', 'unsupported'],
     'invalid app update status',
 );
-export const appUpdateStatusSchema = v.object(
+const ANDROID_APP_UPDATE_REASONS = [
+    'check-failed',
+    'check-timed-out',
+    'network-unavailable',
+    'feed-unavailable',
+    'download-failed',
+    'install-failed',
+    'install-permission-denied',
+    'install-preparation-failed',
+    'store-updates',
+    'signed-build-required',
+    'runtime-unsupported',
+    // A downloaded update whose restart was held so open work could be kept.
+    'restart-held',
+    // The running version is an update this app installed, reported once.
+    'update-applied',
+] as const;
+
+export const androidAppUpdateStatusSchema = v.object(
     {
         // A staged workspace restarts locally. Only a full APK goes through Android's installer.
         // Only an explicit Android transfer can be deferred while it is in progress.
         androidCanCancel: v.optional(v.boolean()),
         androidPayload: v.optional(v.picklist(['web', 'apk'])),
-        reason: v.optional(
-            v.picklist(
-                [
-                    'check-failed',
-                    'check-timed-out',
-                    'network-unavailable',
-                    'feed-unavailable',
-                    'download-failed',
-                    'install-failed',
-                    'install-permission-denied',
-                    'install-preparation-failed',
-                    'store-updates',
-                    'signed-build-required',
-                    'runtime-unsupported',
-                    // A downloaded update whose restart was held so open work could be kept.
-                    'restart-held',
-                    // The running version is an update this app installed, reported once.
-                    'update-applied',
-                ],
-                'invalid app update reason',
-            ),
-        ),
+        reason: v.optional(v.picklist(ANDROID_APP_UPDATE_REASONS, 'invalid app update reason')),
         phase: appUpdatePhaseSchema,
         origin: v.picklist(['auto', 'manual'], 'invalid app update status'),
         version: v.nullable(
@@ -74,6 +71,14 @@ export const appUpdateStatusSchema = v.object(
         // Per-window presentation eligibility. Restores are silent except for an
         // unreceived startup install failure, consumed by the first ready renderer.
         requestedHere: v.optional(v.boolean('invalid app update status')),
+    },
+    'invalid app update status',
+);
+// Electron can report an unconfirmed installation without changing Android's locked wire schema.
+export const appUpdateStatusSchema = v.object(
+    {
+        ...androidAppUpdateStatusSchema.entries,
+        reason: v.optional(v.picklist([...ANDROID_APP_UPDATE_REASONS, 'install-not-confirmed'], 'invalid app update reason')),
     },
     'invalid app update status',
 );

@@ -20,3 +20,4 @@ export function browserWasmCohorts(memberHash: (sourcePath: string) => string): 
 export function readStagedBrowserWasmCohorts(root: string): IBrowserWasmCohort[];
 export function assertBrowserWasmMap(root: string, cohorts?: IBrowserWasmCohort[]): IBrowserWasmCohort[];
 export function stageBrowserWasmCohorts(root: string): void;
+export function writeUnstagedBrowserWasmMap(root: string): void;

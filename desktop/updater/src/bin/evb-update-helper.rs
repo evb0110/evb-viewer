@@ -1,5 +1,10 @@
-//! Separately signed macOS update helper (docs/gpui-migration.md D18, 13.1
-//! "Native to native on macOS").
+//! The process that replaces the app's own files on macOS and Linux
+//! (docs/gpui-migration.md D18, 13.1 "Native to native on macOS").
+//!
+//! On Linux it lies beside the app in the package. polkit starts it as root
+//! with `--install`, and the app starts it as the user with `--relaunch` and
+//! its staging directory; [`evb_updater::linux`] describes both. The rest of
+//! this text is about macOS, where it is signed separately.
 //!
 //! The app copies this executable out of `Contents/MacOS` into the selector's
 //! staging directory, writes `handoff.json` beside it and starts it as
@@ -10,7 +15,7 @@
 //! `--recover` resolves an interrupted transaction in its directory.
 //!
 //! It is versioned and identified by the property list embedded below, so
-//! `codesign` signs it as `com.evb.viewer.next.update-helper` at the release
+//! `codesign` signs it as [`HELPER_IDENTIFIER`] at the release
 //! version: `codesign --force --options runtime --timestamp --sign <Developer
 //! ID Application> <app>/Contents/MacOS/evb-update-helper`, before the bundle.
 
@@ -21,25 +26,42 @@ const USAGE: u8 = 2;
 
 #[cfg(target_os = "macos")]
 mod embedded {
+    use evb_updater::macos::HELPER_IDENTIFIER;
+
     /// `__TEXT,__info_plist`: what `codesign` and `Info.plist entries=` read
-    /// from a bare Mach-O. The identifier must equal `HELPER_IDENTIFIER`.
+    /// from a bare Mach-O.
     const PREFIX: &str = concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
         "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
         "<plist version=\"1.0\"><dict>",
-        "<key>CFBundleIdentifier</key><string>com.evb.viewer.next.update-helper</string>",
-        "<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>",
+        "<key>CFBundleIdentifier</key><string>",
+    );
+    const NAME: &str = concat!(
+        "</string><key>CFBundleInfoDictionaryVersion</key><string>6.0</string>",
         "<key>CFBundleName</key><string>evb-update-helper</string>",
         "<key>CFBundleShortVersionString</key><string>",
     );
     const MIDDLE: &str = "</string><key>CFBundleVersion</key><string>";
     const END: &str = "</string></dict></plist>\n";
-    const SIZE: usize = PREFIX.len() + MIDDLE.len() + 2 * super::VERSION.len() + END.len();
+    const SIZE: usize = PREFIX.len()
+        + HELPER_IDENTIFIER.len()
+        + NAME.len()
+        + MIDDLE.len()
+        + 2 * super::VERSION.len()
+        + END.len();
 
     #[used]
     #[unsafe(link_section = "__TEXT,__info_plist")]
     static INFO_PLIST_SECTION: [u8; SIZE] = {
-        let parts = [PREFIX, super::VERSION, MIDDLE, super::VERSION, END];
+        let parts = [
+            PREFIX,
+            HELPER_IDENTIFIER,
+            NAME,
+            super::VERSION,
+            MIDDLE,
+            super::VERSION,
+            END,
+        ];
         let mut bytes = [0; SIZE];
         let mut tail = bytes.as_mut_slice();
         let mut i = 0;
@@ -57,6 +79,12 @@ mod embedded {
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     match (args.next(), args.next()) {
+        #[cfg(target_os = "linux")]
+        (Some(flag), None) if flag == "--install" => evb_updater::linux::install(),
+        #[cfg(target_os = "linux")]
+        (Some(flag), Some(staging)) if flag == "--relaunch" => {
+            evb_updater::linux::relaunch(staging.as_ref())
+        }
         (Some(flag), None) if flag == "--handoff" => run(Mode::Handoff),
         (Some(flag), None) if flag == "--recover" => run(Mode::Recover),
         (Some(flag), None) if flag == "--build-info" => {
@@ -70,6 +98,12 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+        #[cfg(all(target_os = "macos", feature = "fixture"))]
+        (Some(flag), Some(time)) if flag == evb_updater::macos::fixture::RUN_FLAG => {
+            let time = time.to_str().and_then(|time| time.parse().ok());
+            std::thread::sleep(std::time::Duration::from_millis(time.unwrap_or(0)));
+            ExitCode::SUCCESS
+        }
         _ => ExitCode::from(USAGE),
     }
 }
@@ -77,7 +111,7 @@ fn main() -> ExitCode {
 #[cfg(target_os = "macos")]
 const HANDOFF_SCHEMA: u32 = evb_updater::macos::HANDOFF_SCHEMA;
 #[cfg(not(target_os = "macos"))]
-const HANDOFF_SCHEMA: u32 = 1;
+const HANDOFF_SCHEMA: u32 = evb_updater::linux::HANDOFF_SCHEMA;
 
 enum Mode {
     Handoff,
@@ -92,9 +126,7 @@ fn run(mode: Mode) -> ExitCode {
         HELPER_EXECUTABLE, HandoffManifest, HelperConfig, LaunchServices, MacVerifier, Recheck,
         Rechecked, Recovery, Timeouts, recover, run_handoff,
     };
-    use evb_updater::{
-        CheckRequest, Distribution, PublisherVerifier, Refusal, ReleaseTag, Updater,
-    };
+    use evb_updater::{CheckRequest, PublisherVerifier, Refusal, ReleaseTag, Updater};
 
     struct Selector(Result<(Updater, ReleaseTag), Refusal>);
 
@@ -162,20 +194,18 @@ fn run(mode: Mode) -> ExitCode {
             policy: Ok(fixture::POLICY),
             recheck: &fixture::LocalRecheck,
             make_verifier: MacVerifier::fixture,
-            launcher: &fixture::NoLaunch,
+            launcher: &fixture::FixtureLaunch,
             timeouts: fixture::timeouts(),
         };
         return ExitCode::from(run_handoff(staging, &exe, &config, &mut stdin, &mut stdout));
     }
 
-    let selector = Selector(
-        Updater::for_this_build(Distribution::Direct).and_then(|updater| {
-            let running = ReleaseTag::this_build().ok_or(Refusal::UnsupportedTrustPath(
-                "no running version was compiled into the helper",
-            ))?;
-            Ok((updater, running))
-        }),
-    );
+    let selector = Selector(Updater::for_this_build().and_then(|updater| {
+        let running = ReleaseTag::this_build().ok_or(Refusal::UnsupportedTrustPath(
+            "no running version was compiled into the helper",
+        ))?;
+        Ok((updater, running))
+    }));
     // Without an updater nothing is trusted and the session refuses before the app quits.
     let policy = selector
         .0
@@ -194,6 +224,6 @@ fn run(mode: Mode) -> ExitCode {
 
 #[cfg(not(target_os = "macos"))]
 fn run(_mode: Mode) -> ExitCode {
-    eprintln!("evb-update-helper only runs on macOS.");
+    eprintln!("evb-update-helper has no such handoff on this system.");
     ExitCode::from(USAGE)
 }

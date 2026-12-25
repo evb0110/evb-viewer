@@ -260,6 +260,10 @@ fn spawn_child() {
 
 /// Streams the reply in pieces; `slow` keeps going until interrupted.
 fn stream_reply(reply: &str, stop: &AtomicBool, mut delta: impl FnMut(&str)) -> bool {
+    if reply.contains("[exit-mid-answer]") {
+        delta("Partial answer");
+        std::process::exit(4);
+    }
     if behavior("slow") || reply.contains("[slow]") {
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
@@ -358,6 +362,19 @@ fn codex(args: &[String]) {
                     "effort": params["effort"], "serviceTier": params["serviceTier"],
                     "text": digest(&text), "images": images}),
                 );
+                if text.contains("[network-failure]") {
+                    out(
+                        json!({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
+                        "params": {"threadId": thread_id, "turnId": turn, "delta": "Partial answer"}}),
+                    );
+                    out(json!({"jsonrpc": "2.0", "method": "error",
+                        "params": {"threadId": thread_id, "turnId": turn, "willRetry": false,
+                            "error": {"message": "Network unavailable."}}}));
+                    out(json!({"jsonrpc": "2.0", "method": "turn/completed",
+                        "params": {"threadId": thread_id, "turn": {"id": turn, "status": "failed",
+                            "error": {"message": "Network unavailable."}}}}));
+                    continue;
+                }
                 let (url, token, stop) = (url.clone(), token.clone(), stop.clone());
                 stop.store(false, Ordering::SeqCst);
                 thread::spawn(move || {

@@ -48,17 +48,13 @@ export function defaultCommandRunner(command, args, options = {}) {
     return output == null ? '' : String(output).trim();
 }
 
-// Every push to main runs ci.yml and only push runs carry a gates_ok verdict
-// (workflow_dispatch routes to the manual lanes). Require both explicitly so a
-// future trigger change cannot widen what a release trusts. The API always
-// supplies event; accepting an omitted value keeps the helper usable with the
-// small unit-test fixtures.
+// A release trusts gates_ok only from a push run on main. A pull request's
+// gates_ok covers the merge gate alone and can sit on the same SHA, and a fork
+// can name its branch main, so an unknown or omitted event is refused too. The
+// classifier refuses to reduce the lane set for any event but pull_request.
 /** @param {IWorkflowRun | null | undefined} runInfo @returns {runInfo is IWorkflowRun} */
 function isMainPushRun(runInfo) {
-    if (!runInfo) {
-        return false;
-    }
-    return runInfo.head_branch === 'main' && (!runInfo.event || runInfo.event === 'push');
+    return runInfo?.head_branch === 'main' && runInfo.event === 'push';
 }
 
 const DESKTOP_FOCUS_TRUE_PATTERN = /^\s*DESKTOP_FOCUS:\s*['"]?true['"]?\s*(?:#.*)?$/mu;

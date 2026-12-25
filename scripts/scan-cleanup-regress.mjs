@@ -3,7 +3,7 @@
 import { getCliErrorMessage } from './lib/cli-error.mjs';
 import { resolveExternalPdfOracle } from './externalPdfOracle.mjs';
 import { spawn } from 'node:child_process';
-import { access, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -547,11 +547,18 @@ async function runStep(results, label, action) {
     }
 }
 
-async function collectLevel3StreamHashes(pdfPath, outputRoot, env = process.env) {
-    const streamRoot = join(outputRoot, 'level-3-streams');
-    await mkdir(streamRoot, { recursive: true });
+export async function collectLevel3StreamHashes(
+    pdfPath,
+    outputRoot,
+    env = process.env,
+    extract = (pdf, prefix, environment) =>
+        runChecked(resolveExternalPdfOracle('pdfimages', { env: environment }), ['-all', pdf, prefix], { env: environment }),
+) {
+    const streamParent = join(outputRoot, 'level-3-streams');
+    await mkdir(streamParent, { recursive: true });
+    const streamRoot = await mkdtemp(join(streamParent, 'run-'));
     const prefix = join(streamRoot, 'stream');
-    await runChecked(resolveExternalPdfOracle('pdfimages', { env }), ['-all', pdfPath, prefix], { env });
+    await extract(pdfPath, prefix, env);
     const names = (await readdir(streamRoot)).filter((name) => name.startsWith('stream-')).sort();
     const records = await Promise.all(
         names.map(async (name) => {

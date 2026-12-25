@@ -89,12 +89,16 @@ impl NoticeText {
             }
             UserReason::ImageFormat => Self::Key("errors.annotation.imageFormat"),
             UserReason::ImageTooLarge => Self::Key("errors.annotation.imageTooLarge"),
+            UserReason::ImageHtml => Self::Key("errors.annotation.imageHtml"),
             UserReason::ImageBytesMissing => Self::Key("errors.annotation.imageBytesMissing"),
             UserReason::FinishNote => Self::Key("errors.annotation.finishNote"),
             UserReason::FinishPicture => Self::Key("errors.annotation.finishPicture"),
             UserReason::FinishPageOperation => Self::Key("errors.annotation.finishPageOperation"),
             UserReason::PictureKept => Self::Key("errors.annotation.pictureKept"),
             UserReason::DocumentNotEditable => Self::Key("errors.annotation.documentNotEditable"),
+            UserReason::HistoryBusy => Self::Key("errors.annotation.historyBusy"),
+            UserReason::HistoryAfterSave => Self::Key("errors.annotation.historyAfterSave"),
+            UserReason::HistoryFileChanged => Self::Key("errors.annotation.historyFileChanged"),
             UserReason::SaveReadingAnnotations => Self::Key("errors.save.readingAnnotations"),
             UserReason::SaveApplyingOcr => Self::Key("errors.save.applyingOperation"),
             UserReason::BookmarkDepth(limit) => {
@@ -116,8 +120,23 @@ impl Default for Strings {
 
 impl Strings {
     pub fn new(language: usize) -> Self {
+        Self::for_product(language, crate::version::product_name())
+    }
+
+    /// The catalog names the app "EVB Viewer Next"; every other identity shows its own name.
+    fn for_product(language: usize, product: &str) -> Self {
         let reader = GzDecoder::new(CATALOGS[language]);
-        let entries = serde_json::from_reader(reader).expect("embedded desktop translations");
+        let mut entries: HashMap<String, Value> =
+            serde_json::from_reader(reader).expect("embedded desktop translations");
+        if product != crate::version::NEXT_NAME {
+            for entry in entries.values_mut() {
+                if let Value::String(text) = entry
+                    && text.contains(crate::version::NEXT_NAME)
+                {
+                    *text = text.replace(crate::version::NEXT_NAME, product);
+                }
+            }
+        }
         Self {
             language,
             entries: Arc::new(entries),
@@ -250,6 +269,13 @@ impl Strings {
             self.format_decimal(percent, max_fraction_digits),
             fmt.percent_suffix
         )
+    }
+
+    /// Formats a percentage value with exactly `fraction_digits` fractional digits, for a live
+    /// value whose width should not change.
+    pub fn format_percent_fixed(&self, percent: f64, fraction_digits: usize) -> String {
+        let suffix = self.number_format().percent_suffix;
+        format!("{}{suffix}", self.format_fixed(percent, fraction_digits))
     }
 
     /// Formats a byte count using Stable's `formatBytes` rules
@@ -437,6 +463,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_text_names_the_app_that_shows_it() {
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let named = |product| {
+                let strings = Strings::for_product(index, product);
+                assert!(
+                    strings
+                        .text("dialogs.defaultViewer.messageNext")
+                        .contains(product),
+                    "{code}"
+                );
+                strings
+                    .entries
+                    .values()
+                    .filter(|entry| entry.to_string().contains(crate::version::NEXT_NAME))
+                    .count()
+            };
+            assert_eq!(named("EVB Viewer"), 0, "{code}");
+            assert!(named(crate::version::NEXT_NAME) > 0, "{code}");
+        }
+    }
+
+    #[test]
     fn every_registered_command_has_a_label_in_every_language() {
         assert_eq!(LANGUAGES.len(), 9);
         assert_eq!(Command::ALL.len(), 29);
@@ -502,12 +550,16 @@ mod tests {
             UserReason::MarkupFragments(128),
             UserReason::ImageFormat,
             UserReason::ImageTooLarge,
+            UserReason::ImageHtml,
             UserReason::ImageBytesMissing,
             UserReason::FinishNote,
             UserReason::FinishPicture,
             UserReason::FinishPageOperation,
             UserReason::PictureKept,
             UserReason::DocumentNotEditable,
+            UserReason::HistoryBusy,
+            UserReason::HistoryAfterSave,
+            UserReason::HistoryFileChanged,
             UserReason::SaveReadingAnnotations,
             UserReason::SaveApplyingOcr,
             UserReason::BookmarkDepth(128),
@@ -528,12 +580,15 @@ mod tests {
                 NoticeText::Key("errors.annotation.notePageUnavailable"),
                 NoticeText::Key("errors.annotation.previewFailed"),
                 NoticeText::Key("errors.save.signedOriginal"),
+                NoticeText::Key("errors.save.incompleteOriginal"),
                 NoticeText::Key("errors.save.reservedTarget"),
                 NoticeText::Key("errors.save.chooseName"),
                 NoticeText::Key("errors.save.noPendingEdits"),
                 NoticeText::Key("errors.save.reopenFailed"),
                 NoticeText::Key("errors.save.savedUnacknowledged"),
                 NoticeText::Key("errors.save.savedUnadopted"),
+                NoticeText::Key("errors.save.savedLostRights"),
+                NoticeText::Key("errors.save.savedWithoutRecovered"),
                 NoticeText::Key("errors.file.renderFailedDescription"),
                 NoticeText::Key("errors.file.renderEngineSilent"),
                 NoticeText::Key("errors.file.renderIncomplete"),
@@ -544,6 +599,10 @@ mod tests {
                 NoticeText::FileName("errors.save.savedOtherKept", "sample.pdf".into()),
                 NoticeText::FileName(
                     "errors.workspace.recoveryProtectionHint",
+                    "sample.pdf".into(),
+                ),
+                NoticeText::FileName(
+                    "errors.workspace.pagesMissingDescription",
                     "sample.pdf".into(),
                 ),
                 NoticeText::Count("errors.file.renderMemoryTiles", 7),
@@ -781,6 +840,7 @@ mod tests {
         assert_eq!(de.format_decimal(f64::NAN, 1), "0");
         assert_eq!(de.format_percent_decimal(12.5, 1), "12,5\u{a0}%");
         assert_eq!(de.format_percent_decimal(12.0, 1), "12\u{a0}%");
+        assert_eq!(de.format_percent_fixed(2.0, 1), "2,0\u{a0}%");
 
         // Exact ties round away from zero (Intl.NumberFormat halfExpand),
         // matching Node's Intl.NumberFormat rather than Rust's ties-to-even.

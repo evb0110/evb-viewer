@@ -9,6 +9,7 @@ use super::{
         instances,
     },
 };
+use crate::shell::status::{Message as _, Voice};
 use crate::ui::swatch;
 use crate::{
     assistant::{
@@ -932,6 +933,7 @@ fn render_assistant_band(
                     div()
                         .id("settings-assistant-providers-heading")
                         .role(Role::Heading)
+                        .aria_label(strings.text("assistant.providers").to_owned())
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
@@ -969,7 +971,7 @@ fn render_assistant_band(
         div()
             .id("settings-assistant-instances-error")
             .debug_selector(|| "settings-assistant-instances-error".into())
-            .role(Role::Alert)
+            .message(Voice::Alert, error.clone())
             .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
             .text_color(theme.error)
             .whitespace_normal()
@@ -1161,6 +1163,7 @@ fn render_rail_row(
     div()
         .id(("settings-provider-item", index))
         .role(Role::ListItem)
+        .aria_label(name.clone())
         .flex()
         .items_center()
         .gap(px(tokens::SPACE_SM * scale))
@@ -1771,7 +1774,18 @@ fn render_status_section(
                         )
                         .child(row_title(status.headline, layout).font_weight(FontWeight::NORMAL)),
                 )
-                .children(status.message.map(|message| hint(message, layout)))
+                .children(status.message.map(|message| {
+                    hint(message.clone(), layout)
+                        .id("settings-provider-status-message")
+                        .message(
+                            if matches!(status.tone, ProviderTone::Warning | ProviderTone::Error) {
+                                Voice::Alert
+                            } else {
+                                Voice::Status
+                            },
+                            message,
+                        )
+                }))
                 .when(!resolved.is_empty(), |d| {
                     d.child(hint(resolved.join(" · "), layout).font_family(mono_font(cx)))
                 })
@@ -1919,7 +1933,7 @@ fn render_runtime_section(
                     hint(error.render(strings), layout)
                         .id("settings-launch-args-error")
                         .debug_selector(|| "settings-launch-args-error".into())
-                        .role(Role::Alert)
+                        .message(Voice::Alert, error.render(strings))
                         .text_color(layout.theme.error),
                 )
                 .into_any_element()
@@ -1997,7 +2011,10 @@ fn render_environment_section(
         hint(read.environment_error.clone().unwrap_or_default(), layout)
             .id("settings-provider-environment-error")
             .debug_selector(|| "settings-provider-environment-error".into())
-            .role(Role::Alert)
+            .message(
+                Voice::Alert,
+                read.environment_error.clone().unwrap_or_default(),
+            )
             .my(px(tokens::SPACE_3XL * scale))
             .min_h(px(tokens::TEXT_SIZE_KICKER
                 * tokens::LINE_HEIGHT_TEXT
@@ -2258,7 +2275,7 @@ fn render_models_section(
     let form_error = read.model_error.map(|key| {
         hint(strings.text(key).to_owned(), layout)
             .id("settings-model-error")
-            .role(Role::Alert)
+            .message(Voice::Alert, strings.text(key).to_owned())
             .text_color(theme.error)
     });
 
@@ -2560,10 +2577,10 @@ pub(super) fn render_modal(
             .clone()
             .filter(|_| form.attempted)
             .map(|error| {
-                hint(error, layout)
+                hint(error.clone(), layout)
                     .debug_selector(|| "settings-add-error".into())
                     .id("settings-add-error")
-                    .role(Role::Alert)
+                    .message(Voice::Alert, error)
                     .text_color(layout.theme.error)
             }),
     );
@@ -2749,7 +2766,7 @@ fn render_add_form(
                 .child(
                     hint(id_error.to_owned(), layout)
                         .id("settings-add-id-error")
-                        .role(Role::Alert)
+                        .message(Voice::Alert, id_error.to_owned())
                         .text_color(theme.error)
                         .min_h(px(tokens::TEXT_SIZE_KICKER
                             * tokens::LINE_HEIGHT_TEXT
@@ -2952,8 +2969,7 @@ fn render_mcp_band(
                 .child(
                     div()
                         .id("settings-mcp-status")
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(mcp.label.clone()))
+                        .message(Voice::Status, mcp.label.clone())
                         .flex()
                         .items_center()
                         .gap(px(tokens::SPACE_XL * scale))
@@ -3635,6 +3651,31 @@ mod tests {
         cx.simulate_input(value);
         cx.simulate_keystrokes("enter");
         draw(cx);
+    }
+
+    #[gpui::test]
+    fn unavailable_credentials_are_announced_as_an_alert(cx: &mut TestAppContext) {
+        let (_rig, mut cx) = setup_host(cx);
+        // Choosing the provider reads its stored secrets again.
+        click("settings-provider-row-codex", &mut cx);
+        let expected = cx.update(|_, cx| {
+            let failure =
+                crate::assistant::secrets::Failure::Unavailable("locked (synthetic)".into());
+            let expected = format!(
+                "{} ({failure})",
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text("dialogs.agentAssistant.secureStorageUnavailable"),
+            );
+            cx.global_mut::<Assistant>().secrets.insert(
+                "codex".into(),
+                vec![("KEY".into(), Secret::Unavailable(failure))],
+            );
+            expected
+        });
+        let alerts = names("Alert", &mut cx);
+        assert!(alerts.contains(&expected), "{alerts:?}");
     }
 
     #[gpui::test]

@@ -4,7 +4,7 @@ name: Warm CI Caches
 # Linux native CI tools (`electron-native-v3` + `native-ci-linux-x64`), Rust test-fast
 # (`native-test-fast-v3`), and Desktop Native debug/Windows-release caches whenever
 # their inputs change on main, adding zero latency to main push `CI` / `gates_ok`
-# while keeping pull_request builds permanently warm even after verified-tree merges.
+# while pull_request builds stay warm without waiting for a full main run.
 
 on:
   push:
@@ -295,7 +295,6 @@ jobs:
             /packages/i18n-app/
             /packages/i18n-core/
             /packages/contracts/
-            /electron/features/agent/t3ModelManifest.json
             /scripts/ci/desktop-cargo-cache.mjs
           sparse-checkout-cone-mode: false
 
@@ -430,7 +429,6 @@ jobs:
             /packages/i18n-app/
             /packages/i18n-core/
             /packages/contracts/
-            /electron/features/agent/t3ModelManifest.json
             /scripts/ci/desktop-cargo-cache.mjs
           sparse-checkout-cone-mode: false
 
