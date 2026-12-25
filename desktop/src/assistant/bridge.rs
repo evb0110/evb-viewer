@@ -38,7 +38,7 @@ const RESOURCES: &[&str] = &[
 ];
 
 /// What a command leaves to finish after its UI step.
-enum Follow {
+pub(crate) enum Follow {
     Save {
         window: u64,
         tab: String,
@@ -209,7 +209,7 @@ fn settle(
 
 /// Runs `command`, or answers `None` while a Save of the document lands: a change waits for it as the
 /// user's next change does.
-fn run(
+pub(crate) fn run(
     window: Option<u64>,
     command: Command,
     guard: Option<Guard>,

@@ -594,3 +594,62 @@ fn the_first_window_after_a_crash_with_a_large_file(cx: &mut TestAppContext) {
     wait("without a copy, other time");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// An assistant's change is checked against the document of the real window, in the step that would
+/// make it.
+#[gpui::test]
+fn an_assistants_stale_change_is_refused_in_the_real_window(cx: &mut TestAppContext) {
+    use crate::assistant::{bridge, workspace::Command};
+    let root = crate::store::testing::scratch("assistant-stale-change");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let seeds = vec![
+            disk.seed("Front.pdf", None, cx),
+            disk.seed("Back.pdf", None, cx),
+        ];
+        window::open(disk.options.clone(), seeds, None, cx);
+    });
+    disk.settle(cx);
+    cx.update(|cx| {
+        let handle = workspaces(cx)[0];
+        let (view, _) = bridge::view_of(handle, cx).unwrap();
+        let front = view.active_tab.clone().unwrap();
+        let back = view.tabs.iter().find(|tab| tab.tab_id != front).unwrap();
+        // Otherwise every command would wait, whatever its guard says.
+        assert!(!back.reopening && !back.saving);
+        let change = Command::Action {
+            tab_id: Some(back.tab_id.clone()),
+            id: "bookmarks.update".into(),
+            input: serde_json::json!({"path": [0], "title": "New title"}),
+            dry_run: false,
+            scoped: true,
+            edits: true,
+        };
+        let refusal = |guard, cx: &mut App| {
+            let ran = bridge::run(None, change.clone(), Some(guard), cx);
+            ran.err().expect("the change is refused")
+        };
+
+        let mut stale = back.guard();
+        stale.content = Some("older".into());
+        let refused = refusal(stale.clone(), cx);
+        assert!(refused.contains("Nothing was done"), "{refused}");
+        let mut replaced = back.guard();
+        replaced.instance = Some(u64::MAX);
+        let refused = refusal(replaced, cx);
+        assert!(refused.contains("Another document replaced"), "{refused}");
+
+        let (after, _) = bridge::view_of(handle, cx).unwrap();
+        assert_eq!(after.active_tab.as_deref(), Some(front.as_str()));
+        assert_eq!(after.tab(&back.tab_id).unwrap().content, back.content);
+        // Turning a page needs the same document, not what it said before.
+        let turn = Command::GoToPage {
+            tab_id: Some(back.tab_id.clone()),
+            page: 1,
+        };
+        assert!(matches!(
+            bridge::run(None, turn, Some(stale), cx),
+            Ok(Some(_))
+        ));
+    });
+}
