@@ -894,4 +894,112 @@ mod tests {
         assert_eq!(reduction_localized(&de, 1000, 1000), "0\u{a0}%");
         assert!(!Diagnostics::default().lossy_work());
     }
+
+    /// The dialog's table and the engine's golden cases are the same table.
+    #[test]
+    fn preset_settings_are_the_engines() {
+        let golden: Value = serde_json::from_str(include_str!(
+            "../../../native/protocol-fixtures/pdf-optimization.json"
+        ))
+        .unwrap();
+        for (index, (id, _)) in PRESETS.iter().enumerate() {
+            let case = golden["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| case[0] == json!({ "preset": id }))
+                .unwrap_or_else(|| panic!("no golden case for {id}"));
+            let ours = Settings::of_preset(index).overrides();
+            for (key, value) in case[1].as_object().unwrap() {
+                // 1 and 1.0 are different JSON numbers.
+                match value.as_f64() {
+                    Some(number) => assert_eq!(ours[key].as_f64(), Some(number), "{id} {key}"),
+                    None => assert_eq!(&ours[key], value, "{id} {key}"),
+                }
+            }
+        }
+    }
+
+    /// Each reason, and which comes first.
+    #[test]
+    fn a_declined_run_names_its_true_reason() {
+        let found = |image_bytes, image_count, max_dpi| Inspection {
+            total_bytes: 100,
+            image_bytes,
+            image_count,
+            max_dpi,
+            ..Default::default()
+        };
+        let same = Optimized::NotSmaller {
+            original: 10,
+            optimized: 10,
+        };
+        let reason =
+            |preset, found: &Inspection| declined(&same, &Choice::Preset(preset), Some(found));
+        assert_eq!(
+            reason(0, &found(0, 0, None)),
+            ("optimizePdf.notice.alreadyCompact", None)
+        );
+        assert_eq!(
+            reason(0, &found(90, 1, None)),
+            (
+                "optimizePdf.notice.losslessNothing",
+                Some("switchToHighQuality")
+            )
+        );
+        assert_eq!(
+            reason(1, &found(39, 1, Some(100.))),
+            ("optimizePdf.notice.mostlyText", None)
+        );
+        assert_eq!(
+            reason(1, &found(40, 1, Some(300.))),
+            ("optimizePdf.notice.imagesAlreadyLow", Some("openCustom"))
+        );
+        assert_eq!(
+            reason(1, &found(40, 1, Some(301.))),
+            ("optimizePdf.notice.notSmallerSizes", Some("openCustom"))
+        );
+        assert_eq!(
+            declined(&Optimized::Invalid, &Choice::Preset(0), None),
+            ("optimizePdf.notice.invalid", None)
+        );
+    }
+
+    /// The offer of a stronger preset, and the comparison that opens by itself.
+    #[test]
+    fn a_stronger_preset_is_offered_only_after_a_run_that_did_little() {
+        let candidate = |preset, optimized, recompressed_images| Candidate {
+            output: CandidateOutput::for_test(PathBuf::from("optimized.pdf")),
+            original: 1_000,
+            optimized,
+            optimized_pages: 0,
+            pages: 1,
+            choice: Choice::Preset(preset),
+            diagnostics: Diagnostics {
+                recompressed_images,
+                ..Default::default()
+            },
+            changed_pages: Vec::new(),
+        };
+        assert!(candidate(1, 981, 0).minimal_savings());
+        assert!(
+            !candidate(1, 980, 0).minimal_savings(),
+            "2% is worth saving"
+        );
+        assert!(!candidate(1, 981, 1).minimal_savings(), "an image changed");
+        assert!(!candidate(0, 981, 0).minimal_savings(), "lossless");
+        assert!(candidate(1, 500, 1).lossy_changed());
+        assert!(!candidate(1, 500, 0).lossy_changed());
+        assert!(!candidate(0, 500, 1).lossy_changed());
+
+        let images = Inspection {
+            image_count: 1,
+            ..Default::default()
+        };
+        let next = |preset| stronger(preset, Some(&images)).map(|next| PRESETS[next].0);
+        assert_eq!(next(1), Some("balancedScanned"));
+        assert_eq!(next(2), Some("smallScanned"));
+        assert_eq!([next(0), next(3), next(4)], [None; 3]);
+        assert_eq!(stronger(1, Some(&Inspection::default())), None);
+    }
 }
