@@ -1,0 +1,623 @@
+use super::{inspection, next::*, resolve, space, tests::kill_child_at};
+use crate::store::{
+    drill::testing as hooks,
+    fsio, kept_notices,
+    manifest::{self, Manifest, Revision},
+    signed,
+    testing::scratch,
+    witness,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+const CHILD_ENV: &str = "EVB_TEST_NEXT_ROOT";
+const BOARD: &str = "Whiteboard 2026-12-20 10.00.pdf";
+const BOARD_2: &str = "Whiteboard 2026-12-20 10.00 (2).pdf";
+const DAY: u64 = 24 * 60 * 60;
+
+/// Next's profile and EVB Viewer's, each with its own store.
+struct Pair {
+    base: PathBuf,
+    next: PathBuf,
+    profile: PathBuf,
+    state: PathBuf,
+    root: PathBuf,
+}
+
+impl Pair {
+    fn at(base: PathBuf) -> Self {
+        let profile = base.join("EVB Viewer");
+        let state = base.join("evb-viewer-state");
+        Self {
+            next: base.join(crate::version::NEXT_NAME),
+            root: resolve(&profile, &state).unwrap(),
+            profile,
+            state,
+            base,
+        }
+    }
+
+    fn new() -> Self {
+        let pair = Self::at(scratch("next"));
+        fs::create_dir(&pair.next).unwrap();
+        fs::create_dir(&pair.profile).unwrap();
+        pair
+    }
+
+    /// Unsaved working bytes, drafts on a whiteboard, a protected original, a window with both
+    /// documents and choices. EVB Viewer has a document and a window of its own.
+    fn filled() -> Self {
+        let pair = Self::new();
+        let store = pair.next.join("document-store");
+        working_copy(&store, "book", &pair.base.join("book.pdf"));
+        let board = pair.next.join("Whiteboards").join(BOARD);
+        write(&board, b"%PDF-1.7 drawn by hand");
+        draft(&store, "board", &board);
+        signed::write(
+            &store,
+            "book",
+            &signed::capture(&pair.base.join("book.pdf")),
+        )
+        .unwrap();
+        window(&store, "w-next", &[("book", "-"), ("board", &text(&board))]);
+        write(
+            &pair.next.join("settings.json"),
+            br#"{"version":2,"theme":"dark","authorName":"Ada"}"#,
+        );
+        recents(&pair.next, &[&board]);
+        kept_notices::remember(&pair.next, &board, &pair.base.join("kept.pdf")).unwrap();
+        working_copy(&pair.root, "own", &pair.base.join("own.pdf"));
+        window(&pair.root, "w-own", &[("own", "-")]);
+        write(
+            &pair.profile.join("settings.json"),
+            br#"{"version":2,"authorName":"Grace"}"#,
+        );
+        pair
+    }
+
+    fn run(&self) -> io::Result<bool> {
+        self.run_with(space::available)
+    }
+
+    fn run_with(&self, free: fn(&Path) -> io::Result<u64>) -> io::Result<bool> {
+        run_in(&self.next, &self.profile, &self.state, free)
+    }
+
+    fn refused(&self) -> Vec<String> {
+        inspection::inspect(&self.root)
+            .unwrap()
+            .refused
+            .into_iter()
+            .collect()
+    }
+
+    fn board(&self) -> PathBuf {
+        self.profile.join("Whiteboards").join(BOARD)
+    }
+
+    fn manifest(&self, id: &str) -> Manifest {
+        let path = self.root.join("documents").join(id).join("manifest.json");
+        manifest::decode_bytes(&fs::read(path).unwrap()).unwrap()
+    }
+
+    fn records(&self) -> Vec<Value> {
+        let dir = self.profile.join("native-migration");
+        let mut records: Vec<Value> = fsio::list(&dir)
+            .unwrap()
+            .iter()
+            .filter(|name| name.starts_with("next-"))
+            .map(|name| json(&dir.join(name)))
+            .collect();
+        records.sort_by_key(|record| record["id"].to_string());
+        records
+    }
+
+    fn asides(&self) -> Vec<PathBuf> {
+        fsio::list(&self.base)
+            .unwrap()
+            .into_iter()
+            .filter(|name| name.starts_with("EVB Viewer Next moved "))
+            .map(|name| self.base.join(name))
+            .collect()
+    }
+
+    /// Everything of a `filled` pair arrived, once, and Next's profile is complete beside it.
+    fn assert_moved(&self, before: &BTreeMap<PathBuf, Vec<u8>>) {
+        assert!(!self.next.exists());
+        let asides = self.asides();
+        assert_eq!(asides.len(), 1, "{asides:?}");
+        assert_eq!(&files(&asides[0]), before);
+        let documents = self.root.join("documents");
+        let mut ids = fsio::list(&documents).unwrap();
+        ids.sort();
+        assert_eq!(ids, ["board", "book", "own"]);
+        for id in ["book", "own"] {
+            assert_eq!(
+                fs::read(documents.join(id).join("r2.pdf")).unwrap(),
+                b"first bytes + interrupted append"
+            );
+        }
+        assert!(self.refused().is_empty(), "{:?}", self.refused());
+        assert_eq!(
+            fsio::list(&self.profile.join("Whiteboards")).unwrap(),
+            [BOARD]
+        );
+        assert_eq!(fs::read(self.board()).unwrap(), b"%PDF-1.7 drawn by hand");
+        assert_eq!(
+            self.manifest("board").destination.as_deref(),
+            Some(text(&self.board()).as_str())
+        );
+        assert!(signed::read(&self.root, "book").is_some());
+        let windows = self.root.join("workspaces");
+        let mut names = fsio::list(&windows).unwrap();
+        names.sort();
+        assert_eq!(names, ["w-next.json", "w-own.json"]);
+        let window = json(&windows.join("w-next.json"));
+        assert_eq!(window["tabs"]["tab-book"]["directory"], "book");
+        assert_eq!(window["tabs"]["tab-board"]["source"], text(&self.board()));
+        let settings = json(&self.profile.join("settings.json"));
+        assert_eq!(settings["theme"], "dark");
+        assert_eq!(settings["authorName"], "Grace");
+        let recent = json(&self.profile.join("recentFiles.json"));
+        assert_eq!(recent["files"].as_array().unwrap().len(), 1);
+        assert_eq!(recent["files"][0]["originalPath"], text(&self.board()));
+        let notices = json(&kept_notices::path(&self.profile));
+        assert_eq!(
+            notices[kept_notices::normalize_key(&self.board())],
+            text(&self.base.join("kept.pdf"))
+        );
+        let records = self.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["placed"], true);
+        assert_eq!(records[0]["left"], json!([]));
+        assert!(!self.root.with_file_name("next-import").exists());
+        // Nothing more happens on the starts after it.
+        assert!(!self.run().unwrap());
+    }
+}
+
+impl Drop for Pair {
+    fn drop(&mut self) {
+        hooks::clear();
+        fsio::NO_CLONE.set(false);
+        if !std::thread::panicking() {
+            fs::remove_dir_all(&self.base).unwrap();
+        }
+    }
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn json(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+fn write(path: &Path, bytes: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+/// Every file below `dir`, except the two this import itself may add to Next's profile.
+fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut dirs = vec![dir.to_owned()];
+    while let Some(next) = dirs.pop() {
+        for name in fsio::list(&next).unwrap() {
+            let path = next.join(&name);
+            if path.is_dir() {
+                dirs.push(path);
+            } else if !["native-instance.lock", "moved-to-evb-viewer"].contains(&name.as_str()) {
+                let bytes = fs::read(&path).unwrap();
+                found.insert(path.strip_prefix(dir).unwrap().to_owned(), bytes);
+            }
+        }
+    }
+    found
+}
+
+fn working_copy(store: &Path, id: &str, destination: &Path) {
+    let dir = store.join("documents").join(id);
+    let revision = dir.join("r2.pdf");
+    write(&revision, b"first bytes + interrupted append");
+    let mut current = Revision::new(2, "r2.pdf".to_owned(), 11);
+    current.witness = Some(witness::content_of_path(&revision, 11).unwrap());
+    let mut manifest = Manifest::new("pdf".into(), Some("book.pdf".into()));
+    manifest.current = Some(current);
+    manifest.next = 3;
+    manifest.destination = Some(text(destination));
+    fs::write(dir.join("manifest.json"), manifest::encode_bytes(&manifest)).unwrap();
+}
+
+/// Unsaved work that only fits `file` as it is now.
+fn draft(store: &Path, id: &str, file: &Path) {
+    let dir = store.join("documents").join(id);
+    let mut manifest = Manifest::new("pdf".into(), Some("draft.pdf".into()));
+    manifest.destination = Some(text(file));
+    manifest.baseline = witness::file_witness(file, false).unwrap();
+    manifest.drafts = Some("drafts-abc.json".into());
+    write(
+        &dir.join("manifest.json"),
+        &manifest::encode_bytes(&manifest),
+    );
+    let drafts = json!({
+        "annotationRecovery": {
+            "artifactId": "document-drafts", "documentInstanceId": id, "workingCopyRef": null,
+            "workingByteRevision": "1", "annotationMutationGeneration": 1,
+            "payload": {"version": 3, "annotationReadRevision": "1",
+                "annotationMutationGeneration": 1, "changedFields": {}, "heldFields": {},
+                "metadata": {}, "entities": [], "drafts": []}
+        },
+        "metadata": {"openingPage": {"revision": 1, "dirty": true, "page": 1}}
+    });
+    fs::write(dir.join("drafts-abc.json"), drafts.to_string()).unwrap();
+}
+
+/// A window with one tab for each document and the file it shows.
+fn window(store: &Path, name: &str, tabs: &[(&str, &str)]) {
+    let tabs: serde_json::Map<_, _> = tabs
+        .iter()
+        .map(|(id, source)| {
+            let tab = json!({"directory": id, "view": null, "source": source});
+            (format!("tab-{id}"), tab)
+        })
+        .collect();
+    let record = json!({"version":1,"tabs":tabs,
+        "layout":{"checkpoint":{"version":1,"capturedAt":2,"activePaneId":null,
+            "activeTabId":null,"layout":null,"panes":[],"tabs":[]}}});
+    write(
+        &store.join("workspaces").join(format!("{name}.json")),
+        record.to_string().as_bytes(),
+    );
+}
+
+fn recents(profile: &Path, paths: &[&Path]) {
+    let files: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            json!({"originalPath": text(path), "backend": "electron", "fileName": "a.pdf",
+                "timestamp": 1_700_000_000_000i64, "fileSize": 9})
+        })
+        .collect();
+    let record = json!({"version": 1, "files": files}).to_string();
+    write(&profile.join("recentFiles.json"), record.as_bytes());
+}
+
+#[test]
+fn everything_moves_beside_what_is_there() {
+    let pair = Pair::filled();
+    let before = files(&pair.next);
+    assert!(pair.run().unwrap());
+    pair.assert_moved(&before);
+}
+
+#[test]
+fn a_failure_at_any_step_leaves_the_work_with_one_owner_and_the_next_start_completes_it() {
+    for step in [
+        "next-file",
+        "next-files",
+        "next-document",
+        "next-staged",
+        "manifest-temp-written",
+        "next-merged",
+        "next-token",
+        "next-receipt",
+        "next-rename",
+        "next-committed",
+        "next-placed",
+        "next-finished",
+    ] {
+        let pair = Pair::filled();
+        let before = files(&pair.next);
+        hooks::on(step, || Err(io::ErrorKind::StorageFull.into()));
+        assert!(pair.run().is_err(), "{step}");
+        hooks::clear();
+        if pair.next.exists() {
+            assert_eq!(files(&pair.next), before, "{step}");
+            assert!(pair.records().is_empty(), "{step}");
+            assert!(!pair.root.with_file_name("next-import").exists(), "{step}");
+        }
+        pair.run().unwrap();
+        pair.assert_moved(&before);
+    }
+}
+
+#[test]
+fn next_child() {
+    if let Some(base) = std::env::var_os(CHILD_ENV) {
+        let pair = std::mem::ManuallyDrop::new(Pair::at(base.into()));
+        pair.run().unwrap();
+    }
+}
+
+#[test]
+fn a_real_kill_at_any_step_loses_and_doubles_nothing() {
+    for stage in [
+        "next-file",
+        "next-files",
+        "next-document",
+        "next-document#2",
+        "next-staged",
+        "next-merged",
+        "next-token",
+        "next-receipt",
+        "next-rename",
+        "next-committed",
+        "next-placed",
+        "next-placed#2",
+        "next-placed#4",
+        "next-finished",
+    ] {
+        let pair = Pair::filled();
+        let before = files(&pair.next);
+        kill_child_at(
+            "store::installed::next_tests::next_child",
+            CHILD_ENV,
+            &pair.base,
+            stage,
+        );
+        eprintln!("next import: killed child at {stage}");
+        pair.run().unwrap();
+        pair.assert_moved(&before);
+    }
+}
+
+#[test]
+fn a_full_disk_leaves_next_as_it_was() {
+    let pair = Pair::filled();
+    let before = files(&pair.next);
+    fsio::NO_CLONE.set(true);
+    let error = pair.run_with(|_| Ok(0)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+    assert_eq!(files(&pair.next), before);
+    assert!(pair.records().is_empty());
+    assert!(pair.run().unwrap());
+    pair.assert_moved(&before);
+}
+
+#[test]
+fn a_disk_without_links_gets_copies_that_the_drafts_still_match() {
+    let pair = Pair::filled();
+    let before = files(&pair.next);
+    hooks::on("next-link", || Err(io::ErrorKind::Unsupported.into()));
+    assert!(pair.run().unwrap());
+    let kept = pair.asides()[0].join("Whiteboards").join(BOARD);
+    assert!(!fsio::same_file(&kept, &pair.board()));
+    pair.assert_moved(&before);
+}
+
+#[test]
+fn both_apps_keep_their_drafts_of_one_file() {
+    let pair = Pair::new();
+    let file = pair.base.join("shared.pdf");
+    write(&file, b"%PDF-1.7 shared");
+    draft(&pair.root, "ours", &file);
+    draft(&pair.next.join("document-store"), "theirs", &file);
+    let ours = files(&pair.root.join("documents/ours"));
+    let theirs = files(&pair.next.join("document-store/documents/theirs"));
+    assert!(pair.run().unwrap());
+    assert_eq!(files(&pair.root.join("documents/ours")), ours);
+    assert_eq!(files(&pair.root.join("documents/theirs")), theirs);
+    assert!(pair.refused().is_empty());
+}
+
+#[test]
+fn a_whiteboard_whose_name_is_taken_gets_a_new_one_everywhere() {
+    let pair = Pair::filled();
+    write(&pair.board(), b"%PDF-1.7 another drawing");
+    let same = "Whiteboard 2026-12-21 09.00.pdf";
+    for profile in [&pair.next, &pair.profile] {
+        write(&profile.join("Whiteboards").join(same), b"%PDF-1.7 same");
+    }
+    assert!(pair.run().unwrap());
+    let boards = pair.profile.join("Whiteboards");
+    let mut names = fsio::list(&boards).unwrap();
+    names.sort();
+    assert_eq!(names, [BOARD_2, BOARD, same]);
+    assert_eq!(fs::read(pair.board()).unwrap(), b"%PDF-1.7 another drawing");
+    let moved = boards.join(BOARD_2);
+    assert_eq!(fs::read(&moved).unwrap(), b"%PDF-1.7 drawn by hand");
+    assert!(crate::whiteboard::is_whiteboard_path(&moved));
+    assert_eq!(
+        pair.manifest("board").destination.as_deref(),
+        Some(text(&moved).as_str())
+    );
+    assert!(pair.refused().is_empty());
+    let recent = json(&pair.profile.join("recentFiles.json"));
+    assert_eq!(recent["files"][0]["originalPath"], text(&moved));
+}
+
+#[test]
+fn an_interrupted_save_of_a_whiteboard_moves_with_it() {
+    let pair = Pair::new();
+    let from = pair.next.join("Whiteboards");
+    let backup = format!("{BOARD}.bak-0123456789abcdef");
+    write(&from.join(&backup), b"%PDF-1.7 before");
+    write(&from.join(BOARD), b"%PDF-1.7 after");
+    let journal = json!({"destinationPath": text(&from.join(BOARD)),
+        "backupPath": text(&from.join(&backup))});
+    write(
+        &from.join(format!("{BOARD}.evb-atomic-replace.json")),
+        journal.to_string().as_bytes(),
+    );
+    write(&pair.board(), b"%PDF-1.7 another drawing");
+    // The second run finds what a cut first one already put there.
+    hooks::on("next-files", || Err(io::ErrorKind::Interrupted.into()));
+    assert!(pair.run().is_err());
+    hooks::clear();
+    assert!(pair.run().unwrap());
+    let to = pair.profile.join("Whiteboards");
+    assert_eq!(fsio::list(&to).unwrap().len(), 4);
+    let backup = to.join(format!("{BOARD_2}.bak-0123456789abcdef"));
+    assert_eq!(fs::read(&backup).unwrap(), b"%PDF-1.7 before");
+    let journal = json(&to.join(format!("{BOARD_2}.evb-atomic-replace.json")));
+    assert_eq!(journal["destinationPath"], text(&to.join(BOARD_2)));
+    assert_eq!(journal["backupPath"], text(&backup));
+}
+
+#[test]
+fn an_id_both_stores_use_is_renamed_in_every_record() {
+    let pair = Pair::new();
+    let store = pair.next.join("document-store");
+    let file = pair.base.join("book.pdf");
+    write(&file, b"%PDF-1.7 book");
+    for root in [&pair.root, &store] {
+        draft(root, "book", &file);
+        window(root, "w-1", &[("book", "-")]);
+    }
+    signed::write(&store, "book", &signed::capture(&file)).unwrap();
+    let own = files(&pair.root);
+    assert!(pair.run().unwrap());
+    let after = files(&pair.root);
+    assert!(own.iter().all(|(path, bytes)| after[path] == *bytes));
+    let ids = fsio::list(&pair.root.join("documents")).unwrap();
+    let id = ids.iter().find(|id| *id != "book").unwrap();
+    assert_eq!(ids.len(), 2);
+    assert!(pair.refused().is_empty());
+    assert!(signed::read(&pair.root, id).is_some());
+    let windows = pair.root.join("workspaces");
+    let moved = fsio::list(&windows)
+        .unwrap()
+        .into_iter()
+        .find(|name| name != "w-1.json")
+        .unwrap();
+    assert_eq!(
+        json(&windows.join(moved))["tabs"]["tab-book"]["directory"],
+        *id
+    );
+}
+
+#[test]
+fn a_running_next_is_left_alone() {
+    let pair = Pair::filled();
+    let lock = File::create(pair.next.join("native-instance.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let before = files(&pair.next);
+    assert!(!pair.run().unwrap());
+    assert_eq!(files(&pair.next), before);
+    assert!(pair.records().is_empty());
+    drop(lock);
+    assert!(pair.run().unwrap());
+    pair.assert_moved(&before);
+}
+
+#[test]
+fn a_store_that_cannot_open_takes_nothing_in() {
+    let pair = Pair::filled();
+    let before = files(&pair.next);
+    let bad = pair.root.join("signed-originals/own.json");
+    write(&bad, br#"{"version":7}"#);
+    assert!(pair.run().is_err());
+    assert_eq!(files(&pair.next), before);
+    assert!(!pair.board().exists());
+    fs::remove_file(bad).unwrap();
+    pair.run().unwrap();
+    pair.assert_moved(&before);
+}
+
+#[test]
+fn next_used_again_after_the_move_moves_again() {
+    let pair = Pair::filled();
+    assert!(pair.run().unwrap());
+    let board = pair.next.join("Whiteboards").join(BOARD);
+    write(&board, b"%PDF-1.7 a later drawing");
+    assert!(pair.run().unwrap());
+    let moved = pair.profile.join("Whiteboards").join(BOARD_2);
+    assert_eq!(fs::read(moved).unwrap(), b"%PDF-1.7 a later drawing");
+    assert_eq!(fs::read(pair.board()).unwrap(), b"%PDF-1.7 drawn by hand");
+    assert_eq!(pair.asides().len(), 2);
+    assert_eq!(pair.records().len(), 2);
+}
+
+#[test]
+fn an_empty_profile_moves_without_a_word() {
+    let pair = Pair::new();
+    assert!(!pair.run().unwrap());
+    assert!(!pair.next.exists());
+    assert_eq!(pair.asides().len(), 1);
+}
+
+#[test]
+fn the_renamed_profile_goes_after_thirty_days() {
+    let pair = Pair::filled();
+    assert!(pair.run().unwrap());
+    let aside = pair.asides()[0].clone();
+    let later = |days| SystemTime::now() + Duration::from_secs(days * DAY);
+    tidy_at(&pair.next, &pair.profile, later(29)).unwrap();
+    assert!(aside.exists());
+    // A clock that went back is no reason either.
+    tidy_at(&pair.next, &pair.profile, SystemTime::UNIX_EPOCH).unwrap();
+    assert!(aside.exists());
+    tidy_at(&pair.next, &pair.profile, later(31)).unwrap();
+    assert!(!aside.exists());
+    assert_eq!(pair.records()[0]["cleared"], true);
+    assert_eq!(fs::read(pair.board()).unwrap(), b"%PDF-1.7 drawn by hand");
+    assert!(pair.refused().is_empty());
+}
+
+#[test]
+fn what_could_not_move_keeps_the_renamed_profile_for_good() {
+    let pair = Pair::filled();
+    let store = pair.next.join("document-store");
+    write(
+        &store.join("signed-originals/board.json"),
+        br#"{"version":7}"#,
+    );
+    write(&pair.next.join("Whiteboards/folder/note.txt"), b"mine");
+    write(&store.join("documents/book/later-format.bin"), b"unknown");
+    assert!(pair.run().unwrap());
+    assert_eq!(
+        pair.records()[0]["left"],
+        json!([
+            "Whiteboards/folder",
+            "signed-originals/board.json",
+            "documents/book"
+        ])
+    );
+    // The document this version does not understand is there, only not opened.
+    assert_eq!(pair.refused(), ["book"]);
+    let unknown = pair.root.join("documents/book/later-format.bin");
+    assert_eq!(fs::read(unknown).unwrap(), b"unknown");
+    let aside = pair.asides()[0].clone();
+    let later = SystemTime::now() + Duration::from_secs(400 * DAY);
+    tidy_at(&pair.next, &pair.profile, later).unwrap();
+    let note = aside.join("Whiteboards/folder/note.txt");
+    assert_eq!(fs::read(note).unwrap(), b"mine");
+}
+
+#[test]
+fn only_whole_strings_change_in_a_record() {
+    let names = Names::from([
+        (b"/a/b.pdf".to_vec(), b"/c/d.pdf".to_vec()),
+        (b"file-v2:1:2:3:4".to_vec(), b"file-v2:5:6:7:8".to_vec()),
+    ]);
+    let record = br#"{ "x":"/a/b.pdf", "/a/b.pdf" :1.50, "n":"see /a/b.pdf", "q":"\"/a/b.pdf\"",
+        "w":"file-v2:1:2:3:4 content-v2:9:aa","v":"file-v2:1:2:3:44" "#;
+    let expected = br#"{ "x":"/c/d.pdf", "/c/d.pdf" :1.50, "n":"see /a/b.pdf", "q":"\"/a/b.pdf\"",
+        "w":"file-v2:5:6:7:8 content-v2:9:aa","v":"file-v2:1:2:3:44" "#;
+    assert_eq!(&*rewritten(record, &names), expected);
+    for torn in [&b"\"/a/b.pdf"[..], b"\"\\", b""] {
+        assert_eq!(&*rewritten(torn, &names), torn);
+    }
+}
+
+#[test]
+fn a_new_name_counts_on_from_the_old_number() {
+    for (name, step, expected) in [
+        ("a.pdf", 0, "a.pdf"),
+        ("a.pdf", 1, "a (2).pdf"),
+        ("a (2).pdf", 1, "a (3).pdf"),
+        ("a (x).pdf", 2, "a (x) (3).pdf"),
+        ("note", 1, "note (2)"),
+        (".hidden", 1, ".hidden (2)"),
+    ] {
+        assert_eq!(numbered(name, step), expected);
+    }
+}

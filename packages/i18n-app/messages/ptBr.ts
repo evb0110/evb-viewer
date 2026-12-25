@@ -2884,4 +2884,11 @@ export default {
         partAssistantProviders: 'contas do assistente',
         partOcrModels: 'modelos de OCR',
     },
+    nextImport: {
+        movedTitle: 'O EVB Viewer Next agora é o EVB Viewer',
+        movedDescription:
+            'Seus documentos abertos, alterações não salvas, quadros brancos e configurações estão aqui. Você pode remover o EVB Viewer Next.',
+        laterTitle: 'O EVB Viewer Next ainda não foi transferido',
+        laterDescription: 'Nada foi perdido. O EVB Viewer tentará de novo na próxima inicialização.',
+    },
 } as const;

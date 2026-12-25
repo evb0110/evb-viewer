@@ -1790,6 +1790,31 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
+    /// Tells once that this app took the place of EVB Viewer Next, or that it still has to.
+    pub(super) fn show_next_import_notice(
+        &mut self,
+        notice: crate::store::installed::next::Notice,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::store::installed::next::Notice;
+        let strings = &cx.global::<Settings>().active.strings;
+        let (title, description) = match notice {
+            Notice::Moved => (
+                strings.text("nextImport.movedTitle"),
+                strings.text("nextImport.movedDescription"),
+            ),
+            Notice::Later => (
+                strings.text("nextImport.laterTitle"),
+                strings.text("nextImport.laterDescription"),
+            ),
+        };
+        let item = ui::ToastItem::new("next-import-notice", ui::ToastTone::Info, title.to_owned())
+            .description(description.to_owned())
+            .lifetime(ui::ToastLifetime::Persistent);
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
+        cx.notify();
+    }
+
     fn has_visible_settings_page(&self, cx: &App) -> bool {
         self.model.panes.iter().any(|pane| {
             pane.active

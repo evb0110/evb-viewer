@@ -85,6 +85,23 @@ pub fn remember(profile: &Path, original: &Path, kept: &Path) -> io::Result<()> 
     write_map(&file, &notices)
 }
 
+/// Adds the notices in `from` for files that `profile` has no notice for.
+pub(super) fn merge(from: &Path, profile: &Path) -> io::Result<()> {
+    let _held = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let file = path(profile);
+    let mut notices = read_map(&file)?;
+    let known = notices.len();
+    for (original, kept) in read_map(&path(from))? {
+        notices.entry(original).or_insert(kept);
+    }
+    if notices.len() == known {
+        return Ok(());
+    }
+    write_map(&file, &notices)
+}
+
 /// Returns the kept copy recorded for `original`, while that file still exists on disk.
 pub fn find(profile: &Path, original: &Path) -> Option<PathBuf> {
     let notices = read_map(&path(profile)).ok()?;

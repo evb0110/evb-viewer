@@ -611,6 +611,12 @@ pub fn run(
         profile = Some(dir);
         owner = Some(instance);
     }
+    // Before anything reads this profile, so that the first window shows what moved here.
+    let takes_over_next = crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable;
+    let next_import = profile
+        .as_deref()
+        .filter(|_| takes_over_next)
+        .and_then(crate::store::installed::next::run);
     let stable_import = profile
         .as_deref()
         .map(crate::stable_import::run_sync_default);
@@ -669,8 +675,16 @@ pub fn run(
         if let Some(import_outcome) = stable_import {
             session::set_stable_import(import_outcome, cx);
         }
+        if let Some(notice) = next_import {
+            session::set_next_import(notice, cx);
+        }
         shutdown::install(cx);
         crate::default_app::install(!diagnostic, cx);
+        if takes_over_next && let Some(profile) = session::profile(cx) {
+            cx.background_executor()
+                .spawn(async move { crate::store::installed::next::tidy(&profile) })
+                .detach();
+        }
         // The first use sweeps what a session that crashed left in job scratch.
         if !diagnostic {
             cx.background_executor()

@@ -2921,4 +2921,11 @@ export default {
         partAssistantProviders: 'Assistentenkonten',
         partOcrModels: 'OCR-Modelle',
     },
+    nextImport: {
+        movedTitle: 'EVB Viewer Next ist jetzt EVB Viewer',
+        movedDescription:
+            'Ihre geöffneten Dokumente, ungespeicherten Änderungen, Whiteboards und Einstellungen sind hier. Sie können EVB Viewer Next entfernen.',
+        laterTitle: 'EVB Viewer Next wurde noch nicht übernommen',
+        laterDescription: 'Es ist nichts verloren. EVB Viewer versucht es beim nächsten Start erneut.',
+    },
 };

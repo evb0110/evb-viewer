@@ -272,6 +272,7 @@ pub struct Session {
     front: Option<AnyWindowHandle>,
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
+    next_import: Option<crate::store::installed::next::Notice>,
     pub options: Options,
     pub size: Option<(f32, f32)>,
 }
@@ -328,6 +329,7 @@ pub fn install(
         closed_tabs: Vec::new(),
         front: None,
         stable_import: None,
+        next_import: None,
         options,
         size,
     });
@@ -364,6 +366,10 @@ pub fn has_closed_tabs(cx: &App) -> bool {
 /// Records the synchronous Stable-to-Next profile import outcome for startup notice delivery.
 pub fn set_stable_import(outcome: crate::stable_import::SyncOutcome, cx: &mut App) {
     cx.global_mut::<Session>().stable_import = Some(outcome);
+}
+
+pub fn set_next_import(notice: crate::store::installed::next::Notice, cx: &mut App) {
+    cx.global_mut::<Session>().next_import = Some(notice);
 }
 
 /// Calls `callback` once the start-up claim has inspected the session; at once when it already has.
@@ -2001,6 +2007,7 @@ pub async fn start(
         }
     }
     finish_stable_import(cx);
+    cx.update(finish_next_import);
     empty_start
 }
 
@@ -2051,6 +2058,17 @@ fn finish_stable_import(cx: &mut AsyncApp) {
             cx,
         )
     });
+}
+
+fn finish_next_import(cx: &mut App) {
+    let Some(notice) = cx.global_mut::<Session>().next_import.take() else {
+        return;
+    };
+    if let Some(handle) = front(cx).or_else(|| workspaces(cx).into_iter().next()) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.show_next_import_notice(notice, cx);
+        });
+    }
 }
 
 fn restore_windows(

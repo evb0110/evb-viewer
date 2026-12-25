@@ -60,6 +60,7 @@ A save can change the bytes both panes read while the user continues editing.
 - `SharedDocument::begin_save` captures a `pilot_edit::SaveTicket`. Settle `SaveDone` through `finish_save` against the captured frontier. Later changes stay dirty. Preserve Save versus Save As on failure.
 - `store::Store` opens the profile. `store::directory::DocumentDirectory` owns the revision transaction and recovery. Use `store::lease`, `witness`, `signed`, `publication` and `replace` for file authority and publication. Distinguish a committed change with a warning from a failed write. `publication` alone decides whether a file a Save replaced may be deleted: only when its bytes are the ones the document knows.
 - `SharedDocument` coalesces draft writes and exposes `flush_drafts`. `workspace::session::Session` owns the checkpoint writer and startup restore through `workspace::checkpoint::Checkpoints` and `Claim`. A workspace checkpoint records where to resume. The directory holds recoverable document work.
+- `store::installed::next` takes the work of EVB Viewer Next into this profile, before settings or the store open. Nothing else reads or writes Next's profile. Renaming that profile aside commits the move. Add a new kind of user file in the profile to it, and to `stable_import::merge_profile` when it is a choice rather than work.
 
 ## Adding a document operation
 

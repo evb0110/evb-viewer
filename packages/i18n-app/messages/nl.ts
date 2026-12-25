@@ -2885,4 +2885,11 @@ export default {
         partAssistantProviders: 'assistentaccounts',
         partOcrModels: 'OCR-modellen',
     },
+    nextImport: {
+        movedTitle: 'EVB Viewer Next is nu EVB Viewer',
+        movedDescription:
+            'Uw geopende documenten, niet-opgeslagen wijzigingen, whiteboards en instellingen staan hier. U kunt EVB Viewer Next verwijderen.',
+        laterTitle: 'EVB Viewer Next is nog niet overgezet',
+        laterDescription: 'Er is niets verloren. EVB Viewer probeert het bij de volgende start opnieuw.',
+    },
 };

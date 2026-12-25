@@ -7329,6 +7329,26 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
 }
 
 #[gpui::test]
+fn a_start_that_took_over_next_says_so_once(cx: &mut gpui::TestAppContext) {
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        set_next_import(crate::store::installed::next::Notice::Moved, cx);
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    cx.read(|cx| {
+        let host = handle.read(cx).unwrap().toasts().read(cx);
+        assert_eq!(host.ids().len(), 1);
+        let item = host.item_for_test("next-import-notice").unwrap();
+        assert_eq!(item.title.as_ref(), "EVB Viewer Next is now EVB Viewer");
+    });
+    assert!(cx.read(|cx| cx.global::<Session>().next_import.is_none()));
+}
+
+#[gpui::test]
 fn stable_import_startup_shows_single_toast_and_open_settings_button_opens_settings(
     cx: &mut gpui::TestAppContext,
 ) {

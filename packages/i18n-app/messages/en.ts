@@ -2832,4 +2832,10 @@ export default {
         partAssistantProviders: 'assistant accounts',
         partOcrModels: 'OCR models',
     },
+    nextImport: {
+        movedTitle: 'EVB Viewer Next is now EVB Viewer',
+        movedDescription: 'Your open documents, unsaved changes, whiteboards and settings are here. You can remove EVB Viewer Next.',
+        laterTitle: 'EVB Viewer Next has not moved yet',
+        laterDescription: 'Nothing is lost. EVB Viewer tries again the next time it starts.',
+    },
 } as const;

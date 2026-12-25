@@ -427,17 +427,9 @@ pub fn run_sync(stable_dir: &Path, next_dir: &Path) -> SyncOutcome {
         }
     }
 
-    type SyncImporter = fn(&Path, &Path) -> StepResult;
     let mut copied = Vec::new();
-    let sync_parts: [(Part, SyncImporter); 4] = [
-        (Part::Settings, import_settings),
-        (Part::RecentFiles, import_recent_files),
-        (Part::ScanCleanup, import_scan_cleanup),
-        (Part::AssistantProviders, import_assistant_providers),
-    ];
-
     let mut dirty = false;
-    for (part, importer) in sync_parts {
+    for (part, importer) in SYNC_PARTS {
         if marker.part_finished(part) {
             continue;
         }
@@ -490,6 +482,88 @@ pub fn run_sync(stable_dir: &Path, next_dir: &Path) -> SyncOutcome {
         ocr_pending,
         stable_dir: ocr_pending.then(|| stable_dir.to_path_buf()),
     }
+}
+
+type SyncImporter = fn(&Path, &Path) -> StepResult;
+
+const SYNC_PARTS: [(Part, SyncImporter); 4] = [
+    (Part::Settings, import_settings),
+    (Part::RecentFiles, import_recent_files),
+    (Part::ScanCleanup, import_scan_cleanup),
+    (Part::AssistantProviders, import_assistant_providers),
+];
+
+/// The files `merge_profile` reads, relative to a profile.
+pub(crate) const PROFILE_FILES: [&str; 4] = [
+    "settings.json",
+    "recentFiles.json",
+    scan::preferences::FILE_NAME,
+    "assistant/providers.json",
+];
+
+/// Adds the choices in `from` to `profile`, where every value it already holds wins. Returns
+/// whether anything was new. Repeating it changes nothing.
+pub(crate) fn merge_profile(from: &Path, profile: &Path) -> io::Result<bool> {
+    let mut any = false;
+    for (part, importer) in SYNC_PARTS {
+        match importer(from, profile) {
+            StepResult::Done { copied } => any |= copied,
+            StepResult::Retry { .. } => {
+                return Err(io::Error::other(format!("{part:?} could not be copied")));
+            }
+        }
+    }
+    Ok(any)
+}
+
+/// Moves the OCR models in `from` that `profile` lacks. Only complete models this version knows
+/// are taken.
+pub(crate) fn move_ocr_models(from: &Path, profile: &Path) -> io::Result<()> {
+    move_ocr_models_with_pins(from, profile, |code| {
+        registry::model(code).map(|model| (model.bytes, model.sha256.to_owned()))
+    })
+}
+
+fn move_ocr_models_with_pins(
+    from: &Path,
+    profile: &Path,
+    lookup_pin: impl Fn(&str) -> Option<(u64, String)>,
+) -> io::Result<()> {
+    let (from, to) = (from.join("tessdata"), profile.join("tessdata"));
+    if !from.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return Ok(());
+    }
+    for name in fsio::list(&from)? {
+        let Some((bytes, sha256)) = name.strip_suffix(".traineddata").and_then(&lookup_pin) else {
+            continue;
+        };
+        let (source, target) = (from.join(&name), to.join(&name));
+        let meta = source.symlink_metadata()?;
+        if target.symlink_metadata().is_ok() || !meta.is_file() || meta.len() != bytes {
+            continue;
+        }
+        let mut file = File::open(&source)?;
+        let mut hasher = Sha256::new();
+        let mut chunk = vec![0; COPY_CHUNK_BYTES];
+        loop {
+            let read = file.read(&mut chunk)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&chunk[..read]);
+        }
+        drop(file);
+        if !witness::hex(&hasher.finalize()).eq_ignore_ascii_case(&sha256) {
+            continue;
+        }
+        fsio::ensure_dir(&to)?;
+        match fsio::move_to_missing(&source, &target, false) {
+            // A download finished first.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            result => result?,
+        }
+    }
+    Ok(())
 }
 
 /// Runs the background OCR model import phase, updates `stable-import.json`, and returns
@@ -2409,6 +2483,40 @@ mod tests {
         assert!(second.copied.is_empty());
         let empty = run_ocr_background_with_space(&bg_stable, &bg_next, Vec::new(), |_| Ok(0));
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn only_complete_ocr_models_the_profile_lacks_are_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, profile) = (dir.path().join("moved"), dir.path().join("EVB Viewer"));
+        let good = vec![0x42u8; 4096];
+        let pin = sha256_hex(&good);
+        for (name, bytes) in [
+            ("eng.traineddata", good.clone()),
+            ("deu.traineddata", vec![0x11; 4096]),
+            ("fra.traineddata", good.clone()),
+            ("unknown.traineddata", good.clone()),
+        ] {
+            fsio::write_atomic(&from.join("tessdata").join(name), &bytes).unwrap();
+        }
+        let own = profile.join("tessdata").join("fra.traineddata");
+        fsio::write_atomic(&own, b"own").unwrap();
+        for _ in 0..2 {
+            move_ocr_models_with_pins(&from, &profile, |code| {
+                (code != "unknown").then(|| (good.len() as u64, pin.clone()))
+            })
+            .unwrap();
+            let mut moved = fsio::list(&profile.join("tessdata")).unwrap();
+            moved.sort();
+            assert_eq!(moved, ["eng.traineddata", "fra.traineddata"]);
+            assert_eq!(fs::read(&own).unwrap(), b"own");
+            let mut kept = fsio::list(&from.join("tessdata")).unwrap();
+            kept.sort();
+            assert_eq!(
+                kept,
+                ["deu.traineddata", "fra.traineddata", "unknown.traineddata"]
+            );
+        }
     }
 
     #[test]

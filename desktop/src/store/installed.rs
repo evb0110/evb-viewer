@@ -3,6 +3,9 @@
 //! profile comes from a live Instance, never a command-line argument.
 mod inspection;
 pub(crate) mod left_out;
+pub(crate) mod next;
+#[cfg(test)]
+mod next_tests;
 pub(super) mod space;
 #[cfg(test)]
 mod tests;
@@ -132,6 +135,24 @@ impl Activation {
     }
 }
 
+/// Creates the namespace if needed and keeps other users out of it.
+fn private(namespace: &Path) -> io::Result<()> {
+    fsio::ensure_dir(namespace)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let metadata = fs::symlink_metadata(namespace)?;
+        // SAFETY: getuid takes no arguments and always returns the real UID.
+        if !metadata.is_dir() || metadata.uid() != unsafe { libc::getuid() } {
+            return Err(fsio::invalid("the local state directory has another owner"));
+        }
+        if metadata.mode() & 0o077 != 0 {
+            fs::set_permissions(namespace, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
+}
+
 /// The store format is already shared. Do not copy back, rename or run
 /// recovery on anything until the entire candidate has been inspected.
 /// A crash can leave a pending receipt, never authority to skip inspection.
@@ -199,19 +220,7 @@ fn prepare_in(
         fsio::write_atomic(&path, &serde_json::to_vec(&receipt)?)?;
     }
     drill::point("profile-intent")?;
-    fsio::ensure_dir(namespace)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let metadata = fs::symlink_metadata(namespace)?;
-        // SAFETY: getuid takes no arguments and always returns the real UID.
-        if !metadata.is_dir() || metadata.uid() != unsafe { libc::getuid() } {
-            return Err(fsio::invalid("the local state directory has another owner"));
-        }
-        if metadata.mode() & 0o077 != 0 {
-            fs::set_permissions(namespace, fs::Permissions::from_mode(0o700))?;
-        }
-    }
+    private(namespace)?;
     fsio::ensure_dir(&root)?;
     drill::point("profile-prepared")?;
     let activation = receipt

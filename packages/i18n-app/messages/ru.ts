@@ -2933,4 +2933,10 @@ export default {
         partAssistantProviders: 'учётные записи ассистента',
         partOcrModels: 'модели OCR',
     },
+    nextImport: {
+        movedTitle: 'EVB Viewer Next теперь EVB Viewer',
+        movedDescription: 'Открытые документы, несохранённые изменения, доски и настройки уже здесь. EVB Viewer Next можно удалить.',
+        laterTitle: 'EVB Viewer Next ещё не перенесён',
+        laterDescription: 'Ничего не потеряно. EVB Viewer попробует снова при следующем запуске.',
+    },
 };
