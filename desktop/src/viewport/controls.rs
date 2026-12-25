@@ -983,7 +983,7 @@ impl Viewer {
     pub(crate) fn menu_focus(&self, window: &Window, cx: &App) -> (Focus, bool, bool) {
         let mut focus = self.visual_focus_state(window, cx);
         focus.modal = self.controls.dialog.is_some() || self.converting();
-        let (scan_undo, scan_redo) = if self.scan_focused(window) {
+        let (scan_undo, scan_redo) = if self.scan_open() {
             self.scan_history_available(cx)
         } else {
             (false, false)
@@ -2274,7 +2274,7 @@ impl Viewer {
 
     /// Handles text-aware `field::Undo` and `field::Redo` once they bubble past
     /// any focused `Field`: defers on `ConfirmClose` (E018), routes to scan
-    /// cleanup while focused (A22), else runs document undo/redo.
+    /// cleanup while it is open (A22), else runs document undo/redo.
     pub(crate) fn handle_undo_redo(
         &mut self,
         redo: bool,
@@ -2287,7 +2287,7 @@ impl Viewer {
             }
             return;
         }
-        if self.accepts_input() && self.scan_focused(window) {
+        if self.accepts_input() && self.scan_open() {
             self.scan_step(redo, cx);
             cx.notify();
             return;

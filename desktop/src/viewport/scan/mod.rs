@@ -3979,6 +3979,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn undo_reaches_a_scan_change_made_with_a_clicked_choice(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-click-undo", cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.simulate_resize(size(px(1440.), px(1200.)));
+        cx.run_until_parked();
+        let rotation = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| {
+                view.read(cx)
+                    .scan_options(cx)
+                    .page_override_defaults
+                    .rotation_degrees
+            })
+        };
+
+        let quarter = cx
+            .debug_bounds("scan-doc-rotation-1")
+            .expect("the 90 degree choice is drawn");
+        cx.simulate_click(quarter.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(rotation(cx), 90);
+
+        // The click gave the keyboard to the choice bar; the menu and the key still undo.
+        cx.update(|window, cx| {
+            let (_, undo, redo) = view.read(cx).menu_focus(window, cx);
+            assert_eq!((undo, redo), (true, false));
+            view.update(cx, |viewer, cx| viewer.handle_undo_redo(false, window, cx));
+        });
+        assert_eq!(rotation(cx), 0);
+        cx.update(|window, cx| {
+            let (_, undo, redo) = view.read(cx).menu_focus(window, cx);
+            assert_eq!((undo, redo), (false, true));
+            view.update(cx, |viewer, cx| viewer.handle_undo_redo(true, window, cx));
+        });
+        assert_eq!(rotation(cx), 90);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn scan_headers_align_to_56px_and_needs_review_uses_neutral_or_primary_colors(
         cx: &mut gpui::TestAppContext,
     ) {
