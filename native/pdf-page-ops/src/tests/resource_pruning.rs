@@ -268,3 +268,145 @@ fn a_kept_page_keeps_every_shared_resource_its_content_may_name() {
         assert_eq!(holds(&output, "PICTURE3"), damaged, "{case}");
     }
 }
+
+/// Whether the kept second page of a file still has the font that only
+/// `annotation`, given that font, names. Both pages share their resources.
+fn keeps_the_font_of(annotation: impl Fn(&mut Document, ObjectId) -> Dictionary) -> bool {
+    let mut pdf = SharedResources::new();
+    let font = pdf.document.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "NAMEDFACE",
+    });
+    pdf.name("Font", "Named", font);
+    let other = pdf.document.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "OTHERFACE",
+    });
+    pdf.name("Font", "Other", other);
+    pdf.page(drawing("BT /Named 9 Tf (a) Tj /Other 9 Tf (a) Tj ET"));
+    let kept = pdf.page(drawing(""));
+    let mut annotation = annotation(&mut pdf.document, font);
+    annotation.set("Type", "Annot");
+    annotation.set("Rect", vec![0.into(), 0.into(), 90.into(), 9.into()]);
+    pdf.document
+        .get_dictionary_mut(kept)
+        .unwrap()
+        .set("Annots", vec![Object::Dictionary(annotation)]);
+    let input = pdf.save();
+    let split = ws09_split_instructions(&[(1, 100.0, 100.0)]);
+    let outputs = [
+        extract_browser_pdf_pages(&input, &[2]).unwrap().data,
+        delete_browser_pdf_pages(&input, &[1]).unwrap().data,
+        split_pages_bytes(&input, &split).unwrap().data,
+    ];
+    for output in &outputs {
+        // Only an appearance that cannot be read keeps the other font too.
+        assert!(!holds(output, "OTHERFACE") || holds(output, "Unreadable"));
+    }
+    outputs.iter().all(|output| holds(output, "NAMEDFACE"))
+}
+
+#[test]
+fn a_kept_annotation_keeps_the_font_of_its_default_appearance() {
+    let text = || Object::string_literal("0 g /Named 9 Tf");
+    assert!(
+        keeps_the_font_of(|_, _| dictionary! { "Subtype" => "FreeText", "DA" => text() }),
+        "a direct /DA"
+    );
+    assert!(
+        keeps_the_font_of(|document, _| {
+            let text = document.add_object(text());
+            dictionary! { "Subtype" => "FreeText", "DA" => text }
+        }),
+        "an indirect /DA"
+    );
+    assert!(
+        keeps_the_font_of(|document, _| {
+            let text = document.add_object(text());
+            let field = document.add_object(dictionary! { "FT" => "Tx", "DA" => text });
+            dictionary! { "Subtype" => "Widget", "Parent" => field }
+        }),
+        "the /DA of the field above"
+    );
+    assert!(
+        keeps_the_font_of(|document, _| {
+            let odd = document.add_object(dictionary! { "Kind" => "Unreadable" });
+            dictionary! { "Subtype" => "FreeText", "DA" => odd }
+        }),
+        "an unreadable /DA"
+    );
+    assert!(
+        keeps_the_font_of(|document, font| {
+            let mut form = drawing("");
+            form.dict = dictionary! {
+                "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 9.into(), 9.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "Local" => font } },
+            };
+            let form = document.add_object(form);
+            dictionary! {
+                "Subtype" => "FreeText", "DA" => Object::string_literal("/Local 9 Tf"),
+                "AP" => dictionary! { "N" => form },
+            }
+        }),
+        "a font of the appearance"
+    );
+}
+
+#[test]
+fn a_damaged_stream_keeps_every_resource_however_its_filter_is_written() {
+    let mut cut = drawing(&("/Im1 Do ".repeat(400) + "/Im2 Do"));
+    cut.compress().unwrap();
+    cut.content.truncate(cut.content.len() - 8);
+    for case in ["a filter array", "an indirect filter", "parameters", "LZW"] {
+        let mut pdf = SharedResources::new();
+        for number in 1..=2 {
+            let picture = pdf.picture(&format!("PICTURE{number}"));
+            pdf.name("XObject", &format!("Im{number}"), picture);
+        }
+        pdf.page(drawing("/Im2 Do"));
+        let mut content = cut.clone();
+        let flate = Object::Name(b"FlateDecode".to_vec());
+        match case {
+            "a filter array" => content.dict.set("Filter", vec![flate]),
+            "an indirect filter" => {
+                let flate = pdf.document.add_object(flate);
+                content.dict.set("Filter", vec![Object::Reference(flate)]);
+            }
+            "parameters" => content.dict.set("DecodeParms", dictionary! {}),
+            _ => {
+                content.dict.set("Filter", "LZWDecode");
+                // "/Im1", then a code that the table does not have yet.
+                content.content = vec![0x80, 0x0B, 0xC9, 0x2D, 0xA3, 0x1F, 0xFF];
+            }
+        }
+        pdf.page(content);
+        let output = extract_browser_pdf_pages(&pdf.save(), &[2]).unwrap().data;
+        assert!(holds(&output, "PICTURE2"), "{case}");
+    }
+}
+
+#[test]
+fn a_kept_page_keeps_what_the_font_of_its_graphics_state_draws() {
+    for inline in [false, true] {
+        let mut pdf = SharedResources::new();
+        let picture = pdf.picture("PICTURE1");
+        pdf.name("XObject", "Im1", picture);
+        let glyph = pdf.document.add_object(drawing("9 0 d0 /Im1 Do"));
+        let font = dictionary! {
+            "Type" => "Font", "Subtype" => "Type3", "CharProcs" => dictionary! { "a" => glyph },
+        };
+        let font = if inline {
+            Object::Dictionary(font)
+        } else {
+            let font = pdf.document.add_object(font);
+            Object::Reference(pdf.document.add_object(Object::Reference(font)))
+        };
+        pdf.name(
+            "ExtGState",
+            "GS1",
+            dictionary! { "Font" => vec![font, 9.into()] },
+        );
+        pdf.page(drawing("/Im1 Do"));
+        pdf.page(drawing("/GS1 gs BT (a) Tj ET"));
+        let output = extract_browser_pdf_pages(&pdf.save(), &[2]).unwrap().data;
+        assert!(holds(&output, "PICTURE1"), "inline: {inline}");
+    }
+}

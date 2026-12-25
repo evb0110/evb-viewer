@@ -29,6 +29,9 @@ const PROPERTIES: usize = 5;
 /// Resources looked up in all; past it nothing is pruned.
 const MAX_STEPS: usize = 4_000_000;
 
+/// Fields above an annotation; past it its `/DA` counts as unreadable.
+const MAX_FIELD_DEPTH: usize = 64;
+
 /// Names with the category their operator looks them up in, if it is clear.
 type Names = HashSet<(Option<usize>, Vec<u8>)>;
 /// Resource dictionaries a name is looked up in, innermost first.
@@ -359,17 +362,50 @@ impl<R: Fn(ObjectId, &Stream) -> Option<Stream>> Walk<'_, R> {
         }
         let stream = (self.read)(id, stream)?;
         let limit = MAX_DECOMPRESSED_PDF_STREAM_BYTES;
-        let flate = name_of(self.document, &stream.dict, b"Filter") == Some(b"FlateDecode");
-        if !flate || stream.dict.has(b"DecodeParms") {
-            return decompressed_stream_with_limit_in_document(self.document, &stream, limit).ok();
-        }
-        // lopdf returns what a damaged stream gave up to the damage.
+        let filters = self.filters(&stream.dict)?;
+        // lopdf returns what a damaged stream gave up to the damage. Only
+        // Flate tells it from a whole one, by its checksum.
+        let packed = match filters.split_last() {
+            None => return (stream.content.len() <= limit).then_some(stream.content),
+            Some((&b"FlateDecode", [])) => stream.content.clone(),
+            Some((&b"FlateDecode", armor))
+                if armor
+                    .iter()
+                    .all(|name| matches!(*name, b"ASCII85Decode" | b"ASCIIHexDecode")) =>
+            {
+                let armor = armor.iter().map(|name| Object::Name(name.to_vec()));
+                let armored = Stream::new(
+                    dictionary! { "Filter" => armor.collect::<Vec<_>>() },
+                    stream.content.clone(),
+                );
+                armored.decompressed_content_with_limit(limit).ok()?
+            }
+            Some(_) => return None,
+        };
         let mut content = Vec::new();
-        flate2::read::ZlibDecoder::new(stream.content.as_slice())
+        flate2::read::ZlibDecoder::new(packed.as_slice())
             .take(limit as u64 + 1)
             .read_to_end(&mut content)
             .ok()?;
+        if stream.dict.has(b"DecodeParms") {
+            return decompressed_stream_with_limit_in_document(self.document, &stream, limit).ok();
+        }
         (content.len() <= limit).then_some(content)
+    }
+
+    fn filters<'d>(&'d self, dictionary: &'d Dictionary) -> Option<Vec<&'d [u8]>> {
+        let Ok(filter) = dictionary.get(b"Filter") else {
+            return Some(Vec::new());
+        };
+        match self.document.dereference(filter).ok()?.1 {
+            Object::Null => Some(Vec::new()),
+            Object::Name(name) => Some(vec![name.as_slice()]),
+            Object::Array(names) => names
+                .iter()
+                .map(|name| self.document.dereference(name).ok()?.1.as_name().ok())
+                .collect(),
+            _ => None,
+        }
     }
 
     fn page(&mut self, page: ObjectId) {
@@ -381,31 +417,67 @@ impl<R: Fn(ObjectId, &Stream) -> Option<Stream>> Walk<'_, R> {
         let names = self.page_names(dictionary);
         self.use_names(names.as_ref(), &scope);
 
-        let annotations = dictionary
-            .get(b"Annots")
-            .and_then(|value| self.document.dereference(value))
-            .and_then(|(_, value)| value.as_array());
-        for annotation in annotations.into_iter().flatten() {
-            let Some(annotation) = self
-                .document
-                .dereference(annotation)
-                .ok()
-                .and_then(|(_, annotation)| annotation.as_dict().ok())
-            else {
-                continue;
+        let document = self.document;
+        let annotations = match dictionary.get(b"Annots").map(|a| document.dereference(a)) {
+            Err(_) | Ok(Ok((_, Object::Null))) => return,
+            Ok(Ok((_, Object::Array(annotations)))) => annotations,
+            Ok(_) => return self.use_names(None, &scope),
+        };
+        for annotation in annotations {
+            let annotation = match document.dereference(annotation) {
+                Ok((_, Object::Dictionary(annotation))) => annotation,
+                Ok((_, Object::Null)) => continue,
+                _ => {
+                    self.use_names(None, &scope);
+                    continue;
+                }
             };
             // Appearances in every state, and the icons of a button.
+            let mut appearances = Vec::new();
             for key in [b"AP".as_slice(), b"MK"] {
                 if let Ok(value) = annotation.get(key) {
-                    self.drawn_below(value, &scope);
+                    appearances.extend(self.drawn_below(value, &scope));
                 }
             }
-            if let Ok(Object::String(appearance, _)) = annotation.get(b"DA") {
-                let mut names = Names::new();
-                collect_names(appearance, &mut names);
-                self.use_names(Some(&names), &scope);
+            // A reader that draws the text anew takes the font from the
+            // appearance it replaces or from the page.
+            let names = self.default_appearance(annotation);
+            if names.as_ref().is_some_and(HashSet::is_empty) {
+                continue;
+            }
+            self.use_names(names.as_ref(), &scope);
+            for appearance in appearances {
+                let scope = self.enter(&Place::object(appearance), &scope);
+                self.use_names(names.as_ref(), &scope);
             }
         }
+    }
+
+    /// The names in the `/DA` of an annotation or the fields above it. `None`
+    /// when it cannot be read.
+    fn default_appearance(&self, annotation: &Dictionary) -> Option<Names> {
+        let mut names = Names::new();
+        let mut field = annotation;
+        for _ in 0..MAX_FIELD_DEPTH {
+            if let Ok(appearance) = field.get(b"DA") {
+                match self.document.dereference(appearance).ok()?.1 {
+                    Object::String(appearance, _) => {
+                        collect_names(appearance, &mut names);
+                        return Some(names);
+                    }
+                    Object::Null => {}
+                    _ => return None,
+                }
+            }
+            let Ok(parent) = field.get(b"Parent") else {
+                return Some(names);
+            };
+            match self.document.dereference(parent) {
+                Ok((_, Object::Dictionary(parent))) => field = parent,
+                _ => return Some(names),
+            }
+        }
+        None
     }
 
     fn page_names(&self, page: &Dictionary) -> Option<Names> {
@@ -471,9 +543,11 @@ impl<R: Fn(ObjectId, &Stream) -> Option<Stream>> Walk<'_, R> {
         }
     }
 
-    /// Draws each form `object` leads to without passing a page or a form.
-    fn drawn_below(&mut self, object: &Object, scope: &Scope) {
+    /// Draws each form `object` leads to without passing a page or a form, and
+    /// gives them.
+    fn drawn_below(&mut self, object: &Object, scope: &Scope) -> Vec<ObjectId> {
         let document = self.document;
+        let mut drawn = Vec::new();
         let mut seen = HashSet::new();
         let mut pending = vec![object];
         while let Some(object) = pending.pop() {
@@ -484,7 +558,10 @@ impl<R: Fn(ObjectId, &Stream) -> Option<Stream>> Walk<'_, R> {
                 continue;
             }
             match (id, object) {
-                (Some(id), Object::Stream(_)) => self.draw(XOBJECT, Place::object(id), scope),
+                (Some(id), Object::Stream(_)) => {
+                    self.draw(XOBJECT, Place::object(id), scope);
+                    drawn.push(id);
+                }
                 (_, Object::Array(items)) => pending.extend(items),
                 (id, Object::Dictionary(dictionary)) => {
                     match (id, name_of(document, dictionary, b"Type")) {
@@ -506,6 +583,7 @@ impl<R: Fn(ObjectId, &Stream) -> Option<Stream>> Walk<'_, R> {
                 _ => {}
             }
         }
+        drawn
     }
 
     fn resource(&mut self, category: usize, place: &Place, scope: &Scope) {
@@ -526,7 +604,7 @@ impl<R: Fn(ObjectId, &Stream) -> Option<Stream>> Walk<'_, R> {
                     self.draw(EXT_G_STATE, state, scope);
                 }
             }
-            FONT if name_of(document, dictionary, b"Subtype") == Some(b"Type3") => {
+            FONT if dictionary.has(b"CharProcs") => {
                 let scope = self.enter(place, scope);
                 let Some(glyphs) = place.child(document, b"CharProcs") else {
                     return;
@@ -548,14 +626,18 @@ impl<R: Fn(ObjectId, &Stream) -> Option<Stream>> Walk<'_, R> {
                 {
                     self.draw(XOBJECT, group, scope);
                 }
-                let font = dictionary
-                    .get(b"Font")
-                    .and_then(|font| document.dereference(font))
+                let Ok(font) = dictionary.get(b"Font") else {
+                    return;
+                };
+                let font = document
+                    .dereference(font)
                     .and_then(|(_, font)| font.as_array())
                     .ok()
-                    .and_then(|font| font.first()?.as_reference().ok());
-                if let Some(font) = font {
-                    self.draw(FONT, Place::object(font), scope);
+                    .and_then(|font| document.dereference(font.first()?).ok());
+                match font {
+                    Some((Some(font), _)) => self.draw(FONT, Place::object(font), scope),
+                    // No place names a font that the state holds itself.
+                    _ => self.use_names(None, scope),
                 }
             }
             _ => {}
