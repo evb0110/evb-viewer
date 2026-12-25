@@ -160,6 +160,15 @@ impl Stored {
         !self.directories.is_empty() || self.workspace.tabs.iter().any(TabState::has_document)
     }
 
+    /// The files its tabs show.
+    pub fn sources(&self) -> Vec<PathBuf> {
+        let tabs = self.workspace.tabs.iter();
+        tabs.filter_map(|tab| tab.source_ref.as_deref())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .collect()
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let tabs: serde_json::Map<String, Value> = self
             .directories
@@ -254,10 +263,14 @@ fn same_destination(source: Option<&str>, destination: Option<&str>) -> bool {
     match (source, destination) {
         (Some(source), Some(destination)) => {
             // The folder of a file can only be resolved on a drive that answers.
-            source == destination
-                || !reach::is_silent(Path::new(source))
-                    && fsio::resolve_destination(Path::new(source))
-                        .is_ok_and(|resolved| resolved == Path::new(destination))
+            source == destination || {
+                let (source, destination) = (PathBuf::from(source), PathBuf::from(destination));
+                let resolved = {
+                    let source = source.clone();
+                    move || fsio::resolve_destination(&source).ok()
+                };
+                reach::work(&[source], resolved).flatten() == Some(destination)
+            }
         }
         (None, None) => true,
         _ => false,
@@ -343,7 +356,7 @@ impl Checkpoints {
                 };
                 if uncopied.contains(id)
                     || waiting.copies.contains(id)
-                    || self.store.leaves_alone(id)
+                    || self.store.stays_closed(id)
                 {
                     continue;
                 }
@@ -557,17 +570,28 @@ impl Checkpoints {
             // closed cleanly) before offering recovery: if nothing unsaved remains, clean up the
             // directory without reopening a tab the user closed.
             let manifest = if manifest.pending_publish.is_some() || manifest.unsettled.is_some() {
-                match DocumentDirectory::open(&self.store, &id) {
-                    Ok(mut document) => {
-                        kept_originals.extend(document.take_kept_originals());
+                let settled = {
+                    let id = id.clone();
+                    self.store.on_drive(&id.clone(), move |store| {
+                        let mut document = DocumentDirectory::open(store, &id).ok()?;
+                        let kept = document.take_kept_originals();
                         let state = document.state();
                         if !waits && !state.damaged && !state.dirty {
                             let _ = document.clean_up();
-                            continue;
+                            return Some((kept, None));
                         }
-                        document.snapshot().clone()
+                        Some((kept, Some(document.snapshot().clone())))
+                    })
+                };
+                match settled {
+                    Some((kept, manifest)) => {
+                        kept_originals.extend(kept);
+                        match manifest {
+                            Some(manifest) => manifest,
+                            None => continue,
+                        }
                     }
-                    Err(_) => manifest,
+                    None => manifest,
                 }
             } else {
                 manifest

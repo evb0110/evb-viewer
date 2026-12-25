@@ -33,9 +33,11 @@ use crate::{
         recovery,
     },
     scan::completed::{Brought, Waiting},
-    store::{Store, directory::DocumentDirectory, installed::left_out},
+    store::{
+        Store, directory::DocumentDirectory, installed::left_out, kept_notices::KeptOriginal, reach,
+    },
     ui,
-    viewport::{Opened, Options},
+    viewport::{Opened, Options, Viewer},
 };
 use futures::{FutureExt as _, Stream, StreamExt as _, channel::oneshot, future};
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity, Window, WindowId};
@@ -1581,10 +1583,7 @@ pub fn add_error_notice(notice: String, detail: Option<String>, cx: &mut App) {
 }
 
 /// ED-24: persists kept-original notices and surfaces them until dismissed.
-pub fn remember_kept_originals(
-    notices: Vec<crate::store::kept_notices::KeptOriginal>,
-    cx: &mut App,
-) {
+pub fn remember_kept_originals(notices: Vec<KeptOriginal>, cx: &mut App) {
     for notice in notices {
         if let Some(profile) = profile(cx)
             && let Err(error) = crate::store::kept_notices::remember(&profile, &notice)
@@ -1599,7 +1598,7 @@ pub fn remember_kept_originals(
 }
 
 /// Surfaces a dismissible kept-original notice in the front workspace window (ED-24).
-pub fn add_kept_notice(notice: crate::store::kept_notices::KeptOriginal, cx: &mut App) {
+pub fn add_kept_notice(notice: KeptOriginal, cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
@@ -2209,7 +2208,7 @@ struct Restore {
     claim: Claim,
     recovered: BTreeMap<String, Result<Recovered, Unrecovered>>,
     /// Kept-original copies produced while settling interrupted publishes at startup (ED-24).
-    kept_originals: Vec<crate::store::kept_notices::KeptOriginal>,
+    kept_originals: Vec<KeptOriginal>,
 }
 
 #[cfg(test)]
@@ -2221,11 +2220,77 @@ fn claim_with(checkpoints: &Checkpoints, waiting: &Waiting) -> std::io::Result<R
     claim_reading(checkpoints, waiting, |path| Box::new(recovery::pages(path)))
 }
 
-/// `pages` reads the page boxes of a file, for the drafts that need them.
+/// A document directory to reopen, and the tab that shows it.
+#[derive(Clone)]
+struct Reopen {
+    directory: String,
+    tab: String,
+    file_name: Option<String>,
+    /// All tabs that show it.
+    owners: Vec<String>,
+    is_unplaced: bool,
+}
+
+/// Runs the recovery of one document as far as the drives of its files answer. `pages` reads the page
+/// boxes of a file, for the drafts that need them.
+fn reopen(
+    store: &Store,
+    wanted: Reopen,
+    pages: impl for<'a> Fn(&'a Path) -> PageBoxes<'a> + Clone + Send + 'static,
+) -> (Result<Recovered, Unrecovered>, Vec<KeptOriginal>) {
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let taken = kept.clone();
+    let id = wanted.directory.clone();
+    let mut found = store.on_drive(&id, move |store| {
+        if store.waits_for_drive(&wanted.directory) {
+            return Err(Unrecovered::Silent);
+        }
+        let mut document = DocumentDirectory::open(store, &wanted.directory)
+            .map_err(|error| Unrecovered::from(error.to_string()))?;
+        // A drive that stops to answer after this must not hide what was kept.
+        taken.lock().unwrap().extend(document.take_kept_originals());
+        let state = document.state();
+        if state.damaged {
+            return Err("the working copy is missing or cut short".into());
+        }
+        let lease = document.lease_current();
+        let source = match state.destination {
+            Some(destination) => PathBuf::from(destination),
+            None if lease.is_some() => PathBuf::from(checkpoint::recovered_name(
+                document.snapshot(),
+                wanted.file_name.as_deref(),
+            )),
+            None => return Err("the generated document has no working copy".into()),
+        };
+        let view = lease.as_ref().map_or(source.as_path(), |l| &l.path);
+        let page = pages(view);
+        let (mut edits, mut notes) =
+            PilotEdit::recover(source.clone(), store, document, &wanted.tab, &page)?;
+        let owners: Vec<_> = wanted.owners.iter().collect();
+        edits.seat_notes(&mut notes, &wanted.tab, &owners);
+        edits.regenerate_previews(page);
+        if wanted.is_unplaced {
+            edits.set_unplaced();
+        }
+        Ok(Recovered {
+            edits,
+            notes,
+            source,
+        })
+    });
+    if let Ok(found) = &mut found {
+        found.edits.keep_store(store.clone());
+    }
+    let kept = std::mem::take(&mut *kept.lock().unwrap());
+    (found, kept)
+}
+
+type PageBoxes<'a> = Box<dyn Fn(u32) -> Option<crate::layout::PageBox> + 'a>;
+
 fn claim_reading(
     checkpoints: &Checkpoints,
     waiting: &Waiting,
-    pages: impl Fn(&Path) -> Box<dyn Fn(u32) -> Option<crate::layout::PageBox> + '_>,
+    pages: impl for<'a> Fn(&'a Path) -> PageBoxes<'a> + Clone + Send + 'static,
 ) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
@@ -2260,46 +2325,22 @@ fn claim_reading(
             {
                 continue;
             }
-            let reopened = DocumentDirectory::open(store, directory)
-                .map_err(|error| Unrecovered::from(error.to_string()))
-                .and_then(|mut document| {
-                    kept_originals.extend(document.take_kept_originals());
-                    let state = document.state();
-                    if state.damaged {
-                        return Err("the working copy is missing or cut short".into());
-                    }
-                    let lease = document.lease_current();
-                    let source = match state.destination {
-                        Some(destination) => PathBuf::from(destination),
-                        None if lease.is_some() => PathBuf::from(checkpoint::recovered_name(
-                            document.snapshot(),
-                            tab.file_name.as_deref(),
-                        )),
-                        None => return Err("the generated document has no working copy".into()),
-                    };
-                    let view = lease.as_ref().map_or(source.as_path(), |l| &l.path);
-                    let page = pages(view);
-                    let (mut edits, mut notes) =
-                        PilotEdit::recover(source.clone(), store, document, &tab.tab_id, &page)?;
-                    // An orphan directory may have been offered under a fresh tab id.
-                    let owners = claim
-                        .windows
-                        .iter()
-                        .flat_map(|window| &window.directories)
-                        .filter(|(_, found)| *found == directory)
-                        .map(|(id, _)| id)
-                        .collect::<Vec<_>>();
-                    edits.seat_notes(&mut notes, &tab.tab_id, &owners);
-                    edits.regenerate_previews(page);
-                    if waiting.copies.contains(directory) {
-                        edits.set_unplaced();
-                    }
-                    Ok(Recovered {
-                        edits,
-                        notes,
-                        source,
-                    })
-                });
+            let found = Reopen {
+                directory: directory.clone(),
+                tab: tab.tab_id.clone(),
+                file_name: tab.file_name.clone(),
+                // An orphan directory may have been offered under a fresh tab id.
+                owners: claim
+                    .windows
+                    .iter()
+                    .flat_map(|window| &window.directories)
+                    .filter(|(_, found)| *found == directory)
+                    .map(|(id, _)| id.clone())
+                    .collect(),
+                is_unplaced: waiting.copies.contains(directory),
+            };
+            let (reopened, kept) = reopen(store, found, pages.clone());
+            kept_originals.extend(kept);
             recovered.insert(directory.clone(), reopened);
         }
     }
@@ -2738,6 +2779,173 @@ fn restore_protection(
     }
 }
 
+/// The notice of unsaved work that waits for the drive of its file.
+pub(super) const DRIVE_SILENT: &str = "errors.workspace.driveSilentDescription";
+
+/// What the reader has to know about the version recovered edits show on.
+fn shown_notice(edits: &PilotEdit) -> Option<&'static str> {
+    if edits.changed_since_crash() {
+        Some("errors.workspace.changedWhileClosedDescription")
+    } else if edits.on_earlier_version() {
+        Some("errors.workspace.earlierVersionShownDescription")
+    } else if edits.is_away() {
+        Some("errors.workspace.driveSilentCopyShownDescription")
+    } else {
+        None
+    }
+}
+
+/// Why the edits in `directory` do not show.
+fn lost_notice(error: &Unrecovered, directory: &Path) -> &'static str {
+    match error {
+        Unrecovered::OtherPages => "errors.workspace.changesDoNotFitDescription",
+        Unrecovered::Silent => DRIVE_SILENT,
+        Unrecovered::Failed(_) if directory.is_dir() => {
+            "errors.workspace.unsavedWorkKeptDescription"
+        }
+        Unrecovered::Failed(_) => "errors.workspace.workingCopyLostDescription",
+    }
+}
+
+/// What a drive that was asked again gave.
+enum Asked {
+    /// Still nothing.
+    Silent,
+    /// The file. The tab had no unsaved work.
+    File,
+    Work(Result<Recovered, Unrecovered>, Vec<KeptOriginal>),
+}
+
+/// Asks the drive of a tab that waits for it again. When it answers, the tab opens as a start opens it,
+/// with every other tab of the same unsaved work.
+pub fn ask_drive_again(viewer: &Entity<Viewer>, cx: &mut App) {
+    ask_drive_reading(viewer, |path| Box::new(recovery::pages(path)), cx);
+}
+
+fn ask_drive_reading(
+    viewer: &Entity<Viewer>,
+    pages: impl for<'a> Fn(&'a Path) -> PageBoxes<'a> + Clone + Send + 'static,
+    cx: &mut App,
+) {
+    let shown = viewer.read(cx);
+    let Some(path) = shown.silent_file().map(Path::to_owned) else {
+        return;
+    };
+    if shown.silent().is_none_or(|silent| silent.asking) {
+        return;
+    }
+    let work = shown.silent_work().map(str::to_owned);
+    let file_name = shown.title(cx);
+    let tabs = match &work {
+        Some(directory) => tabs_waiting_for(directory, cx),
+        None => vec![(String::new(), viewer.clone())],
+    };
+    for (_, viewer) in &tabs {
+        viewer.update(cx, |viewer, cx| viewer.set_asking_drive(true, cx));
+    }
+    let store = cx.global::<Session>().store.clone();
+    let wanted = work.clone().map(|directory| Reopen {
+        directory,
+        tab: tabs.first().map(|(tab, _)| tab.clone()).unwrap_or_default(),
+        file_name: Some(file_name.clone()),
+        owners: tabs.iter().map(|(tab, _)| tab.clone()).collect(),
+        is_unplaced: false,
+    });
+    let asked = cx.background_executor().spawn(async move {
+        let wanted = wanted.zip(store);
+        let mut files = vec![path];
+        if let Some((wanted, store)) = &wanted {
+            files.extend(store.files_of(&wanted.directory));
+        }
+        if !reach::ask_again(&files) || !reach::silent(files).is_empty() {
+            return Asked::Silent;
+        }
+        let Some((wanted, store)) = wanted else {
+            return Asked::File;
+        };
+        match reopen(&store, wanted, pages) {
+            (Err(Unrecovered::Silent), _) => Asked::Silent,
+            (found, kept) => Asked::Work(found, kept),
+        }
+    });
+    cx.spawn(async move |cx| {
+        let found = asked.await;
+        cx.update(|cx| drive_asked(found, work, file_name, tabs, cx));
+    })
+    .detach();
+}
+
+fn tabs_waiting_for(directory: &str, cx: &App) -> Vec<(String, Entity<Viewer>)> {
+    workspaces(cx)
+        .into_iter()
+        .filter_map(|handle| handle.read(cx).ok())
+        .flat_map(|workspace| workspace.agent_tabs().1)
+        .filter(|(_, _, _, viewer)| viewer.read(cx).silent_work() == Some(directory))
+        .map(|(tab, _, _, viewer)| (tab.clone(), viewer.clone()))
+        .collect()
+}
+
+fn drive_asked(
+    found: Asked,
+    work: Option<String>,
+    file_name: String,
+    tabs: Vec<(String, Entity<Viewer>)>,
+    cx: &mut App,
+) {
+    let mut shared = None;
+    let mut notice = None;
+    match found {
+        Asked::Silent => {
+            for (_, viewer) in tabs {
+                viewer.update(cx, |viewer, cx| viewer.set_asking_drive(false, cx));
+            }
+            return;
+        }
+        Asked::File => {}
+        Asked::Work(found, kept) => {
+            remember_kept_originals(kept, cx);
+            match found {
+                Ok(found) => {
+                    notice = shown_notice(&found.edits);
+                    let document = document::recovered(found.source, found.edits, found.notes, cx);
+                    if tabs
+                        .iter()
+                        .any(|(_, viewer)| viewer.read(cx).was_encrypted())
+                    {
+                        document.update(cx, |document, _| document.protected = true);
+                    }
+                    shared = Some(document);
+                }
+                Err(error) => {
+                    let store = cx.global::<Session>().store.as_ref();
+                    let kept = store.zip(work.as_deref()).map(|(store, id)| {
+                        store
+                            .root()
+                            .join(crate::store::manifest::DOCUMENTS_DIR)
+                            .join(id)
+                    });
+                    let kept = kept.unwrap_or_default();
+                    log(
+                        json!({"event": "working-copy-lost", "directory": work,
+                        "error": format!("{error:?}")}),
+                        cx,
+                    );
+                    let key = lost_notice(&error, &kept);
+                    let text = window::restore_notice(key, &kept, &file_name, true, cx);
+                    add_lasting_notice(text, cx);
+                }
+            }
+        }
+    }
+    if let Some(key) = notice {
+        let text = window::restore_notice(key, Path::new(""), &file_name, true, cx);
+        add_lasting_notice(text, cx);
+    }
+    for (_, viewer) in tabs {
+        viewer.update(cx, |viewer, cx| viewer.drive_answered(shared.clone(), cx));
+    }
+}
+
 fn restore_windows(
     restore: Restore,
     checkpoints: &Checkpoints,
@@ -2761,16 +2969,8 @@ fn restore_windows(
     for (directory, result) in recovered {
         match result {
             Ok(recovered) => {
-                if recovered.edits.changed_since_crash() {
-                    notices.insert(
-                        directory.clone(),
-                        "errors.workspace.changedWhileClosedDescription",
-                    );
-                } else if recovered.edits.on_earlier_version() {
-                    notices.insert(
-                        directory.clone(),
-                        "errors.workspace.earlierVersionShownDescription",
-                    );
+                if let Some(notice) = shown_notice(&recovered.edits) {
+                    notices.insert(directory.clone(), notice);
                 }
                 let document =
                     document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
@@ -2783,16 +2983,7 @@ fn restore_windows(
                     cx,
                 );
                 lost = true;
-                let notice = match error {
-                    Unrecovered::OtherPages => "errors.workspace.changesDoNotFitDescription",
-                    Unrecovered::Failed(_) if checkpoints.store.waits_for_drive(&directory) => {
-                        "errors.workspace.driveSilentDescription"
-                    }
-                    Unrecovered::Failed(_) if documents.join(&directory).is_dir() => {
-                        "errors.workspace.unsavedWorkKeptDescription"
-                    }
-                    Unrecovered::Failed(_) => "errors.workspace.workingCopyLostDescription",
-                };
+                let notice = lost_notice(&error, &documents.join(&directory));
                 notices.insert(directory, notice);
             }
         }

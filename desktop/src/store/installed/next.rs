@@ -322,7 +322,12 @@ fn is_present(root: &Path, dir: &str, name: &str) -> bool {
     let path = root.join(dir).join(name);
     if dir == DOCUMENTS_DIR {
         is_file(&path.join(manifest::MANIFEST_NAME))
-            && (inspection::is_silent(&path) || matches!(inspection::document(&path), Ok(true)))
+            && matches!(
+                reach::without_silent(&inspection::destinations(&path), move || {
+                    inspection::document(&path)
+                }),
+                Ok(true)
+            )
     } else {
         inspection::window(&path).is_ok()
     }
@@ -875,7 +880,7 @@ fn prepare(
     left.extend(
         checked
             .refused
-            .difference(&checked.silent)
+            .iter()
             .chain(&checked.changed)
             .map(|id| format!("{DOCUMENTS_DIR}/{id}")),
     );

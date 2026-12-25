@@ -2620,6 +2620,8 @@ export default {
                 'O EVB Viewer não consegue gravar na pasta deste PDF, por isso ele não foi salvo. Escolha “Salvar como” para salvar as alterações em outra pasta.',
             fileReadOnly:
                 'Este PDF é somente leitura ou está bloqueado, por isso o EVB Viewer não conseguiu salvá-lo. Desative a opção somente leitura ou o bloqueio do arquivo e salve novamente, ou escolha “Salvar como” para salvar as alterações em um novo arquivo.',
+            driveSilent:
+                'A unidade deste arquivo não responde, por isso nada foi gravado. Suas alterações continuam abertas. Tente novamente quando ela responder ou use “Salvar como” em outro disco.',
             fileBusy:
                 'O arquivo está em uso por outro programa, por isso não foi possível gravá-lo. Feche esse programa e tente novamente, ou escolha “Salvar como” para salvar as alterações em outro local.',
             diskFull: 'O disco está cheio. Libere espaço ou use “Salvar como” em outro disco.',
@@ -2811,8 +2813,10 @@ export default {
                 '{fileName} foi alterado enquanto o aplicativo estava fechado. Suas alterações não salvas são mostradas na nova versão. Verifique se estão no lugar certo e use “Salvar como”.',
             earlierVersionShownDescription:
                 '{fileName} foi alterado enquanto o aplicativo estava fechado. Você está vendo a versão anterior com suas alterações não salvas, não o arquivo novo. Para manter suas alterações, use “Salvar como”.',
-            driveSilentDescription:
-                'As alterações não salvas em {fileName} são mantidas até que a unidade do arquivo volte a responder, e o aplicativo verifica isso a cada inicialização.',
+            driveSilentDescription: '{fileName} está em uma unidade que não responde. Suas alterações não salvas são mantidas.',
+            driveSilentFileDescription: '{fileName} está em uma unidade que não responde.',
+            driveSilentCopyShownDescription:
+                'A unidade de {fileName} não responde. Você está vendo a cópia deste computador com suas alterações não salvas. Para salvá-las agora, use “Salvar como”.',
             changesDoNotFitDescription:
                 '{fileName} foi alterado enquanto o aplicativo estava fechado e não foi possível associar suas alterações não salvas às páginas, por isso elas não são mostradas. Elas são mantidas em {path}. Para recuperá-las, coloque a versão anterior do arquivo de volta no lugar e reinicie o aplicativo.',
         },

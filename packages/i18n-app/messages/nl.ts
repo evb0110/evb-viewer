@@ -2618,6 +2618,8 @@ export default {
                 'EVB Viewer kan niet schrijven in de map van deze PDF, dus die is niet opgeslagen. Kies ‘Opslaan als’ om uw wijzigingen in een andere map op te slaan.',
             fileReadOnly:
                 'Deze PDF is alleen-lezen of vergrendeld, daarom kon EVB Viewer hem niet opslaan. Zet alleen-lezen of de vergrendeling van het bestand uit en sla opnieuw op, of kies ‘Opslaan als’ om uw wijzigingen als nieuw bestand op te slaan.',
+            driveSilent:
+                'Het station van dit bestand antwoordt niet, dus er is niets geschreven. Uw wijzigingen zijn nog geopend. Probeer het opnieuw wanneer het antwoordt, of gebruik ‘Opslaan als’ op een andere schijf.',
             fileBusy:
                 'Het bestand wordt gebruikt door een ander programma, daarom kon het niet worden geschreven. Sluit dat programma en probeer het opnieuw, of kies ‘Opslaan als’ om uw wijzigingen elders op te slaan.',
             diskFull: 'De schijf is vol. Maak ruimte vrij of gebruik ‘Opslaan als’ op een andere schijf.',
@@ -2811,8 +2813,10 @@ export default {
                 '{fileName} is gewijzigd terwijl de app gesloten was. Uw niet-opgeslagen wijzigingen staan op de nieuwe versie. Controleer of ze op de juiste plaats staan en gebruik daarna ‘Opslaan als’.',
             earlierVersionShownDescription:
                 '{fileName} is gewijzigd terwijl de app gesloten was. U ziet de eerdere versie met uw niet-opgeslagen wijzigingen, niet het nieuwe bestand. Gebruik ‘Opslaan als’ om uw wijzigingen te behouden.',
-            driveSilentDescription:
-                'De niet-opgeslagen wijzigingen in {fileName} blijven bewaard tot het station van het bestand weer antwoordt, en de app controleert dat bij elke start.',
+            driveSilentDescription: '{fileName} staat op een station dat niet antwoordt. Uw niet-opgeslagen wijzigingen blijven bewaard.',
+            driveSilentFileDescription: '{fileName} staat op een station dat niet antwoordt.',
+            driveSilentCopyShownDescription:
+                'Het station van {fileName} antwoordt niet. U ziet de kopie op deze computer met uw niet-opgeslagen wijzigingen. Gebruik ‘Opslaan als’ om ze nu op te slaan.',
             changesDoNotFitDescription:
                 '{fileName} is gewijzigd terwijl de app gesloten was en uw niet-opgeslagen wijzigingen konden niet aan de pagina’s worden gekoppeld, dus ze worden niet getoond. Ze worden bewaard in {path}. Zet de eerdere versie van het bestand terug en start de app opnieuw om ze terug te krijgen.',
         },

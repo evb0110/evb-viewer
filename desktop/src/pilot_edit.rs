@@ -22,6 +22,7 @@ use crate::{
         },
         kept_notices::{KeptCause, KeptOriginal},
         publication::{Destination, Expected},
+        reach,
     },
 };
 use base64::Engine as _;
@@ -331,6 +332,10 @@ impl Slot {
         let Some(path) = manifest.destination.clone().map(PathBuf::from) else {
             return Ok(None);
         };
+        if directory.is_away() {
+            self.replaced.store(true, Ordering::Relaxed);
+            return Ok(None);
+        }
         let baseline = manifest.baseline.clone().unwrap_or_default();
         // Revision 1 without a file: no Save has replaced the bytes `content` is of.
         let as_opened = manifest.current.is_none()
@@ -652,6 +657,8 @@ pub enum Unrecovered {
     /// Another program replaced the file, no copy of the opened version exists, and the pages of the
     /// edits differ, cannot be told from others, or were never described.
     OtherPages,
+    /// The drive of their file does not answer.
+    Silent,
     Failed(String),
 }
 
@@ -1545,10 +1552,11 @@ impl PilotEdit {
         tab: &str,
         page: impl Fn(u32) -> Option<PageBox>,
     ) -> Result<(Self, NoteDrafts), Unrecovered> {
-        let mut edits = if directory.snapshot().destination.is_some() {
+        let mut edits = if directory.snapshot().destination.is_some() && !directory.is_away() {
             Self::new(source, Some(store.clone()))
         } else {
-            // A generated document's proposed filename does not name its opened bytes.
+            // A generated document's proposed filename does not name its opened bytes, and a drive that
+            // does not answer has none.
             Self::with_opened(source, Some(store.clone()), None)
         };
         edits.unpublished = directory.snapshot().needs_publication();
@@ -1655,6 +1663,12 @@ impl PilotEdit {
         Ok((edits, notes))
     }
 
+    /// Recovered edits keep `store`, and the profile with it, from now on.
+    pub(crate) fn keep_store(&mut self, store: Store) {
+        let slot = Arc::get_mut(&mut self.document).expect("recovered edits have one owner");
+        slot.store = Some(store);
+    }
+
     /// Whether recovered edits show on a version of the file other than the one they were made on.
     pub fn changed_since_crash(&self) -> bool {
         self.document.changed_since_crash
@@ -1664,6 +1678,12 @@ impl PilotEdit {
     /// app was away.
     pub fn on_earlier_version(&self) -> bool {
         self.document.on_earlier_version
+    }
+
+    /// Whether recovered edits show on the store's copy because the drive of their file does not answer.
+    pub fn is_away(&self) -> bool {
+        let slot = self.document.directory.lock().unwrap();
+        slot.as_ref().is_some_and(DocumentDirectory::is_away)
     }
 
     /// Generates the display previews recovered notes need; the engine runs, so call it on a worker.
@@ -3328,6 +3348,15 @@ fn publish(
     repair: bool,
     optimize_lossless: bool,
 ) -> (Outcome, Result<Saved, Error>, Vec<KeptOriginal>) {
+    // The drive can answer by now.
+    if save_as.is_none()
+        && document.is_away()
+        && let Some(destination) = document.state().destination.map(PathBuf::from)
+        && (!reach::ask_again(std::slice::from_ref(&destination)) || reach::is_silent(&destination))
+    {
+        let error = Error::new("drive-silent", "The drive of this file does not answer.");
+        return (Outcome::Unwritten, Err(error), Vec::new());
+    }
     let base = match slot.base(document) {
         Ok(base) => base,
         Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),

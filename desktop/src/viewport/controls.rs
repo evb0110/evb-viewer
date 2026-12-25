@@ -589,6 +589,7 @@ impl Viewer {
         self.document.is_none()
             && !self.is_cold()
             && self.shared().is_none()
+            && self.silent().is_none()
             && !self.controls.picker
             && self.controls.dialog.is_none()
             && !self.is_tool_page()

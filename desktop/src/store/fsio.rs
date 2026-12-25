@@ -49,6 +49,7 @@ fn is_windows_transient(error: &io::Error) -> bool {
 
 /// `retryOnWindowsTransientLock`: once elsewhere; on Windows a few times on a bounded schedule.
 pub fn retry_windows<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    super::reach::still_wanted()?;
     let mut delays = WINDOWS_RETRY_DELAYS_MS.iter();
     loop {
         match operation() {
@@ -86,6 +87,7 @@ pub fn sync_parent(path: &Path) {
 
 /// Creates `dir` and its missing parents, each durably entered in its own parent.
 pub fn ensure_dir(dir: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
     match fs::create_dir(dir) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
@@ -177,6 +179,7 @@ fn replace_with(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::R
 
 /// Copies `source` to the absent `target`, cloning where the platform can (APFS, Btrfs, XFS).
 pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
     match fs::symlink_metadata(target) {
         Ok(_) => {
             return Err(io::Error::new(
@@ -202,6 +205,7 @@ pub fn copy_new_working(source: &Path, target: &Path) -> io::Result<()> {
 
 /// As `copy_new_working`, only where the disk shares the bytes instead of copying them.
 pub fn clone_new_working(source: &Path, target: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
     #[cfg(test)]
     if NO_CLONE.get() {
         return Err(io::ErrorKind::Unsupported.into());
@@ -262,6 +266,9 @@ fn own(target: &Path) -> io::Result<()> {
 
 /// Whether two paths name one file (`isSameFile`), as a hard link or a move a crash cut short leaves them.
 pub fn same_file(left: &Path, right: &Path) -> bool {
+    if [left, right].into_iter().any(super::reach::is_known_silent) {
+        return left == right;
+    }
     match (
         super::witness::path_stat(left),
         super::witness::path_stat(right),
@@ -373,6 +380,7 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
 
 /// Removes a file or a directory tree; a missing path is not an error.
 pub fn remove(path: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
     let result = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
         Ok(_) => retry_windows(|| fs::remove_file(path)),

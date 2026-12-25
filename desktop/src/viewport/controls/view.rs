@@ -2216,6 +2216,30 @@ impl Viewer {
         let mut items = Vec::new();
         let weak = viewer.downgrade();
 
+        if let Some(silent) = self.silent() {
+            let key = if silent.unsaved {
+                "errors.workspace.driveSilentDescription"
+            } else {
+                "errors.workspace.driveSilentFileDescription"
+            };
+            let notice = text(cx, key).replace("{fileName}", &self.title(cx));
+            let mut item =
+                ToastItem::new(format!("viewer-drive-{tab_id}"), ToastTone::Warning, notice)
+                    .lifetime(ToastLifetime::Persistent)
+                    .dismissible(false);
+            if !silent.asking {
+                let retry_viewer = weak.clone();
+                let retry = move |_: &mut Window, cx: &mut App| {
+                    if let Some(viewer) = retry_viewer.upgrade() {
+                        crate::workspace::session::ask_drive_again(&viewer, cx);
+                    }
+                };
+                let label = text(cx, "common.retry");
+                item = item.action(ToastAction::new("retry-drive", label, retry).primary());
+            }
+            items.push(item);
+        }
+
         // Stable's XFA notice: it stays until closed or the document goes.
         if let Some(document) = &self.document
             && let Some(form) = document.xfa_form()
@@ -2597,6 +2621,7 @@ impl Viewer {
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"
                     | "errors.save.fileBusy"
+                    | "errors.save.driveSilent"
             )
             && !self.editor.busy()
             && self.shared().is_some()

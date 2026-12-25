@@ -26,9 +26,11 @@ fn locks() -> &'static Locks {
 /// usually ignores case.
 pub fn lookup_key(path: &Path) -> String {
     let resolved = match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => std::fs::canonicalize(parent)
-            .map(|parent| parent.join(name))
-            .unwrap_or_else(|_| path.to_path_buf()),
+        (Some(parent), Some(name)) if !super::reach::is_known_silent(path) => {
+            std::fs::canonicalize(parent)
+                .map(|parent| parent.join(name))
+                .unwrap_or_else(|_| path.to_path_buf())
+        }
         _ => path.to_path_buf(),
     };
     let text = resolved.to_string_lossy().into_owned();

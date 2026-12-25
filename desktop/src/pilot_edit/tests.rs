@@ -3764,3 +3764,75 @@ fn recovered_metadata_waits_until_the_catalog_can_be_read() {
     drop(edits);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Unsaved work that is whole in the store opens while the drive of its file is silent. A plain Save writes
+/// nothing then and works once the drive answers; Save As works at once.
+#[test]
+fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
+    use crate::store::reach::{self, drills};
+    for elsewhere in [true, false] {
+        let root = store::testing::scratch(&format!("silent-save-{elsewhere}"));
+        let store = Store::open(&root.join("store")).unwrap();
+        let source = root.join("far.pdf");
+        std::fs::write(&source, b"%PDF-1.4\n").unwrap();
+        let mut directory = DocumentDirectory::create(
+            &store,
+            Name::File("far.pdf"),
+            None,
+            Init::Destination(&source),
+        )
+        .unwrap();
+        directory
+            .mutate(None, Mutation::new(Change::Append(b"an edit\n")))
+            .unwrap();
+        let id = directory.id().to_owned();
+        drop(directory);
+        let edited = b"%PDF-1.4\nan edit\n";
+
+        let drive = drills::Dead::new(&source);
+        assert!(reach::is_silent(&source));
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (edits, _) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+        assert!(edits.is_away() && edits.dirty());
+        assert!(!edits.changed_since_crash() && !edits.on_earlier_version());
+        let shown = edits.working().unwrap();
+        assert_eq!(std::fs::read(&shown.path).unwrap(), edited);
+
+        let save = |save_as: Option<&Path>| {
+            let mut slot = edits.document.directory.lock().unwrap();
+            let (_, result, _) = publish(
+                slot.as_mut().unwrap(),
+                &edits.document,
+                save_as,
+                Expected::Any,
+                &[],
+                (&[], &mut Vec::new()),
+                &[],
+                &serde_json::Map::new(),
+                None,
+                &[],
+                false,
+                false,
+            );
+            result.map(drop).map_err(|error| error.code)
+        };
+        assert_eq!(save(None).unwrap_err(), "drive-silent");
+        assert_eq!(std::fs::read(&source).unwrap(), b"%PDF-1.4\n");
+        if elsewhere {
+            let other = root.join("near.pdf");
+            assert_eq!(save(Some(&other)), Ok(()));
+            assert_eq!(std::fs::read(&other).unwrap(), edited);
+            assert_eq!(std::fs::read(&source).unwrap(), b"%PDF-1.4\n");
+        }
+        drive.answer();
+        if !elsewhere {
+            assert_eq!(save(None), Ok(()));
+            assert_eq!(std::fs::read(&source).unwrap(), edited);
+        }
+        drills::next_start(&source);
+        drop(shown);
+        drop(edits);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

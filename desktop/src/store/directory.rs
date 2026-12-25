@@ -24,7 +24,7 @@ use super::manifest::{
     Revision,
 };
 use super::signed::{self, Protected};
-use super::{Store, StoreError, drill, fsio, publication, witness};
+use super::{Store, StoreError, drill, fsio, publication, reach, witness};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -382,7 +382,7 @@ impl DocumentDirectory {
                 "invalid document directory id: {id}"
             )));
         }
-        if store.refused.contains(id) {
+        if store.stays_closed(id) {
             return Err(StoreError::Refused(
                 "the working copy failed inspection and stays as it is".into(),
             ));
@@ -418,6 +418,10 @@ impl DocumentDirectory {
         }
         let mut doc = Self::blank(store, id.into(), manifest);
         doc.recover(&names)?;
+        // The copy of a takeover that was under way shows the document without its drive.
+        if doc.manifest.current.is_none() && doc.is_away() {
+            doc.commit_finished_copy(false)?;
+        }
         doc.resolve_linked_destination();
         // A draft of a version that did not check its repair has no record of the original to protect.
         if doc.protected.is_none()
@@ -444,7 +448,10 @@ impl DocumentDirectory {
         let Some(destination) = self.manifest.destination.as_deref().map(Path::new) else {
             return;
         };
-        if self.manifest.pending_publish.is_some() || fsio::assert_no_symlink(destination).is_ok() {
+        if self.manifest.pending_publish.is_some()
+            || self.is_away()
+            || fsio::assert_no_symlink(destination).is_ok()
+        {
             return;
         }
         let baseline = self.manifest.baseline.as_deref();
@@ -1091,6 +1098,9 @@ impl DocumentDirectory {
         let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
             return Ok((publication::Destination::Missing, None));
         };
+        if self.is_away() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         let path = Path::new(path);
         if let Some(noted) = manifest.baseline_approval()
             && let Some(found) = witness::approval(path)?
@@ -1100,6 +1110,12 @@ impl DocumentDirectory {
             return Ok((publication::Destination::Same(fact.into()), None));
         }
         publication::judge_to_show(path, baseline, self.original())
+    }
+
+    /// Whether the drive of the document's file does not answer.
+    pub fn is_away(&self) -> bool {
+        let destination = self.manifest.destination.as_deref();
+        destination.is_some_and(|path| reach::is_known_silent(Path::new(path)))
     }
 
     fn is_destination(&self, path: &Path) -> bool {
@@ -1220,7 +1236,7 @@ impl DocumentDirectory {
     /// `clean_up` for a directory no view holds, without settling or checking it first.
     /// A refused directory stays, however little its manifest says it holds.
     pub fn remove_leftover(store: &Store, id: &str) -> Result<(), StoreError> {
-        if store.refused.contains(id) {
+        if store.leaves_alone(id) {
             return Ok(());
         }
         let dir = store.root().join(DOCUMENTS_DIR).join(id);
@@ -2004,6 +2020,9 @@ impl DocumentDirectory {
         // `None`: the destination could not be read, so the record stays.
         let mut kept_originals = Vec::new();
         let mut settle = |record: &PendingPublish, is_pending: bool| {
+            if reach::is_known_silent(Path::new(&record.destination)) {
+                return None;
+            }
             let mut expected = expected_content;
             let expected: Option<&mut dyn FnMut() -> io::Result<String>> =
                 match (&expected_source, is_pending) {

@@ -98,6 +98,8 @@ pub struct TabSeed {
     /// How many windows took this tab from another one (`TabState::holders`).
     pub holders: u64,
     pub lost_work: Option<LostWork>,
+    /// The drive of the file does not answer: nothing opens it before the reader asks for it.
+    pub silent: Option<Silent>,
     /// The Settings, Combine or Task Manager page of a moved tab.
     pub tool: Option<super::controls::ToolPage>,
 }
@@ -108,6 +110,15 @@ pub struct TabSeed {
 pub struct LostWork {
     pub directory: String,
     pub source_ref: Option<String>,
+}
+
+/// A tab whose file is on a drive that does not answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Silent {
+    /// The unsaved work of the tab waits for the drive too.
+    pub unsaved: bool,
+    /// The drive is being asked again.
+    pub asking: bool,
 }
 
 pub struct PreviewSeed {
@@ -458,6 +469,7 @@ pub(super) struct Tab {
     opened_ok: bool,
     holders: u64,
     lost_work: Option<LostWork>,
+    silent: Option<Silent>,
     page_seen: usize,
     /// The reading position the settle debounce last saw (document, page, scroll, zoom).
     settle_mark: Option<(u64, usize, i64, i64, u64)>,
@@ -541,6 +553,7 @@ impl Viewer {
             export_outcome,
             holders,
             lost_work,
+            silent,
             tool,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
@@ -621,6 +634,12 @@ impl Viewer {
         viewer.tab.pending_note = note;
         viewer.tab.shared = shared;
         viewer.tab.from_disk = from_disk;
+        if silent.is_some() {
+            viewer.options.file = path;
+            viewer.tab.silent = silent;
+            viewer.tab.settled = true;
+            return viewer;
+        }
         // Opening attaches this tab to its shared owner. Install the seed first
         // so a synchronous open cannot lose that owner to an empty seed.
         if let Some(Err(error)) = initial {
@@ -781,6 +800,63 @@ impl Viewer {
     /// The document this tab shows or is opening: a checkpoint names it before the view has opened.
     pub fn owner(&self) -> Option<&Entity<SharedDocument>> {
         self.tab.shared.as_ref()
+    }
+
+    pub(crate) fn silent(&self) -> Option<Silent> {
+        self.tab.silent
+    }
+
+    /// The directory of the unsaved work that waits with this tab.
+    pub(crate) fn silent_work(&self) -> Option<&str> {
+        let lost = self.tab.lost_work.as_ref();
+        lost.filter(|_| self.tab.silent.is_some_and(|silent| silent.unsaved))
+            .map(|lost| lost.directory.as_str())
+    }
+
+    pub(crate) fn silent_file(&self) -> Option<&Path> {
+        self.options
+            .file
+            .as_deref()
+            .filter(|_| self.tab.silent.is_some())
+    }
+
+    pub(crate) fn was_encrypted(&self) -> bool {
+        let tab = self.tab.restoring.as_ref();
+        tab.is_some_and(|tab| tab.was_encrypted == Some(true))
+    }
+
+    pub(crate) fn set_asking_drive(&mut self, asking: bool, cx: &mut Context<Self>) {
+        if let Some(silent) = &mut self.tab.silent {
+            silent.asking = asking;
+            cx.notify();
+        }
+    }
+
+    /// The drive of this tab's file answers: opens the tab as the start does, on `shared` when its unsaved
+    /// work came back.
+    pub(crate) fn drive_answered(
+        &mut self,
+        shared: Option<Entity<SharedDocument>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab.silent.take().is_none() {
+            return;
+        }
+        let path = match &shared {
+            Some(shared) => {
+                let shared = shared.read(cx);
+                self.tab.pending_note = shared.note(&self.tab.id).cloned();
+                self.tab.joins_at = Some(shared.generation);
+                self.tab.from_disk = false;
+                self.tab.lost_work = None;
+                Some(shared.view_path())
+            }
+            None => self.options.file.clone(),
+        };
+        self.tab.shared = shared;
+        if let Some(path) = path {
+            self.start_open(path, cx);
+        }
     }
 
     /// The document the next open joins: the working copy an open prepared (M18).
@@ -967,6 +1043,7 @@ impl Viewer {
             && !self.combine_busy()
             && !matches!(self.status, Status::Opening)
             && !self.tab.reopening
+            && !self.tab.silent.is_some_and(|silent| silent.asking)
     }
 
     /// What a move to another window carries, or `None` while the view is busy.
@@ -987,6 +1064,8 @@ impl Viewer {
                 shared.is_none().then(|| cold.path.clone()),
                 Some(cold.view.clone()),
             )
+        } else if self.tab.silent.is_some() {
+            (self.options.file.clone(), self.tab.pending_view.clone())
         } else {
             (None, None)
         };
@@ -999,6 +1078,7 @@ impl Viewer {
             export_outcome: self.export.outcome.clone(),
             holders: self.tab.holders,
             lost_work: self.tab.lost_work.clone(),
+            silent: self.tab.silent,
             tool: self.tool_page(),
             ..TabSeed::default()
         })

@@ -2605,6 +2605,8 @@ export default {
                 'EVB Viewer no puede escribir en la carpeta de este PDF, así que no se guardó. Elige «Guardar como» para guardar los cambios en otra carpeta.',
             fileReadOnly:
                 'Este PDF es de solo lectura o está bloqueado, así que EVB Viewer no pudo guardarlo. Quita al archivo la opción de solo lectura o de bloqueo y vuelve a guardar, o elige «Guardar como» para guardar los cambios en un archivo nuevo.',
+            driveSilent:
+                'La unidad de este archivo no responde, así que no se ha escrito nada. Tus cambios siguen abiertos. Inténtalo de nuevo cuando responda o usa «Guardar como» en otro disco.',
             fileBusy:
                 'El archivo está en uso por otro programa, así que no se pudo escribir. Cierra ese programa y vuelve a intentarlo, o elige «Guardar como» para guardar los cambios en otro lugar.',
             diskFull: 'El disco está lleno. Libera espacio o usa «Guardar como» en otro disco.',
@@ -2796,8 +2798,10 @@ export default {
                 '{fileName} cambió mientras la aplicación estaba cerrada. Tus cambios sin guardar se muestran en la nueva versión. Comprueba que estén en el lugar correcto y usa «Guardar como».',
             earlierVersionShownDescription:
                 '{fileName} cambió mientras la aplicación estaba cerrada. Ves la versión anterior con tus cambios sin guardar, no el archivo nuevo. Para conservar tus cambios, usa «Guardar como».',
-            driveSilentDescription:
-                'Los cambios sin guardar de {fileName} se conservan hasta que su unidad vuelva a responder, y la aplicación lo comprueba en cada inicio.',
+            driveSilentDescription: '{fileName} está en una unidad que no responde. Tus cambios sin guardar se conservan.',
+            driveSilentFileDescription: '{fileName} está en una unidad que no responde.',
+            driveSilentCopyShownDescription:
+                'La unidad de {fileName} no responde. Ves la copia de este equipo con tus cambios sin guardar. Para guardarlos ahora, usa «Guardar como».',
             changesDoNotFitDescription:
                 '{fileName} cambió mientras la aplicación estaba cerrada y no se pudo determinar a qué páginas corresponden tus cambios sin guardar, así que no se muestran. Se conservan en {path}. Para recuperarlos, vuelve a poner la versión anterior del archivo en su lugar y reinicia la aplicación.',
         },

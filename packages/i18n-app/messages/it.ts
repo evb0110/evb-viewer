@@ -2614,6 +2614,8 @@ export default {
                 'EVB Viewer non può scrivere nella cartella di questo PDF, quindi non è stato salvato. Scegli «Salva con nome» per salvare le modifiche in un’altra cartella.',
             fileReadOnly:
                 'Questo PDF è di sola lettura o bloccato, quindi EVB Viewer non è riuscito a salvarlo. Togli al file l’attributo di sola lettura o il blocco e salva di nuovo, oppure scegli «Salva con nome» per salvare le modifiche in un nuovo file.',
+            driveSilent:
+                'L’unità di questo file non risponde, quindi non è stato scritto nulla. Le modifiche sono ancora aperte. Riprova quando risponde o usa «Salva con nome» su un altro disco.',
             fileBusy:
                 'Il file è in uso da un altro programma, quindi non è stato possibile scriverlo. Chiudi quel programma e riprova, oppure scegli «Salva con nome» per salvare le modifiche altrove.',
             diskFull: 'Il disco è pieno. Libera spazio o usa «Salva con nome» su un altro disco.',
@@ -2810,8 +2812,10 @@ export default {
                 '{fileName} è cambiato mentre l’app era chiusa. Le modifiche non salvate sono mostrate sulla nuova versione. Controlla che siano nel punto giusto, poi usa «Salva con nome».',
             earlierVersionShownDescription:
                 '{fileName} è cambiato mentre l’app era chiusa. Vedi la versione precedente con le modifiche non salvate, non il nuovo file. Per conservare le modifiche, usa «Salva con nome».',
-            driveSilentDescription:
-                'Le modifiche non salvate a {fileName} sono conservate finché la sua unità non risponde di nuovo, e l’app controlla a ogni avvio.',
+            driveSilentDescription: '{fileName} si trova su un’unità che non risponde. Le tue modifiche non salvate sono conservate.',
+            driveSilentFileDescription: '{fileName} si trova su un’unità che non risponde.',
+            driveSilentCopyShownDescription:
+                'L’unità di {fileName} non risponde. Vedi la copia su questo computer con le modifiche non salvate. Per salvarle ora, usa «Salva con nome».',
             changesDoNotFitDescription:
                 '{fileName} è cambiato mentre l’app era chiusa e non è stato possibile associare le modifiche non salvate alle sue pagine, quindi non sono mostrate. Sono conservate in {path}. Per recuperarle, rimetti al suo posto la versione precedente del file e riavvia l’app.',
         },

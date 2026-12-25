@@ -2572,6 +2572,8 @@ export default {
                 'EVB Viewer cannot write in the folder that holds this PDF, so it was not saved. Choose Save As to save your changes in another folder.',
             fileReadOnly:
                 "This PDF is read-only or locked, so EVB Viewer could not save it. Clear the file's read-only or locked setting and save again, or choose Save As to save your changes as a new file.",
+            driveSilent:
+                'The drive of this file does not answer, so nothing was written. Your edits are still open. Try again when it answers, or use Save As on another disk.',
             fileBusy:
                 'The file is in use by another program, so it could not be written. Close that program and try again, or choose Save As to save your changes elsewhere.',
             diskFull: 'The disk is full. Free up space or use Save As on another disk.',
@@ -2755,8 +2757,10 @@ export default {
                 '{fileName} changed while the app was closed. Your unsaved changes are shown on the new version. Check that they are in the right place, then use Save As.',
             earlierVersionShownDescription:
                 '{fileName} changed while the app was closed. You see the earlier version with your unsaved changes, not the new file. To keep your changes, use Save As.',
-            driveSilentDescription:
-                'The unsaved changes to {fileName} are kept until its drive answers again, and the app looks for it at every start.',
+            driveSilentDescription: '{fileName} is on a drive that does not answer. Your unsaved changes to it are kept.',
+            driveSilentFileDescription: '{fileName} is on a drive that does not answer.',
+            driveSilentCopyShownDescription:
+                'The drive of {fileName} does not answer. You see the copy on this computer with your unsaved changes. To save them now, use Save As.',
             changesDoNotFitDescription:
                 '{fileName} changed while the app was closed, and your unsaved changes could not be matched to its pages, so they are not shown. They are kept in {path}. To get them back, put the earlier version of the file in its place and restart the app.',
         },

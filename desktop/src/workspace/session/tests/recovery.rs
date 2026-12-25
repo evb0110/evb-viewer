@@ -348,6 +348,160 @@ fn a_file_changed_while_away_names_what_became_of_the_edits(cx: &mut TestAppCont
     }
 }
 
+/// Three tabs of one window on drives that do not answer. The unsaved work that is whole in the store shows
+/// at once. The other two tabs wait, and nothing asks their drives before the reader does.
+#[gpui::test]
+fn a_tab_on_a_silent_drive_waits_until_the_reader_asks_again(cx: &mut TestAppContext) {
+    use crate::store::reach::{self, drills};
+    let root = crate::store::testing::scratch("silent-tabs");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let seeds = vec![
+            disk.seed("Here.pdf", Some(written("On this computer")), cx),
+            disk.seed("Far.pdf", Some(written("On the drive")), cx),
+            disk.seed("Plain.pdf", None, cx),
+        ];
+        window::open(disk.options.clone(), seeds, None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+    let mut files = std::collections::BTreeSet::from([root.join("Plain.pdf")]);
+    let mut far = None;
+    for id in disk.store.document_ids().unwrap() {
+        files.extend(disk.store.files_of(&id));
+        let mut directory = DocumentDirectory::open(&disk.store, &id).unwrap();
+        let manifest = directory.path("manifest.json");
+        let destination = directory.snapshot().destination.clone().unwrap();
+        if destination.ends_with("Here.pdf") {
+            // Whether a copy was made at once depends on this disk and its room.
+            if directory.snapshot().current.is_none() {
+                let copy = directory.copy_path();
+                std::fs::copy(root.join("Here.pdf"), &copy).unwrap();
+                directory.adopt_copy(&copy).unwrap();
+            }
+        } else if destination.ends_with("Far.pdf") {
+            let mut record: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+            record.as_object_mut().unwrap().remove("current");
+            std::fs::write(&manifest, serde_json::to_vec(&record).unwrap()).unwrap();
+            far = Some(id);
+        }
+    }
+    let far = far.unwrap();
+    let drives: Vec<_> = files.iter().map(|file| drills::Dead::new(file)).collect();
+    // The inspection of the store asks for all of them first.
+    assert_eq!(reach::silent(files.clone()), files);
+
+    let tab = |place: usize, cx: &TestAppContext| {
+        cx.read(|cx| {
+            let window = workspaces(cx)[0].read(cx).unwrap();
+            window.agent_tabs().1[place].3.clone()
+        })
+    };
+    let state = |place: usize, cx: &TestAppContext| {
+        let viewer = tab(place, cx);
+        cx.read(|cx| {
+            let viewer = viewer.read(cx);
+            (viewer.silent(), viewer.has_document_or_cold())
+        })
+    };
+    let waits = |unsaved| {
+        let asking = false;
+        (Some(crate::viewport::Silent { unsaved, asking }), false)
+    };
+    let title = |name: &str, note: Option<&str>| (name.to_owned(), note.map(str::to_owned));
+    // Without an answer the second start does the same.
+    for _ in 0..2 {
+        disk.restore(cx);
+        assert_eq!(
+            disk.shown(cx),
+            [[
+                title("Here.pdf", Some("On this computer")),
+                title("Far.pdf", None),
+                title("Plain.pdf", None),
+            ]]
+        );
+        assert_eq!(state(0, cx), (None, true));
+        assert_eq!(state(1, cx), waits(true));
+        assert_eq!(state(2, cx), waits(false));
+        assert!(checkpoint::holds_unsaved_work(disk.store.root(), &far));
+        end(cx);
+    }
+    disk.restore(cx);
+
+    let ask = |place: usize, cx: &mut TestAppContext| {
+        let viewer = tab(place, cx);
+        cx.update(|cx| {
+            ask_drive_reading(
+                &viewer,
+                |_| Box::new(|index| (index == 0).then_some(PAGE)),
+                cx,
+            );
+        });
+        disk.settle(cx);
+    };
+    ask(1, cx);
+    assert_eq!(state(1, cx), waits(true));
+    drop(drives);
+    disk.settle(cx);
+    assert_eq!(state(1, cx), waits(true));
+    let _readers: Vec<_> = cx.update(|cx| {
+        let readers = cx.global::<Session>().readers.clone();
+        let open = files
+            .iter()
+            .map(|file| readers.inert_pdf(file.clone(), PAGE));
+        open.collect()
+    });
+    ask(1, cx);
+    assert_eq!(state(1, cx), (None, true));
+    assert_eq!(state(2, cx), waits(false));
+    ask(2, cx);
+    assert_eq!(state(2, cx), (None, true));
+    assert_eq!(
+        disk.shown(cx),
+        [[
+            title("Here.pdf", Some("On this computer")),
+            title("Far.pdf", Some("On the drive")),
+            title("Plain.pdf", None),
+        ]]
+    );
+    end(cx);
+    files.iter().for_each(|file| drills::next_start(file));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A tab that waits for its drive has nothing to lose, so Quit asks nothing and waits for nothing.
+#[gpui::test]
+fn quit_ends_the_app_while_a_tab_waits_for_its_drive(cx: &mut TestAppContext) {
+    use crate::store::reach::{self, drills};
+    let root = crate::store::testing::scratch("silent-quit");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let seeds = vec![disk.seed("Plain.pdf", None, cx)];
+        window::open(disk.options.clone(), seeds, None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+    let file = root.join("Plain.pdf");
+    let drive = drills::Dead::new(&file);
+    assert!(reach::is_silent(&file));
+    disk.restore(cx);
+    assert_eq!(disk.shown(cx), [[("Plain.pdf".to_owned(), None)]]);
+    cx.update(quit);
+    disk.settle(cx);
+    assert!(cx.read(|cx| workspaces(cx).is_empty()));
+    // The next start has the tab again.
+    let files = disk.ledger.checkpoints.read_all().unwrap();
+    let stored = files[0].1.clone().unwrap().unwrap();
+    assert_eq!(
+        stored.workspace.tabs[0].file_name.as_deref(),
+        Some("Plain.pdf")
+    );
+    drive.answer();
+    drills::next_start(&file);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// #3235: a picture that is still being placed comes back where it was, and a cancelled one does not.
 #[gpui::test]
 fn a_picture_being_placed_comes_back_where_it_was(cx: &mut TestAppContext) {

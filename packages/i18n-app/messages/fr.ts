@@ -2630,6 +2630,8 @@ export default {
                 'EVB Viewer ne peut pas écrire dans le dossier de ce PDF, qui n’a donc pas été enregistré. Choisissez « Enregistrer sous » pour enregistrer vos modifications dans un autre dossier.',
             fileReadOnly:
                 'Ce PDF est en lecture seule ou verrouillé, EVB Viewer n’a donc pas pu l’enregistrer. Retirez au fichier l’attribut lecture seule ou le verrouillage et enregistrez de nouveau, ou choisissez « Enregistrer sous » pour enregistrer vos modifications dans un nouveau fichier.',
+            driveSilent:
+                'Le lecteur de ce fichier ne répond pas ; rien n’a été écrit. Vos modifications sont toujours ouvertes. Réessayez lorsqu’il répondra, ou utilisez « Enregistrer sous » sur un autre disque.',
             fileBusy:
                 'Le fichier est utilisé par un autre programme, il n’a donc pas pu être écrit. Fermez ce programme et réessayez, ou choisissez « Enregistrer sous » pour enregistrer vos modifications ailleurs.',
             diskFull: 'Le disque est plein. Libérez de l’espace ou utilisez « Enregistrer sous » sur un autre disque.',
@@ -2826,7 +2828,10 @@ export default {
             earlierVersionShownDescription:
                 '{fileName} a été modifié pendant que l’application était fermée. Vous voyez la version précédente avec vos modifications non enregistrées, pas le nouveau fichier. Pour conserver vos modifications, utilisez « Enregistrer sous ».',
             driveSilentDescription:
-                'Les modifications non enregistrées de {fileName} sont conservées jusqu’à ce que son lecteur réponde de nouveau, et l’application vérifie à chaque démarrage.',
+                '{fileName} se trouve sur un lecteur qui ne répond pas. Vos modifications non enregistrées sont conservées.',
+            driveSilentFileDescription: '{fileName} se trouve sur un lecteur qui ne répond pas.',
+            driveSilentCopyShownDescription:
+                'Le lecteur de {fileName} ne répond pas. Vous voyez la copie sur cet ordinateur avec vos modifications non enregistrées. Pour les enregistrer maintenant, utilisez « Enregistrer sous ».',
             changesDoNotFitDescription:
                 '{fileName} a été modifié pendant que l’application était fermée, et vos modifications non enregistrées n’ont pas pu être associées à ses pages ; elles ne sont donc pas affichées. Elles sont conservées dans {path}. Pour les retrouver, remettez la version précédente du fichier à sa place et redémarrez l’application.',
         },

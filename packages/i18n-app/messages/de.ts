@@ -2643,6 +2643,8 @@ export default {
                 'EVB Viewer kann nicht in den Ordner dieses PDFs schreiben, daher wurde es nicht gespeichert. Wählen Sie „Speichern unter“, um Ihre Änderungen in einem anderen Ordner zu speichern.',
             fileReadOnly:
                 'Dieses PDF ist schreibgeschützt oder gesperrt, daher konnte EVB Viewer es nicht speichern. Heben Sie den Schreibschutz oder die Sperre der Datei auf und speichern Sie erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen als neue Datei zu speichern.',
+            driveSilent:
+                'Das Laufwerk dieser Datei antwortet nicht, daher wurde nichts geschrieben. Ihre Änderungen sind noch geöffnet. Versuchen Sie es erneut, wenn es antwortet, oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             fileBusy:
                 'Die Datei wird gerade von einem anderen Programm verwendet, daher konnte sie nicht geschrieben werden. Schließen Sie das Programm und versuchen Sie es erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen an einem anderen Ort zu speichern.',
             diskFull:
@@ -2850,7 +2852,10 @@ export default {
             earlierVersionShownDescription:
                 '{fileName} wurde geändert, während die App geschlossen war. Sie sehen die frühere Version mit Ihren ungespeicherten Änderungen, nicht die neue Datei. Um Ihre Änderungen zu behalten, verwenden Sie „Speichern unter“.',
             driveSilentDescription:
-                'Die ungespeicherten Änderungen an {fileName} bleiben erhalten, bis das Laufwerk der Datei wieder antwortet, und die App prüft das bei jedem Start.',
+                '{fileName} liegt auf einem Laufwerk, das nicht antwortet. Ihre ungespeicherten Änderungen daran bleiben erhalten.',
+            driveSilentFileDescription: '{fileName} liegt auf einem Laufwerk, das nicht antwortet.',
+            driveSilentCopyShownDescription:
+                'Das Laufwerk von {fileName} antwortet nicht. Sie sehen die Kopie auf diesem Computer mit Ihren ungespeicherten Änderungen. Um sie jetzt zu speichern, verwenden Sie „Speichern unter“.',
             changesDoNotFitDescription:
                 '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen konnten den Seiten nicht zugeordnet werden. Sie werden deshalb nicht angezeigt, bleiben aber in {path} erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
         },

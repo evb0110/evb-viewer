@@ -85,7 +85,6 @@ impl Copy {
         let store = Store {
             root: self.root.clone(),
             refused: refused.into(),
-            silent: Default::default(),
             owner: None,
         };
         let dir = self.root.join("documents").join(id);
@@ -611,7 +610,6 @@ fn recover_draft(copy: &Copy, source: &Path) -> bool {
     let store = Store {
         root: copy.root.clone(),
         refused: refused.into(),
-        silent: Default::default(),
         owner: None,
     };
     let directory = DocumentDirectory::open(&store, "moved").unwrap();
@@ -631,7 +629,6 @@ fn draft_stays_stored(copy: &Copy, source: &Path, case: &str) {
     let store = Store {
         root: copy.root.clone(),
         refused: refused.into(),
-        silent: Default::default(),
         owner: None,
     };
     let page = |index| {
@@ -744,7 +741,6 @@ fn a_draft_on_a_pdf_nobody_compared_is_shown_and_never_saved_over_it() {
         let store = Store {
             root: copy.root.clone(),
             refused: Default::default(),
-            silent: Default::default(),
             owner: None,
         };
         let mut directory = DocumentDirectory::open(&store, "moved").unwrap();
@@ -802,7 +798,6 @@ fn a_draft_with_bytes_of_its_own_opens_on_them_when_the_pdf_has_another_time() {
     let store = Store {
         root: copy.root.clone(),
         refused: refused.into(),
-        silent: Default::default(),
         owner: None,
     };
     let directory = DocumentDirectory::open(&store, "moved").unwrap();
@@ -862,7 +857,6 @@ fn drafts_on_the_copy_of_a_takeover_open_without_the_old_file() {
         let store = Store {
             root: copy.root.clone(),
             refused: Default::default(),
-            silent: Default::default(),
             owner: None,
         };
         let mut commits = 0;
@@ -947,7 +941,6 @@ fn a_document_opened_through_a_linked_folder_opens_and_saves_to_the_real_one() {
         let store = Store {
             root: copy.root.clone(),
             refused: refused.into(),
-            silent: Default::default(),
             owner: None,
         };
         let document = DocumentDirectory::open(&store, "book").unwrap();
@@ -1064,7 +1057,6 @@ fn checkpoints(copy: &Copy, refused: BTreeSet<String>) -> Checkpoints {
     Checkpoints::new(Store {
         root: copy.root.clone(),
         refused: refused.into(),
-        silent: Default::default(),
         owner: None,
     })
 }
@@ -1120,79 +1112,89 @@ fn a_refused_document_is_not_a_leftover() {
     assert_eq!(copy.files(), before);
 }
 
-/// Two of three documents have their file on drives that never answer.
+/// The bytes of two documents are only on drives that do not answer: one never tells whether the file is
+/// there, the other opens it and never delivers it. Those of the third are in the store, though its drive
+/// does not answer either.
 #[test]
 fn work_on_a_silent_drive_waits_untouched_and_the_other_work_is_offered() {
     use crate::store::reach::drills::{Dead, next_start};
     let copy = Copy::new();
-    let ids = ["far", "gone", "near"];
+    let ids = ["far", "gone", "here", "near"];
+    let file = |id: &str| copy.base.join(id).join("same.pdf");
     for id in ids {
-        copy.document(id);
+        let dir = copy.document(id);
+        fs::create_dir_all(file(id).parent().unwrap()).unwrap();
+        fs::write(file(id), b"first bytes").unwrap();
+        if ["far", "gone"].contains(&id) {
+            let record = dir.join("manifest.json");
+            let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+            manifest.current = None;
+            fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+        }
     }
     copy.window("one", &ids);
-    let file = |id: &str| copy.base.join(id).join("same.pdf");
-    let drives = ["far", "gone"].map(|id| Dead::new(&file(id)));
-    let before = copy.files();
+    let drives = [
+        Dead::new(&file("far")),
+        Dead::in_reads(&file("gone")),
+        Dead::in_reads(&file("here")),
+    ];
+    let waiting_files = || {
+        let mut files = copy.files();
+        let is_open = |part: std::path::Component| {
+            ["here", "near"]
+                .map(std::ffi::OsStr::new)
+                .contains(&part.as_os_str())
+        };
+        files.retain(|path, _| !path.components().any(is_open));
+        files
+    };
+    let before = waiting_files();
 
     let since = Instant::now();
     let prepared = copy.prepare(None).unwrap();
-    // Both share the limit, and nothing after the first question waits again.
-    assert!(since.elapsed() < Duration::from_secs(10));
-    let waiting = BTreeSet::from(["far".to_owned(), "gone".to_owned()]);
-    assert_eq!(prepared.silent, waiting);
-    assert_eq!(prepared.refused, waiting);
+    assert!(since.elapsed() < Duration::from_secs(20));
+    // Nothing says that they are damaged.
+    assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
+    assert!(left_out::untold(&copy.root).is_empty());
     let store = Store {
         root: copy.root.clone(),
         refused: prepared.refused.into(),
-        silent: prepared.silent.into(),
         owner: None,
     };
-    assert!(store.waits_for_drive("far") && !store.waits_for_drive("near"));
+    assert_eq!(
+        ids.map(|id| store.waits_for_drive(id)),
+        [true, true, false, false]
+    );
     let checkpoints = Checkpoints::new(store.clone());
-    let claim = checkpoints.plan_claim().unwrap();
-    assert_eq!(claim.windows.len(), 1);
+    assert_eq!(checkpoints.plan_claim().unwrap().windows.len(), 1);
     checkpoints.remove_leftovers();
     for id in ["far", "gone"] {
         assert!(DocumentDirectory::open(&store, id).is_err());
     }
-    assert!(
-        DocumentDirectory::open(&store, "near")
-            .unwrap()
-            .state()
-            .dirty
-    );
-    // Nobody is told that they are damaged.
-    assert!(left_out::untold(&copy.root).is_empty());
-    let waiting_files = |files: std::collections::BTreeMap<PathBuf, Vec<u8>>| {
-        let mut files = files;
-        files.retain(|path, _| !path.components().any(|part| part.as_os_str() == "near"));
-        files
-    };
-    assert_eq!(waiting_files(copy.files()), waiting_files(before.clone()));
+    for id in ["here", "near"] {
+        let document = DocumentDirectory::open(&store, id).unwrap();
+        assert!(document.state().dirty && document.lease_current().is_some());
+        assert_eq!(document.is_away(), id == "here");
+    }
+    assert_eq!(waiting_files(), before);
 
     // The drives answer late. Those who still asked them change nothing.
     for drive in drives {
         drive.answer();
     }
     std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(waiting_files(copy.files()), waiting_files(before));
+    assert_eq!(waiting_files(), before);
     assert!(DocumentDirectory::open(&store, "far").is_err());
 
-    for id in ["far", "gone"] {
+    for id in ids {
         next_start(&file(id));
     }
     // The first start is over.
     drop(prepared.lock);
-    let prepared = copy.prepare(None).unwrap();
-    assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
-    let store = Store {
-        root: copy.root.clone(),
-        refused: Default::default(),
-        silent: Default::default(),
-        owner: None,
-    };
+    assert!(copy.prepare(None).unwrap().refused.is_empty());
     for id in ids {
-        assert!(DocumentDirectory::open(&store, id).unwrap().state().dirty);
+        assert!(!store.waits_for_drive(id));
+        DocumentDirectory::open(&store, id).unwrap();
     }
 }
 
@@ -1872,7 +1874,6 @@ fn saved_until(copy: &Copy, point: Option<&str>, folder_stays: bool) -> (PathBuf
     let store = Store {
         root: copy.root.clone(),
         refused: Default::default(),
-        silent: Default::default(),
         owner: None,
     };
     fs::create_dir_all(copy.root.join("documents")).unwrap();

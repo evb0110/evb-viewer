@@ -7,7 +7,7 @@
 //! A damaged original whose repaired copy may lack pages is kept by the same record; the manifest tells
 //! which of the two it is.
 
-use super::{fsio, lease, witness};
+use super::{fsio, lease, reach, witness};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -23,12 +23,18 @@ pub struct Protected {
 }
 
 fn real_path(path: &Path) -> Option<String> {
+    if reach::is_known_silent(path) {
+        return None;
+    }
     std::fs::canonicalize(path)
         .ok()
         .map(|path| path.to_string_lossy().into_owned())
 }
 
 fn identity(path: &Path) -> Option<(u64, u64)> {
+    if reach::is_known_silent(path) {
+        return None;
+    }
     let stat = witness::path_stat(path).ok().flatten()?;
     (stat.ino != 0).then_some((stat.dev, stat.ino))
 }

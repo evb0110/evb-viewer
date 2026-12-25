@@ -43,6 +43,7 @@ use crate::{
     store::{
         installed::left_out,
         kept_notices::{self, KeptOriginal},
+        reach,
     },
     ui::{
         self, TooltipExt as _,
@@ -50,9 +51,9 @@ use crate::{
         tokens,
     },
     viewport::{
-        ChoiceRow, LostWork, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput, TabSeed,
-        TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier, resolve_tab_lifecycle,
-        text_lost_in_files,
+        ChoiceRow, LostWork, Opened, Options, SharedChrome, Silent, TabEvent, TabLifecycleInput,
+        TabSeed, TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier,
+        resolve_tab_lifecycle, text_lost_in_files,
     },
 };
 use futures::channel::oneshot;
@@ -121,6 +122,25 @@ impl Seed {
     }
 }
 
+/// What a restored tab says about the unsaved changes of its file, which are in `kept`.
+pub(super) fn restore_notice(
+    key: &str,
+    kept: &Path,
+    file_name: &str,
+    has_file: bool,
+    cx: &App,
+) -> String {
+    let strings = &cx.global::<Settings>().active.strings;
+    let mut text = strings.text(key).to_owned();
+    // A draft that was never saved has no file to open instead.
+    if key == "errors.workspace.unsavedWorkKeptDescription" && has_file {
+        text.push(' ');
+        text.push_str(strings.text("errors.workspace.openedAsLastSaved"));
+    }
+    text.replace("{path}", &kept.display().to_string())
+        .replace("{fileName}", file_name)
+}
+
 /// The seeds of a claimed checkpoint's tabs, in its order.
 pub fn seeds(
     stored: &Stored,
@@ -138,6 +158,12 @@ pub fn seeds(
             let document = directory.and_then(|d| shared.get(d)).cloned();
             let view = tab.has_document().then(|| ViewState::from_checkpoint(tab));
             let path = tab.source_ref.clone().map(PathBuf::from);
+            let key = directory.and_then(|directory| notices.get(directory).copied());
+            let unsaved = key == Some(session::DRIVE_SILENT);
+            let is_silent = document.is_none()
+                && path
+                    .as_deref()
+                    .is_some_and(|path| unsaved || reach::is_known_silent(path));
             Seed {
                 tab: TabSeed {
                     tab_id: Some(tab.tab_id.clone()),
@@ -158,23 +184,19 @@ pub fn seeds(
                     holders: tab.holders,
                     shared: document,
                     view,
+                    silent: is_silent.then_some(Silent {
+                        unsaved,
+                        asking: false,
+                    }),
                     ..TabSeed::default()
                 },
                 pane: tab.pane_id.clone(),
-                notice: directory.and_then(|d| Some((d, *notices.get(d)?))).map(
+                // The tab says it itself, for as long as it waits.
+                notice: directory.zip(key).filter(|_| !(is_silent && unsaved)).map(
                     |(directory, key)| {
-                        let kept = documents.join(directory).display().to_string();
-                        let strings = &cx.global::<Settings>().active.strings;
-                        let mut text = strings.text(key).to_owned();
-                        // A draft that was never saved has no file to open instead.
-                        if key == "errors.workspace.unsavedWorkKeptDescription"
-                            && tab.source_ref.is_some()
-                        {
-                            text.push(' ');
-                            text.push_str(strings.text("errors.workspace.openedAsLastSaved"));
-                        }
-                        text.replace("{path}", &kept)
-                            .replace("{fileName}", tab.file_name.as_deref().unwrap_or_default())
+                        let file = tab.file_name.as_deref().unwrap_or_default();
+                        let kept = documents.join(directory);
+                        restore_notice(key, &kept, file, tab.source_ref.is_some(), cx)
                     },
                 ),
                 from: None,
@@ -652,6 +674,7 @@ pub fn open_restored(
     if !session::needs_activation_inspection(cx) {
         for (seed, tab) in seeds.iter_mut().zip(&workspace.tabs) {
             if seed.notice.is_none()
+                && seed.tab.silent.is_none()
                 && seed.tab.shared.is_none()
                 && tab.has_document()
                 && tab.requires_save_as_on_first_save != Some(true)
@@ -837,8 +860,9 @@ impl WorkspaceWindow {
             }
             let id = workspace.add(seed, restored, window, cx);
             if restored && has_document {
-                if workspace.tabs[&id].read(cx).is_cold() {
-                    session::restored_tab(&id, true, cx);
+                let viewer = workspace.tabs[&id].read(cx);
+                if viewer.is_cold() || viewer.silent().is_some() {
+                    session::restored_tab(&id, viewer.is_cold(), cx);
                 } else {
                     workspace.restoring.insert(id);
                 }
@@ -3953,7 +3977,10 @@ impl WorkspaceWindow {
         // A tab whose view is already open (a blank one) answers at once.
         let viewer = self.tabs[&id].read(cx);
         if viewer.settled() {
-            let ok = viewer.opened_ok() || viewer.vacant() || viewer.is_tool_page();
+            let ok = viewer.opened_ok()
+                || viewer.vacant()
+                || viewer.is_tool_page()
+                || viewer.silent().is_some();
             self.arrived(&id, ok, window, cx);
         }
     }

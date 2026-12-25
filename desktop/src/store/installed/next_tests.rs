@@ -137,7 +137,6 @@ impl Pair {
         let store = Store {
             root: self.root.clone(),
             refused: Default::default(),
-            silent: Default::default(),
             owner: None,
         };
         let page = |index| {
@@ -646,14 +645,15 @@ fn work_on_a_silent_drive_moves_and_opens_at_a_later_start() {
         Some(Notice::Moved(vec![]))
     );
     assert_eq!(files(&pair.root.join("documents")), theirs);
-    assert_eq!(pair.refused(), ["far"]);
+    let waits = |id: &str| inspection::waits_for_drive(&pair.root.join("documents").join(id));
+    assert!(pair.refused().is_empty() && waits("far") && !waits("near"));
     // A later start does not take it for lost either, and brings nothing a second time.
     assert_eq!(pair.asides().len(), 1);
     pair.run().unwrap();
     assert_eq!(files(&pair.root.join("documents")), theirs);
     drive.answer();
     next_start(&far);
-    assert!(pair.refused().is_empty());
+    assert!(pair.refused().is_empty() && !waits("far"));
 }
 
 #[test]

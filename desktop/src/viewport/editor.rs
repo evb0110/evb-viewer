@@ -1762,6 +1762,7 @@ impl Viewer {
             "file-read-only" => "errors.save.fileReadOnly",
             "permission-denied" => "errors.save.permissionDenied",
             "file-busy" => "errors.save.fileBusy",
+            "drive-silent" => "errors.save.driveSilent",
             "conflict" => "errors.save.originalChanged",
             "working-copy-missing" => "errors.save.workingCopyMissing",
             "too-large" => "errors.save.tooLargeForEdit",

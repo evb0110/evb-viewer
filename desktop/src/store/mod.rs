@@ -128,8 +128,6 @@ pub struct Store {
     root: PathBuf,
     /// Documents the start's inspection found damaged or unfamiliar. Opening one could change its files.
     refused: std::sync::Arc<std::collections::BTreeSet<String>>,
-    /// Those of them that are only left out because the drive of their file does not answer.
-    silent: std::sync::Arc<std::collections::BTreeSet<String>>,
     // A background checkpoint or Save can outlive the last window.
     owner: Option<std::sync::Arc<Ownership>>,
 }
@@ -151,7 +149,6 @@ impl Store {
         Ok(Self {
             root,
             refused: Default::default(),
-            silent: Default::default(),
             owner: None,
         })
     }
@@ -165,7 +162,6 @@ impl Store {
         Ok(Self {
             root: crate::application::state_root(None)?.join("document-store"),
             refused: Default::default(),
-            silent: Default::default(),
             owner: None,
         })
     }
@@ -193,7 +189,6 @@ impl Store {
                 let store = Self {
                     root: prepared.root,
                     refused: prepared.refused.into(),
-                    silent: prepared.silent.into(),
                     owner: None,
                 };
                 (store, prepared.activation, prepared.lock)
@@ -234,11 +229,45 @@ impl Store {
     /// Whether this session leaves the document alone. Even its file must not be touched.
     pub(crate) fn leaves_alone(&self, id: &str) -> bool {
         self.refused.contains(id)
+            || self
+                .files_of(id)
+                .iter()
+                .any(|file| reach::is_known_silent(file))
     }
 
-    /// Whether the document waits for a start at which the drive of its file answers.
+    /// Whether this start does not open the document at all.
+    pub(crate) fn stays_closed(&self, id: &str) -> bool {
+        self.refused.contains(id) || self.waits_for_drive(id)
+    }
+
+    /// Whether the document cannot be shown before the drive of its file answers. One whose bytes are all
+    /// here opens without it.
     pub(crate) fn waits_for_drive(&self, id: &str) -> bool {
-        self.silent.contains(id)
+        installed::waits_for_drive(&self.directory(id))
+    }
+
+    fn directory(&self, id: &str) -> PathBuf {
+        self.root.join(manifest::DOCUMENTS_DIR).join(id)
+    }
+
+    /// The user's files that the document belongs to.
+    pub(crate) fn files_of(&self, id: &str) -> Vec<PathBuf> {
+        installed::files_of(&self.directory(id))
+    }
+
+    /// What `work` finds with the document `id`, which goes on without the drives of its files that do not
+    /// answer. The store that `work` gets does not keep the profile, so the next start need not wait for
+    /// a thread that stayed behind.
+    pub(crate) fn on_drive<T: Send + 'static>(
+        &self,
+        id: &str,
+        work: impl Fn(&Self) -> T + Clone + Send + 'static,
+    ) -> T {
+        let store = Self {
+            owner: None,
+            ..self.clone()
+        };
+        reach::without_silent(&self.files_of(id), move || work(&store))
     }
 
     pub fn root(&self) -> &Path {

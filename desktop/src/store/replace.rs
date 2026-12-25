@@ -307,6 +307,7 @@ fn write_journal(destination: &Path, value: &Value) -> io::Result<()> {
     let path = journal_path(destination);
     let temp = sibling_temp(&path);
     let written = (|| {
+        super::reach::still_wanted()?;
         let mut bytes = serde_json::to_vec(value)?;
         bytes.push(b'\n');
         fs::write(&temp, bytes)?;
