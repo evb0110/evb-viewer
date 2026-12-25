@@ -3839,6 +3839,9 @@ fn files_dropped_on_a_tab_strip_open_in_its_pane(cx: &mut gpui::TestAppContext) 
         let path = root.join(format!("dropped-{index}.pdf"));
         let mut paths = gpui::ExternalPaths(Default::default());
         paths.0.push(path.clone());
+        // The key press before the drag must not hide the drop target.
+        view.simulate_keystrokes("down");
+        assert!(view.update(|window, _| window.last_input_was_keyboard()));
         view.simulate_event(gpui::FileDropEvent::Entered { position, paths });
         view.simulate_event(gpui::FileDropEvent::Submit { position });
         let queued = view.update(|_, cx| crate::application::queued_for_test(cx));
