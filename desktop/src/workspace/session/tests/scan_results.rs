@@ -213,7 +213,11 @@ fn a_document_that_lost_its_bytes_is_made_again_of_the_old_file() {
             if case != "edit" {
                 old.start();
             }
-            let broken = if case == "quit" { made.as_str() } else { DIRECTORY };
+            let broken = if case == "quit" {
+                made.as_str()
+            } else {
+                DIRECTORY
+            };
             let folder = old.checkpoints.store.root().join("documents");
             let manifest = std::fs::read(folder.join(broken).join("manifest.json")).unwrap();
             let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
