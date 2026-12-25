@@ -298,6 +298,8 @@ struct Engine {
     running: ReleaseTag,
     channel: Channel,
     cohort: Option<String>,
+    /// Where the silence of this app's own feed is noted. Another app's has none.
+    silence: Option<Arc<HealthStore>>,
 }
 
 impl Engine {
@@ -307,6 +309,17 @@ impl Engine {
             channel: self.channel,
             cohort: self.cohort.as_deref(),
         }
+    }
+
+    /// Asks the feed. Every good answer of the own one ends its silence.
+    fn ask(&self) -> Result<Selection, Refusal> {
+        let selection = self.updater.check(&self.request())?;
+        if let Some(store) = &self.silence
+            && let Err(error) = store.feed_answered()
+        {
+            log::warn!("{error}");
+        }
+        Ok(selection)
     }
 
     /// The offer comes with what is in its way, so that nobody downloads or
@@ -496,6 +509,7 @@ impl Updates {
                     running: evb_updater::successor::before_any(),
                     channel: Channel::Stable,
                     cohort: None,
+                    silence: None,
                 });
             }
             (Err(error), _) => log::warn!("the move to EVB Viewer is unavailable: {error}"),
@@ -645,6 +659,7 @@ impl Updates {
                     running,
                     channel: settings.channel,
                     cohort: settings.cohort,
+                    silence: Some(store.clone()),
                 }),
                 State::Idle,
             ),
@@ -798,14 +813,9 @@ impl Updates {
                         _ => {}
                     }
                 }
-                let selection = engine.updater.check(&engine.request());
-                let newest = selection.as_ref().ok();
-                if newest.is_some()
-                    && let Err(error) = store.feed_answered()
-                {
-                    log::warn!("{error}");
-                }
-                let moves = newest.and_then(|newest| move_from(newest, &passed_over));
+                let selection = engine.ask();
+                let moves =
+                    (selection.as_ref().ok()).and_then(|newest| move_from(newest, &passed_over));
                 // Only a newer Next goes first. It can bring the repair.
                 if (moves.is_some() || !matches!(selection, Ok(Selection::Available(_))))
                     && let Some(unsettled) = unsettled
@@ -819,7 +829,7 @@ impl Updates {
                         let Some(successor) = successor else {
                             return Err(refusal);
                         };
-                        let offer = successor.updater.check(&successor.request());
+                        let offer = successor.ask();
                         if offer.is_ok()
                             && attempt.strong_count() != 0
                             && let Err(error) = store.feed_did_not_answer()
@@ -838,7 +848,7 @@ impl Updates {
                     && let Some(mut successor) = successor
                 {
                     successor.cohort = cohort;
-                    match successor.updater.check(&successor.request()) {
+                    match successor.ask() {
                         Ok(offer @ Selection::Available(_)) => return Ok(successor.checked(offer)),
                         Ok(_) => {}
                         Err(error) => log::info!("no answer about EVB Viewer: {error}"),
@@ -918,9 +928,7 @@ impl Updates {
                     // The user asked for the update, not for one build of it.
                     // Follow a newer release with the same request.
                     let result = match staged.map(drop) {
-                        Err(refusal) if refusal.replaced() => {
-                            engine.updater.check(&engine.request())
-                        }
+                        Err(refusal) if refusal.replaced() => engine.ask(),
                         Ok(()) => return Ok(Done::Staged(candidate)),
                         Err(error) => Err(error),
                     };
@@ -1175,7 +1183,7 @@ impl Updates {
                 // A newer Next can have come out since the offer, and it may
                 // be there to repair this very move.
                 if let Some(own) = own {
-                    match own.updater.check(&own.request()) {
+                    match own.ask() {
                         Ok(newest) if move_from(&newest, &passed_over).is_some() => {}
                         Ok(newest) => return Ok(own.checked(newest)),
                         Err(refusal) if silent => {
@@ -1205,7 +1213,7 @@ impl Updates {
                         Ok(true) => return Ok(Done::Occupied),
                         Err(reason) => return Ok(Done::Prepared(Err(reason.into()))),
                     }
-                    let candidate = match engine.updater.check(&request) {
+                    let candidate = match engine.ask() {
                         Ok(Selection::Available(candidate)) if candidate.tag == tag => candidate,
                         Ok(selection) => return Ok(engine.checked(selection)),
                         Err(refusal) => return Ok(Done::Kept(refusal)),
@@ -1240,7 +1248,7 @@ impl Updates {
                     // Never install a replaced release: a withdrawn one looks
                     // the same from here. Offer the current one instead.
                     Err(refusal) if refusal.replaced() => {
-                        let selection = engine.updater.check(&request)?;
+                        let selection = engine.ask()?;
                         return Ok(engine.checked(selection));
                     }
                     Err(refusal @ (Refusal::Unavailable(_) | Refusal::Busy)) => {
@@ -1271,7 +1279,7 @@ impl Updates {
                 if prepared
                     .as_ref()
                     .is_err_and(|blocked| !blocked.problem.keeps_download())
-                    && let Ok(selection) = engine.updater.check(&request)
+                    && let Ok(selection) = engine.ask()
                     && !selection.selects(&tag)
                 {
                     return Ok(engine.checked(selection));
