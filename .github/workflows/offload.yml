@@ -614,6 +614,7 @@ jobs:
           - damaged
           - last-page
           - mcp-proxy
+          - second-try
           - all-cut
           - all-open-folder
           - both-scopes
