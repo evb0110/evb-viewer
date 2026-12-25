@@ -785,7 +785,9 @@ fn a_move_that_shows_another_time_is_no_change_of_the_file() {
         assert_eq!(result.is_ok(), changes.is_none(), "{changes:?}");
         let beside: Vec<Vec<u8>> = fs::read_dir(path.parent().unwrap())
             .unwrap()
-            .filter_map(|entry| fs::read(entry.unwrap().path()).ok())
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| *path != b.output)
+            .filter_map(|path| fs::read(path).ok())
             .collect();
         if changes.is_none() {
             assert_eq!(beside, [b"complete"]);
