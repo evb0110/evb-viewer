@@ -1,0 +1,107 @@
+desktop/src/viewport/tab.rs
+  s_17c7cf8b692bf7::t_f3614501d7b843 575,1080,1111
+desktop/src/probe/teardown.rs
+  s_17c7cf8b692bf7::t_f3614501d7b843 23,84-91,120-121,131,142-184
+desktop/Cargo.toml
+  s_17c7cf8b692bf7::t_f3614501d7b843 8,18-19
+desktop/vendor/gpui_platform_linux/src/linux/wayland/window.rs
+  ai_agent 37-39,128,601,634,2090
+desktop/src/workspace/recent.rs
+  s_17c7cf8b692bf7::t_f3614501d7b843 3-5,27-29,60-84,170-221,235-237,241,243-244,247-257,260-262,393-406,467,484-489,840,847-848,900-981
+desktop/vendor/gpui_renderer_d3d11/src/shaders.hlsl
+  ai_agent 1-1420
+packages/i18n-app/messages/it.ts
+  s_17c7cf8b692bf7::t_f3614501d7b843 2661-2662
+packages/i18n-app/messages/pt.ts
+  s_17c7cf8b692bf7::t_f3614501d7b843 2665-2666
+packages/i18n-app/messages/de.ts
+  s_17c7cf8b692bf7::t_f3614501d7b843 2697-2698
+desktop/vendor/gpui_renderer_d3d11/README.md
+  ai_agent 1-19
+desktop/vendor/gpui_platform_linux/src/linux.rs
+  ai_agent 3-4
+packages/i18n-app/messages/nl.ts
+  s_17c7cf8b692bf7::t_f3614501d7b843 2662-2663
+desktop/src/profile_inspect.rs
+  s_17c7cf8b692bf7::t_f3614501d7b843 36,484-486
+desktop/src/application.rs
+  s_17c7cf8b692bf7::t_f3614501d7b843 8-10,52-54,651-652,765-766
+packages/i18n-app/messages/es.ts
+  s_17c7cf8b692bf7::t_f3614501d7b843 2646-2647
+packages/i18n-app/messages/en.ts
+  s_17c7cf8b692bf7::t_f3614501d7b843 2610-2611
+scripts/ci/desktop-cargo-cache.mjs
+  s_17c7cf8b692bf7::t_f3614501d7b843 59
+desktop/src/application/shutdown.rs
+  s_17c7cf8b692bf7::t_f3614501d7b843 498-499
+desktop/vendor/gpui_platform_windows/README.md
+  ai_agent 42-43
+desktop/vendor/gpui_platform_windows/src/gpui_platform_windows.rs
+  ai_agent 38-45
+desktop/src/workspace/checkpoint.rs
+  s_17c7cf8b692bf7::t_f3614501d7b843 57-59
+desktop/vendor/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
+  ai_agent 1-136
+desktop/vendor/gpui_renderer_d3d11/build.rs
+  ai_agent 1-162
+desktop/src/workspace/session/tests.rs
+  s_17c7cf8b692bf7::t_f3614501d7b843 2031-2077
+desktop/vendor/gpui_platform_windows/src/events.rs
+  ai_agent 1620-1621
+desktop/vendor/gpui_renderer_d3d11/LICENSE-APACHE
+  ai_agent 1-222
+desktop/src/application/graphics.rs
+  s_17c7cf8b692bf7::t_f3614501d7b843 1-169
+desktop/vendor/gpui_renderer_d3d11/Cargo.toml
+  ai_agent 1-137
+desktop/scripts/notices.mjs
+  s_17c7cf8b692bf7::t_f3614501d7b843 23
+desktop/vendor/gpui_platform_linux/README.md
+  ai_agent 55-58
+desktop/vendor/gpui_renderer_d3d11/src/directx_devices.rs
+  ai_agent 1-213
+desktop/vendor/gpui_renderer_d3d11/src/software.rs
+  ai_agent 1-98
+desktop/src/workspace/session.rs
+  ai_agent 1167-1176,2102-2119,2164
+desktop/src/workspace/document.rs
+  s_17c7cf8b692bf7::t_f3614501d7b843 959-962
+packages/i18n-app/messages/fr.ts
+  s_17c7cf8b692bf7::t_f3614501d7b843 2679-2680
+packages/i18n-app/messages/ru.ts
+  s_17c7cf8b692bf7::t_f3614501d7b843 2708-2709
+desktop/vendor/gpui_renderer_d3d11/src/directx_renderer.rs
+  ai_agent 1-1839
+desktop/vendor/gpui_platform_linux/src/linux/graphics_fallback.rs
+  ai_agent 1-59
+packages/i18n-app/messages/ptBr.ts
+  s_17c7cf8b692bf7::t_f3614501d7b843 2660-2661
+desktop/src/pilot_edit/recovery/tests.rs
+  s_17c7cf8b692bf7::t_f3614501d7b843 73-77,87-146,810,827,849,867-875,880-885,891-911,914,917,958,1386,1391-1394
+desktop/scripts/notices.test.mjs
+  s_17c7cf8b692bf7::t_f3614501d7b843 55,89
+desktop/vendor/gpui_platform_linux/src/linux/x11/window.rs
+  ai_agent 4,292,801,869,1917
+desktop/src/pilot_edit/recovery.rs
+  s_17c7cf8b692bf7::t_f3614501d7b843 5,29-32,59,65,343-380,564-588,616,622,624,852-855,878-882,912-914,936-941
+desktop/src/shell/settings.rs
+  s_17c7cf8b692bf7::t_f3614501d7b843 876-877
+desktop/vendor/gpui_renderer_d3d11/src/directx_atlas.rs
+  ai_agent 1-540
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "35a068f36c858438e3e2740439e2004f7872e4a2",
+  "prompts": {},
+  "sessions": {
+    "s_17c7cf8b692bf7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f822754f-c9a3-4e12-b2cc-72f634feecbf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
