@@ -133,6 +133,56 @@ fn create_note_geometry_document() -> (Document, ObjectId, ObjectId, ObjectId) {
 }
 
 #[test]
+fn saves_a_changed_note_whose_popup_names_no_parent_but_not_a_foreign_one() {
+    let save = |parent: Option<ObjectId>| {
+        let (mut document, _page_id, target_id, popup_id) = create_note_geometry_document();
+        let popup = document.get_dictionary_mut(popup_id).unwrap();
+        match parent {
+            Some(id) => popup.set("Parent", Object::Reference(id)),
+            None => drop(popup.remove(b"Parent")),
+        }
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        let mutations = NativeMutationsFile {
+            updates: vec![NoteTextUpdate {
+                object_number: target_id.0,
+                generation_number: target_id.1,
+                text: "changed".to_string(),
+            }],
+            geometry_updates: vec![NoteGeometryUpdate {
+                object_number: target_id.0,
+                generation_number: target_id.1,
+                page_index: 0,
+                marker_rect: MarkerRect {
+                    left: 0.6,
+                    top: 0.25,
+                    width: 0.15,
+                    height: 0.12,
+                },
+                color: None,
+                open: None,
+            }],
+            ..NativeMutationsFile::default()
+        };
+        append_native_mutations_to_bytes(&bytes, &mutations, "D:20260831124500Z")
+            .map(|saved| (Document::load_mem(&saved.data).unwrap(), target_id, popup_id))
+            .map_err(|error| error.to_string())
+    };
+
+    let (saved, target_id, popup_id) = save(None).unwrap();
+    let note = saved.get_dictionary(target_id).unwrap();
+    assert_eq!(
+        pdf_string_to_text(note.get(b"Contents").unwrap()),
+        Some("changed".to_string())
+    );
+    assert_eq!(
+        note.get(b"Rect").unwrap(),
+        saved.get_dictionary(popup_id).unwrap().get(b"Rect").unwrap()
+    );
+    assert!(save(Some((1, 0))).is_err());
+}
+
+#[test]
 fn updates_note_geometry_timestamp_on_target_and_popup_for_full_rewrite() {
     let (mut document, _page_id, target_id, popup_id) = create_note_geometry_document();
     let modified_at = "D:20260831124500Z";
@@ -167,6 +217,61 @@ fn updates_note_geometry_timestamp_on_target_and_popup_for_full_rewrite() {
         pdf_string_to_text(document.get_dictionary(popup_id).unwrap().get(b"M").unwrap()),
         Some(modified_at.to_string())
     );
+}
+
+#[test]
+fn saves_a_changed_note_whose_popup_is_not_in_the_file() {
+    let (mut document, page_id, target_id, popup_id) = create_note_geometry_document();
+    document.objects.remove(&popup_id);
+    document
+        .get_dictionary_mut(page_id)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(target_id)]);
+
+    let input_path = temp_pdf_path("note-missing-popup-input");
+    let output_path = temp_pdf_path("note-missing-popup-output");
+    let _cleanup = RemovePdfFilesOnDrop([input_path.clone(), output_path.clone()]);
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).unwrap();
+    write(&input_path, &bytes).unwrap();
+    write(&output_path, &bytes).unwrap();
+
+    append_native_mutations(
+        &input_path,
+        &output_path,
+        &NativeMutationsFile {
+            updates: vec![NoteTextUpdate {
+                object_number: target_id.0,
+                generation_number: target_id.1,
+                text: "changed".to_string(),
+            }],
+            geometry_updates: vec![NoteGeometryUpdate {
+                object_number: target_id.0,
+                generation_number: target_id.1,
+                page_index: 0,
+                marker_rect: MarkerRect {
+                    left: 0.6,
+                    top: 0.25,
+                    width: 0.15,
+                    height: 0.12,
+                },
+                color: None,
+                open: None,
+            }],
+            ..NativeMutationsFile::default()
+        },
+        "D:20260831124500Z",
+    )
+    .unwrap();
+
+    let saved = Document::load(&output_path).unwrap();
+    let note = saved.get_dictionary(target_id).unwrap();
+    assert_eq!(
+        pdf_string_to_text(note.get(b"Contents").unwrap()),
+        Some("changed".to_string())
+    );
+    let before = document.get_dictionary(target_id).unwrap();
+    assert_ne!(note.get(b"Rect").unwrap(), before.get(b"Rect").unwrap());
 }
 
 #[test]
@@ -1046,6 +1151,67 @@ fn deletes_a_note_popup_and_transitive_reply_chain() {
     }
     assert_eq!(get_page_annots(revision, other_page).unwrap(), Vec::<Object>::new());
     assert!(revision.dictionary(info).unwrap().has(b"Title"), "metadata is no annotation");
+}
+
+/// Reviewers' programs hide the replies that hold a review status, so a reply's
+/// flags must not hold its note in the document.
+#[test]
+fn deletes_a_note_whose_reply_is_hidden_but_not_a_locked_note() {
+    fn fixture(note_flags: i64) -> (Document, ObjectId, ObjectId, ObjectId) {
+        let (mut document, page_id) = create_test_document();
+        let note_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "F" => note_flags,
+            "Contents" => Object::string_literal("note"),
+            "P" => Object::Reference(page_id),
+        });
+        let status_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "F" => 30,
+            "IRT" => Object::Reference(note_id),
+            "State" => Object::string_literal("Accepted"),
+            "StateModel" => Object::string_literal("Review"),
+            "P" => Object::Reference(page_id),
+        });
+        document.get_dictionary_mut(page_id).unwrap().set(
+            "Annots",
+            vec![Object::Reference(note_id), Object::Reference(status_id)],
+        );
+        (document, page_id, note_id, status_id)
+    }
+    fn delete(document: &mut impl PdfObjectStore, note_id: ObjectId) -> Result<()> {
+        delete_annotations(
+            document,
+            &[AnnotationDelete {
+                page_index: 0,
+                object_number: Some(note_id.0),
+                generation_number: Some(note_id.1),
+                stable_key: None,
+                created_at: None,
+            }],
+        )
+    }
+
+    let (mut document, page_id, note_id, status_id) = fixture(28);
+    delete(&mut document, note_id).unwrap();
+    assert_eq!(get_page_annots(&document, page_id).unwrap(), Vec::<Object>::new());
+    assert!(!document.objects.contains_key(&note_id));
+    assert!(!document.objects.contains_key(&status_id));
+
+    let (document, page_id, note_id, status_id) = fixture(28);
+    let mut incremental = IncrementalDocument::from_document(document, 0, None);
+    delete(&mut incremental, note_id).unwrap();
+    assert_eq!(get_page_annots(&incremental, page_id).unwrap(), Vec::<Object>::new());
+    for object_id in [note_id, status_id] {
+        assert!(matches!(incremental.object(object_id), Ok(Object::Null)));
+    }
+
+    let (mut document, page_id, note_id, _) = fixture(128);
+    let error = delete(&mut document, note_id).unwrap_err().to_string();
+    assert!(error.contains("visibility or edit restrictions"), "{error}");
+    assert_eq!(get_page_annots(&document, page_id).unwrap().len(), 2);
 }
 
 #[test]
