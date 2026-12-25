@@ -220,10 +220,22 @@ impl CombinePage {
     /// Takes the sizes read for added files. An empty or unreadable file (size 0) leaves the queue,
     /// and the notice counts it with the `skipped` ones of the same drop. A run that already has
     /// the file keeps it and reports it by name. Returns the number of removed files.
-    fn set_sizes(&mut self, sizes: Vec<(u64, u64)>, skipped: usize, strings: &Strings) -> usize {
+    ///
+    /// A page opened again counts its ids from one again, so the path must match too: a slow read
+    /// can still answer for the page before it.
+    fn set_sizes(
+        &mut self,
+        sizes: Vec<(u64, PathBuf, u64)>,
+        skipped: usize,
+        strings: &Strings,
+    ) -> usize {
         let mut removed = 0;
-        for (id, size) in sizes {
-            let Some(index) = self.files.iter().position(|file| file.id == id) else {
+        for (id, path, size) in sizes {
+            let Some(index) = self
+                .files
+                .iter()
+                .position(|file| file.id == id && file.path == path)
+            else {
                 continue;
             };
             self.files[index].size = Some(size);
@@ -355,7 +367,10 @@ impl Viewer {
         let sizes = cx.background_spawn(async move {
             added
                 .into_iter()
-                .map(|(id, path)| (id, std::fs::metadata(path).map_or(0, |m| m.len())))
+                .map(|(id, path)| {
+                    let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+                    (id, path, size)
+                })
                 .collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| {
@@ -1617,7 +1632,11 @@ mod tests {
         assert_eq!(skipped, 1, "unsupported files must be skipped");
         assert_eq!(page.file_names(), vec!["empty.pdf", "a.pdf", "b.png"]);
         page.selected = Some(1);
-        let sizes = added.iter().map(|(id, _)| *id).zip([0, 9, 8]).collect();
+        let sizes = added
+            .into_iter()
+            .zip([0, 9, 8])
+            .map(|((id, path), size)| (id, path, size))
+            .collect();
         assert_eq!(page.set_sizes(sizes, skipped, &strings), 1);
         assert_eq!(page.file_names(), vec!["a.pdf", "b.png"]);
         assert_eq!(page.files[0].size, Some(9));
@@ -1644,6 +1663,20 @@ mod tests {
         assert_eq!(page.file_names(), vec!["a.pdf"]);
         assert!(page.clear_files());
         assert!(page.files.is_empty());
+    }
+
+    #[test]
+    fn combine_ignores_sizes_read_for_a_page_since_closed() {
+        let strings = Strings::default();
+        let mut closed = CombinePage::new();
+        let (_, added) = closed.add_paths(vec![PathBuf::from("/slow/empty.pdf")], &strings);
+        let mut page = CombinePage::new();
+        let (_, current) = page.add_paths(vec![PathBuf::from("/local/full.pdf")], &strings);
+        assert_eq!(added[0].0, current[0].0, "both pages count their ids alike");
+        let late = added.into_iter().map(|(id, path)| (id, path, 0)).collect();
+        assert_eq!(page.set_sizes(late, 0, &strings), 0);
+        assert_eq!(page.file_names(), ["full.pdf"]);
+        assert_eq!(page.files[0].size, None);
     }
 
     #[gpui::test]
