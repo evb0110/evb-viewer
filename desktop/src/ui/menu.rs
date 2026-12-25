@@ -2123,7 +2123,11 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                 }
             }))
             .children(search_header)
-            .child(body)
+            // A menu longer than its window shows that more rows follow.
+            .child(super::vertical_scrollbar(
+                div().relative().child(body),
+                &self.scroll,
+            ))
             .children(submenu_layer)
     }
 }
@@ -3908,6 +3912,71 @@ mod tests {
         // Right immediately opens the File submenu and Enter chooses its first row (no Down needed).
         press(cx, "right enter");
         assert_eq!(seen.borrow().as_slice(), &["chosen open-file", "closed"]);
+    }
+
+    /// A menu that is longer than its window shows a scrollbar, the root list and a submenu alike.
+    #[gpui::test]
+    fn a_menu_shows_a_scrollbar_only_when_rows_are_out_of_sight(cx: &mut TestAppContext) {
+        // Judges the finished panel, not its fade.
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (host, cx, _) = setup(cx);
+        let rows = |count: usize| -> Vec<MenuEntry<&'static str>> {
+            (0..count)
+                .map(|i| MenuItem::new("row", format!("Row {i}")).into())
+                .collect()
+        };
+        let trigger = Bounds::new(point(px(100.), px(60.)), gpui::size(px(30.), px(36.)));
+        for toolbar in [true, false] {
+            for (root, sub, bars) in [(2, 3, 0), (40, 3, 1), (2, 40, 1), (40, 40, 2)] {
+                let (layout, anchor) = if toolbar {
+                    (MenuLayout::Toolbar(240.), MenuAnchor::Below(trigger))
+                } else {
+                    (
+                        MenuLayout::Default(240.),
+                        MenuAnchor::Point(point(px(20.), px(20.))),
+                    )
+                };
+                cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+                let mut entries = vec![MenuEntry::Submenu {
+                    label: "More".into(),
+                    icon: None,
+                    disabled: false,
+                    entries: rows(sub),
+                }];
+                entries.extend(rows(root));
+                cx.update(|window, cx| {
+                    let menu = host.read(cx).menu.clone();
+                    menu.update(cx, |menu, cx| {
+                        menu.open("Menu", entries, anchor, layout, window, cx)
+                    });
+                });
+                cx.run_until_parked();
+                press(cx, "down right");
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let shown = cx.update(|window, cx| {
+                    let palette = if cx.global::<Settings>().active.dark {
+                        tokens::DARK
+                    } else {
+                        tokens::LIGHT
+                    };
+                    let thumb: gpui::Hsla = rgba(palette.scrollbar_thumb).into();
+                    window
+                        .painted_quads()
+                        .iter()
+                        .filter(|quad| quad.background == gpui::solid_background(thumb))
+                        .count()
+                });
+                assert_eq!(
+                    shown, bars,
+                    "toolbar {toolbar}: {root} rows, {sub} in the submenu"
+                );
+                cx.update(|window, cx| {
+                    let menu = host.read(cx).menu.clone();
+                    menu.update(cx, |menu, cx| menu.close(window, cx));
+                });
+                cx.run_until_parked();
+            }
+        }
     }
 
     #[gpui::test]
