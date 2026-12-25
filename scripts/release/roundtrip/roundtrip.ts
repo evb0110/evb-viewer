@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import * as v from 'valibot';
@@ -8,7 +8,7 @@ import { checkStored, readProfile } from './claim';
 import { cloneProfile } from './cloneProfile';
 import { bytesOf } from './payloads';
 import { isTestBinary, readFixture, writeFixture, type TAdapter } from './runChild';
-import { createSandbox, createWorkDir, REPO_ROOT, type TSandbox } from './sandbox';
+import { createSandbox, createWorkDir, REPO_ROOT, STORE, type TSandbox } from './sandbox';
 import { expectation, isWorkScenario, scenarioSchema, type TScenario } from './scenarios';
 import { diffSnapshots, snapshot } from './treeSnapshot';
 import { checkMutations, checkObservation, checkQuarantine } from './verdict';
@@ -20,26 +20,80 @@ interface IDirection {
     readonly reader?: TAdapter;
 }
 
+const APPROVAL = 'evbBaselineApproval';
+const isManifest = (path: string) => path.startsWith(`${STORE}/documents/`) && path.endsWith('/manifest.json');
+const notedSchema = v.looseObject({ baseline: v.string(), [APPROVAL]: v.pipe(v.string(), v.regex(/^file-v2:\S+ changed-v1:\d+$/u)) });
+
+/** The files of a clone, with the text of its manifests: a digest does not tell what changed in one. */
+export async function readStored(clone: TSandbox) {
+    const files = await snapshot(clone);
+    const manifests = new Map<string, string>();
+    for (const path of [...files.keys()].filter(isManifest)) {
+        manifests.set(path, await readFile(join(clone.root, path), 'utf8'));
+    }
+    return { files, manifests };
+}
+type TStored = Awaited<ReturnType<typeof readStored>>;
+
+/** The manifest in which the native app noted that the file is still its baseline, and changed nothing else. */
+function notedManifest(before: TStored, after: TStored) {
+    const [change, ...others] = diffSnapshots(before.files, after.files);
+    const [old, next] = [before, after].map(({ manifests }) => manifests.get(change?.path ?? ''));
+    if (!change || others.length || !old || !next || change.before?.mode !== change.after?.mode) {
+        return null;
+    }
+    const noted = v.safeParse(notedSchema, JSON.parse(next));
+    if (!noted.success || !noted.output.baseline.split(' ').includes(noted.output[APPROVAL].split(' ')[0] ?? '')) {
+        return null;
+    }
+    // By bytes: without the one new entry, the manifest is the old one.
+    const entry = `,${JSON.stringify(APPROVAL)}:${JSON.stringify(noted.output[APPROVAL])}`;
+    return next.split(entry).length === 2 && next.replace(entry, '') === old ? change.path : null;
+}
+
+/**
+ * Taking the work back changes no file. Only the native app may add its note to the manifest, once two seconds have
+ * passed since the last change of the user's file. A note that was there already must stay as it is. Returns the
+ * manifest with the new note, if any.
+ */
+export function checkTakenBack(before: TStored, after: TStored, writer: 'legacy' | 'native') {
+    const noted = writer === 'native' ? notedManifest(before, after) : null;
+    if (!noted) {
+        assert.deepEqual(after.files, before.files, 'Taking the work back changed persisted bytes');
+    }
+    return noted;
+}
+
 /**
  * The reader's app stores the work it took over, after Cancel in every open editor if `mode` says so. The writer's app
- * then takes it back and must show the same work without changing a file.
+ * then takes it back and must show the same work without changing a file, apart from the note of `checkTakenBack`.
  */
 async function handBack(clone: TSandbox, name: TWorkScenario, mode: 'claim' | 'cancel', { reader, writer }: IDirection, isLate: boolean) {
     const cancelled = mode === 'cancel';
     const before = await readProfile(clone);
     const claim = await readFixture(clone, mode, reader);
     const claimed = await readProfile(clone);
+    const stored = await readStored(clone);
     checkStored(before, claimed, cancelled);
     checkObservation(name, claim, claimed.files, { work: { readers: [claim.reader], cancelled } });
     if (isLate) {
         await writeFile(join(clone.root, 'late'), '');
     }
     const returned = await readFixture(clone, 'recover', writer);
-    const after = await snapshot(clone);
+    const back = await readStored(clone);
     const older = typeof writer === 'object' && 'release' in writer;
-    checkObservation(name, returned, after, { work: { readers: [claim.reader, returned.reader], cancelled, older } });
-    assert.deepEqual(after, claimed.files, 'Taking the work back changed persisted bytes');
-    return { claim, returned };
+    checkObservation(name, returned, back.files, { work: { readers: [claim.reader, returned.reader], cancelled, older } });
+    const noted = checkTakenBack(stored, back, returned.reader);
+    if (!isLate) {
+        return { claim, returned, noted };
+    }
+    const hasCopy = [...stored.manifests.values()].some((text) => v.is(v.looseObject({ current: v.looseObject({}) }), JSON.parse(text)));
+    assert.equal(!!noted, hasCopy, 'The native app must note an unchanged file it can compare with a copy');
+    // The other app reads a manifest with the note as one without it.
+    const again = await readFixture(clone, 'recover', reader);
+    checkObservation(name, again, back.files, { work: { readers: [claim.reader, returned.reader, again.reader], cancelled, older } });
+    assert.deepEqual(await snapshot(clone), back.files, 'Reading the note changed persisted bytes');
+    return { claim, returned, noted, again };
 }
 
 /**
@@ -105,15 +159,15 @@ export async function runScenario(root: string, name: TScenario, direction: IDir
         if (!isWorkScenario(name)) {
             return { ...evidence, reread, status: 'pass' };
         }
-        const { claim, returned } = await handBack(clone, name, 'claim', direction, isLate);
+        const handedBack = await handBack(clone, name, 'claim', direction, isLate);
         if (!canCancel(name)) {
-            return { ...evidence, reread, claim, returned, status: 'pass' };
+            return { ...evidence, reread, ...handedBack, status: 'pass' };
         }
         await mkdir(join(root, 'cancel'));
         const second = await createSandbox(join(root, 'cancel', 'clone'));
         await cloneProfile(fixture, second);
         const cancelled = await handBack(second, name, 'cancel', direction, isLate);
-        return { ...evidence, reread, claim, returned, cancelled, status: 'pass' };
+        return { ...evidence, reread, ...handedBack, cancelled, status: 'pass' };
     } finally {
         assert.deepEqual(await snapshot(fixture), source, 'Original fixture changed');
     }

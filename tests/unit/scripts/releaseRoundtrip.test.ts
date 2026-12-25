@@ -6,7 +6,7 @@ import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promis
 import { cloneProfile } from '@scripts/release/roundtrip/cloneProfile';
 import { bytesOf, DRAFT, jsonDigest, payloadDigest } from '@scripts/release/roundtrip/payloads';
 import { writeFixture } from '@scripts/release/roundtrip/runChild';
-import { runRoundtrip, runScenario } from '@scripts/release/roundtrip/roundtrip';
+import { checkTakenBack, readStored, runRoundtrip, runScenario } from '@scripts/release/roundtrip/roundtrip';
 import { createSandbox, createWorkDir, REPO_ROOT, STORE } from '@scripts/release/roundtrip/sandbox';
 import type { TFault } from '../../fixtures/release/roundtrip/faultyApp';
 
@@ -184,6 +184,54 @@ describe('private legacy recovery', () => {
             },
             120_000,
         );
+    });
+
+    describe('when the work comes back', () => {
+        const FILE = 'file-v2:37:1766704000000000000:16777234:12345';
+        const NOTE = `${FILE} changed-v1:1766704000000000001`;
+        const OLD = { version: 1, ext: 'pdf', next: 2, history: [], baseline: `${FILE} content-v2:37:ab`, drafts: 'drafts.1.json' };
+        const NOTED = { ...OLD, evbBaselineApproval: NOTE };
+
+        /** Checks what became of `before` once `change` had run. */
+        async function takeBack(before: object, after: object, writer: 'legacy' | 'native', change?: (documents: string) => Promise<void>) {
+            const clone = await createSandbox(join(root, 'clone'));
+            const documents = join(clone.storeRoot, 'documents');
+            await mkdir(join(documents, 'one'), { recursive: true });
+            await writeFile(join(documents, 'one', 'manifest.json'), JSON.stringify(before));
+            await writeFile(join(documents, 'one', 'drafts.1.json'), '{"text":"typed"}');
+            const stored = await readStored(clone);
+            await writeFile(join(documents, 'one', 'manifest.json'), JSON.stringify(after));
+            await change?.(documents);
+            return checkTakenBack(stored, await readStored(clone), writer);
+        }
+
+        it('allows no change, or one new note of the native app', async () => {
+            await expect(takeBack(OLD, OLD, 'legacy')).resolves.toBeNull();
+            await rm(join(root, 'clone'), { recursive: true });
+            await expect(takeBack(OLD, NOTED, 'native')).resolves.toBe(`${STORE}/documents/one/manifest.json`);
+        });
+
+        it.each([
+            ['a note of the released app', OLD, NOTED, 'legacy'],
+            ['a changed note', NOTED, { ...OLD, evbBaselineApproval: `${NOTE}2` }, 'native'],
+            ['a removed note', NOTED, OLD, 'native'],
+            ['a note about another file', OLD, { ...OLD, evbBaselineApproval: 'file-v2:37:1:2:3 changed-v1:4' }, 'native'],
+            ['a note in another form', OLD, { ...OLD, evbBaselineApproval: FILE }, 'native'],
+            ['a new baseline beside the note', OLD, { ...NOTED, baseline: `${FILE} content-v2:37:cd` }, 'native'],
+            ['a lost key beside the note', OLD, { ...NOTED, ext: undefined }, 'native'],
+            ['another new key beside the note', OLD, { ...NOTED, evbTaking: true }, 'native'],
+            ['another new key alone', OLD, { ...OLD, evbTaking: true }, 'native'],
+        ] as const)('refuses %s', async (_, before, after, writer) => {
+            await expect(takeBack(before, after, writer)).rejects.toThrow('Taking the work back changed persisted bytes');
+        });
+
+        it.each([
+            ['another draft', (documents: string) => writeFile(join(documents, 'one', 'drafts.1.json'), '{"text":"other"}')],
+            ['a lost draft', (documents: string) => rm(join(documents, 'one', 'drafts.1.json'))],
+            ['one more file', (documents: string) => writeFile(join(documents, 'one', 'r1.pdf'), '')],
+        ] as const)('refuses %s beside the note', async (_, change) => {
+            await expect(takeBack(OLD, NOTED, 'native', change)).rejects.toThrow('Taking the work back changed persisted bytes');
+        });
     });
 
     it('keeps the last good state through a stale record, a full disk and a file that is away', async () => {
