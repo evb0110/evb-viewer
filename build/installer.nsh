@@ -35,6 +35,7 @@
 ; Inside a macro this would be the folder of the script that inserts it.
 !define EVB_BUILD_FOLDER "${__FILEDIR__}"
 !include "${__FILEDIR__}\shipped-names.nsh"
+!include "Win\COM.nsh"
 
 ; Setup never leaves the computer without a complete app. It unpacks the new
 ; version beside the installed one, moves the old folder aside, moves the new one
@@ -47,7 +48,9 @@
 ;
 ; Should a power cut stop this for one user, an entry runs setup again at the next
 ; sign-in. Windows keeps an entry whose name starts with "!" until its command has
-; ended, so a second cut is covered too. For all users the entry would run with
+; ended, so a second cut is covered too. It deletes the entry even if the command
+; has given up, so a repair first writes the next one, under the other of two
+; names. For all users the entry would run with
 ; administrator rights without a question, so there is none: the record stays, and
 ; the next setup that somebody starts repairs first.
 ;
@@ -74,6 +77,8 @@
 !define EVB_BACK_KEY "${EVB_REPAIR_KEY}\Back"
 !define EVB_REPAIR_ENTRY "!${APP_GUID}-setup"
 !define EVB_REPAIR_ARGUMENTS "--evb-repair --updated /S"
+!define EVB_AGAIN_ENTRY "${EVB_REPAIR_ENTRY}-again"
+!define EVB_AGAIN_ARGUMENTS "--evb-again ${EVB_REPAIR_ARGUMENTS}"
 ; Earlier test builds wrote this one, and the entry above for all users.
 !define EVB_ASK_ENTRY "${EVB_REPAIR_ENTRY}-all"
 !define EVB_USER_MUTEX "${APP_GUID}-user"
@@ -183,6 +188,7 @@
 
 !macro evbForgetEntries
   DeleteRegValue SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"
+  DeleteRegValue SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_AGAIN_ENTRY}"
   ${if} $installMode == "all"
     DeleteRegValue HKCU "${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"
     DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Setup
@@ -432,7 +438,17 @@
         ${if} $R0 == ""
           StrCpy $R0 "$R3"
           !insertmacro evbFileType $R0
+          StrCpy $R5 "$R3\${APP_EXECUTABLE_FILENAME}"
+          !insertmacro evbFileType $R5
+          ${if} $R5 == "file"
+            ; Windows does not delete a program that runs. Then the whole folder
+            ; stays: the app needs its other files.
+            Delete "$R3\${APP_EXECUTABLE_FILENAME}"
+            StrCpy $R5 "$R3\${APP_EXECUTABLE_FILENAME}"
+            !insertmacro evbFileType $R5
+          ${endIf}
           ${if} $R0 == "folder"
+          ${andIf} $R5 != "file"
             Push ""
             Call ${UN}evbClearFolder
             RMDir "$R3"
@@ -653,6 +669,40 @@
       Pop $R2
       Pop $R1
       Exch $R0
+    FunctionEnd
+
+    ; Takes the path of a shortcut of ours. While the app has no folder, Windows
+    ; leads the shortcut to the one set aside. Only then it is led back.
+    Function evbMendShortcut
+      Exch $R0
+      Push $R1
+      Push $R2
+      Push $R3
+      Push $R4
+      ${if} ${FileExists} "$R0"
+        !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} R1 ""
+        ${if} $R1 P<> 0
+          ${IUnknown::QueryInterface} $R1 '("${IID_IPersistFile}",.R2)'
+          ${if} $R2 P<> 0
+            StrCpy $R3 ""
+            ${IPersistFile::Load} $R2 '(R0,2)'
+            ${IShellLink::GetPath} $R1 '(.R3,${NSIS_MAX_STRLEN},0,0)'
+            StrLen $R4 "$INSTDIR.old-"
+            StrCpy $R3 $R3 $R4
+            ${if} $R3 == "$INSTDIR.old-"
+              ${IShellLink::SetPath} $R1 '("$INSTDIR\${APP_EXECUTABLE_FILENAME}")'
+              ${IPersistFile::Save} $R2 '(R0,1)'
+            ${endIf}
+            ${IUnknown::Release} $R2 ""
+          ${endIf}
+          ${IUnknown::Release} $R1 ""
+        ${endIf}
+      ${endIf}
+      Pop $R4
+      Pop $R3
+      Pop $R2
+      Pop $R1
+      Pop $R0
     FunctionEnd
 
     ; Takes a folder that holds a version which must return to its place. Returns
@@ -935,6 +985,14 @@
   RMDir "$INSTDIR"
 !macroend
 
+; Asks to close the app, and tries again from AGAIN. A silent setup stops here. So
+; far nothing is deleted, and the record stays for the next one.
+!macro evbAskToClose AGAIN
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY ${AGAIN}
+  SetErrorLevel 2
+  Quit
+!macroend
+
 ; Runs once the scope is chosen and setup is elevated, because both read the
 ; installation folder again.
 !macro customSectionStart
@@ -946,6 +1004,16 @@
   ${GetOptions} $R2 "--evb-repair" $R3
   ${ifNot} ${errors}
     StrCpy $evbRepair "true"
+    ClearErrors
+    ${GetOptions} $R2 "--evb-again" $R3
+    ${if} $installMode == "all"
+      ; Nothing starts by itself for all users.
+    ${elseif} ${errors}
+      !insertmacro evbArm "${EVB_AGAIN_ENTRY}" "${EVB_AGAIN_ARGUMENTS}"
+    ${else}
+      !insertmacro evbArm "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"
+    ${endIf}
+    !insertmacro evbFlushRegistry
   ${endIf}
 
   ${if} $installMode == "all"
@@ -960,6 +1028,7 @@
   ${andIf} $evbProven == "false"
   ${andIf} ${FileExists} "$R1\${APP_EXECUTABLE_FILENAME}"
     ; It was stopped between the two moves: the old version returns.
+    evbReturn:
     StrCpy $R2 0
     ${Do}
       RMDir "$R0"
@@ -974,6 +1043,11 @@
       ${endIf}
       Sleep 1000
     ${Loop}
+    ; Windows leads a shortcut to the folder set aside, so the app can run there.
+    ${ifNot} ${FileExists} "$R0\*.*"
+    ${andIf} ${FileExists} "$R1\*.*"
+      !insertmacro evbAskToClose evbReturn
+    ${endIf}
     !insertmacro evbProve "$R0"
   ${endIf}
   ; An unproven version in place: its record and every folder stay until the new
@@ -982,7 +1056,24 @@
     StrCpy $evbProven "true"
   ${endIf}
   ${if} $evbProven == "true"
+    evbClearAgain:
     !insertmacro evbClearFolders
+    ; electron-builder looks for a running app only in a setup that Windows has not
+    ; raised. Here one can run in a folder that is still recorded.
+    StrCpy $R2 0
+    ${Do}
+      EnumRegValue $R3 SHELL_CONTEXT "${EVB_FOLDERS_KEY}" $R2
+      ${if} $R3 == ""
+        ${ExitDo}
+      ${endIf}
+      IntOp $R2 $R2 + 1
+      ${if} ${FileExists} "$R3\${APP_EXECUTABLE_FILENAME}"
+        ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R4
+        ${if} $R4 = 0
+          !insertmacro evbAskToClose evbClearAgain
+        ${endIf}
+      ${endIf}
+    ${Loop}
   ${endIf}
   StrCpy $evbUnproven "false"
   ${if} $evbProven == "false"
@@ -1084,18 +1175,18 @@
 !macroend
 
 ; Windows ignores an entry of 260 characters or more.
-!macro evbArm
-  StrCpy $R2 '"$EXEPATH" ${EVB_REPAIR_ARGUMENTS} /currentuser'
+!macro evbArm ENTRY ARGUMENTS
+  StrCpy $R2 '"$EXEPATH" ${ARGUMENTS} /currentuser'
   StrLen $R3 $R2
   ${if} $R3 >= 260
     GetFullPathName /SHORT $R2 "$EXEPATH"
-    StrCpy $R2 '"$R2" ${EVB_REPAIR_ARGUMENTS} /currentuser'
+    StrCpy $R2 '"$R2" ${ARGUMENTS} /currentuser'
     StrLen $R3 $R2
   ${endIf}
   ${if} $R3 < 260
-    WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}" "$R2"
+    WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}" "${ENTRY}" "$R2"
   ${endIf}
-  ReadRegStr $R1 SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"
+  ReadRegStr $R1 SHELL_CONTEXT "${EVB_RUN_ONCE}" "${ENTRY}"
   ${if} $R1 != $R2
     StrCpy $evbFlushed "false"
   ${endIf}
@@ -1195,7 +1286,7 @@
 
   ; Without a repair on the disk, an installed version is not touched.
   ${if} $installMode != "all"
-    !insertmacro evbArm
+    !insertmacro evbArm "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"
   ${endIf}
   !insertmacro evbFlushRegistry
   ${if} $evbFlushed == "false"
@@ -1343,6 +1434,10 @@
 ; The record and the old version go only when everything they protect is on the
 ; disk. Otherwise the repair finishes at the next sign-in, or with the next setup.
 !macro customAfterReplace
+  Push "$newDesktopLink"
+  Call evbMendShortcut
+  Push "$newStartMenuLink"
+  Call evbMendShortcut
   StrCpy $evbFlushed "true"
   !insertmacro evbFlushFile "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
   !insertmacro evbFlushFile "$INSTDIR\${UNINSTALL_FILENAME}"

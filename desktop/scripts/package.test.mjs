@@ -167,7 +167,7 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
             'Call evbCheckPackage',
             '${if} $R0 != "true"\n    Goto evbUnpackFailed',
             'evbRecord "${EVB_REPAIR_KEY}" NewApp "$R1"',
-            '${if} $installMode != "all"\n    !insertmacro evbArm\n',
+            '${if} $installMode != "all"\n    !insertmacro evbArm "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"\n',
             '!insertmacro evbFlushRegistry',
             '${if} $evbFlushed == "false"',
             'Goto evbNotArmed',
@@ -202,6 +202,8 @@ test('setup and the uninstaller delete nothing but shipped names, and a user fil
         );
         assert.deepEqual(deletions, [
             ['evbClearFunctions', 'Delete "$evbClearFrom\\$R3"'],
+            // The program of a recorded folder, before anything else in it.
+            ['evbClearFunctions', 'Delete "$R3\\${APP_EXECUTABLE_FILENAME}"'],
             // The file of Windows' own making that proves the disk is written.
             ['evbClearFunctions', 'Delete "$R0"'],
             ['customRemoveFiles', 'Delete "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"'],
@@ -320,12 +322,12 @@ test('setup reads its whole record back before it moves anything, and keeps olde
 test('nothing starts by itself with administrator rights', () => {
     for (const macros of setupMacros()) {
         const script = Object.values(macros).join('\n');
-        const entries = script.split('\n').filter((line) => /WriteReg.*EVB_(RUN_ONCE|REPAIR_ENTRY|ASK_ENTRY)/u.test(line));
+        const entries = script.split('\n').filter((line) => /WriteReg.*EVB_(RUN_ONCE|REPAIR_ENTRY|AGAIN_ENTRY|ASK_ENTRY)/u.test(line));
         assert.deepEqual(
             entries.map((line) => line.trim()),
-            ['WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}" "$R2"'],
+            ['WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}" "${ENTRY}" "$R2"'],
         );
-        assert.match(macros.evbArm, /EVB_REPAIR_ARGUMENTS\} \/currentuser/u);
+        assert.match(macros.evbArm, /\$\{ARGUMENTS\} \/currentuser/u);
         // An entry that an earlier build left goes before anything else happens.
         inOrder(macros.customSectionStart, [
             '${if} $installMode == "all"\n    !insertmacro evbForgetEntries',
@@ -333,6 +335,7 @@ test('nothing starts by itself with administrator rights', () => {
         ]);
         inOrder(macros.evbForgetEntries, [
             'SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"',
+            'SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_AGAIN_ENTRY}"',
             'HKCU "${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"',
         ]);
     }
@@ -391,13 +394,50 @@ test('the folder just set aside is cleared before an older one', () => {
     }
 });
 
+test('setup deletes nothing beside a program that runs, and asks to close it', () => {
+    for (const macros of setupMacros()) {
+        const clearing = macros.evbClearFunctions.slice(macros.evbClearFunctions.indexOf('Function ${UN}evbClearFolders'));
+        inOrder(clearing, [
+            'Delete "$R3\\${APP_EXECUTABLE_FILENAME}"',
+            '!insertmacro evbFileType $R5',
+            '${if} $R0 == "folder"\n          ${andIf} $R5 != "file"',
+            'Call ${UN}evbClearFolder\n',
+        ]);
+        inOrder(macros.customSectionStart, [
+            'Rename "$R1" "$R0"',
+            '${ifNot} ${FileExists} "$R0\\*.*"\n    ${andIf} ${FileExists} "$R1\\*.*"',
+            '!insertmacro evbAskToClose evbReturn',
+            'evbClearAgain:\n    !insertmacro evbClearFolders',
+            '${if} ${FileExists} "$R3\\${APP_EXECUTABLE_FILENAME}"',
+            'nsProcess::FindProcess',
+            '!insertmacro evbAskToClose evbClearAgain',
+        ]);
+        inOrder(macros.evbAskToClose, ['"$(appCannotBeClosed)" /SD IDCANCEL IDRETRY ${AGAIN}', 'SetErrorLevel 2', 'Quit']);
+    }
+});
+
+test('a repair that gives up runs again at the next sign-in', () => {
+    for (const macros of setupMacros()) {
+        // Windows deletes the entry that has run, so the next one has the other name.
+        inOrder(macros.customSectionStart, [
+            '"--evb-again"',
+            '${if} $installMode == "all"',
+            '${elseif} ${errors}',
+            'evbArm "${EVB_AGAIN_ENTRY}" "${EVB_AGAIN_ARGUMENTS}"',
+            'evbArm "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"',
+            '!insertmacro evbFlushRegistry',
+            'Rename "$R1" "$R0"',
+        ]);
+    }
+});
+
 test('a repair restores a moved folder and respects a removal', () => {
     for (const macros of setupMacros()) {
         inOrder(macros.customSectionStart, [
             '"--evb-repair"',
             'Rename "$R1" "$R0"',
             '!insertmacro evbProve "$R0"',
-            '${if} $evbProven == "true"\n    !insertmacro evbClearFolders',
+            '${if} $evbProven == "true"\n    evbClearAgain:\n    !insertmacro evbClearFolders',
             '${ifNot} ${FileExists} "$R0\\${APP_EXECUTABLE_FILENAME}"',
             '${orIfNot} ${FileExists} "$R1\\*.*"',
             '!insertmacro quitSuccess',
