@@ -98,7 +98,7 @@ impl Case<'_> {
                 let read = document.generation;
                 document.commit_pages_for_test(PageMap::delete(3, &[1]).unwrap(), vec![], cx);
                 if by_agent {
-                    document.changed_by_agent(read);
+                    document.changed_by_agent(read, cx);
                 }
             });
         });
@@ -377,5 +377,9 @@ fn a_save_that_drops_the_protection_asks_until_the_user_agrees(cx: &mut TestAppC
     case.cx.simulate_keystrokes("down enter");
     assert_eq!(case.answer(&mut save).unwrap().result["saved"], true);
     assert!(!case.dirty());
-    assert!(!case.cx.read(|cx| case.shared.read(cx).asks_before_save(cx)));
+    assert!(
+        !case
+            .cx
+            .read(|cx| case.shared.read(cx).asks_before_save(false, cx))
+    );
 }

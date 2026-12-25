@@ -13,13 +13,13 @@ use crate::{
     ui::{self, tokens},
     viewport::{Error, TabEvent},
     workspace::{
-        document::{self, SharedDocument},
+        document::{self, FailedSave, SharedDocument},
         session::Session,
     },
 };
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Subscription, Window,
-    div, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, ScrollHandle,
+    Subscription, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -27,13 +27,12 @@ use std::path::PathBuf;
 const FIELD: usize = 0;
 const CANCEL: usize = 1;
 const OPEN: usize = 2;
-const DONT_SHOW: usize = 0;
-const CONTINUE: usize = 2;
-const CLOSE: usize = 3;
 
 pub(in crate::viewport) struct PasswordDialog {
     path: PathBuf,
     field: Entity<Field>,
+    /// Keeps the field and the buttons below it in sight in a short window.
+    scroll: ScrollHandle,
     /// The last password was not accepted.
     incorrect: bool,
     /// The engine is trying the password: the field and Open take no input meanwhile,
@@ -65,9 +64,12 @@ impl PasswordDialog {
                 cx.notify();
             }
         });
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_item(ui::dialog::FOOTER);
         Self {
             path,
             field,
+            scroll,
             incorrect: false,
             checking: false,
             _observe: observe,
@@ -77,17 +79,54 @@ impl PasswordDialog {
 }
 
 /// The Save that waits for the answer to the unprotected-save notice.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(in crate::viewport) enum Saving {
     Save,
     SaveAs,
     Repair,
+    /// A Save As whose file is already picked.
+    Picked(FailedSave),
 }
 
 pub(in crate::viewport) struct UnprotectedDialog {
     saving: Saving,
+    /// The save writes another file, so there is no original to spare.
+    copy: bool,
     dont_show: bool,
     receipt: Option<super::super::editor::SaveAsReceipt>,
+}
+
+/// What the reader can choose in the unprotected-save question.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Answer {
+    DontAsk,
+    Cancel,
+    SaveCopy,
+    Continue,
+    Close,
+}
+
+impl UnprotectedDialog {
+    /// The choices in Tab order.
+    fn answers(&self) -> &'static [Answer] {
+        use Answer::*;
+        if self.copy {
+            &[DontAsk, Cancel, Continue, Close]
+        } else {
+            &[DontAsk, Cancel, SaveCopy, Continue, Close]
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.answers().len()
+    }
+
+    fn index(&self, answer: Answer) -> usize {
+        self.answers()
+            .iter()
+            .position(|&a| a == answer)
+            .unwrap_or_default()
+    }
 }
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -208,6 +247,7 @@ impl Viewer {
                     Some(dialog) => {
                         dialog.incorrect = true;
                         dialog.checking = false;
+                        dialog.scroll.scroll_to_item(ui::dialog::FOOTER);
                         let field = dialog.field.clone();
                         field.update(cx, |f, cx| {
                             f.set_disabled(false, None, cx);
@@ -219,6 +259,7 @@ impl Viewer {
                 };
                 let retry = retry_field.is_some();
                 self.record(json!({"event": "password-needed", "incorrect": retry}));
+                cx.emit(TabEvent::PasswordQuestion);
                 if let Some(field) = retry_field {
                     if let Some(dialog) = &mut self.controls.dialog {
                         dialog.selected = FIELD;
@@ -228,6 +269,7 @@ impl Viewer {
                     let dialog = PasswordDialog::new(path, window, cx);
                     let focus = dialog.field.focus_handle(cx);
                     self.show_panel(Panel::Password(dialog), window, cx);
+                    crate::application::update::card_shown(cx);
                     window.focus(&focus, cx);
                 }
             }
@@ -462,6 +504,7 @@ impl Viewer {
                 });
                 window.focus(&dialog_focus, cx);
                 self.status = Status::Opening;
+                cx.emit(TabEvent::PasswordQuestion);
                 self.attempt(path, Some(secret), window, cx);
             }
             _ => {}
@@ -591,31 +634,57 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A Save that goes to the picker, or repeats a Save As that failed, writes a copy, unless the
+        // file picked was the document's own.
+        let copy = self.shared().is_some_and(|shared| {
+            let shared = shared.read(cx);
+            let copies = |intent: &FailedSave| match intent {
+                FailedSave::SaveAs { path, fact } => !shared.is_own_file(path, fact.as_deref()),
+                FailedSave::PickSaveAs => true,
+                FailedSave::Save | FailedSave::Repair => false,
+            };
+            match &saving {
+                Saving::SaveAs => true,
+                Saving::Repair => false,
+                Saving::Picked(intent) => copies(intent),
+                Saving::Save => {
+                    self.retained_output() || shared.failed_save.as_ref().is_some_and(copies)
+                }
+            }
+        });
         // A clean Save writes nothing, so it has nothing to warn about.
         let writes = self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
             !matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed()
         });
-        // The question before a close can have said already that this run stops.
-        if writes && self.save_stops_unnamed_ocr(cx) {
+        // The question before a close can have said already that this run stops. Where a file is picked,
+        // `publish_with_receipt` asks once it is chosen, so a cancelled picker leaves the run alone.
+        let picks = match saving {
+            Saving::Save => self.save_picks_a_file(cx),
+            Saving::SaveAs | Saving::Picked(_) => true,
+            Saving::Repair => false,
+        };
+        if writes && !picks && self.save_stops_unnamed_ocr(cx) {
             self.controls.after_ocr = Some(AfterOcr::Save(saving, receipt));
             return self.show_stop_ocr(window, cx);
         }
         let asks = writes
             && self
                 .shared()
-                .is_some_and(|shared| shared.read(cx).asks_before_save(cx));
+                .is_some_and(|shared| shared.read(cx).asks_before_save(copy, cx));
         if !asks {
             return self.run_save(saving, receipt, cx);
         }
         self.record(json!({"event": "unprotected-notice"}));
         let dialog = UnprotectedDialog {
             saving,
+            copy,
             dont_show: false,
             receipt,
         };
+        let close = dialog.index(Answer::Close);
         self.show_panel(Panel::Unprotected(dialog), window, cx);
-        self.controls.dialog.as_mut().unwrap().selected = CLOSE;
+        self.controls.dialog.as_mut().unwrap().selected = close;
     }
 
     fn run_save(
@@ -628,7 +697,37 @@ impl Viewer {
             Saving::Save => self.save(cx),
             Saving::SaveAs => self.save_as_with_receipt(receipt, cx),
             Saving::Repair => self.repair_and_save(cx),
+            Saving::Picked(intent) => self.publish_with_receipt(intent, receipt, cx),
         }
+    }
+
+    /// The question for a Save As refused after its file was picked. The picker's answer arrives
+    /// without a window, so this finds the one that shows the view.
+    pub(in crate::viewport) fn ask_unprotected(
+        &mut self,
+        intent: FailedSave,
+        mut receipt: Option<super::super::editor::SaveAsReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        let viewer = cx.entity();
+        cx.defer(move |cx| {
+            let asked = cx.with_window(viewer.entity_id(), |window, cx| {
+                viewer.update(cx, |viewer, cx| {
+                    let saving = Saving::Picked(intent);
+                    viewer.save_guarded_with_receipt(saving, receipt.take(), window, cx);
+                });
+            });
+            // No window shows the view: nobody can answer, so nothing is written.
+            if asked.is_none() {
+                if let Some(receipt) = receipt.take() {
+                    receipt.finish(Err(
+                        "Saving here removes the PDF's password protection, and no window can ask about it."
+                            .into(),
+                    ));
+                }
+                viewer.update(cx, |viewer, cx| viewer.settle_close(false, cx));
+            }
+        });
     }
 
     pub(super) fn unprotected_rows(&self) -> Vec<String> {
@@ -639,12 +738,17 @@ impl Viewer {
         else {
             return Vec::new();
         };
-        vec![
-            format!("dont-show:{}", dialog.dont_show),
-            "cancel".into(),
-            "continue".into(),
-            "close".into(),
-        ]
+        dialog
+            .answers()
+            .iter()
+            .map(|answer| match answer {
+                Answer::DontAsk => format!("dont-show:{}", dialog.dont_show),
+                Answer::Cancel => "cancel".into(),
+                Answer::SaveCopy => "save-copy".into(),
+                Answer::Continue => "continue".into(),
+                Answer::Close => "close".into(),
+            })
+            .collect()
     }
 
     pub(super) fn unprotected_row(
@@ -660,22 +764,37 @@ impl Viewer {
         else {
             return;
         };
-        match index {
-            DONT_SHOW => dialog.dont_show = !dialog.dont_show,
-            CONTINUE => {
-                let (saving, dont_show) = (dialog.saving, dialog.dont_show);
+        match dialog.answers().get(index) {
+            Some(Answer::DontAsk) => dialog.dont_show = !dialog.dont_show,
+            Some(answer @ (Answer::SaveCopy | Answer::Continue)) => {
+                let save_copy = *answer == Answer::SaveCopy;
+                let copy = save_copy || dialog.copy;
+                let saving = if save_copy {
+                    Saving::SaveAs
+                } else {
+                    dialog.saving.clone()
+                };
+                let dont_show = dialog.dont_show;
                 let receipt = dialog.receipt.take();
                 if let Some(dialog) = self.controls.dialog.take() {
                     window.focus(&dialog.previous, cx);
                 }
                 // The acknowledgement belongs to this open of the document, not to its path.
                 if let Some(shared) = self.shared().cloned() {
-                    shared.update(cx, |shared, _| shared.allow_unprotected_save());
+                    shared.update(cx, |shared, _| {
+                        if copy {
+                            shared.allow_unprotected_copy();
+                        } else {
+                            shared.allow_unprotected_save();
+                        }
+                    });
                 }
                 if dont_show {
                     Settings::suppress_unencrypted_notice(cx);
                 }
-                self.record(json!({"event": "unprotected-accepted", "dontShow": dont_show}));
+                self.record(
+                    json!({"event": "unprotected-accepted", "dontShow": dont_show, "copy": copy}),
+                );
                 // OCR can have begun in another pane while this question was open.
                 self.save_guarded_with_receipt(saving, receipt, window, cx);
             }
@@ -812,11 +931,14 @@ impl Viewer {
                             .child(label),
                     )
                     .child(
-                        div().mt(pad(tokens::SPACE_SM)).child(
-                            ui::text_field(&password.field, "password-input", "", cx)
-                                .disabled(password.checking)
-                                .invalid(too_long),
-                        ),
+                        div()
+                            .debug_selector(|| "password-field".into())
+                            .mt(pad(tokens::SPACE_SM))
+                            .child(
+                                ui::text_field(&password.field, "password-input", "", cx)
+                                    .disabled(password.checking)
+                                    .invalid(too_long),
+                            ),
                     )
                     .child(status_line),
             );
@@ -833,6 +955,7 @@ impl Viewer {
             .keyboard(false)
             .selected(footer_selected)
             .on_dismiss(text(cx, "common.close"), dismiss)
+            .body_scroll(&password.scroll)
             .child(body)
             .button(ui::DialogButton::ghost(cancel, press(CANCEL)))
             .button(ui::DialogButton::primary(open, press(OPEN)).disabled(password.checking))
@@ -854,7 +977,9 @@ impl Viewer {
         let description = text(cx, "errors.save.unencryptedDescription");
         let field_label = text(cx, "errors.save.unencryptedDontShowAgain");
         let cancel = text(cx, "common.cancel");
+        let save_copy = text(cx, "errors.save.unencryptedSaveCopy");
         let action = text(cx, "errors.save.unencryptedContinue");
+        let dont_ask = notice.index(Answer::DontAsk);
         let entity = cx.entity();
         let row = |index: usize| {
             let entity = entity.clone();
@@ -867,11 +992,11 @@ impl Viewer {
                 })
             }
         };
-        let checkbox_selected = dialog.selected == DONT_SHOW
+        let checkbox_selected = dialog.selected == dont_ask
             && dialog.focus.is_focused(window)
             && window.last_input_was_keyboard();
         let checkbox = div()
-            .id(("protected-row", DONT_SHOW))
+            .id(("protected-row", dont_ask))
             .rounded(pad(tokens::CONTROL_RADIUS))
             .when(checkbox_selected, |el| {
                 el.shadow(vec![
@@ -887,7 +1012,7 @@ impl Viewer {
                         move |checked, _, cx| {
                             entity.update(cx, |viewer, cx| {
                                 if let Some(dialog) = &mut viewer.controls.dialog {
-                                    dialog.selected = DONT_SHOW;
+                                    dialog.selected = dont_ask;
                                     if let Panel::Unprotected(notice) = &mut dialog.panel {
                                         notice.dont_show = checked;
                                     }
@@ -904,14 +1029,16 @@ impl Viewer {
             }
         };
         ui::Dialog::new(&dialog.focus, title)
-            .close_ring(dialog.selected == CLOSE)
+            .close_ring(dialog.selected == notice.index(Answer::Close))
             .autofocus_close()
             .keyboard(false)
-            .selected(match dialog.selected {
-                CANCEL => Some(0),
-                CONTINUE => Some(1),
-                _ => None,
-            })
+            // The buttons follow the checkbox, in the order of the answers.
+            .selected(
+                dialog
+                    .selected
+                    .checked_sub(1)
+                    .filter(|&button| button + 2 < notice.len()),
+            )
             .on_dismiss(text(cx, "common.close"), dismiss)
             .child(
                 div()
@@ -928,8 +1055,20 @@ impl Viewer {
                     )
                     .child(checkbox),
             )
-            .button(ui::DialogButton::ghost(cancel, row(1)))
-            .button(ui::DialogButton::primary(action, row(2)))
+            .button(ui::DialogButton::ghost(
+                cancel,
+                row(notice.index(Answer::Cancel)),
+            ))
+            .when(!notice.copy, |el| {
+                el.button(ui::DialogButton::ghost(
+                    save_copy,
+                    row(notice.index(Answer::SaveCopy)),
+                ))
+            })
+            .button(ui::DialogButton::primary(
+                action,
+                row(notice.index(Answer::Continue)),
+            ))
             .into_any_element()
     }
 }
@@ -1000,6 +1139,29 @@ fn open_refusals_keep_the_retry_path_and_select_the_localized_reason(
     });
     cx.run_until_parked();
     assert_eq!(failures.borrow().as_slice(), expected);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn password_dialog_opens_at_its_field_in_a_short_window(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("password-short", cx);
+    cx.simulate_resize(gpui::size(px(455.), px(230.)));
+    let path = dir.join(format!("{}.pdf", "a long name ".repeat(12)));
+    view.update_in(cx, |viewer, window, cx| {
+        let dialog = PasswordDialog::new(path, window, cx);
+        viewer.show_panel(Panel::Password(dialog), window, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let surface = cx.debug_bounds("dialog-surface").unwrap();
+    for part in ["password-field", "dialog-button-1"] {
+        let bounds = cx.debug_bounds(part).unwrap();
+        assert!(
+            bounds.top() >= surface.top() && bounds.bottom() <= surface.bottom(),
+            "{part}: {bounds:?} in {surface:?}"
+        );
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1256,7 +1418,7 @@ fn clean_protected_save_as_requires_confirmation_before_the_picker(cx: &mut gpui
         viewer.save_guarded(Saving::Save, window, cx);
         assert!(viewer.unprotected_rows().is_empty());
     });
-    for choice in [CANCEL, CONTINUE] {
+    for (choice, picker) in [(1, false), (2, true)] {
         view.update_in(cx, |viewer, window, cx| {
             viewer.run_action(Action::Reader(Command::SaveAs), Origin::Menu, window, cx);
             assert_eq!(
@@ -1266,8 +1428,54 @@ fn clean_protected_save_as_requires_confirmation_before_the_picker(cx: &mut gpui
             viewer.activate_row(choice, 1, window, cx);
         });
         cx.run_until_parked();
-        assert_eq!(cx.did_prompt_for_new_path(), choice == CONTINUE);
+        assert_eq!(cx.did_prompt_for_new_path(), picker);
     }
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// "Save a Copy…" must not become a silent permission to write over the protected original.
+#[cfg(test)]
+#[gpui::test]
+fn a_protected_original_can_be_spared_by_saving_a_copy(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("protected-copy", cx);
+    view.update_in(cx, |viewer, window, cx| {
+        viewer
+            .shared()
+            .unwrap()
+            .update(cx, |shared, _| shared.protected = true);
+        viewer.save_guarded(Saving::Repair, window, cx);
+        assert_eq!(
+            viewer.unprotected_rows(),
+            [
+                "dont-show:false",
+                "cancel",
+                "save-copy",
+                "continue",
+                "close"
+            ]
+        );
+        viewer.activate_row(2, 1, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path(), "Save a Copy asks where");
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.save_guarded(Saving::Repair, window, cx);
+        assert!(
+            viewer.controls.dialog.is_some(),
+            "the original is still asked about after the copy was cancelled"
+        );
+        viewer.activate_row(1, 1, window, cx);
+        // The answer for a copy holds for this open of the document.
+        viewer.save_guarded(Saving::SaveAs, window, cx);
+        assert!(viewer.unprotected_rows().is_empty());
+    });
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| None);
     cx.run_until_parked();
     std::fs::remove_dir_all(dir).unwrap();
@@ -1284,6 +1492,7 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
         viewer.show_panel(
             Panel::Unprotected(UnprotectedDialog {
                 saving: Saving::Save,
+                copy: false,
                 dont_show: false,
                 receipt: None,
             }),
@@ -1291,7 +1500,7 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
             cx,
         );
         if let Some(dialog) = &mut viewer.controls.dialog {
-            dialog.selected = CLOSE;
+            dialog.selected = 4;
         }
     });
     cx.run_until_parked();
@@ -1303,7 +1512,13 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
         .expect("unencrypted save dialog must render ui::Checkbox");
     assert_eq!(
         cx.update(|_, cx| view.read(cx).unprotected_rows()),
-        vec!["dont-show:false", "cancel", "continue", "close"]
+        vec![
+            "dont-show:false",
+            "cancel",
+            "save-copy",
+            "continue",
+            "close"
+        ]
     );
 
     // Clicking the checkbox toggles dont_show without closing the dialog.
@@ -1312,7 +1527,7 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
     assert!(cx.update(|_, cx| view.read(cx).controls.dialog.is_some()));
     assert_eq!(
         cx.update(|_, cx| view.read(cx).unprotected_rows()),
-        vec!["dont-show:true", "cancel", "continue", "close"]
+        vec!["dont-show:true", "cancel", "save-copy", "continue", "close"]
     );
 
     // Dismissing on Cancel leaves the setting unsuppressed.
@@ -1330,13 +1545,14 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
         viewer.show_panel(
             Panel::Unprotected(UnprotectedDialog {
                 saving: Saving::Save,
+                copy: false,
                 dont_show: false,
                 receipt: None,
             }),
             window,
             cx,
         );
-        viewer.controls.dialog.as_mut().unwrap().selected = CLOSE;
+        viewer.controls.dialog.as_mut().unwrap().selected = 4;
     });
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");

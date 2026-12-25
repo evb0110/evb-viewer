@@ -63,6 +63,8 @@ pub struct Panel {
     pub dismissed_banner: Option<String>,
     /// The provider instance this tab shows; `None` follows the default.
     pub instance: Option<String>,
+    /// The instance it used was removed: it follows nothing until the user chooses.
+    pub choose_again: bool,
     /// Last copied transcript message or code block for "Copied" feedback (W39).
     pub copied: Option<CopiedTarget>,
 }
@@ -87,8 +89,11 @@ pub struct Assistant {
     events: mpsc::UnboundedSender<Tagged>,
     pub instances: Option<Vec<Instance>>,
     pub instances_error: Option<String>,
-    /// The instance the user chose last, which a new tab starts with.
+    /// The instance the user chose last, which a new tab starts with. Kept while that instance is off:
+    /// only the user puts another provider in its place.
     pub selected: Option<String>,
+    /// That instance was removed, which is not the same as no choice yet: nothing is used by itself.
+    choose_again: bool,
     /// Whether each secret field of an instance has a usable value, read
     /// when the panel opens or a selection changes, never per frame. A field
     /// that is missing here is not read yet.
@@ -98,6 +103,11 @@ pub struct Assistant {
     keyring: mpsc::UnboundedSender<KeyringJob>,
     /// The instances with a read that has not started.
     reading: HashSet<String>,
+    /// How often the stored values were taken away: of an instance (removed or reset), and of one of its
+    /// fields. A save that waits meanwhile is refused.
+    taken: HashMap<(String, Option<String>), u64>,
+    /// Whether the values were deleted that an earlier run had retired only.
+    swept: bool,
     /// How often the credential service kept a value that should go.
     pub unremoved: u64,
     #[cfg(test)]
@@ -134,6 +144,51 @@ pub struct Assistant {
 }
 
 impl Assistant {
+    /// The instance a tab without its own choice shows: the user's last choice. Before the first one it
+    /// is the only instance that is on. With several, or if the choice could not be read, it is none,
+    /// and the user is asked, because the document's text goes to whoever is chosen.
+    fn default_instance(&self) -> Option<String> {
+        if self.selected.is_some() || self.choose_again || !self.preferences_writable {
+            return self.selected.clone();
+        }
+        let mut on = self.instances.iter().flatten().filter(|i| i.enabled);
+        let only = on.next()?;
+        on.next().is_none().then(|| only.id.clone())
+    }
+
+    /// Forgets the choice of an instance that is `gone`, for new tabs and for each open tab that used
+    /// it. Its id can come back with another account, which the user has not chosen.
+    fn forget_choice(&mut self, gone: impl Fn(&str) -> bool) {
+        let default_gone = self.default_instance().is_some_and(|id| gone(&id));
+        for panel in self.panels.values_mut() {
+            let used = panel.instance.as_deref();
+            if !panel.choose_again && used.map_or(default_gone, &gone) {
+                panel.instance = None;
+                panel.choose_again = true;
+            }
+        }
+        if default_gone {
+            self.selected = None;
+            self.choose_again = true;
+            persist_preferences(self);
+        }
+    }
+
+    /// How to sign in, if the last check of `instance` found no login. A question would only fail.
+    pub fn sign_in_needed(
+        &self,
+        instance: &Instance,
+        strings: &crate::shell::catalog::Strings,
+    ) -> Option<String> {
+        if let None | Some(Catalog::Checking) = self.catalogs.get(&instance.id) {
+            return None;
+        }
+        self.statuses
+            .get(&instance.id)
+            .filter(|status| status.auth == Auth::SignedOut)
+            .map(|status| status.sign_in_message(instance, strings))
+    }
+
     fn instance(&self, id: &str) -> Option<&Instance> {
         self.instances.iter().flatten().find(|i| i.id == id)
     }
@@ -343,11 +398,14 @@ pub fn install_with(
         events,
         instances: None,
         instances_error: None,
-        selected: None,
+        selected: stored_prefs.selected,
+        choose_again: stored_prefs.choose_again,
         secrets: HashMap::new(),
         launch_args: HashMap::new(),
         keyring,
         reading: HashSet::new(),
+        taken: HashMap::new(),
+        swept: false,
         unremoved: 0,
         #[cfg(test)]
         test_keyring: None,
@@ -371,6 +429,10 @@ pub fn install_with(
                 .await;
             cx.update(retire_documents);
         }
+    })
+    .detach();
+    cx.on_window_closed(|cx, window_id| {
+        super::panel::retire_guide(window_id.as_u64(), cx);
     })
     .detach();
     schedule_usage(cx);
@@ -787,20 +849,24 @@ fn store(profile: &std::path::Path) -> secrets::Store {
 /// The provider instance one tab talks to.
 pub fn selected_for(owner: &DocumentTab, cx: &App) -> Option<String> {
     let assistant = cx.global::<Assistant>();
-    assistant
-        .panels
-        .get(owner)
-        .and_then(|p| p.instance.clone())
-        .or_else(|| assistant.selected.clone())
+    match assistant.panels.get(owner) {
+        Some(panel) if panel.choose_again => None,
+        Some(panel) if panel.instance.is_some() => panel.instance.clone(),
+        _ => assistant.default_instance(),
+    }
 }
 
 /// Chooses one tab's instance; other open tabs keep the one they showed.
 pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
-    let prior = assistant.selected.replace(id.clone());
+    let prior = assistant.default_instance();
+    assistant.selected = Some(id.clone());
+    assistant.choose_again = false;
+    persist_preferences(assistant);
     for (tab, panel) in &mut assistant.panels {
         if tab == owner {
             panel.instance = Some(id.clone());
+            panel.choose_again = false;
         } else if panel.instance.is_none() {
             panel.instance = prior.clone();
         }
@@ -813,8 +879,12 @@ pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
 enum KeyringJob {
     /// The secret fields of an instance, as it is when the read starts.
     Read(String),
-    Run(KeyringWork),
+    Run(KeyringTurn),
 }
+
+/// Runs on the UI thread when the turn of a change comes. What it was asked for can be out of date by
+/// then, so this decides whether anything reaches the credential service.
+type KeyringTurn = Box<dyn FnOnce(&mut App) -> Option<KeyringWork>>;
 
 type KeyringWork = Box<dyn FnOnce(&secrets::Store) -> Landing + Send>;
 
@@ -848,7 +918,7 @@ fn keyring_work(job: KeyringJob, cx: &mut App) -> Option<(secrets::Store, Keyrin
         None => store(&profile),
     };
     let work: KeyringWork = match job {
-        KeyringJob::Run(work) => work,
+        KeyringJob::Run(turn) => turn(cx)?,
         KeyringJob::Read(id) => {
             assistant.reading.remove(&id);
             let instance = assistant.instance(&id)?.clone();
@@ -912,11 +982,26 @@ fn answered(result: Result<(), Refused>) -> Saved {
     told
 }
 
-fn queue(work: KeyringWork, cx: &App) {
+fn queue(turn: impl FnOnce(&mut App) -> Option<KeyringWork> + 'static, cx: &App) {
     let _ = cx
         .global::<Assistant>()
         .keyring
-        .unbounded_send(KeyringJob::Run(work));
+        .unbounded_send(KeyringJob::Run(Box::new(turn)));
+}
+
+/// The state of `Assistant::taken` that a save of these values depends on.
+fn taken(id: &str, values: &Values, cx: &App) -> Vec<Option<u64>> {
+    let taken = &cx.global::<Assistant>().taken;
+    let fields = values.iter().map(|(field, _)| Some(field.clone()));
+    std::iter::once(None)
+        .chain(fields)
+        .map(|field| taken.get(&(id.to_owned(), field)).copied())
+        .collect()
+}
+
+fn take(id: &str, field: Option<&String>, cx: &mut App) {
+    let key = (id.to_owned(), field.cloned());
+    *cx.global_mut::<Assistant>().taken.entry(key).or_default() += 1;
 }
 
 /// Removes values the file does not name any more. A value the service keeps cannot be used, but the
@@ -925,18 +1010,16 @@ fn clean_up(
     remove: impl FnOnce(&secrets::Store) -> Result<(), Refused> + Send + 'static,
     cx: &App,
 ) {
-    queue(
-        Box::new(move |store| {
-            let result = remove(store);
-            Box::new(move |cx| {
-                if result.is_err() {
-                    cx.global_mut::<Assistant>().unremoved += 1;
-                    cx.refresh_windows();
-                }
-            })
-        }),
-        cx,
-    );
+    let work: KeyringWork = Box::new(move |store| {
+        let result = remove(store);
+        Box::new(move |cx| {
+            if result.is_err() {
+                cx.global_mut::<Assistant>().unremoved += 1;
+                cx.refresh_windows();
+            }
+        })
+    });
+    queue(move |_| Some(work), cx);
 }
 
 /// Stores a value for a secret variable: explicit reauthorization. As with
@@ -950,16 +1033,22 @@ pub fn store_secret(instance: &str, name: &str, value: &str, cx: &mut App) -> Sa
 /// is stored.
 pub fn revoke_secret(instance: &str, name: &str, cx: &mut App) -> Saved {
     let (id, field) = (instance.to_owned(), providers::store::env_field(name));
+    if let Some(profile) = cx.global::<Assistant>().profile.clone() {
+        take(&id, Some(&field), cx);
+        let fields = std::slice::from_ref(&field);
+        let retired = providers::store::references(&profile).retire_fields(&id, fields);
+        if let Err(failure) = retired {
+            return answered(Err(failure.into()));
+        }
+    }
     let (tell, told) = oneshot::channel();
-    queue(
-        Box::new(move |store| {
-            let result = store.revoke(&id, &field).map_err(Refused::from);
-            Box::new(move |cx| {
-                let _ = tell.send(saved(&id, true, result, cx));
-            })
-        }),
-        cx,
-    );
+    let work: KeyringWork = Box::new(move |store| {
+        let result = store.revoke(&id, &field).map_err(Refused::from);
+        Box::new(move |cx| {
+            let _ = tell.send(saved(&id, true, result, cx));
+        })
+    });
+    queue(move |_| Some(work), cx);
     told
 }
 
@@ -982,12 +1071,15 @@ fn put_edit(
     profile: &std::path::Path,
     id: &str,
     change: impl FnOnce(&mut Instance),
-    cx: &App,
+    cx: &mut App,
 ) -> (bool, Result<(), Refused>) {
     match providers::store::put_edit(profile, id, change) {
         Ok((before, after)) => {
             let dropped = providers::store::dropped_fields(&before, &after);
             if !dropped.is_empty() {
+                for field in &dropped {
+                    take(id, Some(field), cx);
+                }
                 let id = id.to_owned();
                 clean_up(
                     move |store| providers::store::revoke_fields(store, &id, &dropped),
@@ -1001,7 +1093,8 @@ fn put_edit(
 }
 
 /// Stores new `values` of an instance's secret fields, then makes `change` in the file. `change` runs
-/// on the instance as the file has it by then, and once before to be checked.
+/// on the instance as the file has it by then, and before to be checked. Refused if the values of the
+/// instance or of these fields were taken away meanwhile, so that Reset is not undone.
 pub fn store_values(
     id: &str,
     values: Values,
@@ -1015,15 +1108,32 @@ pub fn store_values(
         return answered(saved(id, false, Err(refused), cx));
     }
     let id = id.to_owned();
+    let asked = taken(&id, &values, cx);
     let (tell, told) = oneshot::channel();
     queue(
-        Box::new(move |store| {
-            let stored = providers::store::set_values(store, &id, &values);
-            Box::new(move |cx| {
-                let result = stored.and_then(|()| put_edit(&profile, &id, change, cx).1);
-                let _ = tell.send(saved(&id, result.is_ok(), result, cx));
-            })
-        }),
+        move |cx| {
+            let current = if taken(&id, &values, cx) == asked {
+                providers::store::check_edit(&profile, &id, &change)
+            } else {
+                Err(providers::store::unknown(&id))
+            };
+            if let Err(refused) = current {
+                let _ = tell.send(saved(&id, false, Err(refused), cx));
+                return None;
+            }
+            Some(Box::new(move |store| {
+                let stored = providers::store::set_values(store, &id, &values);
+                Box::new(move |cx| {
+                    // What took the values away has also queued their removal.
+                    let result = if taken(&id, &values, cx) == asked {
+                        stored.and_then(|()| put_edit(&profile, &id, change, cx).1)
+                    } else {
+                        Err(providers::store::unknown(&id))
+                    };
+                    let _ = tell.send(saved(&id, result.is_ok(), result, cx));
+                })
+            }))
+        },
         cx,
     );
     told
@@ -1039,30 +1149,42 @@ pub fn add_instance(instance: Instance, values: Values, cx: &mut App) -> Saved {
     }
     let (tell, told) = oneshot::channel();
     queue(
-        Box::new(move |store| {
-            // An id used before starts without the values of its last owner.
-            let stored = store
-                .forget(&instance.id)
-                .map_err(Refused::from)
-                .and_then(|()| providers::store::set_values(store, &instance.id, &values));
-            Box::new(move |cx| {
-                let id = instance.id.clone();
-                let result = stored.and_then(|()| providers::store::put_add(&profile, instance));
-                let _ = tell.send(saved(&id, true, result, cx));
-            })
-        }),
+        move |cx| {
+            // Another window can have added the id by now, and its values stay.
+            if let Err(refused) = providers::store::check_add(&profile, instance.clone()) {
+                let _ = tell.send(saved(&instance.id, false, Err(refused), cx));
+                return None;
+            }
+            Some(Box::new(move |store| {
+                // An id used before starts without the values of its last owner.
+                let stored = store
+                    .forget(&instance.id)
+                    .map_err(Refused::from)
+                    .and_then(|()| providers::store::set_values(store, &instance.id, &values));
+                Box::new(move |cx| {
+                    let id = instance.id.clone();
+                    let result =
+                        stored.and_then(|()| providers::store::put_add(&profile, instance));
+                    let _ = tell.send(saved(&id, result.is_ok(), result, cx));
+                })
+            }))
+        },
         cx,
     );
     told
 }
 
-/// Deletes an instance with its secrets, or resets a default slot.
+/// Deletes an instance with its secrets, or resets a default slot. By the answer no value of it can be
+/// used any more; the credential service deletes them afterwards.
 pub fn remove_instance(id: &str, cx: &mut App) -> Result<(), Refused> {
     let Some(profile) = cx.global::<Assistant>().profile.clone() else {
         return Ok(());
     };
     let result = providers::store::put_remove(&profile, id);
     if result.is_ok() {
+        take(id, None, cx);
+        cx.global_mut::<Assistant>()
+            .forget_choice(|used| used == id);
         let id = id.to_owned();
         clean_up(move |store| store.forget(&id).map_err(Refused::from), cx);
     }
@@ -1108,29 +1230,23 @@ pub fn load_instances(cx: &mut App) {
     };
     match providers::load(&profile) {
         providers::Load::Ok(instances) => {
-            if assistant
-                .selected
-                .as_ref()
-                .is_none_or(|s| !instances.iter().any(|i| &i.id == s))
-            {
-                assistant.selected = instances.iter().find(|i| i.enabled).map(|i| i.id.clone());
-            }
-            // A tab whose instance is gone follows the default again.
-            for panel in assistant.panels.values_mut() {
-                if let Some(id) = &panel.instance
-                    && !instances.iter().any(|i| &i.id == id)
-                {
-                    panel.instance = None;
-                }
-            }
+            // Also one that left the file in another way.
+            assistant.forget_choice(|used| !instances.iter().any(|i| i.id == used));
+            assistant.instances = Some(instances);
+            assistant.instances_error = None;
             let used: HashSet<String> = assistant
                 .panels
                 .values()
                 .filter_map(|p| p.instance.clone())
-                .chain(assistant.selected.clone())
+                .chain(assistant.default_instance())
                 .collect();
-            assistant.instances = Some(instances);
-            assistant.instances_error = None;
+            if !std::mem::replace(&mut assistant.swept, true) {
+                let work: KeyringWork = Box::new(|store| {
+                    store.delete_retired();
+                    Box::new(|_| {})
+                });
+                queue(move |_| Some(work), cx);
+            }
             for id in used {
                 refresh_secrets(&id, cx);
             }
@@ -1165,7 +1281,10 @@ pub fn choice_for(owner: &DocumentTab, instance_id: &str, cx: &App) -> Choice {
 /// What the tab's next turn passes to its provider.
 pub fn settings_for(owner: &DocumentTab, instance: &Instance, cx: &App) -> models::Settings {
     let choice = choice_for(owner, &instance.id, cx);
-    models::resolve(&catalog(instance, cx), &choice)
+    match cx.global::<Assistant>().catalogs.get(&instance.id) {
+        Some(Catalog::Ready(_)) => models::resolve(&catalog(instance, cx), &choice),
+        _ => models::unresolved(instance.driver, &choice),
+    }
 }
 
 /// Updates one tab's model/effort/speed choice without altering other open tabs (§7 C9),
@@ -1227,6 +1346,8 @@ fn persist_preferences(assistant: &Assistant) {
         return;
     };
     let mut prefs = models::Preferences::default();
+    prefs.selected = assistant.selected.clone();
+    prefs.choose_again = assistant.choose_again;
     prefs.choices = assistant.choices.clone();
     prefs.favorites = assistant.favorites.clone();
     if let Err(error) = prefs.save(profile) {
@@ -1381,7 +1502,13 @@ fn schedule_usage(cx: &mut App) {
                 continue;
             }
             last = Some(started.elapsed());
-            let state = cx.update(|cx| usage::State::from_settings(cx.global::<Settings>().raw()));
+            let (state, consent) = cx.update(|cx| {
+                let settings = cx.global::<Settings>();
+                (
+                    usage::State::from_settings(settings.raw()),
+                    settings.usage_consent(),
+                )
+            });
             let automation = cx.update(|cx| cx.global::<Assistant>().automation);
             let endpoint = std::env::var("EVB_USAGE_PING_ENDPOINT")
                 .ok()
@@ -1401,7 +1528,7 @@ fn schedule_usage(cx: &mut App) {
                         &endpoint,
                         &website,
                         &usage::Count::this_build(),
-                        &usage::Https,
+                        &usage::WhileAllowed(consent, usage::Https),
                     )
                 })
                 .await;

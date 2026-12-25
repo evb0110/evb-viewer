@@ -271,6 +271,77 @@ fn outcome(mut told: Saved) -> Result<(), Refused> {
     told.try_recv().unwrap().expect("no answer yet")
 }
 
+/// A change is checked again when its turn at the keyring comes, before anything is stored.
+#[gpui::test]
+fn a_waiting_change_that_is_out_of_date_leaves_the_keyring_alone(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::secrets::double::Memory;
+    let profile = tempfile::tempdir().unwrap();
+    profile_with(profile.path(), true, false);
+    let path = providers::store_path(profile.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Disabled, as above.
+    std::fs::write(
+        &path,
+        r#"{"version": 1, "instances": [{"id": "codex", "driver": "codex", "displayName": "Codex",
+            "enabled": false, "environment": [{"name": "KEY", "secret": true}]}]}"#,
+    )
+    .unwrap();
+    let memory = Memory::new();
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(profile.path())));
+        let env = vec![
+            ("TERM".into(), "xterm".into()),
+            ("PATH".into(), profile.path().into()),
+        ];
+        install_with(Some(profile.path().to_owned()), false, env, cx);
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.test_keyring = Some(memory.clone());
+        // Reset enables the provider, whose models would be read on a real thread.
+        assistant.applied.0 = false;
+        load_instances(cx);
+    });
+    cx.run_until_parked();
+    let stored = || -> Vec<String> { memory.items.lock().unwrap().values().cloned().collect() };
+    let values = |value: &str| vec![("env:KEY".to_owned(), value.to_owned())];
+
+    // Two windows add the same provider.
+    let mut added = cx.read(|cx| cx.global::<Assistant>().instance("codex").cloned().unwrap());
+    added.id = "mine".into();
+    let (first, second) = cx.update(|cx| {
+        (
+            add_instance(added.clone(), values("first"), cx),
+            add_instance(added.clone(), values("second"), cx),
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(outcome(first), Ok(()));
+    assert!(outcome(second).is_err());
+    assert_eq!(stored(), ["first"]);
+
+    // Reset, and the removal of the variable, while a save waits.
+    let reset = cx.update(|cx| {
+        let late = store_values("codex", values("late"), |_| {}, cx);
+        // A value from before is unusable by the answer, before the service has done anything.
+        let keyring = secrets::Store::open(profile.path(), Box::new(memory.clone()));
+        keyring.set("codex", "env:KEY", "old").unwrap();
+        remove_instance("codex", cx).unwrap();
+        let read = keyring.get("codex", "env:KEY", false);
+        assert_eq!(read, secrets::Secret::Revoked);
+        assert!(stored().contains(&"old".to_owned()));
+        late
+    });
+    let removed = cx.update(|cx| {
+        let late = store_values("mine", values("late"), |_| {}, cx);
+        edit_instance("mine", |i| i.environment.clear(), cx).unwrap();
+        late
+    });
+    cx.run_until_parked();
+    assert!(outcome(reset).is_err());
+    assert!(outcome(removed).is_err());
+    assert!(stored().is_empty());
+    cx.update(shutdown);
+}
+
 /// A keyring can wait for a password, so no change waits for it on the UI thread.
 #[gpui::test]
 fn the_keyring_is_only_used_off_the_ui_thread_and_in_order(cx: &mut gpui::TestAppContext) {

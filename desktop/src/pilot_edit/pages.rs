@@ -311,7 +311,10 @@ impl PilotEdit {
                 Some(format!("r{after}")),
                 &pages,
             )
-            .map_err(|error| Error::new("history", error))?;
+            // The store holds the new pages already.
+            .map_err(|error| {
+                Error::new("history", error).with_reason(crate::engine::UserReason::ChangeUncertain)
+            })?;
         history.limit_file_bytes(&self.document.revision_bytes.lock().unwrap());
         self.unpublished = true;
         let before = self.content();

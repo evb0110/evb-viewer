@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
+use crate::{Blocked, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
 
 /// An installed EVB Viewer that is the native app.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +29,10 @@ pub enum NextApp {
     Kept(PathBuf),
 }
 
+/// Starts the app that was installed. It only asks the system to: the answer
+/// says nothing about whether the app runs. Dropped, nothing starts.
+pub type Open = Box<dyn FnOnce() -> Result<(), Blocked> + Send>;
+
 /// Where EVB Viewer belongs on this system.
 pub trait Place: PublisherVerifier + Send + Sync {
     /// The staging directory, apart from the one of Next's own updates.
@@ -36,11 +40,38 @@ pub trait Place: PublisherVerifier + Send + Sync {
     fn native(&self) -> Option<Native>;
     /// Whether an EVB Viewer that runs is in the way.
     fn occupied(&self) -> Result<bool, String>;
+    /// What stays in the way of [`Self::install`], known without a download.
+    fn obstacle(&self) -> Option<Blocked>;
+    /// Settles a move that was cut, with the previous EVB Viewer back if the new
+    /// one never got as far as a page. `false` while that one may still get there.
+    fn recover(&self) -> Result<bool, String> {
+        Ok(true)
+    }
+    /// An app that was at this place and could not go back.
+    fn kept(&self) -> Result<Option<PathBuf>, String> {
+        Ok(None)
+    }
     /// Installs the verified stage. Until this succeeds an EVB Viewer that was
-    /// there before still works. Returns what [`Self::launch`] starts.
-    fn install(&self, stage: &VerifiedStage, policy: &PublisherPolicy) -> Result<PathBuf, String>;
+    /// there before still works. `proceed` is asked once, just before the first
+    /// step that cannot be taken back, and `false` ends the installation there.
+    /// `cancelled` can be asked at any time and ends a long wait before that.
+    /// Where the system lets us, the last such step is part of [`Open`] and the
+    /// previous app is kept until the new one has drawn a page.
+    fn install(
+        &self,
+        stage: VerifiedStage,
+        cohort: Option<&str>,
+        policy: &PublisherPolicy,
+        proceed: &dyn Fn() -> bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Open, Blocked>;
     /// Only asks the system to start `app`. It says nothing about whether it runs.
     fn launch(&self, app: &Path) -> Result<(), String>;
+}
+
+/// What Next asks EVB Viewer's feed with: every release there is newer.
+pub fn before_any() -> ReleaseTag {
+    ReleaseTag::parse_tag("v0.0.0").expect("a valid tag")
 }
 
 /// The place for EVB Viewer, seen from the running EVB Viewer Next.

@@ -121,7 +121,7 @@ pub(super) fn read(profile: &Path) -> Result<Value, String> {
         }
         Err(error) => return Err(error.to_string()),
     };
-    let file: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let file: Value = crate::bounded_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if file["version"].as_f64() != Some(1.0) {
         return Err(format!("providers.json version {}", file["version"]));
     }
@@ -384,7 +384,7 @@ fn open(profile: &Path) -> Result<Value, Refused> {
     read(profile).map_err(|_| Refused::notice("dialogs.agentAssistant.storeUnsupported", &[]))
 }
 
-fn unknown(id: &str) -> Refused {
+pub fn unknown(id: &str) -> Refused {
     Refused::notice(
         "dialogs.agentAssistant.instanceNotConfigured",
         &[("id", id)],
@@ -413,7 +413,7 @@ impl UnreadSecrets {
             return None;
         };
         // Only the references are read, never the credential service.
-        let store = Store::open(profile, Box::new(secrets::Absent));
+        let store = references(profile);
         let (mut ids, mut names) = (Vec::new(), Vec::new());
         for instance in instances.iter().filter(|i| i.enabled) {
             let variables = instance.environment.iter().filter(|e| e.legacy_blob);
@@ -571,19 +571,29 @@ pub fn check_edit(
     edited(profile, id, change).map(|_| ())
 }
 
-/// Changes one instance as the file has it now. Returns it before and after.
+/// Changes one instance as the file has it now. Returns it before and after. The references of fields
+/// that are secret no more are retired first, so no later start can use their values.
 pub fn put_edit(
     profile: &Path,
     id: &str,
     change: impl FnOnce(&mut Instance),
 ) -> Result<(Instance, Instance), Refused> {
     let edited = edited(profile, id, change)?;
+    let dropped = dropped_fields(&edited.before, &edited.after);
+    if !dropped.is_empty() {
+        references(profile).retire_fields(id, &dropped)?;
+    }
     write_instance(profile, edited.file, edited.index, &edited.after)?;
     Ok((edited.before, edited.after))
 }
 
-/// Deletes an instance's record; `Store::forget` then removes its secrets. A default slot is then what
-/// it was before any change: that is Reset.
+/// The references of secrets alone: whatever needs the credential service fails.
+pub fn references(profile: &Path) -> Store {
+    Store::open(profile, Box::new(secrets::Absent))
+}
+
+/// Deletes an instance's record and retires its secrets, which `Store::forget` then deletes. A
+/// default slot is then what it was before any change: that is Reset.
 pub fn put_remove(profile: &Path, id: &str) -> Result<(), Refused> {
     let mut file = open(profile)?;
     let index = derive(records(&file))
@@ -591,6 +601,7 @@ pub fn put_remove(profile: &Path, id: &str) -> Result<(), Refused> {
         .find(|(_, i)| i.id == id)
         .and_then(|(index, _)| index)
         .ok_or_else(|| unknown(id))?;
+    references(profile).retire(id)?;
     file["instances"]
         .as_array_mut()
         .expect("read checks it")

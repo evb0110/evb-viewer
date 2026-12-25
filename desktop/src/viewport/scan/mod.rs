@@ -3305,6 +3305,7 @@ mod tests {
                         input: dir.join("sample.pdf"),
                         generation: document.generation,
                         file_revision: None,
+                        copy_of: None,
                     };
                     let detection = document.scan.options.detection_signature();
                     let serial = document.scan.begin(basis.clone(), 4).serial;
@@ -4668,6 +4669,7 @@ mod tests {
                 let basis_v1 = crate::scan::job::Basis {
                     input: std::path::PathBuf::from("/tmp/book.pdf"),
                     file_revision: Some("rev-1".to_owned()),
+                    copy_of: None,
                     generation: 1,
                 };
                 let basis_v2 = crate::scan::job::Basis {
@@ -4936,6 +4938,7 @@ mod tests {
                             input: dir.join("sample.pdf"),
                             generation: doc.generation,
                             file_revision: None,
+                            copy_of: None,
                         };
                         let detection = doc.scan.options.detection_signature();
                         let serial = doc.scan.begin(basis.clone(), 1).serial;
@@ -5089,6 +5092,7 @@ mod tests {
                         input: dir.join("sample.pdf"),
                         generation: doc.generation,
                         file_revision: None,
+                        copy_of: None,
                     };
                     let detection = doc.scan.options.detection_signature();
                     let serial = doc.scan.begin(basis.clone(), 1).serial;
@@ -5478,6 +5482,49 @@ mod tests {
                     !viewer.scan_rotation_matches(&page_after_undo, cx),
                     "stale 90° preview must suppress crop handles after undo back to 0°"
                 );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn nothing_is_drawn_on_the_picture_of_the_page_before(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-other-page", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let generation = viewer.shared().map(|s| s.read(cx).generation).unwrap_or(0);
+                viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation,
+                    },
+                    original: preview::image_of(image::RgbaImage::new(200, 300), 0),
+                    turned: (200, 300),
+                    rotation: 0,
+                    outputs: Vec::new(),
+                    detected: true,
+                }));
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(300.)));
+                viewer.scan_edit(|o| o.match_page_size = true, cx);
+                viewer.scan.output_bounds = vec![(Half::Full, bounds)];
+                let press = MouseDownEvent {
+                    position: point(px(100.), px(100.)),
+                    click_count: 1,
+                    ..Default::default()
+                };
+                let mut drags_on = |page: u32, viewer: &mut Viewer| {
+                    viewer.scan.page = page;
+                    viewer.scan.placement_drag = None;
+                    viewer.scan_placement_press(Half::Full, &press, cx);
+                    let own = viewer.scan_options(cx).page(page);
+                    let editable = viewer.scan_rotation_matches(&own, cx);
+                    (editable, viewer.scan.placement_drag.take().is_some())
+                };
+                assert_eq!(drags_on(1, viewer), (true, true));
+                assert_eq!(drags_on(2, viewer), (false, false));
             });
         });
         let _ = std::fs::remove_dir_all(dir);

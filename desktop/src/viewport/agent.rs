@@ -251,10 +251,11 @@ impl Viewer {
         use crate::assistant::workspace::Command;
         // A clean Save writes nothing. A repair always writes.
         let writes = !matches!(command, Command::Save { .. }) || self.unsaved(cx);
+        // A Yes to an unprotected copy is none to writing over the protected file.
         writes
             && self
                 .shared()
-                .is_some_and(|shared| shared.read(cx).asks_before_save(cx))
+                .is_some_and(|shared| shared.read(cx).asks_before_save(false, cx))
     }
 
     /// The Save command, as the toolbar runs it, with what an open note says. Its outcome shows in
@@ -483,7 +484,7 @@ impl Viewer {
                 };
                 if !shared.read(cx).paging {
                     let answer = answer(self, cx)?;
-                    shared.update(cx, |document, _| document.changed_by_agent(read));
+                    shared.update(cx, |document, cx| document.changed_by_agent(read, cx));
                     return done(answer);
                 }
                 // The step changes the bytes: a worker does it, and the document records whose it is

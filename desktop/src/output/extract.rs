@@ -2,7 +2,7 @@
 use super::{Source, pdf_copy::PdfCopy};
 use crate::{
     engine::{self, Error},
-    jobs::Stop,
+    jobs::{Output, Stop},
     shell::catalog::Strings,
 };
 use serde_json::json;
@@ -34,41 +34,48 @@ impl Source {
         {
             return Err(Error::new("extract", "Invalid pages"));
         }
+        // Whatever step of the preparation the stop reached, it is the same end.
+        let output = self.selected(pages, stop).map_err(|error| {
+            if stop.stopped() {
+                Error::new("cancelled", "Job stopped")
+            } else {
+                error
+            }
+        })?;
+        // From here on the answer counts despite a stop: it may say where a replaced file was kept.
+        copy.write_unless(stop, &output.path, strings)
+            .map_err(|error| {
+                if error.code == "cancelled" {
+                    error
+                } else {
+                    failed(error)
+                }
+            })
+    }
+
+    /// A PDF of `pages`, in order and without repeats, in the engine's scratch folder.
+    fn selected(&self, pages: Vec<u32>, stop: &Stop) -> Result<Output, Error> {
         let stopped = || stop.stopped();
-        let written = (|| {
-            let snapshot = self.snapshot(stop)?;
-            let input = &snapshot.inputs[0];
-            if engine::read_page_sizes_cancellable(input, &stopped)?.page_count != self.total {
-                return Err(Error::new(
-                    "revision",
-                    "The document changed. Nothing was written.",
-                ));
-            }
-            let count = pages.len() as u32;
-            let pages: Vec<_> = pages.into_iter().map(|i| i + 1).collect();
-            let job = json!({"kind": "pdf-operation",
+        let snapshot = self.snapshot(stop)?;
+        let input = &snapshot.inputs[0];
+        if engine::read_page_sizes_cancellable(input, &stopped)?.page_count != self.total {
+            return Err(Error::new(
+                "revision",
+                "The document changed. Nothing was written.",
+            ));
+        }
+        let count = pages.len() as u32;
+        let pages: Vec<_> = pages.into_iter().map(|i| i + 1).collect();
+        let job = json!({"kind": "pdf-operation",
             "options": {"operation": "extractPages", "pages": pages}});
-            let (output, _) =
-                super::run_job(self.owner, vec![input.clone()], job, stop, &mut |_, _| {})?;
-            if engine::read_page_sizes_cancellable(&output.path, &stopped)?.page_count != count {
-                return Err(Error::new(
-                    "extract",
-                    "The new PDF did not reopen as expected",
-                ));
-            }
-            copy.write_unless(stop, &output.path, strings)
-                .map_err(|error| {
-                    if error.code == "cancelled" {
-                        error
-                    } else {
-                        failed(error)
-                    }
-                })
-        })();
-        // Whatever step the stop reached, it is the same end.
-        written.map_err(|error: Error| match stop.stopped() {
-            true => Error::new("cancelled", "Job stopped"),
-            false => error,
-        })
+        let (output, _) =
+            super::run_job(self.owner, vec![input.clone()], job, stop, &mut |_, _| {})?;
+        if engine::read_page_sizes_cancellable(&output.path, &stopped)?.page_count != count {
+            return Err(Error::new(
+                "extract",
+                "The new PDF did not reopen as expected",
+            ));
+        }
+        Ok(output)
     }
 }

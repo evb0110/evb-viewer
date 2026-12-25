@@ -17,6 +17,8 @@ pub mod drill;
 pub mod fsio;
 pub mod guard;
 pub(crate) mod installed;
+#[cfg(test)]
+pub use installed::space::ROOM;
 pub use installed::space::leaves_room;
 pub mod kept_notices;
 pub mod lease;
@@ -41,8 +43,11 @@ pub enum StoreError {
     Invalid(String),
     /// The unsaved work is in a revision file that is missing or cut short (`DamagedDocumentError`).
     Damaged(String),
-    /// The directory lost track of its manifest and refuses every call until it is opened again.
+    /// The start's inspection refused the working copy, and it stays as it is.
     Refused(String),
+    /// A commit failed and the disk shows neither manifest, so the change may have landed. The directory
+    /// refuses every call until it is opened again.
+    Uncertain(String),
     /// Save As would replace a protected signed original.
     SignedOriginal,
     /// Save As would replace a damaged original that may hold pages the working copy lacks.
@@ -85,9 +90,10 @@ impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(f, "{error}"),
-            Self::Invalid(reason) | Self::Damaged(reason) | Self::Refused(reason) => {
-                f.write_str(reason)
-            }
+            Self::Invalid(reason)
+            | Self::Damaged(reason)
+            | Self::Refused(reason)
+            | Self::Uncertain(reason) => f.write_str(reason),
             Self::SignedOriginal => f.write_str(
                 "Cannot overwrite the signed original PDF; choose a different file location.",
             ),
@@ -151,47 +157,59 @@ impl Store {
         })
     }
 
-    /// Only the application instance owns a live profile. Diagnostics have
-    /// no instance and can write only through Next's ordinary isolated store.
+    fn diagnostic(named: Option<PathBuf>) -> io::Result<Self> {
+        if let Some(root) = named {
+            return Self::open(&root).map_err(io::Error::other);
+        }
+        // This process made the folder. `open` refuses it, because earlier releases kept live state
+        // in temporary folders with such names.
+        Ok(Self {
+            root: crate::application::state_root(None)?.join("document-store"),
+            refused: Default::default(),
+            owner: None,
+        })
+    }
+
+    /// Only the application instance owns a live profile. Diagnostics have no instance. They get
+    /// the folder that `EVB_NEXT_STORE_DIR` names in a development build, or one of their own.
     /// `chosen` is the store of the owner's installed profile.
     pub fn for_session(
         owner: Option<crate::application::Instance>,
         chosen: Option<installed::Chosen>,
     ) -> io::Result<Option<Self>> {
-        let (mut store, activation, lock) = if let Some((profile, chosen)) = owner
-            .as_ref()
-            .and_then(|owner| owner.installed_profile())
-            .zip(chosen)
-        {
-            let prepared = installed::prepare(profile, chosen)?;
-            let store = Self {
-                root: prepared.root,
-                refused: prepared.refused.into(),
-                owner: None,
-            };
-            (store, prepared.activation, prepared.lock)
-        } else if crate::version::product_name() == crate::version::NEXT_NAME {
-            let packaged = crate::version::is_packaged();
-            if packaged && owner.is_none() {
-                return Ok(None);
-            }
-            let root = (!packaged)
+        let named = || {
+            (!crate::version::is_packaged())
                 .then(|| std::env::var_os("EVB_NEXT_STORE_DIR"))
                 .flatten()
                 .map(PathBuf::from)
                 .filter(|dir| dir.is_absolute())
-                .unwrap_or(crate::application::profile_root()?.join("document-store"));
-            (Self::open(&root).map_err(io::Error::other)?, None, None)
-        } else {
-            return Ok(None);
         };
-        store.owner = owner.map(|instance| {
-            std::sync::Arc::new(Ownership {
-                _store: lock,
-                _instance: instance,
-                activation,
-            })
-        });
+        let Some(owner) = owner else {
+            return Self::diagnostic(named()).map(Some);
+        };
+        let (mut store, activation, lock) =
+            if let Some((profile, chosen)) = owner.installed_profile().zip(chosen) {
+                let prepared = installed::prepare(profile, chosen)?;
+                let store = Self {
+                    root: prepared.root,
+                    refused: prepared.refused.into(),
+                    owner: None,
+                };
+                (store, prepared.activation, prepared.lock)
+            } else if crate::version::product_name() == crate::version::NEXT_NAME {
+                let root = match named() {
+                    Some(root) => root,
+                    None => crate::application::profile_root()?.join("document-store"),
+                };
+                (Self::open(&root).map_err(io::Error::other)?, None, None)
+            } else {
+                return Ok(None);
+            };
+        store.owner = Some(std::sync::Arc::new(Ownership {
+            _store: lock,
+            _instance: owner,
+            activation,
+        }));
         Ok(Some(store))
     }
 

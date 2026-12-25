@@ -1168,6 +1168,12 @@ impl Viewer {
             freed = freed.saturating_add(document.preview_cached_jpeg_bytes as u64);
             document.preview_cached_jpegs.clear();
             document.preview_cached_jpeg_bytes = 0;
+            if let Some(cache) = &mut document.preview_cache
+                && cache.is_in_memory()
+            {
+                *cache = Arc::new(crate::preview_cache::DocCache::in_memory());
+                document.preview_cached_pages.clear();
+            }
             self.planned.clear();
             self.rested = false;
         }
@@ -1374,7 +1380,13 @@ impl Viewer {
                     .clone(),
             )
         });
-        let preview_init_task = if matches!(source, Source::Pdf(_))
+        // The view joins its shared document only further down.
+        let preview_cache = self
+            .owner()
+            .is_some_and(|shared| shared.read(cx).protected)
+            .then(|| Arc::new(crate::preview_cache::DocCache::in_memory()));
+        let preview_init_task = if preview_cache.is_none()
+            && matches!(source, Source::Pdf(_))
             && !pages.is_empty()
             && self.ledger.policy().read_ahead
             && crate::jobs::host_tier() != crate::jobs::HostTier::Low
@@ -1384,11 +1396,12 @@ impl Viewer {
         {
             let doc_path = search_path.clone();
             let page_count = pages.len();
+            let profile = crate::workspace::session::profile(cx);
             Some(cx.spawn(async move |this, cx| {
                 let opened = cx
                     .background_executor()
                     .spawn(async move {
-                        let root = crate::preview_cache::cache_root()?;
+                        let root = crate::preview_cache::cache_root(profile.as_deref())?;
                         crate::preview_cache::open_document(
                             &root,
                             &doc_path,
@@ -1442,7 +1455,7 @@ impl Viewer {
             pictures: Default::default(),
             settling: Default::default(),
             _pump: pump,
-            preview_cache: None,
+            preview_cache,
             preview_cached_pages: std::collections::HashSet::new(),
             preview_cached_jpegs: std::collections::HashMap::new(),
             preview_cached_jpeg_bytes: 0,
@@ -2856,6 +2869,19 @@ impl Viewer {
         if !self.editor.composing() && context_menu::is_context_menu_key(event) {
             self.canvas_context_menu_from_keyboard(window, cx);
             cx.stop_propagation();
+            return;
+        }
+        if event.keystroke.key == "escape"
+            && self.editor.composing_sticky_note()
+            && let Some(note) = self.editor.draft_focus(cx)
+        {
+            // Text beside the open note was selected: Escape leaves it and returns to the note.
+            if let Some(document) = &mut self.document {
+                document.text.clear();
+            }
+            window.focus(&note, cx);
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         // Local text and composition never enter the document shortcuts or log.
@@ -4469,6 +4495,8 @@ impl Viewer {
             }
             self.rested_unavailable = true;
             self.rested = true;
+            // The engine answered and its card is painted, so this app works.
+            crate::application::update::page_ready(cx);
             self.record(json!({"event": "unavailable", "page": self.page}));
             self.advance_script(cx);
             return;
@@ -5442,7 +5470,7 @@ impl Render for Viewer {
                     if viewer.is_combine_page() {
                         viewer.combine_add_paths(paths.paths().to_vec(), cx);
                     } else {
-                        application::submit(paths.paths().to_vec(), cx);
+                        cx.emit(TabEvent::Dropped(paths.paths().to_vec()));
                     }
                 }
             }))
@@ -9559,6 +9587,8 @@ mod tests {
         let mut delay = DelayedLoading::default();
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY - Duration::from_millis(1));
+        // The set time stands still, however long a slow machine takes to look.
+        std::thread::sleep(Duration::from_millis(5));
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY);
         assert!(delay.is_shown());

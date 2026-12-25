@@ -2,6 +2,7 @@
 //! keyboard. Labels and enabled states are projected on every render.
 use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
+use crate::bounded_json::shown;
 use crate::engine::XfaForm;
 use crate::shell::status::{Message as _, Voice};
 use crate::shell::{
@@ -56,6 +57,26 @@ pub(super) fn update_details(id: &'static str, detail: String, cx: &App) -> crat
             .whitespace_normal()
             .child(detail),
     )
+}
+
+/// "/ 100" behind the page number. The width is reserved, so the field does not move; a font a
+/// little wider than it runs into the padding instead of onto a second line.
+fn page_total(count: usize, theme: Theme, scale: f32) -> gpui::Div {
+    let ch = 8.5 * scale;
+    let count = count.to_string();
+    div()
+        .flex_none()
+        .flex()
+        .whitespace_nowrap()
+        .text_color(theme.dimmed)
+        .child(div().flex_none().w(px(2. * ch)).text_center().child("/"))
+        .child(
+            div()
+                .flex_none()
+                .w(px((count.len() as f32).max(3.) * ch))
+                .debug_selector(|| "page-total".into())
+                .child(count),
+        )
 }
 
 fn recent_name(entry: &Entry, cx: &App) -> String {
@@ -850,9 +871,6 @@ impl Viewer {
         let scale = active.scale();
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let count = self.pages().len();
-        let ch = 8.5 * scale;
-        let total_w = (count.to_string().len() as f32).max(3.0) * ch;
-        let separator_w = 2.0 * ch;
         let padding = 6.0 * scale;
         let focus_field = field.clone();
         let editor = div()
@@ -900,21 +918,7 @@ impl Viewer {
                     .child(field),
             )
             .when(show_total && count > 0, |row| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .w(px(separator_w))
-                        .text_center()
-                        .text_color(theme.dimmed)
-                        .child("/"),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(total_w))
-                        .text_color(theme.dimmed)
-                        .child(count.to_string()),
-                )
+                row.child(page_total(count, theme, scale))
             })
     }
 
@@ -1096,21 +1100,7 @@ impl Viewer {
                                 )
                             }),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(separator_w))
-                            .text_center()
-                            .text_color(theme.dimmed)
-                            .child("/"),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(total_w))
-                            .text_color(theme.dimmed)
-                            .child(count.to_string()),
-                    )
+                    .child(page_total(count, theme, scale))
                 })
                 .when(!show_edges, |btn| {
                     btn.child(
@@ -2605,9 +2595,12 @@ impl Viewer {
             && matches!(
                 key,
                 "errors.save.originalChanged"
+                    | "errors.save.fileChanged"
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"
                     | "errors.save.fileBusy"
+                    | "errors.save.writeFailed"
+                    | "errors.save.otherFailure"
             )
             && !self.editor.busy()
             && self.shared().is_some()
@@ -2677,13 +2670,13 @@ impl Viewer {
         let strings = &cx.global::<Settings>().active.strings;
         let mut item = match toast.kind {
             update::UpdateToastKind::OfferAvailable { version } => {
-                let (command, description) = update::offer(cx);
+                let command = update::offer(cx);
                 ToastItem::new(
                     id,
                     ToastTone::Info,
                     update::offer_text("updates.availableTitle", &version, strings),
                 )
-                .description(update::offer_text(description, &version, strings))
+                .description(update::offer_description(&version, cx))
                 .lifetime(ToastLifetime::Persistent)
                 .action(
                     ToastAction::new(
@@ -2732,12 +2725,12 @@ impl Viewer {
             )
             .description(strings.text("updates.appliedDescription").to_owned())
             .lifetime(ToastLifetime::Default),
-            update::UpdateToastKind::RestartHeld { .. } => ToastItem::new(
+            update::UpdateToastKind::RestartHeld { refusal, .. } => ToastItem::new(
                 id,
                 ToastTone::Warning,
                 strings.text("updates.restartHeldTitle").to_owned(),
             )
-            .description(strings.text("updates.restartHeldDescription").to_owned())
+            .description(strings.text(update::held_description(refusal)).to_owned())
             .lifetime(ToastLifetime::Persistent),
             update::UpdateToastKind::Error {
                 key,
@@ -2747,7 +2740,8 @@ impl Viewer {
                 occurred_at,
                 retry,
             } => {
-                let description = update::format_error_text(key, version.as_deref(), strings);
+                let description =
+                    update::format_error_text(key, version.as_deref(), Some(&reason), strings);
                 let details =
                     update::format_error_details(&reason, version.as_deref(), step, &occurred_at);
                 let mut err = ToastItem::error(
@@ -3091,6 +3085,7 @@ impl Viewer {
                     strings,
                 );
                 let tip = entry.original_path.clone();
+                let shown_path = shown(&tip).into_owned();
                 let open_path = std::path::PathBuf::from(&tip);
                 let remove_path = open_path.clone();
                 let reveal_target = recent_reveal_target(&tip, entry.unavailable());
@@ -3200,8 +3195,8 @@ impl Viewer {
                     .role(Role::Button)
                     .keyboard_control(theme)
                     .aria_label(format!("{name}  ·  {location}  ·  {opened}"))
-                    .aria_description(tip.clone())
-                    .app_tooltip(tip.clone(), "")
+                    .aria_description(shown_path.clone())
+                    .app_tooltip(shown_path.clone(), "")
                     .flex()
                     .flex_none()
                     .items_center()
@@ -4008,16 +4003,17 @@ fn recent_reveal_presentation(
     reveal_label: &str,
     unavailable_label: &str,
 ) -> (String, String, String) {
+    let path = shown(original_path);
     if recent_reveal_target(original_path, unavailable).is_some() {
         (
-            format!("{reveal_label}: {original_path}"),
-            original_path.to_owned(),
+            format!("{reveal_label}: {path}"),
+            path.clone().into_owned(),
             String::new(),
         )
     } else {
         (
-            format!("{unavailable_label}: {original_path}"),
-            original_path.to_owned(),
+            format!("{unavailable_label}: {path}"),
+            path.clone().into_owned(),
             unavailable_label.to_owned(),
         )
     }
@@ -5413,12 +5409,14 @@ mod tests {
             test_support::set_state(
                 StateSummary::Held {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );
             test_support::emit_toast(
                 UpdateToastKind::RestartHeld {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );

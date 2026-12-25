@@ -12,6 +12,10 @@ use serde_json::{Value, json};
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const VERSION: u64 = 2;
@@ -795,7 +799,7 @@ impl Preferences {
     fn migrate(data: &mut Value) {
         // The v1 to v2 migration in contracts/settings.ts supplies these
         // two defaults. Leave a mixed client its other preferences intact.
-        if data["version"].as_u64().unwrap_or(1) == 1 {
+        if data["version"].as_f64() != Some(VERSION as f64) {
             if data["performanceMode"].is_null() {
                 data["performanceMode"] = "auto".into();
             }
@@ -884,6 +888,13 @@ pub enum StartupNotice {
     StorageUnavailable,
 }
 
+/// What the user refused and no file holds yet.
+#[derive(Clone, Copy, Default)]
+struct Refused {
+    usage_count: bool,
+    error_reports: bool,
+}
+
 pub struct Settings {
     pub active: Preferences,
     pub error: Option<&'static str>,
@@ -894,10 +905,14 @@ pub struct Settings {
     data: Value,
     saved: Option<Vec<u8>>,
     writable: bool,
+    /// `active.usage_count` for a count about to go out on another thread.
+    usage_consent: Arc<AtomicBool>,
     // A writer owns exactly one snapshot. Edits during its write are
     // coalesced into a single follow-up against the resulting bytes.
     pub saving: bool,
     pending: bool,
+    /// Kept while the file cannot be read, for the next `reload`.
+    refused: Refused,
     pending_placement: Option<super::placement::Placement>,
     proposed: Option<Proposed>,
     /// Waiters awaiting every pending edit (including those queued during a flush) to settle (W26).
@@ -971,11 +986,13 @@ fn unreadable() -> Value {
 
 impl Settings {
     /// Non-mutating schema predicate shared with the one-time Stable importer: accepts a JSON
-    /// object whose optional `version` is a non-negative integer no newer than `VERSION`.
+    /// object unless its `version` is a number above `VERSION`. As in `migrateSettings`, any other
+    /// value there counts as the first version.
     pub(crate) fn is_supported_schema(data: &Value) -> bool {
         data.is_object()
-            && data.get("version").is_none_or(Value::is_u64)
-            && data["version"].as_u64().is_none_or(|v| v <= VERSION)
+            && data["version"]
+                .as_f64()
+                .is_none_or(|version| version <= VERSION as f64)
     }
 
     pub fn load(profile: Option<&Path>) -> Self {
@@ -1005,7 +1022,7 @@ impl Settings {
                 );
             }
         };
-        let parsed = serde_json::from_slice::<Value>(&bytes)
+        let parsed = crate::bounded_json::from_slice::<Value>(&bytes)
             .ok()
             .filter(Self::is_supported_schema);
         if let Some(data) = parsed {
@@ -1082,7 +1099,7 @@ impl Settings {
             (
                 store.profile.clone(),
                 store.active.strings.language,
-                store.writable && store.pending && store.active.error_reports == Consent::Denied,
+                store.unsaved_refusals(),
                 std::mem::take(&mut store.waiters),
             )
         };
@@ -1090,18 +1107,15 @@ impl Settings {
         let shown = &cx.global::<Self>().active;
         reloaded.active.follows_display = shown.follows_display;
         reloaded.active.display_scale = shown.display_scale.clone();
+        reloaded.usage_consent = cx.global::<Self>().usage_consent.clone();
         let ok = reloaded.error.is_none();
         let language_changed = reloaded.active.strings.language != prev_language;
         for waiter in waiters {
             let _ = waiter.send(ok);
         }
-        // A refusal that could not be saved still holds.
-        if refused && reloaded.active.error_reports != Consent::Denied {
-            reloaded.active.error_reports = Consent::Denied;
-            Preferences::migrate(&mut reloaded.data);
-            reloaded.data["clientDiagnosticsPreference"] = Consent::Denied.as_str().into();
-            reloaded.pending = true;
-        }
+        reloaded.keep_refused(refused);
+        let usage = reloaded.active.usage_count;
+        reloaded.usage_consent.store(usage, Ordering::Relaxed);
         crash_report::obey(reloaded.active.error_reports);
         cx.set_global(reloaded);
         Self::flush(cx);
@@ -1109,6 +1123,58 @@ impl Settings {
             super::menus(cx);
         }
         cx.refresh_windows();
+    }
+
+    fn unsaved_refusals(&self) -> Refused {
+        if !self.writable {
+            return self.refused;
+        }
+        Refused {
+            usage_count: self.pending && !self.active.usage_count,
+            error_reports: self.pending && self.active.error_reports == Consent::Denied,
+        }
+    }
+
+    /// Whether the user refused something that the file would allow again at the next start.
+    pub fn refusal_unsaved(&self) -> bool {
+        if !self.writable {
+            return self.refused.usage_count || self.refused.error_reports;
+        }
+        if self.path.is_none() || (!self.pending && !self.saving) {
+            return false;
+        }
+        let saved = self.saved.as_deref();
+        let on_disk = saved
+            .and_then(|bytes| serde_json::from_slice(bytes).ok())
+            .unwrap_or_else(|| json!({}));
+        let counts = crate::assistant::usage::State::from_settings(&on_disk).enabled;
+        (!self.active.usage_count && counts)
+            || (self.active.error_reports == Consent::Denied
+                && Consent::from_settings(&on_disk) != Consent::Denied)
+    }
+
+    /// A refusal that could not be saved still holds, whatever the file says, and is written again.
+    /// A file that cannot be read allows nothing, so there the refusal waits.
+    fn keep_refused(&mut self, refused: Refused) {
+        if !self.writable {
+            self.refused = refused;
+            return;
+        }
+        let usage_count = refused.usage_count && self.active.usage_count;
+        let error_reports = refused.error_reports && self.active.error_reports != Consent::Denied;
+        if !usage_count && !error_reports {
+            return;
+        }
+        Preferences::migrate(&mut self.data);
+        if usage_count {
+            self.active.usage_count = false;
+            self.data["usageCountEnabled"] = false.into();
+        }
+        if error_reports {
+            self.active.error_reports = Consent::Denied;
+            self.data["clientDiagnosticsPreference"] = Consent::Denied.as_str().into();
+        }
+        self.pending = true;
     }
 
     /// `scale` is for this window from here on. Nothing needs to be drawn again for it: a window whose
@@ -1129,8 +1195,10 @@ impl Settings {
         startup_notice: Option<StartupNotice>,
         writable: bool,
     ) -> Self {
+        let active = Preferences::from_json(&data);
         Self {
-            active: Preferences::from_json(&data),
+            usage_consent: Arc::new(AtomicBool::new(active.usage_count)),
+            active,
             profile,
             path,
             data,
@@ -1141,6 +1209,7 @@ impl Settings {
             writable,
             saving: false,
             pending: false,
+            refused: Refused::default(),
             pending_placement: None,
             proposed: None,
             waiters: Vec::new(),
@@ -1189,9 +1258,13 @@ impl Settings {
     }
 
     pub fn skipped(&self, tag: &ReleaseTag) -> bool {
+        self.skipped_version() == Some(tag.version())
+    }
+
+    pub fn skipped_version(&self) -> Option<&str> {
         self.data["skippedUpdateVersion"]
             .as_str()
-            .is_some_and(|value| evb_updater::health::normalize_version(value) == tag.version())
+            .map(evb_updater::health::normalize_version)
     }
 
     pub fn cohort(&self) -> Option<&str> {
@@ -1366,6 +1439,7 @@ impl Settings {
             }
             PreferenceEdit::UsageCount(enabled) => {
                 store.active.usage_count = enabled;
+                store.usage_consent.store(enabled, Ordering::Relaxed);
                 store.data["usageCountEnabled"] = enabled.into();
             }
             PreferenceEdit::ErrorReports(consent) => {
@@ -1432,6 +1506,11 @@ impl Settings {
         &self.data
     }
 
+    /// Whether usage may be counted, as it is when read.
+    pub fn usage_consent(&self) -> Arc<AtomicBool> {
+        self.usage_consent.clone()
+    }
+
     /// M23: the UTC periods of an accepted usage count, as `persistPeriods` writes them.
     pub fn record_usage((day, week, month): (String, String, String), cx: &mut App) {
         let store = cx.global_mut::<Self>();
@@ -1446,8 +1525,10 @@ impl Settings {
         Self::flush(cx);
     }
 
+    /// Whether no write is under way. What a failed write left has been reported, and would
+    /// otherwise keep an app with a broken settings file from ever being updated.
     pub fn settled(&self) -> bool {
-        self.writable && !self.saving && !self.pending && self.proposed.is_none()
+        !self.saving && self.proposed.is_none()
     }
 
     pub fn can_persist(&self) -> bool {
@@ -1701,6 +1782,44 @@ mod tests {
         );
     }
 
+    /// `updateSettings` of 0.1.637 cuts the author at 256 UTF-16 units, here within an emoji, and wrote this file.
+    #[test]
+    fn an_author_cut_within_an_emoji_does_not_cost_the_stable_settings() {
+        let dir = crate::store::testing::scratch("settings-half-emoji");
+        let written = include_str!("../../tests/fixtures/stable-0.1.637/settings.json.fixture");
+        assert!(written.contains(r#"R\ud83d""#));
+        fs::write(dir.join("settings.json"), written).unwrap();
+        let settings = Settings::load(Some(&dir));
+        assert!(settings.startup_notice.is_none());
+        assert!(settings.active.dark);
+        assert_eq!(settings.active.value(0), "Deutsch");
+        assert_eq!(settings.active.error_reports, Consent::Denied);
+        assert!(!settings.active.usage_count);
+        assert_eq!(
+            settings.active.author_name,
+            format!("{}\u{fffd}", "R".repeat(255))
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `migrateSettings`: only a number above the known version is a newer file. The rest counts as the first.
+    #[test]
+    fn an_odd_version_does_not_cost_the_settings() {
+        let dir = crate::store::testing::scratch("settings-odd-version");
+        let file = dir.join("settings.json");
+        for version in ["null", r#""2""#, "0", "-3", "1.5", "2.0", "[]"] {
+            let text = format!(r#"{{"version":{version},"theme":"dark","locale":"de"}}"#);
+            fs::write(&file, &text).unwrap();
+            let settings = Settings::load(Some(&dir));
+            assert!(settings.startup_notice.is_none(), "{version}");
+            assert!(settings.active.dark, "{version}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        }
+        fs::write(&file, r#"{"version":2.5,"theme":"dark"}"#).unwrap();
+        assert!(!Settings::load(Some(&dir)).active.dark);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn changed_locale_preserves_foreign_keys_and_never_overwrites_a_newer_file() {
         let dir = crate::store::testing::scratch("shell-settings");
@@ -1915,6 +2034,37 @@ mod tests {
             Settings::load(Some(dir.path())).active.error_reports,
             Consent::Denied
         );
+    }
+
+    #[gpui::test]
+    fn a_refusal_survives_a_retry_while_the_file_cannot_be_read(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let allows = r#"{"usageCountEnabled":true,"clientDiagnosticsPreference":"granted"}"#;
+        fs::write(&file, allows).unwrap();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        // A folder in place of the file can be neither read nor written.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        cx.update(|cx| {
+            Settings::set_preference(PreferenceEdit::UsageCount(false), cx);
+            Settings::set_preference(PreferenceEdit::ErrorReports(Consent::Denied), cx);
+        });
+        cx.run_until_parked();
+        cx.update(Settings::reload);
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<Settings>().error.is_some()));
+
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, allows).unwrap();
+        cx.update(Settings::reload);
+        let refuses =
+            |active: &Preferences| (!active.usage_count, active.error_reports == Consent::Denied);
+        let shown = cx.read(|cx| refuses(&cx.global::<Settings>().active));
+        assert_eq!(shown, (true, true));
+        cx.run_until_parked();
+        let stored = refuses(&Settings::load(Some(dir.path())).active);
+        assert_eq!(stored, (true, true));
     }
 
     #[gpui::test]

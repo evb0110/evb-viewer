@@ -1,7 +1,7 @@
 //! Validate the whole store before DocumentDirectory::open may truncate an
 //! append, retire an orphan, or settle an interrupted publication. A document
 //! that fails is refused alone: the session opens without touching its files.
-use super::left_out::Notice;
+use super::left_out::{self, Notice};
 use crate::{
     pilot_edit::recovery,
     store::{
@@ -64,7 +64,9 @@ pub(super) struct Checked {
     pub write_budget: u64,
     /// Documents this session must not open, by id.
     pub refused: BTreeSet<String>,
-    /// Documents without a manifest that no cleanup may take.
+    /// Documents whose PDF has another size or time than their drafts were made on.
+    pub changed: BTreeSet<String>,
+    /// Documents without a manifest that no cleanup may take. `Notice::Due` names an unproved one.
     pub left_out: BTreeMap<String, Notice>,
     /// Window records that cannot be read.
     pub unread_windows: Vec<PathBuf>,
@@ -72,6 +74,8 @@ pub(super) struct Checked {
     pub unread_folders: Vec<PathBuf>,
     /// Documents whose signed-original record cannot be read, and the original each one protects.
     pub unread_originals: BTreeMap<String, PathBuf>,
+    /// The publishes of each document to a place that cannot be told, which may have left a version of the file.
+    pub publishes: BTreeMap<String, Vec<String>>,
     /// Document directories without a manifest.
     pub unclaimed: BTreeSet<String>,
     /// Documents a window names.
@@ -119,6 +123,13 @@ fn is_json_record(name: &str) -> bool {
         .is_some_and(manifest::is_store_id)
 }
 
+/// Whether a document directory has work whose manifest is not there. A network or synced folder can show
+/// the files before their manifest, and until it is back nothing says whether the reader's file has them.
+pub(in crate::store) fn is_unproved(dir: &Path) -> bool {
+    !dir.join(MANIFEST_NAME).try_exists().unwrap_or(true)
+        && !matches!(is_without_work(dir), Ok(true))
+}
+
 /// Whether a directory without a manifest holds a revision or a draft.
 pub(super) fn holds_work(dir: &Path) -> io::Result<bool> {
     Ok(fsio::list(dir)?.iter().any(|name| {
@@ -127,12 +138,24 @@ pub(super) fn holds_work(dir: &Path) -> io::Result<bool> {
     }))
 }
 
-/// Whether a document directory holds nothing that its file lacks. One that cannot be read is an error.
+/// Whether this version writes files of that name into a document directory.
+fn is_known_file(name: &str) -> bool {
+    let base = interrupted_write(name).unwrap_or(name);
+    base == MANIFEST_NAME || manifest::is_revision_file(base) || manifest::is_drafts_file(base)
+}
+
+/// Whether a document directory holds nothing that its file lacks. One that cannot be read is an error, and a
+/// file this version does not know can be work of a later one.
 pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
     if !dir.symlink_metadata()?.is_dir() {
         return Ok(false);
     }
-    if !files(dir)?.iter().any(|name| name == MANIFEST_NAME) {
+    let mut names = files(dir)?;
+    names.retain(|name| name != ".DS_Store");
+    if !names.iter().all(|name| is_known_file(name)) {
+        return Ok(false);
+    }
+    if !names.iter().any(|name| name == MANIFEST_NAME) {
         return Ok(!holds_work(dir)?);
     }
     let manifest =
@@ -141,6 +164,40 @@ pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
         || (!manifest.is_dirty()
             && manifest.destination.is_some()
             && manifest.taken_file().is_none()))
+}
+
+/// Whether a document directory without unsaved work can hold the only version the reader saved: its file is
+/// not there, for example on a drive that was unplugged, or is not proved to have the same bytes. Another
+/// program can put back another file with the size and time of the saved one.
+pub(super) fn is_only_copy(dir: &Path) -> io::Result<bool> {
+    if !dir.join(MANIFEST_NAME).try_exists()? {
+        return Ok(false);
+    }
+    let manifest =
+        manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
+    // The copy an open made of its own is the reader's version once it was saved.
+    let is_saved_open =
+        !manifest.is_dirty() && manifest.current.as_ref().is_some_and(|r| r.open_only);
+    if manifest.has_no_user_edits() && !is_saved_open {
+        return Ok(false);
+    }
+    let Some(destination) = manifest.destination.as_deref().map(Path::new) else {
+        return Ok(true);
+    };
+    // A file that cannot be read is as far away as a missing one.
+    let Some(saved) = &manifest.current else {
+        // The file itself was the last version, and only its witness is known here.
+        let baseline = manifest.baseline.as_deref();
+        let content = baseline.and_then(witness::content_fact).is_some();
+        let fact = witness::file_witness(destination, content).unwrap_or(None);
+        return Ok(!witness::same(fact.as_deref(), baseline)
+            && !witness::same_version(fact.as_deref(), baseline));
+    };
+    let private = dir.join(&saved.file);
+    let is_same = witness::read_unchanged(destination, |file, length| {
+        Ok(length == saved.length && witness::same_as_file(&private, file, length)?)
+    });
+    Ok(!matches!(is_same, Ok(Some(true))))
 }
 
 pub(super) fn window(path: &Path) -> io::Result<(Stored, u64)> {
@@ -244,21 +301,19 @@ fn taken_copy(dir: &Path, manifest: &manifest::Manifest) -> Option<PathBuf> {
     (witness::content_of_path(&path, length).ok()? == content).then_some(path)
 }
 
-pub(super) fn document(dir: &Path) -> io::Result<()> {
+/// Whether the PDF its drafts were made on is still there, as far as size and time tell. Only
+/// `PilotEdit::recover` decides whether they fit another one; when they do not, it leaves the directory as it is.
+pub(super) fn document(dir: &Path) -> io::Result<bool> {
     let names = files(dir)?;
     for name in &names {
-        let base = interrupted_write(name).unwrap_or(name);
-        if base != MANIFEST_NAME
-            && !manifest::is_revision_file(base)
-            && !manifest::is_drafts_file(base)
-        {
+        if !is_known_file(name) {
             return Err(fsio::invalid("unrecognized working copy file"));
         }
     }
     if !names.iter().any(|name| name == MANIFEST_NAME) {
         // A create can die before its first manifest, after its first revision.
         // Nothing claims this directory, and recovery skips it.
-        return Ok(());
+        return Ok(true);
     }
     let manifest =
         manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
@@ -299,13 +354,12 @@ pub(super) fn document(dir: &Path) -> io::Result<()> {
         let copy = taken_copy(dir, &manifest);
         if current.is_none() && copy.is_none() {
             let path = destination.ok_or_else(|| fsio::invalid("draft has no source"))?;
-            let baseline = manifest.baseline.as_deref();
-            let fact =
-                witness::file_witness(path, baseline.and_then(witness::content_fact).is_some())?;
-            if !witness::same(fact.as_deref(), baseline)
-                && !witness::same_version(fact.as_deref(), baseline)
-            {
-                return Err(fsio::invalid("draft source has changed"));
+            // Reading all of it could hold up the first window, so nothing is compared here.
+            fs::File::open(path)?;
+            let fact = witness::path_fact(path)?;
+            if !witness::same_version(fact.as_deref(), manifest.baseline.as_deref()) {
+                // Its pages say nothing about the drafts.
+                return Ok(false);
             }
         }
         let view = current.map(|revision| dir.join(&revision.file)).or(copy);
@@ -316,7 +370,7 @@ pub(super) fn document(dir: &Path) -> io::Result<()> {
         recovery::decode(&drafts, dir, &manifest, "unclaimed", recovery::pages(view))
             .map_err(fsio::invalid)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The file a document protects with its signed-original record.
@@ -335,10 +389,12 @@ pub(super) fn inspect(root: &Path) -> Checked {
         checkpoints: 0,
         write_budget: 2 * 4096,
         refused: BTreeSet::new(),
+        changed: BTreeSet::new(),
         left_out: BTreeMap::new(),
         unread_windows: Vec::new(),
         unread_folders: Vec::new(),
         unread_originals: BTreeMap::new(),
+        publishes: BTreeMap::new(),
         unclaimed: BTreeSet::new(),
         named: BTreeSet::new(),
         patience: Patience::default(),
@@ -381,14 +437,38 @@ pub(super) fn inspect(root: &Path) -> Checked {
             stderr_line!("evb-viewer-next: recovery skips a file it does not know: {id:?}");
             continue;
         }
-        if let Err(error) = document(&dir) {
-            stderr_line!("evb-viewer-next: recovery leaves document {id} as it is: {error}");
-            checked.refused.insert(id.clone());
+        match document(&dir) {
+            Ok(true) => {}
+            Ok(false) => {
+                checked.changed.insert(id.clone());
+            }
+            Err(error) => {
+                stderr_line!("evb-viewer-next: recovery leaves document {id} as it is: {error}");
+                checked.refused.insert(id.clone());
+            }
+        }
+        let publishes = read(&dir.join(MANIFEST_NAME))
+            .map(|bytes| manifest::unplaced_publishes(&bytes))
+            .unwrap_or_default();
+        for (destination, temp) in publishes {
+            if publication::may_have_left(&destination, temp.as_deref()) {
+                let publish = left_out::publish(&destination, temp.as_deref());
+                checked
+                    .publishes
+                    .entry(id.clone())
+                    .or_default()
+                    .push(publish);
+            }
         }
         // A directory that cannot be read can have a manifest.
         if dir.join(MANIFEST_NAME).try_exists().unwrap_or(true) {
             ids.insert(id);
         } else {
+            // Its window can be closed already, so it is named whether or not a window names it.
+            if is_unproved(&dir) {
+                stderr_line!("evb-viewer-next: document {id} has no manifest and stays as it is");
+                checked.left_out.insert(id.clone(), Notice::Due);
+            }
             checked.unclaimed.insert(id);
         }
     }
@@ -447,13 +527,10 @@ pub(super) fn inspect(root: &Path) -> Checked {
                 stderr_line!("evb-viewer-next: a window names document {id}, which is gone");
                 continue;
             }
-            stderr_line!("evb-viewer-next: document {id} has no manifest and stays as it is");
-            let notice = if holds_work(&documents.join(id)).unwrap_or(true) {
-                Notice::Due
-            } else {
-                Notice::Settled
-            };
-            checked.left_out.insert(id.clone(), notice);
+            checked
+                .left_out
+                .entry(id.clone())
+                .or_insert(Notice::Settled);
         }
         checked.checkpoints += 1;
         checked.write_budget = checked.write_budget.saturating_add(bytes + 4096);

@@ -46,7 +46,9 @@ impl Disk {
 
     fn seed(&self, name: &str, note: Option<NoteDraft>, cx: &mut App) -> Seed {
         let path = self.root.join(name);
-        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        if !path.exists() {
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        }
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), Some(self.store.clone()));
@@ -438,6 +440,92 @@ fn an_emptied_label_keeps_its_style_through_two_crashes(cx: &mut TestAppContext)
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A clean document whose bookmark title the reader is typing over. No close asks the field.
+fn typing_a_title(root: &Path, cx: &mut TestAppContext) -> Disk {
+    let disk = Disk::open(root, cx);
+    cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", None, cx);
+        let shared = seed.tab.shared.clone().unwrap();
+        register(&shared, cx);
+        shared.update(cx, |shared, _| {
+            let bookmark = serde_json::json!({"title": "Old title", "pageIndex": 0, "items": []});
+            let metadata = crate::history::metadata::Metadata {
+                bookmarks: Some(vec![bookmark]),
+                ..Default::default()
+            };
+            shared.edits.as_mut().unwrap().import_metadata(metadata);
+        });
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    handle
+        .update(cx, |_, window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.type_bookmark_title("Half a new ti", window, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| viewer.read(cx).is_typing_bookmark_title()));
+    disk
+}
+
+/// The system ends the app while the reader types a bookmark title.
+#[gpui::test]
+fn a_bookmark_title_being_typed_is_kept_when_the_system_ends_the_app(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("typed-title");
+    let disk = typing_a_title(&root, cx);
+    cx.update(|cx| preserve(cx).detach());
+    disk.settle(cx);
+    end(cx);
+    let documents = root.join("store").join("documents");
+    let kept = std::fs::read_dir(documents).unwrap().any(|document| {
+        std::fs::read_dir(document.unwrap().path())
+            .unwrap()
+            .any(|file| {
+                let bytes = std::fs::read(file.unwrap().path()).unwrap();
+                String::from_utf8_lossy(&bytes).contains("Half a new ti")
+            })
+    });
+    assert!(kept);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Windows asks to log off while the only work is a title being typed, and the profile's disk is full.
+/// Preservation takes the title into the document, so the log-off waits for the reader.
+#[gpui::test]
+fn a_log_off_is_refused_when_a_title_being_typed_cannot_be_kept(cx: &mut TestAppContext) {
+    use crate::application::shutdown::{EndSession, Preservation};
+    use futures::FutureExt as _;
+    let root = crate::store::testing::scratch("typed-title-full-disk");
+    let disk = typing_a_title(&root, cx);
+    assert!(!cx.read(unsaved), "only the open field holds work");
+    let cx = std::cell::RefCell::new(cx);
+    let mut reasons = Vec::new();
+    let allow = EndSession::default().query(
+        false,
+        || cx.borrow().read(unsaved).then(|| "Unsaved".to_owned()),
+        |reason| reasons.push(reason.to_owned()),
+        || panic!("a refused log-off keeps its reason"),
+        || {
+            let mut cx = cx.borrow_mut();
+            drill::on("commit", || Err(io::Error::other("the disk is full")));
+            let preserved = cx.update(preserve);
+            disk.settle(&mut cx);
+            drill::clear();
+            assert_eq!(preserved.now_or_never(), Some(false));
+            Preservation::Failed
+        },
+        || unreachable!("the log-off is an ordinary one"),
+    );
+    assert!(!allow);
+    assert_eq!(reasons, ["Unsaved"]);
+    end(&mut cx.borrow_mut());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// #3235: the windows of a system shutdown stay usable while jobs stop. A tab chosen after the session
 /// was made durable is still the one in front at the next start.
 #[gpui::test]
@@ -483,8 +571,19 @@ fn a_tab_chosen_in_the_last_moment_of_a_shutdown_is_in_front_again(cx: &mut Test
     cx.update(|cx| preserve(cx).detach());
     assert_eq!(written(&first, cx), Some(first));
     let second = choose(1, cx);
-    cx.update(|cx| crate::application::shutdown::leave(None, cx));
+    let traced = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let trace = traced.clone();
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    cx.update(|cx| {
+        let traces = move || trace.store(true, std::sync::atomic::Ordering::SeqCst);
+        crate::application::shutdown::leave(None, until, traces, cx)
+    });
+    cx.run_until_parked();
+    let has_traces = || traced.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(!has_traces(), "the session comes before the traces");
     assert_eq!(written(&second, cx), Some(second));
+    cx.run_until_parked();
+    assert!(has_traces());
     end(cx);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -523,4 +622,174 @@ fn protection_comes_back_by_itself_after_a_refused_draft(cx: &mut TestAppContext
         assert!(shared.directory().is_some());
     });
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// Prints how long the first window waits for a document of 2 GB after a crash.
+#[gpui::test]
+#[ignore = "a measurement that needs 5 GB of disk"]
+fn the_first_window_after_a_crash_with_a_large_file(cx: &mut TestAppContext) {
+    use std::io::Write;
+    let root = crate::store::testing::scratch("large-restore");
+    let path = root.join("Book.pdf");
+    let mut file = std::fs::File::create(&path).unwrap();
+    let block: Vec<u8> = (0..1 << 20).map(|at: u32| (at % 251) as u8).collect();
+    file.write_all(b"%PDF-1.4\n").unwrap();
+    for _ in 0..2048 {
+        file.write_all(&block).unwrap();
+    }
+    file.sync_all().unwrap();
+    drop(file);
+    // The reader opens a file some time after its last change.
+    crate::store::drill::testing::let_time_pass();
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", Some(written("Mine")), cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+    let files = disk.ledger.checkpoints.read_all().unwrap();
+    let stored = files[0].1.clone().unwrap().unwrap();
+    let id = stored.directories.values().next().unwrap().clone();
+    let manifest = root.join("store/documents").join(&id).join("manifest.json");
+    let touch = |minutes: u64| {
+        let later = std::time::SystemTime::now() + Duration::from_secs(60 * minutes);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(later).unwrap();
+    };
+    let wait = |case: &str| {
+        let started = std::time::Instant::now();
+        let restore = claim_reading(&disk.ledger.checkpoints, &Waiting::default(), |_| {
+            Box::new(|index| (index == 0).then_some(PAGE))
+        })
+        .unwrap();
+        let took = started.elapsed().as_millis();
+        let found = restore.recovered.values().next().unwrap().as_ref();
+        let changed = found.unwrap().edits.changed_since_crash();
+        println!("FIRST WINDOW {case}: {took} ms, changed {changed}");
+    };
+    let record = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap()
+    };
+    assert!(!record()["current"].is_null(), "the store made no copy");
+    wait("with a copy, unchanged");
+    touch(1);
+    wait("with a copy, other time");
+    // As where the disk has no room for a copy.
+    let content = crate::store::witness::file_witness(&path, true)
+        .unwrap()
+        .unwrap();
+    let content = crate::store::witness::content_fact(&content)
+        .unwrap()
+        .to_owned();
+    let mut fields = record();
+    fields.as_object_mut().unwrap().remove("current");
+    fields["evbOpenedContent"] = content.into();
+    std::fs::write(&manifest, serde_json::to_vec(&fields).unwrap()).unwrap();
+    wait("without a copy, unchanged");
+    touch(2);
+    wait("without a copy, other time");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The drive went away in the middle of a Save, and the reader closed the document and discarded the
+/// changes. Its record waits for the drive, to put the original back, but the work stays discarded, also
+/// for a tab of a window that a quit keeps.
+#[test]
+fn discarded_work_does_not_come_back_while_or_after_the_drive_is_away() {
+    use crate::store::{
+        directory::{Change, DraftGuard, Init, Mutation, Name, SaveOptions},
+        drill::{Forced, testing as hooks},
+        fsio,
+        manifest::DOCUMENTS_DIR,
+    };
+
+    let original = crate::whiteboard::build_blank_pdf(1);
+    for case in 0..8 {
+        let [in_window, drafted, works_on] = [1, 2, 4].map(|bit| case & bit != 0);
+        let label = format!("window {in_window}, drafts {drafted}, later work {works_on}");
+        let scratch = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(scratch.path()).unwrap();
+        let store = Store::open(&root.join("store")).unwrap();
+        let checkpoints = Checkpoints::new(store.clone());
+        let drive = root.join("drive");
+        std::fs::create_dir_all(&drive).unwrap();
+        let book = drive.join("Book.pdf");
+        std::fs::write(&book, &original).unwrap();
+        let named = fsio::resolve_destination(&book).unwrap();
+        let init = Init::Destination(&book);
+        let mut doc =
+            DocumentDirectory::create(&store, Name::File("Book.pdf"), None, init).unwrap();
+        let id = doc.id().to_owned();
+        let record = store.root().join(DOCUMENTS_DIR).join(&id);
+        doc.mutate(None, Mutation::new(Change::Append(b"\n% edit\n%%EOF\n")))
+            .unwrap();
+        if in_window {
+            let planned = checkpoints.plan_claim().unwrap();
+            assert_eq!(planned.windows[0].directories.len(), 1);
+            checkpoints
+                .write("window-one", &planned.windows[0])
+                .unwrap();
+        }
+        for point in [
+            "s4-exchange",
+            "move-hard-link",
+            "move-exclusive-rename",
+            "move-plain-rename",
+        ] {
+            hooks::on(point, || Err(std::io::Error::other(Forced)));
+        }
+        let state = doc.state();
+        let saved = doc.save(SaveOptions {
+            expected: state.current.as_ref().map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        assert!(saved.is_err());
+        assert!(!book.exists());
+        let note = |doc: &mut DocumentDirectory| {
+            let expected = doc.state().current.map(|current| current.id);
+            doc.set_drafts(expected, Some(json!({"version": 1})), DraftGuard::default())
+                .unwrap();
+        };
+        if drafted {
+            note(&mut doc);
+        }
+        let away = root.join("away");
+        std::fs::rename(&drive, &away).unwrap();
+        assert!(doc.remove().is_err());
+
+        let no_work = |restored: &Restore| {
+            assert_eq!(
+                restored.claim.documents(),
+                usize::from(in_window),
+                "{label}"
+            );
+            assert!(restored.recovered.is_empty(), "{label}");
+            for window in &restored.claim.windows {
+                assert!(window.directories.is_empty(), "{label}");
+                let source = window.workspace.tabs[0].source_ref.as_deref();
+                assert_eq!(source, named.to_str(), "{label}");
+            }
+        };
+        // Each start while the drive is away.
+        for _ in 0..2 {
+            no_work(&claim(&checkpoints).unwrap());
+            assert!(record.exists(), "{label}");
+        }
+        if works_on {
+            // Work made after all, by a version that does not know the mark.
+            note(&mut DocumentDirectory::open(&store, &id).unwrap());
+            let restored = claim(&checkpoints).unwrap();
+            assert_eq!(restored.claim.documents(), 1, "{label}");
+            assert!(restored.recovered.contains_key(&id), "{label}");
+        } else {
+            std::fs::rename(&away, &drive).unwrap();
+            no_work(&claim(&checkpoints).unwrap());
+            assert_eq!(std::fs::read(&book).unwrap(), original, "{label}");
+            assert_eq!(fsio::list(&drive).unwrap(), ["Book.pdf"], "{label}");
+            assert!(!record.exists(), "{label}");
+        }
+    }
 }

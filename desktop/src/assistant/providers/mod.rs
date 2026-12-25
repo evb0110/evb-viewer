@@ -615,6 +615,10 @@ pub trait Session: Send {
 /// owns the channel; the chat drops it once that conversation is gone.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// The chat's own: this turn was stopped, and the provider did not confirm it in time.
+    StopUnconfirmed(u64),
+    /// Claude does not have the session to resume any more and has not read the message.
+    SessionLost,
     /// Codex could not resume the old thread and has opened a new one.
     FreshContext,
     /// The provider's own resumable id: a Codex thread or a Claude session.
@@ -656,6 +660,8 @@ pub struct Retry {
 pub struct Start<'a> {
     pub launch: Launch,
     pub cwd: &'a Path,
+    /// Whoever started the process may end it here, also while it is not answering.
+    pub within: &'a Children,
     pub mcp_url: String,
     pub mcp_token: String,
     /// The settings of the first turn. Claude fixes effort and Fast mode
@@ -701,6 +707,12 @@ pub fn probe(
 /// `ASSISTANT_ROLE_PROMPT`, captured with the MCP contract.
 pub fn role_prompt() -> &'static str {
     &crate::assistant::mcp::contract().role_prompt
+}
+
+/// The role prompt as an argument, on one line. On Windows npm installs a CLI as a command file, and
+/// `cmd.exe` drops the rest of the command after a line break.
+fn role_argument() -> String {
+    role_prompt().replace('\n', " ")
 }
 
 #[cfg(all(test, unix))]
