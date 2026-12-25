@@ -763,33 +763,48 @@ fn a_draft_of_an_earlier_read_without_proof_changes_nothing() {
 fn a_draft_never_reaches_the_twin_that_took_its_number() {
     let bytes = read_of_the_same_bytes();
     let underline = bytes.iter().find(|held| held.identity.id == "anno_u1");
-    let twin = |object: u32, left: f64| {
+    let twin = |object: u32, page: u32, left: f64, created: u64| {
         let mut twin = underline.unwrap().clone();
         twin.identity.id = format!("pdf:{object}:0");
         twin.identity.pdf_ref = Some(format!("{object} 0 R"));
+        twin.page_index = page;
+        twin.fields.insert("createdAt".into(), json!(created));
         twin.fields["quadPoints"][0]["left"] = json!(left);
         twin
     };
-    for deleted in [false, true] {
-        let mut record = electron_m17();
-        let payload = &mut record["annotationRecovery"]["payload"];
-        let mut draft = payload["entities"][3].clone();
-        draft["identity"] = json!({"id": "pdf:19:0", "pdfRef": "19 0 R"});
-        if deleted {
-            draft["deleted"] = json!(true);
-            draft["color"] = json!("#00aa00");
+    // The second twin by its page, its place and the moment both were created.
+    for (page, left, created) in [(0, 0.6, 0), (1, 0.1, 0), (0, 0.6, 1_780_000_000_000)] {
+        for deleted in [false, true] {
+            let case = format!("page {page}, left {left}, created {created}, deleted {deleted}");
+            let mut record = electron_m17();
+            let payload = &mut record["annotationRecovery"]["payload"];
+            let mut draft = payload["entities"][3].clone();
+            draft["identity"] = json!({"id": "pdf:19:0", "pdfRef": "19 0 R"});
+            draft["createdAt"] = json!(created);
+            if deleted {
+                draft["deleted"] = json!(true);
+                draft["color"] = json!("#00aa00");
+            }
+            let changed = if deleted { "deleted" } else { "color" };
+            payload["entities"] = json!([draft, payload["entities"][5]]);
+            payload["changedFields"] = json!({
+                "pdf:19:0": [changed],
+                "new-note": payload["changedFields"]["new-note"],
+            });
+            payload["heldFields"] = json!({"pdf:19:0": payload["heldFields"]["anno_u1"]});
+            let swapped = vec![twin(19, page, left, created), twin(20, 0, 0.1, created)];
+            let edits = on_a_later_read(record.clone(), swapped);
+            assert!(!edits.dirty(), "{case}");
+            assert_eq!(edits.live().count(), 2, "{case}");
+            // Told apart by its place, the same draft arrives where the numbers stayed.
+            if page == 0 && created == 0 {
+                let kept = vec![twin(19, 0, 0.1, created), twin(20, page, left, created)];
+                let edits = on_a_later_read(record, kept);
+                assert!(edits.dirty(), "{case}");
+                assert!(edits.get("new-note").is_some(), "{case}");
+                assert_eq!(edits.live().count(), if deleted { 2 } else { 3 }, "{case}");
+            }
         }
-        payload["entities"] = json!([draft]);
-        payload["changedFields"] = json!({"pdf:19:0": [if deleted { "deleted" } else { "color" }]});
-        payload["heldFields"] = json!({"pdf:19:0": payload["heldFields"]["anno_u1"]});
-        let swapped = vec![twin(19, 0.6), twin(20, 0.1)];
-        let edits = on_a_later_read(record.clone(), swapped);
-        assert!(!edits.dirty(), "deleted: {deleted}");
-        assert_eq!(edits.live().count(), 2);
-        // On the bytes that kept their numbers the same draft arrives.
-        let edits = on_a_later_read(record, vec![twin(19, 0.1), twin(20, 0.6)]);
-        assert!(edits.dirty(), "deleted: {deleted}");
-        assert_eq!(edits.live().count(), if deleted { 1 } else { 2 });
     }
 }
 

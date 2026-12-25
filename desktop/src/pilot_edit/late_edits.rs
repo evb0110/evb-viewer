@@ -43,6 +43,30 @@ pub(super) struct Earlier {
 /// The pages of the earlier read in this one, as far as annotations prove them.
 type Pages = BTreeMap<u32, Option<u32>>;
 
+/// The annotation an edit of an earlier read is proven to be made on.
+struct Target {
+    id: String,
+    page_index: u32,
+    same_place: bool,
+}
+
+fn proven_pages(late: &[LateEdit], targets: &[Option<Target>]) -> Pages {
+    let mut pages = Pages::new();
+    for (edit, target) in late.iter().zip(targets) {
+        if let Some(target) = target
+            && target.same_place
+        {
+            let page = pages
+                .entry(edit.base.page_index)
+                .or_insert(Some(target.page_index));
+            if *page != Some(target.page_index) {
+                *page = None;
+            }
+        }
+    }
+    pages
+}
+
 impl LateEdit {
     /// The text and style of an open editor; `None` when it holds nothing.
     pub(super) fn of_note(note: NoteDraft) -> Option<Self> {
@@ -95,13 +119,15 @@ impl LateEdit {
         self
     }
 
-    /// Whether `held` is the annotation an earlier read gave the edit, and if so whether it stands in the
-    /// same place of an unchanged page. Its name alone is no proof: a read can give it to another one.
-    fn proven(&self, earlier: &Earlier, held: &Entity) -> Option<bool> {
+    fn names(&self, held: &Entity) -> bool {
         let (mine, own) = (&self.base.identity, &held.identity);
-        if held.kind != self.base.kind
-            || (mine.id != own.id && (mine.pdf_ref.is_none() || mine.pdf_ref != own.pdf_ref))
-        {
+        mine.id == own.id || (mine.pdf_ref.is_some() && mine.pdf_ref == own.pdf_ref)
+    }
+
+    /// Whether `held` can be the annotation the edit was made on, whatever its name and page, and if so
+    /// whether it stands in the same place of its page.
+    fn fits(&self, earlier: &Earlier, held: &Entity) -> Option<bool> {
+        if held.kind != self.base.kind {
             return None;
         }
         let mut same_place = true;
@@ -149,10 +175,12 @@ impl PilotEdit {
     /// Applies what waited for the read of the bytes, in order.
     pub(super) fn apply_late_edits(&mut self) {
         let late = std::mem::take(&mut self.late);
-        let pages = self.proven_pages(&late);
+        // All of them first, as an applied edit changes what the next one is compared with.
+        let targets: Vec<Option<Target>> = late.iter().map(|edit| self.proven(edit)).collect();
+        let pages = proven_pages(&late, &targets);
         let mut failed = false;
-        for edit in late {
-            if let Err(error) = self.apply_late(edit, &pages) {
+        for (edit, target) in late.into_iter().zip(targets) {
+            if let Err(error) = self.apply_late(edit, target, &pages) {
                 stderr_line!("evb-viewer-next: an unsaved change could not be replayed: {error}");
                 failed = true;
             }
@@ -163,47 +191,38 @@ impl PilotEdit {
         }
     }
 
-    /// The one live annotation proven to be the one `edit` was made on, and whether its place holds.
-    fn proven(&self, edit: &LateEdit, earlier: &Earlier) -> Option<(&Entity, bool)> {
-        let mut found = self
+    /// The annotation of the edit's name, if it is the only one that can be the one the edit was made on.
+    /// The name alone is no proof: a page operation can give it to a twin.
+    fn proven(&self, edit: &LateEdit) -> Option<Target> {
+        let earlier = edit.earlier.as_ref()?;
+        let mut fitting = self
             .live()
-            .filter_map(|held| Some((held, edit.proven(earlier, held)?)));
-        found.next().filter(|_| found.next().is_none())
+            .filter_map(|held| Some((held, edit.fits(earlier, held)?)));
+        let (held, same_place) = fitting.next()?;
+        (fitting.next().is_none() && edit.names(held)).then(|| Target {
+            id: held.identity.id.clone(),
+            page_index: held.page_index,
+            same_place,
+        })
     }
 
-    fn proven_pages(&self, late: &[LateEdit]) -> Pages {
-        let mut pages = Pages::new();
-        for edit in late {
-            let Some(earlier) = &edit.earlier else {
-                continue;
-            };
-            if let Some((held, true)) = self.proven(edit, earlier) {
-                let page = pages
-                    .entry(edit.base.page_index)
-                    .or_insert(Some(held.page_index));
-                if *page != Some(held.page_index) {
-                    *page = None;
-                }
-            }
-        }
-        pages
-    }
-
-    fn apply_late(&mut self, mut edit: LateEdit, pages: &Pages) -> Result<(), Error> {
+    fn apply_late(
+        &mut self,
+        mut edit: LateEdit,
+        target: Option<Target>,
+        pages: &Pages,
+    ) -> Result<(), Error> {
         let identity = &edit.base.identity;
-        let target = if let Some(earlier) = &edit.earlier {
-            let target = self
-                .proven(&edit, earlier)
-                .map(|(held, same_place)| (held.identity.id.clone(), same_place));
+        let target = if edit.earlier.is_some() {
             let page = pages.get(&edit.base.page_index).copied().flatten();
             match (target, page) {
-                (Some((id, same_place)), _) => {
-                    if !same_place {
+                (Some(target), _) => {
+                    if !target.same_place {
                         for patch in &mut edit.patches {
                             patch.retain(|key, _| !PLACE.contains(&key.as_str()));
                         }
                     }
-                    Some(id)
+                    Some(target.id)
                 }
                 // An annotation of this name may be a later state of it.
                 (None, Some(page))
