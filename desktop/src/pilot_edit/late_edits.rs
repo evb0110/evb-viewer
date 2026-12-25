@@ -1,7 +1,7 @@
 //! Recovered work no open editor can show: the further notes the predecessor had open, and a draft
 //! captured before the pages moved. Each waits for the read of the bytes and then joins the history as
 //! ordinary commands, so Undo takes it back. One whose annotation is gone goes in as a new one.
-use super::{Entity, Error, Kind, NoteDraft, PilotEdit, entity};
+use super::{Entity, Error, Kind, NoteDraft, NoteDrafts, PilotEdit, entity};
 use crate::history::semantic::Snapshot;
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeSet, sync::Arc};
@@ -103,9 +103,21 @@ impl LateEdit {
 }
 
 impl PilotEdit {
-    /// Keeps an open editor no tab can show until the read of the bytes.
-    pub(crate) fn defer(&mut self, note: NoteDraft) {
-        self.late.extend(LateEdit::of_note(note));
+    /// Of the editors whose tab is none of `owners`, one opens in `tab` and the others become edits.
+    pub(crate) fn seat_notes(&mut self, notes: &mut NoteDrafts, tab: &str, owners: &[&String]) {
+        let strays: Vec<String> = notes
+            .keys()
+            .filter(|id| !owners.contains(id))
+            .cloned()
+            .collect();
+        for id in strays {
+            let note = notes.remove(&id).expect("listed above");
+            if notes.is_empty() {
+                notes.insert(tab.to_owned(), note);
+            } else {
+                self.late.extend(LateEdit::of_note(note));
+            }
+        }
     }
 
     /// Applies what waited for the read of the bytes, in order.

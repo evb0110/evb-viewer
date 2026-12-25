@@ -1733,20 +1733,7 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                         .filter(|(_, found)| *found == directory)
                         .map(|(id, _)| id)
                         .collect::<Vec<_>>();
-                    // Of the editors whose tab is gone, one opens here and the others become edits.
-                    let strays: Vec<String> = notes
-                        .keys()
-                        .filter(|id| !owners.contains(id))
-                        .cloned()
-                        .collect();
-                    for id in strays {
-                        let draft = notes.remove(&id).expect("listed above");
-                        if notes.is_empty() {
-                            notes.insert(tab.tab_id.clone(), draft);
-                        } else {
-                            edits.defer(draft);
-                        }
-                    }
+                    edits.seat_notes(&mut notes, &tab.tab_id, &owners);
                     edits.regenerate_previews(page);
                     Ok(Recovered {
                         edits,
