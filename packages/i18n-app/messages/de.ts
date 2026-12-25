@@ -1330,7 +1330,11 @@ export default {
     },
     djvu: {
         sourceTextOmitted:
-            'Der Quelltext wurde nicht übernommen. Die konvertierte PDF enthält nur Seitenbilder. Führen Sie OCR aus, um Text für die Suche und das Kopieren hinzuzufügen.',
+            'Ein Teil des Quelltexts konnte nicht übernommen werden. Führen Sie OCR aus, um Text für die Suche und das Kopieren hinzuzufügen.',
+        textLostPages: plural({
+            one: 'Auf {count} Seite wurde der Text nicht übernommen: {pages}.',
+            other: 'Auf {count} Seiten wurde der Text nicht übernommen: {pages}.',
+        }),
         bannerHint: 'Diese DjVu-Datei ist schreibgeschützt – zum Bearbeiten in PDF konvertieren',
         convertToPdf: 'In PDF konvertieren...',
         overlayConverting: 'DjVu wird in PDF konvertiert...',
