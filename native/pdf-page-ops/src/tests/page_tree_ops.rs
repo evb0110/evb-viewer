@@ -1661,6 +1661,82 @@ fn catalog_names(document: &Document, tree: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// A one-page document with text fields and form fonts of the given names.
+fn named_form_document(names: &[&str], fonts: &[&str]) -> Vec<u8> {
+    let (mut document, page) = create_test_document();
+    let mut fields = Vec::new();
+    for name in names {
+        fields.push(Object::Reference(document.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Tx", "P" => page,
+            "T" => Object::string_literal(*name),
+            "Rect" => vec![10.into(), 10.into(), 150.into(), 40.into()],
+        })));
+    }
+    let mut form_fonts = Dictionary::new();
+    for font in fonts {
+        let id = document.add_object(
+            dictionary! {"Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"},
+        );
+        form_fonts.set(*font, id);
+    }
+    document
+        .get_dictionary_mut(page)
+        .unwrap()
+        .set("Annots", fields.clone());
+    document.catalog_mut().unwrap().set(
+        "AcroForm",
+        dictionary! {"Fields" => fields, "DR" => dictionary! {"Font" => form_fonts}},
+    );
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+/// The names of a form's top-level fields and of its fonts, in order.
+fn form_names(document: &Document) -> (Vec<String>, Vec<String>) {
+    let entry = |dictionary: &Dictionary, key: &[u8]| {
+        document
+            .dereference(dictionary.get(key).unwrap())
+            .unwrap()
+            .1
+            .clone()
+    };
+    let form = entry(document.catalog().unwrap(), b"AcroForm");
+    let form = form.as_dict().unwrap();
+    let fields = entry(form, b"Fields");
+    let fields = fields.as_array().unwrap().iter().map(|field| {
+        let field = document
+            .get_dictionary(field.as_reference().unwrap())
+            .unwrap();
+        lopdf::decode_text_string(field.get(b"T").unwrap()).unwrap()
+    });
+    let fonts = entry(entry(form, b"DR").as_dict().unwrap(), b"Font");
+    let fonts = fonts.as_dict().unwrap().iter();
+    let fonts = fonts.map(|(name, _)| String::from_utf8(name.clone()).unwrap());
+    (fields.collect(), fonts.collect())
+}
+
+#[test]
+fn merged_forms_take_the_first_free_suffix_for_each_equal_name() {
+    let inputs = [
+        named_form_document(&["a", "a+1"], &["F", "F_2"]),
+        named_form_document(&["a"], &["F"]),
+        named_form_document(&["a", "a+3"], &["F", "F_1"]),
+        named_form_document(&["a", "b", "a+3"], &["F", "G", "F_1"]),
+    ];
+    let inputs = inputs.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let merged = page_structure_bytes(PageStructureEdit::Merge, &inputs).unwrap();
+    let (fields, fonts) = form_names(&Document::load_mem(&merged.data).unwrap());
+    assert_eq!(
+        fields,
+        ["a", "a+1", "a+2", "a+3", "a+3+1", "a+4", "b", "a+3+2"]
+    );
+    assert_eq!(
+        fonts,
+        ["F", "F_2", "F_1", "F_3", "F_1_1", "F_4", "G", "F_1_2"]
+    );
+}
+
 #[test]
 fn insertion_brings_pages_with_their_fields_and_leaves_document_features_behind() {
     let target = form_document("target");

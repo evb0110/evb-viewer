@@ -1036,6 +1036,12 @@ pub(crate) fn preserve_single_source_document_metadata(
     Ok(())
 }
 
+/// The names one category of form resources has taken, and the next suffix to try for each.
+struct ResourceNames {
+    reserved: HashSet<Vec<u8>>,
+    next_suffix: HashMap<Vec<u8>, u32>,
+}
+
 /// Adds the fields of widgets on pages from the other inputs to the output's
 /// form; an input's own scripts and attachments stay behind, while imported
 /// `/DR` resources (with colliding font names deterministically renamed and
@@ -1121,6 +1127,7 @@ fn add_imported_fields(
     let mut merged_dr = resolved(&clone_context.target, form.get(b"DR").ok())
         .and_then(|dr| dr.as_dict().ok().cloned())
         .unwrap_or_default();
+    let mut resource_names: HashMap<Vec<u8>, ResourceNames> = HashMap::new();
     let mut font_renames_by_source: HashMap<usize, HashMap<Vec<u8>, Vec<u8>>> = HashMap::new();
     let mut imported_doc_da_by_source: HashMap<usize, Object> = HashMap::new();
     let mut first_imported_doc_da: Option<Object> = None;
@@ -1162,15 +1169,24 @@ fn add_imported_fields(
                         merged_dr.set("ProcSet", Object::Array(target_items));
                     }
                     Some(Object::Dictionary(src_cat_dict)) => {
-                        let mut target_cat_dict =
-                            resolved(&clone_context.target, merged_dr.get(category_key).ok())
+                        let mut target_cat_dict = match merged_dr.get_mut(category_key) {
+                            Ok(Object::Dictionary(merged)) => std::mem::take(merged),
+                            _ => resolved(&clone_context.target, merged_dr.get(category_key).ok())
                                 .and_then(|obj| obj.as_dict().ok().cloned())
-                                .unwrap_or_default();
-                        let mut reserved: HashSet<Vec<u8>> = target_cat_dict
-                            .iter()
-                            .map(|(k, _)| k.clone())
-                            .chain(src_cat_dict.iter().map(|(k, _)| k.clone()))
-                            .collect();
+                                .unwrap_or_default(),
+                        };
+                        // Every name of a source gets into the target, so names are only added
+                        // and every suffix below the next one stays taken.
+                        let ResourceNames {
+                            reserved,
+                            next_suffix,
+                        } = resource_names
+                            .entry(category_key.clone())
+                            .or_insert_with(|| ResourceNames {
+                                reserved: target_cat_dict.iter().map(|(k, _)| k.clone()).collect(),
+                                next_suffix: HashMap::new(),
+                            });
+                        reserved.extend(src_cat_dict.iter().map(|(k, _)| k.clone()));
                         for (res_name, src_res_val) in src_cat_dict.iter() {
                             let cloned_val = clone_context
                                 .clone_object_references(source_index, src_res_val.clone())?;
@@ -1182,15 +1198,16 @@ fn add_imported_fields(
                                     // Identical mapped resource: reuse the primary name.
                                 }
                                 Ok(_) => {
-                                    let mut suffix = 1u32;
+                                    let suffix: &mut u32 =
+                                        next_suffix.entry(res_name.clone()).or_insert(1);
                                     let candidate = loop {
                                         let mut name = res_name.clone();
                                         name.push(b'_');
                                         name.extend_from_slice(suffix.to_string().as_bytes());
+                                        *suffix = suffix.saturating_add(1);
                                         if reserved.insert(name.clone()) {
                                             break name;
                                         }
-                                        suffix = suffix.saturating_add(1);
                                     };
                                     target_cat_dict.set(candidate.clone(), cloned_val);
                                     if category_key.as_slice() == b"Font" {
@@ -1242,6 +1259,8 @@ fn add_imported_fields(
         .iter()
         .filter_map(|field| field_name(&clone_context.target, field.as_reference().ok()?))
         .collect::<HashSet<_>>();
+    // Names are only added, so every suffix below this one stays taken.
+    let mut next_suffix: HashMap<String, u64> = HashMap::new();
 
     for (source_index, copy) in roots {
         let font_renames = font_renames_by_source.get(&source_index);
@@ -1279,14 +1298,20 @@ fn add_imported_fields(
             }
         }
         if let Some(name) = name {
-            let unique = std::iter::once(name.clone())
-                .chain((1..).map(|suffix| format!("{name}+{suffix}")))
-                .find(|candidate| !names.contains(candidate))
-                .expect("an unused suffix exists");
-            if unique != name {
+            if names.contains(&name) {
+                let suffix = next_suffix.entry(name.clone()).or_insert(1);
+                let unique = loop {
+                    let candidate = format!("{name}+{suffix}");
+                    *suffix += 1;
+                    if !names.contains(&candidate) {
+                        break candidate;
+                    }
+                };
                 field.set("T", lopdf::text_string(&unique));
+                names.insert(unique);
+            } else {
+                names.insert(name);
             }
-            names.insert(unique);
         }
         fields.push(Object::Reference(copy));
     }
