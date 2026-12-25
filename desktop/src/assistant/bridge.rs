@@ -591,8 +591,8 @@ impl Workspace for Bridge {
             seen_saving |= current.saving;
             let stopped = seen_saving || begun.elapsed() > Duration::from_secs(1);
             if let Some(result) = save_ended(&outcome.result, &current, partial_saves, stopped) {
-                return result.map(|result| Outcome {
-                    result,
+                return Ok(Outcome {
+                    result: result?,
                     successor: None,
                 });
             }
