@@ -21,6 +21,66 @@ env:
   NEW_EXPORTS: a_move_that_gives_another_id an_interrupted_export_with_another_id an_export_whose_swap_lost
 
 jobs:
+  times:
+    name: When a FAT time moves (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    steps:
+      - shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/times.py" <<'PY'
+          import fcntl, os, sys, time
+          root, kind = sys.argv[1], sys.argv[2]
+          def look(path):
+              s = os.stat(path); return (s.st_size, s.st_mtime_ns // 10**7 / 100, s.st_ino)
+          def run(case, steps):
+              path = [os.path.join(root, case + ".pdf")]
+              print(f"TIMES {kind} {case}: start at {time.time():.2f}")
+              last = None
+              for name, step in steps:
+                  step(path)
+                  for wait in (0, 2.6):
+                      time.sleep(wait)
+                      now = look(path[0])
+                      if now != last:
+                          print(f"TIMES {kind} {case}: {name}, {wait} s later: size={now[0]} mtime={now[1]} id={now[2]}" + ("" if last is None else "   MOVED"))
+                      last = now
+          held = {}
+          def create(sync):
+              def step(path):
+                  f = os.open(path[0], os.O_RDWR | os.O_CREAT | os.O_EXCL)
+                  os.write(f, b"bytes")
+                  if sync: fcntl.fcntl(f, fcntl.F_FULLFSYNC)
+                  held["f"] = f
+              return step
+          def close(path): os.close(held.pop("f"))
+          def read(path): open(path[0], "rb").read()
+          def writable(path): os.close(os.open(path[0], os.O_WRONLY))
+          def rename(path):
+              new = path[0] + ".new"; os.rename(path[0], new); path[0] = new
+          def aside(path):
+              target = path[0] + ".target"; open(target, "wb").write(b"old"); os.rename(target, target + ".old"); os.rename(path[0], target); path[0] = target
+          def folder(path):
+              f = os.open(root, os.O_RDONLY); fcntl.fcntl(f, fcntl.F_FULLFSYNC); os.close(f)
+          def mode(path): os.chmod(path[0], 0o600)
+          def attribute(path): os.system(f"xattr -w com.apple.metadata:kMDItemFinderComment x '{path[0]}'")
+          rest = [("read", read), ("opened to write", writable), ("rename", rename), ("rename aside and in", aside), ("folder sync", folder), ("mode", mode), ("attribute", attribute)]
+          run("synced", [("written", create(True)), ("closed", close)] + rest)
+          run("unsynced", [("written", create(False)), ("closed", close)] + rest)
+          run("rename-first", [("written", create(True)), ("closed", close), ("rename", rename), ("folder sync", folder)])
+          PY
+          for kind in fat32 exfat; do
+            fs="MS-DOS FAT32"; [ "$kind" = exfat ] && fs=ExFAT
+            hdiutil create -quiet -size 200m -fs "$fs" -volname "T$kind" "$RUNNER_TEMP/$kind.dmg"
+            mkdir -p "$RUNNER_TEMP/$kind"
+            hdiutil attach -quiet -nobrowse -mountpoint "$RUNNER_TEMP/$kind" "$RUNNER_TEMP/$kind.dmg"
+            python3 "$RUNNER_TEMP/times.py" "$RUNNER_TEMP/$kind" "$kind"
+          done
+
   tools:
     name: Engine (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
