@@ -3002,9 +3002,13 @@ fn undo_after_an_interrupted_save_loses_no_version() {
                 if discard {
                     let told = edits.retire(true).unwrap();
                     if points.contains(&"move-linked") {
-                        let kept = root.path().canonicalize().unwrap();
+                        let kept = root.path().join("source (original).pdf");
                         assert_eq!(told.len(), 1, "{case}");
-                        assert_eq!(told[0].kept, kept.join("source (original).pdf"), "{case}");
+                        assert_eq!(
+                            told[0].kept.canonicalize().unwrap(),
+                            kept.canonicalize().unwrap(),
+                            "{case}"
+                        );
                     }
                     let expected = if installed {
                         named(&[
