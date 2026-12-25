@@ -721,7 +721,7 @@ jobs:
               tests/unit/electron/utils/nativeChildProcess.test.ts \
               tests/unit/packages/appTempNamespace.test.ts \
               tests/unit/packages/documentStore.test.ts
-            pnpm exec vitest run --project native-integration tests/integration/native/windowsAtomicPdfReplacement.test.ts
+            pnpm exec vitest run --project native-integration tests/integration/native/electron/windowsAtomicPdfReplacement.test.ts
           fi
 
   android_build:
