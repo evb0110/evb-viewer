@@ -951,12 +951,6 @@ fn writers_refuse_inline_images_whose_size_no_parser_can_hold() {
                 None,
             ),
             (
-                FileOperation::OverlayTextFile,
-                &plain,
-                r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0]}]}"#,
-                Some(&source_with_image),
-            ),
-            (
                 FileOperation::ReplacePageImagesFile,
                 &input,
                 r#"{"maxByteRatio":0.9,"pages":[{"pageNumber":1,"replacement":0,"replacementPageNumber":1}]}"#,
@@ -976,6 +970,19 @@ fn writers_refuse_inline_images_whose_size_no_parser_can_hold() {
                 "{operation:?} /W {width}: {error}"
             );
         }
+        // The overlay leaves out the text of such a page, so that the others get theirs.
+        let instructions =
+            r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0]}]}"#;
+        let overlaid = run_bytes(
+            FileOperation::OverlayTextFile,
+            &plain,
+            instructions,
+            &[&source_with_image],
+        )
+        .unwrap();
+        let content = first_page_content(&overlaid.data);
+        let content = String::from_utf8_lossy(&content);
+        assert!(!content.contains("Words") && !content.contains("BI "), "{content}");
     }
 }
 

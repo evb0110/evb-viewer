@@ -123,25 +123,31 @@ fn save_single_page_doc(annots: Vec<Object>) -> (Document, ObjectId, ObjectId) {
 }
 
 #[test]
-fn l54_group_and_reply_cycle_surface_as_foreign_and_refuse_mutations_while_preserving_bytes() {
-    // 1. group-annotation.pdf: primary (5), /RT /Group member (6), and /RT /R reply (7)
+fn l54_group_and_reply_cycle_are_not_editable_and_refuse_mutations_while_preserving_bytes() {
+    // 1. group-annotation.pdf: primary (5), /RT /Group member (6), and /RT /R reply (7). The primary is
+    //    shown read-only with its reply, the member stays foreign.
     let group_pdf = fixture_path("group-annotation.pdf");
     let group_entries = parse_annotations(&group_pdf);
-    assert_eq!(group_entries.len(), 3, "entries: {group_entries:?}");
-    for entry in &group_entries {
-        assert_eq!(entry["kind"], "foreign", "entry should be foreign: {entry}");
-    }
+    assert_eq!(group_entries.len(), 2, "entries: {group_entries:?}");
+    let primary = group_entries
+        .iter()
+        .find(|entry| entry["objectNumber"] == 5)
+        .unwrap();
+    assert_eq!(primary["kind"], "note", "{primary}");
+    assert_eq!(primary["readOnly"], true, "{primary}");
+    assert_eq!(primary["replies"].as_array().unwrap().len(), 1, "{primary}");
     let mut group_ids: Vec<u64> = group_entries
         .iter()
         .map(|entry| entry["objectNumber"].as_u64().unwrap())
         .collect();
     group_ids.sort_unstable();
     group_ids.dedup();
-    assert_eq!(group_ids, vec![5, 6, 7], "no duplicate or dropped IDs");
+    assert_eq!(group_ids, vec![5, 6], "no duplicate or dropped IDs");
     let group_member = group_entries
         .iter()
         .find(|entry| entry["objectNumber"] == 6)
         .unwrap();
+    assert_eq!(group_member["kind"], "foreign", "{group_member}");
     assert!(
         group_member["reason"]
             .as_str()
