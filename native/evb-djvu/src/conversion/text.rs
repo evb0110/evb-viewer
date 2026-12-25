@@ -326,7 +326,7 @@ fn lines(page: &PageText, rotation: u16) -> Vec<SourceLine> {
 }
 
 /// The lines of one group of zones, on the page turned so that they read upright. `read` is how far
-/// the letters have come in the page's `text`.
+/// the zones have come in the page's `text`.
 fn upright_lines(
     group: &[TextZoneInfo],
     text: &str,
@@ -336,10 +336,11 @@ fn upright_lines(
     let mut lines: Vec<Vec<SourceWord>> = Vec::new();
     for zone in group {
         let rect = place(zone);
+        // Every zone takes its part of the page's text, or later letters would be found in it.
+        let gap = text[*read..].find(zone.text.as_str());
+        *read += gap.map_or(0, |gap| gap + zone.text.len());
         if zone.kind == "char" {
             // Letters say nothing of the spaces between them. The page's text does.
-            let gap = text[*read..].find(zone.text.as_str());
-            *read += gap.map_or(0, |gap| gap + zone.text.len());
             let letter: String = zone.text.chars().filter(|c| !c.is_control()).collect();
             if letter.trim().is_empty() {
                 continue;
@@ -779,6 +780,25 @@ mod tests {
         let paragraph = lines(&paragraph, 0);
         assert_eq!(read_back(&paragraph), ["one two", "three"]);
         assert_eq!(paragraph[1].words[0].rect, [0.0, 500.0, 700.0, 600.0]);
+    }
+
+    #[test]
+    fn letters_after_other_zones_keep_their_own_spaces() {
+        for kind in ["word", "line", "paragraph"] {
+            let page = page(
+                "ab\na b\nab\na b",
+                &[
+                    (kind, 1, "ab", [0, 300, 20, 310]),
+                    ("char", 2, "a", [0, 200, 10, 210]),
+                    ("char", 2, "b", [20, 200, 30, 210]),
+                    (kind, 3, "ab", [0, 100, 20, 110]),
+                    ("char", 4, "a", [0, 0, 10, 10]),
+                    ("char", 4, "b", [20, 0, 30, 10]),
+                ],
+            );
+            let lines = lines(&page, 0);
+            assert_eq!(read_back(&lines), ["ab", "a b", "ab", "a b"], "{kind}");
+        }
     }
 
     #[test]
