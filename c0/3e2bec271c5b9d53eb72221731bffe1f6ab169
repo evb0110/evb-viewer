@@ -1,0 +1,26 @@
+tests/unit/server/latestReleaseEndpointPolicy.test.ts
+  s_dd2d4ad2f18bf9::t_86c26b501fcd77 488
+  ai_agent 499-505
+desktop/src/updates/tests.rs
+  s_dd2d4ad2f18bf9::t_c91f8688a72122 1238-1286
+desktop/src/updates.rs
+  s_dd2d4ad2f18bf9::t_c91f8688a72122 15-16,239-240,245-258,757-779
+landing/server/api/releases/latest.get.ts
+  s_dd2d4ad2f18bf9::t_86c26b501fcd77 218-219
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "c03e2bec271c5b9d53eb72221731bffe1f6ab169",
+  "prompts": {},
+  "sessions": {
+    "s_dd2d4ad2f18bf9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "066dddaf-f30f-4676-9d95-1c0749c2ce76",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
