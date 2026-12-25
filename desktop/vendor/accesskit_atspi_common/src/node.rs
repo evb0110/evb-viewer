@@ -309,7 +309,7 @@ impl NodeWrapper<'_> {
         {
             atspi_state.insert(State::Active);
         }
-        if state.is_text_input() && !state.is_read_only() {
+        if state.is_text_input() && !state.is_read_only_or_disabled() {
             atspi_state.insert(State::Editable);
         }
         // TODO: Focus and selection.
@@ -370,12 +370,12 @@ impl NodeWrapper<'_> {
             _ => {}
         }
 
+        // A read-only control can still be used, and a disabled one can be read-only.
+        if state.is_read_only_supported() && state.is_read_only() {
+            atspi_state.insert(State::ReadOnly);
+        }
         if !state.is_disabled() {
-            if state.is_read_only_supported() && state.is_read_only() {
-                atspi_state.insert(State::ReadOnly);
-            } else {
-                atspi_state.insert(State::Enabled | State::Sensitive);
-            }
+            atspi_state.insert(State::Enabled | State::Sensitive);
         }
 
         if self.is_focused() {

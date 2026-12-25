@@ -79,6 +79,37 @@ fn a_disabled_control_is_not_enabled() {
 }
 
 #[test]
+fn a_text_field_tells_read_only_and_disabled_apart() {
+    let cases = [(false, false), (true, false), (false, true), (true, true)];
+    let nodes = cases.map(|(read_only, disabled)| {
+        let mut node = Node::new(Role::TextInput);
+        node.set_label("Name");
+        if read_only {
+            node.set_read_only();
+        }
+        if disabled {
+            node.set_disabled();
+        }
+        node
+    });
+    told(nodes.into(), |index, node| {
+        let (read_only, disabled) = cases[index];
+        for (state, expected) in [
+            (State::Editable, !read_only && !disabled),
+            (State::ReadOnly, read_only),
+            (State::Enabled, !disabled),
+            (State::Sensitive, !disabled),
+        ] {
+            assert_eq!(
+                node.state().contains(state),
+                expected,
+                "{state:?} when read-only: {read_only}, disabled: {disabled}"
+            );
+        }
+    });
+}
+
+#[test]
 fn a_heading_says_its_level() {
     let nodes = [0, 2].map(|level| {
         let mut node = Node::new(Role::Heading);

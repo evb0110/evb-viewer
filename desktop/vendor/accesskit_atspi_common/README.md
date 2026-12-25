@@ -10,7 +10,8 @@ Apache 2.0 license. GPUI 0.3.0 pins AccessKit 0.24, so the later releases with t
 **Disabled controls.** Backports
 [AccessKit #788](https://github.com/AccessKit/accesskit/issues/788), released in 0.21.0. A disabled
 button, tab or menu item was reported as enabled and sensitive, because only roles that can be
-read-only were checked.
+read-only were checked. Beyond upstream, read-only and disabled are reported independently: a
+disabled text field is not editable, and a read-only one that can be used is enabled and sensitive.
 
 **Heading levels.** A node's level becomes the `level` object attribute that screen readers read.
 Upstream does not send it. Without it every heading has the same rank.
