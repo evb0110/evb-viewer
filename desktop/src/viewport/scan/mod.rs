@@ -1426,10 +1426,8 @@ impl Viewer {
                 .map(|k| strings.text(k).to_owned());
             let det_err = matches!(ended, Some(Ended::Failed(_)))
                 .then(|| strings.text("scanCleanup.detectAll.failed").to_owned());
-            let estimate = if can_run {
+            let estimate = if can_run || loading {
                 self.scan_output_estimate(cx)
-            } else if loading {
-                None
             } else {
                 Some(
                     strings
@@ -1551,19 +1549,23 @@ impl Viewer {
                     }))
                     .child(cancel_label)
             } else {
-                let run_label = strings
-                    .text(if loading {
-                        "scanCleanup.runDisabled.loadingChoices"
-                    } else {
-                        "scanCleanup.cleanUp"
-                    })
+                // The label stays while the choices load, so the bar does not move when they arrive.
+                let run_label = strings.text("scanCleanup.cleanUp").to_owned();
+                let wait_label = strings
+                    .text("scanCleanup.runDisabled.loadingChoices")
                     .to_owned();
+                let run_name = if loading {
+                    format!("{run_label}: {wait_label}")
+                } else {
+                    run_label.clone()
+                };
                 let primary_hover = theme.primary.opacity(0.90);
                 div()
                     .id("scan-run-button")
                     .debug_selector(|| "scan-cleanup".into())
                     .role(Role::Button)
-                    .aria_label(SharedString::from(run_label.clone()))
+                    .aria_label(SharedString::from(run_name))
+                    .app_tooltip_when(wait_label, "", "", ui::TOOLTIP_DELAY, move || loading)
                     .flex()
                     .items_center()
                     .justify_center()
