@@ -5,10 +5,7 @@ use crate::{
     ocr::session::Status,
     pilot_edit::{PageOp, StepTicket},
     viewport::{TabEvent, Viewer, editor::SaveAsReceipt},
-    workspace::{
-        close::{Job, JobKind},
-        document::FailedSave,
-    },
+    workspace::{close::Job, document::FailedSave},
 };
 use gpui::{Context, Window};
 
@@ -63,10 +60,7 @@ impl Viewer {
 
     /// The OCR run of this document now.
     pub(in crate::viewport) fn ocr_now(&self, cx: &gpui::App) -> Option<Job> {
-        let jobs = self.shared()?.read(cx).running_jobs();
-        jobs.into_iter()
-            .map(|(job, _)| job)
-            .find(|job| job.kind == JobKind::Ocr)
+        self.shared()?.read(cx).ocr_job()
     }
 
     /// OCR reads this document, and the question of the close under way did not name that run: it
@@ -359,6 +353,17 @@ mod tests {
         cx.run_until_parked();
         assert!(!cx.read(|cx| view.read(cx).ocr_reading(cx)));
         assert_eq!(steps(cx), (true, true), "the change is back");
+
+        // Another program changed the file, so the step is refused after it began. OCR goes on.
+        read_text(&view, cx);
+        step(false, cx);
+        assert!(asking(&view, cx));
+        std::fs::write(dir.join("sample.pdf"), b"%PDF-1.4\n% another program\n").unwrap();
+        click("dialog-button-1", cx);
+        cx.run_until_parked();
+        assert!(!asking(&view, cx));
+        assert!(untouched(&view, cx));
+        assert_eq!(steps(cx), (true, true), "nothing was undone");
         let _ = std::fs::remove_dir_all(dir);
     }
 

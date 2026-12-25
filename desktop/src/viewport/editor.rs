@@ -772,12 +772,16 @@ impl Viewer {
             Ok(task) => task,
             Err(error) => return self.step_failed(&error),
         };
-        // Only now: a refused step leaves OCR and its result alone.
-        if stops.is_some() && stops == self.ocr_now(cx) {
-            shared.update(cx, |shared, cx| shared.cancel_ocr(cx));
-        }
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            // Only now: a step that was refused or failed leaves OCR and its result alone.
+            if result.is_ok() && stops.is_some() {
+                shared.update(cx, |shared, cx| {
+                    if shared.ocr_job() == stops {
+                        shared.cancel_ocr(cx);
+                    }
+                });
+            }
             let _ = this.update(cx, |viewer, cx| {
                 if viewer.shared() != Some(&shared) {
                     return;

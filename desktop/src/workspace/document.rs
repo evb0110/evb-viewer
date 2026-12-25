@@ -285,6 +285,13 @@ impl SharedDocument {
         ocr.into_iter().chain(cleanup).collect()
     }
 
+    /// The OCR run of this document now.
+    pub fn ocr_job(&self) -> Option<Job> {
+        let jobs = self.running_jobs().into_iter();
+        jobs.map(|(job, _)| job)
+            .find(|job| job.kind == JobKind::Ocr)
+    }
+
     pub fn importing_annotations(&self) -> bool {
         self.importing.is_some()
     }
