@@ -1401,6 +1401,7 @@ export default {
     menu: {
         noRecentFiles: 'No Recent Files',
         clearRecentFiles: 'Clear Recent Files',
+        removeUnavailableRecentFiles: 'Remove Unavailable Files',
         file: 'File',
         openFile: 'Open File...',
         openRecent: 'Open Recent',
@@ -1917,6 +1918,10 @@ export default {
         recentFiles: 'Recent Files',
         clearRecentFiles: 'Clear Recent Files',
         removeFromRecent: 'Remove from Recent',
+        removeUnavailable: 'Remove unavailable',
+        removeUnavailableHint:
+            'Removes files that no longer exist from this list. Files that cannot be checked right now, such as those on a disconnected drive, stay.',
+        unavailableRemoved: 'Unavailable files were removed from Recent Files',
         searchRecentFiles: 'Search recent files',
         noRecentFiles: 'No recent files yet',
         noRecentFilesHint: 'Open a file, or drop one here.',
@@ -2371,6 +2376,7 @@ export default {
             clear: 'Failed to clear recent files',
             notFoundTitle: 'Recent file is no longer available',
             notFoundDescription: '"{name}" could not be found and was removed from recent files',
+            restore: 'Failed to restore recent files',
         },
         file: {
             renderFailedDescription: 'The page could not be drawn. Try again.',

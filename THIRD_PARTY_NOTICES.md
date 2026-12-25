@@ -44,7 +44,7 @@ Packaged desktop builds ship the full notice index and upstream license texts un
 ## Desktop Assistant and Chat UI
 
 - **T3 Code provider handling, model manifest, and chat UI** ([pingdotgg/t3code](https://github.com/pingdotgg/t3code), revision `1feecb371338c3fc3bbb3f0d859d837f5b0ed020`; MIT, Copyright (c) 2026 T3 Tools Inc.):
-  - `electron/features/agent/t3ModelManifest.json` is copied unchanged from upstream `apps/server/src/provider/model-manifest.json` and is also embedded in the native desktop assistant (`desktop/src/assistant/models.rs`).
+  - `packages/contracts/t3ModelManifest.json` is copied unchanged from upstream `apps/server/src/provider/model-manifest.json` and is also embedded in the native desktop assistant (`desktop/src/assistant/models.rs`).
   - Provider instance discovery, shell environment setup, Codex/Claude/Pi runtime handling, MCP extension injection (`scripts/evb-pi-mcp-extension.mjs` and `desktop/src/assistant/mcp/contract.json`), native provider ordering (`desktop/src/assistant/providers/`), settings status, and chat UI components (rewritten in Vue under `app/modules/agent-panel/` and `app/modules/workspace-shell/agent/`) adapt logic from T3 Code while keeping EVB Viewer's own document tools, transport, lifecycle, and settings.
   - License texts: `resources/third-party-notices/licenses/T3-Code-MIT.txt` and `public/licenses/THIRD-PARTY-NOTICES.txt`.
 

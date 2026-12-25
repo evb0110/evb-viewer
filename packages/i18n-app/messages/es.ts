@@ -1412,6 +1412,7 @@ export default {
     menu: {
         noRecentFiles: 'No hay archivos recientes',
         clearRecentFiles: 'Borrar archivos recientes',
+        removeUnavailableRecentFiles: 'Quitar archivos no disponibles',
         file: 'Archivo',
         openFile: 'Abrir archivo...',
         openRecent: 'Abrir reciente',
@@ -1934,6 +1935,10 @@ export default {
         recentFiles: 'Archivos recientes',
         clearRecentFiles: 'Borrar archivos recientes',
         removeFromRecent: 'Quitar de recientes',
+        removeUnavailable: 'Quitar no disponibles',
+        removeUnavailableHint:
+            'Quita de esta lista los archivos que ya no existen. Los que no se pueden comprobar ahora, como los de una unidad desconectada, se conservan.',
+        unavailableRemoved: 'Los archivos no disponibles se quitaron de los archivos recientes',
         searchRecentFiles: 'Buscar archivos recientes',
         noRecentFiles: 'Aún no hay archivos recientes',
         noRecentFilesHint: 'Abre un archivo o suelta uno aquí.',
@@ -2395,6 +2400,7 @@ export default {
             clear: 'No se pudieron borrar los archivos recientes',
             notFoundTitle: 'El archivo reciente ya no está disponible',
             notFoundDescription: '«{name}» no se encontró y se eliminó de los archivos recientes',
+            restore: 'No se pudieron restaurar los archivos recientes',
         },
         file: {
             renderFailedDescription: 'No se pudo mostrar la página. Vuelve a intentarlo.',

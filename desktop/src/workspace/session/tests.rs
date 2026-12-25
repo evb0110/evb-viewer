@@ -8434,7 +8434,7 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
     }
 
     // The Fit group queries the window-wide reader content box even in a split.
-    for (width, fits_inline) in [(1280., false), (1282., true)] {
+    for (width, fits_inline) in [(1316., false), (1318., true)] {
         view.simulate_resize(gpui::size(gpui::px(width), gpui::px(640.)));
         view.run_until_parked();
         view.update(|window, cx| window.draw(cx).clear(cx));

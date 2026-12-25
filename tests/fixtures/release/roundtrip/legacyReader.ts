@@ -34,20 +34,14 @@ const present = files.includes('settings.json');
 const json = async (path: string): Promise<unknown> => JSON.parse(await readFile(path, 'utf8'));
 // Inspection decodes the files without loading any mutating startup helpers.
 const legacy =
-    mode === 'recover'
-        ? {
-              store: await import('@electron/file-access/documentStore'),
-              settings: await import('@electron/settings'),
-              recent: await import('@electron/recentFiles'),
-          }
-        : null;
+    mode === 'recover' ? await import('../../../../desktop/scripts/old-reader/generated/app.mjs') : null;
 const settings = v.parse(
     settingsSchema,
     legacy ? await legacy.settings.loadSettings() : present ? await json(join(sandbox.userData, 'settings.json')) : {},
 );
 const recovery = legacy?.settings.consumeSettingsRecoveryNotice()?.reason ?? null;
 const recent = legacy
-    ? await legacy.recent.readRecentFilesData()
+    ? await legacy.recentFiles.readRecentFilesData()
     : files.includes('recentFiles.json')
       ? v.parse(recentSchema, await json(join(sandbox.userData, 'recentFiles.json')))
       : { files: [] };

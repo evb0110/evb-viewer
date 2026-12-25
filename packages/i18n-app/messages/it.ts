@@ -1414,6 +1414,7 @@ export default {
     menu: {
         noRecentFiles: 'Nessun file recente',
         clearRecentFiles: 'Cancella file recenti',
+        removeUnavailableRecentFiles: 'Rimuovi file non disponibili',
         file: 'File',
         openFile: 'Apri file...',
         openRecent: 'Apri recenti',
@@ -1943,6 +1944,10 @@ export default {
         recentFiles: 'File recenti',
         clearRecentFiles: 'Cancella file recenti',
         removeFromRecent: 'Rimuovi dai recenti',
+        removeUnavailable: 'Rimuovi non disponibili',
+        removeUnavailableHint:
+            'Rimuove da questo elenco i file che non esistono più. Quelli che non si possono verificare ora, ad esempio su un’unità scollegata, restano.',
+        unavailableRemoved: 'I file non disponibili sono stati rimossi dai file recenti',
         searchRecentFiles: 'Cerca file recenti',
         noRecentFiles: 'Nessun file recente',
         noRecentFilesHint: 'Apri un file o trascinane uno qui.',
@@ -2402,6 +2407,7 @@ export default {
             clear: 'Impossibile cancellare i file recenti',
             notFoundTitle: 'Il file recente non è più disponibile',
             notFoundDescription: '«{name}» non è stato trovato ed è stato rimosso dai file recenti',
+            restore: 'Impossibile ripristinare i file recenti',
         },
         file: {
             renderFailedDescription: 'Non è stato possibile visualizzare la pagina. Riprova.',

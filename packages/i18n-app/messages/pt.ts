@@ -1419,6 +1419,7 @@ export default {
     menu: {
         noRecentFiles: 'Sem Ficheiros Recentes',
         clearRecentFiles: 'Limpar Ficheiros Recentes',
+        removeUnavailableRecentFiles: 'Remover Ficheiros Indisponíveis',
         file: 'Ficheiro',
         openFile: 'Abrir Ficheiro...',
         openRecent: 'Abrir Recente',
@@ -1945,6 +1946,10 @@ export default {
         recentFiles: 'Ficheiros Recentes',
         clearRecentFiles: 'Limpar Ficheiros Recentes',
         removeFromRecent: 'Remover dos Recentes',
+        removeUnavailable: 'Remover indisponíveis',
+        removeUnavailableHint:
+            'Remove desta lista os ficheiros que já não existem. Os que não podem ser verificados agora, como os de uma unidade desligada, permanecem.',
+        unavailableRemoved: 'Os ficheiros indisponíveis foram removidos dos ficheiros recentes',
         searchRecentFiles: 'Pesquisar ficheiros recentes',
         noRecentFiles: 'Ainda não há ficheiros recentes',
         noRecentFilesHint: 'Abra um ficheiro ou largue um aqui.',
@@ -2413,6 +2418,7 @@ export default {
             clear: 'Falha ao limpar ficheiros recentes',
             notFoundTitle: 'O ficheiro recente já não está disponível',
             notFoundDescription: '«{name}» não foi encontrado e foi removido dos ficheiros recentes',
+            restore: 'Falha ao restaurar os ficheiros recentes',
         },
         file: {
             renderFailedDescription: 'Não foi possível apresentar a página. Tente novamente.',

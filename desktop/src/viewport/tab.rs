@@ -4115,6 +4115,7 @@ pub(super) mod tests {
                     [
                         "delete-pages",
                         "extract-pages",
+                        "export-images",
                         "rotate-pages-cw",
                         "rotate-pages-ccw",
                         "insert-pages-before",

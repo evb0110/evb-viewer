@@ -1417,6 +1417,7 @@ export default {
     menu: {
         noRecentFiles: 'Geen recente bestanden',
         clearRecentFiles: 'Recente bestanden wissen',
+        removeUnavailableRecentFiles: 'Niet-beschikbare bestanden verwijderen',
         file: 'Bestand',
         openFile: 'Bestand openen...',
         openRecent: 'Recent geopend',
@@ -1944,6 +1945,10 @@ export default {
         recentFiles: 'Recente bestanden',
         clearRecentFiles: 'Recente bestanden wissen',
         removeFromRecent: 'Uit recente bestanden verwijderen',
+        removeUnavailable: 'Niet-beschikbare verwijderen',
+        removeUnavailableHint:
+            'Verwijdert bestanden die niet meer bestaan uit deze lijst. Bestanden die nu niet kunnen worden gecontroleerd, bijvoorbeeld op een losgekoppeld station, blijven staan.',
+        unavailableRemoved: 'Niet-beschikbare bestanden zijn uit recente bestanden verwijderd',
         searchRecentFiles: 'Recente bestanden zoeken',
         noRecentFiles: 'Nog geen recente bestanden',
         noRecentFilesHint: 'Open een bestand of sleep er een hierheen.',
@@ -2406,6 +2411,7 @@ export default {
             clear: 'Kan recente bestanden niet wissen',
             notFoundTitle: 'Recent bestand is niet meer beschikbaar',
             notFoundDescription: '"{name}" is niet gevonden en is verwijderd uit recente bestanden',
+            restore: 'Kan recente bestanden niet herstellen',
         },
         file: {
             renderFailedDescription: 'De pagina kon niet worden weergegeven. Probeer het opnieuw.',
