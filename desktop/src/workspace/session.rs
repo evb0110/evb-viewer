@@ -720,11 +720,19 @@ pub(super) fn scan_writes(
     (!writes.is_empty()).then(|| future::join_all(writes).map(drop))
 }
 
-/// Makes the session durable for a shutdown (W42, PR-S03, W26): every document's drafts and
+/// Makes the session durable for a shutdown (W42, PR-S03, W26): typed values, every document's drafts and
 /// pending scan preferences, pending settings writes, then each window's checkpoint naming their
 /// directories. True once all of it is on disk. A document's own Scan Cleanup choices, which need
 /// its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
+    // No close asked the fields. A native resize may precede its bounds notification, and the settings
+    // are drained below.
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.keep_typed_values(window, cx);
+            workspace.record_placement(window, cx);
+        });
+    }
     let drafts = documents(cx)
         .map(|document| document.update(cx, |document, cx| document.flush_drafts(cx)))
         .collect::<Vec<_>>();
@@ -735,12 +743,6 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
         let bound = cx.background_executor().timer(SCAN_WRITES_WAIT);
         future::select(Box::pin(writes), Box::pin(bound))
     });
-    // A native resize may precede its bounds notification. Sample before draining settings.
-    for handle in workspaces(cx) {
-        let _ = handle.update(cx, |workspace, window, cx| {
-            workspace.record_placement(window, cx)
-        });
-    }
     let settings = crate::shell::settings::Settings::drain(cx);
     cx.spawn(async move |cx| {
         let mut written = true;

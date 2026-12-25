@@ -377,6 +377,52 @@ fn an_emptied_label_keeps_its_style_through_two_crashes(cx: &mut TestAppContext)
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The system ends the app while the reader types a bookmark title. No close asks the field.
+#[gpui::test]
+fn a_bookmark_title_being_typed_is_kept_when_the_system_ends_the_app(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("typed-title");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", None, cx);
+        let shared = seed.tab.shared.clone().unwrap();
+        shared.update(cx, |shared, _| {
+            let bookmark = serde_json::json!({"title": "Old title", "pageIndex": 0, "items": []});
+            let metadata = crate::history::metadata::Metadata {
+                bookmarks: Some(vec![bookmark]),
+                ..Default::default()
+            };
+            shared.edits.as_mut().unwrap().import_metadata(metadata);
+        });
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    handle
+        .update(cx, |_, window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.type_bookmark_title("Half a new ti", window, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| viewer.read(cx).is_typing_bookmark_title()));
+    cx.update(|cx| preserve(cx).detach());
+    disk.settle(cx);
+    end(cx);
+    let documents = root.join("store").join("documents");
+    let kept = std::fs::read_dir(documents).unwrap().any(|document| {
+        std::fs::read_dir(document.unwrap().path())
+            .unwrap()
+            .any(|file| {
+                let bytes = std::fs::read(file.unwrap().path()).unwrap();
+                String::from_utf8_lossy(&bytes).contains("Half a new ti")
+            })
+    });
+    assert!(kept);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// #3235: the windows of a system shutdown stay usable while jobs stop. A tab chosen after the session
 /// was made durable is still the one in front at the next start.
 #[gpui::test]

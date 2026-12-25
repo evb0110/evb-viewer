@@ -493,10 +493,33 @@ fn wait_preservation_settled(bound: Duration) -> Preservation {
     }
 }
 
-fn process_exit(exit: Exit, finish_quit: Option<bool>) {
+/// What an orderly end leaves on the disk: the last log lines, and that drawing was not at fault.
+fn write_traces() {
     crate::app_log::flush();
     #[cfg(windows)]
     super::graphics::settled();
+}
+
+/// How long an orderly end waits for its traces. No clock runs any more, and the disk may not answer.
+const TRACES_WAIT: Duration = Duration::from_secs(1);
+
+/// Writes the traces of an orderly end. A forced one touches no disk: it may be what does not answer.
+fn leave_traces(exit: &Exit, bound: Duration, write: impl FnOnce() + Send + 'static) {
+    if matches!(exit, Exit::Forced { .. }) {
+        return;
+    }
+    let (done, written) = std_mpsc::channel();
+    let _ = thread::Builder::new()
+        .name("evb-shutdown-traces".into())
+        .spawn(move || {
+            write();
+            let _ = done.send(());
+        });
+    let _ = written.recv_timeout(bound);
+}
+
+fn process_exit(exit: Exit, finish_quit: Option<bool>) {
+    leave_traces(&exit, TRACES_WAIT, write_traces);
     match exit {
         Exit::Finished { code } => {
             // GPUI's quit gives its handlers 200 ms; the margin bounds a stalled one.
@@ -1053,6 +1076,34 @@ mod tests {
         assert_eq!(exit, Exit::Finished { code: 0 });
         assert_eq!(finish_quit, None);
         responder.join().unwrap();
+    }
+
+    /// The profile's disk does not answer. A forced end never asks it, and an orderly one waits only so long.
+    #[test]
+    fn an_end_is_not_held_up_by_a_disk_that_does_not_answer() {
+        let (asked, asks) = std_mpsc::channel();
+        let (release, stuck) = std_mpsc::channel::<()>();
+        let stuck = Arc::new(std::sync::Mutex::new(stuck));
+        let disk = || {
+            let (asked, stuck) = (asked.clone(), stuck.clone());
+            move || {
+                asked.send(()).unwrap();
+                let _ = stuck.lock().unwrap().recv();
+            }
+        };
+        let forced = Exit::Forced {
+            clock: crate::jobs::shutdown::Clock::System,
+            code: 0,
+        };
+        leave_traces(&forced, Duration::from_secs(60), disk());
+        assert!(asks.try_recv().is_err());
+        leave_traces(
+            &Exit::Finished { code: 0 },
+            Duration::from_millis(50),
+            disk(),
+        );
+        assert!(asks.recv_timeout(Duration::from_secs(5)).is_ok());
+        drop(release);
     }
 
     #[test]
