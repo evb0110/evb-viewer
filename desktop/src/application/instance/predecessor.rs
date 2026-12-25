@@ -9,16 +9,29 @@ pub(super) type Claim = std::fs::File;
 #[cfg(windows)]
 pub(super) fn claim(profile: &Path, _: &Path) -> io::Result<Claim> {
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_READ};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
 
-    // The predecessor opens lockfile for writing without write sharing.
-    // CREATE_NEW also refuses an unexpected, unlocked file or reparse point.
+    let path = profile.join("lockfile");
+    // Only a plain file is a leftover claim. A link to one is not a file here.
+    match std::fs::symlink_metadata(&path) {
+        Ok(found) if !found.is_file() => {
+            return Err(io::Error::other("the profile lock is not a plain file"));
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    // The open handle is the claim, for Chromium too: it writes without write
+    // sharing, so one opener wins. After a power cut the file stays without
+    // a handle, and the next start takes it over.
     std::fs::OpenOptions::new()
-        .create_new(true)
+        .create(true)
+        .truncate(false)
         .write(true)
         .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-        .open(profile.join("lockfile"))
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
 }
 
 #[cfg(unix)]
@@ -47,9 +60,42 @@ fn chromium_lockfile_excludes_both_writers_and_disappears_on_close() {
     assert!(chromium().is_err());
     drop(native);
     assert!(!path.exists());
-    fs::write(&path, b"unexpected").unwrap();
+    fs::remove_dir_all(profile).unwrap();
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_lockfile_left_by_a_power_cut_is_taken_over_by_exactly_one_start() {
+    use std::{fs, sync::Barrier, thread};
+    let profile = crate::store::testing::scratch("installed-leftover");
+    let path = profile.join("lockfile");
+    for _ in 0..20 {
+        fs::write(&path, b"").unwrap();
+        let together = Barrier::new(2);
+        let start = || {
+            together.wait();
+            claim(&profile, &profile)
+        };
+        let owners = thread::scope(|scope| {
+            let other = scope.spawn(start);
+            [start(), other.join().unwrap()]
+        });
+        assert_eq!(owners.iter().filter(|owner| owner.is_ok()).count(), 1);
+        drop(owners);
+        assert!(!path.exists());
+    }
+    fs::create_dir(&path).unwrap();
     assert!(claim(&profile, &profile).is_err());
-    assert_eq!(fs::read(path).unwrap(), b"unexpected");
+    assert!(path.is_dir());
+    fs::remove_dir(&path).unwrap();
+    let other = profile.join("other-data");
+    fs::write(&other, b"preserve").unwrap();
+    // Making a link needs a right that some accounts do not have.
+    if std::os::windows::fs::symlink_file(&other, &path).is_ok() {
+        assert!(claim(&profile, &profile).is_err());
+        assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
+        assert_eq!(fs::read(&other).unwrap(), b"preserve");
+    }
     fs::remove_dir_all(profile).unwrap();
 }
 
@@ -94,18 +140,18 @@ mod posix {
         }
     }
 
-    fn hostname() -> io::Result<String> {
+    /// Every start needs a name for its lock, also on a computer without one.
+    fn hostname() -> String {
         let mut name = [0u8; 256];
         // SAFETY: gethostname writes at most the supplied buffer length.
-        if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let read = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } == 0;
         std::ffi::CStr::from_bytes_until_nul(&name)
             .ok()
-            .and_then(|name| name.to_str().ok())
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| io::Error::other("invalid host name"))
+            .filter(|name| read && !name.is_empty())
+            .map_or_else(
+                || "localhost".into(),
+                |name| name.to_string_lossy().into_owned(),
+            )
     }
 
     fn link_if_present(path: &Path) -> io::Result<Option<PathBuf>> {
@@ -123,6 +169,105 @@ mod posix {
         )
     }
 
+    /// Electron 0.1.637 runs as `evb-viewer` on Linux and `EVB Viewer` on macOS.
+    /// A package update can rename or delete the program while it runs.
+    fn is_viewer_name(name: &OsStr) -> bool {
+        let name = name.to_string_lossy().to_lowercase().replace(' ', "-");
+        let name = name.strip_suffix("-(deleted)").unwrap_or(&name);
+        name == "evb-viewer" || name.starts_with("evb-viewer.")
+    }
+
+    fn exists(pid: libc::pid_t) -> bool {
+        // SAFETY: signal zero checks existence without signalling the process.
+        unsafe { libc::kill(pid, 0) == 0 }
+        || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+
+    /// After a restart the number in an old lock usually belongs to another
+    /// program. A process which hides its name may still be the owner.
+    #[cfg(not(target_os = "macos"))]
+    fn is_live_viewer(pid: libc::pid_t) -> bool {
+        if !exists(pid) {
+            return false;
+        }
+        let process = PathBuf::from(format!("/proc/{pid}"));
+        match (
+            fs::read_link(process.join("exe")),
+            fs::read(process.join("comm")),
+        ) {
+            (Ok(program), _) => program.file_name().is_some_and(is_viewer_name),
+            // It has ended and only waits for its parent to notice.
+            (Err(error), Ok(_)) if error.kind() == io::ErrorKind::NotFound => false,
+            (Err(_), Ok(name)) => is_viewer_name(OsStr::from_bytes(name.trim_ascii_end())),
+            (Err(_), Err(_)) => exists(pid),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn is_live_viewer(pid: libc::pid_t) -> bool {
+        if !exists(pid) {
+            return false;
+        }
+        let mut program = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: proc_pidpath writes at most the supplied buffer length.
+        let length =
+            unsafe { libc::proc_pidpath(pid, program.as_mut_ptr().cast(), program.len() as u32) };
+        match usize::try_from(length) {
+            Ok(length) if length > 0 => Path::new(OsStr::from_bytes(&program[..length]))
+                .file_name()
+                .is_some_and(is_viewer_name),
+            _ => io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH),
+        }
+    }
+
+    /// Another computer can own a profile only where it can reach it.
+    fn may_be_shared(profile: &Path) -> bool {
+        let Ok(path) = std::ffi::CString::new(profile.as_os_str().as_bytes()) else {
+            return true;
+        };
+        let mut volume = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+        // SAFETY: a NUL-terminated path and a buffer of the type statfs fills.
+        if unsafe { libc::statfs(path.as_ptr(), volume.as_mut_ptr()) } != 0 {
+            return true;
+        }
+        // SAFETY: statfs succeeded and zeroed memory is valid for its fields.
+        let volume = unsafe { volume.assume_init() };
+        #[cfg(target_os = "macos")]
+        let shared = volume.f_flags & libc::MNT_LOCAL as u32 == 0;
+        // NFS, SMB, CIFS, SMB2, FUSE (sshfs), AFS, Ceph, 9P, Coda.
+        #[cfg(not(target_os = "macos"))]
+        let shared = [
+            0x6969,
+            0x517b,
+            0xff53_4d42,
+            0xfe53_4d42,
+            0x6573_5546,
+            0x5346_414f,
+            0x00c3_6400,
+            0x0102_1997,
+            0x7375_7245,
+        ]
+        .contains(&(volume.f_type as u32));
+        shared
+    }
+
+    /// Chromium's rule: a lock counts while its socket answers or its process
+    /// is the app. Unlike Chromium, never stop or wait out a silent owner.
+    fn is_owned(profile: &Path, host: &str, lock: Option<&Path>, socket: Option<&Path>) -> bool {
+        if socket.is_some_and(|socket| UnixStream::connect(profile.join(socket)).is_ok()) {
+            return true;
+        }
+        let Some((name, pid)) = lock.and_then(Path::to_str).and_then(|s| s.rsplit_once('-')) else {
+            return false;
+        };
+        let Some(pid) = pid.parse::<libc::pid_t>().ok().filter(|pid| *pid > 0) else {
+            return false;
+        };
+        // A Mac takes another name on another network, with the same disk.
+        (name != host && may_be_shared(profile))
+            || (pid.unsigned_abs() != std::process::id() && is_live_viewer(pid))
+    }
+
     fn retire_dead_owner(profile: &Path, host: &str) -> io::Result<()> {
         let lock = profile.join(LOCK);
         let socket = profile.join(SOCKET);
@@ -130,37 +275,8 @@ mod posix {
         let old = link_if_present(&lock)?;
         let endpoint = link_if_present(&socket)?;
         let token = link_if_present(&cookie)?;
-        if let Some(target) = &old {
-            let pid = target
-                .to_str()
-                .and_then(|s| s.rsplit_once('-'))
-                .filter(|(name, _)| *name == host)
-                .and_then(|(_, pid)| pid.parse::<libc::pid_t>().ok())
-                .filter(|pid| *pid > 0)
-                .ok_or_else(busy)?;
-            // SAFETY: signal zero checks existence without signalling the process.
-            if unsafe { libc::kill(pid, 0) } == 0
-                || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-            {
-                return Err(busy());
-            }
-        } else if endpoint.is_some() || token.is_some() {
-            // A native process can die between publishing its cookie and
-            // taking the lock. The native file lock excludes a live sibling.
-            let Some(id) = token
-                .as_deref()
-                .and_then(Path::to_str)
-                .and_then(|s| s.strip_prefix("evb-native-"))
-                .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            else {
-                return Err(busy());
-            };
-            if endpoint
-                .as_ref()
-                .is_some_and(|p| *p != super::super::activation_path(id))
-            {
-                return Err(busy());
-            }
+        if is_owned(profile, host, old.as_deref(), endpoint.as_deref()) {
+            return Err(busy());
         }
         // Remove only the stale profile links. Never follow them or delete
         // anything in the previous process's temporary directory.
@@ -177,7 +293,7 @@ mod posix {
 
     pub(in super::super) fn claim(profile: &Path, endpoint: &Path) -> io::Result<Claim> {
         let directory = endpoint.parent().ok_or_else(busy)?;
-        let host = hostname()?;
+        let host = hostname();
         let id = directory
             .file_name()
             .and_then(OsStr::to_str)
@@ -256,6 +372,7 @@ mod posix {
         use std::{
             net::Shutdown,
             os::unix::{fs::DirBuilderExt, net::UnixListener},
+            thread,
         };
 
         struct Fixture {
@@ -326,23 +443,111 @@ mod posix {
             assert_eq!(fs::read_dir(&f.profile).unwrap().count(), 0);
         }
 
+        /// Waits as a process with the installed app's name.
         #[test]
-        fn a_live_foreign_or_unknown_claim_is_never_replaced() {
+        #[ignore = "started by the test of a live owner"]
+        fn waiting_viewer() {
+            let _ = io::stdin().read(&mut [0]);
+        }
+
+        #[test]
+        fn a_live_owner_is_never_replaced_whatever_its_lock_or_socket_says() {
             let f = Fixture::new();
             let lock = f.profile.join(LOCK);
-            for target in [
-                format!("{}-{}", hostname().unwrap(), std::process::id()),
-                "remote-host-373".into(),
-                "unparseable".into(),
-            ] {
-                symlink(&target, &lock).unwrap();
-                assert!(claim(&f.profile, &f.endpoint).is_err());
-                assert_eq!(fs::read_link(&lock).unwrap(), PathBuf::from(target));
-                fs::remove_file(&lock).unwrap();
-            }
+            let program = f.profile.join("evb-viewer");
+            fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+            let mut viewer = std::process::Command::new(&program)
+                .args(["--ignored", "--exact"])
+                .arg("application::instance::predecessor::posix::tests::waiting_viewer")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let owners = [hostname(), "name-on-another-network".into()]
+                .map(|host| PathBuf::from(format!("{host}-{}", viewer.id())));
+            let refused = owners.iter().all(|owner| {
+                symlink(owner, &lock).unwrap();
+                let refused = claim(&f.profile, &f.endpoint).is_err();
+                let kept = fs::read_link(&lock).ok().as_ref() == Some(owner);
+                let _ = fs::remove_file(&lock);
+                refused && kept
+            });
+            viewer.kill().unwrap();
+            // Ended, but not yet collected by its parent.
+            thread::sleep(std::time::Duration::from_millis(200));
+            symlink(&owners[0], &lock).unwrap();
+            let replaced = claim(&f.profile, &f.endpoint).map(drop);
+            viewer.wait().unwrap();
+            assert!(refused, "a running viewer lost its profile");
+            replaced.unwrap();
+
+            // A socket which answers belongs to a running app, whatever else is there.
+            let other = Fixture::new();
+            symlink(&other.endpoint, f.profile.join(SOCKET)).unwrap();
+            assert!(claim(&f.profile, &f.endpoint).is_err());
+            symlink("unparseable", &lock).unwrap();
+            assert!(claim(&f.profile, &f.endpoint).is_err());
+            assert_eq!(fs::read_link(&lock).unwrap(), Path::new("unparseable"));
+            fs::remove_file(&lock).unwrap();
+            fs::remove_file(f.profile.join(SOCKET)).unwrap();
             fs::write(&lock, b"not a link").unwrap();
             assert!(claim(&f.profile, &f.endpoint).is_err());
             assert_eq!(fs::read(lock).unwrap(), b"not a link");
+        }
+
+        #[test]
+        fn a_claim_left_by_a_crash_or_power_cut_never_stops_a_start() {
+            let f = Fixture::new();
+            let mut unrelated = std::process::Command::new("/bin/sleep")
+                .arg("60")
+                .spawn()
+                .unwrap();
+            let gone = "/tmp/.org.chromium.Chromium.absent/SingletonSocket";
+            let starts: Vec<_> = [
+                // The number now belongs to another program, or to this start.
+                Some(format!("{}-{}", hostname(), unrelated.id())),
+                Some(format!("{}-{}", hostname(), std::process::id())),
+                // PID 1 belongs to another user.
+                Some(format!("{}-1", hostname())),
+                Some(format!("name-on-another-network-{}", unrelated.id())),
+                Some("name-on-another-network-1".into()),
+                Some("unparseable".into()),
+                None,
+            ]
+            .into_iter()
+            .map(|lock| {
+                symlink(gone, f.profile.join(SOCKET)).unwrap();
+                symlink("1234567890", f.profile.join(COOKIE)).unwrap();
+                if let Some(lock) = &lock {
+                    symlink(lock, f.profile.join(LOCK)).unwrap();
+                }
+                let start = claim(&f.profile, &f.endpoint).map(drop);
+                for name in [LOCK, SOCKET, COOKIE] {
+                    let _ = fs::remove_file(f.profile.join(name));
+                }
+                (lock, start)
+            })
+            .collect();
+            unrelated.kill().unwrap();
+            unrelated.wait().unwrap();
+            for (lock, start) in starts {
+                assert!(start.is_ok(), "{lock:?}: {start:?}");
+            }
+        }
+
+        #[test]
+        fn the_installed_app_is_known_by_name_also_while_it_is_replaced() {
+            for name in [
+                "evb-viewer",
+                "EVB Viewer",
+                "evb-viewer (deleted)",
+                "evb-viewer.dpkg-tmp (deleted)",
+            ] {
+                assert!(is_viewer_name(OsStr::new(name)), "{name}");
+            }
+            for name in ["evb-viewer-next", "electron", "systemd", ""] {
+                assert!(!is_viewer_name(OsStr::new(name)), "{name}");
+            }
         }
 
         #[test]
@@ -353,11 +558,7 @@ mod posix {
             let mut exited = std::process::Command::new("/usr/bin/true").spawn().unwrap();
             let pid = exited.id();
             assert!(exited.wait().unwrap().success());
-            symlink(
-                format!("{}-{pid}", hostname().unwrap()),
-                f.profile.join(LOCK),
-            )
-            .unwrap();
+            symlink(format!("{}-{pid}", hostname()), f.profile.join(LOCK)).unwrap();
             symlink(&old, f.profile.join(SOCKET)).unwrap();
             symlink("123", f.profile.join(COOKIE)).unwrap();
             let owner = claim(&f.profile, &f.endpoint).unwrap();
@@ -369,7 +570,8 @@ mod posix {
                 fs::read_link(f.profile.join(COOKIE)).unwrap(),
                 Path::new("successor")
             );
-            assert!(claim(&f.profile, &f.endpoint).is_err());
+            // A cookie alone belongs to nobody.
+            assert!(claim(&f.profile, &f.endpoint).is_ok());
         }
 
         #[test]
