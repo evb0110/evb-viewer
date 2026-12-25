@@ -1,0 +1,41 @@
+scripts/release/roundtrip/README.md
+  s_b23b612bb230f1::t_5a4d9e37b0c0dd 18
+desktop/tests/roundtrip/writer.rs
+  s_b23b612bb230f1::t_5a4d9e37b0c0dd 213-215
+scripts/release/roundtrip/contract.ts
+  s_b23b612bb230f1::t_5a4d9e37b0c0dd 53-54
+scripts/release/roundtrip/work.ts
+  s_b23b612bb230f1::t_5a4d9e37b0c0dd 18,43-47,269
+desktop/scripts/old-reader/generated/app.d.mts
+  s_b23b612bb230f1::t_5a4d9e37b0c0dd 3,48,120
+scripts/release/roundtrip/verdict.ts
+  s_b23b612bb230f1::t_5a4d9e37b0c0dd 62
+tests/fixtures/release/roundtrip/legacyWriter.ts
+  s_b23b612bb230f1::t_5a4d9e37b0c0dd 7-9,136-137,140-166
+desktop/tests/roundtrip/work.rs
+  s_b23b612bb230f1::t_5a4d9e37b0c0dd 12-16,65,208-256,263,266-291,329,332,335-336
+tests/fixtures/release/roundtrip/legacyReader.ts
+  ai_agent 5,32-35,97-108,180
+tests/unit/scripts/releaseRoundtrip.test.ts
+  s_b23b612bb230f1::t_5a4d9e37b0c0dd 122-128,130
+scripts/release/roundtrip/scenarios.ts
+  s_b23b612bb230f1::t_5a4d9e37b0c0dd 49,101
+desktop/tests/roundtrip/reader.rs
+  ai_agent 23-24,95,133,136,139-145,170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "17cbf622346a9d4d6d3bf72d44b64af24980e20f",
+  "prompts": {},
+  "sessions": {
+    "s_b23b612bb230f1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "91608946-1568-48ca-9b1a-fcd50d53900e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
