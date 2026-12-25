@@ -753,6 +753,7 @@ fn discard_after_a_failed_save_never_loses_the_original() {
         (
             &[
                 "s4-exchange",
+                "move-write-through",
                 "move-hard-link",
                 "move-exclusive-rename",
                 "move-plain-rename",
@@ -760,7 +761,7 @@ fn discard_after_a_failed_save_never_loses_the_original() {
             false,
         ),
         (&["s4-exchanged"], false),
-        (&["s4-exchange", "move-linked"], true),
+        (&["s4-exchange", "move-write-through", "move-linked"], true),
         (&["s4-replaced"], true),
     ] {
         if cfg!(windows) && points == ["s4-exchanged"] {
@@ -821,7 +822,14 @@ fn a_file_created_during_a_failed_save_is_never_replaced() {
                 "restore" => {
                     refuse("s4-exchange");
                     refuse("s4-displaced");
-                    testing::on("move-hard-link", create);
+                    testing::on(
+                        if cfg!(windows) {
+                            "move-write-through"
+                        } else {
+                            "move-hard-link"
+                        },
+                        create,
+                    );
                 }
                 _ => testing::on("s4-exchanged", move || {
                     create()?;
@@ -3414,7 +3422,7 @@ fn undo_after_an_interrupted_save_loses_no_version() {
     for (points, installed) in [
         (&["s4-exchange", "s4-displaced"][..], false),
         (&["s4-exchanged"], false),
-        (&["s4-exchange", "move-linked"], true),
+        (&["s4-exchange", "move-write-through", "move-linked"], true),
         (&["s4-replaced"], true),
     ] {
         if cfg!(windows) && points == ["s4-exchanged"] {

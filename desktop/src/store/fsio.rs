@@ -292,12 +292,50 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
         .collect())
 }
 
+/// Asks Windows to write the rename through to the disk (`MOVEFILE_WRITE_THROUGH`:
+/// <https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-movefileexw>). `FlushFileBuffers` speaks
+/// only of the content. Without `MOVEFILE_REPLACE_EXISTING` it refuses a name that is taken, and without
+/// `MOVEFILE_COPY_ALLOWED` it never copies.
+#[cfg(windows)]
+fn rename_through(source: &Path, target: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+
+    let from = wide(source)?;
+    let to = wide(target)?;
+    // SAFETY: both paths are NUL-terminated and outlive the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// `moveFileToMissingPath`: a hard link that refuses an existing entry, then the source's unlink, whose
 /// failure `keep_source_on_error` tolerates. Volumes refuse a hard link or an exclusive rename with many
 /// different errors, so any failure but an existing entry goes on to the next way. The last one, a plain
 /// rename, checks the target immediately before: it is what moved a replaced file aside, so a Save that got
 /// that far can finish or be undone.
+///
+/// Windows starts with a rename it is asked to write through: after a link or a plain rename, a loss of power
+/// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
+    // The inner result is final: a share can answer with an error after it moved the file.
+    #[cfg(windows)]
+    if let Ok(settled) = retry_windows(|| {
+        let renamed =
+            super::drill::point("move-write-through").and_then(|()| rename_through(source, target));
+        let Err(error) = renamed else {
+            return Ok(Ok(()));
+        };
+        match (fs::symlink_metadata(source), fs::symlink_metadata(target)) {
+            // Nothing was moved, so another way may be tried.
+            (Ok(_), Err(missing)) if missing.kind() == io::ErrorKind::NotFound => Err(error),
+            (Ok(_), Ok(_)) => Ok(Err(io::Error::new(io::ErrorKind::AlreadyExists, error))),
+            _ => Ok(Err(error)),
+        }
+    }) {
+        return settled;
+    }
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
@@ -332,19 +370,14 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
                         }
                     };
                     #[cfg(windows)]
-                    let moved = {
-                        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-
-                        let from = wide(source)?;
-                        let to = wide(target)?;
-                        // SAFETY: both paths are NUL-terminated and outlive the call.
-                        unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) != 0 }
-                    };
-                    if moved {
+                    let renamed = rename_through(source, target);
+                    #[cfg(not(windows))]
+                    let renamed = if moved {
                         Ok(())
                     } else {
                         Err(io::Error::last_os_error())
-                    }
+                    };
+                    renamed
                 });
                 match exclusive {
                     Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
