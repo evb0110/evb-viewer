@@ -174,7 +174,7 @@
                     >
                     <div class="combine-actions-buttons">
                         <AppButton
-                            v-if="phase === 'combining' && canCancel"
+                            v-if="phase === 'combining'"
                             color="neutral"
                             variant="outline"
                             icon="i-ph-x"
@@ -277,7 +277,6 @@ const {
     combineFailure,
     pendingCombinedResult,
     queueMutationLocked,
-    canCancel,
     combine: combineFiles,
     cancel: cancelCombine,
     savePendingAs,

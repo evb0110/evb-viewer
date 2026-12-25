@@ -150,21 +150,11 @@ describe('ghaOffload CLI parsing and validation', () => {
             validateLaneRequest({
                 lane: 'e2e-targeted',
                 target: 'default',
-                suite: 'electron-e2e',
+                suite: 'browser-integration',
                 filter: '',
                 runEmulator: false,
             }),
         ).toThrow(/requires --filter/u);
-
-        expect(() =>
-            validateLaneRequest({
-                lane: 'e2e-targeted',
-                target: 'default',
-                suite: 'electron-e2e',
-                filter: 'e2e-visible-window',
-                runEmulator: false,
-            }),
-        ).toThrow(/Visible-window/u);
 
         expect(() =>
             validateLaneRequest({
@@ -236,7 +226,7 @@ describe('ghaOffload paginated concurrency probing', () => {
                     ],
                 });
                 const page2 = JSON.stringify({
-                    jobs: [{ id: 4, name: 'Electron E2E', status: 'queued', labels: ['ubuntu-26.04'], runner_name: null }],
+                    jobs: [{ id: 4, name: 'Browser Integration', status: 'queued', labels: ['ubuntu-26.04'], runner_name: null }],
                 });
                 return { status: 0, stdout: `${page1}\n${page2}`, stderr: '' };
             }
@@ -778,52 +768,6 @@ describe('resolveOffloadE2EPlan', () => {
             apt_group: 'chromium-djvu-print',
             browser_mode: 'nuxt',
         });
-    });
-
-    it('resolves Electron E2E lanes and single specs with exact planner apt dependencies', () => {
-        const saveLane = resolveOffloadE2EPlan({
-            suite: 'electron-e2e',
-            filter: 'e2e-save',
-        });
-        expect(saveLane.electron_project).toBe('e2e-save');
-        expect(saveLane.electron_spec).toBe('');
-        expect(new Set([saveLane.apt_group, ...(saveLane.extra_apt_packages ? saveLane.extra_apt_packages.split(' ') : [])])).toEqual(
-            expect.objectContaining({ size: 2 }),
-        );
-        const saveTools = `${saveLane.apt_group} ${saveLane.extra_apt_packages}`;
-        expect(saveTools).toContain('ffmpeg');
-        expect(saveTools).toContain('xdotool');
-
-        expect(
-            resolveOffloadE2EPlan({
-                suite: 'electron-e2e',
-                filter: 'tests/e2e/electron/save/unsavedWorkQuit.e2e.test.ts',
-            }),
-        ).toMatchObject({
-            electron_project: 'e2e-save',
-            electron_spec: 'tests/e2e/electron/save/unsavedWorkQuit.e2e.test.ts',
-            apt_group: 'pdf-xdotool',
-            extra_apt_packages: '',
-        });
-
-        expect(
-            resolveOffloadE2EPlan({
-                suite: 'electron-e2e',
-                filter: 'tests/e2e/electron/annotations/interopVpsAcceptance.e2e.test.ts',
-            }),
-        ).toMatchObject({
-            electron_project: 'e2e-annotations',
-            electron_spec: 'tests/e2e/electron/annotations/interopVpsAcceptance.e2e.test.ts',
-            apt_group: 'pdf-imagemagick',
-            extra_apt_packages: '',
-        });
-
-        expect(() =>
-            resolveOffloadE2EPlan({
-                suite: 'electron-e2e',
-                filter: 'e2e-visible-window',
-            }),
-        ).toThrow(/Unknown headless Electron E2E lane or spec/u);
     });
 
     it('resolves scan-cleanup-native and scan-cleanup-export plans cleanly', () => {

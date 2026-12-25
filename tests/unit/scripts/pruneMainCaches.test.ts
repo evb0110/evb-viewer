@@ -92,8 +92,8 @@ describe('prune-main-caches classification', () => {
             ),
         ).toBe('rust-wasm-pr:Linux-x64');
         expect(classifyMainRustCacheFamily('vitest-modules-unit-app-v1-Linux-X64-abc-123')).toBe('rolling:vitest-modules-unit-app-v1');
-        expect(classifyMainRustCacheFamily('electron-native-v3-ubuntu-26.04-Linux-X64-db1004f6')).toBe(
-            'rolling:electron-native-v3-ubuntu-26.04-Linux-X64',
+        expect(classifyMainRustCacheFamily('native-tools-v1-ubuntu-26.04-Linux-X64-db1004f6')).toBe(
+            'rolling:native-tools-v1-ubuntu-26.04-Linux-X64',
         );
         expect(classifyMainRustCacheFamily('windows-job-launcher-Windows-X64-613d93fa')).toBe('rolling:windows-job-launcher-Windows-X64');
         expect(classifyMainRustCacheFamily('v0-rust-desktop-native-aarch64-pc-windows-msvc-Windows_NT-arm64-3daeeec9-9d45c004')).toMatch(

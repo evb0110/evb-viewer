@@ -15,9 +15,6 @@ inputs:
   skip-install-scripts:
     description: Skip install lifecycle scripts when using a packed build.
     default: 'false'
-  electron:
-    description: Install and verify the Electron binary.
-    default: 'false'
   ubuntu-package-group:
     description: Package group to cache and install on the Ubuntu 26.04 runner.
     default: ''
@@ -218,9 +215,8 @@ runs:
             const versions = new Set([...lock.matchAll(pattern)].map((match) => match[1]));
             return versions.size === 1 ? [...versions][0] : "";
           };
-          const electron = extract(/^  electron@(\d+\.\d+\.\d+):/gm);
           const playwright = extract(/^  playwright-core@(\d+\.\d+\.\d+):/gm);
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `electron=${electron}\nplaywright=${playwright}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `playwright=${playwright}\n`);
         '
 
     # Pin npm_config_store_dir on Linux/macOS outside ~/setup-pnpm and
@@ -277,28 +273,15 @@ runs:
         path: .cache/runtime-binaries
         key: runtime-binaries-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/runtimeBinaryManifest.ts') }}
 
-    - name: Restore Electron binary archives
-      if: inputs.install-dependencies == 'true' && inputs.electron == 'true'
-      id: electron-bin-cache
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ~/.cache/electron
-        key: electron-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.cached-runtime-versions.outputs.electron || hashFiles('pnpm-lock.yaml') }}
-
     - name: Install dependencies
       if: inputs.install-dependencies == 'true'
       shell: bash
       env:
-        ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ inputs.electron != 'true' && '1' || '' }}
+        # Packaging needs electron-builder, never the Electron binary.
+        ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         SKIP_INSTALL_SCRIPTS: ${{ inputs.skip-install-scripts }}
         PNPM_STORE_CACHE_HIT: ${{ steps.pnpm-store-cache.outputs.cache-hit }}
       run: |
-        if [ "$ELECTRON_SKIP_BINARY_DOWNLOAD" != '1' ]; then
-          export electron_config_cache="$HOME/.cache/electron"
-          if [ "$RUNNER_OS" = Windows ]; then
-            electron_config_cache=$(cygpath -am "$electron_config_cache")
-          fi
-        fi
         install_args=(--frozen-lockfile)
         if [ "$PNPM_STORE_CACHE_HIT" = 'true' ]; then
           install_args+=(--prefer-offline)
@@ -307,16 +290,6 @@ runs:
           install_args+=(--ignore-scripts)
         fi
         node scripts/ci-install-dependencies.mjs "${install_args[@]}"
-        if [ "$SKIP_INSTALL_SCRIPTS" = 'true' ] && [ "$ELECTRON_SKIP_BINARY_DOWNLOAD" != '1' ]; then
-          node scripts/check-electron-install.mjs
-        fi
-
-    - name: Save Electron archives on main
-      if: inputs.install-dependencies == 'true' && inputs.electron == 'true' && runner.os == 'Linux' && runner.arch == 'X64' && github.ref == 'refs/heads/main' && github.workflow != 'Release' && steps.electron-bin-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ~/.cache/electron
-        key: ${{ steps.electron-bin-cache.outputs.cache-primary-key }}
 
     - name: Prepare Nuxt types and workspace config
       if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && (inputs.prepare-nuxt == 'true' || inputs.prepare-landing-nuxt == 'true')
@@ -498,7 +471,7 @@ runs:
     # build that the strict build rebuilt without the WASM target.
     # Swatinem/rust-cache exports CARGO_INCREMENTAL=0 on cache misses;
     # getCargoFingerprintEnvironment() treats that release default as unset so
-    # hits, misses, and downstream jobs unpacking electron-e2e-build.tar share
+    # hits, misses, and downstream jobs unpacking app-build.tar share
     # one build ID.
     - name: Identify browser WASM sources
       if: inputs.wasm == 'true'

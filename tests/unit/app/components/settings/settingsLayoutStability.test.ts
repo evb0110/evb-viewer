@@ -4,25 +4,13 @@ import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp, defineComponent, h, nextTick, type Component } from 'vue';
-import type { IAssistantInstanceConfig } from '@contracts/assistant';
+import { createApp, defineComponent, h, type Component } from 'vue';
 import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
 import { DEFAULT_SETTINGS } from '@contracts/settings';
-import { createAssistantInstance, createAssistantState } from '@tests/helpers/createAgentAssistantStatus';
-import SettingsAgentAddProviderModal from '@app/components/settings/SettingsAgentAddProviderModal.vue';
-import SettingsAgentPanel from '@app/components/settings/SettingsAgentPanel.vue';
 import SettingsGeneralPanel from '@app/components/settings/SettingsGeneralPanel.vue';
 import SettingsUpdatesPanel from '@app/components/settings/SettingsUpdatesPanel.vue';
 import SettingsViewerDefaultsPanel from '@app/components/settings/SettingsViewerDefaultsPanel.vue';
 
-const agentApi = vi.hoisted(() => ({
-    getAssistantInstances: vi.fn(),
-    getAssistantState: vi.fn(),
-    saveAssistantInstances: vi.fn(),
-    onAssistantEvent: vi.fn(),
-}));
-
-vi.mock('@app/utils/getAgentCapability', () => ({ getAgentCapability: () => agentApi }));
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({ t: (key: string) => key }),
@@ -176,56 +164,6 @@ function buttonByText(host: HTMLElement, text: string) {
     return found;
 }
 
-describe('UI-27 Add Provider modal keeps one bounding box', () => {
-    it('uses a fixed, viewport-capped shell height from a declared token', () => {
-        const host = mount(SettingsAgentAddProviderModal, { open: true, existingIds: new Set<string>(), disabled: false });
-        const contentClass = host.querySelector('[role="dialog"]')?.getAttribute('data-content-class') ?? '';
-        const modalFile = 'app/components/settings/SettingsAgentAddProviderModal.vue';
-        expect(contentClass).toBe('add-provider-modal-content');
-        expect(cssRule(modalFile, ':global(.add-provider-modal-content)')).toContain(
-            'height: var(--app-assistant-add-provider-dialog-height);',
-        );
-        expectDeclaredToken(modalFile, '--app-assistant-add-provider-dialog-height');
-    });
-
-    it('keeps the Instance ID error line laid out across validation and driver toggles', async () => {
-        const host = mount(SettingsAgentAddProviderModal, { open: true, existingIds: new Set(['codex']), disabled: false });
-        const errorSlot = host.querySelector('.add-provider-error-slot');
-        expect(errorSlot?.textContent).toBe('');
-        expect(cssRule('app/components/settings/SettingsAgentAddProviderModal.vue', '.add-provider-error-slot')).toContain(
-            'min-block-size: 1lh',
-        );
-
-        const idInput = host.querySelectorAll('input')[1]!;
-        idInput.value = 'codex';
-        idInput.dispatchEvent(new Event('input'));
-        await nextTick();
-        const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
-        [...dialog.querySelectorAll('button')].at(-1)!.click();
-        await nextTick();
-        expect(host.querySelector('.add-provider-error-slot')).toBe(errorSlot);
-        expect(errorSlot?.textContent).toBe('assistant.invalidInstanceId');
-
-        host.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!.click();
-        await nextTick();
-        expect(host.querySelector('.add-provider-error-slot')).toBe(errorSlot);
-        expect(errorSlot?.textContent).toBe('');
-    });
-});
-
-describe('UI-28 long custom model slugs wrap inside their row', () => {
-    const card = 'app/components/settings/SettingsAgentInstanceCard.vue';
-
-    it('lets the label column shrink and breaks unbroken slugs', () => {
-        const info = cssRule(card, '.model-row-info');
-        expect(info).toContain('min-width: 0;');
-        expect(info).toContain('max-width: 100%;');
-        expect(cssRule(card, '.model-row-slug')).toContain('overflow-wrap: anywhere;');
-        expect(cssRule(card, '.model-row-label')).toContain('overflow-wrap: anywhere;');
-        expect(cssRule(card, '.model-row-actions')).toContain('flex-shrink: 0;');
-    });
-});
-
 describe('UI-65 Updates keeps a two-row layout in every phase', () => {
     const base: IAppUpdateStatus = { phase: 'idle', origin: 'manual', version: '2.0.0', percent: null, message: null };
 
@@ -281,214 +219,18 @@ describe('UI-69 Viewer Defaults selects share one trigger width', () => {
     });
 });
 
-describe('UI-68 Reset clears stale environment-variable validation errors', () => {
-    it('clears an inline env-var error when resetting a customized built-in provider', async () => {
-        const customizedCodex: IAssistantInstanceConfig = {
-            id: 'codex',
-            driver: 'codex',
-            displayName: 'Codex',
-            enabled: true,
-            customized: true,
-            binaryPath: '/bin/custom-codex',
-            environment: [],
-        };
-        const resetCodex: IAssistantInstanceConfig = {
-            id: 'codex',
-            driver: 'codex',
-            displayName: 'Codex',
-            enabled: true,
-            customized: false,
-            environment: [],
-        };
-        agentApi.onAssistantEvent.mockReturnValue(() => undefined);
-        agentApi.getAssistantInstances.mockResolvedValue({ ok: true, instances: [customizedCodex] });
-        agentApi.getAssistantState.mockResolvedValue(createAssistantState({ instances: [createAssistantInstance({ id: 'codex' })] }));
-        agentApi.saveAssistantInstances.mockResolvedValue({ ok: true, instances: [resetCodex] });
-
-        const host = mount(SettingsAgentPanel, {
-            assistantPanelEnabled: true,
-            status: null,
-            isBusy: false,
-        });
-        await vi.waitFor(() => {
-            expect(buttonByText(host, 'assistant.addEnvironment')).toBeTruthy();
-        });
-
-        // Add an env var row and commit an invalid name to trigger the inline error.
-        buttonByText(host, 'assistant.addEnvironment').click();
-        await nextTick();
-        const nameInput = host.querySelector<HTMLInputElement>('[aria-label="assistant.environmentName"]')!;
-        nameInput.value = '1BAD';
-        nameInput.dispatchEvent(new Event('input'));
-        nameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-        await nextTick();
-        expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.invalidEnvironmentName');
-
-        // Reset the customized built-in provider and confirm.
-        host.querySelector<HTMLButtonElement>('[aria-label="assistant.resetProvider"]')!.click();
-        await nextTick();
-        const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
-        buttonByText(dialog, 'assistant.resetProvider').click();
-        await vi.waitFor(() => {
-            expect(host.querySelector('.environment-error')?.textContent).toBe('');
-        });
-    });
-
-    it('revalidates and clears an inline env-var error when removing an invalid unnamed row while another empty draft row remains', async () => {
-        const codex: IAssistantInstanceConfig = {
-            id: 'codex',
-            driver: 'codex',
-            displayName: 'Codex',
-            enabled: true,
-            customized: false,
-            environment: [],
-        };
-        agentApi.onAssistantEvent.mockReturnValue(() => undefined);
-        agentApi.getAssistantInstances.mockResolvedValue({ ok: true, instances: [codex] });
-        agentApi.getAssistantState.mockResolvedValue(createAssistantState({ instances: [createAssistantInstance({ id: 'codex' })] }));
-        agentApi.saveAssistantInstances.mockClear();
-
-        const host = mount(SettingsAgentPanel, {
-            assistantPanelEnabled: true,
-            status: null,
-            isBusy: false,
-        });
-        await vi.waitFor(() => {
-            expect(buttonByText(host, 'assistant.addEnvironment')).toBeTruthy();
-        });
-
-        // Add two draft rows: the first is invalid (value with empty name), the second stays empty.
-        buttonByText(host, 'assistant.addEnvironment').click();
-        buttonByText(host, 'assistant.addEnvironment').click();
-        await nextTick();
-
-        const valueInputs = host.querySelectorAll<HTMLInputElement>('[aria-label="assistant.environmentValue"]');
-        expect(valueInputs).toHaveLength(2);
-        valueInputs[0]!.value = 'secret-value';
-        valueInputs[0]!.dispatchEvent(new Event('input'));
-        valueInputs[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-        await nextTick();
-        expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.invalidEnvironmentName');
-
-        // Remove the invalid unnamed row; the remaining empty draft row is valid so the error clears.
-        const removeButtons = host.querySelectorAll<HTMLButtonElement>('[aria-label="assistant.removeEnvironment"]');
-        expect(removeButtons).toHaveLength(2);
-        removeButtons[0]!.click();
-        await nextTick();
-
-        expect(host.querySelectorAll('.environment-row')).toHaveLength(1);
-        expect(host.querySelector('.environment-error')?.textContent).toBe('');
-        expect(agentApi.saveAssistantInstances).not.toHaveBeenCalled();
-    });
-
-    it('retains independent env-var validation errors per provider when switching back and forth', async () => {
-        const codex: IAssistantInstanceConfig = {
-            id: 'codex',
-            driver: 'codex',
-            displayName: 'Codex',
-            enabled: true,
-            customized: false,
-            environment: [],
-        };
-        const claude: IAssistantInstanceConfig = {
-            id: 'claude',
-            driver: 'claude',
-            displayName: 'Claude',
-            enabled: true,
-            customized: false,
-            environment: [],
-        };
-        agentApi.onAssistantEvent.mockReturnValue(() => undefined);
-        agentApi.getAssistantInstances.mockResolvedValue({ ok: true, instances: [codex, claude] });
-        agentApi.getAssistantState.mockResolvedValue(
-            createAssistantState({
-                instances: [
-                    createAssistantInstance({ id: 'codex' }),
-                    createAssistantInstance({ id: 'claude', driver: 'claude', label: 'Claude' }),
-                ],
-            }),
-        );
-        agentApi.saveAssistantInstances.mockResolvedValue({
-            ok: true,
-            instances: [{ ...codex, customized: true, environment: [{ name: 'GOOD_KEY', value: '', secret: false }] }, claude],
-        });
-
-        const host = mount(SettingsAgentPanel, {
-            assistantPanelEnabled: true,
-            status: null,
-            isBusy: false,
-        });
-        await vi.waitFor(() => {
-            expect(host.querySelectorAll('.provider-rail-select')).toHaveLength(2);
-            expect(buttonByText(host, 'assistant.addEnvironment')).toBeTruthy();
-        });
-
-        const [codexTab, claudeTab] = [...host.querySelectorAll<HTMLButtonElement>('.provider-rail-select')];
-
-        // Trigger an invalid-name error on Codex.
-        buttonByText(host, 'assistant.addEnvironment').click();
-        await nextTick();
-        const codexName = host.querySelector<HTMLInputElement>('[aria-label="assistant.environmentName"]')!;
-        codexName.value = '1BAD';
-        codexName.dispatchEvent(new Event('input'));
-        codexName.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-        await nextTick();
-        expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.invalidEnvironmentName');
-
-        // Switch to Claude and trigger a duplicate-name error.
-        claudeTab!.click();
-        await nextTick();
-        expect(host.querySelector('.environment-error')?.textContent).toBe('');
-        buttonByText(host, 'assistant.addEnvironment').click();
-        buttonByText(host, 'assistant.addEnvironment').click();
-        await nextTick();
-        const claudeNames = host.querySelectorAll<HTMLInputElement>('[aria-label="assistant.environmentName"]');
-        expect(claudeNames).toHaveLength(2);
-        claudeNames[0]!.value = 'DUP_KEY';
-        claudeNames[0]!.dispatchEvent(new Event('input'));
-        claudeNames[1]!.value = 'DUP_KEY';
-        claudeNames[1]!.dispatchEvent(new Event('input'));
-        claudeNames[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-        await nextTick();
-        expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.duplicateEnvironmentName');
-
-        // Switch back to Codex: its own error is still retained.
-        codexTab!.click();
-        await nextTick();
-        expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.invalidEnvironmentName');
-
-        // Fix Codex's draft; only Codex's error clears.
-        const fixedCodexName = host.querySelector<HTMLInputElement>('[aria-label="assistant.environmentName"]')!;
-        fixedCodexName.value = 'GOOD_KEY';
-        fixedCodexName.dispatchEvent(new Event('input'));
-        fixedCodexName.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-        await vi.waitFor(() => {
-            expect(host.querySelector('.environment-error')?.textContent).toBe('');
-        });
-
-        // Switch back to Claude: Claude's duplicate-name error is still retained.
-        claudeTab!.click();
-        await nextTick();
-        expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.duplicateEnvironmentName');
-    });
-});
-
 describe('Refined flat Settings layout invariants', () => {
-    it.each([false, true])('unifies Theme and UI scale with Windows help %s', (showWindowsScaleHelp) => {
+    it('unifies Theme and UI scale', () => {
         const themes: string[] = [];
         const scales: string[] = [];
         const host = mount(SettingsGeneralPanel, {
             settings: DEFAULT_SETTINGS,
             localeItems: [{ value: 'en', label: 'English', icon: 'i-circle-flags-gb' }],
             selectedFlagIcon: 'i-circle-flags-gb',
-            showWindowsScaleHelp,
             'onUpdate:theme': (value: string) => themes.push(value),
             'onUpdate:uiScale': (value: string) => scales.push(value),
         });
 
-        expect([...host.querySelectorAll('[data-slot="help"]')].some((node) => node.textContent === 'settings.uiScaleDescription')).toBe(
-            showWindowsScaleHelp,
-        );
         const groups = [...host.querySelectorAll<HTMLElement>('[role="radiogroup"]')];
         expect(groups).toHaveLength(2);
         expect(groups.every((group) => group.dataset.variant === 'table')).toBe(true);
@@ -511,62 +253,12 @@ describe('Refined flat Settings layout invariants', () => {
         expect(sharedRule).toContain('text-transform: none;');
         expect(sharedRule).not.toContain('text-transform: uppercase');
 
-        const modelsLabelRule = cssRule('app/components/settings/SettingsAgentInstanceCard.vue', '.models-group-label');
-        expect(modelsLabelRule).toContain('text-transform: none;');
-        expect(modelsLabelRule).not.toContain('text-transform: uppercase');
-
         const swatchTrackRule = cssRule('app/components/settings/SettingsViewerDefaultsPanel.vue', '.settings-swatch-track');
         expect(swatchTrackRule).not.toContain('background:');
         expect(swatchTrackRule).not.toContain('border-radius:');
 
-        const agentCardRule = cssRule('app/components/settings/SettingsAgentPanel.vue', '.settings-agent-card');
-        expect(agentCardRule).not.toContain('border:');
-        expect(agentCardRule).not.toContain('background:');
-
         const settingsContentSource = readFileSync('app/components/settings/SettingsContent.vue', 'utf8');
         expect(settingsContentSource).toContain('class="app-inspector-section settings-band"');
         expect(settingsContentSource).not.toContain('settings-card');
-    });
-
-    it('keeps SettingsAgentPanel MCP separator outside fieldset legend, aligns card/actions stacking, and avoids negative rail inset', () => {
-        agentApi.onAssistantEvent.mockReturnValue(() => undefined);
-        agentApi.getAssistantInstances.mockResolvedValue({ ok: true, instances: [] });
-        agentApi.getAssistantState.mockResolvedValue(createAssistantState({ instances: [] }));
-
-        const host = mount(SettingsAgentPanel, {
-            assistantPanelEnabled: true,
-            status: null,
-            isBusy: false,
-        });
-        const mcpSeparator = host.querySelector('.settings-agent-mcp-section');
-        expect(mcpSeparator?.tagName).toBe('DIV');
-        expect(mcpSeparator?.querySelector(':scope > fieldset > legend')).toBeTruthy();
-
-        const panelFile = 'app/components/settings/SettingsAgentPanel.vue';
-        const panelSource = readFileSync(panelFile, 'utf8');
-        const mcpSectionRule = cssRule(panelFile, '.settings-agent-mcp-section');
-        expect(mcpSectionRule).toContain('border-block-start:');
-        expect(mcpSectionRule).not.toContain('background:');
-        expect(mcpSectionRule).not.toContain('border-radius:');
-
-        const actionsRule = cssRule(panelFile, '.settings-agent-actions');
-        expect(actionsRule).toContain('flex-wrap: wrap;');
-        expect(actionsRule).not.toContain('flex-shrink: 0;');
-
-        const wideStackStart = panelSource.indexOf('\n@container (max-width: 42rem) {\n');
-        expect(wideStackStart).toBeGreaterThan(-1);
-        const wideStackBlock = panelSource.slice(wideStackStart, panelSource.indexOf('\n}\n', wideStackStart + 1));
-        expect(wideStackBlock).toContain('.settings-agent-card,');
-        expect(wideStackBlock).toContain('flex-direction: column;');
-        expect(wideStackBlock).toContain('.settings-agent-actions,');
-
-        const railMainRule = cssRule(panelFile, '.provider-rail-main');
-        expect(railMainRule).not.toContain('overflow: hidden');
-        expect(railMainRule).toContain('padding-block:');
-        expect(railMainRule).toContain('padding-inline:');
-
-        const railSelectRule = cssRule(panelFile, '.provider-rail-select');
-        expect(railSelectRule).toContain('inset: 0;');
-        expect(railSelectRule).not.toContain('-1');
     });
 });

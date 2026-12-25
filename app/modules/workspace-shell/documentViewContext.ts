@@ -9,7 +9,6 @@ import { usePageAnnotationActions } from '@app/modules/workspace-shell/composabl
 import { useAnnotationContextMenu } from '@app/modules/workspace-shell/composables/useAnnotationContextMenu';
 import { useViewAnnotationTool } from '@app/modules/workspace-shell/composables/useViewAnnotationTool';
 import { useDocumentWorkspaceScanCleanupSurface } from '@app/modules/workspace-shell/composables/useDocumentWorkspaceScanCleanupSurface';
-import { scanCleanupSourceIdentityKey } from '@app/modules/scan-cleanup/public/sourceIdentity';
 import { useDjvuProjectionActions } from '@app/modules/workspace-shell/composables/useDjvuProjectionActions';
 import { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
 import { useWorkspaceSearchSidebar } from '@app/modules/workspace-shell/composables/useWorkspaceSearchSidebar';
@@ -82,7 +81,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     const preserveInitialStateForFirstSource =
         documentView.restored || (controller.snapshot.value.phase === 'presented' && documentView.toolbarSnapshot.value.initialVisualReady);
     const { file, annotations, metadata, saveService, save, failure, driver, print } = document;
-    const { workingCopyPath, documentRevisionToken, documentRevisionInfo, originalPath, pdfData, pdfSrc } = file;
+    const { workingCopyPath, documentRevisionToken, originalPath, pdfData, pdfSrc } = file;
     // What this view shows of the document: its page, zoom, panels and selection.
     // A source being replaced reports no pages before its successor counts them.
     const view = useWorkspaceViewerShellState(initialViewState, openSurface, (count, previous) =>
@@ -97,7 +96,6 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         isActive,
     });
     // The document holds its source hash, which outlives this view.
-    provide(scanCleanupSourceIdentityKey, document.scanCleanupSource.identity);
     // The sidebar this view renders and the tabs its format offers: the PDF
     // sidebar's format predicates or the page source's providers. The rendered
     // sidebar and the search commands read these same tabs.
@@ -125,15 +123,12 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         ),
         preferredTab: view.sidebarTab,
     });
-    const isPdfDocument = computed(() => renderedSidebar.value === 'pdf' && !file.isDjvuMode.value);
     const { isCompactViewport } = useCompactViewport();
     const search = useWorkspaceSearchSidebar({
         isCompactViewport,
         sidebarTabs,
-        isPdfDocument,
         workingCopyPath,
         documentRevisionToken,
-        documentRevisionInfo,
         showSidebar: view.showSidebar,
         sidebarTab: view.sidebarTab,
         dragMode: view.dragMode,
@@ -741,7 +736,6 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         annotationTool,
         annotationToolState,
         scanCleanup,
-        scanCleanupSourceSha256: document.scanCleanupSource.sha256,
         annotationActions,
         // The annotations this view's viewer has selected.
         selectedAnnotations: computed(() => pdfViewerRef.value?.selectedAnnotations ?? []),

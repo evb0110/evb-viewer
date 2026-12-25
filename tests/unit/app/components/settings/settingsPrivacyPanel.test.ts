@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 
-import type * as TViMockOriginalPlatformModule from '@app/utils/platform';
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +13,6 @@ import type { IPresentedFailureCapture } from '@app/utils/failureReporter';
 import type { ISettingsData } from '@contracts/shared';
 import { requireEpochMs } from '@contracts/timestamps';
 import { DEFAULT_SETTINGS } from '@contracts/settings';
-import type { IAgentMcpIntegrationStatus } from '@contracts/agent';
 import SettingsContent from '@app/components/settings/SettingsContent.vue';
 import SettingsPrivacyPanel from '@app/components/settings/SettingsPrivacyPanel.vue';
 
@@ -74,12 +72,8 @@ const LinkStub = defineComponent({
 });
 const activeUnmounts = new Set<() => void>();
 
-function mount(
-    preference = DEFAULT_SETTINGS.clientDiagnosticsPreference,
-    options: { showUsageCount?: boolean; usageCountEnabled?: boolean } = {},
-) {
+function mount(preference = DEFAULT_SETTINGS.clientDiagnosticsPreference) {
     const emitted: string[] = [];
-    const usageEmitted: boolean[] = [];
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp(
@@ -89,11 +83,8 @@ function mount(
                     settings: {
                         ...DEFAULT_SETTINGS,
                         clientDiagnosticsPreference: preference,
-                        usageCountEnabled: options.usageCountEnabled ?? DEFAULT_SETTINGS.usageCountEnabled,
                     },
-                    showUsageCount: options.showUsageCount ?? false,
                     'onUpdate:clientDiagnosticsPreference': (value: string) => emitted.push(value),
-                    'onUpdate:usageCountEnabled': (value: boolean) => usageEmitted.push(value),
                 }),
         }),
     );
@@ -109,7 +100,6 @@ function mount(
     activeUnmounts.add(unmount);
     return {
         emitted,
-        usageEmitted,
         host,
     };
 }
@@ -131,23 +121,9 @@ describe('SettingsPrivacyPanel', () => {
         enabled.host.querySelector('button')?.click();
         expect(enabled.emitted).toEqual(['denied']);
     });
-
-    it('renders and toggles the anonymous desktop daily usage count only when showUsageCount is true', () => {
-        const webView = mount();
-        expect(webView.host.querySelectorAll('button')).toHaveLength(1);
-
-        const desktopView = mount('unknown', { showUsageCount: true, usageCountEnabled: true });
-        const buttons = desktopView.host.querySelectorAll('button');
-        expect(buttons).toHaveLength(2);
-        buttons[1]?.click();
-        expect(desktopView.usageEmitted).toEqual([false]);
-    });
 });
 
-const synchronizedSettings = ref({
-    ...DEFAULT_SETTINGS,
-    agentMcpEnabled: true,
-});
+const synchronizedSettings = ref({ ...DEFAULT_SETTINGS });
 const settingsSaveError = ref<{
     name: string;
     message: string;
@@ -155,8 +131,6 @@ const settingsSaveError = ref<{
 const settingsSaveFailure = ref<IPresentedFailureCapture | null>(null);
 const settingsSaveStatus = ref<TSettingsPersistenceStatus>('idle');
 let saveSettings: () => Promise<boolean> = async () => true;
-const mcpStatusRead = vi.fn<() => Promise<IAgentMcpIntegrationStatus>>();
-const runtimeStatusListeners = new Set<(status: IAgentMcpIntegrationStatus) => void>();
 vi.mock('@app/composables/useSettings', () => ({
     useSettings: () => ({
         settings: synchronizedSettings,
@@ -172,7 +146,6 @@ vi.mock('@app/composables/useSettings', () => ({
         updateSetting: vi.fn(),
     }),
 }));
-vi.mock('@app/composables/useRuntimeEnvironment', () => ({ useRuntimeEnvironment: () => ({ isDesktopRuntime: ref(true) }) }));
 const clearRuntimeErrorReports = vi.fn();
 vi.mock('@app/composables/useRuntimeErrorReports', () => ({
     useRuntimeErrorReports: () => ({
@@ -220,23 +193,6 @@ vi.mock('@app/composables/useFatalRuntimeError', () => ({
         reloadAfterFatalRuntimeError: vi.fn(),
     }),
 }));
-vi.mock('@app/utils/platform', async (original) => ({
-    ...(await original<typeof TViMockOriginalPlatformModule>()),
-    waitForPreferredDesktopPlatformBridge: async () => ({
-        shouldWait: false,
-        bridgeReady: true,
-    }),
-}));
-vi.mock('@app/utils/getAgentCapability', () => ({
-    getAgentCapability: () => ({
-        getMcpIntegrationStatus: mcpStatusRead,
-        onAssistantEvent: () => () => undefined,
-        onMcpIntegrationChanged: (listener: (status: IAgentMcpIntegrationStatus) => void) => {
-            runtimeStatusListeners.add(listener);
-            return () => runtimeStatusListeners.delete(listener);
-        },
-    }),
-}));
 vi.mock('@app/components/settings/SettingsGeneralPanel.vue', () => ({ default: { render: () => h('div') } }));
 vi.mock('@app/components/settings/SettingsPerformancePanel.vue', () => ({ default: { render: () => h('div') } }));
 vi.mock('@app/components/settings/SettingsPenTabletPanel.vue', () => ({ default: { render: () => h('div') } }));
@@ -245,21 +201,6 @@ vi.mock('@app/components/settings/SettingsShortcutsPanel.vue', () => ({
 }));
 vi.mock('@app/components/settings/SettingsUpdatesPanel.vue', () => ({ default: { render: () => h('div', { 'data-panel': 'updates' }) } }));
 vi.mock('@app/components/settings/SettingsViewerDefaultsPanel.vue', () => ({ default: { render: () => h('div') } }));
-vi.mock('@app/components/settings/SettingsAgentPanel.vue', () => ({
-    default: defineComponent({
-        props: {
-            status: {
-                type: Object,
-                default: null,
-            },
-        },
-        setup: (props) => () =>
-            h('div', { 'data-panel': 'agent' }, [
-                h('span', { 'data-mcp-enabled': '' }, String(props.status?.enabled)),
-                h('span', { 'data-mcp-running': '' }, String(props.status?.serverRunning)),
-            ]),
-    }),
-}));
 
 // Actual root and Settings share the queue and receipt. Only the toast target and
 // unrelated bootstrap surfaces are replaced; the production presenter renders it.
@@ -302,7 +243,6 @@ function mountSettingsRoot(retained = false) {
     synchronizedSettings.value = {
         ...DEFAULT_SETTINGS,
         locale: selectedLocale.value,
-        agentMcpEnabled: false,
     };
     if (!retained) {
         settingsSaveError.value = null;

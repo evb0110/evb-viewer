@@ -1,6 +1,6 @@
 import { useDebounceFn } from '@vueuse/core';
 import { getCurrentInstance, toRaw } from 'vue';
-import { DEFAULT_SETTINGS, sanitizeSettings } from '@contracts/settings';
+import { sanitizeSettings } from '@contracts/settings';
 import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { ISettingsData } from '@contracts/shared';
 import type { IPresentedFailureCapture } from '@app/utils/failureReporter';
@@ -8,8 +8,6 @@ import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import { readBrowserInitialSettingsSnapshot } from '@app/utils/browserSettingsPersistence';
 import { getSettingsCapability } from '@app/utils/getSettingsCapability';
-import { getRawElectronPlatformApi, hasElectronPlatformBridge } from '@app/utils/electronPlatformBridge';
-import { isElectronRoutePath } from '@app/utils/platform';
 import { captureFailureForPresentation, setRendererDiagnosticsPreference } from '@app/utils/failureReporter';
 import { usePlatformHydratedState } from '@app/composables/usePlatformHydratedState';
 import { useTypedI18n } from '@app/composables/useTypedI18n';
@@ -241,16 +239,7 @@ export function selectAdoptedSettings(
 export const useSettings = () => {
     const owner = getSettingsRuntimeOwner();
     const { locale, setLocale } = useTypedI18n();
-    const isDesktopStartup =
-        hasElectronPlatformBridge() ||
-        (typeof window !== 'undefined' && typeof window.location?.pathname === 'string' && isElectronRoutePath(window.location.pathname));
-    const startupUiScalePreference = getRawElectronPlatformApi()?.startupUiScalePreference;
-    const initialSettings: ISettingsData = isDesktopStartup
-        ? sanitizeSettings({
-              ...DEFAULT_SETTINGS,
-              ...(startupUiScalePreference ? { uiScale: startupUiScalePreference } : {}),
-          })
-        : readBrowserInitialSettingsSnapshot();
+    const initialSettings: ISettingsData = readBrowserInitialSettingsSnapshot();
     const lastSavedSettings = useState<ISettingsData | null>('settings:last-saved', () => null);
     const settingsSaveStatus = useState<TSettingsPersistenceStatus>('settings:save-status', () => 'idle');
     const settingsSaveError = useState<ISettingsSaveError | null>('settings:save-error', () => null);
@@ -359,8 +348,8 @@ export const useSettings = () => {
         return getSettingsPersistenceQueue().save();
     }
 
-    // Trailing debounce: per-keystroke updates otherwise write storage
-    // (browser) or an IPC round-trip (desktop) on every change.
+    // Trailing debounce: per-keystroke updates otherwise write storage on
+    // every change.
     // The queue reads the live snapshot at save time, so the flushed save
     // always persists the latest state.
     function scheduleDebouncedSave() {

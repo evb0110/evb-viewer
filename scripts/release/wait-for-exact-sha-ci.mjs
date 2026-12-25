@@ -124,11 +124,10 @@ export function findLatestFullCiRun(targetSha, runCommand = defaultCommandRunner
 }
 
 /**
- * Guards Stable, Electron Nightly, and Android releases while `DESKTOP_FOCUS`
+ * Guards Stable and Android releases while `DESKTOP_FOCUS`
  * is active in `ci.yml`: requires a completed green exact-SHA full `ci.yml`
  * run (`workflow_dispatch` or `schedule`) with a green `gates_ok` aggregate so
- * Stable/Electron/Android never ship without Android, web/WASM, and Electron
- * verification. Returns `{ required: false, run: null }` once `DESKTOP_FOCUS`
+ * Stable and Android never ship without Android and web/WASM verification. Returns `{ required: false, run: null }` once `DESKTOP_FOCUS`
  * is flipped back to `'false'`.
  * @param {string} targetSha
  * @param {TCommandRunner} [runCommand]
@@ -145,7 +144,7 @@ export function requireFullCiForDesktopFocus(targetSha, runCommand = defaultComm
         throw new Error(
             `CI policy mode '${mode}' in scripts/ci/lanes.ts at ${targetSha} defers ` +
                 `${requirements.deferredLanes.length} cross-product lane(s) off per-push. ` +
-                'Stable, Electron Nightly, and Android releases require a completed green full ci.yml run ' +
+                'Stable and Android releases require a completed green full ci.yml run ' +
                 `(workflow_dispatch or schedule) on exact SHA ${targetSha} or flipping CI_POLICY_MODE to 'full'. ` +
                 'Dispatch one with: gh workflow run ci.yml --ref main',
         );

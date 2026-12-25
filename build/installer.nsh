@@ -32,21 +32,8 @@
     ${endIf}
 !macroend
 
-; Next shares the graceful shutdown check but never owns the Electron shell command.
-; desktop/scripts/windows/stable.nsh brings the native app's own hooks.
+; desktop/scripts/windows/stable.nsh brings the stable app's own hooks.
 !ifndef EVB_NATIVE
-!if "${APP_ID}" == "com.evb.viewer"
-!macro customInstall
-  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf" "" "Combine into PDF with EVB Viewer"
-  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf" "Icon" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
-  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf" "MultiSelectModel" "Player"
-  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" %*'
-!macroend
-
-!macro customUnInstall
-  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf"
-!macroend
-!else
 ; Next is offered under Open with and in Settings > Default apps. It never
 ; writes a type's default class, so Stable and other viewers keep theirs.
 ; The types match fileAssociations in electron-builder.yml.
@@ -83,5 +70,4 @@
   DeleteRegKey SHELL_CONTEXT "Software\${APP_ID}"
   !insertmacro evbNextTypes remove
 !macroend
-!endif
 !endif

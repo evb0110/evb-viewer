@@ -6,7 +6,7 @@ import type { IAppUpdateChannelState, IAppUpdateStatus } from '@contracts/update
 import SettingsUpdatesPanel from '@app/components/settings/SettingsUpdatesPanel.vue';
 import { provideAppUpdates } from '@app/composables/useAppUpdates';
 import { setBrowserPlatformApi } from '@app/utils/platform';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 
 it('checks beyond a staged web update and leaves the system install retry under user control', async () => {
     vi.stubGlobal('__EVB_ANDROID_SHELL__', true);
@@ -19,7 +19,7 @@ it('checks beyond a staged web update and leaves the system install retry under 
     const setChannel = vi.fn();
     const getState = vi.fn(async () => ({ ...base, origin: 'auto' as const }));
     setBrowserPlatformApi(
-        createElectronPlatformApiFixture({
+        createBrowserPlatformApiFixture({
             updates: {
                 getState,
                 check,

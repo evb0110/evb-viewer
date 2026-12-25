@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as v from 'valibot';
-import { ref } from 'vue';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import { OPEN_FILE_RESULT_SCHEMA } from '@contracts/pdfOpenFileSchemas';
 import { requireDocumentRef } from '@contracts/documentRef';
@@ -13,7 +12,7 @@ import { createDocumentOpenFlow } from '@app/modules/workspace-shell/composables
 import { clearPdfValidationRevisionCacheForTests } from '@app/modules/workspace-shell/composables/document-session/pdfValidationRevisionCache';
 import { useDocumentPasswordPrompt } from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
 import type * as FailureToastModule from '@app/composables/useFailureToast';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { createPdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 
@@ -49,7 +48,7 @@ const mocks = vi.hoisted(() => ({
     },
 }));
 
-const platformApi = createElectronPlatformApiFixture({
+const platformApi = createBrowserPlatformApiFixture({
     documentFiles: mocks.documentFiles,
     documentOpen: mocks.documentOpen,
     documentPdf: mocks.documentPdf,
@@ -96,7 +95,6 @@ interface IResetHistoryTestOptions {
 function createOpenFlowHarness() {
     const controller = createWorkspaceDocumentController({ tabId: 'tab-1' });
     const state = createDocumentSessionState({
-        isDesktopRuntime: ref(true),
         document: controller,
         admitPdfSource: (intent) => createPdfSourceJob(intent, {}),
     });

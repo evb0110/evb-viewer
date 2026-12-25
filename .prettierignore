@@ -4,7 +4,6 @@ node_modules/
 .output/
 nuxt-output/
 dist/
-dist-electron/
 dist-chrome-extension/
 coverage/
 /release/
@@ -19,8 +18,6 @@ temp/
 /output/
 playwright-report/
 test-results/
-/store-appx-win-x64/
-/store-appx-win-arm64/
 /store-artifacts/
 
 # Package manager lockfile
@@ -47,4 +44,3 @@ app/assets/css/annotation-fonts.css
 app/platform/generated/
 packages/contracts/annotationFontCoverage.json
 packages/contracts/firstUnsupportedAnnotationCharacter.ts
-scripts/release/generated-release-targets.cjs

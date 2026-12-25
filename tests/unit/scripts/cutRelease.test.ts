@@ -734,17 +734,6 @@ describe('tag release cutter', () => {
             runUrl: 'https://github.com/evb0110/evb-viewer/actions/runs/987654',
         });
         expect(apiCalls[0]).toContain('return_run_details=true');
-        expect(apiCalls[0]?.join(' ')).not.toContain('desktop');
-        await dispatchReleaseWorkflow(
-            { repo: 'evb0110/evb-viewer', candidateSha, version: '0.1.600', desktop: 'native' },
-            {
-                runCommand: (_command, args) => {
-                    apiCalls.push(args);
-                    return JSON.stringify({ workflow_run_id: 987655 });
-                },
-            },
-        );
-        expect(apiCalls[1]).toContain('inputs[desktop]=native');
 
         // Fallback when API returns empty (204 No Content).
         const nowMs = Date.parse('2026-12-16T02:00:00.000Z');

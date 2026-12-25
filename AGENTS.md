@@ -6,7 +6,7 @@
 - Verify user-visible changes in a hidden real-app session with real input.
   Test observable behavior over private call sequences.
 - Hosted `CI` (`gates_ok`) is the default merge gate; keep local verification fast and targeted:
-  - Always run the fast local preflight `pnpm verify` before pushing: it scopes linting, formatting, typechecking, unit tests, and `--cargo-profile test-fast` Rust checks to changed areas, caches `fixture-codec` across worktrees, and leaves heavy WASM/browser/Electron/Windows/Android lanes to hosted `CI`. Pass `--full` for exhaustive local verification or `--no-tests` for lint/typecheck-only runs.
+  - Always run the fast local preflight `pnpm verify` before pushing: it scopes linting, formatting, typechecking, unit tests, and `--cargo-profile test-fast` Rust checks to changed areas, caches `fixture-codec` across worktrees, and leaves heavy WASM/browser/Windows/Android lanes to hosted `CI`. Pass `--full` for exhaustive local verification or `--no-tests` for lint/typecheck-only runs.
   - Push ready-for-review PRs and let hosted `CI` (`gates_ok`) gate merges with auto-merge enabled (draft PRs intentionally skip `CI`).
   - Never hold a tool call open for hosted `CI`. In T3, call `watch_pull_request` and end the turn; it wakes you on a failure, a pass or a merge. This replaces `ci-wait`, `gh run watch`, `gh pr checks --watch` and `sleep` loops for pull requests.
   - Collect small fixes on a draft batch PR and test each one locally. Run full `CI`, the platform breakpoint and the signed drill once per finished batch, not per fix, and let a running `CI` finish instead of restarting it for a small push.

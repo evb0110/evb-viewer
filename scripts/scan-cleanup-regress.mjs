@@ -21,7 +21,7 @@ const requiredCorpusNames = ['acceptance2', 'regress', 'canvas-trio', 'headers2'
 function usage() {
     return `Usage: pnpm scan-cleanup:regress [--full] [options]
 
-Runs the standing scan-cleanup verification net without launching Electron:
+Runs the standing scan-cleanup verification net without launching the app:
 the acceptance2, regress, canvas-trio, and headers2 corpus harnesses; parity
 CLI conversions with fail-closed word-loss audits; and the header-page render
 checks for source pages 46, 49, 52, and 56.

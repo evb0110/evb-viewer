@@ -7,13 +7,11 @@ const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 interface IHostResourceBudget {
     cargoBuildJobs: number | null;
     cpuCount: number;
-    electronE2EMaxWorkers: number;
     isCgroupConstrained: boolean;
     memoryLimitMb: number;
     nativeIntegrationMaxWorkers: number;
     rustTestThreads: number | null;
     strictBuildNodeHeapMb: number;
-    strictBuildParallelPhase2: boolean;
     ts7Checkers: number | null;
     ts7GoGc: string | null;
     ts7Workers: number;
@@ -140,13 +138,11 @@ describe('host resource budget detection and tiering', () => {
         expect(sixGbContainer).toEqual({
             cargoBuildJobs: 2,
             cpuCount: 16,
-            electronE2EMaxWorkers: 1,
             isCgroupConstrained: true,
             memoryLimitMb: 6_144,
             nativeIntegrationMaxWorkers: 2,
             rustTestThreads: 2,
             strictBuildNodeHeapMb: 4_096,
-            strictBuildParallelPhase2: false,
             ts7Checkers: 1,
             ts7GoGc: '50',
             ts7Workers: 1,
@@ -190,14 +186,12 @@ describe('host resource budget detection and tiering', () => {
 
         expect(githubRunner.vitestMaxWorkers).toBe(3);
         expect(githubRunner.nativeIntegrationMaxWorkers).toBe(3);
-        expect(githubRunner.electronE2EMaxWorkers).toBe(2);
         expect(githubRunner.verifySerializeHeavyChecks).toBe(false);
         expect(githubRunner.typecheckParallelPhases).toBe(true);
         expect(githubRunner.ts7Workers).toBe(2);
         expect(githubRunner.ts7Checkers).toBe(2);
         expect(githubRunner.typecheckNodeHeapMb).toBe(4_096);
         expect(githubRunner.strictBuildNodeHeapMb).toBe(6_144);
-        expect(githubRunner.strictBuildParallelPhase2).toBe(true);
         expect(githubRunner.cargoBuildJobs).toBeNull();
         expect(githubRunner.rustTestThreads).toBeNull();
 

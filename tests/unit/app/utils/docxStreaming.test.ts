@@ -1,8 +1,5 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { crc32 as zlibCrc32, inflateRawSync } from 'node:zlib';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     crc32,
     createDocxFromTextChunks,
@@ -81,27 +78,9 @@ vi.mock('@app/platform/browserDocumentStore', () => ({
         readableRevision: async (_ref: string, { token }: { token: string }) => ({ blob: new Blob(), token, instance: 1, byteRevision: 1 }),
     },
 }));
-vi.mock('@electron/pdf/inspectPdfPageTextVisibility', () => ({
-    openPdfPageTextVisibilitySession: () => ({
-        inspectPages: async (pageNumbers: readonly number[]) => ({
-            status: 'available',
-            visibility: new Map(pageNumbers.map((pageNumber) => [pageNumber, layerPage(pageNumber)])),
-        }),
-        close: async () => undefined,
-    }),
-}));
-vi.mock('@electron/utils/appTempDir', async (importOriginal) => ({
-    ...(await importOriginal<Record<string, unknown>>()),
-    getAppTempDir: () => tmpdir(),
-}));
-vi.mock('@electron/file-access/documentStore', async (importOriginal) => ({
-    ...(await importOriginal<Record<string, unknown>>()),
-    assertWorkingCopyRevisionCurrent: async () => undefined,
-}));
 
 const { prepareDocumentTextCatalogTextPages } = await import('@app/utils/ocr/loadOcrText');
 const { readBrowserDocumentTextWindow } = await import('@app/platform/browser-api/browserOcrTextCatalog');
-const { readDocumentTextWindow } = await import('@electron/features/ocr/main/documentText');
 
 async function collectDocxBytes(pages: Parameters<typeof createDocxFromTextChunks>[0]) {
     const chunks: Uint8Array[] = [];
@@ -192,20 +171,6 @@ function textRuns(xml: string) {
     ]);
 }
 
-let desktopScanDir = '';
-let desktopScanPath = '';
-
-beforeAll(async () => {
-    desktopScanDir = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'docx-catalog-'));
-    desktopScanPath = join(desktopScanDir, 'scan.pdf');
-    // Text extraction checks the source file stays unchanged while it reads.
-    await writeFile(desktopScanPath, '%PDF-1.7\n');
-});
-
-afterAll(async () => {
-    await rm(desktopScanDir, { recursive: true, force: true });
-});
-
 /** The pages DOCX export reads from a platform's text catalog. */
 async function readCatalogPages(resolveWindow: NonNullable<typeof engine.resolveWindow>): Promise<AsyncIterable<TDocxTextPage>> {
     engine.resolveWindow = resolveWindow;
@@ -214,22 +179,12 @@ async function readCatalogPages(resolveWindow: NonNullable<typeof engine.resolve
     return pages!;
 }
 
-/**
- * A one-page OCR layer as DOCX export reads it on each platform: the browser
- * catalog reads the layer in the renderer; desktop reads it in the main
- * process and sends the window through IPC, which clones it.
- */
+/** A one-page OCR layer as DOCX export reads it from the browser's text catalog. */
 const LAYOUT_PATHS: Record<string, (lines: IPdfOcrLayerLine[]) => Promise<AsyncIterable<TDocxTextPage>>> = {
     browser: (lines) => {
         engine.lines = lines;
         return readCatalogPages((path, revision, firstPage, lastPage, pageCount = lastPage) =>
             readBrowserDocumentTextWindow(requireDocumentRef(path), revision, { firstPage, lastPage, pageCount }),
-        );
-    },
-    desktop: (lines) => {
-        engine.lines = lines;
-        return readCatalogPages(async (path, revision, firstPage, lastPage, pageCount) =>
-            structuredClone(await readDocumentTextWindow(path, desktopScanPath, revision, { firstPage, lastPage, pageCount })),
         );
     },
 };

@@ -4,14 +4,14 @@ import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import type { IOcrWord } from '@contracts/shared';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 
 const ocrCapability = vi.hoisted(() => ({
     resolveDocumentOcrAvailability: vi.fn(),
     resolveDocumentOcrPage: vi.fn(),
     resolveDocumentTextCatalog: vi.fn(),
 }));
-const platformApi = createElectronPlatformApiFixture({ ocr: ocrCapability });
+const platformApi = createBrowserPlatformApiFixture({ ocr: ocrCapability });
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: { warn: vi.fn() } }));
 

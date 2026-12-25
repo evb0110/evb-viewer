@@ -45,12 +45,10 @@ on:
         type: choice
         options:
           - default
-          - electron-e2e
           - browser-integration
           - scan-cleanup-export
           - scan-cleanup-native
           - macos-print-dialog
-          - macos-hidden-bundle
       filter:
         description: Optional validated workspace crate (rust-native), registered spec/lane (e2e-targeted), registered Windows test file (windows-check), or the MAJOR.MINOR.PATCH version (desktop-package)
         required: false
@@ -526,7 +524,6 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
-          electron-cache: 'false'
           needs-system-fpm: ${{ startsWith(matrix.target, 'linux-') }}
           apt-packages: libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
 
@@ -696,7 +693,6 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          electron: 'true'
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
           runtime-data-cache: 'false'
@@ -751,9 +747,6 @@ jobs:
               tests/integration/native/*)
                 pnpm exec vitest run --project native-integration "$INPUT_FILTER"
                 ;;
-              tests/unit/electron/*|tests/unit/e2e/*)
-                pnpm exec vitest run --project unit-electron "$INPUT_FILTER"
-                ;;
               tests/unit/scripts/*Policy.test.ts)
                 pnpm exec vitest run --project unit-policy "$INPUT_FILTER"
                 ;;
@@ -768,16 +761,9 @@ jobs:
                 ;;
             esac
           else
-            pnpm exec vitest run --project unit-electron --project unit-core \
-              tests/unit/electron/atomicReplace.test.ts \
-              tests/unit/electron/atomicReplaceRealFilesystem.test.ts \
-              tests/unit/electron/documentStore.test.ts \
-              tests/unit/electron/pageOpsInsert.test.ts \
-              tests/unit/electron/pageOpsRecovery.test.ts \
-              tests/unit/electron/utils/nativeChildProcess.test.ts \
+            pnpm exec vitest run --project unit-core \
               tests/unit/packages/appTempNamespace.test.ts \
               tests/unit/packages/documentStore.test.ts
-            pnpm exec vitest run --project native-integration tests/integration/native/electron/windowsAtomicPdfReplacement.test.ts
           fi
 
   android_build:
@@ -935,9 +921,9 @@ jobs:
             *) echo "e2e-targeted supports target default or linux-x64 (got: $INPUT_TARGET)" >&2; exit 2 ;;
           esac
           case "$INPUT_SUITE" in
-            electron-e2e|browser-integration)
+            browser-integration)
               if [ -z "$INPUT_FILTER" ]; then
-                echo "e2e-targeted with suite=$INPUT_SUITE requires filter (a registered lane or spec path)" >&2
+                echo "e2e-targeted with suite=$INPUT_SUITE requires filter (a registered spec path)" >&2
                 exit 2
               fi
               if ! [[ "$INPUT_FILTER" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$INPUT_FILTER" == -* ]] || [[ "$INPUT_FILTER" == *".."* ]]; then
@@ -952,7 +938,7 @@ jobs:
               fi
               ;;
             *)
-              echo "e2e-targeted requires suite in {electron-e2e, browser-integration, scan-cleanup-export, scan-cleanup-native} (got: $INPUT_SUITE)" >&2
+              echo "e2e-targeted requires suite in {browser-integration, scan-cleanup-export, scan-cleanup-native} (got: $INPUT_SUITE)" >&2
               exit 2
               ;;
           esac
@@ -996,30 +982,20 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           ubuntu-package-group: ${{ steps.plan.outputs.apt_group }}
           chromium: ${{ steps.plan.outputs.needs_chromium }}
-          electron: ${{ steps.plan.outputs.needs_electron }}
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
           stage-tessdata: ${{ steps.plan.outputs.needs_tessdata }}
           wasm: 'true'
           runtime-data-cache: 'false'
 
-      - name: Install additional lane system packages
-        if: ${{ steps.plan.outputs.extra_apt_packages != '' }}
-        env:
-          EXTRA_APT_PACKAGES: ${{ steps.plan.outputs.extra_apt_packages }}
-        run: |
-          set -euo pipefail
-          read -r -a extra_pkgs <<< "$EXTRA_APT_PACKAGES"
-          scripts/ci/apt-install.sh "${extra_pkgs[@]}"
-
-      - name: Restore staged Electron native binaries (read-only)
+      - name: Restore staged native binaries (read-only)
         if: ${{ steps.plan.outputs.needs_strict_build == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .tmp/windows-job-launcher
             .tmp/evb-engine
-          key: electron-native-v3-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
+          key: native-tools-v1-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
 
       - name: Strict build
         if: ${{ steps.plan.outputs.needs_strict_build == 'true' }}
@@ -1060,38 +1036,6 @@ jobs:
           set -euo pipefail
           node scripts/run-browser-integration.mjs --mode="$BROWSER_MODE" --maxWorkers=1 "$TARGET_SPEC"
 
-      - name: Run targeted Electron E2E lane or spec
-        if: ${{ inputs.suite == 'electron-e2e' }}
-        env:
-          EVB_REQUIRE_PASS_PER_FILE: '1'
-          ELECTRON_PROJECT: ${{ steps.plan.outputs.electron_project }}
-          ELECTRON_SPEC: ${{ steps.plan.outputs.electron_spec }}
-        run: |
-          set -euo pipefail
-          if [ -n "$ELECTRON_SPEC" ]; then
-            exec bash scripts/test-electron-e2e-headless.sh --no-build "$ELECTRON_PROJECT" "$ELECTRON_SPEC" --reporter verbose
-          else
-            exec bash scripts/test-electron-e2e-headless.sh --no-build "$ELECTRON_PROJECT" --reporter verbose \
-              --exclude tests/e2e/electron/save/savePipelineBenchmark.e2e.test.ts
-          fi
-
-      - name: Upload Electron E2E failure diagnostics
-        if: ${{ failure() && inputs.suite == 'electron-e2e' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: offload-electron-e2e-diagnostics-${{ github.run_attempt }}
-          path: |
-            .devkit/sessions/e2e-*/session.log
-            .devkit/sessions/e2e-*/electron-logs/app.ndjson
-            .devkit/sessions/e2e-*/session.json
-            .devkit/sessions/e2e-*/session-starting.json
-            .devkit/sessions/e2e-*/screenshots/**
-            .devkit/test/electron-e2e-artifacts/**
-            .devkit/scratch/dev-server-logs/e2e-*/**
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 1
-
   macos_headless:
     name: Offload macOS Headless (${{ inputs.suite }})
     if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && inputs.lane == 'macos-headless' }}
@@ -1110,8 +1054,8 @@ jobs:
             *) echo "macos-headless runs on macos-15 (use target=default or macos-arm64; got: $INPUT_TARGET)" >&2; exit 2 ;;
           esac
           case "$INPUT_SUITE" in
-            default|macos-print-dialog|macos-hidden-bundle) ;;
-            *) echo "macos-headless supports suite in {default, macos-print-dialog, macos-hidden-bundle} (got: $INPUT_SUITE)" >&2; exit 2 ;;
+            default|macos-print-dialog) ;;
+            *) echo "macos-headless supports suite in {default, macos-print-dialog} (got: $INPUT_SUITE)" >&2; exit 2 ;;
           esac
           if [ -n "$INPUT_FILTER" ]; then
             echo "macos-headless uses allowlisted suites only and does not accept filter=$INPUT_FILTER" >&2
@@ -1145,15 +1089,9 @@ jobs:
             macos-print-dialog)
               pnpm exec vitest run --project unit-scripts tests/unit/scripts/macosPdfPrintDialogCli.test.ts
               ;;
-            macos-hidden-bundle)
-              pnpm exec vitest run --project unit-scripts --project unit-policy \
-                tests/unit/scripts/macOSHiddenAppBundle.test.ts \
-                tests/unit/scripts/macNightlySigningPolicy.test.ts
-              ;;
             default)
               pnpm exec vitest run --project unit-scripts --project unit-policy \
                 tests/unit/scripts/macosPdfPrintDialogCli.test.ts \
-                tests/unit/scripts/macOSHiddenAppBundle.test.ts \
                 tests/unit/scripts/macNightlySigningPolicy.test.ts
               ;;
           esac

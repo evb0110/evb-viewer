@@ -42,7 +42,6 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          electron: 'false'
           skip-install-scripts: 'true'
           runtime-data-cache: 'false'
 

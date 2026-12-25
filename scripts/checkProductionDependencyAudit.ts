@@ -200,7 +200,7 @@ export function runProductionDependencyAudits({ includeFullGraph = true } = {}) 
 
     runProjectAudit({
         cwd: PROJECT_ROOT,
-        label: 'workspace full graph (Electron runtime and build tooling)',
+        label: 'workspace full graph (build tooling included)',
         scope: 'all',
     });
 }

@@ -40,7 +40,6 @@
                                     :href="SENTRY_OPEN_SOURCE_URL"
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    @click="openExternalLink($event, SENTRY_OPEN_SOURCE_URL)"
                                     >{{ t('about.sentryAcknowledgement.linkLabel') }}</a>.
                             </p>
                             <p>{{ t('about.sentryAcknowledgement.privacyNotice') }}</p>
@@ -59,7 +58,6 @@
                                 :href="LICENSE_URL"
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                @click="openExternalLink($event, LICENSE_URL)"
                                 >{{ t('about.licenseLinkLabel') }}</a
                             >
                         </li>
@@ -68,7 +66,6 @@
                                 :href="THIRD_PARTY_NOTICES_URL"
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                @click="openExternalLink($event, THIRD_PARTY_NOTICES_URL)"
                                 >{{ t('about.thirdPartyNoticesLinkLabel') }}</a
                             >
                         </li>
@@ -97,11 +94,7 @@
 
 <script setup lang="ts">
 import { isNightlyVersion } from '@contracts/releaseChannels.mjs';
-import { captureFailureForPresentation } from '@app/utils/failureReporter';
-import { useFailureToast } from '@app/composables/useFailureToast';
-import { BrowserLogger } from '@app/utils/browserLogger';
 import { resolveRendererAppVersion } from '@app/utils/appVersion';
-import { getShellCapability } from '@app/utils/getShellCapability';
 
 const SENTRY_OPEN_SOURCE_URL = 'https://sentry.io/for/open-source/';
 const SENTRY_WORDMARK_PATH = '/sentry-wordmark.svg';
@@ -110,29 +103,6 @@ const THIRD_PARTY_NOTICES_URL = 'https://github.com/evb0110/evb-viewer/blob/main
 const appVersion = resolveRendererAppVersion();
 
 const { t } = useTypedI18n();
-const { presentFailureToast } = useFailureToast();
-const { isDesktopRuntime } = useRuntimeEnvironment();
-
-function openExternalLink(event: MouseEvent, url: string) {
-    if (!isDesktopRuntime.value) {
-        return;
-    }
-
-    event.preventDefault();
-    void getShellCapability()
-        .openExternal(url)
-        .catch((error: unknown) => {
-            BrowserLogger.warn('workspace', 'Failed to open external link', error);
-            presentFailureToast({
-                ...captureFailureForPresentation({
-                    code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-                    local: { source: 'workspace', message: 'Failed to open external link', cause: error },
-                }),
-                title: t('errors.workspace.openExternalLinkFailed'),
-            });
-        });
-}
-
 useHead(() => ({ title: `${t('about.title')} | ${t('app.title')}` }));
 </script>
 

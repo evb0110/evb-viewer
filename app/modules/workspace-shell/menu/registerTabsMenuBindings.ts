@@ -2,7 +2,6 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import type { Ref } from 'vue';
 import type { TPaneDirection } from '@contracts/editorPanes';
 import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
-import type { TWindowTabsAction } from '@contracts/windowTabs';
 import type { IDocumentsMenuCapability } from '@contracts/electronApiDocuments';
 import type { ISettingsCapability } from '@contracts/settingsPlatformFeature';
 import type { IUpdatesCapability } from '@contracts/updatesPlatformFeature';
@@ -80,8 +79,6 @@ export interface ITabsMenuBindingDeps {
     checkForUpdates: () => Promise<void> | void;
     /** The View menu's New Pane Right/Down: an empty pane (Split is the tab menu's linked view). */
     openNewPane: (direction: TPaneDirection) => Promise<void> | void;
-    handleWindowTabsAction: (action: TWindowTabsAction) => Promise<void> | void;
-    toggleAssistant: () => void;
     /** The View menu's Maximize Pane: the active pane alone, or every pane again. */
     toggleMaximizedPane: () => void;
     togglePenTabletMode: () => void;
@@ -279,9 +276,6 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
                 await deps.loadRecentFiles();
             });
         }),
-        documentMenu?.onMenuToggleAssistant?.(() => {
-            runMenuAction('toggle-assistant', () => deps.toggleAssistant());
-        }),
         documentMenu?.onMenuToggleMaximizePane?.(() => {
             runMenuAction('toggle-maximize-pane', () => deps.toggleMaximizedPane());
         }),
@@ -307,9 +301,6 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
         }),
         api.windowTabs?.onMenuSplitEditor?.((direction) => {
             runMenuAction('split-editor', () => deps.openNewPane(direction));
-        }),
-        api.windowTabs?.onWindowAction?.((action) => {
-            runMenuAction('window-action', () => deps.handleWindowTabsAction(action));
         }),
     ].flatMap((cleanup) => (typeof cleanup === 'function' ? [cleanup] : []));
 

@@ -1,7 +1,6 @@
 <template>
     <Teleport
         defer
-        v-if="isBrowserRuntime"
         to="#editor-global-menubar-host"
         :disabled="!showMenubar"
     >
@@ -144,7 +143,6 @@ import { useManagedLibrary } from '@app/composables/useManagedLibrary';
 import { useShortcutLabels } from '@app/constants/shortcuts';
 import PrintCurrentPageIcon from '@app/components/icons/PrintCurrentPageIcon.vue';
 import { isReaderPrintCommandDisabled } from '@app/utils/isReaderPrintCommandDisabled';
-import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
 import { getReaderCommandMenuIcon, getReaderCommandToolbarIcon } from '@app/utils/readerCommandIcons';
 import { useMenuFocusPreservation } from '@app/composables/useMenuFocusPreservation';
 import { keepMovedFocus } from '@app/utils/menuFocus';
@@ -156,7 +154,6 @@ import { useRecentFiles } from '@app/composables/useRecentFiles';
 import { dispatchBrowserMenuEvent } from '@app/platform/browserMenuBar';
 
 const { t } = useTypedI18n();
-const { isBrowserRuntime } = useRuntimeEnvironment();
 const appVersion = resolveRendererAppVersion();
 const { recentFiles } = useRecentFiles();
 const openLibrary = useManagedLibrary();
@@ -849,7 +846,7 @@ function buildPagesItems(): TToolbarAppMenuItem[] {
 }
 
 // Desktop's View menu, with its availability rules. The Assistant entry is
-// left out: the assistant panel is desktop-only.
+// left out: only the desktop app has the assistant panel.
 function buildViewItems(): TToolbarAppMenuItem[] {
     const state = menuState.value;
     const hasDocument = state?.hasDocument ?? false;

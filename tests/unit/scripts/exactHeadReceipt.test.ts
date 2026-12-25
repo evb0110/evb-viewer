@@ -79,7 +79,6 @@ function makeReceipt(overrides: Record<string, unknown> = {}) {
         nodeVersion: NODE_VERSION,
         selectedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'unit_wasm', 'build_wasm'],
         passedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'unit_wasm', 'build_wasm'],
-        lanes: [],
         browserSpecs: [],
         wasmProducerRunId: '42001',
         wasmProducerAttempt: '1',
@@ -177,7 +176,6 @@ describe('exact-head CI receipt module', () => {
         expect(isValidExactHeadReceipt({ ...receipt, schemaVersion: 3 })).toBe(false);
         expect(isValidExactHeadReceipt({ ...receipt, schemaVersion: 0 })).toBe(false);
         expect(isValidExactHeadReceipt({ ...receipt, gateMode: 'other' })).toBe(false);
-        expect(isValidExactHeadReceipt({ ...receipt, lanes: 'e2e-save' })).toBe(false);
         expect(isValidExactHeadReceipt({ ...receipt, browserSpecs: null })).toBe(false);
         expect(isValidExactHeadReceipt({ ...receipt, wasmProducerRunId: '', wasmProducerAttempt: '' })).toBe(true);
         expect(isValidExactHeadReceipt({ ...receipt, wasmProducerRunId: '42001', wasmProducerAttempt: '' })).toBe(false);
@@ -197,7 +195,7 @@ describe('exact-head CI receipt module', () => {
         expect(() => extractSingleFileFromZip(Buffer.from('not-a-zip'))).toThrow();
     });
 
-    it('writes a compact receipt including lanes and browserSpecs in --write CLI mode', () => {
+    it('writes a compact receipt including browserSpecs in --write CLI mode', () => {
         const outputPath = path.join(scratch, 'nested', 'receipt.json');
         const code = runExactHeadReceiptCli(
             [
@@ -224,11 +222,9 @@ describe('exact-head CI receipt module', () => {
                 '--node-version',
                 NODE_VERSION,
                 '--selected-json',
-                '["strict_build","browser_integration","electron_e2e"]',
+                '["strict_build","browser_integration"]',
                 '--passed-json',
-                '["lint","typecheck","unit_app","unit","unit_wasm","build_wasm","strict_build","browser_integration","electron_e2e"]',
-                '--lanes-json',
-                '["e2e-save"]',
+                '["lint","typecheck","unit_app","unit","unit_wasm","build_wasm","strict_build","browser_integration"]',
                 '--browser-specs-json',
                 '["tests/integration/browser/documentOptimizeSaveUi.test.ts"]',
                 '--wasm-run-id',
@@ -246,7 +242,6 @@ describe('exact-head CI receipt module', () => {
         expect(written.schemaVersion).toBe(2);
         expect(written.testedCommitSha).toBe(TESTED_COMMIT_SHA);
         expect(written.testedTreeSha).toBe(TESTED_TREE_SHA);
-        expect(written.lanes).toEqual(['e2e-save']);
         expect(written.browserSpecs).toEqual(['tests/integration/browser/documentOptimizeSaveUi.test.ts']);
         expect(written.wasmProducerAttempt).toBe('1');
     });

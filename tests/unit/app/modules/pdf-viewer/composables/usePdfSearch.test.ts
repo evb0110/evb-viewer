@@ -6,7 +6,7 @@ import type { IPdfSearchRequestOptions, ISearchErrorEnvelope } from '@contracts/
 import { isReactive, ref, type Ref } from 'vue';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 import { usePdfSearch } from '@app/modules/pdf-viewer/runtime/composables/usePdfSearch';
 
 interface IPdfSearchTestExcerpt {
@@ -60,7 +60,7 @@ const mockSearch = {
     cancel: vi.fn<(requestId?: string) => Promise<{ canceled: boolean }>>(),
     resetCache: vi.fn<() => Promise<boolean>>(),
 };
-const platformApi = createElectronPlatformApiFixture({
+const platformApi = createBrowserPlatformApiFixture({
     search: {
         onProgress: mockSearch.onProgress as never,
         run: mockSearch.run as never,

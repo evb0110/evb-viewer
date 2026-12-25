@@ -78,6 +78,7 @@ export const BROWSER_SPEC_DURATION_SECONDS = new Map(
         documentCamera: 5,
         documentDamagedPdfRepairUi: 4,
         documentDetailCoverageUi: 14,
+        documentEditingToolsUi: 9,
         documentLargeImageImportUi: 7,
         documentLinkedRecoveryUi: 13,
         documentOcrLargeOutputUi: 16,
@@ -97,6 +98,7 @@ export const BROWSER_SPEC_DURATION_SECONDS = new Map(
         pdfRegionSnipUi: 6,
         viewerInvariants: 2,
         workspaceMenuCommandsUi: 14,
+        workspacePanesUi: 6,
         yandexWasmRollover: 11,
     }),
 );

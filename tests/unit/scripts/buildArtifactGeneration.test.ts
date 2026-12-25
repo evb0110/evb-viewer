@@ -1,10 +1,5 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { generateBuildArtifacts } from '@scripts/generateBuildArtifacts';
-import { createElectronBuilderResourcePlan, renderElectronBuilderResources } from '@scripts/generateElectronBuilderResources';
-import { NATIVE_TOOL_RESOURCE_FAMILIES } from '@scripts/nativeResourceManifest';
 import { unicodeRanges } from '@scripts/generateFirstUnsupportedAnnotationCharacter';
 
 // The private web deployment ships verified WASM and omits native/ entirely.
@@ -17,44 +12,6 @@ vi.mock('@scripts/native-build-id.mjs', () => ({
 describe('build artifact generation', () => {
     it('loads and skips desktop generators in the hosted web build', async () => {
         expect(await generateBuildArtifacts({ env: { VERCEL: '1' } })).toBe(false);
-    });
-
-    it('generates release packaging without staged OCR models', async () => {
-        const projectRoot = await mkdtemp(path.join(tmpdir(), 'evb-release-packaging-'));
-        try {
-            const plan = await createElectronBuilderResourcePlan({ projectRoot, releasePackaging: true });
-            expect(plan.content).not.toContain('traineddata');
-        } finally {
-            await rm(projectRoot, { recursive: true, force: true });
-        }
-    });
-
-    it('generates Electron Builder OCR and native resource manifests from their registries', async () => {
-        const plan = await createElectronBuilderResourcePlan();
-        const rendered = renderElectronBuilderResources();
-        const builderConfig = await readFile(path.join(process.cwd(), 'electron-builder.yml'), 'utf8');
-
-        expect(plan).toEqual({
-            content: rendered,
-            relativePath: '.tmp/generated-electron-builder-resources.yml',
-        });
-        expect(builderConfig).toContain('extends: ./.tmp/generated-electron-builder-resources.yml');
-        // OCR language models download on demand; installers package none.
-        expect(rendered).not.toContain('tessdata');
-        expect(rendered).not.toContain('traineddata');
-        for (const family of NATIVE_TOOL_RESOURCE_FAMILIES) {
-            expect(family.packagedEntries, family.id).not.toHaveLength(0);
-            for (const platform of ['darwin', 'linux', 'win32'] as const) {
-                const sourcePath = `${family.sourceRootSegments.join('/')}/${platform}-\${arch}`;
-                const isPackagedForPlatform = family.packagedEntries.some(
-                    (entry) => !entry.platforms || entry.platforms.includes(platform),
-                );
-
-                expect(rendered.includes(sourcePath), `${family.id} on ${platform}`).toBe(isPackagedForPlatform);
-            }
-        }
-        expect(rendered).not.toContain('poppler');
-        expect(rendered).not.toContain('scan-cleanup');
     });
 });
 

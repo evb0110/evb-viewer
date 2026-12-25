@@ -34,7 +34,7 @@ export function mib(sample: IProcessTreeMemorySample | null) {
     return sample ? Math.round((sample.bytes / 1024 / 1024) * 10) / 10 : null;
 }
 
-/** Renderer is the requested native route. Electron always uses its ordinary M01 routing. */
+/** Renderer is the requested native route. */
 export type TPilotLane =
     | { readonly platform: 'linux'; readonly display: 'x11' | 'wayland'; readonly renderer: 'default' | 'lavapipe' | 'llvmpipe' }
     | { readonly platform: 'darwin' }
@@ -89,11 +89,6 @@ export function pilotLane(target: TPilotLane) {
     return 'macos-arm64';
 }
 
-interface IPair {
-    readonly baseline: IRunRecord;
-    readonly candidate: IRunRecord;
-}
-
 export interface INativeGraphicsObservation {
     readonly backend: string | null;
     readonly adapter: string | null;
@@ -104,9 +99,6 @@ export function collectNativeGraphics(runs: readonly IRunRecord[]): INativeGraph
     const seen = new Set<string>();
     const observations: INativeGraphicsObservation[] = [];
     for (const run of runs) {
-        if (run.app !== 'evb-viewer-next') {
-            continue;
-        }
         const backend = typeof run.environment.backend === 'string' ? run.environment.backend : null;
         const adapter = typeof run.environment.adapter === 'string' ? run.environment.adapter : null;
         const software = typeof run.environment.software === 'boolean' ? run.environment.software : null;
@@ -126,25 +118,23 @@ export function invalidObservation(run: IRunRecord, target: TPilotLane) {
     if (run.failure) {
         return run.failure;
     }
-    if (run.app === 'evb-viewer-next') {
-        const elapsed = run.firstSignal?.msFromProcessStart;
-        if (elapsed == null || !Number.isFinite(elapsed) || elapsed < 0) {
-            return 'Missing or invalid native startup signal';
-        }
-        const { displayServer, backend, adapter, software } = run.environment;
-        if (displayServer !== expectedDisplay(target) || !backend || !adapter) {
-            return 'Unconfirmed display or graphics adapter';
-        }
-        if (
-            target.platform === 'linux' &&
-            target.renderer !== 'default' &&
-            (software !== true ||
-                typeof adapter !== 'string' ||
-                !/l(?:lvm|ava)pipe/iu.test(adapter) ||
-                backend !== (target.renderer === 'lavapipe' ? 'vulkan' : 'gl'))
-        ) {
-            return 'Unconfirmed software renderer';
-        }
+    const elapsed = run.firstSignal?.msFromProcessStart;
+    if (elapsed == null || !Number.isFinite(elapsed) || elapsed < 0) {
+        return 'Missing or invalid native startup signal';
+    }
+    const { displayServer, backend, adapter, software } = run.environment;
+    if (displayServer !== expectedDisplay(target) || !backend || !adapter) {
+        return 'Unconfirmed display or graphics adapter';
+    }
+    if (
+        target.platform === 'linux' &&
+        target.renderer !== 'default' &&
+        (software !== true ||
+            typeof adapter !== 'string' ||
+            !/l(?:lvm|ava)pipe/iu.test(adapter) ||
+            backend !== (target.renderer === 'lavapipe' ? 'vulkan' : 'gl'))
+    ) {
+        return 'Unconfirmed software renderer';
     }
     if (!run.memory.firstContent?.bytes || !run.memory.settled45s?.bytes || (run.caseId !== 'P01' && !run.memory.busyPeak?.bytes)) {
         return 'Missing process-tree memory';
@@ -174,85 +164,4 @@ export function invalidObservation(run: IRunRecord, target: TPilotLane) {
         return 'No scroll or pan travel';
     }
     return null;
-}
-
-/** Keep the original run slots. In particular a failed launch never shifts its partner to the next block. */
-export function comparePilotPairs(pairs: readonly IPair[], target: TPilotLane) {
-    const counted = pairs.filter(({ baseline }) => !baseline.warmup);
-    const failures = pairs.flatMap(({ baseline, candidate }) =>
-        [baseline, candidate].flatMap((record) => {
-            const reason = invalidObservation(record, target);
-            return reason ? [{ app: record.app, run: record.run, warmup: record.warmup, reason }] : [];
-        }),
-    );
-    const caseId = counted[0]!.baseline.caseId;
-    const metrics = Object.entries(METRICS).flatMap(([key, metric]) => {
-        if (
-            (key === 'slowestJumpMs' && caseId !== 'P05') ||
-            (caseId === 'P01' && (key === 'busyPeakMiB' || key === 'longestBlankOrStaleMs' || key === 'longestBlankOnlyMs'))
-        ) {
-            return [];
-        }
-        const read = (record: IRunRecord) => {
-            const failed = failures.some((failure) => !failure.warmup && failure.run === record.run && failure.app === record.app);
-            const value = metric.read(record);
-            return !failed && value !== null && Number.isFinite(value) && value >= 0 ? value : null;
-        };
-        const raw = counted.map(({ baseline, candidate }) => {
-            const a = read(baseline);
-            const e = read(candidate);
-            const valid = a !== null && e !== null;
-            return { run: baseline.run, a, e, valid, ratio: valid && a > 0 ? e / a : null };
-        });
-        // Keep one-sided data (e.g. native DjVu startup) but never use it for a comparison.
-        const aMedian = median(raw.flatMap(({ a }) => (a === null ? [] : [a])));
-        const eMedian = median(raw.flatMap(({ e }) => (e === null ? [] : [e])));
-        const matched = raw.filter((pair) => pair.valid).length;
-        const ratios = raw.flatMap(({ ratio }) => (ratio === null ? [] : [ratio]));
-        const pairedRatio = ratios.length === WARM_RUNS ? median(ratios) : null;
-        // A zero baseline has no finite ratio. A new positive blank interval still needs investigation.
-        const regression =
-            aMedian !== null && eMedian !== null && (eMedian * 10 > aMedian * 11 || (pairedRatio !== null && pairedRatio > 1.1));
-        return [
-            {
-                key,
-                label: metric.label,
-                raw,
-                aMedian,
-                eMedian,
-                matched,
-                pairedRatio,
-                status: matched !== WARM_RUNS ? 'incomplete' : regression ? 'investigate' : 'within-screen',
-            },
-        ];
-    });
-    const nativeGraphics = collectNativeGraphics(counted.map(({ candidate }) => candidate));
-    return { caseId, attempts: counted.length, failures, nativeGraphics, metrics };
-}
-
-export function formatPilotTable(lane: string, cases: readonly ReturnType<typeof comparePilotPairs>[]) {
-    const lines = [
-        `# M07 warm screen · ${lane}`,
-        '',
-        'Medians followed by raw values in run order. A dash means missing or invalid. Ratios require five nonzero baselines.',
-        '',
-        '| Case | Metric | Electron | Native | Pairs | Median E/A | Review |',
-        '|---|---|---|---|---|---|---|',
-    ];
-    for (const { caseId, metrics, failures, attempts } of cases) {
-        for (const metric of metrics) {
-            const values = (side: 'a' | 'e') => metric.raw.map((sample) => sample[side] ?? '-').join(', ');
-            const a = `${metric.aMedian ?? '-'} (${values('a')})`;
-            const e = `${metric.eMedian ?? '-'} (${values('e')})`;
-            lines.push(
-                `| ${caseId} | ${metric.label} | ${a} | ${e} | ${metric.matched}/${attempts} | ${metric.pairedRatio?.toFixed(3) ?? '-'} | ${metric.status} |`,
-            );
-        }
-        for (const failure of failures) {
-            lines.push(
-                `| ${caseId} | ${failure.app} ${failure.warmup ? 'warm-up' : 'run ' + failure.run} failed | | | | | See paired.json |`,
-            );
-        }
-    }
-    return `${lines.join('\n')}\n`;
 }

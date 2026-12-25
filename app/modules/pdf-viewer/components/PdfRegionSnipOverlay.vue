@@ -52,7 +52,7 @@
         >
             <span role="status">{{ stageLabel }} {{ elapsed }}</span>
             <template v-if="keyboardController?.state.value === 'confirming'">
-                <span v-if="!hasElectronAPI()">{{ t('toolbar.captureConsent') }}</span>
+                <span>{{ t('toolbar.captureConsent') }}</span>
                 <AppButton
                     data-capture-confirm
                     @click="keyboardController.confirmCapture()"
@@ -88,7 +88,6 @@
 <script setup lang="ts">
 import type { CSSProperties, ComponentPublicInstance } from 'vue';
 import { useStageElapsedClock } from '@app/composables/useStageElapsedClock';
-import { hasElectronAPI } from '@app/utils/platform';
 import type { ILocalRect } from '@app/modules/document-viewer/public/regionGeometry';
 import {
     usePdfRegionSelectionOverlay,

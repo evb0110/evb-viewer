@@ -27,13 +27,8 @@ on:
         description: Canonical stable or dated nightly version without the v prefix.
         required: false
         type: string
-      desktop:
-        description: Desktop app of a stable release. A native dry run packages and checks the version given in the version input and publishes nothing.
-        type: choice
-        default: electron
-        options: [electron, native]
       dry_run:
-        description: Package and publish to an isolated draft and mirror namespace, then clean up.
+        description: Package and check the version given in the version input and publish nothing.
         required: false
         default: false
         type: boolean
@@ -103,17 +98,14 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           NATIVE_DRILL: ${{ inputs.native_drill }}
           PUBLISH_NEXT: ${{ inputs.publish_next }}
-          STABLE_DESKTOP: ${{ inputs.desktop }}
           ANDROID_DRILL: ${{ inputs.android }}
-          # D29. Existing Nightly installers stay on Electron.
-          NIGHTLY_DESKTOP: electron
           REF: ${{ github.ref }}
           RUN_ID: ${{ github.run_id }}
         shell: bash
         run: |
           set -euo pipefail
           drill=false
-          desktop=electron
+          desktop=native
           if [[ "${NATIVE_DRILL:-false}" == true && ( "$EVB_RELEASE_CHANNEL" != nightly || "$DRY_RUN" != true || "${ANDROID_DRILL:-false}" == true || -n "$INPUT_VERSION" ) ]]; then
             echo '::error::Native installer rehearsals require an isolated Nightly dry run.'
             exit 1
@@ -124,26 +116,19 @@ jobs:
               echo '::error::Next requires an explicit live Nightly candidate without Android or a rehearsal.'
               exit 1
             fi
-            desktop=native
           elif [[ "${NATIVE_DRILL:-false}" == true ]]; then
             desktop=rehearsal
-          elif [[ "$EVB_RELEASE_CHANNEL" == nightly && "$DRY_RUN" != true ]]; then
-            [[ "$NIGHTLY_DESKTOP" == electron ]] || { echo '::error::Electron Nightly cannot publish Next.'; exit 1; }
+          elif [[ "$EVB_RELEASE_CHANNEL" == nightly ]]; then
+            echo '::error::The Nightly channel has no app of its own. Publish Next or run a native rehearsal.'
+            exit 1
           fi
-          if [[ "${STABLE_DESKTOP:-electron}" != electron ]]; then
-            if [[ "$STABLE_DESKTOP" != native || "$EVB_RELEASE_CHANNEL" != stable ]]; then
-              echo '::error::Only a stable release selects its desktop app.'
-              exit 1
-            fi
-            if [[ "$DRY_RUN" == true && ( "${ANDROID_DRILL:-false}" == true ||
-                  ! "$INPUT_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ) ]]; then
-              echo '::error::A native dry run needs the MAJOR.MINOR.PATCH version to package, and builds no Android.'
-              exit 1
-            fi
-            desktop=native
+          if [[ "$EVB_RELEASE_CHANNEL" == stable && "$DRY_RUN" == true && ( "${ANDROID_DRILL:-false}" == true ||
+                ! "$INPUT_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ) ]]; then
+            echo '::error::A dry run needs the MAJOR.MINOR.PATCH version to package, and builds no Android.'
+            exit 1
           fi
           complete=false
-          if [[ "$desktop" == electron || ( "$desktop" == native && "$EVB_RELEASE_CHANNEL" == stable && "$DRY_RUN" != true ) ]]; then
+          if [[ "$EVB_RELEASE_CHANNEL" == stable && "$DRY_RUN" != true ]]; then
             complete=true
           fi
           case "$EVB_RELEASE_CHANNEL" in
@@ -390,7 +375,7 @@ jobs:
           fi
 
   prepare_shared:
-    name: Build shared WASM, renderer, and Electron JS
+    name: Build shared WASM
     needs: gate
     if: ${{ needs.gate.outputs.public_release != 'true' && needs.gate.outputs.complete == 'true' }}
     runs-on: ubuntu-26.04
@@ -402,9 +387,6 @@ jobs:
       artifact_id: ${{ steps.upload_shared.outputs.artifact-id }}
       attempt: ${{ steps.pack.outputs.attempt }}
       sha256: ${{ steps.pack.outputs.sha256 }}
-    env:
-      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-      SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -423,48 +405,6 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.gate.outputs.version }}
         run: node -e "const fs=require('node:fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); p.version=process.env.RELEASE_VERSION; fs.writeFileSync('package.json', JSON.stringify(p,null,2)+'\n')"
-
-      - name: Build shared renderer and Electron bundles
-        shell: bash
-        env:
-          # Desktop releases only ship nuxt-output/public (/electron); skip web
-          # routes and Nitro server bundling here (full web output is gated by CI).
-          EVB_DESKTOP_ONLY_BUILD: '1'
-          # Defer Sentry renderer map network upload until after release-shared-build.tar
-          # is uploaded so all 5 package legs unblock ~9s earlier; finalize still
-          # requires prepare_shared.result == 'success'.
-          EVB_SENTRY_SOURCEMAPS_STAGE_DIR: '.tmp/sentry-renderer-maps'
-          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
-          SENTRY_PROJECT: ${{ secrets.SENTRY_DESKTOP_PROJECT }}
-        run: |
-          if grep -q -- '--steps' scripts/run-build-strict.mjs; then
-            node scripts/run-build-strict.mjs --steps build build:electron
-          else
-            # Older unpublished tags predate --steps; build with Sentry enabled so
-            # the shared bundle preserves debug IDs and DSN.
-            node scripts/run-build-strict.mjs
-          fi
-
-      - name: Upload strict build log on failure
-        if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: build-log-shared-${{ github.run_attempt }}
-          path: .tmp/build.log
-          if-no-files-found: ignore
-
-      - name: Inject Sentry Debug IDs
-        if: env.SENTRY_AUTH_TOKEN != ''
-        shell: bash
-        env:
-          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
-          SENTRY_PROJECT: ${{ secrets.SENTRY_DESKTOP_PROJECT }}
-        run: |
-          if grep -q -- '--inject-only' scripts/upload-sentry-sourcemaps.mjs; then
-            node scripts/upload-sentry-sourcemaps.mjs --inject-only dist-electron
-          else
-            node scripts/upload-sentry-sourcemaps.mjs dist-electron
-          fi
 
       - name: Pack shared build
         id: pack
@@ -488,750 +428,6 @@ jobs:
           archive: false
           if-no-files-found: error
 
-      - name: Upload Sentry source maps
-        if: env.SENTRY_AUTH_TOKEN != ''
-        shell: bash
-        env:
-          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
-          SENTRY_PROJECT: ${{ secrets.SENTRY_DESKTOP_PROJECT }}
-        run: |
-          set -euo pipefail
-          if ! grep -q -- '--upload-only' scripts/upload-sentry-sourcemaps.mjs; then
-            exit 0
-          fi
-          pids=()
-          if [ -d .tmp/sentry-renderer-maps ]; then
-            # Sentry URL prefix literally starts with ~/
-            # shellcheck disable=SC2088
-            node scripts/upload-sentry-sourcemaps.mjs --upload-only --url-prefix '~/_nuxt' .tmp/sentry-renderer-maps &
-            pids+=($!)
-          fi
-          node scripts/upload-sentry-sourcemaps.mjs --upload-only dist-electron &
-          pids+=($!)
-          status=0
-          for pid in "${pids[@]}"; do
-            if ! wait "$pid"; then
-              status=1
-            fi
-          done
-          rm -rf .tmp/sentry-renderer-maps
-          exit "$status"
-
-  package:
-    name: Package (${{ matrix.os }}, ${{ matrix.platform }}, ${{ matrix.arch }})
-    needs: [gate]
-    if: ${{ needs.gate.outputs.public_release != 'true' && needs.gate.outputs.desktop == 'electron' }}
-    runs-on: ${{ matrix.os }}
-    environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
-    timeout-minutes: 60
-    permissions:
-      actions: read
-      attestations: read
-      contents: read
-    # Matrix jobs each expose only their own key. GitHub combines these
-    # into one map, including successful legs retained by a failed-jobs rerun.
-    outputs:
-      mac_arm64: ${{ steps.binding.outputs.mac_arm64 }}
-      win_x64: ${{ steps.binding.outputs.win_x64 }}
-      win_arm64: ${{ steps.binding.outputs.win_arm64 }}
-      linux_x64: ${{ steps.binding.outputs.linux_x64 }}
-      linux_arm64: ${{ steps.binding.outputs.linux_arm64 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            platform: mac
-            arch: arm64
-          - os: windows-2022
-            platform: win
-            arch: x64
-          - os: windows-11-arm
-            platform: win
-            arch: arm64
-          - os: ubuntu-22.04
-            platform: linux
-            arch: x64
-          - os: ubuntu-22.04-arm
-            platform: linux
-            arch: arm64
-    env:
-      EVB_RELEASE_TARGET_ARCH: ${{ matrix.arch }}
-      EVB_RELEASE_TARGET_PLATFORM: ${{ matrix.platform }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.gate.outputs.target_sha }}
-
-      - name: Setup release environment
-        uses: ./.github/actions/setup-release-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          needs-system-fpm: ${{ matrix.platform == 'linux' }}
-          bundled-tessdata: 'true'
-          skip-install-scripts: 'true'
-
-      - name: Set application version from release tag
-        shell: bash
-        env:
-          RELEASE_VERSION: ${{ needs.gate.outputs.version }}
-        run: node -e "const fs=require('node:fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); p.version=process.env.RELEASE_VERSION; fs.writeFileSync('package.json', JSON.stringify(p,null,2)+'\n')"
-
-      - name: Identify macOS PDF print dialog cache key
-        if: runner.os == 'macOS'
-        id: pdf-print-dialog-env
-        shell: bash
-        run: |
-          sdk_version=$(xcrun --show-sdk-version)
-          min_version=$(awk '/^  minimumSystemVersion:/ {gsub(/"/, "", $2); print $2}' electron-builder.yml)
-          printf 'sdk-version=%s\nmin-version=%s\n' "$sdk_version" "$min_version" >> "$GITHUB_OUTPUT"
-
-      - name: Cache macOS PDF print dialog helper
-        if: runner.os == 'macOS'
-        id: pdf-print-dialog-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .tmp/pdf-print-dialog
-          key: pdf-print-dialog-v1-${{ runner.os }}-${{ matrix.arch }}-${{ steps.pdf-print-dialog-env.outputs.sdk-version }}-${{ steps.pdf-print-dialog-env.outputs.min-version }}-${{ hashFiles('native/macos-pdf-print-dialog/**', 'scripts/build-macos-pdf-print-dialog.sh') }}
-
-      - name: Build macOS PDF print dialog helper
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          helper_bin=".tmp/pdf-print-dialog/darwin-${EVB_RELEASE_TARGET_ARCH}/bin/pdf-print-dialog"
-          if [ '${{ steps.pdf-print-dialog-cache.outputs.cache-hit }}' = 'true' ] \
-            && [ -f "$helper_bin" ] \
-            && chmod 755 "$helper_bin" \
-            && "$helper_bin" --version >/dev/null 2>&1; then
-            echo "Reusing cached macOS PDF print dialog helper: $helper_bin"
-          else
-            bash scripts/build-macos-pdf-print-dialog.sh
-          fi
-
-      - name: Cache native tools
-        id: native-tools-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .tmp/windows-job-launcher
-            .tmp/evb-engine
-            .tmp/native-build-manifest
-          key: native-tools-v1-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'rust-toolchain.toml', 'scripts/build-native-tool.mjs', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'scripts/native-build-id.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*') }}
-
-      - name: Build native tools
-        shell: bash
-        env:
-          EVB_NATIVE_TARGET_ARCH: ${{ matrix.arch }}
-          EVB_NATIVE_TARGET_PLATFORM: ${{ matrix.platform }}
-        run: |
-          # The native builder verifies staged binaries against their source and toolchain receipts.
-          if [ "$EVB_NATIVE_TARGET_PLATFORM" = 'win' ] && [ "$EVB_NATIVE_TARGET_ARCH" = 'arm64' ]; then
-            rustup target add aarch64-pc-windows-msvc
-          fi
-          if grep -q -- '--steps' scripts/run-build-strict.mjs; then
-            node scripts/run-build-strict.mjs --steps build:native
-          else
-            # Older unpublished tags predate --steps; avoid invoking build:desktop
-            # which would overwrite the Sentry-enabled shared bundle unpacked later.
-            mkdir -p .tmp
-            set -o pipefail
-            pnpm run build:native 2>&1 | tee .tmp/build.log
-            node scripts/check-build-warnings.mjs .tmp/build.log
-          fi
-
-      - name: Upload strict build log on failure
-        if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: build-log-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.run_attempt }}
-          path: .tmp/build.log
-          if-no-files-found: ignore
-
-      - name: Wait for shared build
-        id: shared-build
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_RUN_ID: ${{ github.run_id }}
-          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          set -euo pipefail
-          # The producer's artifact naming belongs to the workflow revision,
-          # not to the candidate being packaged. Older stable candidates may
-          # still contain a poller for the legacy shared artifact name.
-          [[ "$GITHUB_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]
-          if ! git cat-file -e "${GITHUB_WORKFLOW_SHA}^{commit}" 2>/dev/null; then
-            git fetch --no-tags --depth=1 origin "$GITHUB_WORKFLOW_SHA"
-          fi
-          # A relative path works for both GNU tar and node on Windows runners;
-          # tar cannot open a drive-letter path such as D:\a\_temp.
-          helper_dir="$(mktemp -d .release-workflow.XXXXXX)"
-          trap 'rm -rf "$helper_dir"' EXIT
-          git archive "$GITHUB_WORKFLOW_SHA" \
-            scripts/release/wait-for-shared-build.mjs scripts/release/github-workflow-run.mjs \
-            scripts/release/wait-for-exact-sha-ci.mjs scripts/release/shared.mjs \
-            scripts/release/command-runner.mjs scripts/release/releaseTag.mjs \
-            scripts/lib/cli-error.mjs packages/contracts/releaseChannels.mjs \
-            desktop-shell-inputs.ts scripts/ci/lanes.ts \
-            | tar -x -C "$helper_dir"
-          node "$helper_dir/scripts/release/wait-for-shared-build.mjs"
-
-      - name: Download shared build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          artifact-ids: ${{ steps.shared-build.outputs.artifact_id }}
-          github-token: ${{ github.token }}
-
-      - name: Verify and restore shared build
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.gate.outputs.tag }}
-          EVB_WASM_PRODUCER_ATTEMPT: ${{ steps.shared-build.outputs.attempt }}
-          EVB_WASM_ARCHIVE_SHA256: ${{ steps.shared-build.outputs.sha256 }}
-          EVB_RELEASE_BUNDLED_TESSDATA: '1'
-        run: |
-          mv "release-shared-build-$EVB_WASM_PRODUCER_ATTEMPT.tar" release-shared-build.tar
-          node scripts/run-wasm-transfer.mjs restore release release-shared-build.tar "$TAG"
-          rm release-shared-build.tar
-          pnpm run generate:build-artifacts
-
-      - name: Configure optional macOS signing and notarization
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-        run: bash scripts/release/configure-macos-signing.sh
-
-      # Stapler's HTTP/3 (UDP 443) connections to Apple drop on hosted macOS 15
-      # runners; blocking UDP 443 makes it use HTTPS over TCP. Remove once
-      # https://github.com/actions/runner-images/issues/14924 is fixed.
-      - name: Send stapler traffic over TCP
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          echo "block return out quick proto udp from any to any port 443" | sudo pfctl -f -
-          sudo pfctl -E
-
-      - name: Package installer (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          if [ -n "${MAC_CSC_LINK:-}" ] && [ -n "${MAC_CSC_KEY_PASSWORD:-}" ]; then
-            export CSC_LINK="$MAC_CSC_LINK"
-            export CSC_KEY_PASSWORD="$MAC_CSC_KEY_PASSWORD"
-          else
-            unset CSC_LINK CSC_KEY_PASSWORD
-          fi
-
-          if [ -n "${APPLE_API_KEY_PATH:-}" ] && [ -n "${APPLE_API_KEY_ID_ENV:-}" ] && [ -n "${APPLE_API_ISSUER_ENV:-}" ]; then
-            export APPLE_API_KEY="$APPLE_API_KEY_PATH"
-            export APPLE_API_KEY_ID="$APPLE_API_KEY_ID_ENV"
-            export APPLE_API_ISSUER="$APPLE_API_ISSUER_ENV"
-          else
-            unset APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
-          fi
-
-          eb_args=(--publish never --mac "--$EVB_RELEASE_TARGET_ARCH")
-          if [ -n "${EVB_ELECTRON_CACHE_DIR:-}" ]; then
-            eb_args+=("-c.electronDownload.cache=$EVB_ELECTRON_CACHE_DIR")
-          fi
-          bash scripts/release/run-with-retries.sh 3 20 "macOS packaging" \
-            pnpm exec electron-builder "${eb_args[@]}"
-
-      # DMG notarization only mutates *.dmg, *.dmg.blockmap, and latest-mac.yml,
-      # while the .app checks below only read release/mac-arm64/EVB Viewer.app.
-      # Import the signing certificate synchronously before spawning background
-      # notarization so keychain setup completes first, then join before DMG
-      # signature and quarantined-DMG LaunchServices checks.
-      - name: Start macOS DMG notarization and stapling
-        id: start_dmg_notarize
-        if: runner.os == 'macOS' && env.MAC_EXPECT_DEVELOPER_ID == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -n "${MAC_CSC_LINK:-}" ] && [ -n "${MAC_CSC_KEY_PASSWORD:-}" ]; then
-            export CSC_LINK="$MAC_CSC_LINK"
-            export CSC_KEY_PASSWORD="$MAC_CSC_KEY_PASSWORD"
-            bash scripts/release/import-macos-codesign-certificate.sh
-          else
-            unset CSC_LINK CSC_KEY_PASSWORD
-          fi
-
-          notarize_dir="$RUNNER_TEMP/mac-dmg-notarize"
-          rm -rf "$notarize_dir"
-          mkdir -p "$notarize_dir"
-
-          # shellcheck disable=SC2016
-          nohup bash -c '
-            set +e
-            if [ -n "${APPLE_API_KEY_PATH:-}" ] && [ -n "${APPLE_API_KEY_ID_ENV:-}" ] && [ -n "${APPLE_API_ISSUER_ENV:-}" ]; then
-              export APPLE_API_KEY="$APPLE_API_KEY_PATH"
-              export APPLE_API_KEY_ID="$APPLE_API_KEY_ID_ENV"
-              export APPLE_API_ISSUER="$APPLE_API_ISSUER_ENV"
-            else
-              unset APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
-            fi
-            node scripts/release/notarize-macos-dmgs.mjs release
-            rc=$?
-            printf "%s\n" "$rc" > "$1/exit-code.tmp"
-            mv "$1/exit-code.tmp" "$1/exit-code"
-            exit "$rc"
-          ' _ "$notarize_dir" </dev/null >"$notarize_dir/notarize.log" 2>&1 &
-          pid=$!
-          printf '%s\n' "$pid" > "$notarize_dir/pid"
-          echo "Started background macOS DMG notarization (pid $pid)."
-
-      - name: Verify macOS app signature
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          MAC_EXPECT_DEVELOPER_ID: ${{ env.MAC_EXPECT_DEVELOPER_ID }}
-          MAC_EXPECT_DEVELOPER_TEAM_ID: ${{ needs.gate.outputs.channel == 'nightly' && vars.EVB_MACOS_DEVELOPER_TEAM_ID || '' }}
-        run: bash scripts/release/verify-macos-signature.sh release --app-only
-
-      # pnpm may lose exec permission on the app-builder binary (pnpm/pnpm#8546)
-      - name: Fix app-builder-bin permissions (Linux arm64)
-        if: runner.os == 'Linux' && matrix.arch == 'arm64'
-        run: |
-          APP_BUILDER="$(find node_modules -path '*/app-builder-bin/linux/arm64/app-builder' -type f 2>/dev/null | head -1)"
-          if [ -n "$APP_BUILDER" ]; then
-            chmod +x "$APP_BUILDER"
-            echo "Fixed permissions: $APP_BUILDER"
-          else
-            echo "::notice::app-builder binary not found; skipping explicit chmod workaround"
-          fi
-
-      - name: Package installer (Linux)
-        if: runner.os == 'Linux'
-        env:
-          USE_SYSTEM_FPM: "true"
-          # Multi-threaded xz (-T0) preset 7 (16 MiB dict / 48 MiB blocks)
-          # saturates all 4 runner cores (~3.9x faster than single-threaded -9e).
-          # Ubuntu 22.04's xz 5.2.5 supports --x86 BCJ on amd64, but rejects
-          # --arm64 (added in xz 5.4.0); keep arm64 on plain -T0 -7.
-          XZ_OPT: ${{ matrix.arch == 'x64' && '-T0 --x86 --lzma2=preset=7' || '-T0 -7' }}
-        run: |
-          eb_args=(--publish never --linux "--$EVB_RELEASE_TARGET_ARCH")
-          if [ -n "${EVB_ELECTRON_CACHE_DIR:-}" ]; then
-            eb_args+=("-c.electronDownload.cache=$EVB_ELECTRON_CACHE_DIR")
-          fi
-          pnpm exec electron-builder "${eb_args[@]}"
-
-      - name: Verify signed Stable return path for Windows
-        if: runner.os == 'Windows' && needs.gate.outputs.channel == 'nightly' && env.EVB_WINDOWS_UPDATER_PUBLISHER != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: node scripts/release/assert-windows-publisher.mjs stable-return
-
-      - name: Configure Windows signing
-        if: runner.os == 'Windows'
-        shell: bash
-        env:
-          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-        run: |
-          {
-            echo "WIN_CSC_LINK_ENV="
-            echo "WIN_CSC_KEY_PASSWORD_ENV="
-            echo "WIN_EXPECT_SIGNATURE=false"
-          } >> "$GITHUB_ENV"
-
-          if [ -n "$WIN_CSC_LINK" ] && [ -n "$WIN_CSC_KEY_PASSWORD" ]; then
-            {
-              echo "WIN_CSC_LINK_ENV=$WIN_CSC_LINK"
-              echo "WIN_CSC_KEY_PASSWORD_ENV=$WIN_CSC_KEY_PASSWORD"
-              echo "WIN_EXPECT_SIGNATURE=true"
-            } >> "$GITHUB_ENV"
-          elif [[ -n "${EVB_WINDOWS_UPDATER_PUBLISHER:-}" ]]; then
-            echo '::error::Refusing an unsigned enrolled Windows installer.'
-            exit 1
-          elif [ -n "$WIN_CSC_LINK" ] || [ -n "$WIN_CSC_KEY_PASSWORD" ]; then
-            if [ "${CI:-}" = "true" ]; then
-              echo "::error::Partial WIN_CSC_* secrets detected; set both WIN_CSC_LINK and WIN_CSC_KEY_PASSWORD or neither"
-              exit 1
-            fi
-            echo "::warning::Partial WIN_CSC_* secrets detected; building unsigned Windows installer"
-          else
-            echo "::notice::No Windows signing certificate configured; building unsigned Windows installer"
-          fi
-
-      - name: Package installer (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        env:
-          # Standard 7z compression level 5 (~2x faster NSIS archiving while
-          # afterPack.cjs keeps ELECTRON_BUILDER_7Z_FILTER=BCJ).
-          ELECTRON_BUILDER_COMPRESSION_LEVEL: '5'
-        run: |
-          if [ -n "${WIN_CSC_LINK_ENV:-}" ] && [ -n "${WIN_CSC_KEY_PASSWORD_ENV:-}" ]; then
-            export WIN_CSC_LINK="$WIN_CSC_LINK_ENV"
-            export WIN_CSC_KEY_PASSWORD="$WIN_CSC_KEY_PASSWORD_ENV"
-          else
-            unset WIN_CSC_LINK WIN_CSC_KEY_PASSWORD
-          fi
-
-          eb_args=(--publish never --win "--$EVB_RELEASE_TARGET_ARCH")
-          if [ -n "${EVB_ELECTRON_CACHE_DIR:-}" ]; then
-            eb_args+=("-c.electronDownload.cache=$EVB_ELECTRON_CACHE_DIR")
-          fi
-          bash scripts/release/run-with-retries.sh 3 20 "Windows packaging" \
-            pnpm exec electron-builder "${eb_args[@]}"
-
-      - name: Verify Windows signature
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          WIN_EXPECT_SIGNATURE: ${{ env.WIN_EXPECT_SIGNATURE }}
-        run: |
-          $executables = Get-ChildItem -Path release -Filter *.exe
-          if (-not $executables) {
-            Write-Error "No .exe artifact found in release/"
-            exit 1
-          }
-
-          foreach ($exe in $executables) {
-            $sig = Get-AuthenticodeSignature -FilePath $exe.FullName
-            Write-Host "Installer: $($exe.Name)"
-            Write-Host "Authenticode status: $($sig.Status)"
-
-            if (($env:WIN_EXPECT_SIGNATURE -eq "true" -or $env:EVB_WINDOWS_UPDATER_PUBLISHER) -and $sig.Status -ne "Valid") {
-              Write-Error "Windows installer is not validly signed"
-              exit 1
-            }
-          }
-
-      - name: Verify Windows update publisher
-        if: runner.os == 'Windows' && env.EVB_WINDOWS_UPDATER_PUBLISHER != ''
-        shell: bash
-        env:
-          RELEASE_VERSION: ${{ needs.gate.outputs.version }}
-          RELEASE_DRILL: ${{ needs.gate.outputs.drill }}
-        run: node scripts/release/assert-windows-publisher.mjs candidate
-
-      - name: Verify packaged native tools
-        shell: bash
-        run: bash scripts/verify-packaged-native-tools.sh "$EVB_RELEASE_TARGET_PLATFORM" "$EVB_RELEASE_TARGET_ARCH"
-
-      - name: Verify packaged app contents
-        shell: bash
-        run: node scripts/release/assert-packaged-app-contents.mjs
-
-      - name: Verify packaged version
-        shell: bash
-        env:
-          RELEASE_VERSION: ${{ needs.gate.outputs.version }}
-        run: node scripts/release/assert-packaged-version.mjs release "$RELEASE_VERSION"
-
-      - name: Enforce Linux glibc 2.35 compatibility baseline
-        if: runner.os == 'Linux'
-        shell: bash
-        run: node scripts/release/assert-linux-glibc-baseline.mjs release 2.35
-
-      - name: Record Windows packaged-app provenance
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          version="$(node -p "require('./package.json').version")"
-          unpacked_dir="win-unpacked"
-          if [ "$EVB_RELEASE_TARGET_ARCH" = "arm64" ]; then
-            unpacked_dir="win-arm64-unpacked"
-          fi
-          node scripts/release/build-provenance.mjs create direct "$EVB_RELEASE_TARGET_ARCH" \
-            "release/${unpacked_dir}/resources/app.asar" \
-            "release/EVB-Viewer-${version}-win-${EVB_RELEASE_TARGET_ARCH}-provenance.json"
-
-      - name: Verify installed Linux DEB journey
-        if: runner.os == 'Linux'
-        shell: bash
-        # One core-PDF proof for the one shipped Linux artifact (design
-        # charter: one real-app proof per scenario).
-        run: |
-          set -euo pipefail
-          deb="$(find release -maxdepth 1 -type f -name '*.deb' -print -quit)"
-          test -n "$deb"
-
-          package_name="$(dpkg-deb -f "$deb" Package)"
-          cleanup_deb() {
-            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l dpkg --force-unsafe-io -r "$package_name" >/dev/null 2>&1 || true
-          }
-          trap cleanup_deb EXIT
-          DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l sudo -E apt-get install -y --no-install-recommends \
-            -o Dpkg::Options::="--force-unsafe-io" \
-            -o DPkg::Lock::Timeout=60 \
-            -o Acquire::Languages=none \
-            "$(realpath "$deb")"
-          installed_executable="$(command -v evb-viewer)"
-          test -x "$installed_executable"
-          export TMPDIR="$GITHUB_WORKSPACE/.devkit/tmp"
-          mkdir -p "$TMPDIR"
-          xvfb-run -a node --import tsx scripts/release/verifyPackagedCorePdfSmoke.ts --executable "$installed_executable"
-          cleanup_deb
-          trap - EXIT
-          hash -r
-          if command -v evb-viewer >/dev/null 2>&1; then
-            echo "::error::DEB uninstall left the EVB Viewer executable installed."
-            exit 1
-          fi
-
-      - name: Verify installed Windows NSIS journey
-        if: runner.os == 'Windows'
-        id: nsis_journey
-        shell: pwsh
-        # One core-PDF proof per Windows architecture on the installed NSIS app,
-        # paired with SHA-256 payload verification against the unpacked build.
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $taskTemp = Join-Path $env:GITHUB_WORKSPACE '.devkit\tmp'
-          New-Item -ItemType Directory -Force -Path $taskTemp | Out-Null
-          $env:TMPDIR = $taskTemp
-          $env:TMP = $taskTemp
-          $env:TEMP = $taskTemp
-          $installer = Get-ChildItem release -File -Filter '*-setup.exe' | Select-Object -First 1
-          if (-not $installer) { throw 'Windows NSIS installer was not produced.' }
-
-          $unpackedDir = if ($env:EVB_RELEASE_TARGET_ARCH -eq 'arm64') {
-            'release\win-arm64-unpacked'
-          } else {
-            'release\win-unpacked'
-          }
-          $installDir = Join-Path $env:RUNNER_TEMP "evb-viewer-nsis-$env:EVB_RELEASE_TARGET_ARCH-${{ github.run_attempt }}"
-          $appPath = Join-Path $installDir 'EVB Viewer.exe'
-          # Extraction-finished markers only, so name files every supported
-          # Electron ships. Electron 44 dropped libEGL.dll and libGLESv2.dll.
-          # The payload digest check and smoke below prove the installed runtime.
-          $runtimePaths = @(
-            $appPath,
-            (Join-Path $installDir 'resources\app.asar'),
-            (Join-Path $installDir 'd3dcompiler_47.dll'),
-            (Join-Path $installDir 'ffmpeg.dll'),
-            (Join-Path $installDir 'vk_swiftshader.dll'),
-            (Join-Path $installDir 'vulkan-1.dll')
-          )
-          function Write-InstallerDiagnostics {
-            param(
-              [string] $TargetDir,
-              [string[]] $MissingPaths,
-              [datetime] $Since
-            )
-            Get-ChildItem $TargetDir -Recurse -Force -ErrorAction SilentlyContinue |
-              ForEach-Object { Write-Host "Installer output: $($_.FullName)" }
-            Write-Host "Missing runtime paths: $($MissingPaths -join ', ')"
-            Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-              Where-Object { $_.Name -match '(?i)(evb|setup|install|nsis|7z)' } |
-              Select-Object Name, ProcessId, ParentProcessId, ExecutablePath, CommandLine |
-              Format-List | Out-String | Write-Host
-            if (Get-Command Get-MpThreatDetection -ErrorAction SilentlyContinue) {
-              Get-MpThreatDetection -ErrorAction SilentlyContinue |
-                Select-Object InitialDetectionTime, ThreatName, Resources |
-                Format-List | Out-String | Write-Host
-            }
-            Get-WinEvent -FilterHashtable @{
-              LogName = 'Microsoft-Windows-Windows Defender/Operational'
-              StartTime = $Since
-            } -ErrorAction SilentlyContinue |
-              Select-Object -First 20 TimeCreated, Id, Message |
-              Format-List | Out-String | Write-Host
-          }
-
-          $installStartedAt = Get-Date
-          $install = Start-Process -FilePath $installer.FullName `
-            -ArgumentList '/S', "/D=$installDir" -PassThru
-          if (-not $install.WaitForExit(120000)) {
-            Write-InstallerDiagnostics -TargetDir $installDir -MissingPaths $runtimePaths -Since $installStartedAt
-            Stop-Process -Id $install.Id -Force -ErrorAction SilentlyContinue
-            throw 'NSIS installer launcher did not exit before the deadline.'
-          }
-          if ($install.ExitCode -ne 0) { throw "NSIS installer exited with $($install.ExitCode)." }
-          # Assisted NSIS installers can leave their extraction child running
-          # after the launcher exits. The ARM64 payload is large enough that the
-          # PE files may arrive well after static resources and the uninstaller.
-          $installDeadline = $installStartedAt.AddMinutes(15)
-          $nextProgressAt = $installStartedAt.AddSeconds(30)
-          $missingRuntimePaths = @($runtimePaths | Where-Object { -not (Test-Path $_ -PathType Leaf) })
-          while ($missingRuntimePaths.Count -gt 0 -and (Get-Date) -lt $installDeadline) {
-            Start-Sleep -Milliseconds 500
-            $missingRuntimePaths = @($runtimePaths | Where-Object { -not (Test-Path $_ -PathType Leaf) })
-            if ((Get-Date) -ge $nextProgressAt) {
-              $installedFiles = @(Get-ChildItem $installDir -Recurse -File -Force -ErrorAction SilentlyContinue)
-              $installedBytes = ($installedFiles | Measure-Object -Property Length -Sum).Sum
-              Write-Host "NSIS extraction progress: $($installedFiles.Count) files, $installedBytes bytes, $($missingRuntimePaths.Count) required runtime files missing."
-              $nextProgressAt = (Get-Date).AddSeconds(30)
-            }
-          }
-          if ($missingRuntimePaths.Count -gt 0) {
-            Write-InstallerDiagnostics `
-              -TargetDir $installDir `
-              -MissingPaths $missingRuntimePaths `
-              -Since $installStartedAt
-            throw 'Installed EVB Viewer runtime did not become ready before the deadline.'
-          }
-          $app = Get-Item $appPath
-
-          try {
-            node scripts/release/build-provenance.mjs --verify-installed-payload $unpackedDir $installDir
-            if ($LASTEXITCODE -ne 0) { throw "Installed NSIS payload verification failed with $LASTEXITCODE." }
-            node --import tsx scripts/release/verifyPackagedCorePdfSmoke.ts --executable $app.FullName
-            if ($LASTEXITCODE -ne 0) { throw "Installed NSIS smoke failed with $LASTEXITCODE." }
-          } finally {
-            $uninstallerPath = Join-Path $installDir 'Uninstall EVB Viewer.exe'
-            if (Test-Path $uninstallerPath -PathType Leaf) {
-              $uninstall = Start-Process -FilePath $uninstallerPath -ArgumentList '/S' -Wait -PassThru
-              if ($uninstall.ExitCode -ne 0) { throw "NSIS uninstaller exited with $($uninstall.ExitCode)." }
-            }
-          }
-          $uninstallDeadline = (Get-Date).AddMinutes(3)
-          while ((Test-Path $appPath) -and (Get-Date) -lt $uninstallDeadline) {
-            Start-Sleep -Milliseconds 500
-          }
-          if (Test-Path $appPath) { throw 'NSIS uninstall left the EVB Viewer executable installed.' }
-
-      - name: Verify packaged macOS arm64 core PDF journey
-        if: runner.os == 'macOS' && matrix.arch == 'arm64'
-        shell: bash
-        run: |
-          export TMPDIR="$GITHUB_WORKSPACE/.devkit/tmp"
-          mkdir -p "$TMPDIR"
-          node --import tsx scripts/release/verifyPackagedCorePdfSmoke.ts --executable "release/mac-arm64/EVB Viewer.app/Contents/MacOS/EVB Viewer"
-
-      - name: Upload packaged core PDF diagnostics
-        if: failure() || steps.nsis_journey.outcome == 'failure'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: packaged-core-pdf-smoke-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.run_attempt }}
-          path: .devkit/test/packaged-core-pdf-smoke/**
-          include-hidden-files: true
-          if-no-files-found: ignore
-
-      - name: Wait for macOS DMG notarization
-        if: always() && runner.os == 'macOS' && env.MAC_EXPECT_DEVELOPER_ID == 'true' && steps.start_dmg_notarize.outcome == 'success'
-        shell: bash
-        env:
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          set -euo pipefail
-          notarize_dir="$RUNNER_TEMP/mac-dmg-notarize"
-          pid="$(cat "$notarize_dir/pid" 2>/dev/null || true)"
-
-          if [ "$JOB_STATUS" != "success" ]; then
-            if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-              pkill -TERM -P "$pid" 2>/dev/null || true
-              kill -TERM "$pid" 2>/dev/null || true
-              sleep 1
-              pkill -KILL -P "$pid" 2>/dev/null || true
-              kill -KILL "$pid" 2>/dev/null || true
-            fi
-            if [ -f "$notarize_dir/notarize.log" ]; then
-              cat "$notarize_dir/notarize.log"
-            fi
-            exit 0
-          fi
-
-          if [ -z "$pid" ]; then
-            echo "::error::Background macOS DMG notarization PID file is missing."
-            exit 1
-          fi
-          while kill -0 "$pid" 2>/dev/null; do
-            sleep 1
-          done
-          if [ -f "$notarize_dir/notarize.log" ]; then
-            cat "$notarize_dir/notarize.log"
-          fi
-          if [ ! -f "$notarize_dir/exit-code" ]; then
-            echo "::error::Background macOS DMG notarization exited without writing an exit code."
-            exit 1
-          fi
-          rc="$(cat "$notarize_dir/exit-code")"
-          exit "$rc"
-
-      - name: Verify macOS DMG signature and staple
-        if: runner.os == 'macOS' && env.MAC_EXPECT_DEVELOPER_ID == 'true'
-        shell: bash
-        env:
-          MAC_EXPECT_DEVELOPER_ID: ${{ env.MAC_EXPECT_DEVELOPER_ID }}
-        run: bash scripts/release/verify-macos-signature.sh release --dmg-only
-
-      - name: Verify signed bundle through LaunchServices
-        if: runner.os == 'macOS' && env.MAC_EXPECT_DEVELOPER_ID == 'true'
-        shell: bash
-        run: |
-          mkdir -p .devkit/test/macos-launchservices-startup
-          set -o pipefail
-          bash scripts/verify-macos-launchservices-startup.sh "$EVB_RELEASE_TARGET_PLATFORM" "$EVB_RELEASE_TARGET_ARCH" \
-            2>&1 | tee .devkit/test/macos-launchservices-startup/verify.log
-
-      - name: Upload macOS LaunchServices diagnostics
-        if: failure() && runner.os == 'macOS' && env.MAC_EXPECT_DEVELOPER_ID == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: macos-launchservices-${{ matrix.arch }}-${{ github.run_attempt }}
-          path: .devkit/test/macos-launchservices-startup/**
-          include-hidden-files: true
-          if-no-files-found: ignore
-
-      - name: Prune updater metadata on unsupported updater targets
-        if: |
-          runner.os == 'Linux'
-          || (runner.os == 'macOS' && env.MAC_EXPECT_DEVELOPER_ID != 'true')
-        shell: bash
-        run: |
-          # Unsigned mac builds still launch when installed fresh, but publishing
-          # latest-mac.yml + blockmaps lets signed installs reconstruct an update
-          # from mixed-signature blocks. Keep ad-hoc mac artifacts manual-only.
-          rm -f release/latest*.yml
-          rm -f release/*.blockmap
-
-      - name: Record verified shared build binding
-        shell: bash
-        env:
-          BINDING_PLATFORM: ${{ matrix.platform }}
-          BINDING_ARCH: ${{ matrix.arch }}
-          BINDING_SHA256: ${{ steps.shared-build.outputs.sha256 }}
-          BINDING_ATTEMPT: ${{ steps.shared-build.outputs.attempt }}
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const payload = {
-              platform: process.env.BINDING_PLATFORM,
-              arch: process.env.BINDING_ARCH,
-              sha256: process.env.BINDING_SHA256,
-              attempt: process.env.BINDING_ATTEMPT,
-            };
-            fs.writeFileSync("release/shared-build-binding-" + payload.platform + "-" + payload.arch + ".json", JSON.stringify(payload, null, 2) + "\n");
-          '
-
-      - name: Upload artifacts
-        id: upload_artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: dist-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.run_attempt }}
-          path: |
-            release/*.dmg
-            release/*.zip
-            release/*.exe
-            release/*.deb
-            release/latest*.yml
-            release/*.blockmap
-            release/*-provenance.json
-            release/shared-build-binding-*.json
-          if-no-files-found: error
-
-      - name: Expose this package artifact ID
-        id: binding
-        shell: bash
-        env:
-          ARTIFACT_ID: ${{ steps.upload_artifacts.outputs.artifact-id }}
-        run: |
-          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
-          echo "${EVB_RELEASE_TARGET_PLATFORM}_${EVB_RELEASE_TARGET_ARCH}=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
 
   # The private Next installers, loopback endpoints and keys stay on each runner.
   package_native:
@@ -1315,7 +511,6 @@ jobs:
           needs-system-fpm: ${{ matrix.platform == 'linux' }}
           apt-packages: libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
           skip-install-scripts: 'true'
-          electron-cache: 'false'
       - name: Install pinned engine and desktop toolchains
         id: toolchains
         run: |
@@ -1602,7 +797,7 @@ jobs:
 
   desktop_packages:
     name: Select the complete desktop matrix
-    needs: [gate, package, native_release]
+    needs: [gate, native_release]
     if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.public_release != 'true' && needs.gate.outputs.complete == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1610,32 +805,16 @@ jobs:
     outputs:
       ids: ${{ steps.select.outputs.ids }}
     steps:
-      - name: Require the selected desktop app's artifacts
+      - name: Require the native release's artifacts
         id: select
         env:
-          DESKTOP: ${{ needs.gate.outputs.desktop }}
-          ELECTRON_RESULT: ${{ needs.package.result }}
-          MATRIX: ${{ toJSON(needs.package.outputs) }}
           NATIVE_RESULT: ${{ needs.native_release.result }}
           NATIVE_ID: ${{ needs.native_release.outputs.artifact_id }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$DESKTOP" == native ]]; then
-            [[ "$NATIVE_RESULT" == success && "$NATIVE_ID" =~ ^[1-9][0-9]*$ ]]
-            echo "ids=$NATIVE_ID" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          [[ "$DESKTOP" == electron && "$ELECTRON_RESULT" == success ]]
-          node -e '
-            const outputs = JSON.parse(process.env.MATRIX);
-            const keys = ["mac_arm64", "win_x64", "win_arm64", "linux_x64", "linux_arm64"];
-            const ids = keys.map(key => outputs[key]);
-            if (!ids.every(id => typeof id === "string" && /^[1-9][0-9]*$/.test(id)) || new Set(ids).size !== keys.length) {
-              throw new Error("Missing or duplicated desktop artifact ID");
-            }
-            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, "ids=" + ids.join(",") + "\n");
-          '
+          [[ "$NATIVE_RESULT" == success && "$NATIVE_ID" =~ ^[1-9][0-9]*$ ]]
+          echo "ids=$NATIVE_ID" >> "$GITHUB_OUTPUT"
 
   package_android:
     name: Package signed Android APK and web update
@@ -1884,14 +1063,14 @@ jobs:
           done < <(find artifacts -type f -print0)
           rm -rf artifacts
           mv final-assets artifacts
-      - name: Download shared Store inputs
+      - name: Download shared WASM
         if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           artifact-ids: ${{ needs.prepare_shared.outputs.artifact_id }}
           github-token: ${{ github.token }}
           path: artifacts
-      - name: Verify shared Store inputs before publication
+      - name: Verify shared WASM before publication
         if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
         shell: bash
         env:
@@ -1899,7 +1078,6 @@ jobs:
           TAG: ${{ needs.gate.outputs.tag }}
           PREPARE_SHARED_RESULT: ${{ needs.prepare_shared.result }}
           ANDROID_EXPECTED: ${{ needs.gate.outputs.android }}
-          DESKTOP: ${{ needs.gate.outputs.desktop }}
           EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.prepare_shared.outputs.attempt }}
           EVB_WASM_ARCHIVE_SHA256: ${{ needs.prepare_shared.outputs.sha256 }}
         run: |
@@ -1914,10 +1092,8 @@ jobs:
             const path = require("node:path");
             const expectedSha = process.env.EVB_WASM_ARCHIVE_SHA256 || "";
             const expectedAttempt = process.env.EVB_WASM_PRODUCER_ATTEMPT || "";
-            // Native packages contain nothing of the shared web build.
-            const expectedLegs =
-              process.env.DESKTOP === "native" ? [] : ["mac-arm64", "win-x64", "win-arm64", "linux-x64", "linux-arm64"];
-            if (process.env.ANDROID_EXPECTED === "true") expectedLegs.push("android-arm64");
+            // Native packages contain nothing of the shared build.
+            const expectedLegs = process.env.ANDROID_EXPECTED === "true" ? ["android-arm64"] : [];
             for (const leg of expectedLegs) {
               const file = path.join("shared-bindings", "shared-build-binding-" + leg + ".json");
               if (!fs.existsSync(file)) {
@@ -2399,7 +1575,7 @@ jobs:
   # finish first and this job writes no caches of its own.
   cleanup_tag_caches:
     name: Delete tag-scoped caches
-    needs: [gate, prepare_shared, package, finalize]
+    needs: [gate, prepare_shared, finalize]
     if: ${{ always() && startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5

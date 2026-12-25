@@ -1,78 +1,10 @@
-appId: com.evb.viewer
-productName: EVB Viewer
+# Shipping details of the installers. desktop/scripts/package.mjs reads them
+# and gives electron-builder the rest of its configuration.
 copyright: Copyright © 2026 Eugene Barsky
-extends: ./.tmp/generated-electron-builder-resources.yml
-
-# Keep the built Nuxt renderer as static assets. Electron backend behavior lives
-# in main/preload plus typed IPC; packaged apps do not ship or spawn Nitro.
-# Main and preload are self-contained bundles.
-asar: true
-asarUnpack:
-  - dist-electron/package.json
-  - nuxt-output/public/wasm/evb-pdf-reader.wasm
-  - nuxt-output/public/wasm/evb-pdf-tile.wasm
-  - nuxt-output/public/wasm/evb-pdf-search.wasm
-  - nuxt-output/public/wasm/evb-djvu.wasm
-  # External Pi CLI loads EVB's MCP bridge extension directly from the filesystem.
-  - scripts/evb-pi-mcp-extension.mjs
-npmRebuild: false
-afterPack: ./scripts/afterPack.cjs
-afterSign: ./scripts/afterSign.cjs
-
-directories:
-  # Keep desktop release artifacts out of top-level dist/ so Vercel does not
-  # mistake Electron packages for web output.
-  output: release
-
-files:
-  - dist-electron/
-  - nuxt-output/public/
-  - package.json
-  - scripts/evb-mcp-proxy.mjs
-  - scripts/evb-pi-mcp-extension.mjs
-  # Runtime dependencies are bundled or web-only.
-  - "!node_modules/**"
-  - "!nuxt-output/**/*.map"
-  - "!dist-electron/**/*.map"
-  - "!dist-electron/**/*.meta.json"
-  # Test-only detached Electron harness entry (loaded from repo tree, never packaged ASAR).
-  - "!dist-electron/ephemeral-session-entry.mjs"
-  # Unreferenced hashed WASM copies emitted by Vite from dead upstream default URL getters;
-  # desktop and web always load verified canonical binaries under wasm/.
-  - "!nuxt-output/public/_nuxt/evb-pdf-tile.*.wasm"
-  - "!nuxt-output/public/_nuxt/evb-pdf-reader.*.wasm"
-  # The native executable handles document jobs on desktop.
-  - "!nuxt-output/public/wasm/evb-engine*.wasm"
-  # Web-only content-addressed WASM copies. Desktop protocol resolves
-  # /wasm/by-content/<cohort>/<file> to the identical canonical files under wasm/.
-  - "!nuxt-output/public/wasm/by-content/**"
-  - '!nuxt-output/public/pdf/**'
-  # Web-only marketing/SEO surface — unreachable from the desktop shell.
-  - "!nuxt-output/public/evb-viewer-seo.png"
-  - "!nuxt-output/public/evb-viewer-preview-cropped.png"
-  - "!nuxt-output/public/evb-viewer-og.png"
-  - "!nuxt-output/public/robots.txt"
-  - "!nuxt-output/public/sitemap.xml"
-  - "!.devkit/**/*"
-  - "!.devkit"
 
 mac:
   # The native print helper requires macOS 14.
   minimumSystemVersion: "14.0"
-  icon: resources/icon.icns
-  artifactName: "EVB-Viewer-${version}-${arch}.${ext}"
-  entitlementsInherit: build/entitlements.mac.plist
-  # Built-in notarization is disabled ON PURPOSE: electron-builder runs it BEFORE
-  # the afterSign hook re-signs the bundled native tools, which changes the app's
-  # code hash and orphans the notarization ticket (ships as "Unnotarized Developer
-  # ID"). Instead, afterSign.cjs notarizes + staples the app as its final step,
-  # after all re-signing, so the notarized hash matches the shipped app and both
-  # the DMG and the auto-update ZIP contain a stapled bundle. Credentials come from
-  # env: APPLE_API_KEY (.p8 path), APPLE_API_KEY_ID, APPLE_API_ISSUER.
-  notarize: false
-  target:
-    - dmg
-    - zip
   # macOS has no system DjVu type, so .djvu files get a dynamic type that no
   # app can become the default for. Importing the DjView type gives them one.
   extendInfo:
@@ -88,25 +20,6 @@ mac:
             - djv
           public.mime-type:
             - image/vnd.djvu
-  # Native tools are staged through the generated resource manifest, then afterPack moves the
-  # executable payloads under Contents/MacOS/native-tools. macOS kills Mach-O
-  # launches from Contents/Resources inside .app bundles on current hosts.
-  # afterSign re-signs the moved payloads with the app identity so they pass
-  # library validation.
-
-win:
-  publish:
-    provider: github
-    owner: evb0110
-    repo: evb-viewer
-    channel: latest-win-${arch}
-  icon: resources/icon.ico
-  artifactName: "EVB-Viewer-${version}-${arch}-setup.${ext}"
-  # Keep default normal compression so MakeAppx and the NSIS wrapper stay
-  # compressed. The afterPack hook forces BCJ for the inner NSIS 7z archive
-  # so 7za never emits BCJ2 streams that Nsis7z silently skips.
-  target:
-    - nsis
 
 appx:
   artifactName: "EVB-Viewer-${version}-${arch}-store.${ext}"
@@ -129,10 +42,6 @@ appx:
     - runFullTrust
 
 linux:
-  icon: resources/icon.png
-  # GitHub release asset labels normalize spaces to dots. Keep Linux artifact
-  # names stable and verification-safe before they cross that API boundary.
-  artifactName: "EVB-Viewer-${version}-${arch}.${ext}"
   maintainer: Eugene Barsky <34789976+evb0110@users.noreply.github.com>
   vendor: Eugene Barsky
   synopsis: PDF and DjVu document viewer
@@ -142,12 +51,8 @@ linux:
     entry:
       Keywords: PDF;DjVu;Document;Viewer;OCR;
       X-AppStream-DeveloperName: Eugene Barsky
-  target:
-    - deb
+
 nsis:
-  oneClick: false
-  allowToChangeInstallationDirectory: true
-  perMachine: false
   include: build/installer.nsh
 
 fileAssociations:
@@ -165,18 +70,9 @@ fileAssociations:
     role: Viewer
 
 dmg:
-  # Apple-native LZFSE-compressed UDIF (macOS 10.11+; minimumSystemVersion is 14.0).
-  format: ULFO
-  # Skip electron-builder's pre-notarization DMG blockmap/latest-mac.yml write;
-  # scripts/release/notarize-macos-dmgs.mjs generates the final DMG blockmap and
-  # inserts/updates the DMG entry in latest-mac.yml after signing and stapling.
-  writeUpdateInfo: false
-  # Generated by scripts/generate-dmg-background.mjs; the @2x sibling is merged
-  # into a HiDPI TIFF automatically. dmg-builder ignores dmg.window when a
-  # background is set — the Finder window size comes from the 1x image (600x450),
-  # so keep the image geometry and the icon coordinates below in sync.
-  background: resources/dmg-background.png
-  icon: null
+  # Finder takes the window size from the 1x background, resources/dmg-background.png
+  # (600x450, made by scripts/generate-dmg-background.mjs). Keep these icon
+  # coordinates in step with it.
   iconSize: 128
   contents:
     - x: 160
@@ -185,8 +81,3 @@ dmg:
       y: 185
       type: link
       path: /Applications
-
-publish:
-  provider: github
-  owner: evb0110
-  repo: evb-viewer

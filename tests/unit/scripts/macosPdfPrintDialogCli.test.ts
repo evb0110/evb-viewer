@@ -1,17 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { resolvePlatformArchTag } from '@electron/utils/platformArch';
 
 const macOsDescribe = process.platform === 'darwin' ? describe : describe.skip;
-const helperPath = resolve(
-    process.cwd(),
-    '.tmp',
-    'pdf-print-dialog',
-    process.platform === 'darwin' ? resolvePlatformArchTag() : 'darwin-arm64',
-    'bin',
-    'pdf-print-dialog',
-);
+const helperPath = resolve(process.cwd(), '.tmp', 'pdf-print-dialog', `darwin-${process.arch}`, 'bin', 'pdf-print-dialog');
 
 function runHelper(args: string[]) {
     return spawnSync(helperPath, args, {

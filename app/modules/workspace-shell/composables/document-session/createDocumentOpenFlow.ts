@@ -719,9 +719,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         });
         assertPdfHasBytes(size);
 
-        // Desktop viewer queries use the native engine and the working copy's
-        // revision. A Blob would send even a tiny PDF to the web-only engine.
-        if (state.isElectron.value || size > maxInMemoryPdfBytes) {
+        if (size > maxInMemoryPdfBytes) {
             logPdfRenderTrace('pdf-open-source-ready', {
                 sourceId,
                 ...traceContext,

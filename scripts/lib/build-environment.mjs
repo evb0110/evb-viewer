@@ -24,7 +24,6 @@ export function readBuildEnvironment(env = process.env) {
         EVB_ANDROID_BUILD: env.EVB_ANDROID_BUILD,
         EVB_APP_VERSION: env.EVB_APP_VERSION,
         EVB_BROWSER_EXTENSION_BUILD: env.EVB_BROWSER_EXTENSION_BUILD,
-        EVB_DESKTOP_ONLY_BUILD: env.EVB_DESKTOP_ONLY_BUILD,
         EVB_NOINDEX: env.EVB_NOINDEX,
         EVB_NUXT_BUILD_DIR: env.EVB_NUXT_BUILD_DIR,
         EVB_NUXT_COMPATIBILITY_VERSION: env.EVB_NUXT_COMPATIBILITY_VERSION,
@@ -44,8 +43,7 @@ export function readBuildEnvironment(env = process.env) {
         VERCEL: env.VERCEL,
         VERCEL_ENV: env.VERCEL_ENV,
         VERCEL_GIT_COMMIT_SHA: env.VERCEL_GIT_COMMIT_SHA,
-        // scripts/build-electron.mjs
-        EVB_ELECTRON_SOURCEMAP: env.EVB_ELECTRON_SOURCEMAP,
+        // Release packaging
         EVB_RELEASE_TARGET_ARCH: env.EVB_RELEASE_TARGET_ARCH,
         GITHUB_SHA: env.GITHUB_SHA,
         SENTRY_DESKTOP_DSN: env.SENTRY_DESKTOP_DSN,

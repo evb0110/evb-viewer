@@ -13,7 +13,7 @@ const TRANSIENT_ERROR_PATTERNS = [
     /network timeout/i,
     /request.*failed/i,
     /fetch.*failed/i,
-    /5\d\d.*(github|electron|npm|registry)/i,
+    /5\d\d.*(github|npm|registry)/i,
 ];
 
 const installArgs = process.argv.slice(2);

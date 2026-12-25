@@ -31,9 +31,8 @@ if (isHostedWebBuild && !buildEnv.EVB_APP_VERSION?.trim()) {
     throw new Error('Hosted viewer builds need EVB_APP_VERSION; deploy with `pnpm run deploy:web`, which names it from the release tag.');
 }
 const isAndroidBuild = buildEnv.EVB_ANDROID_BUILD === '1';
-// Hosted browser builds report to Sentry only when a DSN is configured; the
-// desktop renderer sends through Electron main instead. Source maps are
-// emitted only for a build that uploads them (scripts/upload-sentry-sourcemaps.mjs).
+// Hosted browser builds report to Sentry only when a DSN is configured.
+// Source maps are emitted only for a build that uploads them (scripts/upload-sentry-sourcemaps.mjs).
 const sentryBrowserDsn = (isAndroidBuild ? buildEnv.SENTRY_ANDROID_DSN : buildEnv.SENTRY_BROWSER_DSN)?.trim() ?? '';
 const sentryBrowserIngestOrigin = sentryBrowserDsn ? new URL(sentryBrowserDsn).origin : '';
 const emitSourceMaps = Boolean(buildEnv.SENTRY_AUTH_TOKEN);
@@ -57,10 +56,6 @@ const analyticsEnabled = !isClientShellBuild && buildEnv.NUXT_PUBLIC_ANALYTICS_E
 const analyticsEndpoint = isClientShellBuild ? '' : buildEnv.NUXT_PUBLIC_ANALYTICS_ENDPOINT?.trim() || USAGE_ANALYTICS_DEFAULT_ENDPOINT;
 const analyticsWebsiteId = isClientShellBuild ? '' : buildEnv.NUXT_PUBLIC_ANALYTICS_WEBSITE_ID?.trim() || USAGE_ANALYTICS_WEBSITE_IDS.web;
 const analyticsOrigin = parseUsageAnalyticsOrigin(analyticsEndpoint);
-// Release shared builds only pack `nuxt-output/public` for the Electron
-// desktop shell (`/electron`). Trimming web-only prerendered routes and Nitro
-// `node-server` bundling avoids unused work on every cut.
-const isDesktopOnlyBuild = buildEnv.EVB_DESKTOP_ONLY_BUILD === '1';
 const isNoIndexBuild = buildEnv.EVB_NOINDEX === '1';
 const isolatedNuxtViteCacheDir = buildEnv.EVB_NUXT_VITE_CACHE_DIR?.trim();
 const enableNuxtCompatibilityV5 = buildEnv.EVB_NUXT_COMPATIBILITY_VERSION === '5';
@@ -106,14 +101,6 @@ const appSecurityHeaders = {
 const withAppSecurityHeaders = (headers: Record<string, string> = {}) => ({
     ...appSecurityHeaders,
     ...headers,
-});
-// The desktop app serves its renderer through electron/protocol.ts without
-// these headers, so it is never isolated; the dev server's Electron routes
-// match it. Nitro merges the '/**' rule into every route, so the value is set.
-const electronShellHeaders = withAppSecurityHeaders({
-    ...appShellCacheHeaders,
-    'Cross-Origin-Embedder-Policy': 'unsafe-none',
-    'X-Robots-Tag': 'noindex, nofollow',
 });
 // The workspace scanner asks for camera access only after a user chooses
 // Capture. Chrome-extension/static documents and non-workspace routes retain
@@ -264,7 +251,7 @@ export default defineNuxtConfig({
         '~/assets/css/pdf-viewer.css',
     ],
 
-    // All viewer targets (web, mirror, Electron, Android, Chrome extension) boot
+    // All viewer targets (web, mirror, Android, Chrome extension) boot
     // as a client-only SPA without Vue SSR hydration. Static head metadata and
     // pre-paint theme seeding are injected by server/plugins/staticDocumentHead.ts.
     ssr: false,
@@ -310,9 +297,6 @@ export default defineNuxtConfig({
         // Client shells send no web analytics; exclude the client plugin and omit
         // the analytics endpoint and website ID from their runtime config.
         ...(isClientShellBuild ? ['**/plugins/webAnalytics.client.ts'] : []),
-        // Desktop-only builds bind the Electron preload bridge and never need
-        // the static browser platform implementation or browserDocumentStore.
-        ...(isDesktopOnlyBuild ? ['**/plugins/browserPlatform.ts'] : []),
     ],
 
     alias: {
@@ -334,7 +318,7 @@ export default defineNuxtConfig({
     runtimeConfig: {
         public: {
             appVersion,
-            standaloneWebAppEnabled: !isClientShellBuild && !isDesktopOnlyBuild,
+            standaloneWebAppEnabled: !isClientShellBuild,
             sentry: {
                 dsn: sentryBrowserDsn,
                 release: `evb-viewer-web@${appVersion}`,
@@ -350,66 +334,43 @@ export default defineNuxtConfig({
         },
     },
 
-    routeRules: isDesktopOnlyBuild
-        ? {
-              '/electron': {
-                  prerender: true,
-                  ssr: false,
-                  headers: electronShellHeaders,
-              },
-              '/electron/**': {
-                  prerender: true,
-                  ssr: false,
-                  headers: electronShellHeaders,
-              },
-          }
-        : {
-              '/robots.txt': { prerender: true, headers: withAppSecurityHeaders() },
-              ...(isNoIndexBuild ? {} : { '/sitemap.xml': { prerender: true, headers: withAppSecurityHeaders() } }),
-              '/electron': {
-                  prerender: true,
-                  ssr: false,
-                  headers: electronShellHeaders,
-              },
-              '/electron/**': {
-                  prerender: true,
-                  ssr: false,
-                  headers: electronShellHeaders,
-              },
-              '/': {
-                  prerender: true,
-                  headers: withAppSecurityHeaders({ ...appShellCacheHeaders, ...workspaceCameraHeaders }),
-              },
-              '/about': {
-                  prerender: true,
-                  headers: withAppSecurityHeaders({
-                      ...appShellCacheHeaders,
-                      'X-Robots-Tag': 'noindex, nofollow',
-                  }),
-              },
-              '/wasm/by-content/**': {
-                  headers: withAppSecurityHeaders({ 'cache-control': BROWSER_WASM_IMMUTABLE_CACHE }),
-              },
-              '/_nuxt/builds/**': {
-                  headers: withAppSecurityHeaders(appShellCacheHeaders),
-              },
-              '/workspace': {
-                  // Compatibility entry only. Redirect to the canonical workspace root.
-                  redirect: { to: '/', statusCode: 302 },
-                  headers: withAppSecurityHeaders({
-                      ...appShellCacheHeaders,
-                      ...workspaceCameraHeaders,
-                      'X-Robots-Tag': 'noindex, nofollow',
-                  }),
-              },
-              '/privacy': {
-                  prerender: true,
-                  headers: withAppSecurityHeaders(),
-              },
-              '/**': {
-                  headers: appSecurityHeaders,
-              },
-          },
+    routeRules: {
+        '/robots.txt': { prerender: true, headers: withAppSecurityHeaders() },
+        ...(isNoIndexBuild ? {} : { '/sitemap.xml': { prerender: true, headers: withAppSecurityHeaders() } }),
+        '/': {
+            prerender: true,
+            headers: withAppSecurityHeaders({ ...appShellCacheHeaders, ...workspaceCameraHeaders }),
+        },
+        '/about': {
+            prerender: true,
+            headers: withAppSecurityHeaders({
+                ...appShellCacheHeaders,
+                'X-Robots-Tag': 'noindex, nofollow',
+            }),
+        },
+        '/wasm/by-content/**': {
+            headers: withAppSecurityHeaders({ 'cache-control': BROWSER_WASM_IMMUTABLE_CACHE }),
+        },
+        '/_nuxt/builds/**': {
+            headers: withAppSecurityHeaders(appShellCacheHeaders),
+        },
+        '/workspace': {
+            // Compatibility entry only. Redirect to the canonical workspace root.
+            redirect: { to: '/', statusCode: 302 },
+            headers: withAppSecurityHeaders({
+                ...appShellCacheHeaders,
+                ...workspaceCameraHeaders,
+                'X-Robots-Tag': 'noindex, nofollow',
+            }),
+        },
+        '/privacy': {
+            prerender: true,
+            headers: withAppSecurityHeaders(),
+        },
+        '/**': {
+            headers: appSecurityHeaders,
+        },
+    },
 
     sourcemap: {
         server: false,
@@ -603,19 +564,11 @@ export default defineNuxtConfig({
                 // only workers whose script carries COEP. Set ahead of Vite's own
                 // handlers so its 304 revalidations carry it too: WebKit reads the
                 // policy from the 304, and `server.headers` leaves it off.
-                // The desktop app serves its renderer without these headers
-                // (electron/protocol.ts); in development the Electron renderer
-                // loads from this server, so no response it gets carries COEP,
-                // Nitro's route rules and static files included.
                 name: 'evb:dev-cross-origin-embedder-policy',
                 apply: 'serve',
                 configureServer(server) {
                     server.middlewares.use((request, response, next) => {
-                        if (request.headers['user-agent']?.includes(' Electron/')) {
-                            const setHeader = response.setHeader.bind(response);
-                            response.setHeader = (name, value) =>
-                                name.toLowerCase() === 'cross-origin-embedder-policy' ? response : setHeader(name, value);
-                        } else if (request.url?.startsWith('/_nuxt/')) {
+                        if (request.url?.startsWith('/_nuxt/')) {
                             // Nitro's route rules answer everything else.
                             response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
                         }
@@ -660,7 +613,6 @@ export default defineNuxtConfig({
         },
         build: {
             sourcemap: emitSourceMaps ? 'hidden' : false,
-            // Electron desktop bundle tolerates larger chunks, but still split heavy vendors to keep rebuilds snappier.
             chunkSizeWarningLimit: 1400,
             rollupOptions: {
                 onLog(level, log, handler) {
@@ -716,7 +668,7 @@ export default defineNuxtConfig({
         server: {
             watch: { usePolling: false },
             warmup: {
-                // Pre-transform the initial route/module graph to reduce Electron cold-start blank time in dev.
+                // Pre-transform the initial route/module graph to reduce the blank time of a cold start in dev.
                 clientFiles: [
                     `${appDir}/app.vue`,
                     `${appDir}/pages/index.vue`,
@@ -732,7 +684,7 @@ export default defineNuxtConfig({
         // Nitro's ES2019 default cannot represent the BigInt literals used during prerendering.
         esbuild: { options: { target: 'esnext' } },
         // Vercel's Nuxt builder only recognizes Build Output API artifacts from
-        // `.vercel/output`; local desktop flows still consume `nuxt-output`.
+        // `.vercel/output`; local builds use `nuxt-output`.
         output: nitroOutput,
         ...(isHostedWebBuild
             ? {
@@ -743,13 +695,9 @@ export default defineNuxtConfig({
                   // Canonical filenames are staging inputs and desktop worker resources.
                   ignore: ['**/wasm/evb-*'],
               }
-            : isDesktopOnlyBuild
-              ? { preset: 'static' }
-              : {}),
+            : {}),
         prerender: {
-            routes: isDesktopOnlyBuild
-                ? ['/electron']
-                : ['/', '/electron', '/about', '/privacy', '/robots.txt', ...(isNoIndexBuild ? [] : ['/sitemap.xml'])],
+            routes: ['/', '/about', '/privacy', '/robots.txt', ...(isNoIndexBuild ? [] : ['/sitemap.xml'])],
         },
     },
 

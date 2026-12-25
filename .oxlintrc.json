@@ -14,8 +14,7 @@
     "**/nuxt-output/**",
     "**/*.generated.ts",
     "desktop/scripts/old-reader/generated/app.mjs",
-    "public/pdf/**",
-    "scripts/release/generated-release-targets.cjs"
+    "public/pdf/**"
   ],
   "rules": {
     "array-callback-return": "error",
@@ -264,13 +263,13 @@
   ],
   "overrides": [
     {
-      "files": ["app/**", "electron/**", "packages/**", "server/**", "landing/**"],
+      "files": ["app/**", "packages/**", "server/**", "landing/**"],
       "rules": {
         "invariants/no-interpolated-log-message": "error"
       }
     },
     {
-      "files": ["app/**", "electron/**", "packages/**", "server/**", "landing/**", "scripts/**"],
+      "files": ["app/**", "packages/**", "server/**", "landing/**", "scripts/**"],
       "rules": {
         "invariants/no-raw-wasm-instantiation": "error",
         "preserve-caught-error": "error",
@@ -319,7 +318,7 @@
       }
     },
     {
-      "files": ["app/**", "electron/**", "landing/**", "server/**"],
+      "files": ["app/**", "landing/**", "server/**"],
       "rules": {
         "no-restricted-properties": [
           "error",
@@ -327,43 +326,12 @@
             "object": "console",
             "property": "error",
             "message": "Use the approved diagnostic logger or observer."
-          }
-        ]
-      }
-    },
-    {
-      "files": ["app/**/*.{ts,vue}"],
-      "rules": {
-        "no-restricted-properties": [
-          "error",
-          {
-            "object": "console",
-            "property": "error",
-            "message": "Use the approved diagnostic logger or observer."
-          },
-          {
-            "object": "window",
-            "property": "electronAPI",
-            "message": "Use the platform capability helpers."
           }
         ]
       }
     },
     {
       "files": ["app/utils/browserLogger.ts", "app/utils/consoleErrorObserver.ts"],
-      "rules": {
-        "no-restricted-properties": [
-          "error",
-          {
-            "object": "window",
-            "property": "electronAPI",
-            "message": "Use the platform capability helpers."
-          }
-        ]
-      }
-    },
-    {
-      "files": ["electron/preload/installDebugLogListener.ts"],
       "rules": {
         "no-restricted-properties": "off"
       }
@@ -388,21 +356,7 @@
       }
     },
     {
-      "files": ["tests/e2e/**/*.ts"],
-      "rules": {
-        "invariants/e2e-click-as-user": "error"
-      }
-    },
-    {
-      "files": [
-        "packages/**",
-        "scripts/**",
-        "tests/**",
-        "vitest.config.ts",
-        "app/i18n/runtime-locales/**",
-        "electron/features/search/searchRequestPayload.ts",
-        "electron/features/documents/createDocumentsPreloadFileClient.ts"
-      ],
+      "files": ["packages/**", "scripts/**", "tests/**", "vitest.config.ts", "app/i18n/runtime-locales/**"],
       "rules": {
         "no-restricted-imports": "off"
       }

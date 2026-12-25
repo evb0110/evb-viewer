@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IHostEnvironmentSnapshot } from '@contracts/hostPlatformFeature';
 import type { TRefStore } from '@tests/unit/app/composables/installNuxtStateTestStubs';
 import { installNuxtStateTestStubs } from '@tests/unit/app/composables/installNuxtStateTestStubs';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 
 /**
  * Windows reports its own display scaling and then scales the app on top of it,
@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
     warn: vi.fn(),
 }));
 
-const platformApi = createElectronPlatformApiFixture({
+const platformApi = createBrowserPlatformApiFixture({
     host: {
         getEnvironment: mocks.getEnvironment,
         onEnvironmentChange: (listener: (snapshot: IHostEnvironmentSnapshot) => void) => {
@@ -97,21 +97,6 @@ describe('useUiScale', () => {
 
         uiScale.setPreferenceFromSettings({ uiScale: 'auto' });
         expect(uiScale.effectiveScale.value).toBe(0.85);
-    });
-
-    it('starts from the desktop host environment before any IPC answers', () => {
-        Object.defineProperty(window, 'electronAPI', {
-            configurable: true,
-            value: { startupHostEnvironment: windowsSnapshot(2) },
-        });
-        try {
-            const uiScale = useUiScale();
-
-            expect(uiScale.effectiveScale.value).toBe(0.85);
-            expect(mocks.getEnvironment).not.toHaveBeenCalled();
-        } finally {
-            Reflect.deleteProperty(window, 'electronAPI');
-        }
     });
 
     it('keeps the previous snapshot when the host cannot be read', async () => {

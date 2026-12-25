@@ -40,10 +40,9 @@ function openNextDocument(
 }
 
 /** A working copy whose revisions undo restores; `mutate` is a page operation that makes the next one. */
-function createHistoryHarness(isDesktopRuntime = false) {
+function createHistoryHarness() {
     const document = createWorkspaceDocumentController({ tabId: 'tab-1' });
     const state = createDocumentSessionState({
-        isDesktopRuntime: ref(isDesktopRuntime),
         document,
         admitPdfSource: (intent) => createPdfSourceJob(intent, {}),
     });
@@ -146,7 +145,6 @@ function createContentHistoryHarness(pathHistory: boolean, documentAnnotations?:
     }));
     const document = createWorkspaceDocumentController({ tabId: 'tab-1' });
     const state = createDocumentSessionState({
-        isDesktopRuntime: ref(pathHistory),
         document,
         admitPdfSource: (intent) => createPdfSourceJob(intent, {}),
     });
@@ -367,7 +365,7 @@ function createContentHistoryHarness(pathHistory: boolean, documentAnnotations?:
 
 describe('createDocumentHistory', () => {
     it('keeps a recovered dirty baseline when history has no entries', () => {
-        const { history, state } = createHistoryHarness(true);
+        const { history, state } = createHistoryHarness();
         state.recoveryDirtyBaseline.value = true;
 
         history.syncDirtyFromHistory();
@@ -376,7 +374,7 @@ describe('createDocumentHistory', () => {
     });
 
     it('undoes and redoes by restoring revisions of the same working copy, with no copy', async () => {
-        const { applyLoadedPdfState, documentWorkingCopy, history, mutate, state, work } = createHistoryHarness(true);
+        const { applyLoadedPdfState, documentWorkingCopy, history, mutate, state, work } = createHistoryHarness();
         await history.resetHistory();
         await mutate();
         expect(state.isDirty.value).toBe(true);
@@ -398,7 +396,7 @@ describe('createDocumentHistory', () => {
     });
 
     it('retains exactly the revisions history names: a new edit after an undo and the history limit let go', async () => {
-        const { history, mutate, retained } = createHistoryHarness(true);
+        const { history, mutate, retained } = createHistoryHarness();
         await history.resetHistory();
         await mutate();
         await mutate();
@@ -435,7 +433,7 @@ describe('createDocumentHistory', () => {
     });
 
     it('stages the saved revision before the next mutation without adding file undo', async () => {
-        const { history, retained } = createHistoryHarness(true);
+        const { history, retained } = createHistoryHarness();
         const register = vi.fn();
         history.setWorkspaceCommandSink({
             register,

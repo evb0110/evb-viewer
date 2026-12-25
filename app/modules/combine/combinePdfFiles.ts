@@ -1,10 +1,8 @@
 import type { IDocumentsBatchProgress, TOpenFileResult } from '@contracts/electronApiDocuments';
-import { hasElectronAPI } from '@app/utils/platform';
-import { getDocumentOpenCapability, getDocumentPickerCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import { getDocumentPickerCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import { getErrorMessage } from '@app/utils/error';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getFailureReceipt, type IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
-import { createRequestId, type TRequestId } from '@contracts/shared';
 import { findSerializableErrorEnvelope } from '@contracts/serializableError';
 import { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA } from '@contracts/documentOpenErrors';
 import { hasNativeErrorCode, NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
@@ -93,15 +91,10 @@ const COMBINE_PDF_EXTENSIONS = [
     '.gif',
 ] as const;
 
-// Neither platform has a renderer count or byte ceiling: desktop's native
-// writer admits the paths it is given, and the browser's combine checks its
-// inputs against the request its engine can take.
+// There is no count or byte ceiling here: the combine checks its inputs
+// against the request its engine can take.
 export function getCombinePdfCapabilities(): ICombinePdfCapabilities {
     return { supportedExtensions: COMBINE_PDF_EXTENSIONS };
-}
-
-export function isCombineCancellationSupported() {
-    return !hasElectronAPI() || typeof getDocumentOpenCapability().cancelOpenDocumentDirectBatch === 'function';
 }
 
 function assertCombineInputsWithinCapabilities(options: ICombinePdfFilesOptions) {
@@ -139,69 +132,6 @@ function toMonotonicInProgress(next: IDocumentsBatchProgress, previous: IDocumen
         percent: Math.min(95, Math.max(previous?.percent ?? 0, next.percent)),
         elapsedMs: Math.max(previous?.elapsedMs ?? 0, next.elapsedMs),
     };
-}
-
-async function combineElectronFiles(options: ICombinePdfFilesOptions): Promise<TOpenFileResult> {
-    const documentPicker = getDocumentPickerCapability();
-    const documentOpen = getDocumentOpenCapability();
-    const inputPaths = documentPicker.getPathsForFiles(options.files.map((entry) => entry.file)).filter((path) => path.length > 0);
-
-    if (inputPaths.length !== options.files.length) {
-        throw new Error(options.openErrorMessage);
-    }
-
-    const requestId: TRequestId = createRequestId('pdf-combine');
-    let latestProgress: IDocumentsBatchProgress | null = null;
-    const stopProgress = documentOpen.onOpenDocumentDirectBatchProgress((nextProgress) => {
-        if (nextProgress.operation !== 'document-open' || nextProgress.requestId !== requestId) {
-            return;
-        }
-
-        latestProgress = toMonotonicInProgress(
-            {
-                processed: nextProgress.processed,
-                total: nextProgress.total,
-                percent: nextProgress.percent,
-                elapsedMs: nextProgress.elapsedMs,
-                estimatedRemainingMs: nextProgress.estimatedRemainingMs,
-            },
-            latestProgress,
-        );
-        options.onProgress?.(latestProgress);
-    });
-    const abort = () => {
-        const cancel = documentOpen.cancelOpenDocumentDirectBatch;
-        if (cancel) {
-            void cancel(requestId).catch(() => undefined);
-        }
-    };
-    options.signal?.addEventListener('abort', abort, { once: true });
-
-    try {
-        const result = await documentOpen.openDocumentDirectBatch(inputPaths, requestId, {
-            forceCombine: true,
-            ...(options.matchImagePageWidths ? { matchImagePageWidths: true } : {}),
-        });
-        if (!result) {
-            throw new Error(options.openErrorMessage);
-        }
-        // A cancel can arrive after main finished but before its reply: the
-        // user asked for no result, so it is discarded, as in the browser.
-        if (options.signal?.aborted) {
-            if ('workingPath' in result && result.workingPath) {
-                await getDocumentWorkingCopyCapability()
-                    .cleanupFile(result.workingPath)
-                    .catch(() => undefined);
-            }
-            throw getCombineAbortReason(options.signal);
-        }
-
-        emitCompleteProgress(options, latestProgress);
-        return result;
-    } finally {
-        options.signal?.removeEventListener('abort', abort);
-        stopProgress();
-    }
 }
 
 async function combineBrowserFiles(options: ICombinePdfFilesOptions): Promise<TOpenFileResult> {
@@ -242,7 +172,7 @@ export async function combinePdfFiles(options: ICombinePdfFilesOptions): Promise
     assertCombineInputsWithinCapabilities(options);
     throwIfCombineAborted(options.signal);
     try {
-        return await (hasElectronAPI() ? combineElectronFiles(options) : combineBrowserFiles(options));
+        return await combineBrowserFiles(options);
     } catch (error) {
         if (error instanceof CombinePdfError) {
             throw error;

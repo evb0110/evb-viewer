@@ -16,7 +16,6 @@ import {
 import AutoImport from 'unplugin-auto-import/vite';
 import Vue from '@vitejs/plugin-vue';
 import { vitestResolveAlias } from './scripts/vitestResolveAlias.ts';
-import { listNightlyElectronE2ELanes, listRequiredElectronE2ELanes } from './scripts/electron-e2e-lanes.mjs';
 import { resolveHostResourceBudget } from './scripts/lib/host-resource-budget.mjs';
 import { STAGED_WASM_TESTS, WITHOUT_STAGED_WASM_ENV } from './scripts/ci/staged-wasm-tests.mjs';
 import { selectUnitAppShardFiles, UNIT_APP_TEST_PATTERN } from './scripts/lib/unit-app-shards.mjs';
@@ -70,8 +69,7 @@ function hasTimeoutError(errors: readonly { message?: unknown }[] | undefined): 
     return Boolean(errors?.some((error) => typeof error?.message === 'string' && /timed out/iu.test(error.message)));
 }
 
-// The supervised browser CLI and headless Electron E2E runner add this reporter
-// to verbose results for piped CI logs and active-test timeout diagnostics.
+// The supervised browser CLI adds this reporter to verbose results for piped CI logs and active-test timeout diagnostics.
 export default class BrowserIntegrationProgressReporter implements Reporter {
     private readonly activeModules = new Map<string, number>();
     private readonly activeHooks = new Map<string, IActiveHookEntry>();
@@ -257,25 +255,21 @@ export default class BrowserIntegrationProgressReporter implements Reporter {
 
 const vitestResolveConfig = { alias: vitestResolveAlias };
 
-const desktopWasmPinsSetup = 'tests/setupDesktopWasmPins.ts';
-const unitTestSetupFiles = ['tests/setup.ts', desktopWasmPinsSetup];
+const unitTestSetupFiles = ['tests/setup.ts'];
 const appUnitTestSetupFiles = [...unitTestSetupFiles, 'tests/setupApp.ts'];
 export const unitSlowTestThresholdMs = 300;
-export const electronE2ETeardownTimeoutMs = 30_000;
+export const vitestTeardownTimeoutMs = 30_000;
 
 const vitestProjectNames = {
     unitCore: 'unit-core',
     unitApp: 'unit-app',
-    unitElectron: 'unit-electron',
     unitScripts: 'unit-scripts',
     unitPolicy: 'unit-policy',
     browserIntegration: 'browser-integration',
     integrationWasm: 'integration-wasm',
     nativeIntegration: 'native-integration',
-    electronBundleStaticIntegrity: 'electron-bundle-static-integrity',
 } as const;
 
-const electronBundleStaticIntegrityTestFiles = ['tests/unit/electron/bundleIntegrity.test.ts'];
 const browserIntegrationTestFiles = ['tests/integration/browser/**/*.test.ts'];
 const unitPolicyTestFiles = ['tests/unit/scripts/*Policy.test.ts'];
 const unitAppTestFiles =
@@ -452,19 +446,12 @@ function createUnitTestProject(
         fileParallelism !== false &&
         maxWorkers !== 1 &&
         !singleWorkerCliRequested &&
-        (name === vitestProjectNames.unitCore ||
-            name === vitestProjectNames.unitApp ||
-            name === vitestProjectNames.unitElectron ||
-            name === vitestProjectNames.unitScripts);
+        (name === vitestProjectNames.unitCore || name === vitestProjectNames.unitApp || name === vitestProjectNames.unitScripts);
     const effectivePool = useSelectiveIsolation
         ? selectiveIsolationThreadsPool
         : (pool ?? (name.startsWith('unit-') ? ('threads' as const) : undefined));
     const effectiveIsolate = useSelectiveIsolation ? false : isolate;
-    const resolvedExclude = [
-        ...electronBundleStaticIntegrityTestFiles,
-        ...(process.env[WITHOUT_STAGED_WASM_ENV] === '1' ? STAGED_WASM_TESTS : []),
-        ...exclude,
-    ];
+    const resolvedExclude = [...(process.env[WITHOUT_STAGED_WASM_ENV] === '1' ? STAGED_WASM_TESTS : []), ...exclude];
     return {
         plugins: [...(vueComponents ? [Vue()] : []), ...(autoImport ? [createUnitAutoImportPlugin()] : [])],
         resolve: vitestResolveConfig,
@@ -498,64 +485,8 @@ function createUnitTestProject(
                       globalSetup: ['scripts/run-browser-integration.mjs'],
                   }
                 : {}),
-            ...(name === vitestProjectNames.unitElectron ? { globalSetup: ['tests/setupUnitElectronGlobal.ts'] } : {}),
             ...(name === vitestProjectNames.nativeIntegration ? { globalSetup: ['scripts/stagedNativeTools.ts'] } : {}),
             setupFiles: setupFiles ?? unitTestSetupFiles,
-        },
-    } satisfies TestProjectConfiguration;
-}
-
-function createBundleIntegrityTestProject() {
-    return {
-        resolve: vitestResolveConfig,
-        test: {
-            name: vitestProjectNames.electronBundleStaticIntegrity,
-            include: electronBundleStaticIntegrityTestFiles,
-            globals: false,
-            setupFiles: unitTestSetupFiles,
-        },
-    } satisfies TestProjectConfiguration;
-}
-
-function createElectronE2ETestProject({ name, directory }: { name: string; directory: string }) {
-    // A required lane runs two files at once on Linux CI, where every worker
-    // owns a private X server (workerXvfbSetup.ts); on macOS concurrent apps
-    // would share one clipboard and focus. Nightly lanes hold wall-clock
-    // budgets on very large documents, so they always run one file at a time.
-    const maxWorkers = directory.includes('/nightly/')
-        ? 1
-        : Math.max(
-              1,
-              Math.trunc(
-                  Number(
-                      process.env.EVB_E2E_MAX_WORKERS ||
-                          (process.env.CI && process.platform === 'linux' ? hostResourceBudget.electronE2EMaxWorkers : 1),
-                  ),
-              ) || 1,
-          );
-    return {
-        resolve: vitestResolveConfig,
-        test: {
-            name,
-            include: [`${directory}/*.e2e.test.ts`],
-            globalSetup: ['tests/e2e/electron/globalSetup.ts'],
-            setupFiles: ['tests/e2e/electron/helpers/workerXvfbSetup.ts', desktopWasmPinsSetup],
-            globals: false,
-            pool: 'forks',
-            fileParallelism: maxWorkers > 1,
-            maxWorkers,
-            // Retry only session/fixture infrastructure failures, never an
-            // assertion or user-flow failure.
-            retry: process.env.CI
-                ? {
-                      condition: /\[INFRA\]/u,
-                      count: 2,
-                  }
-                : 0,
-            testTimeout: 300_000,
-            hookTimeout: 300_000,
-            expect: { poll: { timeout: 30_000 } },
-            sequence: { concurrent: false },
         },
     } satisfies TestProjectConfiguration;
 }
@@ -578,13 +509,10 @@ export const vitestProjects = [
         { autoImport: true },
     ),
     createUnitTestProject(vitestProjectNames.integrationWasm, ['tests/integration/wasm/**/*.test.ts'], {
-        // Default worker parallelism is safe alongside unit-electron and unit-scripts.
+        // Default worker parallelism is safe alongside unit-scripts.
     }),
     // Real document jobs use the staged engine, OCR models and independent PDF readers.
     createUnitTestProject(vitestProjectNames.nativeIntegration, ['tests/integration/native/**/*.test.ts'], {
-        setupFiles:
-            process.platform === 'linux' ? ['tests/e2e/electron/helpers/workerXvfbSetup.ts', ...unitTestSetupFiles] : unitTestSetupFiles,
-        ...(process.platform === 'linux' ? { env: { EVB_E2E_PER_WORKER_XVFB: '1' } } : {}),
         pool: 'forks',
         fileParallelism: hostResourceBudget.nativeIntegrationMaxWorkers > 1,
         maxWorkers: hostResourceBudget.nativeIntegrationMaxWorkers,
@@ -599,9 +527,6 @@ export const vitestProjects = [
         vueComponents: true,
         setupFiles: appUnitTestSetupFiles,
     }),
-    createUnitTestProject(vitestProjectNames.unitElectron, ['tests/unit/e2e/**/*.test.ts', 'tests/unit/electron/**/*.test.ts']),
     createUnitTestProject(vitestProjectNames.unitScripts, ['tests/unit/scripts/**/*.test.ts'], { exclude: [...unitPolicyTestFiles] }),
     createUnitTestProject(vitestProjectNames.unitPolicy, unitPolicyTestFiles),
-    createBundleIntegrityTestProject(),
-    ...[...listRequiredElectronE2ELanes(), ...listNightlyElectronE2ELanes()].map(createElectronE2ETestProject),
 ] satisfies TestProjectConfiguration[];
