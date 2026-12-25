@@ -2803,8 +2803,10 @@ export default {
                 'Les modifications non enregistrées de {fileName} se trouvent dans une copie de travail absente de cet ordinateur ou illisible ; le document a donc été ouvert dans sa dernière version enregistrée. Elles sont conservées au cas où la copie de travail serait retrouvée à un prochain démarrage.',
             changedWhileClosedDescription:
                 '{fileName} a été modifié pendant que l’application était fermée. Vos modifications non enregistrées sont affichées sur la nouvelle version. Vérifiez qu’elles sont au bon endroit, puis utilisez « Enregistrer sous ».',
+            earlierVersionShownDescription:
+                '{fileName} a été modifié pendant que l’application était fermée. Vous voyez la version précédente avec vos modifications non enregistrées, pas le nouveau fichier. Pour conserver vos modifications, utilisez « Enregistrer sous ».',
             changesDoNotFitDescription:
-                '{fileName} a été modifié pendant que l’application était fermée, et vos modifications non enregistrées ne correspondent pas à ses pages ; elles ne sont donc pas affichées. Elles sont conservées. Pour les retrouver, remettez la version précédente du fichier à sa place et redémarrez l’application.',
+                '{fileName} a été modifié pendant que l’application était fermée, et vos modifications non enregistrées n’ont pas pu être associées à ses pages ; elles ne sont donc pas affichées. Elles sont conservées dans {path}. Pour les retrouver, remettez la version précédente du fichier à sa place et redémarrez l’application.',
         },
         settings: {
             load: 'Impossible de charger les paramètres',
