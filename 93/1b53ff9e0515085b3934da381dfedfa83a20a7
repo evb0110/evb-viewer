@@ -1,0 +1,9 @@
+tests/unit/scripts/changedAreaClassifier.test.ts
+  ai_agent 2800,2803-2804
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "931b53ff9e0515085b3934da381dfedfa83a20a7",
+  "prompts": {}
+}
