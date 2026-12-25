@@ -422,6 +422,45 @@ fn asking_for_a_selection_slices_only_its_end_pages() {
 }
 
 #[test]
+fn a_screen_reader_frame_slices_only_the_ends_of_the_selection() {
+    // The text of each page of a selection from the start of the first page to the end of the last,
+    // and the pages the screen reader must find its two ends on.
+    for (pages, ends) in [
+        (vec!["emoji"; 1], Some((1, 1))),
+        (vec!["emoji"; 6], Some((1, 6))),
+        (vec!["empty", "emoji", "emoji", "empty"], Some((2, 3))),
+        (vec!["empty"; 3], None),
+    ] {
+        let mut text = layer::Layer::default();
+        for n in 1..=pages.len() {
+            text.place((1..=n).map(placed));
+            assert_eq!(text.request(n as u64, n), Some(text_query(n as u32)));
+            let data = Some(layer::PageData::Text(inventory(pages[n - 1])));
+            text.receive(n as u64, data);
+        }
+        text.select_all();
+        SELECTS.set(0);
+        let reading = text.reading_selection();
+        assert!(SELECTS.get() <= 4, "{} slices of {pages:?}", SELECTS.get());
+        let Some((first, last)) = ends else {
+            assert!(reading.is_none());
+            continue;
+        };
+        let mut reading = reading.unwrap();
+        let emoji = inventory("emoji");
+        let lengths: Vec<u8> = emoji.text().chars().map(|c| c.len_utf8() as u8).collect();
+        for page in [first, last] {
+            reading.run(page, accesskit::NodeId(page as u64), 0, &lengths);
+        }
+        let range = reading.finish().unwrap();
+        assert_eq!(range.anchor.node, accesskit::NodeId(first as u64));
+        assert_eq!(range.anchor.character_index, 0);
+        assert_eq!(range.focus.node, accesskit::NodeId(last as u64));
+        assert_eq!(range.focus.character_index, lengths.len());
+    }
+}
+
+#[test]
 fn shift_click_reads_a_page_that_left_before_it_was_in_the_range() {
     let mut text = layer::Layer::default();
     let load = |text: &mut layer::Layer, n: usize| {
@@ -438,6 +477,7 @@ fn shift_click_reads_a_page_that_left_before_it_was_in_the_range() {
     text.shift_click(pointer(130., 92. + 2. * 812.));
     text.end();
     assert!(!text.has_selection(), "page 2 is not here yet");
+    assert!(text.reading_selection().is_none());
     assert_eq!(text.request(4, 3), Some(text_query(2)));
     text.receive(4, Some(layer::PageData::Text(inventory("emoji"))));
     assert!(text.has_selection());
