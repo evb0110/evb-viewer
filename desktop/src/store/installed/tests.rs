@@ -517,7 +517,7 @@ fn a_foreign_file_in_the_store_is_skipped_and_kept() {
     assert_eq!(receipt.documents_checked, 1);
     assert_eq!(copy.files(), before);
     // A folder with such a name can hold work of a later version.
-    let strange = copy.root.join("documents/not a document");
+    let strange = copy.root.join("documents").join("not a document");
     fs::create_dir(&strange).unwrap();
     fs::write(strange.join("work"), b"later format").unwrap();
     let before = copy.files();
