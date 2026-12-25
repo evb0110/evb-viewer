@@ -1393,6 +1393,7 @@ fn a_save_names_the_bytes_it_published() {
 /// it and the commit prove nothing.
 #[test]
 fn a_look_that_proves_nothing_costs_a_start_one_read() {
+    let mut outcomes = Vec::new();
     for case in [
         "proven",
         "no id",
