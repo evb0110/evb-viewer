@@ -1323,8 +1323,11 @@ export default {
             'The original compact text layers were rebuilt from the page images, so the file may be larger than the desktop app makes it.',
     },
     djvu: {
-        sourceTextOmitted:
-            'Source text was not included. The converted PDF contains only page images. Run OCR to add searchable text for search and copy.',
+        sourceTextOmitted: 'Some of the source text could not be kept. Run OCR to add searchable text for search and copy.',
+        textLostPages: plural({
+            one: 'Text was not kept on {count} page: {pages}.',
+            other: 'Text was not kept on {count} pages: {pages}.',
+        }),
         bannerHint: 'This DjVu file is view-only — convert it to PDF to edit',
         convertToPdf: 'Convert to PDF...',
         overlayConverting: 'Converting DjVu to PDF...',
