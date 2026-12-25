@@ -63,6 +63,18 @@ fn titles(handle: WorkspaceHandle, cx: &TestAppContext) -> Vec<String> {
     })
 }
 
+/// The window has the opening tab and one more. The opening one has no title yet.
+fn assert_beside(
+    opening: &Entity<Viewer>,
+    handle: WorkspaceHandle,
+    fault: &str,
+    cx: &TestAppContext,
+) {
+    let viewers = viewers(handle, cx);
+    assert!(viewers.contains(opening), "{fault}");
+    assert_eq!(viewers.len(), 2, "{fault}");
+}
+
 /// The file arrives in the tab it was opened in.
 fn arrives(viewer: &Entity<Viewer>, title: &str, gate: Gate, cx: &mut TestAppContext) {
     let _ = gate.send(Ok(()));
@@ -94,11 +106,8 @@ fn a_reopened_tab_leaves_an_opening_tab_alone(cx: &mut TestAppContext) {
         .update(cx, |w, window, cx| w.reopen_closed_tab(window, cx))
         .unwrap();
     cx.run_until_parked();
-    assert_eq!(
-        titles(handle, cx),
-        ["alpha.pdf", "gamma.pdf"],
-        "the reopened file took the tab of the one still opening"
-    );
+    let fault = "the reopened file took the tab of the one still opening";
+    assert_beside(&opening, handle, fault, cx);
     arrives(&opening, "gamma.pdf", gate, cx);
     assert_eq!(titles(handle, cx), ["alpha.pdf", "gamma.pdf"]);
     std::fs::remove_dir_all(root).unwrap();
@@ -114,12 +123,10 @@ fn a_moved_tab_leaves_an_opening_tab_alone(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    assert_eq!(
-        titles(handle, cx),
-        ["alpha.pdf", "gamma.pdf"],
-        "the arriving tab dropped the one still opening"
-    );
+    let fault = "the arriving tab dropped the one still opening";
+    assert_beside(&opening, handle, fault, cx);
     arrives(&opening, "gamma.pdf", gate, cx);
+    assert_eq!(titles(handle, cx), ["alpha.pdf", "gamma.pdf"]);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -137,7 +144,7 @@ fn a_merge_does_not_drop_an_opening_tab(cx: &mut TestAppContext) {
         })
         .unwrap();
     cx.run_until_parked();
-    assert_eq!(titles(handle, cx), ["beta.pdf", "gamma.pdf"]);
+    assert_beside(&opening, handle, "a new tab opens beside it", cx);
     handle
         .update(cx, |_, window, cx| {
             window.dispatch_action(Box::new(crate::shell::commands::MergeWindows), cx)
