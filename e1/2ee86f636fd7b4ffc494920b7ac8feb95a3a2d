@@ -1,0 +1,75 @@
+desktop/ARCHITECTURE.md
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 63
+packages/i18n-app/messages/es.ts
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 2790-2791
+packages/i18n-app/messages/ru.ts
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 2859-2860
+desktop/src/store/installed.rs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 136-137,141-146,148-150,227-228,430,434
+packages/i18n-app/messages/pt.ts
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 2811-2812
+desktop/src/scan/completed.rs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 339
+desktop/src/store/installed/left_out.rs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 4-11,76-90,110,226,400,404,412-509,513-519,521,534,559-560,605-612,624-625,628,635,649-687,796,818-827,861,868-882,901-906,943-946
+desktop/src/pilot_edit/recovery/tests.rs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 2188-2278,2309-2312
+desktop/src/store/installed/inspection.rs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 132-140,158,173,313,450,453-457,516-519
+desktop/src/store/installed/next.rs
+  ai_agent 325
+desktop/src/store/installed/tests.rs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 17-18,1081,1093,1095-1098,1436-1446,1460,2017-2023
+packages/i18n-app/messages/fr.ts
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 2819-2820
+desktop/src/workspace/checkpoint.rs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 455,558-559
+desktop/src/workspace/session/tests.rs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 1605-1653
+packages/i18n-app/messages/it.ts
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 2803-2804
+packages/i18n-app/messages/ptBr.ts
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 2805-2806
+desktop/src/scan/preferences.rs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 5-7,819-824,959-978
+desktop/src/store/manifest.rs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 5,7,39-47
+desktop/src/store/mod.rs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 140,187,195-200,206-207,215,220-225
+desktop/src/pilot_edit/recovery.rs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 44-46,426-433,658-670,952-958
+desktop/scripts/old-reader/freeze.mjs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 20-27,46
+packages/i18n-app/messages/nl.ts
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 2805-2806
+packages/i18n-app/messages/de.ts
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 2842-2843
+packages/i18n-app/messages/en.ts
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 2751-2752
+desktop/scripts/old-reader/start.mjs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 1-93
+desktop/src/workspace/session.rs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 2570,2572,2574-2575,2578,2693,2699-2751
+desktop/scripts/old-reader/drafts.mjs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 1-42
+desktop/scripts/old-reader/generated/app.mjs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 91-93,118-119,194,196-197,201,211-212,215-216,218,220,222,260-272,289-292,323-325,340-347,381,384-386,394-398,509,513-515,525-531,544-571,726,847-848,862-865,936-937,940,1002-1011,1046,1057-1058,1199,1227-1241,1243,1264,1279-1280,1308,1407,1409-1412,1510,1514-1520,1522-1524,1526-1527,1696,1762,1964-2995,3004,3015-3023,3027,3345-3350,3352,3390,3411-3413
+desktop/src/store/installed/tests/way_back.rs
+  s_9eb1d76fcc09cc::t_e2e48b06c2ae8d 1-626
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e12ee86f636fd7b4ffc494920b7ac8feb95a3a2d",
+  "prompts": {},
+  "sessions": {
+    "s_9eb1d76fcc09cc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ae3129e9-1cb4-4e41-bcdc-1e2360e0bc02",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
