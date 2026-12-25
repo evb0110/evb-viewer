@@ -32,7 +32,7 @@ def origin():
     return [int(l.split()[-1]) for l in info.splitlines() if 'Absolute upper-left' in l]
 def click(n, count=1):
     x, y, w, h = n['box']; ox, oy = origin(); x += ox; y += oy
-    subprocess.run(['xdotool', 'mousemove', str(x + min(w // 2, 30) if n['role'] == 'page tab' else x + w // 2), str(y + h // 2), 'click', '--repeat', str(count), '1'], check=True)
+    subprocess.run(['xdotool', 'mousemove', str(max(1, x + min(w // 2, 30) if n['role'] == 'page tab' else x + w // 2)), str(y + h // 2), 'click', '--repeat', str(count), '1'], check=True)
 shots = 0
 def shot(name):
     global shots; shots += 1
