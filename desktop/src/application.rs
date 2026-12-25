@@ -31,6 +31,7 @@ use std::{
     collections::VecDeque,
     ffi::OsString,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -597,6 +598,23 @@ pub fn profile_root() -> std::io::Result<PathBuf> {
     crate::store::fsio::resolve_linked_directory(profile_spelling()?)
 }
 
+/// Where a session keeps state: in the profile it claimed, or, for a diagnostic one, in a private
+/// folder of this process. A later start sweeps that folder with the job scratch.
+pub(crate) fn state_root(profile: Option<&Path>) -> std::io::Result<PathBuf> {
+    static OWN: Mutex<Option<PathBuf>> = Mutex::new(None);
+    if let Some(profile) = profile {
+        return Ok(profile.to_path_buf());
+    }
+    let mut own = OWN.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(path) = &*own {
+        return Ok(path.clone());
+    }
+    let scratch = crate::jobs::scratch::OwnedScratch::create(&crate::jobs::root())?;
+    let path = scratch.path().to_path_buf();
+    scratch.retain();
+    Ok(own.insert(path).clone())
+}
+
 #[cfg(target_os = "macos")]
 fn match_stable_font_smoothing() {
     use objc2_foundation::{
@@ -751,6 +769,9 @@ pub fn run(
         }
         // M14: windows, tabs, checkpoints and restore. Diagnostic runs keep no session.
         session::install(profile, store, recent, options.clone(), window_size, cx);
+        if diagnostic {
+            session::log_folders(cx);
+        }
         if let Some(import_outcome) = stable_import {
             session::set_stable_import(import_outcome, cx);
         }
