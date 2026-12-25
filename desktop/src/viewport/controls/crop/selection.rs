@@ -2,6 +2,7 @@
 //! Read the full page geometry (`mediaBox`, `cropBox`, `rotation`, `userUnit`) for the drawn
 //! page, since the placement describes its visible CropBox.
 use super::{CropDialog, Dialog, Panel, Viewer, text};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::{self, Scratch},
     layout::PageBox,
@@ -554,8 +555,7 @@ impl Viewer {
                     div()
                         .id("crop-live-dimensions")
                         .debug_selector(|| "crop-live-dimensions".into())
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(label.clone()))
+                        .message(Voice::Quiet, label.clone())
                         .absolute()
                         .left(rel_left)
                         .top(rel_top)
