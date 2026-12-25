@@ -302,7 +302,7 @@ impl Checkpoints {
     }
 
     #[cfg(test)]
-    pub(super) fn plan_claim(&self) -> io::Result<Claim> {
+    pub(crate) fn plan_claim(&self) -> io::Result<Claim> {
         self.plan_claim_with(&Waiting::default())
     }
 

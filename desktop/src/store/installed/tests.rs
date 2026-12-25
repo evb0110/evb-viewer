@@ -1,7 +1,7 @@
 use super::*;
 use crate::store::{
     Store,
-    directory::DocumentDirectory,
+    directory::{Change, DocumentDirectory, Init, Mutation, Name, SaveOptions},
     drill::testing as hooks,
     manifest::{self, Manifest, Revision},
     signed,
@@ -1380,10 +1380,11 @@ fn a_cut_return_loses_no_tab() {
 #[test]
 fn a_replaced_store_with_the_only_copy_of_a_saved_file_is_named() {
     for (file, cut) in [
-        ("there", false),
-        ("gone", false),
-        ("gone", true),
-        ("changed", false),
+        ("there", None),
+        ("gone", None),
+        ("gone", Some("store-carried")),
+        ("gone", Some("store-return")),
+        ("changed", None),
     ] {
         let (copy, before) = set_aside_store();
         let source = unchanged_document(&copy, "plain");
@@ -1405,8 +1406,8 @@ fn a_replaced_store_with_the_only_copy_of_a_saved_file_is_named() {
             "changed" => fs::write(&source, b"%PDF-1.4\nof another program\n").unwrap(),
             _ => {}
         }
-        if cut {
-            hooks::on("store-return", || Err(io::Error::other("cut")));
+        if let Some(point) = cut {
+            hooks::on(point, || Err(io::Error::other("cut")));
             hooks::on("profile-checked", || Err(io::Error::other("cut")));
             assert!(copy.start().is_err());
             hooks::clear();
@@ -1428,6 +1429,143 @@ fn a_replaced_store_with_the_only_copy_of_a_saved_file_is_named() {
         left_out::untold(&copy.root).told(&copy.root).unwrap();
         copy.start().unwrap();
         assert!(left_out::untold(&copy.root).is_empty(), "{file}");
+    }
+}
+
+/// A document in `copy` whose Save to a separate folder was cut at `point`, or was confirmed without one.
+/// The folder is away after it, or with `folder_stays` only what was in it. Returns the file and the directory.
+fn saved_until(copy: &Copy, point: Option<&str>, folder_stays: bool) -> (PathBuf, PathBuf) {
+    let drive = copy.base.join("drive");
+    fs::create_dir(&drive).unwrap();
+    let file = drive.join("plain.pdf");
+    fs::write(&file, b"%PDF-1.4\n").unwrap();
+    let store = Store {
+        root: copy.root.clone(),
+        refused: Default::default(),
+        owner: None,
+    };
+    fs::create_dir_all(copy.root.join("documents")).unwrap();
+    let dir = copy.root.join("documents/plain");
+    let mut document = DocumentDirectory::create(
+        &store,
+        Name::File("plain.pdf"),
+        Some("plain".into()),
+        Init::Destination(&file),
+    )
+    .unwrap();
+    document
+        .mutate(None, Mutation::new(Change::Append(b"edited\n")))
+        .unwrap();
+    let state = document.state();
+    // What a crash at the point leaves, without what a failed Save still writes.
+    let at_the_cut = copy.base.join("cut");
+    if let Some(point) = point {
+        let (from, to) = (dir.clone(), at_the_cut.clone());
+        hooks::on(point, move || {
+            fs::create_dir(&to)?;
+            for name in fsio::list(&from)? {
+                fs::copy(from.join(&name), to.join(&name))?;
+            }
+            Err(io::Error::other(crate::store::drill::Forced))
+        });
+    }
+    let saved = document.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        ..SaveOptions::default()
+    });
+    hooks::clear();
+    drop(document);
+    if point.is_some() {
+        fs::remove_dir_all(&dir).unwrap();
+        fs::rename(&at_the_cut, &dir).unwrap();
+    } else {
+        saved.unwrap();
+    }
+    fs::remove_dir_all(&drive).unwrap();
+    if folder_stays {
+        fs::create_dir(&drive).unwrap();
+    }
+    (file, dir)
+}
+
+/// Only a Save that was confirmed makes a document clean. One that was cut is work, also while its file
+/// is out of reach: it stays at every start, and no returned store takes its place.
+#[test]
+fn a_cut_save_stays_while_its_file_is_out_of_reach() {
+    for point in [
+        None,
+        Some("s2a-committed"),
+        Some("s3-staged"),
+        Some("s4-replaced"),
+        Some("s5-before-acknowledge"),
+    ] {
+        for (folder_stays, shown) in [(false, true), (false, false), (true, true), (true, false)] {
+            let case = format!("{point:?}, folder stays: {folder_stays}, shown: {shown}");
+            let copy = Copy::new();
+            let (file, dir) = saved_until(&copy, point, folder_stays);
+            if shown {
+                showing(&copy, "two", Some(&file), Some("plain"));
+            }
+            for start in 1..=2 {
+                let refused = copy.start().unwrap().0;
+                let checkpoints = checkpoints(&copy, refused);
+                checkpoints.plan_claim().unwrap();
+                checkpoints.remove_leftovers();
+                assert_eq!(dir.exists(), point.is_some(), "{case}, start {start}");
+                if point.is_some() {
+                    // As the tab opens it, which settles what the Save left.
+                    let document = DocumentDirectory::open(&checkpoints.store, "plain").unwrap();
+                    assert!(document.state().dirty, "{case}, start {start}");
+                    let length = document.state().current.unwrap().length;
+                    let bytes = document.read(0, length).unwrap();
+                    assert_eq!(bytes, b"%PDF-1.4\nedited\n", "{case}, start {start}");
+                }
+            }
+
+            let (copy, _) = set_aside_store();
+            let (file, dir) = saved_until(&copy, point, folder_stays);
+            if shown {
+                showing(&copy, "two", Some(&file), Some("plain"));
+            }
+            copy.start().unwrap();
+            assert_eq!(dir.exists(), point.is_some(), "{case}");
+            assert_eq!(
+                replaced(&copy).len(),
+                usize::from(point.is_none()),
+                "{case}"
+            );
+            // The other store came back, or still waits beside the work.
+            assert_eq!(
+                stores_beside(&copy).len(),
+                usize::from(point.is_some()),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// A record that is only partly there says nothing about the Save, so its document is work.
+#[test]
+fn a_partly_written_record_keeps_its_document_and_its_store() {
+    for aside in [false, true] {
+        let copy = if aside {
+            set_aside_store().0
+        } else {
+            Copy::new()
+        };
+        let (_, dir) = saved_until(&copy, None, false);
+        let record = dir.join("manifest.json");
+        let bytes = fs::read(&record).unwrap();
+        fs::write(&record, &bytes[..bytes.len() / 2]).unwrap();
+        for _ in 0..2 {
+            let refused = copy.start().unwrap().0;
+            let checkpoints = checkpoints(&copy, refused);
+            checkpoints.plan_claim().unwrap();
+            checkpoints.remove_leftovers();
+            assert!(fsio::list(&dir).unwrap().len() > 1);
+            assert!(replaced(&copy).is_empty());
+        }
     }
 }
 
