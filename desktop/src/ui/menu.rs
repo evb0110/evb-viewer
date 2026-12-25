@@ -9,6 +9,7 @@
 
 use super::swatch;
 use super::tooltip::TooltipExt as _;
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{CancelSearch, CommitSearch, Down, Up},
     shell::{settings::Settings, theme::Theme as Colors},
@@ -1816,8 +1817,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             body = body.child(
                 div()
                     .id("menu-search-empty")
-                    .role(Role::Status)
-                    .aria_label(search.empty_label.clone())
+                    .message(Voice::Status, search.empty_label.clone())
                     .flex_none()
                     .px(s(if toolbar { SPACE_9XL + 1. } else { SPACE_3XL }))
                     .py(s(SPACE_3XL))

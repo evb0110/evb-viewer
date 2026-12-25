@@ -48,6 +48,7 @@
 - Overlays (`ui::Menu`, `ui::Dialog`) save the previously focused `FocusHandle` on open and restore it on dismiss.
 - `ui::Dialog` tracks the caller's focus handle on its surface so focus stays trapped; pass `.keyboard(false)` and `.selected(..)` when the caller routes arrow/Tab/Enter itself (`desktop/src/ui/dialog.rs`).
 - Tooltips suppress themselves while any menu is open (`ui::menu::any_open(cx)` in `desktop/src/ui/tooltip.rs`).
+- **Spoken messages** use `.message(Voice::Status, text)` or `Voice::Alert` (`desktop/src/shell/status.rs`) on the element that only draws the text, never on a box with buttons in it: children inherit the live setting. Counters and progress are `Voice::Quiet`. F8 moves the focus to the toasts, and their countdown waits while it is there.
 
 ## 9. Tests
 - Install `Settings::load(None)` **before** calling `crate::ui::install(cx)` in every `#[gpui::test]` (`desktop/src/ui/menu.rs::tests::setup`).
