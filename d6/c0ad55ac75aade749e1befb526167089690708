@@ -1,0 +1,9 @@
+.github/workflows/check-by-hand.yml
+  ai_agent 1-84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "d6c0ad55ac75aade749e1befb526167089690708",
+  "prompts": {}
+}
