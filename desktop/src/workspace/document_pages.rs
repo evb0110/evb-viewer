@@ -10,6 +10,7 @@ use crate::{
     history::pages::PageMap,
     layout::PageBox,
     pilot_edit::{PageOp, Paged, PagesDone, StepDone, StepTicket},
+    scan::review::Carried,
 };
 use gpui::{Context, Task};
 use serde_json::json;
@@ -31,8 +32,8 @@ impl SharedDocument {
     pub(super) fn moved(&mut self, map: Option<Arc<PageMap>>, checkpoint: Option<u64>) {
         self.review.moved(map.as_deref(), checkpoint);
         if let Some(map) = map {
-            self.scan.moved(&map, checkpoint);
-            self.moves.push((self.generation, map));
+            let carried = self.scan.moved(&map, checkpoint);
+            self.moves.push((self.generation, map, carried));
             if self.moves.len() > KEPT_MOVES {
                 self.forgotten = self.moves.remove(0).0;
             }
@@ -43,27 +44,43 @@ impl SharedDocument {
     /// in between moved a page. A change without a map (a Save, OCR) keeps every page where it is. A
     /// change whose map is no longer kept makes the answer unknown, never a partial map.
     pub fn moves_since(&self, from: u64) -> Result<Option<PageMap>, Forgotten> {
+        Ok(self
+            .changes_since(from)?
+            .fold(None, |composed: Option<PageMap>, (map, _)| {
+                Some(match composed {
+                    None => map.clone(),
+                    Some(composed) => composed.then(map),
+                })
+            }))
+    }
+
+    /// The changes that `moves_since` composes, in order.
+    pub(super) fn changes_since(
+        &self,
+        from: u64,
+    ) -> Result<impl Iterator<Item = (&PageMap, &Carried)>, Forgotten> {
         if from < self.forgotten {
             return Err(Forgotten);
         }
         Ok(self
             .moves
             .iter()
-            .filter(|(generation, _)| *generation > from && *generation <= self.generation)
-            .fold(None, |composed: Option<PageMap>, (_, map)| {
-                Some(match composed {
-                    None => (**map).clone(),
-                    Some(composed) => composed.then(map),
-                })
-            }))
+            .filter(move |(made, ..)| *made > from && *made <= self.generation)
+            .map(|(_, map, carried)| (&**map, carried)))
     }
 
     /// Another view's page operation, or its Undo or Redo, committed bytes whose pages `map` gives, as
     /// `finish_pages` and `set_edits` record one.
     #[cfg(test)]
     pub fn commit_moved(&mut self, map: PageMap, cx: &mut Context<Self>) {
+        self.commit_step(map, None, cx);
+    }
+
+    /// `commit_moved` of an operation with this file checkpoint, or its Undo.
+    #[cfg(test)]
+    pub fn commit_step(&mut self, map: PageMap, checkpoint: Option<u64>, cx: &mut Context<Self>) {
         self.advance_generation(Some(&map));
-        self.moved(Some(Arc::new(map)), None);
+        self.moved(Some(Arc::new(map)), checkpoint);
         cx.notify();
     }
 

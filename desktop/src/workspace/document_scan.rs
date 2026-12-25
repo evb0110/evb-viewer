@@ -9,7 +9,9 @@ use crate::{
         job::{self, Basis},
         output,
         preferences::{self, FileId, NotStored},
-        review::{Carry, Ended, LoadState, OcrOffer, OnDisk, PendingOutput, QueuedRun, RunEnd},
+        review::{
+            self, Carry, Ended, Gone, LoadState, OcrOffer, OnDisk, PendingOutput, QueuedRun, RunEnd,
+        },
         settings::{Options, PageLayout},
     },
 };
@@ -588,7 +590,7 @@ impl SharedDocument {
                         }
                     }
                     own.and_then(|own| document.choices_since(generation, own))
-                        .or(general)
+                        .or(general.map(|general| (general, Gone::new())))
                 });
                 if document.scan.load_state == LoadState::Loading {
                     document.finish_scan_load(read, cx);
@@ -598,8 +600,8 @@ impl SharedDocument {
                     };
                     match read {
                         Ok(loaded) => {
-                            if let Some(loaded) = loaded {
-                                document.scan.apply_loaded(&base, loaded);
+                            if let Some((loaded, gone)) = loaded {
+                                document.scan.apply_loaded(&base, loaded, &gone);
                             }
                             if document.scan.document_dirty {
                                 document.scan.prefs_dirty += 1;
@@ -617,25 +619,23 @@ impl SharedDocument {
         .detach();
     }
 
-    /// Choices saved for the bytes of `generation`, on the pages where they are now. `None` when it
-    /// is no longer known where the pages went.
-    fn choices_since(&self, generation: u64, mut options: Options) -> Option<Options> {
-        if let Some(map) = self.moves_since(generation).ok()? {
-            Carry::new(&map).apply(&mut options);
-        }
-        Some(options)
+    /// Choices saved for the bytes of `generation`, on the pages where they are now, and those for the
+    /// pages that an Undo can bring back. `None` when it is no longer known where the pages went.
+    fn choices_since(&self, generation: u64, mut options: Options) -> Option<(Options, Gone)> {
+        let gone = review::replay(&mut options, self.changes_since(generation).ok()?);
+        Some((options, gone))
     }
 
     fn finish_scan_load(
         &mut self,
-        saved: std::io::Result<Option<Options>>,
+        saved: std::io::Result<Option<(Options, Gone)>>,
         cx: &mut Context<Self>,
     ) {
         match saved {
             Ok(saved) => {
                 self.scan.load_state = LoadState::Loaded;
-                if let Some(saved) = saved {
-                    self.scan.apply_loaded(&Options::default(), saved);
+                if let Some((saved, gone)) = saved {
+                    self.scan.apply_loaded(&Options::default(), saved, &gone);
                 }
                 session::log(
                     json!({"event": "scan-settings-read", "pages": self.scan.options.page_overrides.len()}),
@@ -810,6 +810,7 @@ impl SharedDocument {
         let saved =
             preferences::load(&profile, preferences::now_ms()).map(|saved| Some(saved.preferences));
         let general = saved.as_ref().ok().cloned().flatten();
+        let saved = saved.map(|saved| saved.map(|general| (general, Gone::new())));
         if let Some(on_disk) = &mut self.scan.on_disk {
             on_disk.stored = general.clone();
         }
@@ -1271,6 +1272,86 @@ mod tests {
         });
     }
 
+    /// Stores a cut and a box for pages 1 and 2 of `pdf`, which are both left out.
+    fn write_placed_choices(profile: &std::path::Path, pdf: &std::path::Path) {
+        write_old_choices(profile, pdf);
+        let file = preferences::path(profile);
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let hash = crate::preview_cache::hash_file(pdf).unwrap();
+        let page = json!({"rotationDegrees": 0, "layoutOverride": "single", "excluded": true,
+            "manualSplit": {"xNormalized": 0.4, "rotationDegrees": 0},
+            "manualContentBoxes": {"full": {"rotationDegrees": 0, "xNormalized": 0.1,
+                "yNormalized": 0.1, "widthNormalized": 0.5, "heightNormalized": 0.8}}});
+        saved["documentOverrides"][&hash]["overrides"] = json!({"1": page, "2": page});
+        fs::write(&file, saved.to_string()).unwrap();
+    }
+
+    /// Another pane deleted or turned page 2 before the stored choices were read.
+    #[gpui::test]
+    fn undo_brings_a_page_back_with_the_choices_that_arrived_while_it_was_gone(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::history::pages::PageMap;
+
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        write_placed_choices(&profile, &pdf);
+        cx.update(|cx| install_test_session(profile.clone(), cx));
+        let working = working_copy(dir.path(), &pdf);
+        let step = |document: &gpui::Entity<SharedDocument>,
+                    map: PageMap,
+                    cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.working = Some(working.clone());
+                    doc.commit_step(map, Some(7), cx);
+                });
+            });
+        };
+        for change in [
+            PageMap::delete(3, &[1]).unwrap(),
+            PageMap::touch(3, &[1]).unwrap(),
+        ] {
+            for (before_the_load, undone_during_it) in
+                [(false, false), (true, false), (false, true)]
+            {
+                let document = cx.update(|cx| opened(&pdf, cx));
+                if before_the_load {
+                    step(&document, change.clone(), cx);
+                }
+                // The load ends only when the test lets the workers run.
+                cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+                if !before_the_load {
+                    step(&document, change.clone(), cx);
+                }
+                if undone_during_it {
+                    step(&document, change.invert(), cx);
+                }
+                cx.run_until_parked();
+                if !undone_during_it {
+                    cx.read(|cx| {
+                        let page = document.read(cx).scan.options.page(2);
+                        assert!(page.manual_split.is_none(), "{change:?}");
+                    });
+                    step(&document, change.invert(), cx);
+                }
+                cx.read(|cx| {
+                    let scan = &document.read(cx).scan;
+                    assert_eq!(scan.load_state, LoadState::Loaded);
+                    let (kept, back) = (scan.options.page(1), scan.options.page(2));
+                    assert!(back.manual_split.is_some(), "{change:?}");
+                    assert!(back.manual_content_boxes.full.is_some());
+                    assert_eq!(back, kept);
+                    assert!(scan.options.page(3).is_default());
+                });
+            }
+        }
+    }
+
     /// Another pane turned or cropped page 2 while the stored choices were read.
     #[gpui::test]
     fn choices_stored_for_a_page_redrawn_during_the_load_come_without_boxes(
@@ -1283,17 +1364,7 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-        write_old_choices(&profile, &pdf);
-        let file = preferences::path(&profile);
-        let mut saved: serde_json::Value =
-            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-        let hash = crate::preview_cache::hash_file(&pdf).unwrap();
-        let page = json!({"rotationDegrees": 0, "layoutOverride": "single", "excluded": true,
-            "manualSplit": {"xNormalized": 0.4, "rotationDegrees": 0},
-            "manualContentBoxes": {"full": {"rotationDegrees": 0, "xNormalized": 0.1,
-                "yNormalized": 0.1, "widthNormalized": 0.5, "heightNormalized": 0.8}}});
-        saved["documentOverrides"][&hash]["overrides"] = json!({"1": page, "2": page});
-        fs::write(&file, saved.to_string()).unwrap();
+        write_placed_choices(&profile, &pdf);
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
             opened(&pdf, cx)
