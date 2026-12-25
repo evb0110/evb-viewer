@@ -2,8 +2,8 @@
 //! reader's document-wide preferences, and per document, under the SHA-256 of its bytes, its pages'
 //! own choices, margins, layout and output (`documentOverrides`), in the old app's format: 50
 //! documents, 180 days. A write replaces only the entry of the document that changed. Any block,
-//! setting or entry this app does not know stays in the file unchanged. A file that cannot be read is moved
-//! aside as `<file>.<ms>.corrupt` and the defaults are used, as at BASE.
+//! setting or entry this app does not know stays in the file unchanged. A file that cannot be read
+//! is moved aside as `<file>.<ms>.corrupt` and the defaults are used, as at BASE.
 use super::{
     findings::{MANUAL_SPLIT_MAX, MANUAL_SPLIT_MIN},
     settings::{
@@ -484,6 +484,8 @@ fn stored_page(value: &Value) -> Option<PageOverride> {
 /// One document's own choices to write, for its file as it was at `revision`.
 #[derive(Clone, Debug)]
 pub struct DocumentWrite {
+    /// The order in which writes were asked for (`next_serial`).
+    pub serial: u64,
     pub path: PathBuf,
     pub revision: String,
     /// The file's SHA-256, when it is known already.
@@ -733,28 +735,52 @@ pub fn update(profile: &Path, options: &Options, now_ms: f64) -> std::io::Result
     save(profile, &saved)
 }
 
-/// Reads the current profile file, overlays only the changed fields in `patch` and the entry of
-/// `document`, and saves. Returns the document's SHA-256 when its entry was written.
-pub fn write(
-    profile: &Path,
-    patch: &GeneralPatch,
-    document: Option<&DocumentWrite>,
-    now_ms: f64,
-) -> std::io::Result<Option<String>> {
-    // Hashing can take long; other documents may write meanwhile.
-    let document = document.and_then(|document| Some((document.hash()?, &document.options)));
-    if patch.is_empty() && document.is_none() {
-        return Ok(None);
+/// One write at a time, with the newest write of each document's entry, by profile and SHA-256.
+static WRITE: std::sync::Mutex<BTreeMap<(PathBuf, String), u64>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// The place of a new document write after every earlier one.
+pub fn next_serial() -> u64 {
+    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Reads the current profile file, overlays only the changed fields in `patch`, and saves.
+pub fn update_patch(profile: &Path, patch: &GeneralPatch, now_ms: f64) -> std::io::Result<()> {
+    if patch.is_empty() {
+        return Ok(());
     }
-    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut saved = load(profile, now_ms)?;
     saved.apply_patch(patch);
-    if let Some((sha256, options)) = &document {
-        saved.record_document(sha256, options, now_ms);
+    save(profile, &saved)
+}
+
+/// Replaces the entry of `document`, unless a newer write already did, and returns its SHA-256:
+/// `None` when the file is no longer the one the choices were made for. Hashes the file, so never
+/// on the UI thread.
+pub fn write_document(
+    profile: &Path,
+    document: &DocumentWrite,
+    now_ms: f64,
+) -> std::io::Result<Option<String>> {
+    // Hashing can take long. Other documents may write meanwhile, and so may a newer write of
+    // this one.
+    let Some(sha256) = document.hash() else {
+        return Ok(None);
+    };
+    let mut newest = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
+    let key = (profile.to_path_buf(), sha256.clone());
+    if newest
+        .get(&key)
+        .is_none_or(|&serial| serial < document.serial)
+    {
+        let mut saved = load(profile, now_ms)?;
+        saved.record_document(&sha256, &document.options, now_ms);
+        save(profile, &saved)?;
+        newest.insert(key, document.serial);
     }
-    save(profile, &saved)?;
-    Ok(document.map(|(sha256, _)| sha256))
+    Ok(Some(sha256))
 }
 
 pub fn now_ms() -> f64 {
@@ -958,7 +984,7 @@ mod tests {
                 auto_dewarp_depth: Some(None),
                 ..Default::default()
             };
-            write(&dir, &patch, None, 20.0).unwrap();
+            update_patch(&dir, &patch, 20.0).unwrap();
             let text = std::fs::read_to_string(path(&dir)).unwrap();
             let blocks: BTreeMap<String, Box<RawValue>> = serde_json::from_str(&text).unwrap();
             assert_eq!(blocks["documentOverrides"].get(), overrides);
@@ -1092,14 +1118,14 @@ mod tests {
         };
         options.edit_page(4, |page| page.rotate_to(90));
         let mut document = DocumentWrite {
+            serial: next_serial(),
             revision: crate::engine::file_revision(&file).unwrap(),
             path: file,
             sha256: None,
             options: options.clone(),
         };
-        let patch = GeneralPatch::default();
         assert_eq!(
-            write(&dir, &patch, Some(&document), 10.0).unwrap(),
+            write_document(&dir, &document, 10.0).unwrap(),
             Some(sha256.clone())
         );
         let saved = load(&dir, 11.0).unwrap();
@@ -1109,16 +1135,23 @@ mod tests {
         assert!(text.contains(foreign), "{text}");
 
         // Back at the preferences, the document keeps no entry.
+        let older = document.clone();
+        document.serial = next_serial();
         document.options = Options::default();
-        write(&dir, &patch, Some(&document), 12.0).unwrap();
+        write_document(&dir, &document, 12.0).unwrap();
         let text = std::fs::read_to_string(path(&dir)).unwrap();
         assert!(!text.contains(&sha256));
         assert!(text.contains(foreign));
 
+        // An older write that took longer changes nothing.
+        write_document(&dir, &older, 13.0).unwrap();
+        assert_eq!(std::fs::read_to_string(path(&dir)).unwrap(), text);
+
         // A file replaced since is not the document the choices were made for.
         document.options.layout_mode = LayoutMode::ForceSingle;
         document.revision = "older".into();
-        assert_eq!(write(&dir, &patch, Some(&document), 13.0).unwrap(), None);
+        document.serial = next_serial();
+        assert_eq!(write_document(&dir, &document, 14.0).unwrap(), None);
         assert_eq!(std::fs::read_to_string(path(&dir)).unwrap(), text);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -495,10 +495,15 @@ impl SharedDocument {
                         sha256: None,
                     });
         }
+        // A tab of the same file that just closed may still be storing its choices.
+        let storing = session::scan_writes(Some(&self.destination()), cx);
         let bytes = self.view_path();
         // The lease keeps the bytes until they are hashed.
         let lease = self.lease();
         let read = cx.background_executor().spawn(async move {
+            if let Some(storing) = storing {
+                storing.await;
+            }
             let now = preferences::now_ms();
             let saved = profile
                 .map(|profile| preferences::load(&profile, now))
@@ -593,11 +598,60 @@ impl SharedDocument {
         }
         self.scan.document_dirty = false;
         Some(preferences::DocumentWrite {
+            serial: preferences::next_serial(),
             path: self.destination(),
             revision: on_disk.revision,
             sha256: on_disk.sha256,
             options: self.scan.options.clone(),
         })
+    }
+
+    /// Stores this document's own choices on a worker, where its file is hashed. The write outlives
+    /// the document; a quit waits for it (`session::preserve`).
+    fn store_document_choices(&mut self, cx: &mut Context<Self>) {
+        let Some(profile) = session::profile(cx) else {
+            return;
+        };
+        let Some(own) = self.take_document_write() else {
+            return;
+        };
+        let (serial, revision) = (own.serial, own.revision.clone());
+        let (done, ended) = oneshot::channel();
+        session::scan_write_started(serial, own.path.clone(), ended, cx);
+        let executor = cx.background_executor().clone();
+        let work = cx.background_executor().spawn(async move {
+            let mut attempt = 0;
+            let written = loop {
+                match preferences::write_document(&profile, &own, preferences::now_ms()) {
+                    Err(_) if attempt < PREFS_RETRY_MAX => {
+                        let delay = PREFS_RETRY_BASE_MS << attempt;
+                        attempt += 1;
+                        executor
+                            .timer(std::time::Duration::from_millis(delay))
+                            .await;
+                    }
+                    written => break written,
+                }
+            };
+            let _ = done.send(());
+            written
+        });
+        cx.spawn(async move |this, cx| {
+            let written = work.await;
+            cx.update(|cx| {
+                session::scan_write_ended(serial, cx);
+                session::log(
+                    json!({"event": "scan-choices-written", "ok": written.is_ok()}),
+                    cx,
+                );
+            });
+            let _ = this.update(cx, |document, _| match written {
+                Ok(sha256) => document.know_file_hash(&revision, sha256),
+                // The next edit, Save or close tries again.
+                Err(_) => document.scan.document_dirty = true,
+            });
+        })
+        .detach();
     }
 
     /// Keeps the hash a write found for the file at `revision`.
@@ -680,6 +734,7 @@ impl SharedDocument {
             self.scan.settle_prefs_flushes(true);
             return;
         };
+        self.store_document_choices(cx);
         if self.scan.prefs_writing {
             return;
         }
@@ -689,26 +744,18 @@ impl SharedDocument {
         }
         let target = self.scan.prefs_dirty;
         let patch = std::mem::take(&mut self.scan.pending_prefs_patch);
-        let own = self.take_document_write();
-        if patch.is_empty() && own.is_none() {
+        if patch.is_empty() {
             self.scan.prefs_saved = self.scan.prefs_saved.max(target);
             self.scan.settle_prefs_flushes(true);
             return;
         }
         self.scan.prefs_writing = true;
         cx.spawn(async move |this, cx| {
-            let had_own = own.is_some();
-            let revision = own.as_ref().map(|own| own.revision.clone());
             let patch_for_write = patch.clone();
             let written = cx
                 .background_executor()
                 .spawn(async move {
-                    preferences::write(
-                        &profile,
-                        &patch_for_write,
-                        own.as_ref(),
-                        preferences::now_ms(),
-                    )
+                    preferences::update_patch(&profile, &patch_for_write, preferences::now_ms())
                 })
                 .await;
             let _ = this.update(cx, |document, cx| {
@@ -718,10 +765,7 @@ impl SharedDocument {
                     cx,
                 );
                 match written {
-                    Ok(sha256) => {
-                        if let Some(revision) = &revision {
-                            document.know_file_hash(revision, sha256);
-                        }
+                    Ok(()) => {
                         document.scan.prefs_saved = document.scan.prefs_saved.max(target);
                         document.scan.prefs_retries = 0;
                         if document.scan.has_pending_prefs() {
@@ -736,7 +780,6 @@ impl SharedDocument {
                         let mut combined = patch;
                         combined.merge_from(&document.scan.pending_prefs_patch);
                         document.scan.pending_prefs_patch = combined;
-                        document.scan.document_dirty |= had_own;
                         document.scan.settle_prefs_flushes(false);
                         if document.scan.prefs_retries < PREFS_RETRY_MAX {
                             let attempt = document.scan.prefs_retries;
@@ -765,6 +808,7 @@ impl SharedDocument {
     pub fn flush_scan_preferences(&mut self, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
         let (tx, rx) = oneshot::channel();
         self.load_for_flush(cx);
+        self.store_document_choices(cx);
         self.scan.saves += 1;
         // Unreadable saved choices are left alone, and the edit stays unwritten.
         if self.scan.load_state == LoadState::Failed
@@ -788,6 +832,7 @@ impl SharedDocument {
     /// debounce never drops edits (PR-S03).
     pub fn flush_scan_preferences_sync(&mut self, cx: &mut Context<Self>) {
         self.load_for_flush(cx);
+        self.store_document_choices(cx);
         self.scan.saves += 1;
         if !self.scan.has_pending_prefs() {
             return;
@@ -797,25 +842,7 @@ impl SharedDocument {
         };
         let target = self.scan.prefs_dirty;
         let patch = std::mem::take(&mut self.scan.pending_prefs_patch);
-        let mut own = self.take_document_write();
-        let had_own = own.is_some();
-        // A large file is hashed on a worker, never while a tab closes.
-        if own.as_ref().is_some_and(|own| own.sha256.is_none())
-            && let Some(own) = own.take()
-        {
-            let profile = profile.clone();
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = preferences::write(
-                        &profile,
-                        &Default::default(),
-                        Some(&own),
-                        preferences::now_ms(),
-                    );
-                })
-                .detach();
-        }
-        let written = preferences::write(&profile, &patch, own.as_ref(), preferences::now_ms());
+        let written = preferences::update_patch(&profile, &patch, preferences::now_ms());
         if written.is_ok() {
             self.scan.prefs_saved = self.scan.prefs_saved.max(target);
             self.scan.prefs_retries = 0;
@@ -823,7 +850,6 @@ impl SharedDocument {
             let mut combined = patch;
             combined.merge_from(&self.scan.pending_prefs_patch);
             self.scan.pending_prefs_patch = combined;
-            self.scan.document_dirty |= had_own;
         }
         self.scan.settle_prefs_flushes(written.is_ok());
     }
@@ -1216,6 +1242,102 @@ mod tests {
             .unwrap()
             .preferences;
         assert!(on_disk.page_overrides.is_empty());
+    }
+
+    #[gpui::test]
+    fn the_last_choices_survive_a_quit_or_a_reopen_right_after_the_tab_closes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        let hash = crate::preview_cache::hash_file(&pdf).unwrap();
+        cx.update(|cx| install_test_session(profile.clone(), cx));
+        let open = |cx: &mut gpui::TestAppContext| {
+            let revision = crate::engine::file_revision(&pdf).unwrap();
+            let document =
+                cx.update(|cx| cx.new(|cx| SharedDocument::new(pdf.clone(), revision, None, cx)));
+            cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+            document
+        };
+        let exclude_and_close = |document: gpui::Entity<SharedDocument>, page, cx: &mut App| {
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(
+                    3,
+                    |options| options.edit_page(page, |page| page.excluded = true),
+                    cx,
+                );
+                doc.detach(false, cx);
+            });
+        };
+        let excluded = |page| {
+            preferences::load(&profile, preferences::now_ms())
+                .unwrap()
+                .document_options(&hash, preferences::now_ms())
+                .is_some_and(|options| options.page(page).excluded)
+        };
+        let quit = |cx: &mut App| {
+            let ended = std::rc::Rc::new(std::cell::Cell::new(false));
+            let preserved = session::preserve(cx);
+            let done = ended.clone();
+            cx.spawn(async move |_| {
+                preserved.await;
+                done.set(true);
+            })
+            .detach();
+            ended
+        };
+
+        // The quit has waited for the write of the closed tab.
+        let document = open(cx);
+        cx.run_until_parked();
+        let ended = cx.update(|cx| {
+            exclude_and_close(document, 1, cx);
+            quit(cx)
+        });
+        while !ended.get() {
+            assert!(cx.executor().tick(), "the quit never ended");
+        }
+        assert!(excluded(1));
+
+        // A tab opened again at once shows the last edit.
+        let document = open(cx);
+        cx.run_until_parked();
+        cx.update(|cx| exclude_and_close(document, 2, cx));
+        let document = open(cx);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let options = &document.read(cx).scan.options;
+            assert!(options.page(1).excluded && options.page(2).excluded);
+        });
+
+        // Reset leaves nothing behind for the next open.
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(3, |options| *options = Options::default(), cx);
+                doc.detach(false, cx);
+            });
+        });
+        cx.run_until_parked();
+        let document = open(cx);
+        cx.run_until_parked();
+        cx.read(|cx| assert!(document.read(cx).scan.options.page_overrides.is_empty()));
+
+        // A write that cannot end holds the quit only for its bound.
+        let file = preferences::path(&profile);
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        let ended = cx.update(|cx| {
+            exclude_and_close(document, 3, cx);
+            quit(cx)
+        });
+        cx.run_until_parked();
+        assert!(!ended.get());
+        cx.executor().advance_clock(session::SCAN_WRITES_WAIT);
+        cx.run_until_parked();
+        assert!(ended.get());
     }
 
     #[gpui::test]

@@ -29,7 +29,7 @@ use crate::{
     store::{Store, directory::DocumentDirectory, installed::left_out},
     viewport::{Opened, Options},
 };
-use futures::channel::oneshot;
+use futures::{FutureExt, channel::oneshot, future};
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity, Window, WindowId};
 use serde_json::{Value, json};
 use std::{
@@ -40,7 +40,7 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// What the start-up claim found, for the updater's install admission.
@@ -273,9 +273,18 @@ pub struct Session {
     front: Option<AnyWindowHandle>,
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
+    /// Documents whose own Scan Cleanup choices are being stored, by the write's serial. A closed
+    /// document's write outlives it.
+    scan_writes: Vec<(u64, PathBuf, ScanWrite)>,
     pub options: Options,
     pub size: Option<(f32, f32)>,
 }
+
+type ScanWrite = futures::future::Shared<oneshot::Receiver<()>>;
+
+/// The longest a quit waits for Scan Cleanup choices whose file is still being hashed. Inside the
+/// system's own clock for ending a session.
+pub(super) const SCAN_WRITES_WAIT: Duration = Duration::from_secs(3);
 
 impl Global for Session {}
 
@@ -329,6 +338,7 @@ pub fn install(
         closed_tabs: Vec::new(),
         front: None,
         stable_import: None,
+        scan_writes: Vec::new(),
         options,
         size,
     });
@@ -566,9 +576,41 @@ pub fn write_checkpoints(cx: &mut App) {
     }
 }
 
+/// A write of one document's Scan Cleanup choices started; `done` resolves when it ends.
+pub(super) fn scan_write_started(
+    serial: u64,
+    path: PathBuf,
+    done: oneshot::Receiver<()>,
+    cx: &mut App,
+) {
+    let writes = &mut cx.global_mut::<Session>().scan_writes;
+    writes.push((serial, path, done.shared()));
+}
+
+pub(super) fn scan_write_ended(serial: u64, cx: &mut App) {
+    let writes = &mut cx.global_mut::<Session>().scan_writes;
+    writes.retain(|(started, ..)| *started != serial);
+}
+
+/// Resolves once the writes under way for the file at `path`, or for every file, have ended.
+pub(super) fn scan_writes(
+    path: Option<&Path>,
+    cx: &App,
+) -> Option<impl Future<Output = ()> + Send + 'static + use<>> {
+    let writes = cx
+        .try_global::<Session>()?
+        .scan_writes
+        .iter()
+        .filter(|(_, file, _)| path.is_none_or(|path| path == file))
+        .map(|(.., done)| done.clone())
+        .collect::<Vec<_>>();
+    (!writes.is_empty()).then(|| future::join_all(writes).map(drop))
+}
+
 /// Makes the session durable for a shutdown (W42, PR-S03, W26): every document's drafts and
 /// pending scan preferences, pending settings writes, then each window's checkpoint naming their
-/// directories. True once all of it is on disk.
+/// directories. True once all of it is on disk. A document's own Scan Cleanup choices, which need
+/// its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     let drafts = documents(cx)
         .map(|document| document.update(cx, |document, cx| document.flush_drafts(cx)))
@@ -576,6 +618,10 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     let scan_prefs = documents(cx)
         .map(|document| document.update(cx, |document, cx| document.flush_scan_preferences(cx)))
         .collect::<Vec<_>>();
+    let scan_writes = scan_writes(None, cx).map(|writes| {
+        let bound = cx.background_executor().timer(SCAN_WRITES_WAIT);
+        future::select(Box::pin(writes), Box::pin(bound))
+    });
     // A native resize may precede its bounds notification. Sample before draining settings.
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
@@ -596,7 +642,12 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
             write_checkpoints(cx);
             checkpoints_written(cx)
         });
-        written & checkpoints.await.unwrap_or(false)
+        written &= checkpoints.await.unwrap_or(false);
+        // Last, so that no checkpoint waits for a file to be hashed.
+        if let Some(scan_writes) = scan_writes {
+            drop(scan_writes.await);
+        }
+        written
     })
 }
 
