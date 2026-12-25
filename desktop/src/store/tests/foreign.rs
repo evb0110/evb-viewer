@@ -203,9 +203,15 @@ fn save_as_keeps_a_change_no_metadata_shows() {
             assert_eq!(fs::read(&other).unwrap(), concat(&[ORIGINAL, EDIT_A]));
             assert_eq!(doc.state().destination, Some(resolved(&other)));
             let kept = fixture.files.join("Other (original).pdf");
-            assert_eq!(kept.exists(), foreign, "{scenario} {point}");
-            if foreign {
-                assert_eq!(fs::read(&kept).unwrap(), changed(EXTERNAL));
+            let done = point == "s5-before-acknowledge";
+            assert_eq!(kept.exists(), foreign || !done, "{scenario} {point}");
+            if kept.exists() {
+                let bytes = if foreign {
+                    changed(EXTERNAL)
+                } else {
+                    EXTERNAL.to_vec()
+                };
+                assert_eq!(fs::read(&kept).unwrap(), bytes, "{scenario} {point}");
             }
         }
     }
