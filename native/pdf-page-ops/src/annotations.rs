@@ -734,6 +734,7 @@ pub(crate) fn set_text_box_fields(
         page_rotation,
         rect,
     );
+    drop_stale_rich_text(dict, &editor.text);
     dict.set("Contents", text_object(&editor.text));
     let effective_modified_at = shape_pdf_date(editor.modified_at, modified_at);
     dict.set(
@@ -1418,8 +1419,28 @@ pub(crate) fn set_annotation_object_contents(
 }
 
 pub(crate) fn set_annotation_dict_contents(dict: &mut Dictionary, text: &str, modified_at: &str) {
+    drop_stale_rich_text(dict, text);
     dict.set("Contents", note_contents(text));
     set_annotation_modified_at(dict, modified_at);
+}
+
+/// Drops the formatted copy (`/RC`) of an annotation's text when `text` replaces another one: a program
+/// that prefers it would go on showing the old text. The same text, as a move sends it, keeps the
+/// formatting, and so does a `/Contents` stored as an object of its own, which cannot be read here.
+fn drop_stale_rich_text(dict: &mut Dictionary, text: &str) {
+    let old = match dict.get(b"Contents") {
+        Ok(Object::Reference(_)) => return,
+        Ok(contents) => pdf_string_to_text(contents).unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    let lines = |text: &str| {
+        text.trim_matches('\0')
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+    };
+    if lines(&old) != lines(text) {
+        dict.remove(b"RC");
+    }
 }
 
 pub(crate) fn parse_hex_digit(value: u8) -> Option<u8> {

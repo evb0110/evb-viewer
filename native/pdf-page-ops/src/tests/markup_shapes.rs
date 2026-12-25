@@ -97,7 +97,7 @@ fn appends_markup_subtype_rewrite_as_incremental_revision() {
 }
 
 #[test]
-fn patches_highlight_without_dropping_rich_text_review_reply_or_unknown_keys() {
+fn patches_highlight_without_dropping_review_reply_or_unknown_keys() {
     let (mut document, _page_id, markup_id) = create_test_markup_pdf("Highlight");
     let foreign_reply_id = document.new_object_id();
     let markup = document.get_dictionary_mut(markup_id).unwrap();
@@ -144,9 +144,10 @@ fn patches_highlight_without_dropping_rich_text_review_reply_or_unknown_keys() {
     assert_unowned_keys_unchanged(
         &before,
         after,
-        &[b"C", b"CA", b"AP", b"Contents", b"M", b"NM", b"QuadPoints"],
+        &[b"C", b"CA", b"AP", b"Contents", b"RC", b"M", b"NM", b"QuadPoints"],
     )
     .unwrap();
+    assert!(!after.has(b"RC"), "it still held the old text");
     assert_eq!(read_annotation_name(after).as_deref(), Some("markup-preserve"));
 }
 
