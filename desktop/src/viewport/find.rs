@@ -659,8 +659,7 @@ pub(super) mod tests {
         // Stand in for the index thread: the fixture is no real PDF.
         let revision = crate::engine::file_revision(&dir.join("pages.pdf")).unwrap();
         let _requests = cx.update(|window, cx| {
-            let requests = ["rev-1", revision.as_str()]
-                .map(|revision| shared.update(cx, |doc, _| doc.search.observe_requests(revision)));
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests("rev-1"));
             view.update(cx, |viewer, cx| {
                 viewer.focus_search(window, cx);
                 viewer.run_search("Row", cx);
@@ -680,6 +679,8 @@ pub(super) mod tests {
         // A scan without text has no hits; the reader goes on to page 4 and OCR finds some.
         answer_with(&view, cx, 0, false);
         cx.update(|_, cx| view.update(cx, |viewer, _| viewer.jump(4)));
+        let _next_requests =
+            cx.update(|_, cx| shared.update(cx, |doc, _| doc.search.observe_requests(&revision)));
         change_the_document(&view, cx, |_, _| {});
         three_matches(&view, cx, false);
         assert_eq!(state(cx), (3, None, 4));
@@ -700,6 +701,26 @@ pub(super) mod tests {
         });
         three_matches(&view, cx, false);
         assert_eq!(state(cx), (3, Some(0), 1));
+
+        // A second change before the repeated search has its answer keeps the place.
+        step(true, cx);
+        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.jump(4)));
+        change_the_document(&view, cx, |_, _| {});
+        change_the_document(&view, cx, |_, _| {});
+        three_matches(&view, cx, false);
+        assert_eq!(state(cx), (3, Some(1), 4));
+
+        // A hit chosen while the index is built stays chosen.
+        change_the_document(&view, cx, |_, _| {});
+        three_matches(&view, cx, true);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.select_match(0, cx);
+                viewer.jump(4);
+            });
+        });
+        three_matches(&view, cx, false);
+        assert_eq!(state(cx), (3, Some(0), 4));
 
         // Cleared meanwhile, it stays cleared.
         change_the_document(&view, cx, |viewer, cx| {
@@ -1153,10 +1174,14 @@ pub(super) struct Repeat {
 
 impl Found {
     fn rerun(&self) -> (Query, Option<usize>) {
-        let ordinal = self
-            .current
-            .and_then(|i| self.results.get(i))
-            .map(|hit| hit.match_index);
+        let ordinal = match self.want {
+            // A repeat without its answer still goes to the match it was asked for.
+            Want::Ordinal(ordinal) if self.searching => Some(ordinal),
+            _ => self
+                .current
+                .and_then(|i| self.results.get(i))
+                .map(|hit| hit.match_index),
+        };
         (self.query.clone(), ordinal)
     }
 
@@ -1583,6 +1608,7 @@ impl Viewer {
                 found.provisional = provisional;
                 let quiet = found.quiet;
                 found.quiet &= provisional;
+                let want = found.want;
                 let current = match found.want {
                     Want::First => (!found.results.is_empty()).then_some(0),
                     Want::Last => found.results.len().checked_sub(1),
@@ -1612,6 +1638,10 @@ impl Viewer {
                 if !quiet {
                     if let Some(index) = current {
                         self.select_match(index, cx);
+                        // The reader chose nothing, so the final answer still decides.
+                        if let Some(found) = self.found_mut() {
+                            found.want = want;
+                        }
                     }
                 } else if let Some(found) = self.found_mut()
                     && found.want != Want::First
@@ -1636,6 +1666,10 @@ impl Viewer {
         let page = hit_page as usize;
         let ordinal = hit.match_index;
         found.current = Some(index);
+        if found.provisional {
+            // The final answer keeps this match instead of the one the search was asked for.
+            found.want = Want::First;
+        }
         found.reveal = true;
         found.quiet = false;
         found.header = None;
