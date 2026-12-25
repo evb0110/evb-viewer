@@ -38,9 +38,7 @@ impl Profile {
         let (sender, writes) = mpsc::channel();
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: self.checkpoints.clone(),
+            ledger: Ledger::new(self.checkpoints.clone()),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
         (options, writes)
