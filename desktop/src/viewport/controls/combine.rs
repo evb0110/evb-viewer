@@ -1870,6 +1870,9 @@ mod tests {
     #[gpui::test]
     fn combine_waits_while_an_update_restarts_the_app(cx: &mut gpui::TestAppContext) {
         use crate::application::update::StateSummary;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("one.pdf");
+        std::fs::write(&file, b"%PDF-1.4\n").unwrap();
         crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
             let version = String::from("0.1.638");
             let held = StateSummary::Held {
@@ -1877,7 +1880,7 @@ mod tests {
             };
             update::test_support::install_mock(held, cx);
             viewer.open_combine_page(window, cx);
-            viewer.combine_add_paths(vec!["one.pdf".into()], cx);
+            viewer.combine_add_paths(vec![file.clone()], cx);
             let page = |viewer: &Viewer| {
                 let page = viewer.controls.combine_page.as_ref().unwrap();
                 (page.is_running(), page.notice.is_some(), page.files.len())

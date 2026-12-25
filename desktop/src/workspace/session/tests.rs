@@ -557,6 +557,16 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
     let store = Store::open(&root).unwrap();
     let name = PathBuf::from("scan.pdf");
     let edits = PilotEdit::generated_in(&store, name.clone(), &made).unwrap();
+    // A live reader answers from its own thread, which the test scheduler refuses.
+    let _reader = cx.read(|cx| {
+        let page = crate::layout::PageBox {
+            view_box: [0.0, 0.0, 595.0, 842.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let readers = &cx.global::<Session>().readers;
+        readers.inert_pdf(edits.working().unwrap().path.clone(), page)
+    });
     reporter.done(Ok((edits, name)));
     cx.run_until_parked();
     cx.read(|cx| {
