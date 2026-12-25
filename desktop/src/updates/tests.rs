@@ -2236,6 +2236,43 @@ fn a_result_withdraws_only_the_request_it_is_about() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_result_withdraws_only_the_request_it_is_about() {
+    use evb_updater::macos::{JOURNAL_FILE, MacVerifier};
+    for (attempted, withdrawn) in [(NEWER, true), (VERSION, false)] {
+        let (probe, server) = (Probe::new(), feed());
+        let root = probe.root.path().canonicalize().unwrap();
+        let (target, dir) = (root.join("empty.app"), root.join("staging"));
+        fs::create_dir(&dir).unwrap();
+        let journal = serde_json::json!({
+            "schema":1, "target":target, "staged":dir.join("swap.app"),
+            "old_version":"0.1.630", "new_version":attempted,
+            "phase":"not-applied", "reason":"busy"
+        });
+        fs::write(dir.join(JOURNAL_FILE), journal.to_string()).unwrap();
+        ask_for(&probe, NEWER);
+        let mac = Arc::new(macos::Mac {
+            dir,
+            verifier: MacVerifier::new(target),
+            settled: Mutex::default(),
+        });
+        let launch = Updates::assemble(
+            admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
+            probe.settings(),
+            || updater(&server),
+            || Ok(mac),
+        );
+        let Launch::Run(app) = launch else {
+            panic!("unexpected yield")
+        };
+        let report = app.startup_report().unwrap();
+        let problem = report.previous_handoff.as_ref().unwrap().problem();
+        assert_eq!(problem, Some(Problem::Busy));
+        assert_eq!(report.legacy.is_none(), withdrawn, "{attempted}");
+    }
+}
+
 #[test]
 fn a_newer_next_is_offered_even_if_a_move_cannot_be_settled() {
     for how in [Ok(()), Err("damaged".to_owned())] {
