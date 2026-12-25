@@ -10,7 +10,7 @@
 //! A caller that already routes these keys turns `keyboard` off and passes
 //! its own `selected`.
 
-use super::{tokens, tooltip::TooltipExt as _};
+use super::{Heading as _, tokens, tooltip::TooltipExt as _};
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, ElementId, FocusHandle, Hsla,
@@ -399,7 +399,7 @@ impl RenderOnce for Dialog {
         let active = &cx.global::<Settings>().active;
         let (dark, scale) = (active.dark, active.scale());
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let color = |value: u32| -> Hsla { rgba(value).into() };
         let viewport = window.viewport_size();
         let gutter = tokens::OVERLAY_VIEWPORT_GUTTER;
@@ -473,7 +473,7 @@ impl RenderOnce for Dialog {
                     .child(
                         div()
                             .id("dialog-title")
-                            .role(Role::Heading)
+                            .heading(2)
                             .aria_label(self.title.clone())
                             .font_family(super::display_font(cx))
                             .text_size(pad(if compact_header {
@@ -607,7 +607,7 @@ impl RenderOnce for Dialog {
                 ),
                 ButtonKind::Danger => (
                     theme.error,
-                    color(palette.primary_fg),
+                    color(palette.text_inverted),
                     theme.error,
                     theme.error.opacity(0.9),
                 ),

@@ -21,7 +21,10 @@ use crate::{
         settings::{PerformanceMode, PreferenceEdit, Settings, TabMemoryPolicy, ViewMode, ZOOMS},
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, SegmentOption, SelectIcon, SelectOption, SwitchSize, TooltipExt as _, tokens},
+    ui::{
+        self, Heading as _, SegmentOption, SelectIcon, SelectOption, SwitchSize, TooltipExt as _,
+        tokens,
+    },
     workspace::session,
 };
 use gpui::{
@@ -150,7 +153,7 @@ pub(super) fn start_layout(viewport_width: f32, scale: f32) -> StartLayout {
 
 /// Stable's `--app-start-bg` surface colour in light and dark modes.
 pub(super) fn start_bg(dark: bool) -> Hsla {
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     rgba(palette.start_bg).into()
 }
 
@@ -1046,11 +1049,7 @@ impl Viewer {
     ) -> AnyElement {
         let settings = cx.global::<Settings>();
         let active = &settings.active;
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let t = |key: &'static str| text(cx, key);
 
         if let Some(error_key) = settings.error {
@@ -1227,7 +1226,7 @@ impl Viewer {
                                 .child(
                                     div()
                                         .id("settings-about-title")
-                                        .role(Role::Heading)
+                                        .heading(2)
                                         .aria_label(t("about.title"))
                                         .font_family(display_font)
                                         .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
@@ -1245,7 +1244,7 @@ impl Viewer {
                                 .child(
                                     div()
                                         .id("settings-about-legal-heading")
-                                        .role(Role::Heading)
+                                        .heading(3)
                                         .aria_label(t("about.legalHeading"))
                                         .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                                         .font_weight(FontWeight::SEMIBOLD)
@@ -1430,7 +1429,7 @@ impl Viewer {
                 .child(
                     div()
                         .id(SharedString::from(format!("{id}-heading")))
-                        .role(Role::Heading)
+                        .heading(2)
                         .aria_label(title.clone())
                         .font_family(display_font)
                         .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
@@ -2068,11 +2067,7 @@ impl Viewer {
                 );
             }
 
-            let palette = if active.dark {
-                tokens::DARK
-            } else {
-                tokens::LIGHT
-            };
+            let palette = crate::ui::contrast::palette(active.dark);
             let primary_fg: gpui::Hsla = gpui::rgb(palette.primary_fg).into();
             let primary_hover: gpui::Hsla = gpui::rgb(palette.primary_hover).into();
             let action_btn = |id: &'static str,

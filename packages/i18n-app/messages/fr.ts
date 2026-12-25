@@ -453,6 +453,7 @@ export default {
             noSource: 'Ouvrez un PDF source avant de lancer le nettoyage.',
             allBlank: 'Il ne reste aucune page. Décochez « Ignorer les pages blanches ».',
             noIncludedPages: 'Incluez au moins une page avant de lancer le nettoyage.',
+            loadingChoices: 'Lecture des réglages…',
             invalidMargins: 'Les marges doivent être comprises entre 0 et 25 mm.',
             unavailable: 'Le nettoyage des scans n’est pas disponible sur ce système.',
             otherDocumentRunning: 'Un autre document est en cours de nettoyage. Lancez celui-ci une fois terminé.',
@@ -466,6 +467,13 @@ export default {
         },
         completedTitle: 'Nettoyage des scans terminé',
         completedPartialTitle: 'Pages sélectionnées nettoyées',
+        choicesNotStored: {
+            title: 'Ces choix de nettoyage ne sont pas enregistrés',
+            fileChanged: 'Le fichier a été modifié après son ouverture. Vos choix s’appliquent jusqu’à sa fermeture.',
+            tooManyPages:
+                'Les choix pour plus de {max} pages ne peuvent pas être enregistrés. Ils s’appliquent jusqu’à la fermeture du fichier.',
+            failed: 'Impossible d’écrire le fichier de paramètres. Vos choix s’appliquent jusqu’à la fermeture du fichier.',
+        },
         notSavedYet: 'Pas encore enregistré.',
         openResultFailed: "Le PDF nettoyé n'a pas pu être ouvert",
         outputClosedBeforeSaveAs:
@@ -968,9 +976,17 @@ export default {
         discardChanges: 'Abandonner les modifications',
         stopOcrTitle: 'Arrêter la reconnaissance du texte dans {name} ?',
         stopCleanupTitle: 'Arrêter le nettoyage de {name} ?',
+        stopExportTitle: 'Arrêter l’exportation de {name} ?',
+        stopPrintTitle: 'Arrêter l’impression de {name} ?',
+        stopOptimizeTitle: 'Arrêter l’optimisation de {name} ?',
+        stopCombineTitle: 'Arrêter la combinaison des fichiers ?',
         jobPagesDone: '{done} pages sur {total} sont terminées.',
         closeStopsOcr: 'La fermeture arrête l’OCR.',
         closeStopsCleanup: 'La fermeture arrête le nettoyage.',
+        closeStopsExport: 'La fermeture arrête l’exportation.',
+        closeStopsPrint: 'La fermeture arrête l’impression.',
+        closeStopsOptimize: 'La fermeture arrête l’optimisation.',
+        closeStopsCombine: 'La fermeture arrête la combinaison.',
         keepJobRunning: 'Laisser continuer',
         closeAndStopJob: 'Fermer et arrêter',
         transferErrors: {
@@ -1895,6 +1911,10 @@ export default {
         reorderAnnouncement: '{name} déplacé en position {position} sur {total}',
         progressTitle: 'Création du PDF',
         progressDetail: '{processed} sur {total}',
+        progressReading: 'Lecture des pages…',
+        progressPage: 'Page {page} sur {total}',
+        progressFile: 'Fichier {file} sur {total}',
+        progressWriting: 'Écriture du PDF…',
         outputHint: 'Le PDF combiné s’ouvre comme document non enregistré afin que vous puissiez le vérifier avant de l’enregistrer.',
         unsupportedFiles: plural({
             one: '{count} fichier non pris en charge a été ignoré.',
@@ -2407,6 +2427,10 @@ export default {
         downloadingDescription: 'Téléchargement de {version} : {percent}%',
         readyTitle: 'Mise à jour prête à installer',
         readyDescription: 'La version {version} a été téléchargée. Redémarrez maintenant pour l’installer.',
+        successorDescription:
+            'Téléchargez EVB Viewer. Il reprend vos documents ouverts, modifications non enregistrées, tableaux blancs et paramètres.',
+        successorReadyDescription: 'EVB Viewer s’ouvre avec tout votre travail et remplace EVB Viewer Next.',
+        successorOccupied: 'EVB Viewer est ouvert. Fermez-le, puis réessayez.',
         upToDateTitle: 'Votre version est à jour',
         upToDateDescription: 'Vous utilisez déjà la dernière version ({version}).',
         noNewerVersionTitle: 'Aucune version plus récente',
@@ -2720,14 +2744,19 @@ export default {
             inkTooShort: 'Tracez un trait plus long.',
             inkTooComplex: 'Ce dessin est trop complexe. Divisez-le en plusieurs traits.',
             markupFragments: 'Ce surlignage couvre trop de fragments de texte (maximum {limit}). Divisez-le en surlignages plus petits.',
-            imageFormat: 'Choisissez une image PNG, JPEG, WebP, TIFF, GIF, BMP ou SVG.',
+            imageFormat: 'Choisissez une image PNG, JPEG, WebP, TIFF, GIF, BMP, ICO ou SVG.',
             imageTooLarge: 'Cette image est trop grande pour être insérée.',
             imageHtml: 'Ce SVG contient du texte HTML qui ne peut pas être inséré. Exportez-le en image PNG.',
             imageBytesMissing: 'Les données de l’image ne sont plus disponibles. L’image n’a pas été enregistrée.',
+            imageDamaged: 'Ce fichier image est endommagé et ne peut pas être inséré.',
+            pictureUnwritable:
+                'L’image de la page {page} ({width} × {height} pixels) ne peut pas être enregistrée. Supprimez-la, puis enregistrez à nouveau. Vos autres modifications sont conservées.',
             finishNote: 'Terminez ou annulez d’abord la note en cours.',
             finishPicture: 'Terminez ou annulez d’abord le placement de l’image en cours.',
             finishPageOperation: 'Terminez l’opération sur les pages avant de placer une image.',
             pictureKept: 'Le document a changé. Votre image a été conservée.',
+            pictureLost:
+                'L’image restaurée de la page {page} n’est plus dans le fichier et il n’en reste aucune copie. Supprimez-la pour enregistrer les autres modifications.',
             documentNotEditable: 'Le document ne peut pas être modifié pour le moment.',
             historyBusy: 'Le document est occupé. Réessayez dans un instant.',
             historyAfterSave: 'Cette modification ne peut plus être annulée ni rétablie après l’enregistrement.',
@@ -2773,6 +2802,8 @@ export default {
             changesLeftOut:
                 'Certaines modifications non enregistrées n’ont pas pu être lues. Les autres sont ouvertes et une copie complète est conservée dans {path}.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
+            storeLeftOut:
+                'Du travail d’une session précédente se trouve aussi à un second emplacement, que l’application n’a pas ouvert. Il est conservé dans {path}.',
             folderLeftOut:
                 'Certaines données de récupération de sessions précédentes n’ont pas pu être lues. Elles sont conservées dans {path}.',
             protectionLeftOut:
@@ -2786,6 +2817,9 @@ export default {
                 '{fileName} est endommagé ou incomplet. Une copie réparée est ouverte et des pages peuvent y manquer. Enregistrez-la sous un nouveau nom. Le fichier d’origine reste inchangé.',
             documentNotReopenedDescription:
                 '{fileName} a arrêté la visionneuse pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
+            unsavedWorkKeptDescription:
+                'Les modifications non enregistrées de {fileName} n’ont pas pu être ouvertes. Elles n’ont pas été supprimées. Elles sont conservées dans {path}, et l’application réessaiera au prochain démarrage.',
+            openedAsLastSaved: 'Le document a été ouvert dans sa dernière version enregistrée.',
             workingCopyLostTitle: 'Modifications non enregistrées introuvables',
             workingCopyLostDescription:
                 'Les modifications non enregistrées de {fileName} se trouvent dans une copie de travail absente de cet ordinateur ou qui n’a pas pu être lue ; le document a donc été ouvert dans sa dernière version enregistrée. Elles sont conservées pour un prochain démarrage qui retrouvera la copie de travail.',
@@ -2812,6 +2846,14 @@ export default {
                 'L’application a rencontré une erreur inattendue et peut ne pas fonctionner correctement tant qu’elle n’est pas rechargée.',
             startupTitle: 'Le démarrage de l’application a échoué',
             startupDescription: 'L’application n’a pas pu terminer son démarrage. Rechargez-la puis réessayez.',
+            startupFailed:
+                'L’application n’a pas pu démarrer. Relancez-la. Si cela ne suffit pas, redémarrez l’ordinateur. Vos documents et votre travail non enregistré restent sur cet ordinateur.',
+            startupInUse:
+                'L’application est déjà ouverte mais ne répond pas. Fermez-la, puis relancez-la. Si vous ne la voyez pas, redémarrez l’ordinateur.',
+            startupDiskFull:
+                'L’espace libre sur le disque est insuffisant pour démarrer l’application. Libérez de l’espace, puis relancez-la. Votre travail non enregistré est conservé.',
+            startupNoAccess:
+                'L’application ne peut pas lire ou modifier ses propres fichiers. Vérifiez que votre compte peut modifier ce dossier et tout son contenu, puis relancez l’application : {path}',
             startupOtherComputer:
                 'Ce profil est indiqué comme ouvert sur un autre ordinateur, « {name} ». Si EVB Viewer y est encore ouvert, fermez-le d’abord. Utiliser le profil sur deux ordinateurs à la fois peut endommager le travail enregistré.',
             startupSameNameComputer:
@@ -3026,5 +3068,22 @@ export default {
         partScanCleanup: 'nettoyage des scans',
         partAssistantProviders: 'comptes de l’assistant',
         partOcrModels: 'modèles OCR',
+    },
+    nextImport: {
+        movedTitle: 'EVB Viewer Next devient EVB Viewer',
+        movedDescription: 'Vos documents ouverts, modifications non enregistrées, tableaux blancs et paramètres sont ici.',
+        leftDescription: 'Certains éléments sont restés dans l’ancien dossier et y sont conservés : {path}',
+        laterTitle: 'EVB Viewer Next n’a pas encore été transféré',
+        laterDescription: 'Rien n’est perdu. EVB Viewer réessaiera au prochain démarrage.',
+        fullDescription: 'Rien n’est perdu, mais l’espace disque libre est insuffisant. Libérez de l’espace, puis redémarrez EVB Viewer.',
+        sharedDescription:
+            '{path} mène à un dossier utilisé par les deux applications. Rien n’a été transféré et votre travail est toujours dans EVB Viewer Next. Donnez à chaque application son propre dossier, puis redémarrez EVB Viewer.',
+        linkedDescription:
+            'Le dossier de données d’EVB Viewer Next, {path}, est un lien. Rien n’a été transféré. Mettez le vrai dossier à la place du lien, puis redémarrez EVB Viewer.',
+        appKeptTitle: 'EVB Viewer Next est toujours installé',
+        appKeptDescription:
+            'Son dossier {path} contient aussi des fichiers qui ne font pas partie de l’application, donc rien n’y a été supprimé. Déplacez vos fichiers ailleurs, et EVB Viewer supprimera l’ancienne application lors d’un prochain démarrage.',
+        unfinishedDescription:
+            'Une partie de votre travail dans EVB Viewer Next n’est pas arrivée. Le dossier {path} contient tout. S’il manque, restaurez-le depuis une sauvegarde. Redémarrez ensuite EVB Viewer.',
     },
 };

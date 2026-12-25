@@ -53,6 +53,14 @@ pub fn copy_name(source: &Path) -> Option<String> {
     })?
 }
 
+/// Whether two facts may name one file, whatever its path is now: one device and file id, or one length where
+/// a move gave new ids or a volume another time. Its bytes would tell for certain, but this only decides
+/// whether to ask, never whether to write, and another file of that length costs one question.
+fn may_be_one_file(left: Option<&str>, right: Option<&str>) -> bool {
+    let id = |fact: Option<&str>| fact.and_then(witness::file_id);
+    id(left).is_some_and(|left| id(right) == Some(left)) || witness::same_length(left, right)
+}
+
 impl SharedDocument {
     fn names(&self, path: &Path) -> bool {
         self.published_path()
@@ -79,7 +87,7 @@ impl SharedDocument {
     pub fn is_own_file(&self, path: &Path, fact: Option<&str>) -> bool {
         // Nothing is there to lose.
         fact.is_some()
-            && (witness::may_be_one_file(self.version.as_deref(), fact)
+            && (may_be_one_file(self.version.as_deref(), fact)
                 || self
                     .published_path()
                     .is_some_and(|own| signed::is_same(path, &signed::capture(own))))
@@ -126,7 +134,7 @@ impl SharedDocument {
 
 #[cfg(test)]
 mod tests {
-    use super::{SharedDocument, copy_name};
+    use super::{SharedDocument, copy_name, may_be_one_file};
     use gpui::AppContext;
 
     /// A Save As proposes another name where the document's own would invite writing over a file that
@@ -150,6 +158,26 @@ mod tests {
                 assert_eq!(document.save_as_name().as_deref(), Some(name));
             }
         });
+    }
+
+    #[test]
+    fn one_file_is_known_after_a_write_and_after_a_move() {
+        let opened = Some("file-v2:3:1:2:3");
+        for (now, one) in [
+            ("file-v2:9:8:2:3 changed-v1:7", true),
+            ("file-v2:3:1:5:6 content-v2:3:abc", true),
+            ("file-v2:3:4:5:6", true),
+            ("file-v2:9:4:2:6", false),
+            ("file-v2:9:1:5:3", false),
+            ("content-v2:3:abc", false),
+        ] {
+            assert_eq!(may_be_one_file(opened, Some(now)), one, "{now}");
+        }
+        assert!(!may_be_one_file(None, opened));
+        assert!(!may_be_one_file(
+            Some("file-v2:3:1:2:0"),
+            Some("file-v2:4:1:2:0")
+        ));
     }
 
     #[test]

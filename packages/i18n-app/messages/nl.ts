@@ -456,6 +456,7 @@ export default {
             noSource: 'Open een bron-PDF voordat u de opschoning start.',
             allBlank: "Er blijven geen pagina’s over. Schakel ‘Sla lege pagina's over’ uit.",
             noIncludedPages: 'Neem ten minste één pagina op voordat u de opschoning start.',
+            loadingChoices: 'Instellingen laden…',
             invalidMargins: 'De marges moeten tussen 0 en 25 mm liggen.',
             unavailable: 'Scanopschoning is niet beschikbaar op dit systeem.',
             otherDocumentRunning: 'Er wordt een ander document opgeschoond. Start dit document wanneer dat klaar is.',
@@ -469,6 +470,12 @@ export default {
         },
         completedTitle: 'Scanopschoning voltooid',
         completedPartialTitle: "Geselecteerde pagina's opgeschoond",
+        choicesNotStored: {
+            title: 'Deze opschoonkeuzes worden niet bewaard',
+            fileChanged: 'Het bestand is na het openen gewijzigd. Uw keuzes gelden totdat u het sluit.',
+            tooManyPages: 'Keuzes voor meer dan {max} pagina’s kunnen niet worden bewaard. Ze gelden totdat u het bestand sluit.',
+            failed: 'Het instellingenbestand kon niet worden geschreven. Uw keuzes gelden totdat u het bestand sluit.',
+        },
         openResultFailed: 'De opgeschoonde PDF kon niet worden geopend',
         notSavedYet: 'Nog niet opgeslagen.',
         outputClosedBeforeSaveAs:
@@ -966,9 +973,17 @@ export default {
         discardChanges: 'Wijzigingen verwerpen',
         stopOcrTitle: 'Tekstherkenning in {name} stoppen?',
         stopCleanupTitle: 'Opschonen van {name} stoppen?',
+        stopExportTitle: 'Exporteren van {name} stoppen?',
+        stopPrintTitle: 'Afdrukken van {name} stoppen?',
+        stopOptimizeTitle: 'Optimaliseren van {name} stoppen?',
+        stopCombineTitle: 'Samenvoegen van bestanden stoppen?',
         jobPagesDone: '{done} van {total} pagina’s zijn klaar.',
         closeStopsOcr: 'Sluiten stopt de OCR.',
         closeStopsCleanup: 'Sluiten stopt het opschonen.',
+        closeStopsExport: 'Sluiten stopt het exporteren.',
+        closeStopsPrint: 'Sluiten stopt het afdrukken.',
+        closeStopsOptimize: 'Sluiten stopt het optimaliseren.',
+        closeStopsCombine: 'Sluiten stopt het samenvoegen.',
         keepJobRunning: 'Laten doorgaan',
         closeAndStopJob: 'Sluiten en stoppen',
         transferErrors: {
@@ -1891,6 +1906,10 @@ export default {
         reorderAnnouncement: '{name} verplaatst naar positie {position} van {total}',
         progressTitle: 'PDF maken',
         progressDetail: '{processed} van {total}',
+        progressReading: 'Pagina’s lezen…',
+        progressPage: 'Pagina {page} van {total}',
+        progressFile: 'Bestand {file} van {total}',
+        progressWriting: 'PDF schrijven…',
         outputHint: 'De samengevoegde PDF opent als een niet-opgeslagen document, zodat u het kunt controleren voordat u opslaat.',
         unsupportedFiles: plural({
             one: '{count} niet-ondersteund bestand is overgeslagen.',
@@ -2390,6 +2409,10 @@ export default {
         downloadingDescription: 'Downloaden van {version}: {percent}%',
         readyTitle: 'Update klaar om te installeren',
         readyDescription: 'Versie {version} is gedownload. Herstart nu om te installeren.',
+        successorDescription:
+            'Download EVB Viewer. Uw geopende documenten, niet-opgeslagen wijzigingen, whiteboards en instellingen gaan mee.',
+        successorReadyDescription: 'EVB Viewer opent met al uw werk en vervangt EVB Viewer Next.',
+        successorOccupied: 'EVB Viewer is geopend. Sluit het en probeer het opnieuw.',
         upToDateTitle: 'Je bent up-to-date',
         upToDateDescription: 'Je hebt al de nieuwste versie ({version}).',
         noNewerVersionTitle: 'Geen nieuwere versie beschikbaar',
@@ -2701,14 +2724,19 @@ export default {
             inkTooComplex: 'Deze tekening is te complex. Verdeel de tekening in afzonderlijke streken.',
             markupFragments:
                 'Deze markering omvat te veel tekstfragmenten (maximaal {limit}). Verdeel de markering in kleinere markeringen.',
-            imageFormat: 'Kies een PNG-, JPEG-, WebP-, TIFF-, GIF-, BMP- of SVG-afbeelding.',
+            imageFormat: 'Kies een PNG-, JPEG-, WebP-, TIFF-, GIF-, BMP-, ICO- of SVG-afbeelding.',
             imageTooLarge: 'Deze afbeelding is te groot om te plaatsen.',
             imageHtml: 'Deze SVG bevat HTML-tekst die niet kan worden geplaatst. Exporteer het bestand als PNG-afbeelding.',
             imageBytesMissing: 'De afbeeldingsgegevens zijn niet meer beschikbaar. De afbeelding is nog niet opgeslagen.',
+            imageDamaged: 'Dit afbeeldingsbestand is beschadigd en kan niet worden geplaatst.',
+            pictureUnwritable:
+                'De afbeelding op pagina {page} ({width} × {height} pixels) kan niet worden opgeslagen. Verwijder de afbeelding en sla opnieuw op. Je andere wijzigingen blijven behouden.',
             finishNote: 'Voltooi of annuleer eerst de notitie die je aan het schrijven bent.',
             finishPicture: 'Voltooi of annuleer eerst het plaatsen van de afbeelding.',
             finishPageOperation: 'Rond de paginabewerking af voordat je een afbeelding plaatst.',
             pictureKept: 'Het document is gewijzigd. Je afbeelding is bewaard.',
+            pictureLost:
+                'De herstelde afbeelding op pagina {page} staat niet meer in het bestand en er is geen kopie van over. Verwijder de afbeelding om de andere wijzigingen op te slaan.',
             documentNotEditable: 'Het document kan momenteel niet worden bewerkt.',
             historyBusy: 'Het document is bezig. Probeer het zo opnieuw.',
             historyAfterSave: 'Deze wijziging kan na het opslaan niet ongedaan worden gemaakt of opnieuw worden uitgevoerd.',
@@ -2754,6 +2782,8 @@ export default {
             changesLeftOut:
                 'Sommige niet-opgeslagen wijzigingen konden niet worden gelezen. De andere zijn geopend en een volledige kopie is bewaard in {path}.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
+            storeLeftOut:
+                'Werk uit een eerdere sessie staat ook op een tweede plek, die de app niet heeft geopend. Het is bewaard in {path}.',
             folderLeftOut: 'Sommige herstelgegevens uit eerdere sessies konden niet worden gelezen. Ze zijn bewaard in {path}.',
             protectionLeftOut:
                 'De registratie die een ondertekend bestand beschermt, was beschadigd. Bij het opslaan van dat document vraagt EVB Viewer om een nieuw bestand. De registratie is bewaard in {path}.',
@@ -2766,6 +2796,9 @@ export default {
                 '{fileName} is beschadigd of onvolledig. Er is een herstelde kopie geopend waarin pagina’s kunnen ontbreken. Sla deze op onder een nieuwe naam. Het originele bestand blijft ongewijzigd.',
             documentNotReopenedDescription:
                 '{fileName} liet de viewer stoppen tijdens het openen en is daarom niet opnieuw geopend. Je kunt het opnieuw openen via Recente bestanden.',
+            unsavedWorkKeptDescription:
+                'De niet-opgeslagen wijzigingen in {fileName} konden niet worden geopend. Ze zijn niet verwijderd. Ze staan in {path} en de app probeert het bij de volgende start opnieuw.',
+            openedAsLastSaved: 'Het document is geopend zoals het het laatst is opgeslagen.',
             workingCopyLostTitle: 'Niet-opgeslagen wijzigingen niet gevonden',
             workingCopyLostDescription:
                 'De niet-opgeslagen wijzigingen in {fileName} staan in een werkkopie die op deze computer ontbreekt of niet kon worden gelezen, dus het document is geopend zoals het het laatst is opgeslagen. Ze blijven bewaard voor een latere start die de werkkopie vindt.',
@@ -2791,6 +2824,14 @@ export default {
             description: 'De app kreeg een onverwachte fout en werkt mogelijk pas weer goed nadat deze opnieuw is geladen.',
             startupTitle: 'Starten van de app mislukt',
             startupDescription: 'De app kon niet volledig opstarten. Laad opnieuw en probeer het nog eens.',
+            startupFailed:
+                'De app kon niet worden gestart. Start de app opnieuw. Helpt dat niet, start dan de computer opnieuw op. Je documenten en je niet-opgeslagen werk blijven op deze computer staan.',
+            startupInUse:
+                'De app is al geopend, maar reageert niet. Sluit de app en start die opnieuw. Zie je de app niet, start dan de computer opnieuw op.',
+            startupDiskFull:
+                'Er is niet genoeg vrije schijfruimte om de app te starten. Maak ruimte vrij en start de app opnieuw. Je niet-opgeslagen werk blijft bewaard.',
+            startupNoAccess:
+                'De app kan de eigen bestanden niet lezen of wijzigen. Controleer of je account deze map en alles erin mag wijzigen en start de app opnieuw: {path}',
             startupOtherComputer:
                 'Dit profiel staat gemarkeerd als geopend op een andere computer, ‘{name}’. Als EVB Viewer daar nog open is, sluit het dan eerst. Als je het profiel op twee computers tegelijk gebruikt, kan opgeslagen werk beschadigd raken.',
             startupSameNameComputer:
@@ -3004,5 +3045,22 @@ export default {
         partScanCleanup: 'scanopschoning',
         partAssistantProviders: 'assistentaccounts',
         partOcrModels: 'OCR-modellen',
+    },
+    nextImport: {
+        movedTitle: 'EVB Viewer Next is nu EVB Viewer',
+        movedDescription: 'Uw geopende documenten, niet-opgeslagen wijzigingen, whiteboards en instellingen staan hier.',
+        leftDescription: 'Sommige items zijn in de oude map gebleven en worden daar bewaard: {path}',
+        laterTitle: 'EVB Viewer Next is nog niet overgezet',
+        laterDescription: 'Er is niets verloren. EVB Viewer probeert het bij de volgende start opnieuw.',
+        fullDescription: 'Er is niets verloren, maar er is te weinig vrije schijfruimte. Maak ruimte vrij en start EVB Viewer opnieuw.',
+        sharedDescription:
+            '{path} leidt naar een map die beide apps gebruiken. Er is niets overgezet en uw werk staat nog in EVB Viewer Next. Geef elke app een eigen map en start EVB Viewer opnieuw.',
+        linkedDescription:
+            'De gegevensmap van EVB Viewer Next, {path}, is een koppeling. Er is niets overgezet. Zet de echte map op de plaats van de koppeling en start EVB Viewer opnieuw.',
+        appKeptTitle: 'EVB Viewer Next is nog geïnstalleerd',
+        appKeptDescription:
+            'De map {path} bevat ook bestanden die niet bij de app horen, dus daar is niets verwijderd. Verplaats uw bestanden naar een andere map, dan verwijdert EVB Viewer de oude app bij een latere start.',
+        unfinishedDescription:
+            'Een deel van uw werk uit EVB Viewer Next is niet aangekomen. De map {path} bevat alles. Ontbreekt de map, zet die dan terug vanuit een back-up. Start daarna EVB Viewer opnieuw.',
     },
 };

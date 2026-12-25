@@ -457,6 +457,7 @@ export default {
             noSource: 'Abra um PDF de origem antes de iniciar a limpeza.',
             allBlank: 'Não restam páginas. Desative “Pular páginas em branco”.',
             noIncludedPages: 'Inclua pelo menos uma página antes de iniciar a limpeza.',
+            loadingChoices: 'Carregando opções…',
             invalidMargins: 'As margens devem estar entre 0 e 25 mm.',
             unavailable: 'A limpeza de digitalização não está disponível neste sistema.',
             otherDocumentRunning: 'Outro documento está sendo limpo. Inicie este quando terminar.',
@@ -470,6 +471,12 @@ export default {
         },
         completedTitle: 'Limpeza de digitalização concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
+        choicesNotStored: {
+            title: 'Estas opções de limpeza não são salvas',
+            fileChanged: 'O arquivo foi alterado depois de aberto. Suas opções valem até você fechá-lo.',
+            tooManyPages: 'Não é possível salvar opções para mais de {max} páginas. Elas valem até você fechar o arquivo.',
+            failed: 'Não foi possível gravar o arquivo de configurações. Suas opções valem até você fechar o arquivo.',
+        },
         notSavedYet: 'Ainda não foi salvo.',
         openResultFailed: 'O PDF limpo não pôde ser aberto',
         outputClosedBeforeSaveAs:
@@ -968,9 +975,17 @@ export default {
         discardChanges: 'Descartar alterações',
         stopOcrTitle: 'Parar o reconhecimento de texto em {name}?',
         stopCleanupTitle: 'Parar a limpeza de {name}?',
+        stopExportTitle: 'Parar a exportação de {name}?',
+        stopPrintTitle: 'Parar a impressão de {name}?',
+        stopOptimizeTitle: 'Parar a otimização de {name}?',
+        stopCombineTitle: 'Parar de combinar arquivos?',
         jobPagesDone: '{done} de {total} páginas estão prontas.',
         closeStopsOcr: 'Fechar interrompe o OCR.',
         closeStopsCleanup: 'Fechar interrompe a limpeza.',
+        closeStopsExport: 'Fechar interrompe a exportação.',
+        closeStopsPrint: 'Fechar interrompe a impressão.',
+        closeStopsOptimize: 'Fechar interrompe a otimização.',
+        closeStopsCombine: 'Fechar interrompe a combinação.',
         keepJobRunning: 'Deixar continuar',
         closeAndStopJob: 'Fechar e parar',
         transferErrors: {
@@ -1886,6 +1901,10 @@ export default {
         reorderAnnouncement: '{name} movido para a posição {position} de {total}',
         progressTitle: 'Criando PDF',
         progressDetail: '{processed} de {total}',
+        progressReading: 'Lendo páginas…',
+        progressPage: 'Página {page} de {total}',
+        progressFile: 'Arquivo {file} de {total}',
+        progressWriting: 'Gravando o PDF…',
         outputHint: 'O PDF combinado abre como um documento não salvo para que você possa revisá-lo antes de salvar.',
         unsupportedFiles: plural({
             one: '{count} arquivo não suportado foi ignorado.',
@@ -2392,6 +2411,10 @@ export default {
         downloadingDescription: 'Baixando {version}: {percent}%',
         readyTitle: 'Atualização pronta para instalar',
         readyDescription: 'A versão {version} foi baixada. Reinicie agora para instalar.',
+        successorDescription:
+            'Baixe o EVB Viewer. Ele recebe seus documentos abertos, alterações não salvas, quadros brancos e configurações.',
+        successorReadyDescription: 'O EVB Viewer abre com todo o seu trabalho e substitui o EVB Viewer Next.',
+        successorOccupied: 'O EVB Viewer está aberto. Feche-o e tente novamente.',
         upToDateTitle: 'Você está atualizado',
         upToDateDescription: 'Você já tem a versão mais recente ({version}).',
         noNewerVersionTitle: 'Sem versão mais recente',
@@ -2699,14 +2722,19 @@ export default {
             inkTooShort: 'Faça um traço mais longo.',
             inkTooComplex: 'Este desenho é complexo demais. Divida-o em traços separados.',
             markupFragments: 'Este destaque abrange fragmentos de texto demais (máximo: {limit}). Divida-o em destaques menores.',
-            imageFormat: 'Escolha uma imagem PNG, JPEG, WebP, TIFF, GIF, BMP ou SVG.',
+            imageFormat: 'Escolha uma imagem PNG, JPEG, WebP, TIFF, GIF, BMP, ICO ou SVG.',
             imageTooLarge: 'Esta imagem é grande demais para ser inserida.',
             imageHtml: 'Este SVG contém texto HTML que não pode ser inserido. Exporte-o como imagem PNG.',
             imageBytesMissing: 'Os dados da imagem não estão mais disponíveis. A imagem continua sem ser salva.',
+            imageDamaged: 'Este arquivo de imagem está danificado e não pode ser inserido.',
+            pictureUnwritable:
+                'A imagem da página {page} ({width} × {height} pixels) não pode ser salva. Exclua-a e salve novamente. Suas outras alterações são mantidas.',
             finishNote: 'Primeiro, conclua ou cancele a nota que está sendo escrita.',
             finishPicture: 'Primeiro, conclua ou cancele a inserção da imagem.',
             finishPageOperation: 'Conclua a operação com as páginas antes de inserir uma imagem.',
             pictureKept: 'O documento mudou. Sua imagem foi mantida.',
+            pictureLost:
+                'A imagem restaurada na página {page} não está mais no arquivo e não resta nenhuma cópia. Exclua-a para salvar as outras alterações.',
             documentNotEditable: 'Não é possível editar o documento no momento.',
             historyBusy: 'O documento está ocupado. Tente novamente em instantes.',
             historyAfterSave: 'Esta alteração não pode ser desfeita nem refeita depois de salvar.',
@@ -2750,6 +2778,8 @@ export default {
             changesLeftOut:
                 'Não foi possível ler algumas alterações não salvas. As demais estão abertas e uma cópia completa foi mantida em {path}.',
             windowLeftOut: 'Não foi possível reabrir as abas de uma janela anterior. Os dados delas foram mantidos em {path}.',
+            storeLeftOut:
+                'Há trabalho de uma sessão anterior também em um segundo local, que o aplicativo não abriu. Ele foi mantido em {path}.',
             folderLeftOut: 'Não foi possível ler alguns dados de recuperação de sessões anteriores. Eles foram mantidos em {path}.',
             protectionLeftOut:
                 'O registro que protege um arquivo assinado estava danificado. Ao salvar esse documento, o EVB Viewer pedirá um novo arquivo. O registro foi mantido em {path}.',
@@ -2762,6 +2792,9 @@ export default {
                 '{fileName} está danificado ou incompleto. Uma cópia reparada está aberta e podem faltar páginas nela. Salve-a com um novo nome. O arquivo original não será alterado.',
             documentNotReopenedDescription:
                 '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Você pode abri-lo novamente em Arquivos Recentes.',
+            unsavedWorkKeptDescription:
+                'Não foi possível abrir as alterações não salvas em {fileName}. Elas não foram excluídas. Estão em {path}, e o aplicativo tentará novamente na próxima inicialização.',
+            openedAsLastSaved: 'O documento foi aberto como foi salvo pela última vez.',
             workingCopyLostTitle: 'Alterações não salvas não encontradas',
             workingCopyLostDescription:
                 'As alterações não salvas em {fileName} estão em uma cópia de trabalho que não existe ou não pôde ser lida neste computador, por isso o documento foi aberto como foi salvo pela última vez. Elas são mantidas para uma próxima inicialização que encontre a cópia de trabalho.',
@@ -2787,6 +2820,14 @@ export default {
             description: 'O aplicativo encontrou um erro inesperado e pode não funcionar corretamente até ser recarregado.',
             startupTitle: 'Falha ao iniciar o aplicativo',
             startupDescription: 'O aplicativo não conseguiu concluir a inicialização. Recarregue e tente novamente.',
+            startupFailed:
+                'Não foi possível iniciar o aplicativo. Abra-o novamente. Se não funcionar, reinicie o computador. Seus documentos e o trabalho não salvo continuam neste computador.',
+            startupInUse:
+                'O aplicativo já está aberto, mas não responde. Feche-o e abra-o novamente. Se ele não aparecer, reinicie o computador.',
+            startupDiskFull:
+                'Não há espaço livre suficiente no disco para iniciar o aplicativo. Libere espaço e abra-o novamente. O trabalho não salvo é mantido.',
+            startupNoAccess:
+                'O aplicativo não consegue ler ou alterar os próprios arquivos. Verifique se a sua conta pode alterar esta pasta e tudo o que há nela e abra o aplicativo novamente: {path}',
             startupOtherComputer:
                 'Este perfil está marcado como aberto em outro computador, “{name}”. Se o EVB Viewer ainda estiver aberto nele, feche-o primeiro. Usar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho salvo.',
             startupSameNameComputer:
@@ -3001,5 +3042,22 @@ export default {
         partScanCleanup: 'limpeza de digitalização',
         partAssistantProviders: 'contas do assistente',
         partOcrModels: 'modelos de OCR',
+    },
+    nextImport: {
+        movedTitle: 'O EVB Viewer Next agora é o EVB Viewer',
+        movedDescription: 'Seus documentos abertos, alterações não salvas, quadros brancos e configurações estão aqui.',
+        leftDescription: 'Alguns itens ficaram na pasta antiga e são mantidos lá: {path}',
+        laterTitle: 'O EVB Viewer Next ainda não foi transferido',
+        laterDescription: 'Nada foi perdido. O EVB Viewer tentará de novo na próxima inicialização.',
+        fullDescription: 'Nada foi perdido, mas não há espaço livre suficiente no disco. Libere espaço e inicie o EVB Viewer novamente.',
+        sharedDescription:
+            '{path} leva a uma pasta usada pelos dois aplicativos. Nada foi transferido e seu trabalho continua no EVB Viewer Next. Dê a cada aplicativo sua própria pasta e inicie o EVB Viewer novamente.',
+        linkedDescription:
+            'A pasta de dados do EVB Viewer Next, {path}, é um link. Nada foi transferido. Coloque a pasta real no lugar do link e inicie o EVB Viewer novamente.',
+        appKeptTitle: 'O EVB Viewer Next ainda está instalado',
+        appKeptDescription:
+            'A pasta {path} também contém arquivos que não fazem parte do aplicativo, por isso nada foi excluído nela. Mova seus arquivos para outro lugar e o EVB Viewer removerá o aplicativo antigo em uma inicialização posterior.',
+        unfinishedDescription:
+            'Parte do seu trabalho do EVB Viewer Next não chegou. A pasta {path} contém tudo. Se a pasta não existir, restaure-a de um backup. Depois inicie o EVB Viewer novamente.',
     },
 } as const;

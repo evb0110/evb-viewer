@@ -79,8 +79,20 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// The content witness of exactly the first `length` bytes of `file`; a file that ends sooner is an error.
 pub fn content_of_file(file: &mut File, length: u64) -> io::Result<String> {
-    file.seek(SeekFrom::Start(0))?;
     let mut hasher = ContentHasher::default();
+    read_first(file, length, |bytes| hasher.update(bytes))?;
+    Ok(hasher.finish())
+}
+
+/// The SHA-256 of exactly the first `length` bytes of `path`.
+pub fn sha256_of_path(path: &Path, length: u64) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    read_first(&mut File::open(path)?, length, |bytes| hash.update(bytes))?;
+    Ok(hex(&hash.finalize()))
+}
+
+fn read_first(file: &mut File, length: u64, mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
     let mut buffer = vec![0; READ_BYTES];
     let mut left = length;
     while left > 0 {
@@ -92,19 +104,78 @@ pub fn content_of_file(file: &mut File, length: u64) -> io::Result<String> {
                 format!("content ended at {} of {length} bytes", length - left),
             ));
         }
-        hasher.update(&buffer[..read]);
+        each(&buffer[..read]);
         left -= read as u64;
     }
-    Ok(hasher.finish())
+    Ok(())
 }
 
 pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
     content_of_file(&mut File::open(path)?, length)
 }
 
+/// What `read` finds in the file at `path`, given its length. `None` where the file changes while it is read, or
+/// the path names another one by then: who deletes a file by its bytes must keep it. A sync program can mark a
+/// file without changing it, and a volume can show the time of a rename late, so a file of the same length is
+/// read again. Where the time of the last change is not told, two undisturbed reads must find the same: the
+/// clock of such a volume can miss a write during the first.
+pub fn read_unchanged<T: PartialEq>(
+    path: &Path,
+    mut read: impl FnMut(&mut File, u64) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    let mut first = None;
+    for _ in 0..3 {
+        let mut file = File::open(path)?;
+        let before = stat(&file)?;
+        let approved = approval_of(&file, &before);
+        let found = read(&mut file, before.size)?;
+        super::drill::point("content-read")?;
+        let now = approval(path)?;
+        if approval_of_file(&file)? == approved && now.as_ref() == Some(&approved) {
+            if tells_last_change(&approved) || first.as_ref() == Some(&found) {
+                return Ok(Some(found));
+            }
+            first = Some(found);
+        }
+        if !same_length(now.as_deref(), Some(&approved)) {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the file at `path` has the `content`, all of it and nothing more, and does not change meanwhile.
+pub fn holds(path: &Path, content: &str) -> io::Result<bool> {
+    Ok(read_unchanged(path, content_of_file)?.is_some_and(|found| found == content))
+}
+
 /// Whether the first `length` bytes of both files are the same; a file that ends sooner is an error.
 pub fn same_bytes(left: &Path, right: &Path, length: u64) -> io::Result<bool> {
-    let (mut left, mut right) = (File::open(left)?, File::open(right)?);
+    same_as_file(left, &mut File::open(right)?, length)
+}
+
+/// `same_bytes` with a file that is already open and not read yet.
+pub fn same_as_file(left: &Path, right: &mut File, length: u64) -> io::Result<bool> {
+    compare(left, right, length, |_| {})
+}
+
+/// `same_bytes`, with the SHA-256 of those bytes; `None` when they differ.
+pub fn same_bytes_hash(left: &Path, right: &Path, length: u64) -> io::Result<Option<String>> {
+    let mut hash = Sha256::new();
+    let same = compare(left, &mut File::open(right)?, length, |bytes| {
+        hash.update(bytes)
+    })?;
+    Ok(same.then(|| hex(&hash.finalize())))
+}
+
+/// `each` gets the bytes in order while both files have the same.
+fn compare(
+    left: &Path,
+    right: &mut File,
+    length: u64,
+    mut each: impl FnMut(&[u8]),
+) -> io::Result<bool> {
+    let mut left = File::open(left)?;
     let mut buffers = (vec![0; READ_BYTES], vec![0; READ_BYTES]);
     let mut rest = length;
     while rest > 0 {
@@ -114,6 +185,7 @@ pub fn same_bytes(left: &Path, right: &Path, length: u64) -> io::Result<bool> {
         if buffers.0[..count] != buffers.1[..count] {
             return Ok(false);
         }
+        each(&buffers.0[..count]);
         rest -= count as u64;
     }
     Ok(true)
@@ -230,29 +302,127 @@ pub fn path_stat(path: &Path) -> io::Result<Option<Stat>> {
 /// Leads the fact of a file's last change of any kind, which only `approval` adds.
 const CHANGED: &str = " changed-v1:";
 
+/// The last change where the system does not tell it. It equals no other one, itself included.
+const UNKNOWN: &str = "unknown";
+
 /// The version of `path` a reader approves replacing: its metadata fact, and when the system last saw the
-/// file change. A program can put the modification time back after a write, but not this one. Where it cannot
-/// be read, the metadata decides alone.
+/// file change. A program can put the modification time back after a write, but not this one.
 pub fn approval(path: &Path) -> io::Result<Option<String>> {
-    let file = match open_for_metadata(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let stat = stat(&file)?;
+    match open_for_metadata(path) {
+        Ok(file) => approval_of_file(&file).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The `approval` of an open file.
+pub fn approval_of_file(file: &File) -> io::Result<String> {
+    Ok(approval_of(file, &stat(file)?))
+}
+
+/// The `approval` of an open file whose `stat` was just read.
+pub fn approval_of(file: &File, stat: &Stat) -> String {
     let changed = super::drill::point("change-time")
-        .and_then(|()| change_time(&file, &stat))
-        .unwrap_or_default();
-    Ok(Some(format!("{}{CHANGED}{changed}", stat.fact())))
+        .and_then(|()| change_time(file, stat))
+        .ok()
+        .flatten()
+        .map_or_else(|| UNKNOWN.into(), |changed| changed.to_string());
+    format!("{}{CHANGED}{changed}", stat.fact())
+}
+
+/// Whether two approvals prove that nothing changed the file between them.
+pub fn proves_unchanged(left: &str, right: &str) -> bool {
+    left == right && tells_last_change(left)
+}
+
+fn tells_last_change(approval: &str) -> bool {
+    approval
+        .split_once(CHANGED)
+        .is_some_and(|(_, changed)| changed != UNKNOWN)
+}
+
+/// The version of `path` as a reader just chose it: its `approval`, or where that proves nothing, its content.
+/// Can read the whole file.
+pub fn choice(path: &Path) -> io::Result<Option<String>> {
+    match approval(path)? {
+        Some(approval) if !tells_last_change(&approval) => file_witness(path, true),
+        approval => Ok(approval),
+    }
+}
+
+/// The content of the file a reader approved by `approval`; `None` where it is another one by now, or changes
+/// while it is read. Reads the whole file.
+pub fn approved_content(path: &Path, approved: &str) -> io::Result<Option<String>> {
+    let mut file = File::open(path)?;
+    let found = approval_of_file(&file)?;
+    if !proves_unchanged(&found, approved) {
+        return Ok(None);
+    }
+    let length = file.metadata()?.len();
+    let content = content_of_file(&mut file, length)?;
+    Ok((approval_of_file(&file)? == found).then_some(content))
 }
 
 #[cfg(not(windows))]
-fn change_time(_file: &File, stat: &Stat) -> io::Result<i128> {
-    Ok(stat.ctime_ns)
+fn change_time(file: &File, stat: &Stat) -> io::Result<Option<i128>> {
+    let is_told = match volume(file)? {
+        Volume::Native => true,
+        Volume::Fat => false,
+        Volume::Relayed => stat.ctime_ns != stat.mtime_ns,
+    };
+    Ok(is_told.then_some(stat.ctime_ns))
+}
+
+/// Who answers for the time of the last change.
+#[cfg(not(windows))]
+enum Volume {
+    Native,
+    /// FAT and exFAT store none, and the system answers the modification time.
+    Fat,
+    /// A server or another program, which may have none and then answers the modification time.
+    Relayed,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn volume(file: &File) -> io::Result<Volume> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: an all-zero statfs is a valid value of this plain C struct.
+    let mut info: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: the descriptor stays open for the call and `info` is a valid, writable out pointer.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut info) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    #[cfg(target_os = "linux")]
+    return Ok(match info.f_type as u32 {
+        // MSDOS_SUPER_MAGIC and EXFAT_SUPER_MAGIC.
+        0x4d44 | 0x2011_bab0 => Volume::Fat,
+        // SMB, CIFS, SMB2 and FUSE.
+        0x517b | 0xff53_4d42 | 0xfe53_4d42 | 0x6573_5546 => Volume::Relayed,
+        _ => Volume::Native,
+    });
+    #[cfg(target_os = "macos")]
+    {
+        let name: Vec<u8> = info
+            .f_fstypename
+            .iter()
+            .map(|&byte| byte as u8)
+            .take_while(|&byte| byte != 0)
+            .collect();
+        Ok(match name.as_slice() {
+            b"msdos" | b"exfat" => Volume::Fat,
+            b"apfs" | b"hfs" => Volume::Native,
+            _ => Volume::Relayed,
+        })
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn volume(_file: &File) -> io::Result<Volume> {
+    Ok(Volume::Native)
 }
 
 #[cfg(windows)]
-fn change_time(file: &File, _stat: &Stat) -> io::Result<i128> {
+fn change_time(file: &File, _stat: &Stat) -> io::Result<Option<i128>> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
@@ -271,7 +441,8 @@ fn change_time(file: &File, _stat: &Stat) -> io::Result<i128> {
     if read == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(info.ChangeTime.into())
+    // FAT and some shares answer zero.
+    Ok((info.ChangeTime != 0).then(|| info.ChangeTime.into()))
 }
 
 /// Whether the file at `path` is still the one a reader approved, by its `approval` or its `file_witness`.
@@ -280,7 +451,8 @@ pub fn is_approved(path: &Path, version: Option<&str>) -> io::Result<bool> {
         Some(version) if content_fact(version).is_some() => {
             same(path_fact(path)?.as_deref(), Some(version))
         }
-        version => approval(path)?.as_deref() == version,
+        Some(version) => approval(path)?.is_some_and(|found| proves_unchanged(&found, version)),
+        None => approval(path)?.is_none(),
     })
 }
 
@@ -379,20 +551,18 @@ pub fn same_version(left: Option<&str>, right: Option<&str>) -> bool {
     version(left).is_some_and(|left| version(right) == Some(left))
 }
 
-/// Whether two witnesses may name one file, whatever its path is now: the same device and file id, or the
-/// same version where a move gave new ids. An exact copy can pass too, so this only decides whether to
-/// ask, never whether to write.
-pub fn may_be_one_file(left: Option<&str>, right: Option<&str>) -> bool {
-    let id = |witness: Option<&str>| {
-        let mut parts = witness?
+/// Whether two witnesses name files of one length. With another time or other numbers that can still be one
+/// file: a sync program marks it, and FAT on macOS 15 shows the time of a rename seconds later. Then only its
+/// bytes tell, so who takes it for the same must read it.
+pub fn same_length(left: Option<&str>, right: Option<&str>) -> bool {
+    let length = |witness: &str| {
+        let fact = witness
             .split(' ')
-            .find_map(|fact| fact.strip_prefix("file-v2:"))?
-            .split(':')
-            .skip(2);
-        let id = (parts.next()?.to_owned(), parts.next()?.to_owned());
-        (id.1 != "0").then_some(id)
+            .find_map(|fact| fact.strip_prefix("file-v2:"))?;
+        fact.split(':').next().map(str::to_owned)
     };
-    id(left).is_some_and(|left| id(right) == Some(left)) || same_version(left, right)
+    let left = left.and_then(length);
+    left.is_some() && left == right.and_then(length)
 }
 
 #[cfg(test)]
@@ -469,25 +639,6 @@ mod tests {
             Some("file-v2:3:1:2:3 content-v2:3:abd")
         ));
         assert!(!same_version(None, None));
-    }
-
-    #[test]
-    fn one_file_is_known_after_a_write_and_after_a_move() {
-        let opened = Some("file-v2:3:1:2:3");
-        for (now, one) in [
-            ("file-v2:9:8:2:3 changed-v1:7", true),
-            ("file-v2:3:1:5:6 content-v2:3:abc", true),
-            ("file-v2:3:4:2:6", false),
-            ("file-v2:3:4:5:3", false),
-            ("content-v2:3:abc", false),
-        ] {
-            assert_eq!(may_be_one_file(opened, Some(now)), one, "{now}");
-        }
-        assert!(!may_be_one_file(None, opened));
-        assert!(!may_be_one_file(
-            Some("file-v2:3:1:2:0"),
-            Some("file-v2:4:1:2:0")
-        ));
     }
 
     /// The metadata fact equals the one Node's `fs.statSync(path, { bigint: true })` reports, where Node runs.

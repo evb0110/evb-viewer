@@ -43,6 +43,13 @@ pub(crate) enum NoticeText {
     FileName(&'static str, String),
     /// A page operation that failed, with the word that the document is as it was.
     Unchanged(&'static str),
+    Picture {
+        key: &'static str,
+        page: usize,
+        width: usize,
+        height: usize,
+    },
+    Page(&'static str, usize),
 }
 impl NoticeText {
     pub(crate) fn key(&self) -> &'static str {
@@ -51,8 +58,10 @@ impl NoticeText {
             | Self::Limit(key, _)
             | Self::Count(key, _)
             | Self::CountTotal(key, _, _)
+            | Self::Page(key, _)
             | Self::FileName(key, _)
-            | Self::Unchanged(key) => key,
+            | Self::Unchanged(key)
+            | Self::Picture { key, .. } => key,
         }
     }
     pub(crate) fn render(&self, strings: &Strings) -> String {
@@ -61,6 +70,9 @@ impl NoticeText {
             Self::Limit(key, n) => strings
                 .text(key)
                 .replace("{limit}", &strings.format_uint(*n as u64)),
+            Self::Page(key, n) => strings
+                .text(key)
+                .replace("{page}", &strings.format_uint(*n as u64)),
             Self::Count(key, n) => strings.count(key, *n),
             Self::CountTotal(key, n, total) => strings
                 .count(key, *n)
@@ -73,6 +85,16 @@ impl NoticeText {
                 strings.text(key).trim_end_matches('.'),
                 strings.text("errors.pageOps.unchanged")
             ),
+            Self::Picture {
+                key,
+                page,
+                width,
+                height,
+            } => [("{page}", page), ("{width}", width), ("{height}", height)]
+                .into_iter()
+                .fold(strings.text(key).to_owned(), |text, (slot, n)| {
+                    text.replace(slot, &strings.format_uint(*n as u64))
+                }),
         }
     }
     pub(crate) fn from_error(error: &crate::engine::Error, fallback: &'static str) -> Self {
@@ -99,10 +121,22 @@ impl NoticeText {
             UserReason::ImageTooLarge => Self::Key("errors.annotation.imageTooLarge"),
             UserReason::ImageHtml => Self::Key("errors.annotation.imageHtml"),
             UserReason::ImageBytesMissing => Self::Key("errors.annotation.imageBytesMissing"),
+            UserReason::ImageDamaged => Self::Key("errors.annotation.imageDamaged"),
+            UserReason::PictureUnwritable {
+                page,
+                width,
+                height,
+            } => Self::Picture {
+                key: "errors.annotation.pictureUnwritable",
+                page: *page,
+                width: *width,
+                height: *height,
+            },
             UserReason::FinishNote => Self::Key("errors.annotation.finishNote"),
             UserReason::FinishPicture => Self::Key("errors.annotation.finishPicture"),
             UserReason::FinishPageOperation => Self::Key("errors.annotation.finishPageOperation"),
             UserReason::PictureKept => Self::Key("errors.annotation.pictureKept"),
+            UserReason::PictureLost(page) => Self::Page("errors.annotation.pictureLost", *page),
             UserReason::DocumentNotEditable => Self::Key("errors.annotation.documentNotEditable"),
             UserReason::HistoryBusy => Self::Key("errors.annotation.historyBusy"),
             UserReason::HistoryAfterSave => Self::Key("errors.annotation.historyAfterSave"),
@@ -560,10 +594,17 @@ mod tests {
             UserReason::ImageTooLarge,
             UserReason::ImageHtml,
             UserReason::ImageBytesMissing,
+            UserReason::ImageDamaged,
+            UserReason::PictureUnwritable {
+                page: 3,
+                width: 640,
+                height: 480,
+            },
             UserReason::FinishNote,
             UserReason::FinishPicture,
             UserReason::FinishPageOperation,
             UserReason::PictureKept,
+            UserReason::PictureLost(3),
             UserReason::DocumentNotEditable,
             UserReason::HistoryBusy,
             UserReason::HistoryAfterSave,
@@ -640,6 +681,7 @@ mod tests {
                 assert!(
                     !rendered.contains("{fileName}")
                         && !rendered.contains("{limit}")
+                        && !rendered.contains("{page}")
                         && !rendered.contains("{count}")
                         && !rendered.contains("{total}"),
                     "{code}: {}",

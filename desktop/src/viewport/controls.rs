@@ -19,7 +19,7 @@ use crate::{
     },
     ui,
     workspace::{
-        close::{Changes, Confirmations, Decision, Scope},
+        close::{Changes, Confirmations, Decision, Job, Scope},
         session,
     },
 };
@@ -510,6 +510,7 @@ impl Viewer {
             || self.exporting()
             || self.converting()
             || self.combine_running()
+            || self.optimize_job().is_some()
             || matches!(self.capture, super::capture::Capture::Copying)
             || self.review_applying()
             || (self
@@ -1059,12 +1060,10 @@ impl Viewer {
                 .unsaved_note_draft(cx)
                 .map(|note| (self.tab.id.clone(), note)),
             jobs: self
-                .shared()
-                .filter(|_| !survives)
-                .map(|shared| shared.read(cx).running_jobs())
-                .unwrap_or_default()
+                .running_jobs(survives, cx)
                 .into_iter()
                 .map(|(job, _)| job)
+                .chain(session::stopped_extractions(scope, cx))
                 .collect(),
         };
         if answers.covers(&changes) {
@@ -1103,6 +1102,22 @@ impl Viewer {
         Decision::Prompted
     }
 
+    /// The long jobs that closing this view would stop, and the pages each has done of how many
+    /// once it counts them. A document's own jobs go on while another view `survives`.
+    pub(super) fn running_jobs(&self, survives: bool, cx: &App) -> Vec<(Job, Option<(u32, u32)>)> {
+        let document = self
+            .shared()
+            .filter(|_| !survives)
+            .map(|shared| shared.read(cx).running_jobs());
+        document
+            .into_iter()
+            .flatten()
+            .chain(self.export_job())
+            .chain(self.optimize_job().map(|job| (job, None)))
+            .chain(self.combine_job().map(|job| (job, None)))
+            .collect()
+    }
+
     /// Whether the open dialog keeps its view open: it has work running, or it is itself the
     /// question of another close. Any other dialog closes with its view.
     fn dialog_holds_close(&self, cx: &App) -> bool {
@@ -1110,7 +1125,6 @@ impl Viewer {
             return false;
         };
         self.controls.closing.is_some()
-            || self.exporting()
             || match &dialog.panel {
                 Panel::ConfirmClose { .. } => true,
                 Panel::Updates { .. } => update::held(cx),

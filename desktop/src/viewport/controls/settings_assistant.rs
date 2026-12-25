@@ -27,7 +27,7 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, IconButton, Switch, SwitchSize, mono_font, tokens},
+    ui::{self, Heading as _, IconButton, Switch, SwitchSize, mono_font, tokens},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, KeyDownEvent, MouseButton,
@@ -364,7 +364,7 @@ pub(super) fn filter_models(items: &[SettingsModelItem], query: &str) -> Vec<Set
 }
 
 fn tone_dot_color(tone: ProviderTone, theme: Theme, dark: bool) -> Hsla {
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     match tone {
         ProviderTone::Ready => theme.success,
         ProviderTone::Warning => rgba(palette.warning).into(),
@@ -451,7 +451,7 @@ struct McpPresentation {
 
 fn mcp_presentation(enabled: bool, theme: Theme, dark: bool, cx: &App) -> McpPresentation {
     let strings = &cx.global::<Settings>().active.strings;
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let warning_color: Hsla = rgba(palette.warning).into();
     let assistant = cx.try_global::<Assistant>();
     let running = assistant.is_some_and(|a| a.external.is_some());
@@ -645,11 +645,7 @@ fn action_button(
 ) -> gpui::Stateful<gpui::Div> {
     let theme = layout.theme;
     let scale = layout.scale;
-    let palette = if spec.dark {
-        tokens::DARK
-    } else {
-        tokens::LIGHT
-    };
+    let palette = crate::ui::contrast::palette(spec.dark);
     let primary_fg: Hsla = rgba(palette.primary_fg).into();
     let primary_hover: Hsla = rgba(palette.primary_hover).into();
     let primary = spec.primary;
@@ -931,7 +927,7 @@ fn render_assistant_band(
                 .child(
                     div()
                         .id("settings-assistant-providers-heading")
-                        .role(Role::Heading)
+                        .heading(3)
                         .aria_label(strings.text("assistant.providers").to_owned())
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -1120,7 +1116,7 @@ fn render_assistant_band(
         .child(
             div()
                 .id("settings-section-assistant-heading")
-                .role(Role::Heading)
+                .heading(2)
                 .aria_label(title.clone())
                 .font_family(layout.display_font)
                 .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
@@ -2370,11 +2366,7 @@ fn render_model_row(
     let element =
         |action: &str| SharedString::from(format!("settings-model-{action}-{}", model.id));
     let (instance_id, model_id) = (instance.id.clone(), model.id.clone());
-    let palette = if active.dark {
-        tokens::DARK
-    } else {
-        tokens::LIGHT
-    };
+    let palette = crate::ui::contrast::palette(active.dark);
     let star = ghost_icon(
         element("favorite"),
         if model.is_favorite {
@@ -2624,11 +2616,7 @@ fn render_add_form(
     let scale = layout.scale;
     let active = &cx.global::<Settings>().active;
     let strings = &active.strings;
-    let palette = if active.dark {
-        tokens::DARK
-    } else {
-        tokens::LIGHT
-    };
+    let palette = crate::ui::contrast::palette(active.dark);
     let label = |text: &str| {
         row_title(text.to_owned(), layout).text_size(px(tokens::TEXT_SIZE_BODY * scale))
     };

@@ -26,6 +26,7 @@ pub enum FileOperation {
     OverlayTextFile,
     PrintLayoutFile,
     EmbeddedShapeIndex,
+    PlacedImageSource,
     CropFile,
     RemoveCropFile,
     EqualizePageSizes,
@@ -378,6 +379,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             PrintLayoutFile => return self.print_layout_file(pages, tail, source_count),
             EmbeddedShapeIndex => {
                 return self.embedded_shape_index_to_sink(pages, tail, source_count)
+            }
+            PlacedImageSource => {
+                return self.placed_image_source_to_sink(pages, tail, source_count)
             }
             CropFile => return self.crop_file(after_page != 0, pages, tail, source_count),
             RemoveCropFile => return self.remove_crop_file(pages, tail, source_count),
@@ -1095,6 +1099,33 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             self.sink().write_all(bytes).map_err(io_domain_error)
         })?;
         Ok(written_response(page_count))
+    }
+
+    fn placed_image_source_to_sink(
+        &self,
+        pages: &[u32],
+        tail: &[u8],
+        source_count: u32,
+    ) -> Result<FileReport> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Image {
+            object_number: u32,
+            generation_number: u16,
+        }
+        if source_count != 1 || !pages.is_empty() {
+            return Err("A placed image source takes one source and no pages".into());
+        }
+        let image: Image = parse_json_sidecar_bytes(tail, "placed image")?;
+        let len = self.source_len(0)?;
+        self.sink_len.set(0);
+        let bytes = placed_image_source(
+            self.source(0),
+            len,
+            (image.object_number, image.generation_number),
+        )?;
+        self.sink().write_all(&bytes).map_err(io_domain_error)?;
+        Ok(written_response(0))
     }
 
     fn crop_file(
