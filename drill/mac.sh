@@ -44,7 +44,7 @@ update) scenario update; # in place: the profile exactly as the killed 0.1.637 l
   codesign -d -r- "$APP" 2>&1 | tail -1 | tee -a "$S/identity.txt"; "$OUT/../assoc" "$DOCS/reading.pdf" | tee -a "$OUT/summary.txt"
   sips -s format png "$APP/Contents/Resources/$(defaults read "$APP/Contents/Info" CFBundleIconFile | sed 's/\.icns$//').icns" --out "$S/icon.png" >/dev/null 2>&1
   ui tree "$S/tree.txt" tabs tour "$S/tour" | tee -a "$OUT/summary.txt"; docs_same; bash drill/evidence.sh after "$S" "$DOCS"; logs;;
-save) scenario save; for t in edited comments open-comment Whiteboard labels opening bookmarks; do ui tab $t key cmd+s wait 1 shot "$S/saved-$t.png"; done; ui tabs | tee -a "$OUT/summary.txt"
+save) scenario save; for t in edited comments open-comment Whiteboard labels opening bookmarks structured; do ui tab $t key cmd+s wait 1 shot "$S/saved-$t.png"; done; ui tabs | tee -a "$OUT/summary.txt"
   cp "$DOCS/recent-one.pdf" "$DOCS/from finder.pdf"; open -a "$APP" "$DOCS/from finder.pdf"; sleep 3; ui tabs shot "$S/from-finder.png" | tee -a "$OUT/summary.txt"; say "processes: $(pgrep -f "^$APP/Contents/MacOS/" | wc -l)"
   ui key cmd+q; sleep 4; screencapture -x "$S/quit.png"; say "still running after quit: '$(pid_of)'"; stop; open -a "$APP"; sleep 7; ui tabs shot "$S/second-start.png" | tee -a "$OUT/summary.txt"; bash drill/evidence.sh saved "$S" "$DOCS"; logs;;
 back) scenario back; stop; install_old; health; works; bash drill/evidence.sh back "$S" "$DOCS"; logs;;
