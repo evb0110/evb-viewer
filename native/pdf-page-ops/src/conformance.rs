@@ -47,6 +47,10 @@ pub(crate) struct PdfConformanceFacts {
     /// `is_signed` is not a proof that there is none. Only told where it is so.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) has_unreadable_signature: bool,
+    /// A signature field names an object that is null or not in the file. The field is empty, unless this is a
+    /// copy made of a damaged file, which can have lost the signature. Only told where it is so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) has_missing_signature: bool,
     pub(crate) is_encrypted: bool,
     pub(crate) is_tagged: bool,
     pub(crate) has_acro_form: bool,
@@ -616,15 +620,27 @@ fn dictionary_is_signature(document: &Document, dictionary: &Dictionary) -> bool
             .is_some_and(is_signature_dictionary)
 }
 
-/// Whether `dictionary` is a signature field whose value cannot be read: `/V` leads to nothing, in a circle,
-/// or to something that is no signature. A field without a value waits for its signature.
-fn is_unreadable_signature_field(document: &Document, dictionary: &Dictionary) -> bool {
-    match dictionary.get(b"V") {
-        Err(_) | Ok(Object::Null) => false,
-        Ok(_) => {
-            !dictionary_is_signature(document, dictionary)
-                && is_signature_field(document, dictionary)
+/// What a signature field holds that has no signature the check knows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeftSignature {
+    /// `/V` names an object that is null or not in the file. By the PDF rules the field is empty.
+    Missing,
+    /// `/V` leads in a circle or to something that is no signature. Where the cross-reference table had to be
+    /// rebuilt, a missing object can be a signature that was lost.
+    Unreadable,
+}
+
+fn left_signature(document: &Document, dictionary: &Dictionary) -> Option<LeftSignature> {
+    let value = dictionary.get(b"V").ok()?;
+    if dictionary_is_signature(document, dictionary) || !is_signature_field(document, dictionary) {
+        return None;
+    }
+    match resolve_reference_with_id(document, value) {
+        Ok(Some((None, Object::Null))) => None,
+        Ok(None | Some((_, Object::Null))) if document.xref_recovery.is_none() => {
+            Some(LeftSignature::Missing)
         }
+        _ => Some(LeftSignature::Unreadable),
     }
 }
 
@@ -1779,17 +1795,19 @@ fn pdf_conformance_facts_with_reader<'d>(
     let _perms = optional_dictionary(document, catalog.get(b"Perms").ok())?;
     let (pdfa_level, pdfa_metadata_reason) =
         read_catalog_pdfa_level(document, catalog, read_stream)?;
+    let left_signatures: Vec<_> = document
+        .objects
+        .values()
+        .filter_map(|object| left_signature(document, object.as_dict().ok()?))
+        .collect();
     Ok(PdfConformanceFacts {
         is_signed: document.objects.values().any(|object| match object {
             Object::Dictionary(dictionary) => dictionary_is_signature(document, dictionary),
             Object::Stream(stream) => dictionary_is_signature(document, &stream.dict),
             _ => false,
         }),
-        has_unreadable_signature: document.objects.values().any(|object| {
-            object
-                .as_dict()
-                .is_ok_and(|dictionary| is_unreadable_signature_field(document, dictionary))
-        }),
+        has_unreadable_signature: left_signatures.contains(&LeftSignature::Unreadable),
+        has_missing_signature: left_signatures.contains(&LeftSignature::Missing),
         is_encrypted: document
             .trailer
             .get(b"Encrypt")

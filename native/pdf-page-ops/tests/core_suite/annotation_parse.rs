@@ -1451,30 +1451,38 @@ fn conformance_keeps_unreachable_signatures_and_validates_optional_catalog_dicti
         metadata_command(Op::Conformance, &input, None)["isSigned"],
         false
     );
-    // A filled signature field that cannot be read is no proof that there is no signature.
+    // A filled signature field that cannot be read is no proof that there is no signature. One that names an
+    // object that is null, or that the file does not have, is empty.
     let circle = document.new_object_id();
     document.set_object(circle, Object::Reference(circle));
+    let null = document.add_object(Object::Null);
     let kind = document.add_object(dictionary! {"FT" => "Sig"});
-    for (field, unreadable) in [
-        (dictionary! {"FT" => "Sig"}, false),
-        (dictionary! {"FT" => "Sig", "V" => Object::Null}, false),
+    let missing = Object::Reference((999_999, 0));
+    for (field, left) in [
+        (dictionary! {"FT" => "Sig"}, "nothing"),
+        (dictionary! {"FT" => "Sig", "V" => Object::Null}, "nothing"),
         (
-            dictionary! {"FT" => "Tx", "V" => Object::Reference((999_999, 0))},
-            false,
+            dictionary! {"FT" => "Tx", "V" => missing.clone()},
+            "nothing",
         ),
         (
-            dictionary! {"FT" => "Sig", "V" => Object::Reference((999_999, 0))},
-            true,
+            dictionary! {"FT" => "Tx", "V" => Object::Reference(circle)},
+            "nothing",
         ),
+        (
+            dictionary! {"FT" => "Sig", "V" => Object::Reference(null)},
+            "missing",
+        ),
+        (
+            dictionary! {"FT" => "Sig", "V" => missing.clone()},
+            "missing",
+        ),
+        (dictionary! {"Parent" => kind, "V" => missing}, "missing"),
         (
             dictionary! {"FT" => "Sig", "V" => Object::Reference(circle)},
-            true,
+            "unreadable",
         ),
-        (dictionary! {"FT" => "Sig", "V" => 7}, true),
-        (
-            dictionary! {"Parent" => kind, "V" => Object::Reference((999_999, 0))},
-            true,
-        ),
+        (dictionary! {"FT" => "Sig", "V" => 7}, "unreadable"),
     ] {
         let label = format!("{field:?}");
         let id = document.add_object(field);
@@ -1483,11 +1491,17 @@ fn conformance_keeps_unreachable_signatures_and_validates_optional_catalog_dicti
         assert_eq!(facts["isSigned"], false, "{label}");
         assert_eq!(
             facts["hasUnreadableSignature"] == true,
-            unreadable,
+            left == "unreadable",
+            "{label}"
+        );
+        assert_eq!(
+            facts["hasMissingSignature"] == true,
+            left == "missing",
             "{label}"
         );
         document.objects.remove(&id);
     }
+    document.objects.remove(&null);
     document.objects.remove(&circle);
     document
         .get_dictionary_mut(root)

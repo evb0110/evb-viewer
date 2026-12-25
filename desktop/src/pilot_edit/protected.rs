@@ -93,7 +93,13 @@ thread_local! {
 /// not be asked. Another program can hold a file for a moment, as a virus scanner does, so for about a second
 /// it is asked again: call it on a worker.
 pub(super) fn signed(path: &Path) -> Result<Option<bool>, Error> {
-    let mut answer = ask_signed(path);
+    signed_in(path, false)
+}
+
+/// `signed`. A copy of a damaged file (`is_rebuilt`) can have lost the signature that a field names, so there
+/// that is no empty field.
+fn signed_in(path: &Path, is_rebuilt: bool) -> Result<Option<bool>, Error> {
+    let mut answer = ask_signed(path, is_rebuilt);
     for pause in [150, 300, 500] {
         match &answer {
             Ok(_) => break,
@@ -101,12 +107,12 @@ pub(super) fn signed(path: &Path) -> Result<Option<bool>, Error> {
             Err(_) => {}
         }
         std::thread::sleep(Duration::from_millis(pause));
-        answer = ask_signed(path);
+        answer = ask_signed(path, is_rebuilt);
     }
     answer
 }
 
-fn ask_signed(path: &Path) -> Result<Option<bool>, Error> {
+fn ask_signed(path: &Path, is_rebuilt: bool) -> Result<Option<bool>, Error> {
     crate::store::drill::point("signature-asked")?;
     #[cfg(test)]
     if NO_SIGNATURE.get() {
@@ -117,10 +123,15 @@ fn ask_signed(path: &Path) -> Result<Option<bool>, Error> {
     let job =
         json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 0}});
     let result = engine::run(&[path], &scratch, job)?;
-    let facts = &result.report["data"];
-    Ok(facts["isSigned"]
+    Ok(read_signed(&result.report["data"], is_rebuilt))
+}
+
+fn read_signed(facts: &Value, is_rebuilt: bool) -> Option<bool> {
+    let is_unclear = facts["hasUnreadableSignature"] == true
+        || (is_rebuilt && facts["hasMissingSignature"] == true);
+    facts["isSigned"]
         .as_bool()
-        .filter(|signed| *signed || facts["hasUnreadableSignature"] != true))
+        .filter(|signed| *signed || !is_unclear)
 }
 
 /// What one attempt to open a protected PDF found.
@@ -234,7 +245,9 @@ impl PilotEdit {
                 let noted = if matches!(kind, PreparedOpen::Incomplete) {
                     directory.protect_incomplete_original(source)
                 } else {
-                    match signed(prepared) {
+                    // The engine rebuilds the index of a damaged file, also when it decrypts one, and does
+                    // not say so.
+                    match signed_in(prepared, true) {
                         Ok(Some(true)) => directory.protect_signed_original(source),
                         Ok(Some(false)) => {
                             unsigned = true;
@@ -500,6 +513,33 @@ mod secret_tests {
             edits.retire(true).unwrap();
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A field that names a missing object is empty, except in a copy that can have lost it.
+    #[test]
+    fn a_field_whose_signature_is_missing_is_empty_only_in_the_file_itself() {
+        for (facts, own, rebuilt) in [
+            (json!({"isSigned": false}), Some(false), Some(false)),
+            (
+                json!({"isSigned": false, "hasMissingSignature": true}),
+                Some(false),
+                None,
+            ),
+            (
+                json!({"isSigned": false, "hasUnreadableSignature": true}),
+                None,
+                None,
+            ),
+            (
+                json!({"isSigned": true, "hasUnreadableSignature": true, "hasMissingSignature": true}),
+                Some(true),
+                Some(true),
+            ),
+            (json!({}), None, None),
+        ] {
+            assert_eq!(read_signed(&facts, false), own, "{facts}");
+            assert_eq!(read_signed(&facts, true), rebuilt, "{facts}");
+        }
     }
 
     #[test]
