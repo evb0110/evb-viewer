@@ -1542,6 +1542,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_moved_page_keeps_its_notice_and_the_next_one_is_new() {
+        let mut page = CombinePage::new();
+        page.set_notice("first".into(), true);
+        let mut moved = page.moved();
+        assert_eq!(moved.notice, page.notice);
+        moved.set_notice("second".into(), false);
+        assert_ne!(
+            moved.notice.map(|notice| notice.seq),
+            page.notice.map(|notice| notice.seq)
+        );
+    }
+
+    #[test]
     fn active_run_remains_the_only_queue_mutation_guard() {
         let root = tempfile::tempdir().unwrap();
         let first = root.path().join("a.pdf");
