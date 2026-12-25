@@ -3,7 +3,11 @@
 //! makes one PDF of PDFs, DjVu documents and images in the order given; the result becomes a new unsaved
 //! document (`generated_in`) that opens in a tab of its own, as BASE opens it. Inserting images as pages
 //! converts them the same way first (`prepareInsertionSourcePdf`).
-use super::{Error, PilotEdit, combine_progress::Progress, store_error};
+use super::{
+    Error, PilotEdit,
+    combine_progress::{Counter, Progress},
+    store_error,
+};
 use crate::{
     engine::{self, Scratch},
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
@@ -248,16 +252,14 @@ pub fn combine(
         resumable: false,
     };
     let mut done = 0;
-    let mut place = Progress::new(inputs.len());
+    let mut place = Counter::new(inputs.len());
     let ran = supervisor.run_with_progress(spec, stop, &mut |event| {
         done = event.completed;
-        place.engine(&event, Instant::now());
-        progress(place.clone())
+        progress(place.engine(&event, Instant::now()))
     });
     let (output, report) = ran.map_err(|error| error.map(|error| named(error, inputs, done)))?;
     let output = output.ok_or_else(no_pdf)?;
-    place.opening();
-    progress(place);
+    progress(place.opening());
     let pages = checked(&output.path, &report, &|| stop.stopped())
         .map_err(|error| (!stop.stopped()).then_some(error))?;
     Ok(Combined {
@@ -302,20 +304,16 @@ pub fn one_pdf_reporting(
                 Ok((output, scratch))
             })?;
             let scratch = Scratch::swept().map_err(Error::from)?;
-            let mut place = Progress::new(sources.len());
+            let mut place = Counter::new(sources.len());
             let result = engine::run_reporting(
                 &effective.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
                 &scratch,
                 job(&effective, false),
                 &stopped,
-                |event| {
-                    place.engine(&event, Instant::now());
-                    progress(place.clone())
-                },
+                |event| progress(place.engine(&event, Instant::now())),
             )
             .map_err(ended)?;
-            place.opening();
-            progress(place);
+            progress(place.opening());
             let output = result.output.ok_or_else(no_pdf)?;
             checked(&output, &result.report, &stopped).map_err(ended)?;
             let lost = text_lost(sources, converted_lost, &result.report);

@@ -634,15 +634,14 @@ impl Viewer {
         self.record(
             json!({"event": "combine-started", "files": files.len(), "matchWidths": match_widths}),
         );
-        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let (reporter, mut events) = combine_progress::reports(cx.background_executor().clone());
         let run = stop.clone();
         std::thread::spawn(move || {
-            let progress = tx.clone();
             let result = jobs::app()
                 .map_err(|error| Some(Error::from(error)))
                 .and_then(|supervisor| {
                     combine::combine(&supervisor, owner, &files, match_widths, &stop, &mut |at| {
-                        let _ = progress.unbounded_send(Ran::Progress(at));
+                        reporter.progress(at)
                     })
                 })
                 .and_then(|combined| {
@@ -662,11 +661,10 @@ impl Viewer {
                         text_lost: combined.text_lost,
                     })
                 });
-            let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
+            reporter.done(Box::new(result));
         });
         cx.spawn(async move |this, cx| {
             use futures::StreamExt;
-            let mut events = combine_progress::paced(rx, cx.background_executor().clone());
             while let Some(event) = events.next().await {
                 let done = matches!(event, Ran::Done(_));
                 let mut event = Some(event);
@@ -685,6 +683,13 @@ impl Viewer {
                     return;
                 }
             }
+            // The worker died without a word.
+            let _ = this.update(cx, |viewer, cx| {
+                if viewer.combining(&run) {
+                    let error = Error::new("protocol", "The combine ended without a result");
+                    viewer.combine_event(Ran::Done(Box::new(Err(Some(error)))), cx);
+                }
+            });
         })
         .detach();
         cx.notify();
@@ -2498,7 +2503,7 @@ mod tests {
         };
         assert_eq!(fill(cx), None, "a sweep until the pages are known");
 
-        let mut at = Progress::new(1);
+        let mut counter = combine_progress::Counter::new(1);
         let mut event = engine::Progress {
             completed: 0,
             total: 1,
@@ -2507,15 +2512,15 @@ mod tests {
             input: Some(0),
             pages: Some(2280),
         };
-        at.engine(&event, Instant::now());
+        counter.engine(&event, Instant::now());
         for (page, line) in [(412, "Page 412 of 2,280"), (1800, "Page 1,800 of 2,280")] {
             event.phase = Some("pages".into());
             event.pages = None;
             event.page = Some(page);
-            at.engine(&event, Instant::now());
+            let at = counter.engine(&event, Instant::now());
             cx.update(|_, cx| {
                 view.update(cx, |viewer, cx| {
-                    viewer.combine_event(Ran::Progress(at.clone()), cx);
+                    viewer.combine_event(Ran::Progress(at), cx);
                     let page = viewer.controls.combine_page.as_ref().unwrap();
                     let strings = &cx.global::<Settings>().active.strings;
                     assert_eq!(page.running.as_ref().unwrap().1.line(strings), line);

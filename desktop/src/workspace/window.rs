@@ -539,8 +539,13 @@ fn window_options(
     )
 }
 
-/// Opens a window with `seeds` as its tabs. `ready` fires once the window exists.
-pub fn open(options: Options, seeds: Vec<Seed>, ready: Option<oneshot::Sender<()>>, cx: &mut App) {
+/// Opens a window with `seeds` as its tabs. `ready` tells which window it is, once that exists.
+pub fn open(
+    options: Options,
+    seeds: Vec<Seed>,
+    ready: Option<oneshot::Sender<WorkspaceHandle>>,
+    cx: &mut App,
+) {
     // The process is about to exit: nothing done in a new window would be asked about or kept.
     if session::quit_ended(cx) {
         return;
@@ -557,8 +562,10 @@ pub fn open(options: Options, seeds: Vec<Seed>, ready: Option<oneshot::Sender<()
     let task = open_window(placement, cx, |initial, window, cx| {
         let workspace =
             WorkspaceWindow::new(options, Model::new(), seeds, initial, None, window, cx);
-        if let Some(ready) = ready {
-            let _ = ready.send(());
+        if let Some(ready) = ready
+            && let Some(handle) = WorkspaceHandle::of(window.window_handle())
+        {
+            let _ = ready.send(handle);
         }
         workspace
     });

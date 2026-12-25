@@ -36,10 +36,7 @@ use crate::{
     ui,
     viewport::{Opened, Options},
 };
-use futures::{
-    FutureExt as _, StreamExt as _,
-    channel::{mpsc::UnboundedReceiver, oneshot},
-};
+use futures::{FutureExt as _, Stream, StreamExt as _, channel::oneshot};
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity, Window, WindowId};
 use serde_json::{Value, json};
 use std::{
@@ -1108,7 +1105,7 @@ pub(crate) fn open_image_in(
         show_error_in("errors.file.open", Some(path), target, cx);
         return;
     };
-    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let (reporter, events) = combine_progress::reports(cx.background_executor().clone());
     let stop = Stop::default();
     let (image, stopped) = (path.clone(), stop.clone());
     cx.background_executor()
@@ -1117,16 +1114,17 @@ pub(crate) fn open_image_in(
                 let sources = std::slice::from_ref(&image);
                 let (_scratch, pdf, _) =
                     combine::one_pdf_reporting(sources, &stopped, &mut |progress| {
-                        let _ = tx.unbounded_send(Ran::Progress(progress));
+                        reporter.progress(progress)
                     })?;
                 let name = combine::combined_name(sources);
                 let edits = PilotEdit::generated_in(&store, name.clone(), &pdf).map_err(Some)?;
                 Ok((edits, name))
             };
-            let _ = tx.unbounded_send(Ran::Done(made()));
+            let made = made();
+            reporter.done(made);
         })
         .detach();
-    follow_image(path, target, stop, rx, cx);
+    follow_image(path, target, stop, events, cx);
 }
 
 /// An image that is still being read after this long says so.
@@ -1137,16 +1135,16 @@ type ImageRan = Ran<Result<(PilotEdit, PathBuf), Option<Error>>>;
 /// Shows where the conversion of `path` is, with Cancel, and opens what it made.
 fn follow_image(
     path: PathBuf,
-    target: Option<crate::application::OpenTarget>,
+    mut target: Option<crate::application::OpenTarget>,
     stop: Stop,
-    events: UnboundedReceiver<ImageRan>,
+    events: impl Stream<Item = ImageRan> + Unpin + 'static,
     cx: &mut App,
 ) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = format!("open-image-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let executor = cx.background_executor().clone();
     cx.spawn(async move |cx| {
-        let mut events = combine_progress::paced(events, executor.clone()).fuse();
+        let mut events = events.fuse();
         let mut wait = executor.timer(IMAGE_NOTICE).fuse();
         let mut progress = Progress::new(1);
         // The window that shows the notice, and the empty tab of a window opened only for it.
@@ -1168,11 +1166,19 @@ fn follow_image(
                             let options = cx.global::<Session>().options.clone();
                             window::open(options, vec![Seed::blank()], Some(ready), cx);
                         });
-                        if opened.await.is_ok() {
-                            blank = cx.update(|cx| {
-                                let handle = target_window(target.as_ref(), cx).0?;
-                                let tab = handle.read(cx).ok()?.agent_tabs().1.first()?.0.to_owned();
-                                Some((handle, tab))
+                        // The picture belongs to this window, whichever is in front by now.
+                        if let Ok(window) = opened.await {
+                            cx.update(|cx| {
+                                let Ok(workspace) = window.read(cx) else { return };
+                                let Some((tab, pane, ..)) = workspace.agent_tabs().1.first().copied()
+                                else {
+                                    return;
+                                };
+                                blank = Some((window, tab.to_owned()));
+                                target = Some(crate::application::OpenTarget {
+                                    window,
+                                    pane: pane.to_owned(),
+                                });
                             });
                         }
                     }
