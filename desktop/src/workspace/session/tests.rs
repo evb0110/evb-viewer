@@ -10,6 +10,7 @@ mod ahead;
 mod pictures;
 mod recovery;
 mod scan_results;
+mod update_restart;
 
 /// Deletes the folder of a session whose windows are still open. The checkpoint thread would
 /// otherwise write into it while it goes.
@@ -2569,8 +2570,8 @@ fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::Tes
     });
 }
 
-/// W45: a dirty tab goes through the existing close-prompt flow (`prepare_close`)
-/// for Cancel, Don't Save and Save instead of silently discarding edits.
+/// W45: a dirty tab whose drafts cannot be written goes through the existing close-prompt
+/// flow (`prepare_close`) for Cancel, Don't Save and Save instead of silently discarding edits.
 #[gpui::test]
 fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("w45-dirty-restart");
@@ -2604,6 +2605,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         edits.accept_sticky(draft).unwrap();
         assert!(edits.dirty());
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+        register(&shared, cx);
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared.clone());
         seed.tab.view = Some(crate::viewport::ViewState::from_checkpoint(
@@ -2622,6 +2624,13 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     let viewer = handle
         .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
         .unwrap();
+    crate::store::drill::testing::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
+    let settle = |cx: &mut gpui::TestAppContext| {
+        for _ in 0..10 {
+            cx.run_until_parked();
+            write_queued(&writes, &checkpoints);
+        }
+    };
 
     // 1. Update restart prompts with ConfirmClose; Cancel keeps the edits and aborts restart.
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -2629,7 +2638,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         let ready = ready.clone();
         begin_update_restart(move |written, _| ready.set(Some(written)), cx);
     });
-    cx.run_until_parked();
+    settle(cx);
     assert_eq!(ready.get(), None, "dirty tab must wait on ConfirmClose");
     assert_eq!(
         cx.read(|cx| viewer.read(cx).dialog_kind()),
@@ -2653,25 +2662,19 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         let ready = ready.clone();
         begin_update_restart(move |written, _| ready.set(Some(written)), cx);
     });
-    cx.run_until_parked();
+    settle(cx);
     assert_eq!(
         cx.read(|cx| viewer.read(cx).dialog_kind()),
         Some("confirm-close")
     );
     cx.simulate_keystrokes(handle.window(), "down down enter");
-    for _ in 0..10 {
-        cx.run_until_parked();
-        write_queued(&writes, &checkpoints);
-    }
+    settle(cx);
     assert_eq!(ready.get(), Some(true), "Don't Save completes preservation");
     // Before Event::Exit, edits are still untouched in case recheck fails.
     assert!(cx.read(|cx| shared.read(cx).dirty()));
 
     cx.update(finish_update_restart);
-    for _ in 0..5 {
-        cx.run_until_parked();
-        write_queued(&writes, &checkpoints);
-    }
+    settle(cx);
     assert!(
         !cx.read(|cx| shared.read(cx).dirty()),
         "finish_update_restart retires confirmed Don't Save edits"
@@ -2691,8 +2694,11 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     assert_eq!(restored.current_page, Some(2));
     assert_eq!(restored.zoom, Some(1.25));
 
+    crate::store::drill::testing::clear();
     // 3. Save on a newly generated (requires_save_as) dirty tab opens the Save As picker;
     //    cancelling the picker cancels the update restart without discarding the document.
+    //    Without a store nothing is on disk, so it asks.
+    cx.update(|cx| cx.global_mut::<Session>().writer = None);
     let gen_source = root.join("generated-src.pdf");
     std::fs::write(&gen_source, b"%PDF-1.4\n").unwrap();
     let generated = cx.update(|cx| {
@@ -2714,7 +2720,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         let save_ready = save_ready.clone();
         begin_update_restart(move |written, _| save_ready.set(Some(written)), cx);
     });
-    cx.run_until_parked();
+    settle(cx);
     let gen_viewer = gen_handle
         .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
         .unwrap();
@@ -7255,7 +7261,10 @@ fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::Te
         let ready = ready.clone();
         begin_update_restart(move |written, _| ready.set(Some(written)), cx);
     });
-    cx.run_until_parked();
+    for _ in 0..10 {
+        cx.run_until_parked();
+        write_queued(&writes, &checkpoints);
+    }
     assert_eq!(
         cx.read(|cx| viewer.read(cx).dialog_kind()),
         Some("confirm-close")
@@ -7340,7 +7349,10 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
         let ready = ready.clone();
         begin_update_restart(move |written, _| ready.set(Some(written)), cx);
     });
-    cx.run_until_parked();
+    for _ in 0..10 {
+        cx.run_until_parked();
+        write_queued(&writes, &checkpoints);
+    }
     assert_eq!(
         cx.read(|cx| viewer1.read(cx).dialog_kind()),
         Some("confirm-close")
@@ -7360,7 +7372,10 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
 
     // Finish Window 1 reopen -> Window 2 ConfirmClose opens.
     gate1.send(Ok(())).unwrap();
-    cx.run_until_parked();
+    for _ in 0..10 {
+        cx.run_until_parked();
+        write_queued(&writes, &checkpoints);
+    }
     assert_eq!(ready.get(), None);
     assert_eq!(
         cx.read(|cx| viewer2.read(cx).dialog_kind()),
