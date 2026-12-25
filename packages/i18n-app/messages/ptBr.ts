@@ -2050,13 +2050,13 @@ export default {
         copyTextToClipboard: 'Copiar Texto para a Área de Transferência',
         copyWithPageNumber: 'Copiar com número da página',
         citedPage: '(p. {page})',
-        citedPages: '(p. {first}-{last})',
+        citedPages: '(p. {first}–{last})',
         copySelectionToClipboard: 'Copiar Seleção para a Área de Transferência',
         markupSelection: 'Anotar Seleção',
-        highlight: 'Destaque',
-        underline: 'Sublinhado',
-        strikethrough: 'Tachado',
-        squiggly: 'Serrilhado',
+        highlight: 'Destacar',
+        underline: 'Sublinhar',
+        strikethrough: 'Tachar',
+        squiggly: 'Sublinhado ondulado',
         insertImage: 'Inserir imagem',
         insertImageFromFile: 'Inserir imagem do arquivo…',
         pasteImageFromClipboard: 'Colar imagem da área de transferência',
@@ -2090,7 +2090,7 @@ export default {
         openingPage: 'Página inicial',
         resetOpeningPage: 'Redefinir',
         openingPageBadge: 'Abre nesta página',
-        decimal: 'Decimal',
+        decimal: 'Números (1, 2)',
         romanLower: 'Romano (i, ii)',
         romanUpper: 'Romano (I, II)',
         lettersLower: 'Letras (a, b)',
@@ -2098,11 +2098,11 @@ export default {
         prefixOnly: 'Apenas prefixo',
         rangeError: 'Insira uma página (7) ou um intervalo (7-14).',
         targetUnavailableRange: 'Destino indisponível: insira uma página (7) ou um intervalo (7-14).',
-        targetPages: 'Destino: páginas {range}.',
-        targetSelectedPages: 'Destino: páginas selecionadas {range}.',
-        targetAllPages: 'Destino: todas as páginas ({count}).',
+        targetPages: 'Páginas a numerar: {range}.',
+        targetSelectedPages: 'Páginas selecionadas a numerar: {range}.',
+        targetAllPages: 'Todas as páginas serão numeradas ({count}).',
         targetUnavailableNonContiguous: 'Destino indisponível: a seleção não é contígua.',
-        targetNone: 'Destino: nenhum. Insira um intervalo ou selecione miniaturas contíguas.',
+        targetNone: 'Nenhuma página escolhida. Insira um intervalo ou selecione miniaturas seguidas.',
         pageWord: plural({
             zero: 'páginas',
             one: 'página',
@@ -2401,7 +2401,7 @@ export default {
             'Baixe o EVB Viewer. Ele recebe seus documentos abertos, alterações não salvas, quadros brancos e configurações.',
         successorReadyDescription: 'O EVB Viewer abre com todo o seu trabalho e substitui o EVB Viewer Next.',
         successorOccupied: 'O EVB Viewer está aberto. Feche-o e tente novamente.',
-        upToDateTitle: 'Você está atualizado',
+        upToDateTitle: 'Você tem a versão mais recente',
         upToDateDescription: 'Você já tem a versão mais recente ({version}).',
         noNewerVersionTitle: 'Sem versão mais recente',
         noNewerVersionDescription: 'Não há nenhuma versão mais recente disponível.',
@@ -2518,7 +2518,7 @@ export default {
             remove: 'Falha ao remover arquivo',
             clear: 'Falha ao limpar arquivos recentes',
             notFoundTitle: 'O arquivo recente não está mais disponível',
-            notFoundDescription: '"{name}" não foi encontrado e foi removido dos arquivos recentes',
+            notFoundDescription: '“{name}” não foi encontrado e foi removido dos arquivos recentes',
             restore: 'Falha ao restaurar os arquivos recentes',
         },
         file: {
@@ -2528,7 +2528,7 @@ export default {
             renderEngineSilent: 'O mecanismo de processamento do documento não respondeu.',
             renderIncomplete: 'A renderização da página não foi concluída.',
             open: 'Falha ao abrir arquivo',
-            openDescription: 'Não foi possível abrir o arquivo. "Copiar detalhes" inclui o motivo técnico.',
+            openDescription: 'Não foi possível abrir o arquivo. “Copiar detalhes” inclui o motivo técnico.',
             unsupportedFileType: 'Tipo de arquivo não compatível. O EVB Viewer abre arquivos PDF, DjVu e de imagem.',
 
             // DjVu content validation.
@@ -2629,7 +2629,7 @@ export default {
                 'O identificador de uma anotação importada excede o limite de {limit} bytes UTF-8. Remova ou recrie essa anotação em outro editor de PDF e abra o PDF novamente. Suas alterações continuam abertas aqui.',
             nativeFailure: 'Não foi possível gravar suas alterações no PDF. Elas continuam abertas aqui.',
             tooLargeForEdit:
-                'Este PDF é grande demais para o EVB Viewer adicionar esta edição. Suas alterações continuam abertas aqui, mas "Salvar como" e "Reparar PDF e salvar" têm o mesmo limite, então nenhuma forma de salvar consegue gravá-las neste arquivo.',
+                'Este PDF é grande demais para salvar esta edição nele. “Salvar como” e “Reparar PDF e salvar” têm o mesmo limite. Suas alterações continuam abertas aqui.',
             unencryptedTitle: 'Salvar sem proteção por senha?',
             unencryptedDescription:
                 'Este PDF foi aberto com uma senha ou restrições do documento. Ao salvá-lo, será criada uma cópia sem criptografia e sem proteção por senha, e as restrições de impressão, cópia e modificação do documento não serão mantidas.',
@@ -2800,7 +2800,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} está danificado ou incompleto. Uma cópia reparada está aberta e podem faltar páginas nela. Salve-a com um novo nome. O arquivo original não será alterado.',
             documentNotReopenedDescription:
-                '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Você pode abri-lo novamente em Arquivos Recentes.',
+                '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Você pode abri-lo novamente em Arquivos recentes.',
             unsavedWorkKeptDescription:
                 'Não foi possível abrir as alterações não salvas em {fileName}. Elas não foram excluídas. Estão em {path}, e o aplicativo tentará novamente na próxima inicialização.',
             openedAsLastSaved: 'O documento foi aberto como foi salvo pela última vez.',

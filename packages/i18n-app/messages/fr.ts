@@ -475,7 +475,7 @@ export default {
             failed: 'Impossible d’enregistrer ces réglages. Ils s’appliquent jusqu’à la fermeture du document.',
         },
         notSavedYet: 'Pas encore enregistré.',
-        openResultFailed: "Le PDF nettoyé n'a pas pu être ouvert",
+        openResultFailed: 'Le PDF nettoyé n’a pas pu être ouvert',
         outputClosedBeforeSaveAs:
             'Enregistrer sous n’est plus disponible depuis cette notification. Utilisez Enregistrer sous dans l’onglet du PDF nettoyé, ou rouvrez le PDF.',
         saveAs: 'Enregistrer sous…',
@@ -1090,10 +1090,10 @@ export default {
         stroke: 'Contour',
         textSize: 'Taille du texte',
         moveTextBox: 'Faire glisser pour déplacer le bloc de texte',
-        moveImage: "Déplacer l'image",
-        resizeImageHandle: "Redimensionner l'image depuis {direction}",
-        rotateImage: "Faire pivoter l'image",
-        readOnlyBorderStyle: "Le style de bordure de cette étiquette ne peut pas être modifié ici ; elle garde son aspect d'origine.",
+        moveImage: 'Déplacer l’image',
+        resizeImageHandle: 'Redimensionner l’image depuis {direction}',
+        rotateImage: 'Faire pivoter l’image',
+        readOnlyBorderStyle: 'Le style de bordure de cette étiquette ne peut pas être modifié ici ; elle garde son aspect d’origine.',
         textResizeHint:
             'Faites glisser la poignée pour déplacer le bloc. Double-cliquez sur le texte pour le modifier. Les coins redimensionnent le texte et les côtés ajustent les retours à la ligne.',
         penType: 'Type de stylo',
@@ -2099,7 +2099,7 @@ export default {
         openingPage: 'Page d’ouverture',
         resetOpeningPage: 'Réinitialiser',
         openingPageBadge: 'S’ouvre sur cette page',
-        decimal: 'Décimal',
+        decimal: 'Chiffres (1, 2)',
         romanLower: 'Romain (i, ii)',
         romanUpper: 'Romain (I, II)',
         lettersLower: 'Lettres (a, b)',
@@ -2107,11 +2107,11 @@ export default {
         prefixOnly: 'Préfixe uniquement',
         rangeError: 'Saisissez une page (7) ou une plage (7-14).',
         targetUnavailableRange: 'Cible non disponible : saisissez une page (7) ou une plage (7-14).',
-        targetPages: 'Cible : pages {range}.',
-        targetSelectedPages: 'Cible : pages sélectionnées {range}.',
-        targetAllPages: 'Cible : toutes les pages ({count}).',
+        targetPages: 'Pages à numéroter : {range}.',
+        targetSelectedPages: 'Pages sélectionnées à numéroter : {range}.',
+        targetAllPages: 'Toutes les pages seront numérotées ({count}).',
         targetUnavailableNonContiguous: 'Cible non disponible : la sélection n’est pas contiguë.',
-        targetNone: 'Cible : aucune. Saisissez une plage ou sélectionnez des miniatures contiguës.',
+        targetNone: 'Aucune page choisie. Saisissez une plage ou sélectionnez des vignettes qui se suivent.',
         pageWord: plural({
             one: 'page',
             other: 'pages',
@@ -2639,7 +2639,7 @@ export default {
                 'L’identifiant d’une annotation importée dépasse la limite de {limit} octets UTF-8. Supprimez ou recréez cette annotation dans un autre éditeur PDF, puis rouvrez le PDF. Vos modifications restent ouvertes ici.',
             nativeFailure: 'Vos modifications n’ont pas pu être écrites dans le PDF. Elles restent ouvertes ici.',
             tooLargeForEdit:
-                'Ce PDF est trop volumineux pour qu’EVB Viewer y ajoute cette modification. Vos modifications restent ouvertes ici, mais « Enregistrer sous » et « Réparer le PDF et enregistrer » atteignent la même limite : aucun enregistrement ne peut les écrire dans ce fichier.',
+                'Ce PDF est trop volumineux pour y enregistrer cette modification. « Enregistrer sous » et « Réparer le PDF et enregistrer » ont la même limite. Vos modifications restent ouvertes ici.',
             unencryptedTitle: 'Enregistrer sans protection par mot de passe ?',
             unencryptedDescription:
                 'Ce PDF a été ouvert avec un mot de passe ou des restrictions de document. Son enregistrement créera une copie non chiffrée sans protection par mot de passe, et les restrictions d’impression, de copie et de modification du document ne seront pas conservées.',
@@ -2814,7 +2814,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} est endommagé ou incomplet. Une copie réparée est ouverte et des pages peuvent y manquer. Enregistrez-la sous un nouveau nom. Le fichier d’origine reste inchangé.',
             documentNotReopenedDescription:
-                '{fileName} a arrêté la visionneuse pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
+                '{fileName} a arrêté le lecteur pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
             unsavedWorkKeptDescription:
                 'Les modifications non enregistrées de {fileName} n’ont pas pu être ouvertes. Elles n’ont pas été supprimées. Elles sont conservées dans {path}, et l’application réessaiera au prochain démarrage.',
             openedAsLastSaved: 'Le document a été ouvert dans sa dernière version enregistrée.',
