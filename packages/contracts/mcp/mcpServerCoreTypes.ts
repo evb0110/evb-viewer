@@ -1,10 +1,22 @@
-import type { IAgentWorkspaceSnapshot, TAgentCommand } from '@contracts/agent';
+import type { IAgentTabSnapshot, IAgentWorkspaceSnapshot, TAgentCommand } from '@contracts/agent';
+import type { ISearchMatchOptions } from '@contracts/search';
 import type { TTabId } from '@contracts/windowTabs';
-import type {
-    IAgentDocumentPageReadOptions,
-    IAgentDocumentSearchOptions,
-    IAgentDocumentTextOperationInput,
-} from '@electron/features/agent/documentText';
+
+export interface IAgentDocumentSearchOptions extends ISearchMatchOptions {
+    query: string;
+    maxResults?: number;
+    pages?: number[];
+}
+
+export interface IAgentDocumentPageReadOptions {
+    pages: number[];
+    maxCharsPerPage?: number;
+}
+
+export interface IAgentDocumentTextOperationInput<TOptions> {
+    tab: IAgentTabSnapshot;
+    options: TOptions;
+}
 
 export interface ILocalMcpServerIdentity {
     name: string;

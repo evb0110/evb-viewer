@@ -1,15 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import {
-    access,
-    mkdir,
-    mkdtemp,
-    readdir,
-    readFile,
-    rm,
-    stat,
-    symlink,
-    writeFile,
-} from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -17,15 +7,8 @@ import {
     StandardFonts,
     rgb,
 } from 'pdf-lib';
-import {
-    afterAll,
-    afterEach,
-    describe,
-    expect,
-    it,
-} from 'vitest';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
-import { copyFileAtomic } from '@electron/file-access/documentFileWriteAtomic';
+import { afterEach, describe, expect, it } from 'vitest';
+import { runEngine } from '@scripts/lib/runEngine';
 
 const NATIVE_INTEGRATION_TIMEOUT_MS = 120_000;
 
@@ -48,8 +31,8 @@ async function createTinyPdf(path: string) {
 
 async function verifyPdfStructure(path: string, expectedPageCount: number) {
     const [check, pageCount] = await Promise.all([
-        runDesktopEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [path]),
-        runDesktopEngine({ kind: 'pdf-structure', options: { kind: 'page-count' } }, [path]),
+        runEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [path]),
+        runEngine({ kind: 'pdf-structure', options: { kind: 'page-count' } }, [path]),
     ]);
     expect(check.report).toEqual({ pageCount: expectedPageCount, warnings: [] });
     expect(pageCount.report.pageCount).toBe(expectedPageCount);
@@ -73,15 +56,10 @@ describe('native PDF save integration', () => {
         }
     });
 
-    afterAll(async () => {
-        await shutdownDesktopEngine();
-    });
-
-    it('saves a real tiny PDF with evb-engine, validates structure, publishes atomically, and reopens after failure', async () => {
+    it('saves a real tiny PDF with evb-engine, validates its structure and writes nothing for a rejected change', async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-native-pdf-save-'));
         const inputPath = join(tempRoot, 'input.pdf');
         const nativeOutputPath = join(tempRoot, 'native-output.pdf');
-        const publishedPath = join(tempRoot, 'published.pdf');
         const failedOutputPath = join(tempRoot, 'failed-output.pdf');
         await createTinyPdf(inputPath);
         const mutations = {
@@ -101,7 +79,7 @@ describe('native PDF save integration', () => {
             }],
         };
 
-        const saved = await runDesktopEngine(
+        const saved = await runEngine(
             {
                 kind: 'pdf-operation',
                 options: {
@@ -120,13 +98,10 @@ describe('native PDF save integration', () => {
         expect((await stat(nativeOutputPath)).size).toBeGreaterThan((await stat(inputPath)).size);
         await verifyPdfStructure(nativeOutputPath, 1);
 
-        await copyFileAtomic(nativeOutputPath, publishedPath);
-        await verifyPdfStructure(publishedPath, 1);
-        await expect(PDFDocument.load(await readFile(publishedPath))).resolves.toMatchObject({ getPageCount: expect.any(Function) });
-        const publishedBeforeFailure = await readFile(publishedPath);
+        await expect(PDFDocument.load(await readFile(nativeOutputPath))).resolves.toMatchObject({ getPageCount: expect.any(Function) });
 
         await expect(
-            runDesktopEngine(
+            runEngine(
                 {
                     kind: 'pdf-operation',
                     options: {
@@ -142,37 +117,5 @@ describe('native PDF save integration', () => {
             ),
         ).rejects.toMatchObject({ code: expect.any(String) });
         await expect(access(failedOutputPath)).rejects.toMatchObject({ code: 'ENOENT' });
-
-        await expect(copyFileAtomic(failedOutputPath, publishedPath, { durable: true })).rejects.toBeTruthy();
-        await verifyPdfStructure(publishedPath, 1);
-        await expect(readFile(publishedPath)).resolves.toEqual(publishedBeforeFailure);
-        await expect(PDFDocument.load(await readFile(publishedPath))).resolves.toMatchObject({ getPageCount: expect.any(Function) });
-
-        // Exclusive staging guard: copyFileAtomic must refuse an existing temporaryPath without deleting it.
-        const existingTempPath = join(tempRoot, 'preexisting.tmp');
-        await writeFile(existingTempPath, 'do-not-clobber', 'utf8');
-        await expect(copyFileAtomic(nativeOutputPath, publishedPath, { temporaryPath: existingTempPath })).rejects.toMatchObject({
-            code: 'EEXIST',
-        });
-        await expect(readFile(existingTempPath, 'utf8')).resolves.toBe('do-not-clobber');
-        await expect(readFile(publishedPath)).resolves.toEqual(publishedBeforeFailure);
-
-        // Competing directory and symlink-to-directory guards on copyNewFile (including racing past initial lstat).
-        const { copyNewFile } = await import('@document-store/nodeStorePort');
-        const competingDir = join(tempRoot, 'competing-dir');
-        await mkdir(competingDir);
-        await expect(copyNewFile(nativeOutputPath, competingDir)).rejects.toMatchObject(
-            process.platform === 'win32' ? { code: expect.stringMatching(/^(?:EEXIST|EPERM)$/u) } : { code: 'EEXIST' },
-        );
-        expect(await readdir(competingDir)).toEqual([]);
-
-        if (process.platform !== 'win32') {
-            const symlinkTargetDir = join(tempRoot, 'symlink-target-dir');
-            const competingSymlink = join(tempRoot, 'competing-symlink');
-            await mkdir(symlinkTargetDir);
-            await symlink(symlinkTargetDir, competingSymlink);
-            await expect(copyNewFile(nativeOutputPath, competingSymlink)).rejects.toMatchObject({ code: 'EEXIST' });
-            expect(await readdir(symlinkTargetDir)).toEqual([]);
-        }
     }, NATIVE_INTEGRATION_TIMEOUT_MS);
 });

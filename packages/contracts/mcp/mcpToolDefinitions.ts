@@ -3,14 +3,14 @@ import type {
     IMcpPromptDefinition,
     IMcpResourceTemplateDefinition,
     IMcpToolDefinition,
-} from '@electron/features/agent/mcp/mcpDefinitionTypes';
+} from '@contracts/mcp/mcpDefinitionTypes';
 import { AGENT_CAPABILITY_DOMAINS } from '@contracts/agent';
 import { isRecord } from '@contracts/runtimeGuards';
 import * as v from 'valibot';
 import { toJsonSchema } from '@valibot/to-json-schema';
-import { AGENT_CAPABILITY_TEMPLATES } from '@electron/features/agent/mcp/agentCapabilityTemplates';
-import { AGENT_INPUT_JSON_SCHEMA_CONFIG } from '@electron/features/agent/mcp/mcpCapabilityDescriptors';
-import { SEARCH_INPUT_SCHEMA } from '@electron/features/agent/mcp/mcpCapabilitySchemas';
+import { AGENT_CAPABILITY_TEMPLATES } from '@contracts/mcp/agentCapabilityTemplates';
+import { AGENT_INPUT_JSON_SCHEMA_CONFIG } from '@contracts/mcp/mcpCapabilityDescriptors';
+import { SEARCH_INPUT_SCHEMA } from '@contracts/mcp/mcpCapabilitySchemas';
 import type { GenericSchema } from 'valibot';
 
 const WINDOW_ID_SCHEMA = v.pipe(v.number(), v.description('Optional Electron window id. Defaults to the focused window or main window.'));
