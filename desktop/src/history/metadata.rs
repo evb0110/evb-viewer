@@ -288,7 +288,7 @@ impl MetadataCommand {
     }
 }
 
-/// The live and working metadata of one side of a page operation; the saved file's is the document's.
+/// The live and working metadata of one side of a file entry; the saved file's is the document's.
 #[derive(Clone, Debug, Default)]
 pub struct MetadataSide {
     current: Arc<Metadata>,
@@ -443,6 +443,14 @@ impl MetadataStore {
         MetadataSide {
             current: std::mem::replace(&mut self.current, read.clone()),
             working: std::mem::replace(&mut self.working, read),
+        }
+    }
+
+    /// A copy of the live state: the side before new bytes that keep it.
+    pub fn side(&self) -> MetadataSide {
+        MetadataSide {
+            current: self.current.clone(),
+            working: self.working.clone(),
         }
     }
 
