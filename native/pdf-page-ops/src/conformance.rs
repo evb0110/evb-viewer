@@ -652,7 +652,6 @@ fn left_signature(document: &Document, dictionary: &Dictionary) -> Option<LeftSi
         match document.objects.get(&id) {
             Some(Object::Null) => return Some(missing),
             Some(object) => current = object,
-            None if crate::structure::is_in_use(document, id) => break,
             None => return Some(missing),
         }
     }
@@ -675,7 +674,7 @@ fn check_missing_signatures<S: ByteSource>(
     len: u64,
     facts: &mut PdfConformanceFacts,
 ) -> Result<()> {
-    if !facts.has_missing_signature || facts.has_unreadable_signature {
+    if len > 0 || !facts.has_missing_signature {
         return Ok(());
     }
     let mut data = Vec::new();
