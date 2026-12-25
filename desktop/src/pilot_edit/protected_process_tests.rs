@@ -239,6 +239,43 @@ fn a_protected_pdf_opens_with_its_password_and_the_password_stays_out_of_the_sto
     }
 }
 
+/// The encrypted file on the disk is never the document's bytes, so its contents say nothing about the
+/// side an Undo brings back: that is the store's own copy, before a Save and across it.
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn page_changes_of_a_protected_pdf_undo_across_a_save() {
+    use super::PageOp;
+    let (docs, store) = root("protected-undo");
+    let clear = docs.join("clear.pdf");
+    plain(&clear, false);
+    let source = docs.join("protected.pdf");
+    encrypt(&clear, &source, SENTINEL);
+    let mut edits = opened(PilotEdit::unlock(&source, &store, Some(&secret(SENTINEL))).unwrap());
+    let copy = working(&edits);
+    let revision = engine::file_revision(&copy).unwrap();
+    edits
+        .import(PilotEdit::read_annotations(&copy).unwrap(), &revision)
+        .unwrap();
+    let count = boxes(&copy).len();
+    let op = PageOp::Delete { pages: vec![0] };
+    let ticket = edits.begin_pages(op, &revision, boxes(&copy)).unwrap();
+    edits.finish_pages(ticket.run()).unwrap();
+    assert!(edits.undo());
+    assert_eq!(boxes(&working(&edits)).len(), count);
+    assert!(edits.redo());
+    let current = working(&edits);
+    assert_eq!(boxes(&current).len(), count - 1);
+    edits
+        .import(PilotEdit::read_annotations(&current).unwrap(), &revision)
+        .unwrap();
+    edits.save(None, &revision, &boxes(&current)).unwrap();
+    let saved = fs::read(&source).unwrap();
+    assert!(edits.undo());
+    assert_eq!(boxes(&working(&edits)).len(), count);
+    assert!(text(&working(&edits)).contains("Page number 1"));
+    assert_eq!(fs::read(&source).unwrap(), saved);
+}
+
 /// The same rules for a file whose `/Encrypt` dictionary is direct, which qpdf never writes.
 #[test]
 #[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
