@@ -19,6 +19,7 @@ import {
     selectReleaseForRollout,
     type ILatestReleaseResponse,
     type IReleaseInstaller,
+    type IUpdateFileDigest,
 } from '@releaseSelection';
 
 interface IGithubReleaseAsset {
@@ -214,6 +215,17 @@ async function toInstallers(release: IGithubRelease, mirrorBaseUrl: string, witn
     return normalizeInstallers(installers);
 }
 
+const UPDATE_FEED = /^latest-(?:mac|(?:win|linux)-(?:x64|arm64))\.yml$/u;
+const UPDATE_PACKAGE = /-(?:arm64\.zip|(?:x64|arm64)-setup\.exe|(?:amd64|arm64)\.deb)$/u;
+
+/** Only digests that GitHub computed itself. A file without one is left out. */
+function toUpdateFiles(release: IGithubRelease): IUpdateFileDigest[] {
+    return (release.assets ?? []).flatMap(({ name, size, digest }) => {
+        const sha256 = /^sha256:([a-f0-9]{64})$/u.exec(digest ?? '')?.[1];
+        return sha256 && (UPDATE_FEED.test(name) || UPDATE_PACKAGE.test(name)) ? [{ name, size, sha256 }] : [];
+    });
+}
+
 async function releaseResponse(
     release: TPublishedGithubRelease,
     releaseMirrorBaseUrl: string,
@@ -231,6 +243,7 @@ async function releaseResponse(
                 `https://github.com/${encodeURIComponent(githubOwner)}/${encodeURIComponent(githubRepo)}/releases/tag/${encodeURIComponent(release.tag_name)}`,
         },
         assets: await toInstallers(release, releaseMirrorBaseUrl, witness),
+        ...(witness ? {} : { updateFiles: toUpdateFiles(release) }),
         recommendation: {
             platform: 'unknown',
             arch: 'unknown',
@@ -395,6 +408,8 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
         getReleaseCohortKey(event),
     );
     if (!release) {
+        // Tells a withdrawal from an outage, which is a 503 as well.
+        setHeader(event, 'x-evb-release-catalog', 'none-eligible');
         throw createError({
             statusCode: 503,
             statusMessage:

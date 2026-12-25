@@ -2467,6 +2467,8 @@ export default {
             recoveryKeptOriginalTitle: 'Foi conservada uma versão ao lado deste PDF',
             recoveryKeptOriginal:
                 'Outro programa alterou este PDF depois de o EVB Viewer começar a gravá-lo, durante a gravação ou mais tarde, por isso a versão de imediatamente antes dessa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até fechar este aviso.',
+            failedSaveKeptOriginal:
+                'A gravação deste PDF falhou depois de o ficheiro já ter sido substituído, por isso a versão anterior a essa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até fechar este aviso.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
             browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
             xfaFormUnsupportedTitle: 'Formulário XFA não suportado',
@@ -2696,6 +2698,8 @@ export default {
             description: 'A aplicação encontrou um erro inesperado e pode não funcionar corretamente até ser recarregada.',
             startupTitle: 'Falha ao iniciar a aplicação',
             startupDescription: 'A aplicação não conseguiu concluir a inicialização. Recarregue-a e tente novamente.',
+            cannotDraw:
+                'A aplicação não conseguiu desenhar a sua janela, com ou sem o controlador gráfico. Reinicie o computador. Se não resultar, instale o controlador gráfico mais recente e as atualizações do Windows e volte a abrir a aplicação.',
             reload: 'Recarregar aplicação',
             copy: 'Copiar detalhes',
             copied: 'Copiado',

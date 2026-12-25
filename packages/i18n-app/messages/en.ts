@@ -2423,6 +2423,8 @@ export default {
             recoveryKeptOriginalTitle: 'A version was kept beside this PDF',
             recoveryKeptOriginal:
                 'Another program changed this PDF after EVB Viewer began saving it, during the save or later, so the version from just before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
+            failedSaveKeptOriginal:
+                'A save of this PDF failed after the file had already been replaced, so the version from before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
             browserStorageTitle: 'Browser storage is unavailable',
             browserStorageDescription: '“{name}” is open in memory, but it will not reappear after reload.',
             xfaFormUnsupportedTitle: 'XFA form not supported',
@@ -2639,6 +2641,8 @@ export default {
             description: 'The app hit an unexpected error and may not work correctly until it reloads.',
             startupTitle: 'App startup failed',
             startupDescription: 'The app could not finish starting. Reload to try again.',
+            cannotDraw:
+                'The app could not draw its window, with or without the graphics driver. Restart the computer. If that does not help, install the latest graphics driver and Windows updates, then start the app again.',
             reload: 'Reload App',
             copy: 'Copy details',
             copied: 'Copied',
