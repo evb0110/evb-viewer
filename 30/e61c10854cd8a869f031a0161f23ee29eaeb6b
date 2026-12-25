@@ -1,0 +1,57 @@
+packages/i18n-app/messages/ptBr.ts
+  s_f25539c39dfcbf::t_fec06bedea98a5 22,1080,1883
+desktop/src/viewport/agent/jobs.rs
+  s_b23b612bb230f1::t_ec23417e53fb11 4
+packages/i18n-app/messages/de.ts
+  s_f25539c39dfcbf::t_fec06bedea98a5 21,61
+packages/i18n-app/messages/es.ts
+  s_f25539c39dfcbf::t_fec06bedea98a5 25-26,1340,1875,1903,1936,2108,2408,2651-2655,2732,2734
+packages/i18n-app/messages/pt.ts
+  s_f25539c39dfcbf::t_fec06bedea98a5 17,22,2427,2647,2649,2670-2674,2789
+packages/i18n-app/messages/ru.ts
+  s_f25539c39dfcbf::t_fec06bedea98a5 517,2395,2688
+desktop/src/assistant/bridge.rs
+  s_b23b612bb230f1::t_ec23417e53fb11 20
+packages/i18n-app/messages/it.ts
+  s_f25539c39dfcbf::t_fec06bedea98a5 26,2328,2415,2658-2662,2779
+packages/i18n-app/messages/nl.ts
+  s_f25539c39dfcbf::t_fec06bedea98a5 20,26,60,1669,2331,2414-2415,2420,2665-2669,2777,2779-2780,2845
+desktop/src/ui/motion.rs
+  s_99b8077cd8bdb7::t_72b06ada987f60 36-38,103-106,114-117,123
+desktop/src/viewport.rs
+  s_99b8077cd8bdb7::t_72b06ada987f60 9590-9591
+packages/i18n-app/messages/fr.ts
+  s_f25539c39dfcbf::t_fec06bedea98a5 20,22,60,232,339,1093,1099,1264
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "30e61c10854cd8a869f031a0161f23ee29eaeb6b",
+  "prompts": {},
+  "sessions": {
+    "s_99b8077cd8bdb7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "30217b2a-a72c-4832-bad1-a8da0f6c6595",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_b23b612bb230f1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "91608946-1568-48ca-9b1a-fcd50d53900e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_f25539c39dfcbf": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "383ad0d7-8527-4609-a9ab-e8c50f7ccdec",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
