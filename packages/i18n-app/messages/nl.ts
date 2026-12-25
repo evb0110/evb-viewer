@@ -2334,6 +2334,8 @@ export default {
         downloadStorageFailed:
             'De update kon niet worden opgeslagen, maar uw huidige versie blijft werken: maak schijfruimte vrij en probeer het opnieuw.',
         installFailed: 'De update kon niet worden geïnstalleerd. Download de versie handmatig.',
+        installNotConfirmed:
+            'Na het aanvragen van de update is een andere versie gestart. De installatie is niet bevestigd. Probeer opnieuw bij te werken of download de versie handmatig.',
         installPermissionDenied:
             'U hebt geen toestemming om deze app bij te werken. Vraag uw beheerder de update te installeren of gebruik een kopie in uw eigen map Apps.',
         installPreparationFailed: 'De update kon niet worden voorbereid voor installatie. Probeer het later opnieuw.',
@@ -2649,6 +2651,8 @@ export default {
             }),
             sessionRestoreDescription:
                 'De tabbladen van je vorige sessie konden niet opnieuw worden geopend. De herstelgegevens zijn bewaard.',
+            documentLeftOut: 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan nog in {path}.',
+            windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
             documentNotReopenedTitle: 'Document niet opnieuw geopend',
             documentNotReopenedDescription:
                 '{fileName} liet de viewer stoppen tijdens het openen en is daarom niet opnieuw geopend. Je kunt het opnieuw openen via Recente bestanden.',

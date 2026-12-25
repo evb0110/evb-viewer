@@ -252,6 +252,8 @@ pub(super) struct SettingsPage {
     last_author: String,
     #[cfg(test)]
     pub(super) nightly_override: Option<bool>,
+    #[cfg(test)]
+    pub(super) product_override: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -372,6 +374,8 @@ impl SettingsPage {
             last_author: author_text,
             #[cfg(test)]
             nightly_override: None,
+            #[cfg(test)]
+            product_override: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1066,8 +1070,7 @@ impl Viewer {
         };
 
         // Dedicated About & Acknowledgements view matching Stable's `/about` page
-        // (`app/pages/about.vue`), omitting Sentry and Privacy Policy because Next
-        // sends no telemetry or diagnostics.
+        // (`app/pages/about.vue`), omitting Sentry, which this app does not use.
         if page.about_open {
             let display_font = ui::display_font(cx);
             let primary_hover: Hsla = rgba(palette.primary_hover).into();
@@ -1800,6 +1803,39 @@ impl Viewer {
                         .into_any_element(),
                     form_row(perf_label, control, Some(perf_desc)),
                 ],
+            ));
+        }
+
+        // Privacy (Stable's Settings privacy section, without Sentry diagnostics,
+        // which this app does not send).
+        #[cfg(test)]
+        let product = page
+            .product_override
+            .unwrap_or_else(crate::version::product_name);
+        #[cfg(not(test))]
+        let product = crate::version::product_name();
+        let privacy_title = t("settings.privacy");
+        let usage_label = t("settings.usageCount");
+        let usage_desc = t("settings.usageCountDescription");
+        if crate::assistant::usage::counts(product)
+            && matches_query(&query, &[&privacy_title, &usage_label, &usage_desc])
+        {
+            let usage = switch_with_help(
+                ui::Switch::new("settings-usage-count", active.usage_count)
+                    .size(SwitchSize::Sm)
+                    .label(usage_label)
+                    .disabled(!editable)
+                    .on_change(move |checked, _, cx| {
+                        if can_edit_settings(cx) {
+                            Settings::set_preference(PreferenceEdit::UsageCount(checked), cx);
+                        }
+                    }),
+                usage_desc,
+            );
+            sections.push(section_band(
+                "settings-section-privacy",
+                privacy_title,
+                vec![usage],
             ));
         }
 
@@ -2749,6 +2785,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_daily_count_can_be_turned_off_where_it_is_sent(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("usage-switch", cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(3000.)));
+        open_on_empty_tab(&view, cx);
+        cx.run_until_parked();
+        for (product, shown) in [(crate::version::NEXT_NAME, false), ("EVB Viewer", true)] {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    let page = viewer.controls.settings_page.as_mut().unwrap();
+                    page.product_override = Some(product);
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                cx.debug_bounds("settings-section-privacy").is_some(),
+                shown,
+                "{product}"
+            );
+        }
+        let count = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| cx.global::<Settings>().active.usage_count)
+        };
+        assert!(count(cx));
+        let switch = cx.debug_bounds("settings-usage-count").unwrap();
+        cx.simulate_click(switch.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(!count(cx));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn about_section_shows_nightly_badge_and_omits_sentry(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("about-nightly", cx);
         cx.simulate_resize(gpui::size(px(1024.), px(900.)));
@@ -2936,6 +3004,9 @@ mod tests {
             "settings.optimizePdfOnSaveAsDescription",
             "settings.suppressUnencryptedSaveNotice",
             "settings.suppressUnencryptedSaveNoticeDescription",
+            "settings.privacy",
+            "settings.usageCount",
+            "settings.usageCountDescription",
             "settings.penTablet",
             "settings.performance",
             "settings.performanceDescription",
@@ -3029,8 +3100,10 @@ mod tests {
                 "settings.defaultViewerAlreadyDefault",
             ] {
                 assert!(
-                    strings.text(next_key).contains("EVB Viewer Next"),
-                    "{code} {next_key} must name EVB Viewer Next: {}",
+                    strings
+                        .text(next_key)
+                        .contains(crate::version::product_name()),
+                    "{code} {next_key} must name the app: {}",
                     strings.text(next_key)
                 );
             }

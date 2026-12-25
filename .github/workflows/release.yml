@@ -27,6 +27,11 @@ on:
         description: Canonical stable or dated nightly version without the v prefix.
         required: false
         type: string
+      desktop:
+        description: Desktop app of a stable release. A native dry run packages and checks the version given in the version input and publishes nothing.
+        type: choice
+        default: electron
+        options: [electron, native]
       dry_run:
         description: Package and publish to an isolated draft and mirror namespace, then clean up.
         required: false
@@ -72,6 +77,8 @@ jobs:
     outputs:
       channel: ${{ steps.resolve.outputs.channel }}
       desktop: ${{ steps.resolve.outputs.desktop }}
+      # The run ships the whole product: desktop, Android and Store inputs.
+      complete: ${{ steps.resolve.outputs.complete }}
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
       target_sha: ${{ steps.resolve.outputs.target_sha }}
@@ -96,6 +103,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           NATIVE_DRILL: ${{ inputs.native_drill }}
           PUBLISH_NEXT: ${{ inputs.publish_next }}
+          STABLE_DESKTOP: ${{ inputs.desktop }}
           ANDROID_DRILL: ${{ inputs.android }}
           # D29. Existing Nightly installers stay on Electron.
           NIGHTLY_DESKTOP: electron
@@ -121,6 +129,22 @@ jobs:
             desktop=rehearsal
           elif [[ "$EVB_RELEASE_CHANNEL" == nightly && "$DRY_RUN" != true ]]; then
             [[ "$NIGHTLY_DESKTOP" == electron ]] || { echo '::error::Electron Nightly cannot publish Next.'; exit 1; }
+          fi
+          if [[ "${STABLE_DESKTOP:-electron}" != electron ]]; then
+            if [[ "$STABLE_DESKTOP" != native || "$EVB_RELEASE_CHANNEL" != stable ]]; then
+              echo '::error::Only a stable release selects its desktop app.'
+              exit 1
+            fi
+            if [[ "$DRY_RUN" == true && ( "${ANDROID_DRILL:-false}" == true ||
+                  ! "$INPUT_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ) ]]; then
+              echo '::error::A native dry run needs the MAJOR.MINOR.PATCH version to package, and builds no Android.'
+              exit 1
+            fi
+            desktop=native
+          fi
+          complete=false
+          if [[ "$desktop" == electron || ( "$desktop" == native && "$EVB_RELEASE_CHANNEL" == stable && "$DRY_RUN" != true ) ]]; then
+            complete=true
           fi
           case "$EVB_RELEASE_CHANNEL" in
             stable)
@@ -158,7 +182,7 @@ jobs:
               node --input-type=module -e 'import {requireGreenPush} from "./scripts/release/nightly-releases.mjs"; import {run} from "./scripts/release/cut-release.mjs"; requireGreenPush(process.argv[1], run);' "$TARGET_SHA"
             fi
             drill=true
-          elif [[ "$desktop" == native ]]; then
+          elif [[ "$desktop" == native && "$EVB_RELEASE_CHANNEL" == nightly ]]; then
             TAG="next-v${INPUT_VERSION}"
             TARGET_SHA="$INPUT_CANDIDATE_SHA"
             node scripts/release/cut-next.mjs --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"
@@ -222,14 +246,18 @@ jobs:
             echo '::error::Release tag commit is not reachable from protected main.'
             exit 1
           fi
-          if [[ "$desktop" == electron && "$drill" != true ]]; then
+          if [[ "$complete" == true && "$drill" != true ]]; then
             node --input-type=module -e 'import {requireFullCiForDesktopFocus} from "./scripts/release/wait-for-exact-sha-ci.mjs"; requireFullCiForDesktopFocus(process.argv[1]);' "$TARGET_SHA"
           fi
           {
             echo "channel=$EVB_RELEASE_CHANNEL"
             echo "desktop=$desktop"
+            echo "complete=$complete"
             echo "tag=$TAG"
-            if [[ "$desktop" == native ]]; then
+            if [[ "$desktop" == native && "$drill" == true ]]; then
+              # The packages carry the version an installed app is offered.
+              echo "version=$INPUT_VERSION"
+            elif [[ "$desktop" == native && "$EVB_RELEASE_CHANNEL" == nightly ]]; then
               echo "version=${TAG#next-v}"
             else
               echo "version=${TAG#v}"
@@ -310,7 +338,7 @@ jobs:
             exit 1
           fi
       - name: Select Android packaging
-        if: ${{ steps.resolve.outputs.desktop == 'electron' }}
+        if: ${{ steps.resolve.outputs.complete == 'true' }}
         id: android
         shell: bash
         env:
@@ -348,7 +376,7 @@ jobs:
           fi
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
       - name: Validate mirror credentials
-        if: ${{ steps.resolve.outputs.desktop == 'electron' }}
+        if: ${{ steps.resolve.outputs.complete == 'true' }}
         env:
           MIRROR_S3_ENDPOINT: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ENDPOINT' || 'MIRROR_S3_ENDPOINT'] }}
           MIRROR_S3_BUCKET: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_BUCKET' || 'MIRROR_S3_BUCKET'] }}
@@ -364,7 +392,7 @@ jobs:
   prepare_shared:
     name: Build shared WASM, renderer, and Electron JS
     needs: gate
-    if: ${{ needs.gate.outputs.public_release != 'true' && needs.gate.outputs.desktop == 'electron' }}
+    if: ${{ needs.gate.outputs.public_release != 'true' && needs.gate.outputs.complete == 'true' }}
     runs-on: ubuntu-26.04
     environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     timeout-minutes: 25
@@ -1207,20 +1235,21 @@ jobs:
 
   # The private Next installers, loopback endpoints and keys stay on each runner.
   package_native:
-    name: EVB Viewer Next ${{ inputs.publish_next && 'package' || 'rehearsal' }} (${{ matrix.os }}, ${{ matrix.arch }})
+    name: ${{ inputs.channel == 'nightly' && 'EVB Viewer Next' || 'Native' }} ${{ inputs.native_drill && 'rehearsal' || 'package' }} (${{ matrix.os }}, ${{ matrix.arch }})
     needs: [gate]
     if: >-
       ${{ !cancelled() && needs.gate.result == 'success' &&
-          needs.gate.outputs.public_release != 'true' && needs.gate.outputs.channel == 'nightly' &&
-          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-          github.ref_protected && github.sha == needs.gate.outputs.target_sha &&
+          needs.gate.outputs.public_release != 'true' &&
+          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected &&
           !inputs.android &&
-          ((needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run &&
-            !inputs.publish_next && needs.gate.outputs.drill == 'true') ||
-           (needs.gate.outputs.desktop == 'native' && inputs.publish_next && !inputs.native_drill &&
-            !inputs.dry_run && needs.gate.outputs.drill == 'false')) }}
+          ((needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native') ||
+           (needs.gate.outputs.channel == 'nightly' && github.sha == needs.gate.outputs.target_sha &&
+            ((needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run &&
+              !inputs.publish_next && needs.gate.outputs.drill == 'true') ||
+             (needs.gate.outputs.desktop == 'native' && inputs.publish_next && !inputs.native_drill &&
+              !inputs.dry_run && needs.gate.outputs.drill == 'false')))) }}
     runs-on: ${{ matrix.os }}
-    environment: nightly
+    environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     timeout-minutes: 240
     permissions:
       contents: read
@@ -1377,20 +1406,20 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
 
-      - name: Upload the signed Next leg and its binding
-        id: upload_next
-        if: ${{ inputs.publish_next && !inputs.native_drill && !inputs.dry_run && needs.gate.outputs.desktop == 'native' }}
+      - name: Upload the signed native leg and its binding
+        id: upload_native
+        if: ${{ needs.gate.outputs.desktop == 'native' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: next-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.run_attempt }}
+          name: ${{ needs.gate.outputs.channel == 'nightly' && 'next' || 'stable' }}-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.run_attempt }}
           path: native-nightly-assets/
           if-no-files-found: error
           compression-level: 0
-      - name: Expose the Next package artifact ID
+      - name: Expose the native package artifact ID
         id: binding
-        if: ${{ steps.upload_next.outcome == 'success' }}
+        if: ${{ steps.upload_native.outcome == 'success' }}
         env:
-          ARTIFACT_ID: ${{ steps.upload_next.outputs.artifact-id }}
+          ARTIFACT_ID: ${{ steps.upload_native.outputs.artifact-id }}
         run: |
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           echo "${EVB_RELEASE_TARGET_PLATFORM}_${EVB_RELEASE_TARGET_ARCH}=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
@@ -1504,25 +1533,94 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  # The nine public desktop files of a native release, as one artifact. A dry
+  # run ends here: installation drills take this artifact.
+  native_release:
+    name: Verify the native desktop release
+    needs: [gate, package_native]
+    if: >-
+      ${{ !cancelled() && needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native' &&
+          needs.package_native.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+      EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+    steps:
+      - name: Checkout the packaged revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.target_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Require five distinct native artifacts
+        id: select
+        env:
+          MATRIX: ${{ toJSON(needs.package_native.outputs) }}
+        run: |
+          node -e '
+            const matrix = JSON.parse(process.env.MATRIX);
+            const ids = ["mac_arm64", "win_x64", "win_arm64", "linux_x64", "linux_arm64"].map(key => matrix[key]);
+            if (!ids.every(id => typeof id === "string" && /^[1-9][0-9]*$/.test(id)) || new Set(ids).size !== ids.length) {
+              throw new Error("Missing or duplicated native artifact ID");
+            }
+            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, "ids=" + ids.join(",") + "\n");
+          '
+      - name: Download only this run's selected native packages
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          artifact-ids: ${{ steps.select.outputs.ids }}
+          path: ${{ runner.temp }}/native-release/legs
+          merge-multiple: false
+          digest-mismatch: error
+      - name: Verify all five bindings and the nine public files
+        run: |
+          node scripts/release/verify-native-stable.mjs "$RUNNER_TEMP/native-release"
+          node scripts/release/assert-final-release-assets.mjs "$RUNNER_TEMP/native-release/assets" "$EVB_RELEASE_VERSION" true
+      - name: Upload the native desktop release
+        id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: native-release-${{ needs.gate.outputs.version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-release/assets/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
   desktop_packages:
     name: Select the complete desktop matrix
-    needs: [gate, package]
-    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.public_release != 'true' && needs.gate.outputs.desktop == 'electron' }}
+    needs: [gate, package, native_release]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.public_release != 'true' && needs.gate.outputs.complete == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     outputs:
       ids: ${{ steps.select.outputs.ids }}
     steps:
-      - name: Require five distinct Electron artifacts
+      - name: Require the selected desktop app's artifacts
         id: select
         env:
           DESKTOP: ${{ needs.gate.outputs.desktop }}
           ELECTRON_RESULT: ${{ needs.package.result }}
           MATRIX: ${{ toJSON(needs.package.outputs) }}
+          NATIVE_RESULT: ${{ needs.native_release.result }}
+          NATIVE_ID: ${{ needs.native_release.outputs.artifact_id }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$DESKTOP" == native ]]; then
+            [[ "$NATIVE_RESULT" == success && "$NATIVE_ID" =~ ^[1-9][0-9]*$ ]]
+            echo "ids=$NATIVE_ID" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           [[ "$DESKTOP" == electron && "$ELECTRON_RESULT" == success ]]
           node -e '
             const outputs = JSON.parse(process.env.MATRIX);
@@ -1537,7 +1635,7 @@ jobs:
   package_android:
     name: Package signed Android APK and web update
     needs: [gate, prepare_shared]
-    if: ${{ needs.gate.outputs.desktop == 'electron' && needs.gate.outputs.android == 'true' && needs.gate.outputs.public_release != 'true' }}
+    if: ${{ needs.gate.outputs.complete == 'true' && needs.gate.outputs.android == 'true' && needs.gate.outputs.public_release != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     # Both live channels use the existing Android release identities. Keep
@@ -1644,7 +1742,7 @@ jobs:
   finalize:
     name: Validate assets, checksum, mirror, promote
     needs: [gate, desktop_packages, prepare_shared, package_android]
-    if: ${{ always() && needs.gate.result == 'success' && !inputs.native_drill && !inputs.publish_next && needs.gate.outputs.desktop == 'electron' }}
+    if: ${{ always() && needs.gate.result == 'success' && !inputs.native_drill && !inputs.publish_next && needs.gate.outputs.complete == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
@@ -1796,6 +1894,7 @@ jobs:
           TAG: ${{ needs.gate.outputs.tag }}
           PREPARE_SHARED_RESULT: ${{ needs.prepare_shared.result }}
           ANDROID_EXPECTED: ${{ needs.gate.outputs.android }}
+          DESKTOP: ${{ needs.gate.outputs.desktop }}
           EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.prepare_shared.outputs.attempt }}
           EVB_WASM_ARCHIVE_SHA256: ${{ needs.prepare_shared.outputs.sha256 }}
         run: |
@@ -1810,7 +1909,9 @@ jobs:
             const path = require("node:path");
             const expectedSha = process.env.EVB_WASM_ARCHIVE_SHA256 || "";
             const expectedAttempt = process.env.EVB_WASM_PRODUCER_ATTEMPT || "";
-            const expectedLegs = ["mac-arm64", "win-x64", "win-arm64", "linux-x64", "linux-arm64"];
+            // Native packages contain nothing of the shared web build.
+            const expectedLegs =
+              process.env.DESKTOP === "native" ? [] : ["mac-arm64", "win-x64", "win-arm64", "linux-x64", "linux-arm64"];
             if (process.env.ANDROID_EXPECTED === "true") expectedLegs.push("android-arm64");
             for (const leg of expectedLegs) {
               const file = path.join("shared-bindings", "shared-build-binding-" + leg + ".json");
