@@ -1,0 +1,13 @@
+desktop/src/viewport/scan/mod.rs
+  s_8a3809da10e7ee::t_85d9c9f0ed4fd5 2524-2527,2529-2551,2553-2567
+  s_8a3809da10e7ee::t_76a4057977158e 676-686
+  s_8a3809da10e7ee::t_d4835568392698 1429,1552-1555,1557-1561,1567-1568
+  s_8a3809da10e7ee::t_695362a01969ac 670-675,1106-1107,1556,2208-2268
+  s_8a3809da10e7ee::t_7e03b9cf0964cd 178-189,2569-2637
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "451340d47481df7a06f538bc0c4759785608f7d9",
+  "prompts": {}
+}
