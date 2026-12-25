@@ -2194,6 +2194,9 @@ fn restore_windows(
                             Unrecovered::OtherPages => {
                                 "errors.workspace.changesDoNotFitDescription"
                             }
+                            Unrecovered::Failed(_) if place.is_dir() => {
+                                "errors.workspace.unsavedChangesKeptDescription"
+                            }
                             Unrecovered::Failed(_) => "errors.workspace.workingCopyLostDescription",
                         },
                         place,

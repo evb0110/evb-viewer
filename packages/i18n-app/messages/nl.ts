@@ -2674,6 +2674,8 @@ export default {
                 'De niet-opgeslagen wijzigingen in {fileName} staan in een werkkopie die op deze computer ontbreekt of niet kon worden gelezen, dus het document is geopend zoals het het laatst is opgeslagen. Ze blijven bewaard voor een latere start die de werkkopie vindt.',
             changedWhileClosedDescription:
                 '{fileName} is gewijzigd terwijl de app gesloten was. Uw niet-opgeslagen wijzigingen staan op de nieuwe versie. Controleer of ze op de juiste plaats staan en gebruik daarna Opslaan als.',
+            unsavedChangesKeptDescription:
+                'De niet-opgeslagen wijzigingen in {fileName} konden niet worden getoond, omdat het bestand of de werkkopie is gewijzigd of niet kan worden gelezen. Ze zijn bewaard in {path}.',
             earlierVersionShownDescription:
                 '{fileName} is gewijzigd terwijl de app gesloten was. U ziet de eerdere versie met uw niet-opgeslagen wijzigingen, niet het nieuwe bestand. Gebruik Opslaan als om uw wijzigingen te behouden.',
             changesDoNotFitDescription:

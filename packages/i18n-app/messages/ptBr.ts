@@ -2671,6 +2671,8 @@ export default {
                 'As alterações não salvas em {fileName} estão em uma cópia de trabalho que não existe ou não pôde ser lida neste computador, por isso o documento foi aberto como foi salvo pela última vez. Elas são mantidas para uma próxima inicialização que encontre a cópia de trabalho.',
             changedWhileClosedDescription:
                 '{fileName} foi alterado enquanto o aplicativo estava fechado. Suas alterações não salvas são mostradas na nova versão. Verifique se estão no lugar certo e use Salvar como.',
+            unsavedChangesKeptDescription:
+                'Não foi possível mostrar as alterações não salvas em {fileName}, porque o arquivo ou sua cópia de trabalho mudou ou não pode ser lido. Elas são mantidas em {path}.',
             earlierVersionShownDescription:
                 '{fileName} foi alterado enquanto o aplicativo estava fechado. Você está vendo a versão anterior com suas alterações não salvas, não o arquivo novo. Para manter suas alterações, use Salvar como.',
             changesDoNotFitDescription:

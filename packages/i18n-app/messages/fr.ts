@@ -2691,6 +2691,8 @@ export default {
                 'Les modifications non enregistrées de {fileName} se trouvent dans une copie de travail absente de cet ordinateur ou qui n’a pas pu être lue ; le document a donc été ouvert dans sa dernière version enregistrée. Elles sont conservées pour un prochain démarrage qui retrouvera la copie de travail.',
             changedWhileClosedDescription:
                 '{fileName} a été modifié pendant que l’application était fermée. Vos modifications non enregistrées sont affichées sur la nouvelle version. Vérifiez qu’elles sont au bon endroit, puis utilisez Enregistrer sous.',
+            unsavedChangesKeptDescription:
+                'Les modifications non enregistrées de {fileName} n’ont pas pu être affichées, car le fichier ou sa copie de travail a changé ou ne peut pas être lu. Elles sont conservées dans {path}.',
             earlierVersionShownDescription:
                 '{fileName} a été modifié pendant que l’application était fermée. Vous voyez la version précédente avec vos modifications non enregistrées, pas le nouveau fichier. Pour conserver vos modifications, utilisez Enregistrer sous.',
             changesDoNotFitDescription:

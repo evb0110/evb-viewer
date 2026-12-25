@@ -2658,6 +2658,8 @@ export default {
                 'Los cambios sin guardar de {fileName} están en una copia de trabajo que falta o no se pudo leer en este equipo, así que el documento se abrió tal como se guardó por última vez. Se conservan para un inicio posterior que encuentre la copia de trabajo.',
             changedWhileClosedDescription:
                 '{fileName} cambió mientras la aplicación estaba cerrada. Tus cambios sin guardar se muestran en la nueva versión. Comprueba que estén en el lugar correcto y usa Guardar como.',
+            unsavedChangesKeptDescription:
+                'No se pudieron mostrar los cambios sin guardar de {fileName}, porque el archivo o su copia de trabajo ha cambiado o no se puede leer. Se conservan en {path}.',
             earlierVersionShownDescription:
                 '{fileName} cambió mientras la aplicación estaba cerrada. Ves la versión anterior con tus cambios sin guardar, no el archivo nuevo. Para conservar tus cambios, usa Guardar como.',
             changesDoNotFitDescription:

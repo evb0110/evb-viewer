@@ -2710,6 +2710,8 @@ export default {
                 'Die ungespeicherten Änderungen an {fileName} liegen in einer Arbeitskopie, die auf diesem Computer fehlt oder nicht gelesen werden konnte, daher wurde das Dokument im zuletzt gespeicherten Stand geöffnet. Diese Änderungen bleiben für einen späteren Start erhalten, der die Arbeitskopie findet.',
             changedWhileClosedDescription:
                 '{fileName} wurde geändert, während die App geschlossen war. Ihre ungespeicherten Änderungen werden in der neuen Version angezeigt. Prüfen Sie, ob sie an der richtigen Stelle sind, und verwenden Sie dann „Speichern unter“.',
+            unsavedChangesKeptDescription:
+                'Die ungespeicherten Änderungen an {fileName} konnten nicht angezeigt werden, weil die Datei oder ihre Arbeitskopie geändert wurde oder nicht gelesen werden kann. Sie liegen weiterhin in {path}.',
             earlierVersionShownDescription:
                 '{fileName} wurde geändert, während die App geschlossen war. Sie sehen die frühere Version mit Ihren ungespeicherten Änderungen, nicht die neue Datei. Um Ihre Änderungen zu behalten, verwenden Sie „Speichern unter“.',
             changesDoNotFitDescription:

@@ -285,6 +285,70 @@ fn work_that_could_not_be_opened_returns_to_the_tab_that_lost_it(cx: &mut TestAp
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Another program changed the file while the app was away. Edits whose own version is stored show on that
+/// one; edits nobody can place stay stored. The reader hears which of the two it is, and where they are.
+#[gpui::test]
+fn a_file_changed_while_away_names_what_became_of_the_edits(cx: &mut TestAppContext) {
+    for own_version in [true, false] {
+        let root = crate::store::testing::scratch(&format!("changed-away-{own_version}"));
+        let disk = Disk::open(&root, cx);
+        cx.update(|cx| {
+            let seed = disk.seed("Book.pdf", Some(written("Mine")), cx);
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        });
+        disk.settle(cx);
+        end(cx);
+        let files = disk.ledger.checkpoints.read_all().unwrap();
+        let stored = files[0].1.clone().unwrap().unwrap();
+        let id = stored.directories.values().next().unwrap().clone();
+        // Whether a copy was made at once depends on this disk and its room.
+        let mut directory = DocumentDirectory::open(&disk.store, &id).unwrap();
+        let place = directory.path("");
+        if own_version && directory.snapshot().current.is_none() {
+            let copy = directory.copy_path();
+            std::fs::copy(root.join("Book.pdf"), &copy).unwrap();
+            directory.adopt_copy(&copy).unwrap();
+        }
+        drop(directory);
+        if !own_version {
+            let manifest = place.join("manifest.json");
+            let mut record: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+            record["current"] = serde_json::Value::Null;
+            let fields = record.as_object_mut().unwrap();
+            fields.retain(|name, _| !name.starts_with("evbOpened"));
+            std::fs::write(&manifest, serde_json::to_vec(&record).unwrap()).unwrap();
+        }
+        std::fs::write(root.join("Book.pdf"), b"%PDF-1.4\nanother version\n").unwrap();
+
+        // The second start says the same.
+        for _ in 0..2 {
+            disk.restore(cx);
+            let note = own_version.then(|| "Mine".to_owned());
+            assert_eq!(disk.shown(cx), [[("Book.pdf".to_owned(), note)]]);
+            let key = if own_version {
+                "errors.workspace.earlierVersionShownDescription"
+            } else {
+                "errors.workspace.changesDoNotFitDescription"
+            };
+            let (notices, expected) = cx.read(|cx| {
+                let text = cx.global::<Settings>().active.strings.text(key).to_owned();
+                (
+                    workspaces(cx)[0].read(cx).unwrap().notice_texts(),
+                    text.replace("{fileName}", "Book.pdf").replace(
+                        "{path}",
+                        &checkpoint::kept_work(disk.store.root(), &id).to_string_lossy(),
+                    ),
+                )
+            });
+            assert_eq!(notices, [expected]);
+            assert!(checkpoint::holds_unsaved_work(disk.store.root(), &id));
+            end(cx);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 /// #3235: a picture that is still being placed comes back where it was, and a cancelled one does not.
 #[gpui::test]
 fn a_picture_being_placed_comes_back_where_it_was(cx: &mut TestAppContext) {

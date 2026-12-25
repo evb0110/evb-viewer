@@ -2677,6 +2677,8 @@ export default {
                 'As alterações não guardadas em {fileName} estão numa cópia de trabalho que falta ou não pôde ser lida neste computador, por isso o documento foi aberto tal como foi guardado pela última vez. São mantidas para um arranque posterior que encontre a cópia de trabalho.',
             changedWhileClosedDescription:
                 '{fileName} foi alterado enquanto a aplicação estava fechada. As suas alterações não guardadas são mostradas na nova versão. Verifique se estão no lugar certo e use Guardar como.',
+            unsavedChangesKeptDescription:
+                'Não foi possível mostrar as alterações não guardadas em {fileName}, porque o ficheiro ou a sua cópia de trabalho mudou ou não pode ser lido. São mantidas em {path}.',
             earlierVersionShownDescription:
                 '{fileName} foi alterado enquanto a aplicação estava fechada. Está a ver a versão anterior com as suas alterações não guardadas, não o ficheiro novo. Para manter as suas alterações, use Guardar como.',
             changesDoNotFitDescription:
