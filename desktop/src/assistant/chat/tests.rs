@@ -431,7 +431,7 @@ fn a_stop_the_provider_does_not_confirm_ends_its_process_and_keeps_the_chat() {
         rig.chats.stop_limit = Duration::from_millis(300);
         let key = rig.key(driver.id(), "tab-a");
         let instance = instance(driver.id(), driver);
-        let mut send = |rig: &mut Rig, text: &str| {
+        let send = |rig: &mut Rig, text: &str| {
             rig.chats
                 .send(&key, &instance, 1, rig.guard("tab-a"), say(text, None))
                 .unwrap();
