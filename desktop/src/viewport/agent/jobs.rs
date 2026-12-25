@@ -1022,7 +1022,10 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 assert!((ok_wait.poll)(cx).is_none());
                 viewer.finish_extract_pages(
-                    Ok(saved),
+                    Ok(crate::output::pdf_copy::Written {
+                        path: saved,
+                        content: String::new(),
+                    }),
                     Some((ok_answer, json!({"selectedPages": [1]}))),
                     cx,
                 );

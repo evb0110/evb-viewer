@@ -4524,15 +4524,23 @@ fn only_a_shortened_tab_title_offers_its_full_name(cx: &mut gpui::TestAppContext
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// As in 0.1.637, Extract to New PDF shows the new file. The saved notice belongs to the source tab
-/// and must stay on screen when that tab is no longer in front.
-#[gpui::test]
-fn an_extracted_pdf_opens_in_front_and_its_notice_stays(cx: &mut gpui::TestAppContext) {
-    let (root, handle, mut view) = window_of("extract-opens", &["book.pdf"], cx);
+/// Extracts to `chapter.pdf`, whose bytes are `found` by the time it opens. Answers the number of tabs,
+/// whether the source tab is still in front, and the words and buttons of each notice on screen.
+fn open_extracted(
+    scratch: &str,
+    found: &[u8],
+    cx: &mut gpui::TestAppContext,
+) -> (usize, bool, Vec<(String, Vec<String>)>) {
+    let (root, handle, mut view) = window_of(scratch, &["book.pdf"], cx);
     cx.executor().allow_parking();
     view.update(|_, cx| crate::application::present_for_test(cx));
     let path = root.join("chapter.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let written = crate::output::pdf_copy::Written {
+        content: crate::store::witness::content_of_path(&path, 9).unwrap(),
+        path: path.clone(),
+    };
+    std::fs::write(&path, found).unwrap();
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
         rotation: 0,
@@ -4540,7 +4548,7 @@ fn an_extracted_pdf_opens_in_front_and_its_notice_stays(cx: &mut gpui::TestAppCo
     };
     let _reader = view.update(|_, cx| {
         let readers = &cx.global::<Session>().readers;
-        readers.inert_pdf(path.clone(), page)
+        readers.inert_pdf(path, page)
     });
     let (source, viewer) = handle
         .update(&mut view, |w, _, _| {
@@ -4550,16 +4558,17 @@ fn an_extracted_pdf_opens_in_front_and_its_notice_stays(cx: &mut gpui::TestAppCo
         .unwrap();
     view.update(|_, cx| {
         viewer.update(cx, |viewer, cx| {
-            viewer.pages_extracted_for_test(path.clone(), cx)
+            viewer.pages_extracted_for_test(written, cx)
         });
     });
     // The probe runs on its own thread.
-    for _ in 0..500 {
-        view.run_until_parked();
-        if view.update(|_, cx| crate::application::pending(cx)) == 0 {
-            break;
-        }
+    let mut waits = 0;
+    view.run_until_parked();
+    while view.update(|_, cx| crate::application::pending(cx)) > 0 {
+        waits += 1;
+        assert!(waits < 500, "the extracted file was never presented");
         std::thread::sleep(std::time::Duration::from_millis(10));
+        view.run_until_parked();
     }
     view.update(|window, cx| window.draw(cx).clear(cx));
     view.run_until_parked();
@@ -4569,25 +4578,48 @@ fn an_extracted_pdf_opens_in_front_and_its_notice_stays(cx: &mut gpui::TestAppCo
             (tabs.len(), active.unwrap().to_owned(), w.toasts())
         })
         .unwrap();
-    assert_eq!(tabs, 2);
-    assert_ne!(active, source, "the extracted PDF comes to the front");
-    view.read(|cx| {
+    let notices = view.read(|cx| {
         let host = toasts.read(cx);
-        let id = format!("export-{source}");
-        assert!(
-            host.visible_ids().iter().any(|shown| shown.as_ref() == id),
-            "the notice went away with its tab: {:?}",
-            host.visible_ids()
-        );
-        let item = host.item_for_test(&id).unwrap();
-        assert!(item.title.contains("chapter.pdf"));
-        assert!(
-            item.actions
-                .iter()
-                .any(|action| action.id.as_ref() == "export-reveal-in-folder")
-        );
+        let ids = host.visible_ids();
+        ids.iter()
+            .filter_map(|id| host.item_for_test(id))
+            .map(|item| {
+                let more = item.description.as_deref().unwrap_or_default();
+                let actions = item.actions.iter().map(|action| action.id.to_string());
+                (format!("{}\n{more}", item.title), actions.collect())
+            })
+            .collect()
     });
     std::fs::remove_dir_all(root).unwrap();
+    (tabs, active == source, notices)
+}
+
+/// As in 0.1.637, Extract to New PDF shows the new file. The saved notice belongs to the source tab
+/// and must stay on screen when that tab is no longer in front.
+#[gpui::test]
+fn an_extracted_pdf_opens_in_front_and_its_notice_stays(cx: &mut gpui::TestAppContext) {
+    let (tabs, is_source, notices) = open_extracted("extract-opens", b"%PDF-1.4\n", cx);
+    assert_eq!(tabs, 2);
+    assert!(!is_source, "the extracted PDF comes to the front");
+    let (_, actions) = notices
+        .iter()
+        .find(|(words, _)| words.contains("chapter.pdf"))
+        .expect("the notice went away with its tab");
+    assert!(actions.contains(&"export-reveal-in-folder".to_owned()));
+}
+
+/// A sync service can put another version under the name before the tab opens. Same length, so only
+/// the bytes tell.
+#[gpui::test]
+fn a_file_that_replaced_the_extracted_one_is_not_opened(cx: &mut gpui::TestAppContext) {
+    let (tabs, is_source, notices) = open_extracted("extract-replaced", b"%PDF-1.7\n", cx);
+    assert_eq!(tabs, 1, "another file opened as the extracted one");
+    assert!(is_source);
+    let told = "Another file has taken the name of the extracted PDF. It was not opened.";
+    assert!(
+        notices.iter().any(|(words, _)| words.contains(told)),
+        "nothing says that the file was replaced: {notices:?}"
+    );
 }
 
 #[gpui::test]

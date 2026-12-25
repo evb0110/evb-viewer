@@ -173,22 +173,28 @@ impl Destination {
         )
     }
 
-    /// Stream a single document directly into its guarded staging file.
+    /// Stream a single document directly into its guarded staging file. Answers its content as a
+    /// `content-v2` fact.
     pub(super) fn write(
         self,
         store: &Path,
         check: &dyn Fn() -> io::Result<()>,
         mut write: impl FnMut(&mut File) -> io::Result<()>,
-    ) -> Result<(), Failure> {
+    ) -> Result<String, Failure> {
         publication::assert_writable(&self.path)?;
+        let mut content = None;
         Self::install(
             store,
             vec![self],
             CancelUntil::Replacement,
             check,
-            |entry, _| entry.write(&mut write),
+            |entry, _| {
+                entry.write(&mut write)?;
+                content = entry.exported.clone();
+                Ok(())
+            },
         )?;
-        Ok(())
+        Ok(content.ok_or_else(replace::changed)?)
     }
 
     fn install(

@@ -17,6 +17,14 @@ pub struct PdfCopy {
     store: PathBuf,
 }
 
+/// A PDF this app wrote, by which it is known again.
+#[derive(Clone, Debug)]
+pub struct Written {
+    pub path: PathBuf,
+    /// The `content-v2` fact of its bytes.
+    pub content: String,
+}
+
 impl PdfCopy {
     /// Captures the destination's state. A name without `.pdf` gets it, but never replaces a file.
     pub fn select(
@@ -50,7 +58,8 @@ impl PdfCopy {
     /// Streams `output` into the guarded staging file and promotes it only if the
     /// captured target state still holds.
     pub fn write(self, output: &Path, strings: &Strings) -> Result<PathBuf, Error> {
-        self.write_unless(&Stop::default(), output, strings)
+        let written = self.write_unless(&Stop::default(), output, strings)?;
+        Ok(written.path)
     }
 
     /// As `write`. A stop before the promotion leaves the destination as it was.
@@ -59,19 +68,19 @@ impl PdfCopy {
         stop: &Stop,
         output: &Path,
         strings: &Strings,
-    ) -> Result<PathBuf, Error> {
+    ) -> Result<Written, Error> {
         let Self {
             destination,
             path,
             store,
         } = self;
-        destination
+        let content = destination
             .write(&store, &|| check(stop), |file| {
                 io::copy(&mut File::open(output)?, file)?;
                 Ok(())
             })
             .map_err(|failure| Error::new("destination", failure.notice(strings)))?;
-        Ok(path)
+        Ok(Written { path, content })
     }
 }
 

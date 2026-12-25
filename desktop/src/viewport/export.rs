@@ -228,8 +228,12 @@ impl Viewer {
     }
 
     #[cfg(test)]
-    pub(crate) fn pages_extracted_for_test(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.finish_extract_pages(Ok(path), None, cx);
+    pub(crate) fn pages_extracted_for_test(
+        &mut self,
+        written: output::pdf_copy::Written,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_extract_pages(Ok(written), None, cx);
         cx.notify();
     }
 

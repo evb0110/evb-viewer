@@ -10,6 +10,7 @@ use crate::{
     history::pages::PageMap,
     jobs::Stop,
     layout::{self, PageBox},
+    output::pdf_copy::Written,
     pilot_edit::{
         Margins, PageOp, PageProgress, Paged,
         combine_progress::{self, Progress, Ran},
@@ -337,10 +338,13 @@ impl Viewer {
             PageOp::Insert { sources, .. } => {
                 let files = sources.len();
                 self.start_insert(&shared, op, files, pages, generation, cx)
+                    .map(|(task, stop)| (task, Some(stop)))
             }
-            _ => shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx)),
+            _ => shared
+                .update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx))
+                .map(|task| (task, None)),
         };
-        let task = match started {
+        let (task, inserting) = match started {
             Ok(task) => task,
             Err(error) => {
                 self.page_op_failed(name, &error, cx);
@@ -348,7 +352,7 @@ impl Viewer {
             }
         };
         // An insertion says more in its own notice.
-        self.editor.feedback_key(match self.inserting {
+        self.editor.feedback_key(match inserting {
             Some(_) => "",
             None => "pageOps.operationInProgress",
         });
@@ -356,7 +360,10 @@ impl Viewer {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |viewer, cx| {
-                viewer.inserting = None;
+                // The document was free before this view heard of it, so the next insertion may run already.
+                if let Some(ended) = &inserting {
+                    viewer.inserting.take_if(|now| now.stop.same(ended));
+                }
                 if viewer.document.as_ref().map(|doc| doc.id) != id && result.is_err() {
                     return;
                 }
@@ -407,7 +414,7 @@ impl Viewer {
         pages: Arc<[PageBox]>,
         generation: u64,
         cx: &mut Context<Self>,
-    ) -> Result<gpui::Task<Result<Paged, Error>>, Error> {
+    ) -> Result<(gpui::Task<Result<Paged, Error>>, Stop), Error> {
         let stop = Stop::default();
         let (reporter, mut reports) =
             combine_progress::reports::<()>(cx.background_executor().clone());
@@ -423,6 +430,7 @@ impl Viewer {
             stop: stop.clone(),
             at: Progress::new(files),
         });
+        let started = stop.clone();
         cx.spawn(async move |this, cx| {
             while let Some(Ran::Progress(at)) = reports.next().await {
                 let _ = this.update(cx, |viewer, cx| {
@@ -436,7 +444,7 @@ impl Viewer {
             }
         })
         .detach();
-        Ok(task)
+        Ok((task, started))
     }
 
     /// Where the insertion that runs here is, with Cancel.
@@ -987,14 +995,14 @@ impl Viewer {
 
     pub(super) fn finish_extract_pages(
         &mut self,
-        written: Result<std::path::PathBuf, Error>,
+        written: Result<Written, Error>,
         agent: Option<(super::agent::Answer, serde_json::Value)>,
         cx: &mut Context<Self>,
     ) {
         match written {
-            Ok(path) => {
-                self.extracted_pages_saved(path.clone(), cx);
-                cx.emit(super::TabEvent::PagesExtracted(path));
+            Ok(written) => {
+                self.extracted_pages_saved(written.path.clone(), cx);
+                cx.emit(super::TabEvent::PagesExtracted(written));
                 if let Some((answer, payload)) = agent {
                     answer.send(Ok(payload));
                 }
@@ -1344,7 +1352,10 @@ mod tests {
         use crate::ui::ToastTone;
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.editor.feedback_key("pageOps.operationInProgress");
-            let saved = std::env::temp_dir().join("extracted-p2.pdf");
+            let saved = Written {
+                path: std::env::temp_dir().join("extracted-p2.pdf"),
+                content: String::new(),
+            };
             viewer.finish_extract_pages(Ok(saved), None, cx);
             let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
             assert!(
@@ -1432,6 +1443,77 @@ mod tests {
         assert_eq!(
             ended.title.as_ref(),
             "Page operation canceled. The document is unchanged."
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The document takes the next operation before the view hears that the last one ended.
+    #[gpui::test]
+    fn a_late_end_of_a_cancelled_insertion_leaves_the_next_one_its_notice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::{cell::RefCell, rc::Rc};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("insert-late-end", cx);
+        let insert = |viewer: &mut Viewer, name: &str, cx: &mut Context<Viewer>| {
+            let op = PageOp::Insert {
+                after: 0,
+                sources: vec![dir.join(name)],
+            };
+            viewer.run_page_op(op, viewer.shown_generation(), cx);
+            viewer.inserting.as_ref().expect("it runs").stop.clone()
+        };
+        let first = view.update(cx, |viewer, cx| {
+            let stop = insert(viewer, "first.pdf", cx);
+            stop.stop();
+            stop
+        });
+        let shared = view.read_with(cx, |viewer, _| viewer.shared().unwrap().clone());
+        let second: Rc<RefCell<Option<Stop>>> = Rc::default();
+        let kept: Rc<RefCell<Vec<bool>>> = Rc::default();
+        let subscriptions = cx.update(|_, cx| {
+            let (started, path, target) = (second.clone(), dir.join("second.pdf"), view.clone());
+            let drop_next = cx.observe(&shared, move |shared, cx| {
+                if shared.read(cx).paging || started.borrow().is_some() {
+                    return;
+                }
+                let stop = target.update(cx, |viewer, cx| {
+                    let op = PageOp::Insert {
+                        after: 0,
+                        sources: vec![path.clone()],
+                    };
+                    viewer.run_page_op(op, viewer.shown_generation(), cx);
+                    viewer.inserting.as_ref().expect("it runs").stop.clone()
+                });
+                started.replace(Some(stop));
+            });
+            let (started, seen) = (second.clone(), kept.clone());
+            let late_end = cx.observe(&view, move |view, cx| {
+                let viewer = view.read(cx);
+                let is_cancelled = viewer
+                    .editor
+                    .feedback_state()
+                    .is_some_and(|notice| notice.key() == "pageOps.canceled");
+                if is_cancelled && let Some(second) = &*started.borrow() {
+                    let now = viewer.inserting.as_ref();
+                    seen.borrow_mut()
+                        .push(now.is_some_and(|now| now.stop.same(second)));
+                }
+            });
+            (drop_next, late_end)
+        });
+        cx.run_until_parked();
+        drop(subscriptions);
+        let second = second.borrow().clone().expect("the second insertion began");
+        assert!(!second.same(&first));
+        assert_eq!(
+            kept.borrow().first(),
+            Some(&true),
+            "the end of the first insertion took the notice of the second: {:?}",
+            kept.borrow()
+        );
+        assert!(
+            view.read_with(cx, |viewer, _| viewer.inserting.is_none()),
+            "its own end takes the notice away"
         );
         let _ = std::fs::remove_dir_all(dir);
     }

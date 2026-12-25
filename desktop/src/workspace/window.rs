@@ -2723,7 +2723,7 @@ impl WorkspaceWindow {
                 let id = self.add(seed, false, window, cx);
                 self.activate(&id, window, cx);
             }
-            TabEvent::PagesExtracted(path) => {
+            TabEvent::PagesExtracted(written) => {
                 if let Some(handle) = WorkspaceHandle::of(window.window_handle())
                     && let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone())
                 {
@@ -2731,7 +2731,7 @@ impl WorkspaceWindow {
                         window: handle,
                         pane,
                     };
-                    crate::application::submit_in_new_tab_of(target, path.clone(), cx);
+                    crate::application::submit_written(target, written.clone(), cx);
                 }
             }
             TabEvent::OpenInNewTab(path) => {

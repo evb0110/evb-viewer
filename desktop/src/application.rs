@@ -17,7 +17,9 @@ pub(crate) use instance::Instance;
 use crate::{
     engine::Error,
     field,
+    output::pdf_copy::Written,
     shell::settings::Settings,
+    store::witness,
     viewport::{Opened, Options, Readers},
     workspace::session,
 };
@@ -128,6 +130,8 @@ struct Request<G, T> {
     new_tab: bool,
     /// Explicit destination window and pane when initiated from a pane action.
     target: Option<OpenTarget>,
+    /// The `content-v2` fact of a file this app just wrote. Another file under its name is not opened.
+    written: Option<String>,
     grant: Option<G>,
     result: Option<T>,
 }
@@ -162,7 +166,7 @@ impl<G, T> Queue<G, T> {
 
     #[cfg(test)]
     fn enqueue(&mut self, paths: Vec<PathBuf>) -> Result<u64, usize> {
-        self.enqueue_with(paths, None, false)
+        self.enqueue_with(paths, None, false, None)
     }
 
     fn enqueue_with(
@@ -170,13 +174,16 @@ impl<G, T> Queue<G, T> {
         paths: Vec<PathBuf>,
         target: Option<OpenTarget>,
         new_tab: bool,
+        written: Option<String>,
     ) -> Result<u64, usize> {
         let mut paths = distinct(paths);
         paths.retain(|path| {
-            !self
-                .items
-                .iter()
-                .any(|p| p.path == *path && p.target == target && p.new_tab == new_tab)
+            !self.items.iter().any(|p| {
+                p.path == *path
+                    && p.target == target
+                    && p.new_tab == new_tab
+                    && p.written == written
+            })
         });
         let attempted = self.items.len() + paths.len();
         if attempted > MAX_FILES {
@@ -191,6 +198,7 @@ impl<G, T> Queue<G, T> {
                 skippable: false,
                 new_tab,
                 target: target.clone(),
+                written: written.clone(),
                 grant: None,
                 result: None,
             });
@@ -209,6 +217,10 @@ impl<G, T> Queue<G, T> {
                 (request.id, request.path.clone())
             })
             .collect()
+    }
+
+    fn written(&self, id: u64) -> Option<String> {
+        self.items.iter().find(|r| r.id == id)?.written.clone()
     }
 
     fn probed(&mut self, id: u64, grant: G) {
@@ -348,16 +360,17 @@ pub(crate) fn queued_requests_for_test(cx: &App) -> Vec<(PathBuf, bool, Option<O
 /// Opens `path` in a tab of its own, which appears only once there is a document for it: a file that
 /// cannot open leaves the tabs as they are.
 pub fn submit_in_new_tab(path: PathBuf, cx: &mut App) {
-    submit_with(vec![path], None, true, cx);
+    submit_with(vec![path], None, true, None, cx);
 }
 
-/// `submit_in_new_tab`, in the window and pane of `target`.
-pub(crate) fn submit_in_new_tab_of(target: OpenTarget, path: PathBuf, cx: &mut App) {
-    submit_with(vec![path], Some(target), true, cx);
+/// Opens a PDF this app just wrote in a new tab of `target`, unless another file has its name by then.
+pub(crate) fn submit_written(target: OpenTarget, written: Written, cx: &mut App) {
+    let Written { path, content } = written;
+    submit_with(vec![path], Some(target), true, Some(content), cx);
 }
 
 pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
-    submit_with(paths, None, false, cx);
+    submit_with(paths, None, false, None, cx);
 }
 
 /// Adds files to the Combine list, where the user puts them in order and starts it. Each process that
@@ -379,10 +392,16 @@ pub(crate) fn submit_in_pane(paths: Vec<PathBuf>, target: OpenTarget, cx: &mut A
     if paths.is_empty() {
         return;
     }
-    submit_with(paths, Some(target), false, cx);
+    submit_with(paths, Some(target), false, None, cx);
 }
 
-fn submit_with(paths: Vec<PathBuf>, target: Option<OpenTarget>, new_tab: bool, cx: &mut App) {
+fn submit_with(
+    paths: Vec<PathBuf>,
+    target: Option<OpenTarget>,
+    new_tab: bool,
+    written: Option<String>,
+    cx: &mut App,
+) {
     if paths.is_empty() {
         session::reopen(cx);
         return;
@@ -393,7 +412,10 @@ fn submit_with(paths: Vec<PathBuf>, target: Option<OpenTarget>, new_tab: bool, c
     update::interrupt_install(cx);
     let workspace = cx.global_mut::<Workspace>();
     workspace.ahead.opening(&paths);
-    let last = match workspace.queue.enqueue_with(paths, target, new_tab) {
+    let last = match workspace
+        .queue
+        .enqueue_with(paths, target, new_tab, written)
+    {
         Ok(last) => last,
         Err(attempted) => {
             cx.defer(move |cx| report_limit(attempted, cx));
@@ -442,6 +464,16 @@ fn probe(path: PathBuf) -> Result<Grant, Error> {
     Ok(grant)
 }
 
+/// `probe` for a file this app wrote with the bytes `written`. The grant then keeps to that file.
+fn probe_written(path: PathBuf, written: &str) -> Result<Grant, Error> {
+    let grant = probe(path)?;
+    let read = witness::read_once(&grant.path, witness::content_of_file)?;
+    if read.is_none_or(|(content, _)| content != written) || grant.recheck().is_err() {
+        return Err(Error::new("replaced", "Another file has the name by now"));
+    }
+    Ok(grant)
+}
+
 /// Opens a file for its first view, whether it was clicked or only pointed at. Its page is read at once,
 /// as laying it out takes the UI a few frames.
 fn open_granted(
@@ -460,6 +492,7 @@ pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
         "not-found" => "errors.file.openNotFound",
         "permission-denied" => "errors.file.openPermissionDenied",
         "file-type" | "invalid-source" => "errors.file.unsupportedFileType",
+        "replaced" => "errors.file.replacedAfterExtract",
         "revision" | "stale-revision" => "errors.file.changedWhileOpening",
         "empty-pdf" => "errors.file.emptyPdf",
         "no-pages" => "errors.file.noPages",
@@ -503,11 +536,15 @@ fn pump(cx: &mut App) {
     // A filesystem can block opening a handle indefinitely. Keep these
     // bounded probes off GPUI's executor and out of the four reader slots.
     for (id, path) in cx.global_mut::<Workspace>().queue.start_probes() {
+        let written = cx.global::<Workspace>().queue.written(id);
         let (tx, rx) = oneshot::channel();
         let worker = std::thread::Builder::new()
             .name("evb-open-probe".into())
             .spawn(move || {
-                let _ = tx.send(probe(path));
+                let _ = tx.send(match written {
+                    Some(written) => probe_written(path, &written),
+                    None => probe(path),
+                });
             });
         cx.spawn(async move |cx| {
             let result = match worker {

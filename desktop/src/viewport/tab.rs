@@ -329,7 +329,7 @@ pub enum TabEvent {
         view: Box<ViewState>,
     },
     /// The PDF that Extract to New PDF wrote here opens in a new tab beside this one.
-    PagesExtracted(PathBuf),
+    PagesExtracted(crate::output::pdf_copy::Written),
     /// A recent file opens in a new tab and this one stays.
     OpenInNewTab(PathBuf),
     /// What became of files dropped on the page list, when not all of them went in.

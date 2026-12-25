@@ -10,7 +10,7 @@ use crate::{
     history::pages::PageMap,
     jobs::Stop,
     layout::PageBox,
-    output::pdf_copy::PdfCopy,
+    output::pdf_copy::{PdfCopy, Written},
     pilot_edit::{PageOp, PageProgress, Paged, PagesDone, StepDone, StepTicket},
     scan::review::Carried,
     workspace::close::{Job, JobKind},
@@ -18,7 +18,7 @@ use crate::{
 use futures::future::{Either, select};
 use gpui::{Context, Task};
 use serde_json::json;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 /// How many page maps the document keeps for views that read its bytes later.
 const KEPT_MOVES: usize = 32;
@@ -285,7 +285,7 @@ impl SharedDocument {
         copy: PdfCopy,
         source: crate::output::Source,
         cx: &mut Context<Self>,
-    ) -> Result<Task<Result<PathBuf, Error>>, Error> {
+    ) -> Result<Task<Result<Written, Error>>, Error> {
         self.current(generation)?;
         if let Some(key) = self.pages_blocked() {
             return Err(Error::new("busy", key));
