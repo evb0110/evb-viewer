@@ -4,14 +4,14 @@
 //! profile aside is the one commit point: before it Next still owns its work and the import
 //! starts over, after it the staged copies only have to be put in place. This app never
 //! deletes the renamed profile: a backup can bring that folder and this record back without the
-//! store that took the work in.
+//! store that took the work in. Only its page previews go, which can show protected PDFs.
 use super::{Chosen, inspection, left_out, space};
 use crate::{
     assistant::secrets,
     jobs::scratch,
     ocr::registry,
     output::{Recovered, recover},
-    stable_import,
+    preview_cache, stable_import,
     store::{
         drill, fsio, kept_notices, lease,
         manifest::{self, DOCUMENTS_DIR},
@@ -52,9 +52,10 @@ const EXPORTS: &str = "export-recovery";
 const RESERVE: u64 = 64 << 20;
 const JOURNAL: &str = ".evb-atomic-replace.json";
 const DISPLACED: &str = ".evb-replaced";
+const PREVIEWS: &str = "preview-cache";
 /// What Next keeps for itself: locks, marks of one run and caches. Whatever is at the top of its
 /// profile and neither here nor carried over may be the user's, so it is left and named.
-pub(super) const OWN: [&str; 16] = [
+pub(super) const OWN: [&str; 17] = [
     LOCK,
     "native-instance",
     HANDOVER_FILE,
@@ -62,12 +63,13 @@ pub(super) const OWN: [&str; 16] = [
     stable_import::MARKER_FILE,
     evb_updater::health::LEGACY_MARKER_FILE,
     evb_updater::health::CANDIDATE_RECORD_FILE,
+    evb_updater::health::FEED_SILENCE_FILE,
     ".last-panic",
     ".graphics-start",
     // How many files a Combine from the file manager missed.
     "native-combine-missed",
     "native-combine-missed.lock",
-    "preview-cache",
+    PREVIEWS,
     crate::crash_report::DIR,
     // EVB Viewer has its own address and token, and writes its own extension for Pi.
     "agent-mcp/bearer-token",
@@ -1176,6 +1178,28 @@ fn place(staged: &Path, root: &Path, placed: &mut Vec<(PathBuf, PathBuf)>) -> io
     Ok(())
 }
 
+/// After the start, because it can take long: removes the page previews from the profiles that were
+/// set aside, also by an earlier version. Older versions of Next stored those of protected PDFs.
+pub(crate) fn remove_previews(profile: &Path) {
+    let removed = next_profile().and_then(|next| remove_previews_beside(&next, profile));
+    if let Err(error) = removed {
+        log::warn!("page previews of EVB Viewer Next stay until the next start: {error}");
+    }
+}
+
+pub(super) fn remove_previews_beside(next: &Path, profile: &Path) -> io::Result<()> {
+    let mut removed = Ok(());
+    for receipt in receipts(profile)? {
+        let folder = aside(next, &receipt.id);
+        let previews = folder.join(PREVIEWS);
+        // What a link leads to is not ours.
+        if is_folder(&folder)? && is_folder(&previews)? {
+            removed = removed.and(preview_cache::remove_all(&previews));
+        }
+    }
+    removed
+}
+
 /// After the start, because it can take long: moves the OCR models that are missing here.
 pub(crate) fn take_models(profile: &Path) {
     let moved = next_profile().and_then(|next| take_models_from(&next, profile));
@@ -1447,6 +1471,10 @@ fn spellings(from: &Path, to: &Path, names: &mut Names) -> io::Result<()> {
         (lease::lookup_key(&real_from), lease::lookup_key(&real_to)),
         (
             kept_notices::normalize_key(from),
+            kept_notices::normalize_key(to),
+        ),
+        (
+            kept_notices::earlier_key(from),
             kept_notices::normalize_key(to),
         ),
     ] {

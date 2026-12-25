@@ -178,11 +178,8 @@ pub(crate) fn decode_general(value: &Value) -> Option<Options> {
     if schema != SCHEMA && schema != PRE_INK_SCHEMA {
         return None;
     }
-    let settings = value.get("settings")?.as_object()?;
-    Some(preferences(
-        &Value::Object(settings.clone()),
-        schema == PRE_INK_SCHEMA,
-    ))
+    // Anything but an object holds no choice, and each choice has its default.
+    Some(preferences(&value["settings"], schema == PRE_INK_SCHEMA))
 }
 
 /// Decodes a schema 1 or 2 preferences file, keeping what it does not know as it is.
@@ -190,8 +187,10 @@ fn decode(bytes: &[u8]) -> Option<Saved> {
     let preferences = decode_general(&serde_json::from_slice(bytes).ok()?)?;
     let mut other_blocks: Unknown = serde_json::from_slice(bytes).ok()?;
     other_blocks.remove("schemaVersion");
-    let settings = other_blocks.remove("settings")?;
-    let mut other_settings: Unknown = serde_json::from_str(settings.get()).ok()?;
+    let mut other_settings = other_blocks
+        .remove("settings")
+        .and_then(|settings| serde_json::from_str::<Unknown>(settings.get()).ok())
+        .unwrap_or_default();
     let known = preferences_value(&preferences);
     other_settings
         .retain(|key, _| known.get(key).is_none() && !REPLACED_SETTINGS.contains(&key.as_str()));
@@ -446,6 +445,13 @@ fn within(value: f64, low: f64, high: f64) -> bool {
     (low..=high).contains(&value)
 }
 
+/// Puts what rounding left just off the page on its edge.
+fn clip(value: &mut f64) {
+    if within(*value, -BOUNDS_EPSILON, 1.0 + BOUNDS_EPSILON) {
+        *value = value.clamp(0.0, 1.0);
+    }
+}
+
 fn rect_is_valid(rect: &Rect) -> bool {
     within(rect.x_normalized, 0.0, 1.0)
         && within(rect.y_normalized, 0.0, 1.0)
@@ -465,7 +471,25 @@ fn zone_is_valid(zone: &ZonePolygon) -> bool {
 
 /// One stored page's choices, or `None` when the engine would refuse them.
 fn stored_page(value: &Value) -> Option<PageOverride> {
-    let page: PageOverride = serde_json::from_value(value.clone()).ok()?;
+    let mut page: PageOverride = serde_json::from_value(value.clone()).ok()?;
+    for half in Half::ALL {
+        if let Some(mut rect) = page.manual_content_boxes.get(half).copied() {
+            clip(&mut rect.x_normalized);
+            clip(&mut rect.y_normalized);
+            clip(&mut rect.width_normalized);
+            clip(&mut rect.height_normalized);
+            page.manual_content_boxes.set(half, Some(rect));
+        }
+    }
+    let zones = &mut page.manual_zones;
+    let pictures = zones.picture.iter_mut().map(|zone| &mut zone.polygon);
+    for point in pictures
+        .chain(&mut zones.fill)
+        .flat_map(|zone| &mut zone.points)
+    {
+        clip(&mut point.x_normalized);
+        clip(&mut point.y_normalized);
+    }
     page_is_valid(&page).then_some(page)
 }
 
@@ -872,6 +896,27 @@ pub fn write_document(
     }
     save(profile, &saved)?;
     Ok(Ok((file, sha256)))
+}
+
+/// Stores the choices of the file with the SHA-256 that `from` finds for the one that a Save put in its
+/// place, `to`, after `follow` took them through the page changes that were saved. `None`: there are none.
+pub fn carry_document(
+    profile: &Path,
+    from: impl FnOnce() -> Option<String>,
+    follow: impl FnOnce(&mut Options),
+    to: DocumentWrite,
+    now_ms: f64,
+) -> std::io::Result<Option<Result<(FileId, String), NotStored>>> {
+    let saved = load(profile, now_ms)?;
+    // Only then is a large file worth hashing.
+    if !saved.has_documents() {
+        return Ok(None);
+    }
+    let Some(mut options) = from().and_then(|sha256| saved.document_options(&sha256)) else {
+        return Ok(None);
+    };
+    follow(&mut options);
+    write_document(profile, &DocumentWrite { options, ..to }, now_ms).map(Some)
 }
 
 pub fn now_ms() -> f64 {
@@ -1469,5 +1514,65 @@ mod tests {
         assert!(saved.document_options(&format!("{:064x}", 10)).is_none());
         assert!(saved.document_options(&format!("{:064x}", 11)).is_some());
         assert!(saved.other_blocks[DOCUMENTS].get().contains("odd"));
+    }
+
+    /// The file 0.1.637 wrote, and the same one with a `settings` it takes for the defaults.
+    #[test]
+    fn unusable_settings_of_stable_do_not_cost_the_choices_for_each_document() {
+        let written =
+            include_str!("../../tests/fixtures/stable-0.1.637/scan-cleanup-settings.json.fixture");
+        let dir = scratch("odd-settings");
+        let now = 1_798_300_000_000.0;
+        let load_with = |settings: Option<Value>| {
+            let mut data: Value = serde_json::from_str(written).unwrap();
+            match settings {
+                Some(settings) => data["settings"] = settings,
+                None => drop(data.as_object_mut().unwrap().remove("settings")),
+            }
+            std::fs::write(path(&dir), data.to_string()).unwrap();
+            load(&dir, now).unwrap()
+        };
+        let stored: Value = serde_json::from_str(written).unwrap();
+        let saved = load_with(Some(stored["settings"].clone()));
+        assert_eq!(saved.preferences.binarization, Binarization::Wolf);
+        for odd in [
+            None,
+            Some(Value::Null),
+            Some(json!("text")),
+            Some(json!([])),
+        ] {
+            let saved = load_with(odd.clone());
+            assert_eq!(saved.preferences, Options::default(), "{odd:?}");
+            let options = saved.document_options(BOOK);
+            assert!(options.is_some(), "{odd:?}");
+            let options = options.unwrap();
+            assert_eq!(options.layout_mode, LayoutMode::ForceSingle);
+            assert!(options.page(3).excluded);
+            // The next save writes both.
+            save(&dir, &saved).unwrap();
+            assert!(load(&dir, now).unwrap().document_options(BOOK).is_some());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `SCAN_CLEANUP_NORMALIZED_BOUNDS_EPSILON`: what rounding puts just off the page is clipped to it.
+    #[test]
+    fn a_box_and_a_zone_a_rounding_error_off_the_page_are_clipped() {
+        let page = json!({"rotationDegrees": 0, "layoutOverride": "auto", "excluded": false,
+            "manualSplit": null,
+            "manualContentBoxes": {"full": {"xNormalized": -1e-10, "yNormalized": 0.5,
+                "widthNormalized": 1.0000000001, "heightNormalized": 0.5, "rotationDegrees": 0}},
+            "manualZones": {"picture": [], "fill": [{"rotationDegrees": 0, "points": [
+                {"xNormalized": 0.0, "yNormalized": -1e-10},
+                {"xNormalized": 1.0000000001, "yNormalized": 0.0},
+                {"xNormalized": 1.0, "yNormalized": 1.0}]}]}});
+        let entry = json!({"lastUsedAtMs": 5, "overrides": {"1": page}});
+        let options = saved_with(entry).document_options(BOOK);
+        assert!(options.is_some());
+        let page = options.unwrap().page(1);
+        let full = page.manual_content_boxes.get(Half::Full).unwrap();
+        assert_eq!((full.x_normalized, full.width_normalized), (0.0, 1.0));
+        let points = &page.manual_zones.fill[0].points;
+        assert_eq!((points[0].y_normalized, points[1].x_normalized), (0.0, 1.0));
     }
 }

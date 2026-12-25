@@ -1,7 +1,7 @@
 //! The installed document store is separate from the roaming settings
 //! profile. Follow packages/node-runtime/appTempNamespace.ts exactly. The
 //! profile comes from a live Instance, never a command-line argument.
-mod inspection;
+pub(super) mod inspection;
 pub(crate) mod left_out;
 pub(super) mod lock;
 pub(crate) mod next;
@@ -347,20 +347,21 @@ fn prepare_in(
     let path = profile
         .join("native-migration")
         .join(format!("{}.json", build.version()));
-    fsio::assert_no_symlink(&path)?;
     let label = namespace.file_name().and_then(|n| n.to_str()).unwrap();
     let channel = match build.channel() {
         Channel::Nightly => "nightly",
         Channel::Stable => "stable",
     };
-    // It never lets a start skip the inspection. One that is damaged, foreign
+    // It never lets a start skip the inspection. One that is damaged, foreign, unreadable
     // or not even a file is set aside below and written again.
     let (existing, unusable) = match fs::symlink_metadata(&path) {
-        Ok(meta) => {
-            let bytes = (meta.is_file() && meta.len() <= 64 * 1024)
-                .then(|| fs::read(&path))
-                .transpose()?;
-            let receipt = bytes
+        Err(error) if fsio::is_missing(&error) => (None, false),
+        found => {
+            let is_ours = found.is_ok_and(|meta| meta.is_file() && meta.len() <= 64 * 1024)
+                && fsio::assert_no_symlink(&path).is_ok();
+            let receipt = is_ours
+                .then(|| fs::read(&path).ok())
+                .flatten()
                 .and_then(|bytes| serde_json::from_slice::<Receipt>(&bytes).ok())
                 .filter(|previous| {
                     previous.schema == 1
@@ -374,8 +375,6 @@ fn prepare_in(
             let unusable = receipt.is_none();
             (receipt, unusable)
         }
-        Err(error) if fsio::is_missing(&error) => (None, false),
-        Err(error) => return Err(error),
     };
     let returned = left_out::take_back(&root);
     let mut checked = inspection::inspect(&root);
@@ -406,19 +405,26 @@ fn prepare_in(
         checkpoints_checked: checked.checkpoints,
         restored_documents: None,
     });
-    if unusable {
-        crate::shell::settings::quarantine_corrupt_file(&path)?;
-    }
-    if !recorded {
-        fsio::write_atomic(&path, &serde_json::to_vec(&receipt)?)?;
-    }
+    let write = || -> io::Result<()> {
+        // A link that leads to the folder belongs to somebody else, and so does what is behind it.
+        fsio::assert_no_symlink(path.parent().expect("the receipt has a folder"))?;
+        if unusable {
+            crate::shell::settings::quarantine_corrupt_file(&path)?;
+        }
+        if !recorded {
+            fsio::write_atomic(&path, &serde_json::to_vec(&receipt)?)?;
+        }
+        Ok(())
+    };
+    // The work of the user does not depend on it, so the start goes on without one.
+    let written = write().inspect_err(|error| {
+        stderr_line!("evb-viewer-next: the record of this activation is not written: {error}");
+    });
     drill::point("profile-intent")?;
     chosen.own()?;
     fsio::ensure_dir(&root).map_err(in_store)?;
     drill::point("profile-prepared")?;
-    let activation = receipt
-        .restored_documents
-        .is_none()
+    let activation = (written.is_ok() && receipt.restored_documents.is_none())
         .then_some(Activation { path, receipt });
     // The intent is on disk and everything was inspected, so records may move now.
     let refused = left_out::keep(&root, checked, chosen.aside.as_deref());

@@ -43,6 +43,15 @@ fn save_codes_preserve_the_publication_failure() {
         None,
     );
     assert_eq!(store_error(uncertain).code, "publication");
+    let lost = store_error(StoreError::Uncertain("lost track".into()));
+    assert_eq!(
+        lost.user_reason,
+        Some(crate::engine::UserReason::ChangeUncertain)
+    );
+    assert_eq!(
+        store_error(StoreError::Refused("kept".into())).user_reason,
+        None
+    );
 }
 
 #[test]
@@ -346,6 +355,39 @@ fn an_overlapping_highlight_of_the_same_colour_merges_as_one_command() {
         .markup("Underline", 0, page(), &wider, "#ffd400", 1.)
         .unwrap();
     assert_eq!(edits.live().count(), 3);
+}
+
+#[test]
+fn a_highlight_over_commented_ones_keeps_every_comment() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let line = |from: f64, to: f64| [[from, 100., to, 100., from, 90., to, 90.]];
+    let mut commented = |from, to, text: &str| {
+        let id = edits
+            .markup("Highlight", 0, page(), &line(from, to), "#ffd400", 0.35)
+            .unwrap();
+        let patch = json!({ "contents": text }).as_object().unwrap().clone();
+        edits.update(&id, patch).unwrap();
+        id
+    };
+    let ids = [
+        commented(30., 60., "First"),
+        commented(80., 110., "Second"),
+        commented(130., 160., "First"),
+    ];
+    edits
+        .markup("Highlight", 0, page(), &line(50., 140.), "#ffd400", 0.35)
+        .unwrap();
+    let live: Vec<_> = edits.live().collect();
+    assert_eq!(live.len(), 1);
+    let contents = live[0].fields["contents"].as_str().unwrap();
+    let mut comments: Vec<_> = contents.split("\n\n").collect();
+    // Highlights of the same millisecond have no fixed order.
+    comments.sort_unstable();
+    assert_eq!(comments, ["First", "Second"]);
+    // One Undo returns each highlight with its own comment.
+    assert!(edits.undo());
+    let back = ids.map(|id| edits.get(&id).unwrap().fields["contents"].clone());
+    assert_eq!(back, ["First", "Second", "First"]);
 }
 
 #[test]
@@ -1746,7 +1788,7 @@ fn the_private_copy_tells_a_touched_file_from_a_changed_one() {
             if same && copy != Copy::Absent {
                 // The store's own check of the next Save agrees.
                 let baseline = directory.snapshot().baseline.clone().unwrap();
-                assert!(holds(&source, &baseline), "{case}");
+                assert!(store::witness::holds_version(&source, &baseline), "{case}");
             }
             drop(slot);
             assert_eq!(
@@ -4140,4 +4182,48 @@ fn a_save_is_refused_while_an_earlier_step_waits_in_the_drive_of_its_file() {
     drills::next_start(&source);
     drop(edits);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
+    let find = |entries: serde_json::Value, pdf_ref: Option<&str>| {
+        let removal = Removal {
+            identity: Identity {
+                name: "shared".into(),
+                page_index: 2,
+            },
+            pdf_ref: pdf_ref.map(str::to_owned),
+        };
+        let chunk = serde_json::json!({ "entries": entries }).to_string();
+        match_removals([Ok(chunk)].into_iter(), &[removal])
+            .map(|targets| {
+                targets
+                    .iter()
+                    .map(|target| target.object_number)
+                    .collect::<Vec<_>>()
+            })
+            .map_err(|error| error.message)
+    };
+    let entry = |name: &str, page: u32, object: u32| {
+        serde_json::json!({
+            "name": name, "pageIndex": page, "objectNumber": object, "generationNumber": 0,
+        })
+    };
+    let twins = serde_json::json!([
+        entry("shared", 2, 7),
+        entry("shared", 2, 8),
+        entry("other", 2, 9),
+    ]);
+    assert_eq!(find(twins.clone(), Some("7 0 R")), Ok(vec![7]));
+    assert_eq!(find(twins.clone(), Some("8 0 R")), Ok(vec![8]));
+    // Nothing says which of the two is meant.
+    for unknown in [None, Some("9 0 R"), Some("10 0 R")] {
+        assert_eq!(
+            find(twins.clone(), unknown),
+            Err("Ambiguous saved annotation".to_owned())
+        );
+    }
+    // A name on another page is no twin, and a name found once needs no object.
+    let single = serde_json::json!([entry("shared", 1, 7), entry("shared", 2, 8)]);
+    assert_eq!(find(single, Some("7 0 R")), Ok(vec![8]));
 }

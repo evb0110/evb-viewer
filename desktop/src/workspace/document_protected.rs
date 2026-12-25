@@ -7,7 +7,7 @@ use crate::{
     application::grant::{Grant, one_file},
     pilot_edit::PilotEdit,
     shell::settings::Settings,
-    store::{publication::name_with_suffix, witness},
+    store::{publication::name_with_suffix, reach, signed, witness},
 };
 use gpui::{App, AppContext, Entity};
 use std::path::{Path, PathBuf};
@@ -42,6 +42,36 @@ pub fn find_prepared(grant: &Grant, cx: &App) -> Option<Entity<SharedDocument>> 
     session::documents(cx).find(|document| document.read(cx).holds_file(grant))
 }
 
+/// The first free "name (copy).pdf" beside `source`, then "(copy 2)" and on. `None`: the name has no room.
+pub fn copy_name(source: &Path) -> Option<String> {
+    let name = source.file_name()?.to_string_lossy();
+    (1u32..).find_map(|copy| {
+        let suffix = if copy == 1 {
+            " (copy)".to_string()
+        } else {
+            format!(" (copy {copy})")
+        };
+        match name_with_suffix(&name, &suffix) {
+            Ok(name) => std::fs::symlink_metadata(source.with_file_name(&name))
+                .is_err()
+                .then_some(Some(name)),
+            Err(_) => Some(None),
+        }
+    })?
+}
+
+/// Whether the file a reader approved as `fact` may be the one opened as `own`, whatever its path is now: one
+/// device and file id, or one length where a move gave new ids or a volume another time, or nothing to tell by.
+/// Its bytes would tell for certain, but this only decides whether to ask, never whether to write, and another
+/// file of that length costs one question.
+fn may_be_one_file(own: Option<&str>, fact: &str) -> bool {
+    let Some(own) = own else {
+        return true;
+    };
+    witness::file_id(own).is_some_and(|own| witness::file_id(fact) == Some(own))
+        || witness::same_length(Some(own), Some(fact))
+}
+
 impl SharedDocument {
     /// Whether the file of `grant` is this document's and still the version it was opened from or
     /// saved as: another program can have replaced it. Only exactly the same version is shared: at worst
@@ -64,30 +94,126 @@ impl SharedDocument {
         })
     }
 
-    /// Whether a Save must ask before it writes the file without its protection.
-    pub fn asks_before_save(&self, cx: &App) -> bool {
+    /// Whether the file picked at `path`, `fact` as the reader approved it, is this document's own: under
+    /// any spelling of its name, or moved since it was opened. The Save writes over exactly that `fact`.
+    /// Only asked of a protected PDF. When its drive does not answer, the file may be its own.
+    pub fn is_own_file(&self, path: &Path, fact: Option<&str>) -> bool {
+        // Without a fact nothing is there to lose.
         self.protected
-            && !self.unprotected_ok
-            && !cx.global::<Settings>().suppresses_unencrypted_notice()
+            && fact.is_some_and(|fact| {
+                may_be_one_file(self.version.as_deref(), fact)
+                    || self.published_path().is_some_and(|own| {
+                        let (path, own) = (path.to_owned(), own.to_owned());
+                        reach::within(&own.clone(), reach::BRIEF, move || {
+                            signed::is_same(&path, &signed::capture(&own))
+                        })
+                        .unwrap_or(true)
+                    })
+            })
     }
 
-    /// The name Save As proposes: the document's own, or another one for a repaired copy that may lack
-    /// pages, whose damaged original stays.
+    /// The name Save As proposes: the document's own, except where that would invite writing over a file
+    /// that should stay. A repaired copy that may lack pages leaves its damaged original, and a protected
+    /// PDF is saved without its protection.
     pub fn save_as_name(&self) -> Option<String> {
         let name = self
             .destination()
             .file_name()?
             .to_string_lossy()
             .into_owned();
-        Some(if self.pages_missing {
-            name_with_suffix(&name, "-repaired").unwrap_or(name)
+        let other = if self.pages_missing {
+            name_with_suffix(&name, "-repaired").ok()
+        } else if self.protected {
+            self.published_path().and_then(|path| {
+                let own = path.to_owned();
+                reach::within(path, reach::BRIEF, move || copy_name(&own))
+                    .unwrap_or_else(|| name_with_suffix(&name, " (copy)").ok())
+            })
         } else {
-            name
-        })
+            None
+        };
+        Some(other.unwrap_or(name))
+    }
+
+    /// Whether a Save must ask before it writes the file without its protection. `copy`: it writes
+    /// another file and leaves the protected one alone.
+    pub fn asks_before_save(&self, copy: bool, cx: &App) -> bool {
+        self.protected
+            && !self.unprotected_ok
+            && !(copy && self.unprotected_copy_ok)
+            && !cx.global::<Settings>().suppresses_unencrypted_notice()
     }
 
     /// The reader accepted that this session's saves remove the protection.
     pub fn allow_unprotected_save(&mut self) {
         self.unprotected_ok = true;
+    }
+
+    /// The reader accepted an unprotected copy. Writing over the protected file still asks.
+    pub fn allow_unprotected_copy(&mut self) {
+        self.unprotected_copy_ok = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SharedDocument, copy_name, may_be_one_file};
+    use gpui::AppContext;
+
+    /// A Save As proposes another name where the document's own would invite writing over a file that
+    /// should stay.
+    #[gpui::test]
+    fn save_as_proposes_a_name_that_spares_the_original(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Report.pdf");
+        std::fs::write(&source, b"original").unwrap();
+        cx.update(crate::workspace::session::tests::test_session);
+        let document = cx.new(|cx| SharedDocument::new(source, String::new(), None, cx));
+        document.update(cx, |document, _| {
+            for (protected, pages_missing, name) in [
+                (false, false, "Report.pdf"),
+                (true, false, "Report (copy).pdf"),
+                (false, true, "Report-repaired.pdf"),
+                (true, true, "Report-repaired.pdf"),
+            ] {
+                document.protected = protected;
+                document.pages_missing = pages_missing;
+                assert_eq!(document.save_as_name().as_deref(), Some(name));
+            }
+        });
+    }
+
+    #[test]
+    fn one_file_is_known_after_a_write_and_after_a_move() {
+        let opened = Some("file-v2:3:1:2:3");
+        for (now, one) in [
+            ("file-v2:9:8:2:3 changed-v1:7", true),
+            ("file-v2:3:1:5:6 content-v2:3:abc", true),
+            ("file-v2:3:4:5:6", true),
+            ("file-v2:9:4:2:6", false),
+            ("file-v2:9:1:5:3", false),
+            ("content-v2:3:abc", false),
+        ] {
+            assert_eq!(may_be_one_file(opened, now), one, "{now}");
+        }
+        assert!(!may_be_one_file(Some("file-v2:3:1:2:0"), "file-v2:4:1:2:0"));
+        // Nothing tells that it is another file.
+        assert!(may_be_one_file(None, "file-v2:3:1:2:3"));
+    }
+
+    #[test]
+    fn a_copy_is_proposed_under_a_free_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Report.final.pdf");
+        std::fs::write(&source, b"protected").unwrap();
+        assert_eq!(
+            copy_name(&source).as_deref(),
+            Some("Report.final (copy).pdf")
+        );
+        std::fs::write(dir.path().join("Report.final (copy).pdf"), b"taken").unwrap();
+        assert_eq!(
+            copy_name(&source).as_deref(),
+            Some("Report.final (copy 2).pdf")
+        );
     }
 }

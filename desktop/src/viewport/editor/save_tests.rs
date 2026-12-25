@@ -1,4 +1,4 @@
-use super::{Action, Command, FailedSave, NoteDraft, PilotEdit, Tool};
+use super::{Action, Command, FailedSave, NoteDraft, PilotEdit, Tool, Viewer};
 use crate::pilot_edit::Saved;
 use crate::shell::commands::Origin;
 use crate::viewport::tab::tests::{PAGE, editable_tab, linked};
@@ -85,6 +85,48 @@ fn undo_waits_in_every_view_while_a_save_runs(cx: &mut gpui::TestAppContext) {
             assert!(edits.step(Direction::Undo, false).unwrap());
             assert_eq!(edits.live().count(), 0);
         });
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Whoever writes with a pen does not wait for a Save: a stroke begun meanwhile stays, unsaved.
+#[gpui::test]
+fn a_stroke_drawn_while_a_save_runs_is_kept_for_the_next_save(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("stroke-during-save", cx);
+    let bounds = crate::viewport::tab::tests::page_bounds(&view, cx).unwrap();
+    let at = |x: f32, y: f32| bounds.origin + gpui::point(gpui::px(x), gpui::px(y));
+    let draw = |y: f32, viewer: &mut crate::viewport::Viewer, cx: &mut gpui::Context<_>| {
+        assert!(viewer.stroke_from(at(40., y)), "the pen draws");
+        viewer.stroke_to(at(70., y + 20.));
+        viewer.stroke_end(cx);
+    };
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.set_fake_publish_for_test();
+            viewer.commit_edits(edits, cx);
+            viewer.arm(Tool::Draw, cx);
+            draw(50., viewer, cx);
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            assert!(viewer.editor.busy(), "the Save runs");
+            draw(120., viewer, cx);
+            assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 2);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            assert!(!viewer.editor.busy());
+            assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 2);
+            assert!(viewer.unsaved(cx), "the first Save did not take it");
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 2);
+        assert!(!viewer.unsaved(cx), "the second Save did");
     });
     fs::remove_dir_all(dir).unwrap();
 }
@@ -246,6 +288,7 @@ fn save_as_answer_survives_the_same_document_reopening(cx: &mut gpui::TestAppCon
 fn save_causes_have_messages_in_every_language(cx: &mut gpui::TestAppContext) {
     use crate::shell::catalog::{LANGUAGES, Strings};
     let (dir, view, cx) = editable_tab("save-languages", cx);
+    cx.update(|_, cx| view.update(cx, leave_open_edit));
     for (code, suffix) in [
         ("conflict", "originalChanged"),
         ("file-busy", "fileBusy"),
@@ -309,6 +352,89 @@ fn save_and_non_annotation_feedback_do_not_open_edit_strip_or_stick_saved_notice
                     .iter()
                     .any(|t| t.id.as_ref() == "viewer-editor-tab-1"),
                 "page-op error must surface via ToastHost"
+            );
+        });
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// An edit that no file holds yet.
+fn leave_open_edit(viewer: &mut Viewer, cx: &mut gpui::Context<Viewer>) {
+    let (doc, mut edits) = viewer.edit_snapshot().unwrap();
+    let quads = [[20., 180., 100., 180., 20., 166., 100., 166.]];
+    edits.highlight(0, doc.pages[0], &quads).unwrap();
+    viewer.commit_edits(edits, cx);
+}
+
+/// Save As and Repair also run without any edit: their failure must not speak of open changes, and with
+/// one it must still say that the work is safe.
+#[gpui::test]
+fn a_failed_save_speaks_of_open_edits_only_where_there_are_some(cx: &mut gpui::TestAppContext) {
+    use crate::engine::{Error, UserReason};
+    let (dir, view, cx) = editable_tab("save-failure-open-edits", cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            for open in [false, true] {
+                if open {
+                    leave_open_edit(viewer, cx);
+                }
+                for code in [
+                    "publication",
+                    "uncertain",
+                    "signed-original",
+                    "incomplete-original",
+                    "reserved-target",
+                    "native-failure",
+                    "too-large",
+                    "conflict",
+                    "working-copy-missing",
+                    "unheard-of",
+                ] {
+                    let error = match code {
+                        "uncertain" => Error::new("publication", "")
+                            .with_reason(UserReason::PublicationUncertain),
+                        code => Error::new(code, ""),
+                    };
+                    viewer.save_refused_intent(error, FailedSave::Repair, cx);
+                    let toast = viewer
+                        .collect_toasts("t", &cx.entity(), cx)
+                        .into_iter()
+                        .find(|t| t.id.as_ref() == "viewer-editor-t")
+                        .unwrap();
+                    let told = ["Your edits", "Your changes", "these changes"]
+                        .iter()
+                        .any(|words| toast.title.contains(words));
+                    assert_eq!(told, open, "{code}: {}", toast.title);
+                }
+            }
+        });
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn an_unexplained_save_failure_says_the_changes_are_safe_and_offers_save_as(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("save-other-failure", cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            leave_open_edit(viewer, cx);
+            viewer.save_refused(crate::engine::Error::new("unheard-of", "SENTINEL"), cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            assert_eq!(
+                toast.title.as_ref(),
+                "Could not save. Try Save As in another folder. Your edits are still open."
+            );
+            assert!(
+                toast
+                    .actions
+                    .iter()
+                    .any(|a| a.id.as_ref() == "save-refusal-as")
             );
         });
     });
@@ -2833,6 +2959,7 @@ fn raw_engine_save_failure_uses_localized_title_and_retains_details(cx: &mut gpu
             cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
             let detail = "ENGINE_SENTINEL_UNTRANSLATED";
             let key = "errors.save.nativeFailure";
+            leave_open_edit(viewer, cx);
             viewer.save_refused(crate::engine::Error::new("native-failure", detail), cx);
             let toast = viewer
                 .collect_toasts("t", &cx.entity(), cx)

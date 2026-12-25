@@ -799,7 +799,7 @@ impl Preferences {
     fn migrate(data: &mut Value) {
         // The v1 to v2 migration in contracts/settings.ts supplies these
         // two defaults. Leave a mixed client its other preferences intact.
-        if data["version"].as_u64().unwrap_or(1) == 1 {
+        if data["version"].as_f64() != Some(VERSION as f64) {
             if data["performanceMode"].is_null() {
                 data["performanceMode"] = "auto".into();
             }
@@ -986,11 +986,13 @@ fn unreadable() -> Value {
 
 impl Settings {
     /// Non-mutating schema predicate shared with the one-time Stable importer: accepts a JSON
-    /// object whose optional `version` is a non-negative integer no newer than `VERSION`.
+    /// object unless its `version` is a number above `VERSION`. As in `migrateSettings`, any other
+    /// value there counts as the first version.
     pub(crate) fn is_supported_schema(data: &Value) -> bool {
         data.is_object()
-            && data.get("version").is_none_or(Value::is_u64)
-            && data["version"].as_u64().is_none_or(|v| v <= VERSION)
+            && data["version"]
+                .as_f64()
+                .is_none_or(|version| version <= VERSION as f64)
     }
 
     pub fn load(profile: Option<&Path>) -> Self {
@@ -1020,7 +1022,7 @@ impl Settings {
                 );
             }
         };
-        let parsed = serde_json::from_slice::<Value>(&bytes)
+        let parsed = crate::bounded_json::from_slice::<Value>(&bytes)
             .ok()
             .filter(Self::is_supported_schema);
         if let Some(data) = parsed {
@@ -1238,9 +1240,13 @@ impl Settings {
     }
 
     pub fn skipped(&self, tag: &ReleaseTag) -> bool {
+        self.skipped_version() == Some(tag.version())
+    }
+
+    pub fn skipped_version(&self) -> Option<&str> {
         self.data["skippedUpdateVersion"]
             .as_str()
-            .is_some_and(|value| evb_updater::health::normalize_version(value) == tag.version())
+            .map(evb_updater::health::normalize_version)
     }
 
     pub fn cohort(&self) -> Option<&str> {
@@ -1754,6 +1760,44 @@ mod tests {
             "tabMemoryPolicy":"conservative","updateChannel":"nightly",
             "defaultZoomPreset":"100","authorName":"س"})
         );
+    }
+
+    /// `updateSettings` of 0.1.637 cuts the author at 256 UTF-16 units, here within an emoji, and wrote this file.
+    #[test]
+    fn an_author_cut_within_an_emoji_does_not_cost_the_stable_settings() {
+        let dir = crate::store::testing::scratch("settings-half-emoji");
+        let written = include_str!("../../tests/fixtures/stable-0.1.637/settings.json.fixture");
+        assert!(written.contains(r#"R\ud83d""#));
+        fs::write(dir.join("settings.json"), written).unwrap();
+        let settings = Settings::load(Some(&dir));
+        assert!(settings.startup_notice.is_none());
+        assert!(settings.active.dark);
+        assert_eq!(settings.active.value(0), "Deutsch");
+        assert_eq!(settings.active.error_reports, Consent::Denied);
+        assert!(!settings.active.usage_count);
+        assert_eq!(
+            settings.active.author_name,
+            format!("{}\u{fffd}", "R".repeat(255))
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `migrateSettings`: only a number above the known version is a newer file. The rest counts as the first.
+    #[test]
+    fn an_odd_version_does_not_cost_the_settings() {
+        let dir = crate::store::testing::scratch("settings-odd-version");
+        let file = dir.join("settings.json");
+        for version in ["null", r#""2""#, "0", "-3", "1.5", "2.0", "[]"] {
+            let text = format!(r#"{{"version":{version},"theme":"dark","locale":"de"}}"#);
+            fs::write(&file, &text).unwrap();
+            let settings = Settings::load(Some(&dir));
+            assert!(settings.startup_notice.is_none(), "{version}");
+            assert!(settings.active.dark, "{version}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        }
+        fs::write(&file, r#"{"version":2.5,"theme":"dark"}"#).unwrap();
+        assert!(!Settings::load(Some(&dir)).active.dark);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

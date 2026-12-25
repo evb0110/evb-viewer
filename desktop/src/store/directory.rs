@@ -16,7 +16,7 @@
 //! A crash at any point leaves state `open` recovers: it cuts unfinished appends, removes files the manifest
 //! does not name, and settles a publish whose outcome is unknown.
 
-use super::installed::next;
+use super::installed::{inspection, next};
 use super::kept_notices::{KeptCause, KeptOriginal};
 use super::lease::{self, Leases, ReadLease};
 use super::manifest::{
@@ -26,6 +26,7 @@ use super::manifest::{
 use super::signed::{self, Protected};
 use super::{Store, StoreError, drill, fsio, publication, reach, witness};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
@@ -220,6 +221,12 @@ pub enum Init<'a> {
     },
 }
 
+/// A commit whose end the disk did not show: it holds `next`, or the manifest from before.
+struct Lost {
+    reason: String,
+    next: Manifest,
+}
+
 struct Created {
     length: u64,
     witness: Option<String>,
@@ -231,14 +238,20 @@ pub struct DocumentDirectory {
     dir: PathBuf,
     manifest: Manifest,
     damaged: bool,
-    /// Why every call is refused until the directory is opened again; see `commit`.
-    refusal: Option<String>,
+    /// The commit nobody can tell the end of; see `commit_with`. Every call is refused until the directory
+    /// is opened again.
+    lost: Option<Lost>,
     byte_revision: u64,
     retained: BTreeSet<u64>,
     leases: Leases,
     protected: Option<Protected>,
     /// Pairs of `(destination, kept_path)` produced when settling interrupted publishes (ED-24).
     kept_originals: Vec<KeptOriginal>,
+    /// The drafts file this process wrote or read last, by name, and the hash of its bytes.
+    drafts_seen: Option<(String, [u8; 32])>,
+    /// The `witness::approval` of every revision file as this process wrote or found it, by name. Only in
+    /// memory: the next process finds the files anew.
+    files_seen: BTreeMap<String, String>,
 }
 
 fn extension_of(name: &str) -> String {
@@ -270,11 +283,13 @@ impl DocumentDirectory {
             dir,
             manifest,
             damaged: false,
-            refusal: None,
+            lost: None,
             byte_revision: 0,
             retained: BTreeSet::new(),
             leases: Leases::default(),
             kept_originals: Vec::new(),
+            drafts_seen: None,
+            files_seen: BTreeMap::new(),
         }
     }
 
@@ -511,6 +526,7 @@ impl DocumentDirectory {
                 fsio::sync_file(&file)?;
             }
         }
+        self.see_new_files();
         // 2. Delete what the manifest does not name, including drafts and temporary files of unfinished commits.
         // The copy of a takeover that was under way stays: it can be the only one.
         let mut keep = self.manifest.named_files();
@@ -522,10 +538,10 @@ impl DocumentDirectory {
         }
         self.leases.retire(keep, Vec::new());
         if let Some(drafts) = &self.manifest.drafts {
-            crate::bounded_json::from_slice::<serde::de::IgnoredAny>(&fs::read(
-                self.dir.join(drafts),
-            )?)
-            .map_err(unreadable_drafts)?;
+            let bytes = fs::read(self.dir.join(drafts))?;
+            crate::bounded_json::from_slice::<serde::de::IgnoredAny>(&bytes)
+                .map_err(unreadable_drafts)?;
+            self.drafts_seen = Some((drafts.clone(), Sha256::digest(&bytes).into()));
         }
         // 3. Settle a publish that was under way.
         self.resolve_pending()
@@ -551,6 +567,103 @@ impl DocumentDirectory {
         crate::bounded_json::from_slice(&fs::read(self.dir.join(name))?)
             .map(Some)
             .map_err(unreadable_drafts)
+    }
+
+    /// Whether the next start finds the unsaved work of this directory: the manifest, the working bytes
+    /// and the drafts, all read back from the disk. Another program can restore or remove any of them.
+    pub fn holds_unsaved_work(&self) -> bool {
+        let manifest = &self.manifest;
+        let recorded = fs::read(self.dir.join(MANIFEST_NAME))
+            .ok()
+            .and_then(|bytes| manifest::decode_bytes(&bytes).ok());
+        self.admit().is_ok()
+            && manifest.is_dirty()
+            && !manifest.is_unedited_prepared_open()
+            && recorded.is_some_and(|recorded| {
+                manifest::encode_bytes(&recorded) == manifest::encode_bytes(manifest)
+            })
+            && match (&manifest.current, &manifest.destination) {
+                (Some(current), _) => self.holds_revision(current).unwrap_or(false),
+                // The drafts belong to one version of the person's own file, as the next start judges it.
+                (None, Some(destination)) => {
+                    let file = PathBuf::from(destination);
+                    let answers = move || fs::symlink_metadata(file).is_ok();
+                    reach::within(Path::new(destination), reach::BRIEF, answers) == Some(true)
+                        && fsio::retry_windows(|| self.judge_destination())
+                            .is_ok_and(|found| matches!(found, publication::Destination::Same(_)))
+                        && fsio::retry_windows(|| File::open(destination)).is_ok()
+                }
+                (None, None) => false,
+            }
+            && manifest.drafts.as_ref().is_none_or(|name| {
+                self.drafts_seen.as_ref().is_some_and(|(seen, hash)| {
+                    seen == name
+                        && fs::read(self.dir.join(name))
+                            .is_ok_and(|bytes| Sha256::digest(&bytes).as_slice() == hash)
+                })
+            })
+    }
+
+    /// Whether the file of `revision` opens and still has the bytes this process knows. A file that nothing
+    /// changed is not read. One that was touched proves itself by its content, where the store noted that.
+    /// The next start opens the name, so another file may not have taken it meanwhile.
+    fn holds_revision(&self, revision: &Revision) -> io::Result<bool> {
+        let path = self.dir.join(&revision.file);
+        let file = fsio::retry_windows(|| File::open(&path))?;
+        if file.metadata()?.len() < revision.length {
+            return Ok(false);
+        }
+        let found = witness::approval_of_file(&file)?;
+        if self
+            .files_seen
+            .get(&revision.file)
+            .is_some_and(|seen| witness::proves_unchanged(seen, &found))
+            && witness::approval(&path)?.as_ref() == Some(&found)
+        {
+            return Ok(true);
+        }
+        let noted = revision.witness.as_deref();
+        let Some(content) = noted
+            .and_then(witness::content_fact)
+            .or_else(|| revision.taken_content())
+            .or_else(|| {
+                self.known_content()
+                    .filter(|_| witness::same(noted, self.manifest.baseline.as_deref()))
+            })
+        else {
+            return Ok(false);
+        };
+        let read = witness::read_unchanged(&path, |file, _| {
+            witness::content_of_file(file, revision.length)
+        })?;
+        Ok(read.is_some_and(|read| read == content))
+    }
+
+    /// Notes the revision files the manifest names now and did not name before. One it named before keeps
+    /// its note: an undo back to a file that another program changed must not approve the change.
+    fn see_new_files(&mut self) {
+        let files: BTreeSet<String> = self
+            .manifest
+            .history
+            .iter()
+            .filter_map(HistoryRevision::as_file)
+            .chain(&self.manifest.current)
+            .map(|revision| revision.file.clone())
+            .collect();
+        self.files_seen.retain(|name, _| files.contains(name));
+        for name in files {
+            if !self.files_seen.contains_key(&name) {
+                self.see_file(name);
+            }
+        }
+    }
+
+    /// Notes a revision file this process just wrote. Without a note only its content can prove it.
+    fn see_file(&mut self, name: String) {
+        match witness::approval(&self.dir.join(&name)) {
+            Ok(Some(approval)) => self.files_seen.insert(name, approval),
+            _ => self.files_seen.remove(&name),
+        };
     }
 
     pub fn state(&self) -> State {
@@ -581,8 +694,8 @@ impl DocumentDirectory {
                 self.id
             )));
         }
-        match &self.refusal {
-            Some(reason) => Err(StoreError::Refused(reason.clone())),
+        match &self.lost {
+            Some(lost) => Err(StoreError::Uncertain(lost.reason.clone())),
             None => Ok(()),
         }
     }
@@ -681,6 +794,8 @@ impl DocumentDirectory {
                 file.write_all(bytes)?;
                 drill::point("s2-appended")?;
                 fsio::sync_file(&file)?;
+                drop(file);
+                self.see_file(extended.file.clone());
                 Revision {
                     text_identity: Some(text_identity),
                     ocr_applied: extended.ocr_applied,
@@ -691,6 +806,7 @@ impl DocumentDirectory {
                 let path = self.dir.join(&extended.file);
                 let file = open_rw(&path)?;
                 fsio::sync_file(&file)?;
+                self.see_file(extended.file.clone());
                 Revision {
                     text_identity: Some(text_identity),
                     ocr_applied: ocr_applied || extended.ocr_applied,
@@ -956,6 +1072,7 @@ impl DocumentDirectory {
         let path = self.dir.join(&current.file);
         if file_len(&path)? > current.length {
             open_rw(&path)?.set_len(current.length)?;
+            self.see_file(current.file.clone());
         }
         Ok(Some(current))
     }
@@ -1216,11 +1333,49 @@ impl DocumentDirectory {
         self.commit(next)
     }
 
+    /// Whether a commit ended and nobody can tell how; see `commit_with`.
+    pub fn uncertain(&self) -> bool {
+        self.lost.is_some()
+    }
+
+    /// Whether the directory can go now that its last view closed: the reader `discarded` its unsaved work, or
+    /// it holds nothing unsettled. After a lost commit the disk decides, read again: while it shows neither
+    /// version the directory stays, and so does one that got the change. The next start then offers it. The
+    /// question about unsaved work did not speak of that change, so its answer discards only a commit that
+    /// left the bytes alone.
+    pub fn may_go(&mut self, discarded: bool) -> bool {
+        let mut discarded = discarded;
+        let mut holds = &self.manifest;
+        if let Some(lost) = &self.lost {
+            let shown = fs::read(self.dir.join(MANIFEST_NAME))
+                .ok()
+                .and_then(|bytes| manifest::decode_bytes(&bytes).ok());
+            if shown.as_ref() == Some(&lost.next) {
+                discarded &= lost.next.current == self.manifest.current;
+                holds = &lost.next;
+            } else if shown.as_ref() != Some(&self.manifest) {
+                return false;
+            }
+        }
+        // An open's own decrypted or repaired copy the reader did not edit keeps nothing (M18).
+        let goes = discarded || !holds.needs_publication() || holds.is_unedited_prepared_open();
+        if goes {
+            self.manifest = holds.clone();
+            self.lost = None;
+        }
+        goes
+    }
+
     /// Removes the directory and its signed-original record: the reader discarded its unsaved work, or
     /// its last view closed with nothing unsaved (`clearAllWorkingCopies` for one document).
     /// A publish that cannot be settled keeps the directory, the only record of where its files are.
+    /// It notes there that the work was given up, so no later start offers it (`Manifest::is_discarded`).
     /// Answers the versions settling kept beside their files.
-    pub fn remove(self) -> Result<Vec<KeptOriginal>, StoreError> {
+    pub fn remove(mut self) -> Result<Vec<KeptOriginal>, StoreError> {
+        self.resolve_pending()?;
+        if !self.manifest.is_settled() && !self.manifest.is_discarded() {
+            self.commit(self.manifest.discarding())?;
+        }
         self.remove_recorded(|root, id| next::let_go(root, DOCUMENTS_DIR, id))
     }
 
@@ -1228,9 +1383,7 @@ impl DocumentDirectory {
     /// directory stays, and no start offers its work again.
     pub fn discard(mut self) -> Result<Self, StoreError> {
         self.admit()?;
-        let mut next = self.manifest.clone();
-        next.mark_discarded();
-        self.commit(next)?;
+        self.commit(self.manifest.discarding())?;
         Ok(self)
     }
 
@@ -1244,7 +1397,7 @@ impl DocumentDirectory {
         record: impl FnOnce(&Path, &str),
     ) -> Result<Vec<KeptOriginal>, StoreError> {
         self.resolve_pending()?;
-        if self.manifest.pending_publish.is_some() || self.manifest.unsettled.is_some() {
+        if !self.manifest.is_settled() {
             return Err(StoreError::Io(io::Error::other(
                 "an interrupted save is not settled yet",
             )));
@@ -1256,7 +1409,8 @@ impl DocumentDirectory {
     }
 
     /// `clean_up` for a directory no view holds, without settling or checking it first.
-    /// A refused directory stays, however little its manifest says it holds.
+    /// A refused directory stays, however little its manifest says it holds, and so does one with work
+    /// whose manifest is not there.
     pub fn remove_leftover(store: &Store, id: &str) -> Result<(), StoreError> {
         if store.leaves_alone(id) {
             return Ok(());
@@ -1267,6 +1421,9 @@ impl DocumentDirectory {
             return Ok(());
         }
         // Without a manifest nothing says that its work is in its file.
+        if inspection::is_unproved(&dir) {
+            return Ok(());
+        }
         if dir.join(MANIFEST_NAME).is_file() {
             next::clean_up(store.root(), id);
         }
@@ -1923,7 +2080,8 @@ impl DocumentDirectory {
             ..self.manifest.clone()
         };
         let result = self.commit(next);
-        if self.manifest.current.is_none() {
+        // After a lost commit the manifest on the disk may name the file.
+        if self.manifest.current.is_none() && self.lost.is_none() {
             self.discard_copy(&current.file);
         }
         result?;
@@ -2296,16 +2454,22 @@ impl DocumentDirectory {
                         self.discard_copy(file);
                     }
                 } else {
-                    self.refusal = Some(format!(
+                    let reason = format!(
                         "document {} lost track of its manifest; open it again: {error}",
                         self.id
-                    ));
+                    );
+                    self.lost = Some(Lost {
+                        reason: reason.clone(),
+                        next,
+                    });
+                    return Err(StoreError::Uncertain(reason));
                 }
                 return Err(error.into());
             }
             failure = Some(error);
         }
         self.manifest = next;
+        self.see_new_files();
         if !initial {
             self.record_revision_change(&before);
         }
@@ -2353,7 +2517,7 @@ impl DocumentDirectory {
     }
 
     /// Writes the drafts a change leaves as a new file, for the change's manifest to name.
-    fn write_drafts(&self, after: DraftsAfter) -> Result<Option<String>, StoreError> {
+    fn write_drafts(&mut self, after: DraftsAfter) -> Result<Option<String>, StoreError> {
         match after {
             DraftsAfter::Keep => Ok(self.manifest.drafts.clone()),
             DraftsAfter::Clear | DraftsAfter::Replace(Value::Null) => Ok(None),
@@ -2368,6 +2532,7 @@ impl DocumentDirectory {
                     }
                     log::warn!("Unsaved edits were written with a sync error: {error}");
                 }
+                self.drafts_seen = Some((name.clone(), Sha256::digest(&bytes).into()));
                 Ok(Some(name))
             }
         }

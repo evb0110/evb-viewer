@@ -419,7 +419,7 @@ impl Takeover<'_> {
         let root = self.roots[0].clone();
         let journal = root.join(JOURNAL);
         let mut entries: Vec<Value> = match fs::read(&journal) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Ok(bytes) => crate::bounded_json::from_slice(&bytes)?,
             Err(error) if fsio::is_missing(&error) => return Ok(()),
             Err(error) => return Err(error),
         };

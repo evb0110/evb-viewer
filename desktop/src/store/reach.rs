@@ -37,6 +37,8 @@ const LATER: Duration = Duration::from_secs(2);
 /// Between two pieces that show whether a drive still delivers.
 const PULSE: Duration = Duration::from_millis(200);
 const PIECE: u64 = 4096;
+/// How long one question to the drive of an open document may hold up what the reader does (`within`).
+pub(crate) const BRIEF: Duration = Duration::from_secs(2);
 
 /// What did not answer in this process, with the work that still waits for it. It is not waited for again
 /// until `ask_again`, also when it answers late: the start has gone on without it.
