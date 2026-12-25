@@ -115,7 +115,7 @@ pub fn fill(template: &str, values: &[(&str, String)]) -> String {
         })
 }
 
-fn megabytes(bytes: u64, strings: &Strings) -> String {
+pub fn megabytes(bytes: u64, strings: &Strings) -> String {
     strings.format_fixed(bytes as f64 / 1_000_000.0, 1)
 }
 

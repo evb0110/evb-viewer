@@ -8,8 +8,8 @@ use crate::{
     scan::{
         job::{self, Basis},
         output, preferences,
-        review::{Ended, LoadState, PendingOutput, QueuedRun, RunEnd},
-        settings::Options,
+        review::{Ended, LoadState, OcrOffer, PendingOutput, QueuedRun, RunEnd},
+        settings::{Options, PageLayout},
     },
 };
 use futures::{StreamExt, channel::oneshot};
@@ -42,6 +42,15 @@ fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
         {
             "scanCleanup.runDisabled.allBlank"
         }
+        "encrypted" => "scanCleanup.errors.encrypted",
+        "needs-password" => "scanCleanup.errors.needsPassword",
+        "too-large" => "scanCleanup.errors.tooLarge",
+        "corrupt-xref" => "scanCleanup.errors.corruptXref",
+        "damaged-image" => "scanCleanup.errors.damagedImage",
+        "unsupported-filter" => "scanCleanup.errors.unsupportedFilter",
+        "no-pages" => "errors.file.noPages",
+        "invalid-request" => "scanCleanup.errors.invalidRequest",
+        "timeout" => "scanCleanup.errors.timeout",
         _ => "scanCleanup.errors.nativeFailure",
     }
 }
@@ -155,6 +164,7 @@ impl SharedDocument {
             .scan
             .begin_admitted_run(serial, run_pages, options.clone());
         let stop = running.stop.clone();
+        let generation = basis.generation;
         let owner = self.key;
         session::log(
             json!({"event": "scan-run-started", "pages": total, "partial": partial}),
@@ -220,9 +230,14 @@ impl SharedDocument {
                             cx.notify();
                         }
                     }
-                    Ran::Done(result) => {
-                        document.end_scan_run(serial, *result, partial, source.clone(), cx)
-                    }
+                    Ran::Done(result) => document.end_scan_run(
+                        serial,
+                        generation,
+                        *result,
+                        partial,
+                        source.clone(),
+                        cx,
+                    ),
                 });
                 if ended {
                     return;
@@ -233,9 +248,10 @@ impl SharedDocument {
         cx.notify();
     }
 
-    fn end_scan_run(
+    pub(crate) fn end_scan_run(
         &mut self,
         serial: u64,
+        generation: u64,
         result: Result<(PilotEdit, job::Summary, std::path::PathBuf), RunEnd>,
         partial: bool,
         source: gpui::WeakEntity<crate::viewport::Viewer>,
@@ -269,6 +285,20 @@ impl SharedDocument {
             RunEnd::Opened(summary) => Some(summary.clone()),
             _ => None,
         };
+        // Pages changed since the run read them no longer tell what it cleaned.
+        let run = self.scan.run.as_ref();
+        let cleaned = run
+            .filter(|_| generation == self.generation)
+            .map(|run| run.pages.clone())
+            .unwrap_or_default();
+        let kept_half = run.is_some_and(|run| {
+            run.pages.iter().any(|&page| {
+                matches!(
+                    run.options.page(page).layout_override,
+                    PageLayout::KeepLeft | PageLayout::KeepRight
+                )
+            })
+        });
         if !self.scan.end_run(serial, end) {
             if let Some((made, _)) = made {
                 let _ = made.retire(true);
@@ -282,9 +312,26 @@ impl SharedDocument {
         session::log(line, cx);
         if let Some((made, name)) = made {
             let document = super::recovered(name, made, Default::default(), cx);
+            let from_text = source
+                .upgrade()
+                .is_some_and(|viewer| viewer.read(cx).shows_text_on(&cleaned));
+            // The text of a source page that was cut may all be on one of its parts.
+            let offers_ocr = !from_text
+                || kept_half
+                || summary.as_ref().is_none_or(|summary| {
+                    summary.spreads_split > 0
+                        || summary.offcuts_discarded > 0
+                        || summary
+                            .source_text_omission
+                            .as_ref()
+                            .is_some_and(|omission| omission.count > 0)
+                });
             document.update(cx, |document, _| {
                 document.scan.made = summary;
                 document.scan.made_partial = partial;
+                document.scan.ocr_offer = offers_ocr.then(|| {
+                    OcrOffer::new(document.edits.as_ref().map_or(1, PilotEdit::file_revision))
+                });
             });
             self.scan.output = Some(PendingOutput { source, document });
         }
@@ -761,6 +808,29 @@ mod tests {
             failure(&no_output, &Options::default()),
             "scanCleanup.errors.nativeFailure"
         );
+    }
+
+    #[test]
+    fn scan_failure_names_its_cause_in_every_language() {
+        let options = Options::default();
+        for code in [
+            "encrypted",
+            "needs-password",
+            "too-large",
+            "corrupt-xref",
+            "damaged-image",
+            "unsupported-filter",
+            "no-pages",
+            "invalid-request",
+            "timeout",
+        ] {
+            let key = failure(&crate::engine::Error::new(code, "detail"), &options);
+            assert_ne!(key, "scanCleanup.errors.nativeFailure", "{code}");
+            for language in 0..crate::shell::catalog::LANGUAGES.len() {
+                let strings = crate::shell::catalog::Strings::new(language);
+                assert_ne!(strings.text(key), key, "{code}");
+            }
+        }
     }
 
     fn install_test_session(profile: std::path::PathBuf, cx: &mut App) {
@@ -1625,6 +1695,7 @@ mod tests {
                 doc.stop_scan_run(cx);
                 doc.end_scan_run(
                     serial,
+                    doc.generation,
                     Ok((made, job::Summary::default(), target_name)),
                     false,
                     gpui::WeakEntity::new_invalid(),
