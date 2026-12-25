@@ -2019,7 +2019,7 @@ fn real_engine_proves_links_past_256_and_portioned_multipage_copy() {
         last_text: None,
     };
     let grant = crate::application::grant::Grant::acquire(book_pdf).unwrap();
-    let outcome = copy::copy_pdf_file(grant, book_rev, &req, false).unwrap();
+    let outcome = copy::copy_file(copy::TextSource::pdf(grant, book_rev), &req, false).unwrap();
     assert_eq!(outcome.copied_pages, 2_000);
     assert_eq!(outcome.failed_pages, 0);
     assert!(!outcome.truncated);
@@ -2047,7 +2047,8 @@ fn portioned_copy_refuses_a_replaced_pdf_even_with_cached_text() {
         first_text: Some("Old text".to_owned()),
         last_text: None,
     };
-    let error = copy::copy_pdf_file(grant, revision, &request, false).unwrap_err();
+    let error =
+        copy::copy_file(copy::TextSource::pdf(grant, revision), &request, false).unwrap_err();
     assert_eq!(
         error,
         "The document was replaced or modified. Reopen it before continuing."

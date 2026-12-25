@@ -80,7 +80,7 @@ fn copy_uses_only_the_current_terminal_reply() {
             first_text: None,
             last_text: None,
         };
-        let result = copy_pdf_file(grant, "revision".into(), &request, false);
+        let result = copy_file(TextSource::pdf(grant, "revision".into()), &request, false);
         let requests = match case.as_str() {
             "open" => {
                 assert!(result.unwrap_err().contains("refused open"));

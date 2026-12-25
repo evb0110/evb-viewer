@@ -612,7 +612,7 @@ impl Viewer {
 
     pub(super) fn copy_selection(&mut self, form: CopyForm, cx: &mut Context<Self>) {
         use crate::selection::{
-            copy::{collapse_paragraphs as collapse, copy_pdf_file},
+            copy::{TextSource, collapse_paragraphs as collapse, copy_file},
             layer::CopyPlan,
         };
         let collapse_paragraphs = form != CopyForm::Lines;
@@ -664,13 +664,14 @@ impl Viewer {
                 cx.notify();
             }
             CopyPlan::Portioned(request) => {
-                let target = if matches!(document.source, Source::Pdf(_)) {
-                    self.shared()
-                        .map(|_| (document.grant.clone(), document.revision.to_string()))
-                } else {
-                    None
+                let (grant, revision) = (document.grant.clone(), document.revision.to_string());
+                let source = match &document.source {
+                    Source::Pdf(_) => self.shared().map(|_| TextSource::pdf(grant, revision)),
+                    Source::Djvu(view) => {
+                        Some(TextSource::djvu(grant, revision, view.components.clone()))
+                    }
                 };
-                let Some((grant, revision)) = target else {
+                let Some(source) = source else {
                     self.controls.copy_notice =
                         Some((NoticeText::Key("errors.copy.notLoaded"), None));
                     cx.notify();
@@ -681,9 +682,7 @@ impl Viewer {
                 self.controls.copy_task = Some(cx.spawn(async move |this, cx| {
                     let result = cx
                         .background_executor()
-                        .spawn(async move {
-                            copy_pdf_file(grant, revision, &request, collapse_paragraphs)
-                        })
+                        .spawn(async move { copy_file(source, &request, collapse_paragraphs) })
                         .await;
                     let _ = this.update(cx, |viewer, cx| {
                         viewer.controls.copy_task = None;
@@ -2261,7 +2260,17 @@ impl Viewer {
             None => self.page_targets(),
         };
         let focus = self.focus_state(window, cx);
-        let entries = self.page_menu_entries(targets, focus, cx);
+        let mut entries = self.page_menu_entries(targets, focus, cx);
+        if page.is_some() && !focus.pdf && !entries.is_empty() {
+            // A DjVu page has no menu of its own when no text is selected.
+            let copy = ui::MenuItem::new(
+                Choice::Canvas(CanvasChoice::CopySelection),
+                text(cx, "contextMenu.copyTextToClipboard"),
+            )
+            .shortcut(Action::Copy.hint())
+            .disabled(true);
+            entries.splice(0..0, [copy.into(), ui::MenuEntry::Separator]);
+        }
         let label = text(cx, "contextMenu.pageMenu");
         self.open_menu(
             label,
@@ -2464,12 +2473,7 @@ impl Viewer {
                     && !self.select_all_annotations(cx)
                     && let Some(document) = &mut self.document
                 {
-                    let selected = if matches!(document.source, Source::Pdf(_)) {
-                        document.text.select_all_document(document.pages.len())
-                    } else {
-                        document.text.select_all()
-                    };
-                    if selected {
+                    if document.text.select_all_document(document.pages.len()) {
                         self.input("select-all", json!({}));
                     }
                 }

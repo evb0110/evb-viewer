@@ -774,7 +774,7 @@ impl Action {
             DeleteAnnotation => (focus.pdf, annotating && focus.annotation),
             Copy | CopyAsParagraphs => (open, !composing && focus.has_selection),
             CopyPath => (open && focus.has_path, !focus.moving),
-            SelectAll => (focus.pdf, !composing),
+            SelectAll => (open, !composing),
             Find => (open, !composing),
             Reader(Undo) => (focus.pdf, annotating && focus.undo),
             Reader(Redo) => (focus.pdf, annotating && focus.redo),
