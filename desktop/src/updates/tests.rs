@@ -4,7 +4,7 @@ use super::*;
 use base64::Engine as _;
 use evb_updater::fixture::FixtureConfig;
 use evb_updater::health::{CandidateHealth, LEGACY_MARKER_FILE};
-use evb_updater::successor::{self, Native, Place};
+use evb_updater::successor::{Native, Open, Place};
 use evb_updater::windows::{
     HANDOFF_FILE, Handoff, HandoffChannel, LAUNCHER_EXECUTABLE, LOCK_FILE, RESULT_FILE,
 };
@@ -1600,7 +1600,7 @@ impl Place for Computer {
         _: Option<&str>,
         _: &PublisherPolicy,
         proceed: &dyn Fn() -> bool,
-    ) -> Result<successor::Open, String> {
+    ) -> Result<Open, String> {
         assert_eq!(fs::read(stage.artifact_path()).unwrap(), BYTES);
         if let Some(meanwhile) = self.preparing.lock().unwrap().take() {
             meanwhile();
