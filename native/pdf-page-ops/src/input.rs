@@ -206,6 +206,13 @@ pub(crate) fn is_unit_number(value: f64) -> bool {
     value.is_finite() && (0.0..=1.0).contains(&value)
 }
 
+/// The app stops a drag at the page edge only to within rounding.
+const PAGE_EDGE_SLACK: f64 = 1e-6;
+
+fn is_on_page(value: f64) -> bool {
+    (-PAGE_EDGE_SLACK..=1.0 + PAGE_EDGE_SLACK).contains(&value)
+}
+
 fn validate_shape_point(point: &ShapePoint, coordinate: fn(f64) -> bool) -> Result<()> {
     if !coordinate(point.x) || !coordinate(point.y) {
         return Err("Invalid shape point".into());
@@ -241,7 +248,7 @@ pub(crate) fn validate_shape_geometry(shape: &ShapeAnnotation) -> Result<()> {
     {
         f64::is_finite
     } else {
-        is_unit_number
+        is_on_page
     };
     if !coordinate(shape.x)
         || !coordinate(shape.y)
@@ -295,8 +302,8 @@ pub(crate) fn validate_shape_geometry(shape: &ShapeAnnotation) -> Result<()> {
         "rectangle" | "circle" => {
             if shape.width <= 0.0
                 || shape.height <= 0.0
-                || shape.x + shape.width > 1.0
-                || shape.y + shape.height > 1.0
+                || !is_on_page(shape.x + shape.width)
+                || !is_on_page(shape.y + shape.height)
             {
                 return Err("Invalid rectangular shape geometry".into());
             }
