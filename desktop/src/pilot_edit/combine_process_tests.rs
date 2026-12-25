@@ -799,6 +799,10 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
     run("djvm", &args);
     fs::create_dir_all(docs.join("indirect")).unwrap();
     run("djvmcvt", &["-i", "bundled.djvu", "indirect", "index.djvu"]);
+    // The two books hold them now, and 80 large pages fill a small disk.
+    for page in &pages {
+        fs::remove_file(docs.join(page)).unwrap();
+    }
     let book = docs.join("book.pdf");
     pdf(&book, "Book", 2, "", &[]);
 

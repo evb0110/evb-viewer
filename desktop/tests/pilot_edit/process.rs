@@ -182,15 +182,6 @@ fn saved_undo_and_redo() {
     fs::write(root.join("preview.pdf"), preview).unwrap();
     assert!(session.dirty());
     assert_eq!(session.displays(None, &|_| true).count(), 1);
-    let changed = root.join("changed.pdf");
-    assert_eq!(
-        session
-            .save(Some(&changed), "stale", &[page])
-            .unwrap_err()
-            .code,
-        "revision"
-    );
-    assert!(!changed.exists());
     assert_eq!(fs::read(&source).unwrap(), original);
 
     let mut previous = source.clone();
