@@ -28,6 +28,7 @@ fn replace(destination: &Path, expected: &Expected) -> bool {
         Journal {
             reserve: &mut |_| Ok(()),
             stage: &mut |_| Ok(()),
+            kept: &mut |_| {},
         },
     );
     let Ok(publication::Outcome::Published {

@@ -1335,6 +1335,11 @@ impl DocumentDirectory {
                         progress.borrow_mut().staged = true;
                         Ok(())
                     },
+                    kept: &mut |kept| {
+                        this.borrow_mut()
+                            .kept_originals
+                            .push((destination.clone(), kept));
+                    },
                 },
             )
         };
@@ -1609,6 +1614,7 @@ impl DocumentDirectory {
             .flatten();
         // The document went on from a Save reported as failed, by Undo or another change. The version it
         // replaced may be in no file but this store, which a Discard deletes: it stays beside the file.
+        // The version a failed Save As replaced is in no store at all, so `unsettled` ones always stay.
         let keep_replaced = discard || history_pending.is_some();
         let expected_source = (pending.is_some()
             && pending_witness
@@ -1635,7 +1641,7 @@ impl DocumentDirectory {
         };
         // `None`: the destination could not be read, so the record stays.
         let original = self.original();
-        let settle = |record: &PendingPublish, baseline: Option<&str>, with_expected: bool| {
+        let settle = |record: &PendingPublish, baseline: Option<&str>, unsettled: bool| {
             // The document knows the bytes of its own destination's present baseline only.
             let original = original.as_ref().filter(|_| {
                 self.is_destination(Path::new(&record.destination))
@@ -1646,16 +1652,17 @@ impl DocumentDirectory {
             });
             let mut expected = expected_content;
             let expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)> =
-                match (&expected_source, with_expected) {
-                    (Some((_, length)), true) => Some((*length, &mut expected)),
+                match (&expected_source, unsettled) {
+                    (Some((_, length)), false) => Some((*length, &mut expected)),
                     _ => None,
                 };
+            let keep_replaced = keep_replaced || unsettled;
             publication::settle(record, baseline, original, keep_replaced, expected).ok()
         };
         let mut kept_originals = Vec::new();
         let mut left = Vec::new();
         for record in &unsettled {
-            match settle(record, record.baseline.as_deref(), false) {
+            match settle(record, record.baseline.as_deref(), true) {
                 Some(settled) => {
                     for kept in settled.kept_originals {
                         kept_originals.push((PathBuf::from(&record.destination), kept));
@@ -1666,7 +1673,7 @@ impl DocumentDirectory {
         }
         let settled = pending
             .as_ref()
-            .map(|pending| settle(pending, manifest.baseline.as_deref(), true));
+            .map(|pending| settle(pending, manifest.baseline.as_deref(), false));
         if let (Some(pending), Some(Some(settled))) = (&pending, &settled) {
             for kept in &settled.kept_originals {
                 kept_originals.push((PathBuf::from(&pending.destination), kept.clone()));
@@ -1869,8 +1876,8 @@ impl DocumentDirectory {
     /// Replaces the manifest, the only commit point, then deletes the files the new manifest no longer names
     /// (S6). Failures after the replacement are left to recovery, so a committed change never reports failure.
     /// A replacement that fails may still have landed, so this continues from what the disk holds: the new
-    /// manifest, kept without deleting what the old one named; or the old one. A disk that shows neither
-    /// leaves the directory refusing everything until it is opened again.
+    /// manifest, kept without deleting what the old one named; or the old one, without the new one's files.
+    /// A disk that shows neither leaves the directory refusing everything until it is opened again.
     fn commit_with(&mut self, next: Manifest, initial: bool) -> Result<(), StoreError> {
         let before = self.manifest.clone();
         let text = manifest::encode_bytes(&next);
@@ -1879,9 +1886,16 @@ impl DocumentDirectory {
         if let Err(error) = drill::point("commit").and_then(|()| fsio::write_atomic(&path, &text)) {
             let on_disk = fs::read(&path).ok();
             if on_disk.as_deref() != Some(text.as_slice()) {
-                if !initial
-                    && on_disk.as_deref() != Some(manifest::encode_bytes(&before).as_slice())
-                {
+                if initial {
+                    return Err(error.into());
+                }
+                if on_disk.as_deref() == Some(manifest::encode_bytes(&before).as_slice()) {
+                    // What only the refused change names takes room on a disk that may be full, and its
+                    // revision's name, which the next try needs.
+                    for file in next.named_files().difference(&before.named_files()) {
+                        let _ = fsio::remove(&self.dir.join(file));
+                    }
+                } else {
                     self.refusal = Some(format!(
                         "document {} lost track of its manifest; open it again: {error}",
                         self.id

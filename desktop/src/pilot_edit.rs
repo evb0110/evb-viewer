@@ -307,6 +307,14 @@ impl Slot {
                     && store::witness::same(revision.witness(), Some(&baseline))
             });
         let held = holds(&path, &baseline);
+        // The same bytes copied to a new file, or a volume that renumbers: the store refuses to replace a
+        // file with another id, so the contents settle it now and the baseline follows.
+        let renumbered = held
+            && !store::witness::same(
+                store::witness::path_fact(&path)?.as_deref(),
+                Some(&baseline),
+            );
+        let by_content = by_content || renumbered;
         let found = if held && (!by_content || self.changed_since_crash) {
             Some(baseline)
         } else if self.changed_since_crash {
@@ -316,7 +324,7 @@ impl Slot {
                 Some(copy) => holds_copy(&path, &copy),
                 None => match self.opened_content(directory).filter(|_| as_opened) {
                     Some(opened) if by_content => holds_content(&path, &opened),
-                    _ if held => Some(baseline.clone()),
+                    _ if held && !(renumbered && as_opened) => Some(baseline.clone()),
                     _ => as_opened.then(|| self.unchanged(&path)).flatten(),
                 },
             };

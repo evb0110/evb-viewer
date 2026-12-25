@@ -475,6 +475,115 @@ fn a_staged_copy_that_cannot_be_removed_stays_recorded() {
     }
 }
 
+/// A Save As over another file replaced it and was then reported as failed. The document goes on with its own
+/// file: the version it replaced is in no store, so it stays beside the other file and the reader is told.
+#[test]
+fn a_later_save_keeps_what_a_failed_save_as_replaced() {
+    let fixture = Fixture::new("failed-save-as");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let other = fixture.file("Other.pdf", EXTERNAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let state = doc.state();
+    hooks::on("s4-replaced", || Err(io::Error::other(drill::Forced)));
+    let failed = doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        save_as: Some(&other),
+        save_as_expected: Expected::Version(witness::path_fact(&other).unwrap().unwrap()),
+        ..SaveOptions::default()
+    });
+    hooks::clear();
+    assert!(
+        matches!(failed, Err(StoreError::Publication(_))),
+        "{failed:?}"
+    );
+
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(
+        fixture.beside(),
+        ["Book.pdf", "Other (original).pdf", "Other.pdf"]
+    );
+    let kept = fixture.files.join("Other (original).pdf");
+    assert_eq!(fs::read(&kept).unwrap(), EXTERNAL);
+    let told = doc.take_kept_originals();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].0, PathBuf::from(resolved(&other)));
+    assert_eq!(told[0].1.file_name(), kept.file_name());
+}
+
+/// Two documents on one file. The Save of the first replaced the file and was reported as failed; the second
+/// one's Save finds another version there and is refused. It keeps the original and says where.
+#[test]
+fn a_refused_save_keeps_the_original_another_document_moved_aside() {
+    let fixture = Fixture::new("two-documents");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut first = fixture.open_from(&book);
+    let mut second = DocumentDirectory::create(
+        &fixture.store,
+        Name::File("Book.pdf"),
+        Some("other".into()),
+        Init::Destination(&book),
+    )
+    .unwrap();
+    append(&mut first, EDIT_A);
+    append(&mut second, EDIT_B);
+    hooks::on("s4-replaced", || Err(io::Error::other(drill::Forced)));
+    assert!(save_fails(&mut first));
+    hooks::clear();
+
+    let refused = save(&mut second);
+    assert!(
+        matches!(refused, SaveResult::Conflict { .. }),
+        "{refused:?}"
+    );
+    first.remove().unwrap();
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fixture.beside(), ["Book (original).pdf", "Book.pdf"]);
+    let kept = fixture.files.join("Book (original).pdf");
+    assert_eq!(fs::read(&kept).unwrap(), ORIGINAL);
+    let told = second.take_kept_originals();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].1.file_name(), kept.file_name());
+}
+
+/// A full disk refuses a change. Its file goes, which gives the room back, and the next try works.
+#[test]
+fn a_change_a_full_disk_refused_can_be_tried_again() {
+    let fixture = Fixture::new("refused-change");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let before = store_files(&fixture);
+    let expected = doc.state().current.map(|current| current.id);
+    let mut try_rewrite = || {
+        doc.mutate(
+            expected,
+            Mutation {
+                drafts: DraftsAfter::Replace(json!({"note": "not saved"})),
+                ..Mutation::new(Change::Rewrite {
+                    source: Source::Bytes(EXTERNAL),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                })
+            },
+        )
+    };
+    hooks::on("commit", || Err(io::Error::from_raw_os_error(28)));
+    let refused = try_rewrite();
+    hooks::clear();
+    assert!(refused.is_err());
+    assert_eq!(store_files(&fixture), before);
+    let committed = try_rewrite();
+    assert!(
+        matches!(committed, Ok(MutationResult::Committed(_))),
+        "{committed:?}"
+    );
+    assert_eq!(current_bytes(&doc), EXTERNAL);
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod attributes {
     use super::super::super::attributes::sys;

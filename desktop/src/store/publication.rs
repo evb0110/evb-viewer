@@ -136,6 +136,9 @@ pub struct Source<'a> {
 pub struct Journal<'a> {
     pub reserve: &'a mut dyn FnMut(&Path) -> Result<(), StoreError>,
     pub stage: &'a mut dyn FnMut(&str) -> Result<(), StoreError>,
+    /// Told of a file that an earlier Save had moved aside and this one keeps beside the destination,
+    /// whatever becomes of this Save.
+    pub kept: &'a mut dyn FnMut(PathBuf),
 }
 
 /// `fileWitness`.
@@ -254,6 +257,19 @@ fn settle_displaced(
         return Ok(None);
     }
     keep_original_beside(&displaced, destination).map(Some)
+}
+
+/// Ends what the Save of another document, or of the app on another computer, left moved aside here. Its
+/// reader may have been told that the Save failed, so only a copy of the destination's bytes is removed.
+fn settle_leftover(destination: &Path) -> io::Result<Option<PathBuf>> {
+    if witness::path_fact(&displaced_path(destination))?.is_none() {
+        return Ok(None);
+    }
+    let here = fs::metadata(destination)
+        .and_then(|found| witness::content_of_path(destination, found.len()))
+        .ok()
+        .map(Original::Content);
+    settle_displaced(destination, None, here.is_some(), here.as_ref(), None)
 }
 
 /// Whether the staging name holds nothing of anyone else's: missing, no witness staged yet, or the staged copy.
@@ -410,7 +426,9 @@ pub fn publish(
     let _lock = lease::lock_destination(destination);
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
-    settle_displaced(destination, expected.version(), true, original, None)?;
+    if let Some(kept) = settle_leftover(destination)? {
+        (journal.kept)(kept);
+    }
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
     if !expected.matches(existing.as_deref()) {

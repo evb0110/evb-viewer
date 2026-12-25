@@ -2548,6 +2548,39 @@ fn redo_knows_the_unfinished_save_on_a_volume_that_renumbers_files() {
     assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
 }
 
+/// A sync program copies the file to a new one with the same time. With the same bytes that is no change by
+/// another program, and Save works; other bytes under that size and time are one.
+#[test]
+fn a_save_knows_the_same_bytes_in_a_new_file() {
+    let changed = [ORIGINAL, b"% searchable\n"].concat();
+    for same in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let mut edits = with_file_entry(root.path());
+        let path = root.path().join("source.pdf");
+        let mut bytes = ORIGINAL.to_vec();
+        if !same {
+            *bytes.last_mut().unwrap() ^= 1;
+        }
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let copy = root.path().join("copy.pdf");
+        std::fs::write(&copy, &bytes).unwrap();
+        let file = File::options().write(true).open(&copy).unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
+        std::fs::rename(&copy, &path).unwrap();
+
+        let saved = edits.save(None, "", &[]);
+        if same {
+            assert_eq!(saved, Ok(super::Saved::Done));
+            assert_eq!(std::fs::read(&path).unwrap(), changed);
+        } else {
+            assert_eq!(saved.unwrap_err().code, "conflict");
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        assert!(!root.path().join("source (original).pdf").exists());
+    }
+}
+
 /// Without any Undo: more edits after a Save reported as failed, and a second failure. A Discard then
 /// leaves the original too, not only what the first Save wrote.
 #[test]
