@@ -692,6 +692,28 @@ mod tests {
     };
 
     #[test]
+    fn more_tiles_than_a_file_can_name_are_refused() {
+        let sizes = |reference_grid_width, reference_grid_height| SizeData {
+            reference_grid_width,
+            reference_grid_height,
+            image_area_x_offset: 0,
+            image_area_y_offset: 0,
+            tile_width: 1,
+            tile_height: 1,
+            tile_x_offset: 0,
+            tile_y_offset: 0,
+            component_sizes: vec![],
+            x_shrink_factor: 1,
+            y_shrink_factor: 1,
+            x_resolution_shrink_factor: 1,
+            y_resolution_shrink_factor: 1,
+        };
+        assert_eq!(sizes(65_535, 1).num_tiles().unwrap(), 65_535);
+        assert!(sizes(65_536, 1).num_tiles().is_err());
+        assert!(sizes(1000, 1000).num_tiles().is_err());
+    }
+
+    #[test]
     fn test_jpeg2000_standard_example_b4() {
         let component_size_info_0 = ComponentSizeInfo {
             precision: 8,
