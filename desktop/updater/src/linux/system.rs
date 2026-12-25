@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     Attempted, Fields, HANDOFF_LOCK_FILE, Installed, Packages, RESULT_FILE, Reply, Site, answer,
-    boot, partial, read_line, serve,
+    partial, read_line, serve,
 };
 use crate::{Blocked, Identity, Problem, Refusal, StageLock, Updater};
 
@@ -131,8 +131,10 @@ pub fn relaunch(
     });
     // apt outlives a helper that was killed, and the app on the disk is the old
     // one until it is done.
-    let done =
-        answers.is_some() && ended(deadline, || installing(Identity::THIS_BUILD.package_name()));
+    let done = answers.is_some()
+        && ended(deadline, || {
+            work(Identity::THIS_BUILD.package_name()) != Work::Ended
+        });
     result.extend(answers.unwrap_or_default());
     if let Err(error) = keep_result(staging, partial, &result) {
         eprintln!("evb-update-helper: {error}");
@@ -146,8 +148,7 @@ pub fn relaunch(
         return ExitCode::FAILURE;
     }
     let incomplete = incomplete.unwrap_or(INCOMPLETE);
-    let known = installed(Identity::THIS_BUILD.package_name())
-        .is_ok_and(|found| found.is_some_and(|it| !it.complete));
+    let known = complete(Identity::THIS_BUILD.package_name()) == Some(false);
     if known {
         // The app may be whole all the same, or start and then fail.
         tell(incomplete);
@@ -329,10 +330,7 @@ fn handoff_lock(staging: &Path) -> io::Result<StageLock> {
         .truncate(false)
         .write(true)
         .open(staging.join(HANDOFF_LOCK_FILE))?;
-    let mut held = file.try_clone()?;
-    let lock = StageLock::try_lock(file)?;
-    held.write_all(&boot())?;
-    Ok(lock)
+    Ok(StageLock::try_lock(file)?)
 }
 
 fn keep_result(staging: &Path, mut file: File, answers: &[u8]) -> io::Result<()> {
@@ -370,11 +368,11 @@ struct System {
 
 impl Packages for System {
     fn installed(&self) -> Result<Option<Installed>, String> {
-        installed(self.package)
+        installed(self.package, READING)
     }
 
     fn settle(&self) -> Result<(), String> {
-        if installing(self.package) {
+        if work(self.package) != Work::Ended {
             return Err(UNSETTLED.into());
         }
         if !interrupted(Path::new(DPKG_JOURNAL)) && self.installed()?.is_none_or(|it| it.complete) {
@@ -513,26 +511,42 @@ fn settled(dpkg: &mut Child, limit: Duration, unwanted: &dyn Fn() -> bool) -> Re
         .ok_or_else(|| UNSETTLED.to_owned())
 }
 
-fn systemd() -> bool {
-    Path::new("/run/systemd/system").is_dir()
+/// What is known of the work on our package.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    Running,
+    Ended,
+    /// There is a unit, but systemd does not say what it does.
+    Unknown,
 }
 
-/// Whether apt or dpkg still works for an update, with or without the helper
-/// that started it. Everybody may ask that. Without an answer it counts as
-/// working, because nothing may start into a package that is being replaced.
-/// Without systemd there is no such work ([`detached`]).
-pub fn installing(package: &str) -> bool {
-    systemd()
-        && active(
-            tool("systemctl").args(["is-active", &unit(package)]),
-            ANSWER,
-        )
+/// Whether apt or dpkg works for an update, with or without the helper that
+/// started it, and whoever asked for it. Everybody may ask that. The file for a
+/// unit of [`detached`] exists as long as systemd knows the unit, and is gone
+/// after a restart of the computer. Usually there is none, and that is all this
+/// looks at.
+pub fn work(package: &str) -> Work {
+    let unit = unit(package);
+    work_of(
+        &Path::new("/run/systemd/transient").join(&unit),
+        tool("systemctl").args(["is-active", &unit]),
+        ANSWER,
+    )
 }
 
-/// The exit status is the same for a unit that is just starting or stopping.
-fn active(systemctl: &mut Command, limit: Duration) -> bool {
-    !output_within(systemctl, limit, &|| false)
-        .is_ok_and(|output| matches!(output.stdout.trim_ascii(), b"inactive" | b"failed"))
+fn work_of(file: &Path, systemctl: &mut Command, limit: Duration) -> Work {
+    if !file.exists() {
+        return Work::Ended;
+    }
+    // The exit status is the same for a unit that is just starting or stopping.
+    match output_within(systemctl, limit, &|| false) {
+        Ok(output) => match output.stdout.trim_ascii() {
+            b"inactive" | b"failed" => Work::Ended,
+            b"active" | b"activating" | b"deactivating" | b"reloading" => Work::Running,
+            _ => Work::Unknown,
+        },
+        Err(_) => Work::Unknown,
+    }
 }
 
 fn unit(package: &str) -> String {
@@ -560,10 +574,16 @@ fn detached(package: &str, program: &str) -> Command {
     command
 }
 
-fn installed(package: &str) -> Result<Option<Installed>, String> {
+/// Whether dpkg has finished with our package. `None` when it does not say so
+/// at once.
+pub fn complete(package: &str) -> Option<bool> {
+    Some(installed(package, ANSWER).ok()??.complete)
+}
+
+fn installed(package: &str, limit: Duration) -> Result<Option<Installed>, String> {
     let output = output_within(
         tool("dpkg-query").args(["-W", "-f=${db:Status-Status}\\t${Version}", package]),
-        READING,
+        limit,
         &|| false,
     )
     .map_err(|error| format!("dpkg-query: {error}"))?;
@@ -683,20 +703,32 @@ mod tests {
 
     #[test]
     fn only_a_clear_no_ends_the_wait_for_the_package() {
-        let says = |script: &str| active(tool("sh").args(["-c", script]), Duration::from_secs(60));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x-update.service");
+        let says = |script: &str, limit| work_of(&file, tool("sh").args(["-c", script]), limit);
+        let long = Duration::from_secs(60);
+        // Without a unit nobody is asked, or a start would take longer.
+        let asked = dir.path().join("asked");
+        let ask = format!("echo active; : > '{}'", asked.display());
+        assert_eq!(says(&ask, long), Work::Ended);
+        assert!(!asked.exists());
+
+        fs::write(&file, "").unwrap();
+        assert_eq!(says(&ask, long), Work::Running);
+        assert!(asked.exists());
         for done in ["inactive", "failed"] {
-            assert!(!says(&format!("echo {done}; exit 3")), "{done}");
+            let answer = says(&format!("echo {done}; exit 3"), long);
+            assert_eq!(answer, Work::Ended, "{done}");
         }
         for works in ["active", "activating", "deactivating", "reloading"] {
-            assert!(says(&format!("echo {works}; exit 3")), "{works}");
+            let answer = says(&format!("echo {works}; exit 3"), long);
+            assert_eq!(answer, Work::Running, "{works}");
         }
         // No connection to systemd, and no answer from it.
-        assert!(says("exit 1"));
+        assert_eq!(says("exit 1", long), Work::Unknown);
         let start = Instant::now();
-        assert!(active(
-            tool("sh").args(["-c", "exec sleep 60"]),
-            Duration::from_millis(100)
-        ));
+        let answer = says("exec sleep 60", Duration::from_millis(100));
+        assert_eq!(answer, Work::Unknown);
         assert!(start.elapsed() < Duration::from_secs(30));
 
         let soon = || Instant::now() + Duration::from_millis(100);

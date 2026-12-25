@@ -501,7 +501,7 @@ fn the_waiter_confirms_the_commit_and_keeps_only_a_committed_result() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_waiter_gives_up_on_an_installation_that_does_not_end() {
-    use evb_updater::linux::{has_traces, read_line, take_result};
+    use evb_updater::linux::{read_line, take_result, traces};
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
     use std::process::{Command, Stdio};
@@ -562,7 +562,7 @@ fn the_waiter_gives_up_on_an_installation_that_does_not_end() {
             std::thread::sleep(Duration::from_millis(20));
         }
         drop(input);
-        assert!(has_traces(staging.path()));
+        assert!(traces(staging.path()).is_some());
         take_result(staging.path()).unwrap().unwrap()
     };
 
