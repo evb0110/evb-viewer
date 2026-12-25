@@ -310,6 +310,9 @@ pub(super) struct Outline {
     /// Branches the reader opened by hand (Stable's `expandedIds`).
     expanded: BTreeSet<Path>,
     pub scroll: UniformListScrollHandle,
+    /// The height of the drawn rows. The timers of a drag run without a window, when the current
+    /// scale can be that of another one.
+    row_height: f32,
     /// Stable's bookmark Edit Mode (`DocumentBookmarkToolbar.vue`): off in read mode,
     /// where right-click does nothing; on when editing bookmarks and opening the outline menu.
     pub edit_mode: bool,
@@ -360,6 +363,7 @@ impl Default for Outline {
             active: None,
             marked: None,
             local_source_key: None,
+            row_height: 0.,
             drag: None,
             suppress_next_click: false,
             cache: None,
@@ -1961,7 +1965,7 @@ impl Viewer {
                 }
             }
         }
-        self.refresh_bookmark_drag_target(f32::from(event.position.y), cx);
+        self.refresh_bookmark_drag_target(f32::from(event.position.y));
         self.sync_bookmark_auto_scroll(cx);
         self.sync_bookmark_auto_expand(cx);
         cx.notify();
@@ -1984,8 +1988,7 @@ impl Viewer {
         }
     }
 
-    fn refresh_bookmark_drag_target(&mut self, pointer_y: f32, cx: &Context<Self>) {
-        let scale = cx.global::<Settings>().active.scale();
+    fn refresh_bookmark_drag_target(&mut self, pointer_y: f32) {
         let Some((shown, _, _)) = self.sync_outline() else {
             return;
         };
@@ -2002,7 +2005,7 @@ impl Viewer {
                 handle.max_offset().y.into(),
             )
         };
-        let row_height = BOOKMARK_ROW_HEIGHT * scale;
+        let row_height = outline.row_height;
         if let Some(drag) = outline.drag.as_mut() {
             drag.pointer_y = Some(pointer_y);
             drag.target = resolve_drop_destination(&drag.source, &shown, content_y, row_height)
@@ -2106,7 +2109,7 @@ impl Viewer {
                 .base_handle
                 .set_offset(point(current_offset.x, px(-next_y)));
         }
-        self.refresh_bookmark_drag_target(pointer_y, cx);
+        self.refresh_bookmark_drag_target(pointer_y);
         self.sync_bookmark_auto_expand(cx);
         cx.notify();
         true
@@ -2158,7 +2161,7 @@ impl Viewer {
                         drag.auto_expand_task = None;
                     }
                     if let Some(py) = pointer_y {
-                        viewer.refresh_bookmark_drag_target(py, cx);
+                        viewer.refresh_bookmark_drag_target(py);
                     }
                     cx.notify();
                 });
@@ -2463,11 +2466,15 @@ impl Viewer {
 
     /// The Bookmarks tab's body.
     pub(super) fn bookmarks_element(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let row_height = BOOKMARK_ROW_HEIGHT * cx.global::<Settings>().active.scale();
+        if let Some(outline) = self.outline() {
+            outline.row_height = row_height;
+        }
         if let Some(y) = self
             .outline()
             .and_then(|o| o.drag.as_ref().filter(|d| d.active)?.pointer_y)
         {
-            self.refresh_bookmark_drag_target(y, cx);
+            self.refresh_bookmark_drag_target(y);
             self.sync_bookmark_auto_expand(cx);
         }
         let active = &cx.global::<Settings>().active;
@@ -2721,7 +2728,7 @@ impl Viewer {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|viewer, event: &MouseUpEvent, _, cx| {
-                    viewer.refresh_bookmark_drag_target(event.position.y.into(), cx);
+                    viewer.refresh_bookmark_drag_target(event.position.y.into());
                     viewer.bookmark_drag_finish(cx);
                 }),
             )
@@ -2777,8 +2784,7 @@ impl Viewer {
             container.child(empty)
         } else {
             let entity = cx.entity();
-            // `--bookmark-row-height`.
-            let row_height = px(BOOKMARK_ROW_HEIGHT * scale);
+            let row_height = px(row_height);
             let color = |value: u32| -> gpui::Hsla { gpui::rgba(value).into() };
             let chosen_bg = color(tokens.choice_selected_bg);
             let chosen_border = color(tokens.choice_selected_border);
