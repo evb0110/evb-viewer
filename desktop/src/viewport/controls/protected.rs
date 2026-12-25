@@ -4,7 +4,7 @@
 //! copy. Cancelling the password question is not a failure of the file: it says nothing and leaves the
 //! view empty. The typed password lives in a `Secret`: the field shows a dot per character, and
 //! neither the log nor the agent snapshot ever sees it.
-use super::{Dialog, Panel, Status, Viewer};
+use super::{AfterOcr, Dialog, Panel, Status, Viewer};
 use crate::{
     field::{CancelPassword, CommitPassword, Field},
     pilot_edit::{MAX_PASSWORD_BYTES, PilotEdit, Secret, Unlock, opens_prepared},
@@ -561,11 +561,19 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         // A clean Save writes nothing, so it has nothing to warn about.
-        let asks = self.shared().is_some_and(|shared| {
+        let writes = self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
-            shared.asks_before_save(cx)
-                && (!matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed())
+            !matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed()
         });
+        // The question before a close has already said that OCR stops.
+        if writes && self.ocr_reading(cx) && self.controls.closing.is_none() {
+            self.controls.after_ocr = Some(AfterOcr::Save(saving, receipt));
+            return self.show_stop_ocr(window, cx);
+        }
+        let asks = writes
+            && self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).asks_before_save(cx));
         if !asks {
             return self.run_save(saving, receipt, cx);
         }

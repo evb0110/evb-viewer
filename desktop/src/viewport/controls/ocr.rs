@@ -2340,7 +2340,11 @@ mod tests {
             cx.global_mut::<Settings>().active.strings =
                 crate::shell::catalog::Strings::new(crate::shell::catalog::language("de"));
         });
-        assert_eq!(offered(cx), ["deu"], "the first OCR reads the app's language");
+        assert_eq!(
+            offered(cx),
+            ["deu"],
+            "the first OCR reads the app's language"
+        );
 
         cx.update(|_, cx| Settings::remember_ocr_languages(&["rus", "eng"], cx));
         assert_eq!(offered(cx), ["rus", "eng"], "then those of the last OCR");

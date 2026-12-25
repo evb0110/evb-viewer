@@ -6,7 +6,10 @@
 //!
 //! Unsaved work is kept for a crash as drafts in the document's directory, written on a worker after
 //! each change and coalesced while one write runs.
-use super::session;
+use super::{
+    close::{Job, JobKind},
+    session,
+};
 use crate::{
     application::grant::Grant,
     engine::Error,
@@ -238,6 +241,33 @@ impl SharedDocument {
             || self.ocr.active()
             || self.scan.detecting.is_some()
             || self.scan.run.is_some()
+    }
+
+    /// The long job that closing the document would stop, and the pages it has done of how many
+    /// once it counts them. Guesses made in advance, such as box detection, are not one.
+    pub fn running_job(&self) -> Option<(Job, Option<(u32, u32)>)> {
+        use crate::ocr::{run::Phase, session::Status};
+        let job = |kind, run| Job {
+            document: self.key,
+            kind,
+            run,
+        };
+        if self.ocr.active() && !self.ocr.stopping {
+            let pages = match self.ocr.status {
+                Status::Running(Phase::Processing { done, total }) => Some((done, total)),
+                _ => None,
+            };
+            return Some((job(JobKind::Ocr, self.ocr.generation), pages));
+        }
+        if let Some(run) = self.scan.run.as_ref().filter(|run| !run.stop.stopped()) {
+            return Some((
+                job(JobKind::Cleanup, run.serial),
+                run.converts().then_some((run.done, run.total)),
+            ));
+        }
+        self.scan
+            .has_queued_run()
+            .then(|| (job(JobKind::Cleanup, 0), None))
     }
 
     pub fn importing_annotations(&self) -> bool {

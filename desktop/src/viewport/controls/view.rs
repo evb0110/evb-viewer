@@ -3703,11 +3703,41 @@ impl Viewer {
                     );
                 Some(modal.into_any_element())
             }
-            Panel::ConfirmClose { .. } | Panel::ClearRecent => {
+            Panel::ConfirmClose { .. } | Panel::ClearRecent | Panel::StopOcr(_) => {
                 let clear = matches!(dialog.panel, Panel::ClearRecent);
+                let stops_job = match &dialog.panel {
+                    Panel::StopOcr(_) => true,
+                    Panel::ConfirmClose { changes, .. } => changes.only_job(),
+                    _ => false,
+                };
                 let (title, description, rows) = match &dialog.panel {
-                    Panel::ConfirmClose { scope, .. } => {
-                        let (t, d) = self.confirm_close_copy(*scope, cx);
+                    Panel::StopOcr(question) => {
+                        let (t, d) = self.stop_ocr_copy(question, cx);
+                        (
+                            t,
+                            d,
+                            vec![
+                                text(cx, "ocr.stillRunning.wait"),
+                                text(cx, "ocr.stillRunning.stop"),
+                            ],
+                        )
+                    }
+                    Panel::ConfirmClose { changes, .. } if stops_job => {
+                        let (t, d) = self.confirm_stop_copy(changes, cx);
+                        (
+                            t,
+                            d,
+                            vec![
+                                text(cx, "tabs.keepJobRunning"),
+                                text(cx, "tabs.closeAndStopJob"),
+                            ],
+                        )
+                    }
+                    Panel::ConfirmClose { scope, changes, .. } => {
+                        let (t, mut d) = self.confirm_close_copy(*scope, cx);
+                        if changes.job.is_some() {
+                            d = format!("{d} {}", self.confirm_stop_copy(changes, cx).1);
+                        }
                         (
                             t,
                             d,
@@ -3747,7 +3777,7 @@ impl Viewer {
                     modal.body_description(description).close_ring(false)
                 };
                 for (index, label) in rows.into_iter().enumerate() {
-                    let button = match (clear, index) {
+                    let button = match (clear || stops_job, index) {
                         (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
@@ -3775,6 +3805,42 @@ impl Viewer {
             }
         }
     }
+    /// The question about a job that closing stops: its title, and how far the job is.
+    pub(super) fn confirm_stop_copy(
+        &self,
+        changes: &crate::workspace::close::Changes,
+        cx: &App,
+    ) -> (String, String) {
+        use crate::workspace::close::JobKind;
+        let cleanup = changes.job.is_some_and(|job| job.kind == JobKind::Cleanup);
+        let (title, stops) = if cleanup {
+            ("tabs.stopCleanupTitle", "tabs.closeStopsCleanup")
+        } else {
+            ("tabs.stopOcrTitle", "tabs.closeStopsOcr")
+        };
+        let title =
+            text(cx, title).replace("{name}", &format!("\u{2068}{}\u{2069}", self.title(cx)));
+        let body = match self.job_pages_done(cx) {
+            Some(done) => format!("{done} {}", text(cx, stops)),
+            None => text(cx, stops),
+        };
+        (title, body)
+    }
+
+    /// "120 of 500 pages are done.", once the running job counts pages.
+    pub(super) fn job_pages_done(&self, cx: &App) -> Option<String> {
+        let (_, pages) = self.shared()?.read(cx).running_job()?;
+        let (done, total) = pages?;
+        let strings = &cx.global::<Settings>().active.strings;
+        Some(crate::ocr::session::fill(
+            strings.text("tabs.jobPagesDone"),
+            &[
+                ("done", strings.format_uint(u64::from(done))),
+                ("total", strings.format_uint(u64::from(total))),
+            ],
+        ))
+    }
+
     pub(super) fn confirm_close_copy(
         &self,
         scope: crate::workspace::close::Scope,

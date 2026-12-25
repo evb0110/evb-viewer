@@ -9,7 +9,7 @@
 //! chips, Compare Presets strip, and an Inspect sample page preview compare toolbar
 //! and fixed-height stage; Save Copy… writes it to a new file that this tab then
 //! opens, leaving the source unchanged.
-use super::{Dialog, Panel, Viewer};
+use super::{AfterOcr, Dialog, Panel, Viewer};
 use crate::{
     engine::Error,
     jobs::{self, Stop},
@@ -1124,7 +1124,7 @@ impl Viewer {
     }
 
     /// Optimize: unsaved edits are saved first, then the run starts on the saved bytes.
-    fn optimize_start(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn optimize_start(&mut self, cx: &mut Context<Self>) {
         if let Some((_, dialog)) = self.optimize_dialog() {
             if !dialog.can_optimize() {
                 return;
@@ -1136,6 +1136,9 @@ impl Viewer {
         }
         let dirty = self.shared().is_some_and(|shared| shared.read(cx).dirty());
         if dirty {
+            if self.ocr_reading(cx) {
+                return self.ask_after_ocr(AfterOcr::Optimize, cx);
+            }
             if let Some((_, dialog)) = self.optimize_dialog() {
                 dialog.state = State::Saving;
                 dialog.save_error = None;

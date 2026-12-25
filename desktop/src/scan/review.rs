@@ -71,6 +71,13 @@ pub struct Running {
     pub options: Options,
 }
 
+impl Running {
+    /// The counts are pages of the new file, not of the measuring before it.
+    pub fn converts(&self) -> bool {
+        self.converting && self.total > 0
+    }
+}
+
 /// Per-page status shown in the scan-cleanup thumbnail rail (PR-S14).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageRunState {

@@ -84,9 +84,10 @@ impl Session {
 
     /// Stops a run before its result is committed; a committed result stays and says so.
     pub fn cancel(&mut self) {
-        if let (Status::Running(_) | Status::Applying, Some(handle)) = (&self.status, &self.handle)
-        {
-            handle.cancel();
+        if self.active() {
+            if let Some(handle) = &self.handle {
+                handle.cancel();
+            }
             self.stopping = true;
         }
     }

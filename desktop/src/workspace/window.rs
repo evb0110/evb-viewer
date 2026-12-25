@@ -2438,6 +2438,11 @@ impl WorkspaceWindow {
                     viewer.update(cx, |viewer, cx| viewer.unlock(path, window, cx));
                 }
             }
+            TabEvent::StopOcr => {
+                if let Some(viewer) = self.tabs.get(tab).cloned() {
+                    viewer.update(cx, |viewer, cx| viewer.show_stop_ocr(window, cx));
+                }
+            }
             TabEvent::ScanOutput {
                 document,
                 requested_here,
