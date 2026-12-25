@@ -339,6 +339,7 @@ fn write_optimized_from_incremental<S: ByteSource>(
 fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
     host: &impl Host,
     source: &S,
+    mut pdf: SourcePdf<evb_pdf_reader::pdf_source::RangeCacheSource<&S>>,
     source_len: u64,
     settings: &Settings,
     page_count: u32,
@@ -376,7 +377,6 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
         strip_pdfa: metadata && strip_pdfa,
     };
 
-    let mut pdf = SourcePdf::open_append_base(RangeCacheSource::new(source), source_len)?;
     let mut base = pdf.take_append_base()?;
     let mut pass0_tail_len: Option<u64> = None;
     let mut need_lossless_pass = settings.lossless_image_optimization
@@ -483,16 +483,15 @@ fn optimize_file_backed(
         .into());
     }
     let strip_pdfa = remove && facts.pdfa_level.is_some();
-    let page_count = {
-        let pdf = SourcePdf::open_append_base(RangeCacheSource::new(&source), original_bytes)?;
-        PageTreeResolver::new(&pdf.document)?.page_count()
-    };
+    let pdf = SourcePdf::open_append_base(RangeCacheSource::new(&source), original_bytes)?;
+    let page_count = PageTreeResolver::new(&pdf.document)?.page_count();
     let total = page_count * 2 + 4;
     host.progress(total - 3, total)?;
 
     let (optimized_bytes, mut diagnostics, changed) = run_file_backed_recompress_and_rewrite(
         host,
         &source,
+        pdf,
         original_bytes,
         settings,
         page_count,
