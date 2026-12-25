@@ -820,16 +820,31 @@ fn only_the_previews_leave_the_profile_that_was_set_aside() {
     write(&cache("notes.txt"), b"mine");
     write(&cache("my folder/page.jpg"), b"mine");
     write(&pair.next.join("later-folder/note.txt"), b"mine");
+    let (book, visited) = ("ab".repeat(32), "cd".repeat(32));
+    for name in [
+        "invoice.pdf",
+        "p000001 copy.jpg",
+        "p1.jpg",
+        "p000001.jpg.tmp",
+        "meta.json.bak",
+        "notes/p000001.jpg",
+    ] {
+        write(&cache(&format!("{visited}/{name}")), b"mine");
+    }
     let kept = files(&pair.next);
-    let book = "ab".repeat(32);
-    write(&cache(&format!("{book}/meta.json")), b"{}");
-    write(&cache(&format!("{book}/p000001.jpg")), b"a protected page");
+    let id = "0b9f6c1e-52a4-4d1f-9a57-3f0c2e8d7a61";
+    for name in ["meta.json", "p000001.jpg", "p1234567.jpg"] {
+        for folder in [&book, &visited] {
+            write(&cache(&format!("{folder}/{name}")), b"a protected page");
+            write(&cache(&format!("{folder}/{name}.{id}.tmp")), b"a part");
+        }
+    }
     pair.run_with(space::available).unwrap();
     let aside = pair.asides()[0].clone();
     // A later start, which moves nothing.
     remove_previews_beside(&pair.next, &pair.profile).unwrap();
     assert_eq!(files(&aside), kept);
-    assert!(!aside.join("preview-cache").join(&book).exists());
+    assert!(!aside.join("preview-cache").join(&book).exists(), "empty");
 }
 
 /// The folder of the previews can be a link to another drive with files of the user.

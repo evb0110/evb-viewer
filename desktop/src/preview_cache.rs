@@ -294,19 +294,53 @@ pub(crate) fn remove_other_versions(root: &Path) {
     }
 }
 
-/// Removes the previews under `root`, which no viewer uses, and nothing else that is there.
+/// Removes the previews under `root`, which no viewer uses, and nothing else that is there: the
+/// user can have put a file beside them.
 pub(crate) fn remove_all(root: &Path) -> io::Result<()> {
     // One that another program holds does not keep the others.
     let mut removed = Ok(());
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         if entry.file_type()?.is_dir() && entry.file_name().to_str().is_some_and(is_valid_hash) {
-            removed = removed.and(fs::remove_dir_all(entry.path()));
+            removed = removed.and(remove_files(&entry.path()));
         }
     }
-    // Something else in it keeps the folder.
     let _ = fs::remove_dir(root);
     removed
+}
+
+fn remove_files(dir: &Path) -> io::Result<()> {
+    let mut removed = Ok(());
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() && entry.file_name().to_str().is_some_and(is_cache_file) {
+            removed = removed.and(fs::remove_file(entry.path()));
+        }
+    }
+    // Anything else in it keeps the folder.
+    let _ = fs::remove_dir(dir);
+    removed
+}
+
+/// Whether this cache writes a file of this name: the metadata, a page, or either of them on its
+/// way (`fsio::write_atomic`).
+fn is_cache_file(name: &str) -> bool {
+    let is_id = |id: &str| {
+        id.len() == 36
+            && id
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
+    };
+    let name = name
+        .strip_suffix(".tmp")
+        .and_then(|rest| rest.rsplit_once('.'))
+        .filter(|(_, id)| is_id(id))
+        .map_or(name, |(target, _)| target);
+    let page = name
+        .strip_prefix('p')
+        .and_then(|rest| rest.strip_suffix(".jpg"))
+        .and_then(|page| page.parse().ok());
+    name == META_NAME || page.is_some_and(|page| page_path(Path::new(""), page) == Path::new(name))
 }
 
 fn is_valid_hash(name: &str) -> bool {
