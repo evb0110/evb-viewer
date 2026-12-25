@@ -667,3 +667,45 @@ fn the_restart_reads_back_a_recovered_draft_that_nobody_changed(cx: &mut gpui::T
         std::fs::remove_dir_all(&profile.root).unwrap();
     }
 }
+
+/// The record holds a picture being placed as an image already on its page. One that cannot be
+/// accepted there would be missing at the next start, though the record itself is on disk.
+#[gpui::test]
+fn the_restart_asks_when_a_picture_being_placed_cannot_be_kept(cx: &mut gpui::TestAppContext) {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(16, 8, image::Rgba([7, 42, 90, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    for refused in [false, true] {
+        let profile = Profile::new(&format!("w45-picture-{refused}"));
+        let mut before = cx.new_app();
+        let (writes, _placing) = before.update(|cx| {
+            let (options, writes) = profile.app(cx);
+            let (shared, seed) = profile.changed("one.pdf", cx);
+            window::open(options, vec![seed], None, cx);
+            let mut picture = PilotEdit::image_draft(0, PAGE, png.get_ref()).unwrap();
+            if refused {
+                // Only a new annotation is accepted.
+                picture.revision = 1;
+            }
+            let placing = shared.update(cx, |document, cx| {
+                let generation = document.edits.as_ref().unwrap().generation();
+                let lease = document.reserve_picture(generation, cx).unwrap();
+                document.set_picture(&lease, Some(picture), cx);
+                lease
+            });
+            (writes, placing)
+        });
+        settle(&writes, &profile.checkpoints, &mut before);
+
+        let ready = ask_restart(&mut before);
+        settle(&writes, &profile.checkpoints, &mut before);
+        let expected = if refused { (None, 1) } else { (Some(true), 0) };
+        assert_eq!(
+            (ready.get(), dialogs(&mut before)),
+            expected,
+            "refused: {refused}"
+        );
+        std::fs::remove_dir_all(&profile.root).unwrap();
+    }
+}
