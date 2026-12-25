@@ -73,7 +73,7 @@ pub fn args(start: &Start) -> Vec<String> {
     args.push(disallowed_tools().join(","));
     // As the SDK's `claude_code` preset with `append`.
     args.push("--append-system-prompt".into());
-    args.push(super::role_prompt().into());
+    args.push(super::role_argument());
     // Model, effort and Fast mode are fixed for the process, as for the
     // SDK query; a change starts a new process that resumes the session.
     let settings = &start.settings;

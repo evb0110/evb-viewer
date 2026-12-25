@@ -2838,6 +2838,10 @@ export default {
         settings: {
             load: 'No se pudieron cargar los ajustes',
             save: 'No se han podido guardar los ajustes. Inténtalo de nuevo.',
+            refusalNotKeptTitle: 'Una opción de privacidad no se ha guardado',
+            refusalNotKept:
+                'Has desactivado los informes de errores o el recuento de uso, pero no se ha podido guardar. En el próximo inicio puede volver a estar activado. Comprueba los permisos de escritura y el espacio libre en disco e inténtalo de nuevo.',
+            quitAnyway: 'Salir de todos modos',
             storageFull: 'El almacenamiento está lleno. Libera espacio e inténtalo de nuevo.',
             storageUnavailable: 'El acceso al almacenamiento está bloqueado. Permite el acceso e inténtalo de nuevo.',
             recovered:

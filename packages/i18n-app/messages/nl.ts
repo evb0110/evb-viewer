@@ -2854,6 +2854,10 @@ export default {
         settings: {
             load: 'Instellingen konden niet worden geladen',
             save: 'De instellingen konden niet worden opgeslagen. Probeer het opnieuw.',
+            refusalNotKeptTitle: 'Een privacykeuze is niet opgeslagen',
+            refusalNotKept:
+                'U hebt foutrapporten of de gebruikstelling uitgeschakeld, maar dit kon niet worden opgeslagen. Bij de volgende start kan het weer ingeschakeld zijn. Controleer de schrijfrechten en de vrije schijfruimte en probeer het opnieuw.',
+            quitAnyway: 'Toch afsluiten',
             storageFull: 'De opslag is vol. Maak ruimte vrij en probeer het opnieuw.',
             storageUnavailable: 'Toegang tot de opslag is geblokkeerd. Sta toegang toe en probeer het opnieuw.',
             recovered:

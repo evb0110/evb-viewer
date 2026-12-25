@@ -2851,6 +2851,10 @@ export default {
         settings: {
             load: 'Impossibile caricare le impostazioni',
             save: 'Non è stato possibile salvare le impostazioni. Riprova.',
+            refusalNotKeptTitle: 'Una scelta sulla privacy non è stata salvata',
+            refusalNotKept:
+                'Hai disattivato le segnalazioni di errore o il conteggio di utilizzo, ma non è stato possibile salvare la scelta. Al prossimo avvio potrebbe essere di nuovo attivo. Controlla i permessi di scrittura e lo spazio libero su disco, poi riprova.',
+            quitAnyway: 'Esci comunque',
             storageFull: 'Lo spazio di archiviazione è esaurito. Libera spazio e riprova.',
             storageUnavailable: 'L’accesso allo spazio di archiviazione è bloccato. Consenti l’accesso e riprova.',
             recovered:
