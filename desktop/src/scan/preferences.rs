@@ -534,16 +534,6 @@ impl FileId {
             version: witness::approval(path).ok()?,
         })
     }
-
-    /// Whether `now` is this file, though something may have touched it since.
-    fn is_same_file(&self, now: &Self) -> bool {
-        // The metadata fact leads each kind of version.
-        let fact = |id: &Self| {
-            let version = id.version.as_deref()?;
-            version.split(' ').next().map(str::to_owned)
-        };
-        self.revision == now.revision && fact(self).is_some_and(|own| Some(own) == fact(now))
-    }
 }
 
 /// Why choices are not stored for the next open.
@@ -573,19 +563,23 @@ pub struct DocumentWrite {
 
 /// The file at `path` and its SHA-256, or `None` when it no longer has the content that was opened, or
 /// published, as `file`. `known` is that content's hash, `opened` its content witness. It answers at once
-/// for an untouched file, and decides for one whose size and time are the same but which something changed:
-/// perhaps only its access rights, or the date of its last use, which macOS writes just after it handed the
-/// file to the app. A published file is never taken for untouched, because its witness cannot tell. Where
-/// the system does not tell the last change, the content decides too, and before it is known the file is
-/// accepted.
+/// for an untouched file. One that something changed is judged by its content, where that is known: macOS
+/// writes the date of the last use just after it handed the file to the app, and a sync program can touch a
+/// file or put the same bytes in its place. A published file is never taken for untouched, because its
+/// witness cannot tell. Where the system does not tell the last change, the content decides too, and before
+/// it is known the file is accepted. Can read the whole file twice: call it on a worker.
 pub fn hash_unchanged(
     path: &Path,
     file: &FileId,
     known: Option<&String>,
     opened: Option<&String>,
 ) -> Option<(FileId, String)> {
+    // A document that never learned what it opened trusts no file.
+    file.version.as_ref()?;
     let now = FileId::of(path)?;
-    if !file.is_same_file(&now) {
+    // The size leads the revision. Another size is another content.
+    let size = |id: &FileId| id.revision.split('-').next().map(str::to_owned);
+    if size(&now) != size(file) {
         return None;
     }
     let same_version = now == *file;
@@ -604,6 +598,7 @@ pub fn hash_unchanged(
         }
     }
     let sha256 = crate::preview_cache::hash_file(path).ok()?;
+    // The file must be the same one after the reads as before them.
     let is_opened = FileId::of(path)? == now && known.is_none_or(|known| *known == sha256);
     is_opened.then_some((now, sha256))
 }
@@ -1423,6 +1418,23 @@ mod tests {
         let (book, look) = (content(b"book"), content(b"look"));
         assert_eq!(hash_unchanged(&file, &opened, None, Some(&book)), None);
         assert!(hash_unchanged(&file, &opened, None, Some(&look)).is_some());
+
+        // A sync program puts the same bytes in its place, under another time and file number.
+        std::fs::write(dir.join("synced"), b"look").unwrap();
+        std::fs::rename(dir.join("synced"), &file).unwrap();
+        let synced = FileId::of(&file).unwrap();
+        assert_ne!(synced.revision, opened.revision);
+        let look_sha256 = crate::preview_cache::hash_file(&file).unwrap();
+        for (known, read) in [(Some(&look_sha256), None), (None, Some(&look))] {
+            assert_eq!(
+                hash_unchanged(&file, &opened, known, read),
+                Some((synced.clone(), look_sha256.clone()))
+            );
+        }
+        // Other bytes of the same size stay another file, and so does one of which nothing is known.
+        for (known, read) in [(Some(&sha256), None), (None, Some(&book)), (None, None)] {
+            assert_eq!(hash_unchanged(&file, &opened, known, read), None);
+        }
 
         // A document that never learned what it opened trusts no file.
         let unknown = FileId {
