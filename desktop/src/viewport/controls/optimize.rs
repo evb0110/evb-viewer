@@ -18,7 +18,7 @@ use crate::{
         PilotEdit,
         optimize::{
             self, COLORS, Candidate, Choice, DPI_BOUNDS, DPI_CHOICES, Inspection, Optimized,
-            PRESETS, QUALITY_BOUNDS, SCALE_CHOICES, Settings as Values,
+            PRESETS, QUALITY_BOUNDS, SCALE_CHOICES, Settings as Values, WHOLE_PAGES_LIMIT,
         },
     },
     shell::{
@@ -979,6 +979,16 @@ impl Viewer {
             }
             _ => {
                 if let Some((selected, dialog)) = self.optimize_dialog() {
+                    let inspection = dialog.inspection.shown().and_then(Option::as_ref);
+                    // Of such a file the engine recompresses only the embedded images.
+                    if inspection.is_some_and(|it| it.file_bytes > WHOLE_PAGES_LIMIT) {
+                        let values = Values {
+                            all: false,
+                            ..Values::of_preset(1)
+                        };
+                        dialog.sync_controls(&values, Some(window), cx);
+                        dialog.custom = Some(values);
+                    }
                     dialog.custom_open = true;
                     dialog.state = State::Choosing;
                     *selected = PRESETS.len() + 1;
@@ -4238,6 +4248,35 @@ mod tests {
             });
         });
         (dir, source, view, cx)
+    }
+
+    #[gpui::test]
+    fn custom_settings_offered_for_a_very_large_file_are_ones_the_engine_takes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, source, view, cx) = ready_save_copy_tab("optimize-large", b"%PDF-1.4\n", cx);
+        for (file_bytes, embedded_only) in
+            [(WHOLE_PAGES_LIMIT, false), (WHOLE_PAGES_LIMIT + 1, true)]
+        {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let (_, dialog) = viewer.optimize_dialog().unwrap();
+                    dialog.preset = 0;
+                    dialog.custom = None;
+                    dialog.inspection.set_ready(
+                        source.clone(),
+                        Some(Inspection {
+                            file_bytes,
+                            ..Inspection::default()
+                        }),
+                    );
+                    viewer.optimize_apply_suggestion("openCustom", window, cx);
+                    let settings = viewer.optimize_dialog().unwrap().1.effective_settings();
+                    assert_eq!(settings.lossy && !settings.all, embedded_only);
+                });
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn assert_no_stage_files(dir: &Path) {
