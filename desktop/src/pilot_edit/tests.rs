@@ -854,6 +854,32 @@ fn a_comment_edits_and_discards_contents_without_removing_its_host() {
 }
 
 #[test]
+fn a_sticky_note_fits_at_every_edge_of_a_page_with_its_own_unit() {
+    let view_box = [10.3, 7.1, 612.4, 791.9];
+    let [left, bottom, right, top] = view_box;
+    for user_unit in [1., 1.5, 2., 2.083, 2.5] {
+        for rotation in [0, 90, 180, 270] {
+            let page = PageBox {
+                view_box,
+                rotation,
+                user_unit,
+            };
+            for at in [[left, bottom], [right, bottom], [left, top], [right, top]] {
+                let note = NoteDraft::sticky(0, page, at, "#f59e0b").unwrap_or_else(|error| {
+                    panic!("unit {user_unit}, turn {rotation}, {at:?}: {error}")
+                });
+                let position: geometry::Rect =
+                    serde_json::from_value(note.base.fields["position"].clone()).unwrap();
+                assert!(position.valid(), "{position:?}");
+                assert!(position.pdf(page).is_ok(), "{position:?}");
+            }
+            let outside = [right - 1., bottom, right + 0.01, bottom + 1.];
+            assert!(geometry::Rect::from_pdf(page, outside).is_err());
+        }
+    }
+}
+
+#[test]
 fn sticky_notes_and_ink_strokes_are_annotations_of_their_own() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let mut sticky = NoteDraft::sticky(0, page(), [200., 118.], "#f59e0b").unwrap();

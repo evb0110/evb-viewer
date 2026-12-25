@@ -79,9 +79,15 @@ impl Rect {
         let point = |x, y| ((a * x + c * y + e) / w, (b_m * x + d * y + f) / h);
         let (x, y) = point(l, t);
         let (u, v) = point(r, b);
-        if ![x, y, u, v].iter().all(|n| (0.0..=1.0).contains(n)) {
+        // A point on the page edge can come out a rounding step beside it.
+        const EDGE: f64 = 1e-9;
+        if ![x, y, u, v]
+            .iter()
+            .all(|n| (-EDGE..=1.0 + EDGE).contains(n))
+        {
             return Err(Error::new("selection", "Highlight outside the page"));
         }
+        let [x, y, u, v] = [x, y, u, v].map(|n| n.clamp(0.0, 1.0));
         Ok(Self {
             left: x.min(u),
             top: y.min(v),
