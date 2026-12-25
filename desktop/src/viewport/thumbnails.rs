@@ -1,5 +1,5 @@
 //! The thumbnail rail (M15, B4): virtualized page thumbnails with a separate
-//! tier-scheduled render lane (1/2/4 concurrent renders, 700/420 px normal and
+//! render lane (one render at a time, 700/420 px normal and
 //! 320/120 px low-tier overscan, 32 px raster width buckets), non-blanking
 //! adopted stand-ins across Save/page-op reopens and edits (SB-T7), auto-follow
 //! with 700 ms manual cooldown / 160 ms programmatic guard / comfort inset /

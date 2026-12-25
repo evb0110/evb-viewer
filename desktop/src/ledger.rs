@@ -217,7 +217,8 @@ pub struct Policy {
     pub read_ahead: bool,
     /// Leading-edge pages to read ahead in the scroll direction (0/1/2/4 by tier, V-R04).
     pub read_ahead_pages: usize,
-    /// Concurrent thumbnail renders for the sidebar rail (1/2/4 by tier, SB-T4).
+    /// Thumbnail renders sent ahead for the sidebar rail (SB-T4). One on every tier: the view
+    /// process answers in order, so each one more only holds up the page the reader turns to.
     pub thumbnail_in_flight: usize,
     /// Virtualization overscan for thumbnail rows in logical pixels (320 low / 700 normal, SB-T5).
     pub thumbnail_virtual_overscan_px: u32,
@@ -256,12 +257,10 @@ impl Policy {
             Tier::Medium => 2,
             Tier::Large => 4,
         };
-        let (thumbnail_in_flight, thumbnail_virtual_overscan_px, thumbnail_render_overscan_px) =
-            match tier {
-                Tier::Constrained | Tier::Small => (1, 320, 120),
-                Tier::Medium => (2, 700, 420),
-                Tier::Large => (4, 700, 420),
-            };
+        let (thumbnail_virtual_overscan_px, thumbnail_render_overscan_px) = match tier {
+            Tier::Constrained | Tier::Small => (320, 120),
+            Tier::Medium | Tier::Large => (700, 420),
+        };
         // Two pipelined tile requests on non-constrained tiers (B1 BGK sweep).
         Self {
             cpu_bytes: half,
@@ -269,7 +268,7 @@ impl Policy {
             in_flight: 2,
             read_ahead: read_ahead_pages > 0,
             read_ahead_pages,
-            thumbnail_in_flight,
+            thumbnail_in_flight: 1,
             thumbnail_virtual_overscan_px,
             thumbnail_render_overscan_px,
         }
@@ -613,7 +612,7 @@ mod tests {
     fn pool_scales_from_physical_ram_and_stays_bounded() {
         assert_eq!(resolve_pool_bytes(Some(2 * GIB)), 96 * MIB);
         assert_eq!(resolve_pool_bytes(Some(4 * GIB)), 192 * MIB);
-        // SB-T4 / SB-T5: thumbnail concurrency (1/2/4) and overscan (320/120 low, 700/420 normal).
+        // SB-T4 / SB-T5: one thumbnail at a time and overscan (320/120 low, 700/420 normal).
         let low = Policy::for_memory(Some(4 * GIB));
         assert_eq!(
             (
@@ -630,7 +629,7 @@ mod tests {
                 med.thumbnail_virtual_overscan_px,
                 med.thumbnail_render_overscan_px
             ),
-            (2, 700, 420)
+            (1, 700, 420)
         );
         let high = Policy::for_memory(Some(32 * GIB));
         assert_eq!(
@@ -639,7 +638,7 @@ mod tests {
                 high.thumbnail_virtual_overscan_px,
                 high.thumbnail_render_overscan_px
             ),
-            (4, 700, 420)
+            (1, 700, 420)
         );
         assert_eq!(resolve_pool_bytes(None), 192 * MIB);
         let pool_8g = resolve_pool_bytes(Some(8 * GIB));

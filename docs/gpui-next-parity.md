@@ -444,7 +444,7 @@ Fifteen GPT-6.2 Astra High reviews of `551c4eef8d`. Accepted items were checked 
 | A5 | A search rerun reuses the stored literal |
 | A6 | Stalled launch probes do not block later files. The 64-file cap counts distinct paths (`application.rs:92` counts before removing duplicates). An open that fails after a session restore keeps the file name and Retry |
 | B1 | Test a cold shell and a painted base separately. Blank time is measured per visible page. An abandoned DjVu decode is cancelled like a PDF one |
-| B4 | Thumbnail overscan and concurrency follow Stable's performance tier (700/420 px normal, 320/120 px low, 1/2/4 renders), with sizes in 32 px buckets |
+| B4 | Thumbnail overscan and concurrency follow Stable's performance tier (700/420 px normal, 320/120 px low); one render at a time, as the engine answers in order, with sizes in 32 px buckets |
 | B5 | DOCX export has Stable's page scope dialog. Copy Lines keeps untouched lines and their separators. DjVu presets match Stable: recommended Compact sends subsample 2 (`output.rs:218` sends 1), plus compact small, balanced and archival at 4, 2 and 1. The print summary counts selected pages, as Stable. Print and raster-export ranges accept `5-2`, `2..5`, en and em dashes and empty fields. `cores` and `memoryMb` go on job requests only. Save As runs the optimize policy with its setting off, as Stable |
 | B6 | Returning to a shown scan preview retires the pending one, so its late failure cannot replace the good preview |
 | C1 | `notices.mjs --check FILE`. The font registered under Stable's alias family name. Paper stays white in dark |

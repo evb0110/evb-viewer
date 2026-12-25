@@ -1434,7 +1434,7 @@ impl<I> Tiles<I> {
     }
 
     /// The next thumbnail request for the separate rail lane (SB-T4):
-    /// respects `policy.thumbnail_in_flight` (1/2/4 by tier), orders visible
+    /// respects `policy.thumbnail_in_flight`, orders visible
     /// thumbnails before render overscan, and yields while visible viewport
     /// tiles are still waiting to be sent.
     pub fn next_rail_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
@@ -3980,11 +3980,11 @@ mod tests {
         assert!(ledger.is_empty());
     }
 
-    /// SB-T4 / SB-T5: the separate thumbnail lane runs up to 1/2/4 concurrent renders
-    /// by tier, prioritizes visible thumbnails before render overscan, and yields while
+    /// SB-T4 / SB-T5: the separate thumbnail lane sends as many renders as the policy
+    /// allows, prioritizes visible thumbnails before render overscan, and yields while
     /// visible viewport tiles are still queued.
     #[test]
-    fn thumbnail_lane_respects_tier_concurrency_and_prioritizes_visible_before_overscan() {
+    fn thumbnail_lane_respects_the_policy_and_prioritizes_visible_before_overscan() {
         let mut ledger = Ledger::new(Policy {
             cpu_bytes: 32 << 20,
             gpu_bytes: 32 << 20,
