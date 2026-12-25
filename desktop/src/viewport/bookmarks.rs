@@ -4720,6 +4720,17 @@ mod tests {
             view.update(cx, |viewer, cx| viewer.finish_rename(true, window, cx));
         });
         assert_eq!(title_of(0, cx), "я€".repeat(819));
+        // Where nothing more fits, typing over a selection deletes nothing.
+        cx.update(|window, cx| {
+            let long = "a".repeat(5_000);
+            let field = cx.new(|cx| {
+                Field::inline_search(&long, "Name".into(), cx).with_max_bytes(MAX_TITLE_BYTES)
+            });
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(Some(0..10), "b", window, cx);
+                assert_eq!(field.text(), long);
+            });
+        });
 
         // 1. Clicking elsewhere (blurring focus to reading surface) commits and closes rename.
         start_and_type(&[0], "After Blur", cx);
