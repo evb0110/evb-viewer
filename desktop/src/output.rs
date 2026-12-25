@@ -489,6 +489,11 @@ impl publication::Failure {
         use publication::Failure::*;
         let (reason, detail) = match self {
             Failed(error) => (error, String::new()),
+            // Every file was exported, and a version another program wrote meanwhile is beside it.
+            Kept(error, copies) if copies.iter().all(|copy| copy.exported) => {
+                let lines: Vec<_> = copies.iter().map(|copy| copy.notice(strings)).collect();
+                return OutputNotice::diagnostic(lines.join(" "), error);
+            }
             Kept(error, copies) => (
                 error,
                 copies

@@ -19,6 +19,7 @@ const MAX_PLAN_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(super) struct Destination {
     path: PathBuf,
+    /// The `witness::approval` of the file the export may replace.
     before: Option<String>,
 }
 
@@ -38,10 +39,19 @@ pub(super) struct Part {
 pub struct Kept {
     pub target: PathBuf,
     pub copy: PathBuf,
+    /// The export is at `target`. Otherwise another program's file is.
+    pub exported: bool,
 }
 
 impl Kept {
     pub fn notice(&self, strings: &crate::shell::catalog::Strings) -> String {
+        if self.exported {
+            let name = self.copy.file_name().unwrap_or_default();
+            return crate::ocr::session::fill(
+                strings.text("errors.save.savedOtherKept"),
+                &[("fileName", name.to_string_lossy().into_owned())],
+            );
+        }
         crate::ocr::session::fill(
             strings.text("errors.export.originalKept"),
             &[
@@ -92,7 +102,7 @@ impl Destination {
         }) {
             return Err(fsio::invalid("The output cannot replace its source"));
         }
-        let before = witness::path_fact(&path)?;
+        let before = witness::approval(&path)?;
         Ok(Self { path, before })
     }
 
@@ -195,7 +205,7 @@ impl Destination {
                 stage(entry, i)?;
             }
             record(journal.path(), &files)?;
-            promote(&files, journal.path(), cancel_until, check)
+            promote(&mut files, journal.path(), cancel_until, check)
         })();
         let result = finish(&files, journal.path(), result);
         if matches!(result, Err(Failure::Recovery(..))) {
@@ -226,6 +236,9 @@ struct Entry {
     device: u64,
     inode: u64,
     staged: Option<String>,
+    /// The `witness::approval` behind `before`.
+    #[serde(skip)]
+    approved: Option<String>,
 }
 
 fn record(folder: &Path, files: &[Entry]) -> io::Result<()> {
@@ -246,10 +259,15 @@ impl Entry {
             target: target.path,
             temp,
             backup,
-            before: target.before,
+            before: target
+                .before
+                .as_deref()
+                .and_then(witness::approved_fact)
+                .map(str::to_owned),
             device: stat.dev,
             inode: stat.ino,
             staged: None,
+            approved: target.before,
         })
     }
 
@@ -300,7 +318,10 @@ impl Entry {
         Ok(())
     }
 
-    fn install(&self) -> io::Result<()> {
+    /// Answers whether the file it replaced was still the approved one. Another program can change it and put its
+    /// size and time back, which only its last change of any kind tells.
+    fn install(&self) -> io::Result<bool> {
+        let mut is_approved = true;
         let current = || {
             fsio::assert_no_symlink(&self.target)?;
             fsio::assert_no_symlink(&self.temp)?;
@@ -319,7 +340,9 @@ impl Entry {
                 replace::Target::BackUp(&self.backup),
                 &mut || {
                     current()?;
-                    publication::assert_writable(&self.target)
+                    publication::assert_writable(&self.target)?;
+                    is_approved = witness::is_approved(&self.target, self.approved.as_deref())?;
+                    Ok(())
                 },
             )?;
         } else {
@@ -332,7 +355,7 @@ impl Entry {
         {
             return Err(replace::changed());
         }
-        Ok(())
+        Ok(is_approved)
     }
 
     fn settle(&self, committed: bool, kept: &mut Vec<Kept>) -> io::Result<()> {
@@ -365,7 +388,7 @@ impl Entry {
             if witness::path_fact(&self.temp)? == self.staged {
                 fs::remove_file(&self.temp)?;
             } else {
-                restore(&self.temp, &self.target, kept)?;
+                restore(&self.temp, &self.target, false, kept)?;
             }
         }
         if let Some(old) = witness::path_fact(&self.backup)? {
@@ -373,7 +396,7 @@ impl Entry {
                 fs::remove_file(&self.backup)?;
             } else {
                 drill::point("export-restore")?;
-                restore(&self.backup, &self.target, kept)?;
+                restore(&self.backup, &self.target, committed && installed, kept)?;
             }
         }
         fsio::sync_parent(&self.target);
@@ -381,7 +404,7 @@ impl Entry {
     }
 }
 
-fn restore(path: &Path, target: &Path, kept: &mut Vec<Kept>) -> io::Result<()> {
+fn restore(path: &Path, target: &Path, exported: bool, kept: &mut Vec<Kept>) -> io::Result<()> {
     if fsio::same_file(path, target) {
         fs::remove_file(path)?;
     } else if let Err(error) = fsio::move_to_missing(path, target, false) {
@@ -391,22 +414,31 @@ fn restore(path: &Path, target: &Path, kept: &mut Vec<Kept>) -> io::Result<()> {
         kept.push(Kept {
             target: target.to_owned(),
             copy: publication::keep_original_beside(path, target)?,
+            exported,
         });
     }
     Ok(())
 }
 
 fn promote(
-    files: &[Entry],
+    files: &mut [Entry],
     folder: &Path,
     cancel_until: CancelUntil,
     check: &dyn Fn() -> io::Result<()>,
 ) -> io::Result<()> {
-    for entry in files {
+    let mut has_doubt = false;
+    for entry in &mut *files {
         drill::point("export-promote")?;
         check()?;
-        entry.install()?;
+        if !entry.install()? {
+            // No file has this fact, so the replaced one stays beside the export, also after a crash.
+            entry.before = entry.before.take().map(|fact| fact + " changed");
+            has_doubt = true;
+        }
         drill::point("export-installed")?;
+    }
+    if has_doubt {
+        record(folder, files)?;
     }
     // A streamed document is committed to its single replacement once it starts.
     // A batch can still be cancelled while the individual files are being installed.
