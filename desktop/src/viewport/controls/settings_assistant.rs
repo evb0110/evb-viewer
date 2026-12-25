@@ -27,7 +27,7 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, IconButton, Switch, SwitchSize, mono_font, tokens},
+    ui::{self, Heading as _, IconButton, Switch, SwitchSize, mono_font, tokens},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent,
@@ -932,7 +932,7 @@ fn render_assistant_band(
                 .child(
                     div()
                         .id("settings-assistant-providers-heading")
-                        .role(Role::Heading)
+                        .heading(3)
                         .aria_label(strings.text("assistant.providers").to_owned())
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -1121,7 +1121,7 @@ fn render_assistant_band(
         .child(
             div()
                 .id("settings-section-assistant-heading")
-                .role(Role::Heading)
+                .heading(2)
                 .aria_label(title.clone())
                 .font_family(layout.display_font)
                 .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
@@ -3129,7 +3129,7 @@ fn render_mcp_band(
         .child(
             div()
                 .id("settings-section-mcp-heading")
-                .role(Role::Heading)
+                .heading(2)
                 .aria_label(title.clone())
                 .font_family(layout.display_font)
                 .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))

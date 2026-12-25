@@ -25,11 +25,12 @@ use crate::{
         theme::{KeyboardControl as _, Theme},
     },
     ui::{
-        Badge, BadgeTone, BadgeVariant, CaretSide, Checkbox, CheckboxState, Disclosure, IconButton,
-        Menu, MenuAnchor, MenuChosen, MenuEntry, MenuItem, NumberChanged, NumberCommitted,
-        NumberField, NumberFieldConfig, Popover, PopoverAlign, PopoverSide, SegmentOption,
-        SegmentedControl, Select, SelectChanged, SelectOption, Slider, SliderChanged, SliderRange,
-        SliderReleased, menu_layer, number_field, popover, select, slider, tokens,
+        Badge, BadgeTone, BadgeVariant, CaretSide, Checkbox, CheckboxState, Disclosure,
+        Heading as _, IconButton, Menu, MenuAnchor, MenuChosen, MenuEntry, MenuItem, NumberChanged,
+        NumberCommitted, NumberField, NumberFieldConfig, Popover, PopoverAlign, PopoverSide,
+        SegmentOption, SegmentedControl, Select, SelectChanged, SelectOption, Slider,
+        SliderChanged, SliderRange, SliderReleased, menu_layer, number_field, popover, select,
+        slider, tokens,
     },
 };
 use gpui::{
@@ -4562,7 +4563,7 @@ impl Viewer {
                     .child(
                         div()
                             .id(group.heading)
-                            .role(Role::Heading)
+                            .heading(3)
                             .aria_label(t(group.heading))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(s(tokens::TEXT_SIZE_CAPTION))

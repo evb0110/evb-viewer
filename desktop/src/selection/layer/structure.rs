@@ -869,7 +869,8 @@ impl TaggedPlan {
                 node.set_language(lang);
             }
             if let Some(level) = planned.level {
-                node.set_level(level);
+                // AccessKit counts levels from zero.
+                node.set_level(level - 1);
             }
             if let Some(row_span) = planned.row_span {
                 node.set_row_span(row_span);

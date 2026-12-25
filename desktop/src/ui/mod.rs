@@ -1,6 +1,8 @@
 //! The component layer (D32): Stable's design tokens, the theme built on
 //! them and the only code that calls `gpui-component`. Feature code reads
 //! colours through `shell::theme::Theme` and never names the library.
+#[cfg(all(test, target_os = "linux"))]
+mod atspi_tests;
 pub mod checkbox;
 pub mod choice;
 pub mod chrome;
@@ -84,8 +86,19 @@ pub use tooltip::{
     note_tooltip_overlay,
 };
 
+/// An element that is a heading of a level from 1 to 6. A dialog, panel or page section is 2.
+pub trait Heading: StatefulInteractiveElement {
+    fn heading(self, level: usize) -> Self {
+        // AccessKit counts levels from zero.
+        self.role(Role::Heading).aria_level(level - 1)
+    }
+}
+impl<T: StatefulInteractiveElement> Heading for T {}
+
 use crate::shell::{catalog::LANGUAGES, settings::Settings, theme::Theme as Colors};
-use gpui::{AnyView, App, Context, Entity, KeyBinding, Window, px};
+use gpui::{
+    AnyView, App, Context, Entity, KeyBinding, Role, StatefulInteractiveElement, Window, px,
+};
 use gpui_component::theme::{Theme, ThemeMode};
 use std::borrow::Cow;
 
@@ -429,6 +442,12 @@ pub(crate) fn a11y_unnamed(surface: &str, window: &gpui::Window) -> Vec<String> 
         let role = aria["role"].as_str().unwrap_or_default();
         if !NAMED.contains(&role) {
             continue;
+        }
+        if role == "Heading" && aria["level"].is_null() {
+            unnamed.push(format!(
+                "{surface}: Heading without a level {} at {}",
+                node["element_id"], node["source_location"]
+            ));
         }
         if aria["label"]
             .as_str()

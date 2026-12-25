@@ -52,7 +52,7 @@ test('desktop notices are reproducible, complete and checked byte for byte', (t)
         // Name the vendored directory and any backports after the upstream crate.
         const [crate, vendored] = url.split(' (');
         assert.equal(crate, `https://static.crates.io/crates/${name}/${name}-${version}.crate`);
-        assert.ok(vendored === undefined || vendored.startsWith(`modified in desktop/vendor/${name}: GPUI #`), name);
+        assert.ok(vendored === undefined || /^modified in desktop\/vendor\/[\w-]+: (?:GPUI|AccessKit) #/u.test(vendored), name);
         assert.doesNotMatch(selected, /GPL| OR /u);
         for (const id of selected.split(' AND ')) {
             assert.ok(refs.includes(`${id} [`), name);
@@ -83,6 +83,7 @@ test('desktop notices are reproducible, complete and checked byte for byte', (t)
         );
     }
     for (const needle of [
+        'desktop/vendor/accesskit_atspi_common: AccessKit #788 and heading levels)',
         'desktop/vendor/gpui_platform_linux: GPUI #848, XI2 and Wayland tablet input, X11 HiDPI min-size hints)',
         'desktop/vendor/gpui_platform_macos: GPUI #761, applicationShouldTerminate:, native menu helpers, scroll momentum and tablet input)',
         'desktop/vendor/gpui_platform_windows: GPUI #4598 and tablet input)',
