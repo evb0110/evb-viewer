@@ -24,7 +24,7 @@ pub(super) struct Line {
     running: Arc<Mutex<Option<Instant>>>,
 }
 
-fn unanswered() -> Failure {
+pub(super) fn unanswered() -> Failure {
     Failure::Unavailable("the keyring does not answer".into())
 }
 

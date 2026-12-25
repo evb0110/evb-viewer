@@ -4,10 +4,11 @@
 //! collection the `default` alias names, which is created when a fresh
 //! service has none. A locked collection, or a creation that needs a prompt,
 //! is reported as unavailable instead of raising one.
-use super::{Credentials, Failure};
-use std::collections::HashMap;
+use super::{Credentials, Failure, limited::LIMIT};
+use std::{collections::HashMap, time::Duration};
 use zbus::{
     Connection,
+    connection::Builder,
     zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
 };
 
@@ -34,14 +35,23 @@ fn failed(error: zbus::Error) -> Failure {
         zbus::Error::MethodError(name, ..) if name.as_str().ends_with("ServiceUnknown") => {
             Failure::Unavailable("no Secret Service is running".into())
         }
-        zbus::Error::InputOutput(error) if error.kind() == std::io::ErrorKind::TimedOut => {
-            Failure::Unavailable("the keyring does not answer".into())
-        }
         zbus::Error::InputOutput(_) | zbus::Error::Address(_) => {
             Failure::Unavailable("no session D-Bus".into())
         }
         _ => Failure::Failed(error.to_string()),
     }
+}
+
+/// The answer to a whole call, from the connection to the close. A service that hangs would hold the
+/// thread of all calls for good.
+fn within<T>(
+    limit: Duration,
+    call: impl Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
+    futures_lite::future::block_on(futures_lite::future::or(call, async {
+        async_io::Timer::after(limit).await;
+        Err(super::limited::unanswered())
+    }))
 }
 
 struct Session {
@@ -50,14 +60,8 @@ struct Session {
 }
 
 impl Session {
-    async fn open() -> Result<Self, Failure> {
-        // Without a limit a service that hangs would hold the thread of all calls for good.
-        let connection = zbus::connection::Builder::session()
-            .map_err(failed)?
-            .method_timeout(super::limited::LIMIT)
-            .build()
-            .await
-            .map_err(failed)?;
+    async fn open(address: Builder<'_>) -> Result<Self, Failure> {
+        let connection = address.build().await.map_err(failed)?;
         let reply = connection
             .call_method(
                 Some(NAME),
@@ -98,17 +102,25 @@ impl Session {
         Ok(unlocked.into_iter().next())
     }
 
+    /// The answer is known by now, and the end of the connection closes the session too: a service
+    /// that hangs here gets a moment only.
     async fn close(self) {
-        let _ = self
-            .connection
-            .call_method(
-                Some(NAME),
-                &self.path,
-                Some("org.freedesktop.Secret.Session"),
-                "Close",
-                &(),
-            )
-            .await;
+        let closed = async {
+            let _ = self
+                .connection
+                .call_method(
+                    Some(NAME),
+                    &self.path,
+                    Some("org.freedesktop.Secret.Session"),
+                    "Close",
+                    &(),
+                )
+                .await;
+        };
+        futures_lite::future::or(closed, async {
+            async_io::Timer::after(Duration::from_secs(2)).await;
+        })
+        .await;
     }
 }
 
@@ -162,8 +174,8 @@ fn prompted(prompt: &OwnedObjectPath) -> Result<(), Failure> {
 
 impl Credentials for SecretService {
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, Failure> {
-        futures_lite::future::block_on(async {
-            let session = Session::open().await?;
+        within(LIMIT, async {
+            let session = Session::open(Builder::session().map_err(failed)?).await?;
             let result = async {
                 let Some(item) = session.find(service, account).await? else {
                     return Ok(None);
@@ -195,8 +207,8 @@ impl Credentials for SecretService {
     }
 
     fn set(&self, service: &str, account: &str, label: &str, secret: &str) -> Result<(), Failure> {
-        futures_lite::future::block_on(async {
-            let session = Session::open().await?;
+        within(LIMIT, async {
+            let session = Session::open(Builder::session().map_err(failed)?).await?;
             let result = async {
                 let attributes = HashMap::from([
                     ("service", service),
@@ -239,8 +251,8 @@ impl Credentials for SecretService {
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<(), Failure> {
-        futures_lite::future::block_on(async {
-            let session = Session::open().await?;
+        within(LIMIT, async {
+            let session = Session::open(Builder::session().map_err(failed)?).await?;
             let result = async {
                 let Some(item) = session.find(service, account).await? else {
                     return Ok(());
@@ -263,5 +275,23 @@ impl Credentials for SecretService {
             session.close().await;
             result
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_service_that_never_answers_ends_the_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("bus");
+        // Takes the connection and says nothing.
+        let _bus = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let address = format!("unix:path={}", socket.display());
+        let opened = within(Duration::from_millis(50), async {
+            Session::open(Builder::address(address.as_str()).map_err(failed)?).await
+        });
+        assert_eq!(opened.err(), Some(super::super::limited::unanswered()));
     }
 }
