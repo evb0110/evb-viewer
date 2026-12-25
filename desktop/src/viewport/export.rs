@@ -1886,6 +1886,9 @@ mod tests {
     fn a_print_started_from_the_page_list_is_not_cancelled(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("print-page-list", cx);
         cx.update(|window, cx| {
+            // Without a store there is nothing to print from.
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir).unwrap());
             view.update(cx, |viewer, cx| {
                 viewer.toggle_sidebar(window, cx);
                 let rail = viewer.tab.sidebar.as_ref().unwrap().focuses.rail.clone();
