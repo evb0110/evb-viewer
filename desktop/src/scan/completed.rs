@@ -65,7 +65,8 @@ fn real_of_result(path: &Path) -> Option<PathBuf> {
         return None;
     }
     let path = path.to_owned();
-    reach::work(&[path.clone()], move || real(&path))
+    let asked = path.clone();
+    reach::work(&[path], move || real(&asked))
 }
 
 /// The result an entry names. A journal is only a file, so no other path is opened for it.

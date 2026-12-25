@@ -2813,7 +2813,7 @@ enum Asked {
     Silent,
     /// The file. The tab had no unsaved work.
     File,
-    Work(Result<Recovered, Unrecovered>, Vec<KeptOriginal>),
+    Work(Box<Result<Recovered, Unrecovered>>, Vec<KeptOriginal>),
 }
 
 /// Asks the drive of a tab that waits for it again. When it answers, the tab opens as a start opens it,
@@ -2865,7 +2865,7 @@ fn ask_drive_reading(
         };
         match recover_document(&store, wanted, pages) {
             (Err(Unrecovered::Silent), _) => Asked::Silent,
-            (found, kept) => Asked::Work(found, kept),
+            (found, kept) => Asked::Work(Box::new(found), kept),
         }
     });
     cx.spawn(async move |cx| {
@@ -2904,7 +2904,7 @@ fn drive_asked(
         Asked::File => {}
         Asked::Work(found, kept) => {
             remember_kept_originals(kept, cx);
-            match found {
+            match *found {
                 Ok(found) => {
                     notice = shown_notice(&found.edits);
                     let document = document::recovered(found.source, found.edits, found.notes, cx);
