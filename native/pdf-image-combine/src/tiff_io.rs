@@ -2579,25 +2579,59 @@ fn tiny_ram_spill(plan: &TiffStreamPlan, orientation: u16) -> bool {
     bound <= 64 * 1024
 }
 
+/// Why a frame that no exact path took would come out wrong, in words for the person who chose it.
+fn refused_tiff_layout<R: BufRead + Seek>(
+    decoder: &mut Decoder<R>,
+    compression: u16,
+) -> Result<Option<&'static str>> {
+    let tiled = decoder.get_chunk_type() == ChunkType::Tile;
+    if !matches!(compression, 2..=4) && tiff_fill_order(decoder, compression)? != 1 {
+        return Ok(Some(if tiled {
+            "the bits of its tiles are stored in reverse order"
+        } else if is_tiff_planar(decoder) {
+            "its colors are stored separately with the bits in reverse order"
+        } else {
+            "its bits are stored in reverse order in a way that is not supported"
+        }));
+    }
+    if decoder.find_tag_unsigned::<u16>(Tag::PhotometricInterpretation)? != Some(6) {
+        return Ok(None);
+    }
+    Ok(Some(if compression == 6 {
+        "it uses the old form of JPEG compression"
+    } else if compression != 7 {
+        "its colors are stored as brightness and color difference (YCbCr) without JPEG compression"
+    } else if tiled {
+        "its JPEG colors are stored in tiles"
+    } else if is_tiff_planar(decoder) {
+        "its JPEG colors are stored separately"
+    } else if decoder
+        .find_tag_unsigned::<u16>(Tag::Unknown(531))?
+        .unwrap_or(1)
+        != 1
+    {
+        "its JPEG colors do not sit in the middle between the pixels (cosited YCbCr)"
+    } else {
+        "its JPEG colors use a layout that is not supported, or need too much memory"
+    }))
+}
+
 pub(crate) fn legacy_tiff_frame_peak_bytes<R: BufRead + Seek>(
     decoder: &mut Decoder<R>,
     max_pixels: u64,
     source_label: &str,
 ) -> Result<u64> {
     let (width, height) = decoder.dimensions()?;
-    let color = resolve_tiff_pdf_color_type(decoder)?;
     let compression = decoder
         .find_tag_unsigned::<u16>(Tag::Compression)?
         .unwrap_or(1);
-    if !matches!(compression, 2..=4) && tiff_fill_order(decoder, compression)? != 1 {
-        return Err(format!(
-            "{source_label}: reversed bit order is not supported in this TIFF layout"
-        )
-        .into());
+    if let Some(reason) = refused_tiff_layout(decoder, compression)? {
+        return Err(format!("{source_label}: this TIFF cannot be read, because {reason}").into());
     }
+    let color = resolve_tiff_pdf_color_type(decoder)?;
     if matches!(color, TiffColorType::GrayA(8) | TiffColorType::RGBA(8)) {
         return Err(crate::too_large_error(format!(
-            "{source_label}: TIFF alpha cannot be preserved within the bounded conversion layout"
+            "{source_label}: this TIFF cannot be read, because its transparency is stored in a way that is not supported, or needs too much memory"
         )));
     }
     assert_pixel_limit(width, height, frame_pixel_limit(color, max_pixels))
@@ -4966,11 +5000,7 @@ fn decode_jpeg_tiff_strip<R: BufRead + Seek>(
         (1, Some(ColorSpace::Luma)) => None,
         (2, Some(ColorSpace::RGB)) => Some(false),
         (6, Some(ColorSpace::YCbCr)) => Some(true),
-        _ => {
-            return Err(
-                "JPEG TIFF color model disagrees with TIFF photometric interpretation".into(),
-            )
-        }
+        _ => return Err("The JPEG data of this TIFF holds other colors than the TIFF says".into()),
     };
     let mut pixels = decoder
         .decode()

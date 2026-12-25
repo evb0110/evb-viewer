@@ -2,7 +2,10 @@
 //! from actual strip sizes, then emit IFDs with their final absolute offsets.
 use super::{ExportOptions, ExportReport, RasterSize, Result};
 use evb_image_codecs::bilevel::G4RowEncoder;
-use evb_native_support::job::Host;
+use evb_native_support::{
+    batch::{run_ordered_batch, BatchOutput, BatchStep},
+    job::Host,
+};
 use evb_raster_io::{encode_tiff_raw_strip_deflate, encode_tiff_strip_deflate, inflate_tiff_strip};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -394,6 +397,7 @@ pub(super) fn encode_exact(
     scan: &evb_pdf_page_ops::ExactScanRaster,
     row_bytes: usize,
     single: bool,
+    (workers, budget): (usize, u64),
     mut cancel: impl FnMut() -> Result<()>,
 ) -> Result<Vec<u8>> {
     let samples = match (scan.bits_per_component, scan.components) {
@@ -420,39 +424,61 @@ pub(super) fn encode_exact(
     let mut lengths = Vec::new();
     lengths.try_reserve_exact((scan.height as usize).div_ceil(rows))?;
     let mut group4 = samples == Samples::Binary && g4_fits(scan.width);
-    'encoding: loop {
-        for chunk in scan.data.chunks(stride) {
-            cancel()?;
-            let strip = if group4 {
-                encode_g4_strip(scan.width, chunk, row_bytes)?
-            } else if matches!(scan.bits_per_component, 1 | 8) {
-                encode_tiff_strip_deflate(
-                    scan.width as usize,
-                    chunk.len() / row_bytes,
-                    samples.channels(),
-                    samples == Samples::Binary,
-                    chunk,
-                )?
-            } else {
-                encode_tiff_raw_strip_deflate(row_bytes, chunk.len() / row_bytes, chunk)?
-            };
-            lengths.push(u32::try_from(strip.len())?);
-            let end = bytes
-                .len()
-                .checked_add(strip.len())
-                .ok_or("Exact TIFF payload length overflow")?;
-            if u64::try_from(end)? > payload_bound {
-                if group4 {
-                    group4 = false;
-                    bytes.clear();
-                    lengths.clear();
-                    continue 'encoding;
-                }
-                return Err("Exact TIFF payload exceeds admitted bound".into());
-            }
-            bytes.extend_from_slice(&strip);
+    // Strips are independent. The page's own peak already holds one of them; more run at once only
+    // in what the budget leaves. A strip needs its compressed copy twice and the encoder's state.
+    let peak = exact_tiff_writer_peak(u64::try_from(row_bytes)?, scan.height).unwrap_or(budget);
+    let spare = budget.saturating_sub(peak);
+    let encode_strip = |chunk: &[u8], group4: bool| -> Result<Vec<u8>> {
+        let rows = chunk.len() / row_bytes;
+        if group4 {
+            return encode_g4_strip(scan.width, chunk, row_bytes);
         }
-        break;
+        Ok(if matches!(scan.bits_per_component, 1 | 8) {
+            encode_tiff_strip_deflate(
+                scan.width as usize,
+                rows,
+                samples.channels(),
+                samples == Samples::Binary,
+                chunk,
+            )?
+        } else {
+            encode_tiff_raw_strip_deflate(row_bytes, rows, chunk)?
+        })
+    };
+    loop {
+        let mut too_long = false;
+        let encoded = run_ordered_batch(
+            scan.data.chunks(stride),
+            workers,
+            spare,
+            |chunk| -> Result<BatchStep<&[u8], Vec<u8>>> {
+                cancel()?;
+                Ok(BatchStep::Work {
+                    input: chunk,
+                    weight: 3 * chunk.len() as u64 + 512 * 1024,
+                })
+            },
+            |chunk, _| encode_strip(chunk, group4).map_err(super::sendable),
+            |strip| {
+                let (BatchOutput::Worked(strip) | BatchOutput::Ready(strip)) = strip;
+                too_long = (bytes.len() + strip.len()) as u64 > payload_bound;
+                if too_long {
+                    return Err("Exact TIFF payload exceeds admitted bound".into());
+                }
+                lengths.push(u32::try_from(strip.len())?);
+                bytes.extend_from_slice(&strip);
+                Ok(())
+            },
+        );
+        match encoded {
+            Ok(()) => break,
+            Err(_) if too_long && group4 => {
+                group4 = false;
+                bytes.clear();
+                lengths.clear();
+            }
+            Err(error) => return Err(error),
+        }
     }
     // RasterSize remains the legacy integer protocol shape. TIFF serialization
     // uses the exact density above; old checkpoint readers never see new names.
@@ -998,6 +1024,9 @@ pub(super) mod tests {
         }
     }
 
+    /// Workers and memory for a page whose strips are packed side by side.
+    const FOUR: (usize, u64) = (4, 1 << 30);
+
     fn bilevel_scan(
         width: u32,
         height: u32,
@@ -1050,7 +1079,7 @@ pub(super) mod tests {
                 let scan = bilevel_scan(width, height, black);
                 let label = format!("{name} {width}x{height}");
                 let stride = width.div_ceil(8) as usize;
-                let exact = encode_exact(&scan, stride, true, || Ok(())).unwrap();
+                let exact = encode_exact(&scan, stride, true, FOUR, || Ok(())).unwrap();
                 assert_exact_tiff_frames(&exact, std::slice::from_ref(&scan));
                 let size = RasterSize {
                     width,
@@ -1081,7 +1110,7 @@ pub(super) mod tests {
             dpi_y: 300,
         };
         for bytes in [
-            encode_exact(&scan, 128, true, || Ok(())).unwrap(),
+            encode_exact(&scan, 128, true, FOUR, || Ok(())).unwrap(),
             encode(size, &rgba(&scan), true).unwrap(),
         ] {
             assert!(bytes.len() < raw + 1024);
@@ -1106,7 +1135,9 @@ pub(super) mod tests {
                     (state >> 24) as u8
                 })
                 .collect();
-            let bytes = encode_exact(&scan, stride, true, || Ok(())).unwrap();
+            let bytes = encode_exact(&scan, stride, true, FOUR, || Ok(())).unwrap();
+            let alone = encode_exact(&scan, stride, true, (1, 0), || Ok(())).unwrap();
+            assert!(bytes == alone, "{bits} x{components}: strips out of order");
             assert!(bytes.len() < scan.data.len() + 2048, "{bits} x{components}");
             assert_eq!(
                 read_pages(&bytes)[0].samples,
@@ -1120,7 +1151,8 @@ pub(super) mod tests {
     fn a_scan_wider_than_group_4_allows_stays_exact_deflate() {
         for (width, compression) in [(65_535, GROUP4), (65_536, DEFLATE)] {
             let scan = bilevel_scan(width, 2, |x, y| (x / 900 + y) % 2 == 0);
-            let bytes = encode_exact(&scan, width.div_ceil(8) as usize, true, || Ok(())).unwrap();
+            let bytes =
+                encode_exact(&scan, width.div_ceil(8) as usize, true, FOUR, || Ok(())).unwrap();
             let pages = read_pages(&bytes);
             assert_eq!(pages[0].compression, compression);
             assert_eq!(pages[0].samples, scan.data);
@@ -1160,9 +1192,9 @@ pub(super) mod tests {
         let mut frames = Vec::new();
         for (i, scan) in scans.iter().enumerate() {
             let stride = scan.data.len() / scan.height as usize;
-            let single = encode_exact(scan, stride, true, || Ok(())).unwrap();
+            let single = encode_exact(scan, stride, true, FOUR, || Ok(())).unwrap();
             assert_exact_tiff_frames(&single, std::slice::from_ref(scan));
-            let bytes = encode_exact(scan, stride, false, || Ok(())).unwrap();
+            let bytes = encode_exact(scan, stride, false, FOUR, || Ok(())).unwrap();
             let name = i.to_string();
             frames.push(Frame::from_checkpoint(name.clone(), &bytes).unwrap());
             checkpoints.insert(name, bytes);

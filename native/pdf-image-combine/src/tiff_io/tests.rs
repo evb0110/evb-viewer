@@ -3416,6 +3416,95 @@ fn stored_fixture(
     out.into_inner()
 }
 
+fn refusal(bytes: &[u8]) -> String {
+    let limit = 16 * 1024 * 1024;
+    probe_tiff_frames(
+        Cursor::new(bytes),
+        "scan.tif",
+        1_000_000,
+        1,
+        limit,
+        |_| {},
+        || Ok(()),
+    )
+    .err()
+    .expect("the frame is refused")
+    .to_string()
+}
+
+#[test]
+fn a_refused_tiff_names_its_reason_in_plain_words() {
+    // Compression, colour model, tiles, separate planes, chroma position, bit order, reason.
+    for (compression, photo, tiled, planar, position, fill_order, reason) in [
+        (7u16, 6u16, true, false, 1u16, 1u16, "its JPEG colors are stored in tiles"),
+        (7, 6, false, true, 1, 1, "its JPEG colors are stored separately"),
+        (
+            7,
+            6,
+            false,
+            false,
+            2,
+            1,
+            "its JPEG colors do not sit in the middle between the pixels (cosited YCbCr)",
+        ),
+        (6, 6, false, false, 1, 1, "it uses the old form of JPEG compression"),
+        (
+            5,
+            6,
+            false,
+            false,
+            1,
+            1,
+            "its colors are stored as brightness and color difference (YCbCr) without JPEG compression",
+        ),
+        (
+            1,
+            2,
+            false,
+            true,
+            1,
+            2,
+            "its colors are stored separately with the bits in reverse order",
+        ),
+    ] {
+        let mut out = Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut out).unwrap();
+        let mut dir = encoder.image_directory().unwrap();
+        let planes = if planar { 3 } else { 1 };
+        let size = 16 * 16 * 3 / planes;
+        let offsets: Vec<u32> = (0..planes)
+            .map(|_| u32::try_from(dir.write_data(&vec![0u8; size][..]).unwrap()).unwrap())
+            .collect();
+        let counts = vec![size as u32; planes];
+        dir.write_tag(Tag::ImageWidth, 16u32).unwrap();
+        dir.write_tag(Tag::ImageLength, 16u32).unwrap();
+        dir.write_tag(Tag::BitsPerSample, &[8u16; 3][..]).unwrap();
+        dir.write_tag(Tag::Compression, compression).unwrap();
+        dir.write_tag(Tag::PhotometricInterpretation, photo)
+            .unwrap();
+        dir.write_tag(Tag::FillOrder, fill_order).unwrap();
+        dir.write_tag(Tag::SamplesPerPixel, 3u16).unwrap();
+        dir.write_tag(Tag::PlanarConfiguration, if planar { 2u16 } else { 1 })
+            .unwrap();
+        dir.write_tag(Tag::Unknown(531), position).unwrap();
+        if tiled {
+            dir.write_tag(Tag::TileWidth, 16u32).unwrap();
+            dir.write_tag(Tag::TileLength, 16u32).unwrap();
+            dir.write_tag(Tag::TileOffsets, &offsets[..]).unwrap();
+            dir.write_tag(Tag::TileByteCounts, &counts[..]).unwrap();
+        } else {
+            dir.write_tag(Tag::RowsPerStrip, 16u32).unwrap();
+            dir.write_tag(Tag::StripOffsets, &offsets[..]).unwrap();
+            dir.write_tag(Tag::StripByteCounts, &counts[..]).unwrap();
+        }
+        dir.finish().unwrap();
+        assert_eq!(
+            refusal(&out.into_inner()),
+            format!("scan.tif: this TIFF cannot be read, because {reason}")
+        );
+    }
+}
+
 fn compress_tiff_chunk(compression: u16, bytes: &[u8]) -> Vec<u8> {
     match compression {
         1 => bytes.to_vec(),
@@ -3675,16 +3764,10 @@ fn every_tile_kind_keeps_each_sample() {
             // Reversed tiles would come out wrong, so they are refused.
             layout.fill_order = 2;
             let bytes = stored_fixture(SIZE, &layout, compression, &stored, None);
-            assert!(probe_tiff_frames(
-                Cursor::new(&bytes),
-                "tiles",
-                1_000_000,
-                1,
-                16 * 1024 * 1024,
-                |_| {},
-                || Ok(())
-            )
-            .is_err());
+            assert_eq!(
+                refusal(&bytes),
+                "scan.tif: this TIFF cannot be read, because the bits of its tiles are stored in reverse order"
+            );
         }
     }
 }

@@ -540,7 +540,8 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             let scan =
                 read_exact_scan(&mut session, page, plan, max_pixels, exact_budget, &cancel)?;
             session.finish_request();
-            return super::encode_exact_scan(options, &scan, &cancel);
+            let lanes = (host.workers(), exact_budget);
+            return super::encode_exact_scan(options, &scan, lanes, &cancel);
         }
         let slice = page_slice(&mut session, page, intent)?;
         session.finish_request();

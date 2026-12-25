@@ -454,9 +454,11 @@ impl Write for ExactPngOutput<'_> {
 
 /// Exact image export is a private path for a validated, physically upright
 /// opaque scan from the source paint owner. No render DPI or RGBA conversion.
+/// `lanes` is how many TIFF strips may be packed at once, and in how much memory.
 pub(super) fn encode_exact_scan(
     options: &ExportOptions,
     scan: &evb_pdf_page_ops::ExactScanRaster,
+    lanes: (usize, u64),
     mut cancel: impl FnMut() -> Result<()>,
 ) -> Result<Vec<u8>> {
     if options.is_print() || !matches!(options.source, ExportSource::Pdf) {
@@ -530,6 +532,7 @@ pub(super) fn encode_exact_scan(
             scan,
             row_bytes,
             options.format == ExportFormat::Tiff,
+            lanes,
             cancel,
         ),
         _ => Err("Exact scan encoding requires PNG or TIFF".into()),
