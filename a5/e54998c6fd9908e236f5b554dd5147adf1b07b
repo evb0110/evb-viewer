@@ -1,0 +1,26 @@
+drill/old.ts
+  s_5324c16b6c698e::t_06347d3fe5e9a2 359-360,368
+drill/mac.sh
+  ai_agent 63-64
+  s_5324c16b6c698e::t_06347d3fe5e9a2 49
+drill/fill.py
+  ai_agent 1-2,7-9,11,13-19
+.github/workflows/drill-mac-linux.yml
+  ai_agent 69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "a5e54998c6fd9908e236f5b554dd5147adf1b07b",
+  "prompts": {},
+  "sessions": {
+    "s_5324c16b6c698e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8de0e67c-b964-40b5-8a2e-417914360269",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
