@@ -342,6 +342,7 @@ jobs:
             /packages/i18n-core/
             /packages/contracts/
             /electron/features/agent/t3ModelManifest.json
+            /scripts/checkDesktopLocales.ts
             /scripts/ci/desktop-cargo-cache.mjs
             /scripts/win-system-dll-pattern.sh
             /scripts/release/windows-pe-dependencies.mjs

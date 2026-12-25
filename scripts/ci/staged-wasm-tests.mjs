@@ -10,7 +10,8 @@
  * exactly once. The projects in vitest.shared.config.ts leave the list out when
  * EVB_WITHOUT_STAGED_WASM=1, because Vitest ignores `--exclude` for projects.
  * A test that starts to need the WASM and is missing here fails
- * in the `without` jobs.
+ * in the `without` jobs. No `without` job runs the integration-wasm project,
+ * so `only` runs its whole directory instead of naming its files.
  */
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -20,12 +21,12 @@ import { writeUnstagedBrowserWasmMap } from '../stage-browser-wasm.mjs';
 
 export const WITHOUT_STAGED_WASM_ENV = 'EVB_WITHOUT_STAGED_WASM';
 
+export const STAGED_WASM_TEST_DIRECTORY = 'tests/integration/wasm/';
+
 export const STAGED_WASM_TESTS = Object.freeze([
     'tests/integration/native/desktopImageCombineEngine.test.ts',
     'tests/integration/native/desktopSearchSemanticsParity.test.ts',
     'tests/integration/native/desktopViewerDataAndLabels.test.ts',
-    'tests/integration/wasm/djvuIndirectHostParity.test.ts',
-    'tests/integration/wasm/scanPrimitivesSimdOracle.test.ts',
     'tests/unit/app/modules/pdf-viewer/engine/renderPdfPageTiles.test.ts',
     'tests/unit/app/modules/pdf-viewer/runtime/pdfPageIdentityScope.test.ts',
     'tests/unit/app/modules/pdf-viewer/runtime/pdfTextLayer.test.ts',
@@ -69,7 +70,12 @@ const STAGED_WASM_TEST_PROJECTS = Object.freeze([
  */
 export function stagedWasmTestArguments(mode, rest) {
     if (mode === 'only') {
-        return [...STAGED_WASM_TEST_PROJECTS.flatMap((project) => ['--project', project]), ...rest, ...STAGED_WASM_TESTS];
+        return [
+            ...STAGED_WASM_TEST_PROJECTS.flatMap((project) => ['--project', project]),
+            ...rest,
+            STAGED_WASM_TEST_DIRECTORY,
+            ...STAGED_WASM_TESTS,
+        ];
     }
     if (mode === 'without') {
         return [...rest];

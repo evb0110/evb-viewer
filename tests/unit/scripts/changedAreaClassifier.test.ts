@@ -79,7 +79,6 @@ interface ILocalPrelandPlan {
 
 interface IRustShard {
     cache_key: string;
-    clippy: boolean;
     crates: string[];
     exclude: string[];
     needs_pdf_tools: boolean;
@@ -1442,6 +1441,14 @@ describe('changed-area classifier', () => {
             expect(runOf(unitWasm, 'Tests that load the staged browser WASM')).toBe('node scripts/ci/staged-wasm-tests.mjs only');
         });
 
+        it('checks the desktop locale keys in the desktop lane, because a desktop-only change skips Lint', () => {
+            const step = jobs.desktop_native!.steps.find(({ run }) => run === 'node scripts/check-locales.mjs');
+            expect(step?.if).toBe("${{ matrix.mode == 'clippy' }}");
+            for (const completeSet of [false, true]) {
+                expect(expandDesktopNativeMatrix(true, completeSet).map(({ mode }) => mode)).toContain('clippy');
+            }
+        });
+
         it('shards Rust clippy and nextest compilation with test-fast profile while preserving single-crate scoping', () => {
             const rustJob = jobs.rust!;
             expect(jobs.changed_areas?.outputs?.rust_shards).toBe('${{ steps.classify.outputs.rust_shards }}');
@@ -1451,12 +1458,9 @@ describe('changed-area classifier', () => {
             });
             const clippyStep = rustJob.steps.find(({ name }) => name === 'Rust formatting and clippy')!;
             const testStep = rustJob.steps.find(({ name }) => name === 'Rust tests')!;
-            expect(clippyStep.env).toEqual({
-                SHARD_CRATES: '${{ toJSON(matrix.crates) }}',
-                SHARD_EXCLUDE: '${{ toJSON(matrix.exclude) }}',
-                RUN_FMT: '${{ matrix.workspace_checks }}',
-                RUN_CLIPPY: '${{ matrix.clippy }}',
-            });
+            // The shard with workspace_checks lints every selected crate, not only its own.
+            expect(clippyStep.if).toContain('matrix.workspace_checks ||');
+            expect(clippyStep.env).toEqual({ RUST_CRATES: '${{ needs.changed_areas.outputs.rust_crates }}' });
             expect(testStep.env).toEqual({
                 SHARD_NAME: '${{ matrix.shard }}',
                 SHARD_CRATES: '${{ toJSON(matrix.crates) }}',
@@ -1479,22 +1483,37 @@ describe('changed-area classifier', () => {
 
             expect(expandRustShardMatrix(false, [])).toEqual([]);
             const fullShards = expandRustShardMatrix(true, []);
-            expect(fullShards.map(({ shard }) => shard)).toEqual(['scan-cleanup-lib', 'scan-cleanup-suite', 'pdf-page-ops', 'other']);
-            expect(fullShards.filter(({ workspace_checks }) => workspace_checks).map(({ shard }) => shard)).toEqual(['other']);
+            expect(fullShards.map(({ shard }) => shard)).toEqual([
+                'scan-cleanup-lib',
+                'scan-cleanup-suite',
+                'pdf-page-ops',
+                'engine',
+                'other',
+            ]);
+            // Every crate runs in exactly one place: the last shard excludes what the others name.
+            const { exclude, crates } = fullShards.at(-1)!;
+            expect(crates).toEqual([]);
+            expect([...exclude].sort()).toEqual([...new Set(fullShards.flatMap((entry) => entry.crates))].sort());
+            expect(fullShards.filter(({ workspace_checks }) => workspace_checks).map(({ shard }) => shard)).toEqual(['scan-cleanup-suite']);
             expect(fullShards.every(({ cache_key }) => cache_key === 'native-test-fast-v3')).toBe(true);
             expect(fullShards.filter(({ save_cache }) => save_cache).map(({ shard }) => shard)).toEqual(['other']);
             expect(fullShards.find(({ shard }) => shard === 'scan-cleanup-lib')).toMatchObject({
                 targets: 'lib',
-                clippy: false,
                 save_cache: false,
             });
             expect(fullShards.find(({ shard }) => shard === 'scan-cleanup-suite')).toMatchObject({
                 targets: 'suite-bins',
-                clippy: true,
                 save_cache: false,
             });
             expect(expandRustShardMatrix(true, ['evb-pdf-search'])).toMatchObject([
                 { shard: 'other', crates: ['evb-pdf-search'], exclude: [], workspace_checks: true },
+            ]);
+            expect(expandRustShardMatrix(true, ['evb-scan-job', 'evb-pdf-search'])).toMatchObject([
+                { shard: 'engine', crates: ['evb-scan-job'], workspace_checks: true },
+                { shard: 'other', crates: ['evb-pdf-search'], workspace_checks: false },
+            ]);
+            expect(expandRustShardMatrix(true, ['evb-engine'])).toMatchObject([
+                { shard: 'engine', crates: ['evb-engine'], workspace_checks: true },
             ]);
             expect(
                 expandRustShardMatrix(true, ['evb-scan-cleanup']).map(({ shard, workspace_checks }) => ({ shard, workspace_checks })),

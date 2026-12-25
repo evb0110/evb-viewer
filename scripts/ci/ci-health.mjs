@@ -1002,6 +1002,7 @@ const REUSE_SHARDED_RUST_JOBS = new Set([
     'Rust (scan-cleanup-lib)',
     'Rust (scan-cleanup-suite)',
     'Rust (pdf-page-ops)',
+    'Rust (engine)',
     'Rust (other)',
     'Scan Cleanup Catastrophe Oracle',
 ]);

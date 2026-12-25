@@ -452,7 +452,7 @@ const PRESENTATION_LEAVES = new Map([
 ]);
 
 /** @typedef {{runId: string, attempt: string, wasmAttempt: string, commit: string}} IReusedBaseline */
-/** @typedef {{shard: string, cache_key: string, save_cache: boolean, crates: string[], exclude: string[], targets: 'all' | 'lib' | 'lib-bins' | 'suite' | 'suite-bins', clippy: boolean, workspace_checks: boolean, needs_pdf_tools: boolean}} IRustShard */
+/** @typedef {{shard: string, cache_key: string, save_cache: boolean, crates: string[], exclude: string[], targets: 'all' | 'lib' | 'lib-bins' | 'suite' | 'suite-bins', workspace_checks: boolean, needs_pdf_tools: boolean}} IRustShard */
 /** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
 /** @typedef {{file: string | null, pattern: string, selected: string}} IFallbackReason */
 /** @typedef {{os: string, target: string, mode: 'full' | 'check' | 'tests' | 'clippy', label: string}} IDesktopNativeMatrixEntry */
@@ -633,12 +633,15 @@ function selectDesktopCrates(files, event, desktopSelected, fellBackToAll) {
     return ['evb-desktop'];
 }
 
-const DEDICATED_RUST_SHARD_CRATES = Object.freeze(['evb-scan-cleanup', 'evb-pdf-page-ops']);
+// These crates depend on nearly every other native crate and compile last, so
+// beside the independent crates they would wait for free cores.
+const ENGINE_RUST_SHARD_CRATES = Object.freeze(['evb-engine', 'evb-scan-job']);
+const DEDICATED_RUST_SHARD_CRATES = Object.freeze(['evb-scan-cleanup', 'evb-pdf-page-ops', ...ENGINE_RUST_SHARD_CRATES]);
 
 /**
  * Splits Rust compilation and test execution into balanced parallel shards
- * while preserving single-crate PR scoping and running workspace-wide checks
- * (`cargo fmt --check`, `cargo-deny`) exactly once.
+ * while preserving single-crate PR scoping and running the shared checks
+ * (`cargo fmt --check`, clippy, `cargo-deny`) exactly once.
  * @param {boolean} rustSelected
  * @param {readonly string[]} rustCrates
  * @returns {IRustShard[]}
@@ -650,6 +653,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
     const fullWorkspace = rustCrates.length === 0;
     const includeScanCleanup = fullWorkspace || rustCrates.includes('evb-scan-cleanup');
     const includePdfPageOps = fullWorkspace || rustCrates.includes('evb-pdf-page-ops');
+    const engineCrates = ENGINE_RUST_SHARD_CRATES.filter((crate) => fullWorkspace || rustCrates.includes(crate));
     const otherCrates = fullWorkspace ? [] : rustCrates.filter((crate) => !DEDICATED_RUST_SHARD_CRATES.includes(crate));
     const includeOther = fullWorkspace || otherCrates.length > 0;
 
@@ -664,7 +668,6 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
                 crates: ['evb-scan-cleanup'],
                 exclude: [],
                 targets: 'lib',
-                clippy: false,
                 workspace_checks: false,
                 needs_pdf_tools: false,
             },
@@ -675,7 +678,6 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
                 crates: ['evb-scan-cleanup'],
                 exclude: [],
                 targets: 'suite-bins',
-                clippy: true,
                 workspace_checks: false,
                 needs_pdf_tools: false,
             },
@@ -689,7 +691,18 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
             crates: ['evb-pdf-page-ops'],
             exclude: [],
             targets: 'all',
-            clippy: true,
+            workspace_checks: false,
+            needs_pdf_tools: true,
+        });
+    }
+    if (engineCrates.length > 0) {
+        shards.push({
+            shard: 'engine',
+            cache_key: 'native-test-fast-v3',
+            save_cache: false,
+            crates: engineCrates,
+            exclude: [],
+            targets: 'all',
             workspace_checks: false,
             needs_pdf_tools: true,
         });
@@ -702,17 +715,15 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
             crates: otherCrates,
             exclude: fullWorkspace ? [...DEDICATED_RUST_SHARD_CRATES] : [],
             targets: 'all',
-            clippy: true,
-            workspace_checks: true,
+            workspace_checks: false,
             needs_pdf_tools: true,
         });
     }
-    if (shards.length > 0 && !shards.some((entry) => entry.workspace_checks)) {
-        const owner = shards.find((entry) => entry.clippy) ?? shards[0];
-        if (owner) {
-            owner.workspace_checks = true;
-            owner.save_cache = true;
-        }
+    // One shard lints every selected crate: the first one that is not already the
+    // slowest to test, because the shards would otherwise check shared crates again.
+    const lintOwner = shards.find(({ targets }) => targets !== 'lib');
+    if (lintOwner) {
+        lintOwner.workspace_checks = true;
     }
     return shards;
 }

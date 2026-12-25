@@ -881,27 +881,16 @@ jobs:
           ubuntu-package-group: pdf
 
       - name: Install Rust lint components
-        if: ${{ matrix.clippy || matrix.workspace_checks }}
-        env:
-          ADD_FMT: ${{ matrix.workspace_checks }}
-          ADD_CLIPPY: ${{ matrix.clippy }}
+        if: ${{ matrix.workspace_checks || (matrix.save_cache && github.ref == 'refs/heads/main') }}
         run: |
-          components=()
-          if [ "$ADD_FMT" = 'true' ]; then
-            components+=(rustfmt)
-          fi
-          if [ "$ADD_CLIPPY" = 'true' ]; then
-            components+=(clippy)
-          fi
-          rustup component add "${components[@]}"
-          if [ "$ADD_CLIPPY" = 'true' ]; then
-            rustup target add wasm32-unknown-unknown
-          fi
+          rustup component add rustfmt clippy
+          rustup target add wasm32-unknown-unknown
 
       # Cache all crates (including local path-patched crates like hayro-jpeg2000
       # and jpeg-decoder-compat so hayro-*/evb-pdf-rs/vello_cpu never recompile
       # on cache hits); only main saves, so branches cannot add copies.
       - name: Restore Rust dependency cache
+        id: rust_cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: native -> target
@@ -909,63 +898,46 @@ jobs:
           cache-all-crates: 'true'
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.save_cache }}
 
+      # One shard checks every selected crate. The shard that saves the cache
+      # repeats it on main when the cache is rebuilt, so the cache holds its output.
       - name: Rust formatting and clippy
-        if: ${{ matrix.clippy || matrix.workspace_checks }}
+        if: ${{ matrix.workspace_checks || (matrix.save_cache && github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true') }}
         shell: bash
         env:
-          SHARD_CRATES: ${{ toJSON(matrix.crates) }}
-          SHARD_EXCLUDE: ${{ toJSON(matrix.exclude) }}
-          RUN_FMT: ${{ matrix.workspace_checks }}
-          RUN_CLIPPY: ${{ matrix.clippy }}
+          RUST_CRATES: ${{ needs.changed_areas.outputs.rust_crates }}
         run: |
-          if [ "$RUN_FMT" = 'true' ]; then
-            cargo fmt --manifest-path native/Cargo.toml --all --check
-          fi
-          if [ "$RUN_CLIPPY" = 'true' ]; then
-            mapfile -t crates < <(jq -er '.[]' <<< "${SHARD_CRATES:-[]}")
-            mapfile -t excludes < <(jq -er '.[]' <<< "${SHARD_EXCLUDE:-[]}")
+          cargo fmt --manifest-path native/Cargo.toml --all --check
+          mapfile -t crates < <(jq -er '.[]' <<< "${RUST_CRATES:-[]}")
+          if ((${#crates[@]} > 0)); then
             pkg_args=()
-            if ((${#crates[@]} > 0)); then
-              for crate in "${crates[@]}"; do
-                pkg_args+=(-p "$crate")
-              done
-            else
-              pkg_args=(--workspace)
-              for crate in "${excludes[@]}"; do
-                pkg_args+=(--exclude "$crate")
-              done
-            fi
-            cargo clippy --manifest-path native/Cargo.toml --locked "${pkg_args[@]}" --all-targets -- -D warnings
             wasm_pkg_args=()
             wasm_features=()
-            if ((${#crates[@]} > 0)); then
-              for crate in "${crates[@]}"; do
-                case "$crate" in
-                  evb-windows-job-launcher) continue ;;
-                  scan-primitives) wasm_features+=(scan-primitives/wasm-simd-oracle) ;;
-                  evb-ml) wasm_features+=(evb-ml/wasm-simd-oracle) ;;
-                esac
-                wasm_pkg_args+=(-p "$crate")
-              done
-            else
-              wasm_pkg_args=(--workspace --exclude evb-windows-job-launcher)
-              for crate in "${excludes[@]}"; do
-                wasm_pkg_args+=(--exclude "$crate")
-              done
-              wasm_features=(
-                scan-primitives/wasm-simd-oracle
-                evb-ml/wasm-simd-oracle
-              )
+            for crate in "${crates[@]}"; do
+              pkg_args+=(-p "$crate")
+              case "$crate" in
+                evb-windows-job-launcher) continue ;;
+                scan-primitives) wasm_features+=(scan-primitives/wasm-simd-oracle) ;;
+                evb-ml) wasm_features+=(evb-ml/wasm-simd-oracle) ;;
+              esac
+              wasm_pkg_args+=(-p "$crate")
+            done
+          else
+            pkg_args=(--workspace)
+            wasm_pkg_args=(--workspace --exclude evb-windows-job-launcher)
+            wasm_features=(
+              scan-primitives/wasm-simd-oracle
+              evb-ml/wasm-simd-oracle
+            )
+          fi
+          cargo clippy --manifest-path native/Cargo.toml --locked "${pkg_args[@]}" --all-targets -- -D warnings
+          if ((${#wasm_pkg_args[@]} > 0)); then
+            wasm_feature_args=()
+            if ((${#wasm_features[@]} > 0)); then
+              wasm_feature_args=(--features "$(IFS=,; printf '%s' "${wasm_features[*]}")")
             fi
-            if ((${#wasm_pkg_args[@]} > 0)); then
-              wasm_feature_args=()
-              if ((${#wasm_features[@]} > 0)); then
-                wasm_feature_args=(--features "$(IFS=,; printf '%s' "${wasm_features[*]}")")
-              fi
-              RUSTFLAGS='--cfg getrandom_backend="custom" -C target-feature=+simd128' \
-                cargo clippy --manifest-path native/Cargo.toml --locked --target wasm32-unknown-unknown \
-                  "${wasm_pkg_args[@]}" --lib "${wasm_feature_args[@]}" -- -D warnings
-            fi
+            RUSTFLAGS='--cfg getrandom_backend="custom" -C target-feature=+simd128' \
+              cargo clippy --manifest-path native/Cargo.toml --locked --target wasm32-unknown-unknown \
+                "${wasm_pkg_args[@]}" --lib "${wasm_feature_args[@]}" -- -D warnings
           fi
 
       # Pinned release binary, not a Docker image: the image pulled a base
@@ -1054,7 +1026,7 @@ jobs:
             *)
               export CARGO_PROFILE_TEST_FAST_OPT_LEVEL=1
               # Keep pixel-loop crates optimized while compiling the large leaf
-              # orchestration crates at -O0 so Rust (other) skips ~3.5 min of
+              # orchestration crates at -O0 so Rust (engine) skips ~3.5 min of
               # LLVM optimization without altering shared native-test-fast-v3 deps.
               extra_config_args=(
                 --config 'profile.test-fast.package.evb-engine.opt-level=0'
@@ -1063,6 +1035,18 @@ jobs:
               ;;
           esac
           cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast "${extra_config_args[@]}" "${pkg_args[@]}" "${target_args[@]}"
+
+      # Cargo builds some third-party crates with other features for the engine
+      # shard. Put those in the shared cache too, or that shard rebuilds them.
+      - name: Complete the shared Rust cache on main
+        if: ${{ matrix.save_cache && github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true' }}
+        env:
+          CARGO_PROFILE_TEST_FAST_OPT_LEVEL: '1'
+        run: >-
+          cargo nextest run --no-run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast
+          --config 'profile.test-fast.package.evb-engine.opt-level=0'
+          --config 'profile.test-fast.package.evb-scan-job.opt-level=0'
+          -p evb-engine -p evb-scan-job
 
   scan_cleanup_catastrophe:
     name: Scan Cleanup Catastrophe Oracle
@@ -1139,6 +1123,7 @@ jobs:
             /packages/i18n-core/
             /packages/contracts/
             /electron/features/agent/t3ModelManifest.json
+            /scripts/checkDesktopLocales.ts
             /scripts/ci/desktop-cargo-cache.mjs
             /scripts/win-system-dll-pattern.sh
             /scripts/release/windows-pe-dependencies.mjs
@@ -1276,6 +1261,11 @@ jobs:
       - name: Formatting
         if: ${{ matrix.mode == 'clippy' || (runner.os == 'Linux' && matrix.mode == 'full') }}
         run: cargo fmt --check
+
+      # A change only in desktop/ skips Lint, which runs the full check:locales.
+      - name: Locale keys
+        if: ${{ matrix.mode == 'clippy' }}
+        run: node scripts/check-locales.mjs
 
       - name: Clippy
         if: ${{ matrix.mode == 'clippy' || matrix.mode == 'full' }}
