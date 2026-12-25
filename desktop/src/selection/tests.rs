@@ -2376,6 +2376,23 @@ fn a_djvu_is_selected_by_whole_words_across_lines() {
 }
 
 #[test]
+fn words_of_a_djvu_are_searched_from_their_place_in_its_search_text() {
+    // Search reads "example\nrow": the joined word moves the ones after it.
+    let mut text = djvu_layer(djvu_page(
+        [612, 792],
+        "exam-\nple\nrow",
+        &[
+            ("word", 0, "exam-", [50., 700., 110., 720.]),
+            ("word", 1, "ple", [50., 660., 110., 680.]),
+            ("word", 2, "row", [50., 620., 110., 640.]),
+        ],
+    ));
+    text.begin(pointer(75., 162.), 2);
+    let phrase = text.selected_phrase().unwrap();
+    assert_eq!((phrase.text.as_str(), phrase.at), ("row", 8));
+}
+
+#[test]
 fn a_djvu_with_boxes_for_lines_only_is_selected_by_lines() {
     let mut text = djvu_layer(djvu_page(
         [612, 792],

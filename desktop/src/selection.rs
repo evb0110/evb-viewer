@@ -384,6 +384,16 @@ impl Inventory {
     /// Where a logical UTF-16 offset stands in the page's searchable text, which
     /// leaves out such things as the hyphen of a broken word.
     pub(crate) fn searchable_offset(&self, offset: usize) -> usize {
+        if let Some(zones) = &self.zones {
+            // A selection starts with a zone, whose place in the search text is known.
+            let byte = self.stops[self.stops.partition_point(|stop| stop.utf16 <= offset) - 1].byte;
+            return self
+                .runs
+                .iter()
+                .zip(&zones.found)
+                .find(|(run, span)| run.bytes.end > byte && span.0 < span.1)
+                .map_or(offset, |(_, span)| span.0);
+        }
         let Some(search) = &self.search else {
             return offset;
         };

@@ -3318,7 +3318,8 @@ fn the_text_of_a_djvu_is_copied_from_its_page_menu(cx: &mut gpui::TestAppContext
             [
                 "copy-selection",
                 "copy-selection-paragraphs",
-                "copy-selection-with-page"
+                "copy-selection-with-page",
+                "search-selection"
             ]
         );
     });
