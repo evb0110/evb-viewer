@@ -1583,8 +1583,8 @@ struct Computer {
     setting_up: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Called just before that.
     preparing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// An earlier move was cut and is not settled.
-    unsettled: AtomicBool,
+    /// An earlier move was cut and is not over, or cannot be settled.
+    unsettled: Mutex<Option<Result<(), String>>>,
     itself: Weak<Computer>,
 }
 
@@ -1628,7 +1628,10 @@ impl Place for Computer {
         self.obstacle.lock().unwrap().clone()
     }
     fn recover(&self) -> Result<bool, String> {
-        Ok(!self.unsettled.load(Ordering::SeqCst))
+        match self.unsettled.lock().unwrap().clone() {
+            Some(left) => left.map(|()| false),
+            None => Ok(true),
+        }
     }
     fn install(
         &self,
@@ -2014,12 +2017,19 @@ fn cancel_comes_back_when_the_installed_evb_viewer_does_not_start() {
     moving.stays();
 }
 
+/// As the reader sees it: Next is up to date, but the move is not over.
 #[test]
 fn a_move_that_was_cut_is_settled_before_evb_viewer_is_offered_again() {
     let mut moving = Moving::new(true);
-    moving.computer.unsettled.store(true, Ordering::SeqCst);
-    assert!(matches!(moving.check(), Event::UpToDate(_)));
-    moving.computer.unsettled.store(false, Ordering::SeqCst);
+    let left = |moving: &Moving, how| *moving.computer.unsettled.lock().unwrap() = how;
+    left(&moving, Some(Ok(())));
+    assert_eq!(moving.check(), Event::Refused(Refusal::Busy));
+    let reason = "version 0.1.637 is kept at /Caches/swap.app";
+    left(&moving, Some(Err(reason.to_owned())));
+    assert_eq!(moving.check(), Event::Unsettled(reason.to_owned()));
+    // It can be tried again.
+    assert_eq!(moving.app.state(), &State::Idle);
+    left(&moving, None);
     assert_eq!(moving.check(), Event::Available);
 }
 
@@ -2095,5 +2105,18 @@ fn a_windows_result_says_why_and_counts_only_against_a_version_that_ran() {
         assert_eq!(previous.problem(), problem, "{result}");
         assert_eq!(report.legacy.is_some(), counted, "{result}");
         let _ = fs::remove_file(probe.store().legacy_marker_path());
+    }
+}
+
+#[test]
+fn a_newer_next_is_offered_even_if_a_move_cannot_be_settled() {
+    for how in [Ok(()), Err("damaged".to_owned())] {
+        let mut moving = Moving::new(true);
+        publish(&moving.server, NEWER);
+        *moving.computer.unsettled.lock().unwrap() = Some(how);
+        assert_eq!(moving.check(), Event::Available);
+        assert!(
+            matches!(moving.app.state(), State::Available(offer, _) if offer.tag == release(NEWER))
+        );
     }
 }
