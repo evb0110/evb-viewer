@@ -207,6 +207,13 @@ pub(crate) struct Placement {
     pub view: [f64; 4],
 }
 
+impl Placement {
+    pub(crate) fn pdf_point(self, position: Point<Pixels>) -> [f64; 2] {
+        let pointer = [position.x, position.y].map(|v| f64::from(f32::from(v)));
+        super::geometry::inverse(self.matrix, pointer)
+    }
+}
+
 #[derive(Clone)]
 enum State {
     Waiting,
@@ -707,11 +714,7 @@ impl Layer {
             .values()
             .map(|page| page.placement)
             .find(|place| place.bounds.contains(&position))?;
-        let pointer = [position.x, position.y].map(|v| f64::from(f32::from(v)));
-        Some((
-            place.number,
-            super::geometry::inverse(place.matrix, pointer),
-        ))
+        Some((place.number, place.pdf_point(position)))
     }
 
     /// Where a placed page is in the window, while it is laid out.
@@ -721,9 +724,7 @@ impl Layer {
 
     /// A window position in the PDF space of page `number`, even off the page.
     pub fn pdf_point_on(&self, number: usize, position: Point<Pixels>) -> Option<[f64; 2]> {
-        let place = self.pages.get(&number)?.placement;
-        let pointer = [position.x, position.y].map(|v| f64::from(f32::from(v)));
-        Some(super::geometry::inverse(place.matrix, pointer))
+        Some(self.pages.get(&number)?.placement.pdf_point(position))
     }
 
     fn link_key(&self, position: Point<Pixels>) -> Option<LinkKey> {

@@ -84,6 +84,8 @@ mod view_check;
 mod viewport;
 mod viewport_djvu;
 mod whiteboard;
+#[cfg(windows)]
+mod windows_job;
 mod workspace;
 
 use evb_desktop::version;

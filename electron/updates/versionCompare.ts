@@ -86,11 +86,11 @@ function comparePrerelease(left: string | null, right: string | null) {
     return 0;
 }
 
-export function compareVersions(left: string, right: string) {
+export function compareComparableVersions(left: string, right: string): number | null {
     const leftVersion = parseComparableVersion(left);
     const rightVersion = parseComparableVersion(right);
     if (!leftVersion || !rightVersion) {
-        return normalizeVersion(left).localeCompare(normalizeVersion(right));
+        return null;
     }
 
     const numericComparisons = [
@@ -106,4 +106,8 @@ export function compareVersions(left: string, right: string) {
     }
 
     return comparePrerelease(leftVersion.prerelease, rightVersion.prerelease);
+}
+
+export function compareVersions(left: string, right: string) {
+    return compareComparableVersions(left, right) ?? normalizeVersion(left).localeCompare(normalizeVersion(right));
 }

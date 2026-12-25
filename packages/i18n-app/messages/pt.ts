@@ -2337,6 +2337,8 @@ export default {
         feedUnavailable: 'A versão {version} não tem um canal de atualização. Transfira esta versão manualmente.',
         downloadFailed: 'A transferência da atualização falhou. Tente transferi-la novamente.',
         installFailed: 'Não foi possível instalar a atualização. Transfira a versão manualmente.',
+        installNotConfirmed:
+            'Após o pedido de atualização, foi iniciada uma versão diferente. A instalação não foi confirmada. Tente atualizar novamente ou transfira a versão manualmente.',
         installPermissionDenied:
             'Não tem permissão para atualizar esta aplicação. Peça ao administrador para instalar a atualização ou use uma cópia na sua pasta Aplicações.',
         installPreparationFailed: 'Não foi possível preparar a atualização para instalação. Tente novamente mais tarde.',
