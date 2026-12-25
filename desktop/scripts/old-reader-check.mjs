@@ -109,11 +109,14 @@ for (const expected of cases) {
             fail('the signed-original record is not the one the old app reads');
         }
     }
-    // The old reader carries on with the native work: Save (Save As for a protected original).
+    // The old reader carries on with the native work: Save (Save As for a protected original and for a
+    // document without a place of its own).
     if (doc.state().dirty) {
         const saveAs = expected.protectedOriginal
             ? path.join(path.dirname(expected.protectedOriginal), 'Signed saved by the old reader.pdf')
-            : undefined;
+            : state.destination === null
+              ? path.join(path.dirname(root), 'Saved by the old reader.pdf')
+              : undefined;
         const before = doc.state();
         const result = await doc.save({
             expected: before.current?.id ?? null,

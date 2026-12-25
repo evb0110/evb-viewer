@@ -1788,10 +1788,13 @@ pub async fn start(
     if let Some(checkpoints) = checkpoints {
         let profile = profile_dir.clone();
         let task = cx.background_executor().spawn(async move {
-            if let Some(profile) = profile {
-                crate::scan::completed::bring_in(&profile, &checkpoints.store);
-            }
-            claim(&checkpoints).map(|restore| (restore, checkpoints))
+            let kept = profile
+                .map(|profile| crate::scan::completed::bring_in(&profile, &checkpoints))
+                .unwrap_or_default();
+            claim(&checkpoints).map(|mut restore| {
+                restore.kept_originals.splice(..0, kept);
+                (restore, checkpoints)
+            })
         });
         match task.await {
             Ok((mut restore, checkpoints)) => {

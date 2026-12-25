@@ -8,6 +8,7 @@ use gpui::AppContext;
 
 mod ahead;
 mod pictures;
+mod scan_results;
 
 pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
     crate::field::install(cx);
@@ -10479,7 +10480,7 @@ fn a_scan_cleanup_result_the_old_app_never_opened_is_restored_for_save_as() {
     let uuid = "0b7c2d1e-1111-4222-8333-444455556666";
     let entry = testing::finished(root.path(), uuid, "Book-clean.pdf", &bytes);
     std::fs::write(testing::journal(root.path()), json!([entry]).to_string()).unwrap();
-    completed::bring_in(root.path(), &store);
+    completed::bring_in(root.path(), &checkpoints);
 
     let restored = claim(&checkpoints).unwrap();
     assert_eq!(restored.claim.documents(), 1);

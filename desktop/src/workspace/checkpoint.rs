@@ -186,7 +186,7 @@ pub type Found = (String, Result<Option<Stored>, String>);
 /// A store root's `workspaces/` folder.
 #[derive(Clone)]
 pub struct Checkpoints {
-    pub(super) store: Store,
+    pub(crate) store: Store,
 }
 
 /// Whether a document directory holds work its destination lacks (`holdsUnsavedWork`). A manifest that

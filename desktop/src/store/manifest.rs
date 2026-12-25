@@ -277,6 +277,35 @@ impl Manifest {
         self.forget_opened();
     }
 
+    /// The document of a file the reader never chose: every byte of it is unsaved and only a Save As, to be
+    /// offered `name`, gives it a place. `current` holds those bytes.
+    pub(super) fn without_destination(&self, name: String, current: Revision) -> Self {
+        let mut next = Self {
+            name: Some(name),
+            current: Some(Revision {
+                witness: None,
+                foreign: None,
+                open_only: false,
+                ..current
+            }),
+            // A version only the destination held goes with it.
+            history: self
+                .history
+                .iter()
+                .filter(|revision| revision.as_file().is_some())
+                .cloned()
+                .collect(),
+            destination: None,
+            baseline: None,
+            destination_text_identity: None,
+            ..self.clone()
+        };
+        next.extra.remove(PREPARED_OPEN);
+        next.extra.remove(DECRYPTED_OPEN);
+        next.forget_opened();
+        next
+    }
+
     /// An open's own decrypted or repaired copy the reader has not edited (M18): only the open made its bytes.
     pub fn is_unedited_prepared_open(&self) -> bool {
         self.extra.get(PREPARED_OPEN) == Some(&Value::Bool(true)) && self.has_no_user_edits()

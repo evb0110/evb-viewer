@@ -7,10 +7,7 @@ use super::{Error, PilotEdit, store_error};
 use crate::{
     engine::{self, Scratch},
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
-    store::{
-        Store,
-        directory::{DocumentDirectory, Init, Name, Source},
-    },
+    store::{Store, directory::DocumentDirectory},
 };
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -246,18 +243,8 @@ impl PilotEdit {
             .file_name()
             .map(|file| file.to_string_lossy().into_owned())
             .ok_or_else(|| Error::new("name", "The document has no file name"))?;
-        let directory = DocumentDirectory::create(
-            store,
-            Name::File(&file),
-            None,
-            Init::Source {
-                source: Source::Path(bytes),
-                imported: false,
-                open_only: false,
-                destination: None,
-            },
-        )
-        .map_err(store_error)?;
+        let directory =
+            DocumentDirectory::generated(store, &file, None, bytes).map_err(store_error)?;
         let mut edits = PilotEdit::with_opened(name, Some(store.clone()), None);
         edits.unpublished = directory.snapshot().needs_publication();
         *edits.document.directory.lock().unwrap() = Some(directory);

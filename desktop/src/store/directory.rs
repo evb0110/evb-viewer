@@ -354,6 +354,22 @@ impl DocumentDirectory {
         Ok(doc)
     }
 
+    /// A new unsaved document of `bytes`, which Save As offers to write as `file`.
+    pub fn generated(
+        store: &Store,
+        file: &str,
+        id: Option<String>,
+        bytes: &Path,
+    ) -> Result<Self, StoreError> {
+        let init = Init::Source {
+            source: Source::Path(bytes),
+            imported: false,
+            open_only: false,
+            destination: None,
+        };
+        Self::create(store, Name::File(file), id, init)
+    }
+
     /// Opens a directory after a crash or a clean close alike: the three recovery steps.
     pub fn open(store: &Store, id: &str) -> Result<Self, StoreError> {
         if !manifest::is_store_id(id) {
@@ -1486,6 +1502,24 @@ impl DocumentDirectory {
                 })
             }
         }
+    }
+
+    /// Makes the document one that only Save As can write, as a generated one is: its destination was never
+    /// the reader's choice. The bytes are copied in first, so the old file is not needed afterwards. The
+    /// directory, its current revision and its drafts keep their names.
+    pub fn leave_destination(&mut self) -> Result<(), StoreError> {
+        self.admit()?;
+        let Some(destination) = self.manifest.destination.clone() else {
+            return Ok(());
+        };
+        let name = Path::new(&destination)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .ok_or_else(|| StoreError::Invalid("the destination has no file name".into()))?;
+        let current = self.ensure_current(true)?.ok_or_else(|| {
+            StoreError::Invalid("the destination changed while it was copied".into())
+        })?;
+        self.commit_change(self.manifest.without_destination(name, current))
     }
 
     /// Gives revision 1, kept without a file while the destination holds it, a file of its own before a

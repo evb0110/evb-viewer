@@ -1851,6 +1851,15 @@ fn writes_copies_for_the_old_reader() {
         assert!(doc.snapshot().pending_publish.is_some());
         doc
     });
+    // A scan cleanup result of the old app: after the takeover only Save As can write it.
+    case("left-destination", &|fixture| {
+        let mut doc = fixture.open_from(&fixture.file("Book-clean.pdf", ORIGINAL));
+        let drafts = Some(json!({"notes": ["kept"]}));
+        doc.set_drafts(None, drafts, DraftGuard::default()).unwrap();
+        doc.leave_destination().unwrap();
+        assert!(doc.state().dirty && doc.state().destination.is_none());
+        doc
+    });
     case("signed-original", &|fixture| {
         let signed_pdf = fixture.file("Signed.pdf", ORIGINAL);
         let mut doc = fixture.open_from(&signed_pdf);
