@@ -1,0 +1,79 @@
+desktop/src/application/shutdown/end_session.rs
+  s_43a584262b707a::t_e098f54f768639 12-14
+  s_43a584262b707a::t_3db7190ee73222 98-105
+desktop/src/jobs/shutdown.rs
+  s_43a584262b707a::t_d27767796054db 16-18,166,186,190,377-378,385,417-426,428,433,552,714-743
+desktop/src/pilot_edit/kinds.rs
+  s_46c21a6026d8e9::t_a641e8af89ebac 157-167,179-180
+scripts/ci/ghaOffload.ts
+  s_dd2d4ad2f18bf9::t_2eea4a3559d570 949,951,1283,1289
+desktop/src/viewport/controls.rs
+  s_43a584262b707a::t_deca2627ce2bbb 1966-1972
+desktop/src/store/installed/next.rs
+  s_46c21a6026d8e9::t_4c67df6224e625 7,14,55,72,1169-1188
+desktop/src/job_check.rs
+  s_43a584262b707a::t_d27767796054db 242
+desktop/src/application/shutdown.rs
+  s_43a584262b707a::t_3db7190ee73222 42,412,420,423,430,436,447-454,508-516,1141-1144,1149,1155-1157
+  s_43a584262b707a::t_3ed96dbfb133a8 540-542,547-551,553,601,792-796
+  s_43a584262b707a::t_d27767796054db 77-82,237,351,353,524,527-528,539,543-544,546,557-567,570-581,656-658,752,772-791,797-800,853,1158,1163-1166
+  s_43a584262b707a::t_e098f54f768639 1145-1148,1150-1154
+  s_43a584262b707a::t_deca2627ce2bbb 517-518,522-523,525-526,529-538,1159-1162,1167-1168
+desktop/src/application.rs
+  s_46c21a6026d8e9::t_4c67df6224e625 786
+desktop/src/workspace/window.rs
+  s_43a584262b707a::t_deca2627ce2bbb 1714-1721
+desktop/src/workspace/session/tests/recovery.rs
+  s_43a584262b707a::t_deca2627ce2bbb 446-471,480-495
+  s_43a584262b707a::t_e098f54f768639 501,515
+  s_43a584262b707a::t_d27767796054db 574-583,585-586
+  s_43a584262b707a::t_3db7190ee73222 443-445,472-479,496-500,502-514,516-525
+desktop/src/store/installed/next_tests.rs
+  s_46c21a6026d8e9::t_4c67df6224e625 865-873,885,893-896,899-914
+  s_46c21a6026d8e9::t_b58c7328e0e930 874-884,886-892,898
+desktop/src/viewport/bookmarks.rs
+  s_43a584262b707a::t_deca2627ce2bbb 2231-2263,4700-4725
+desktop/src/jobs/mod.rs
+  s_46c21a6026d8e9::t_a641e8af89ebac 134-135,203-215,335-337,404,412,436-437,609-619,628,639,646,651-653,771-808,811
+tests/unit/scripts/ghaOffload.test.ts
+  s_dd2d4ad2f18bf9::t_2eea4a3559d570 392-393,395-396,398-407,417-425
+  s_dd2d4ad2f18bf9::t_0c813d69d102b6 394,397,416
+  s_dd2d4ad2f18bf9::t_52af198662a57b 408-415
+desktop/src/preview_cache.rs
+  s_46c21a6026d8e9::t_b58c7328e0e930 301-302,309,316-347
+  s_46c21a6026d8e9::t_4c67df6224e625 303-308,310-315
+desktop/src/workspace/session.rs
+  s_43a584262b707a::t_deca2627ce2bbb 728,733-738
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "164c3cb302fe86b3c59aa7b7807a109075cf56fc",
+  "prompts": {},
+  "sessions": {
+    "s_43a584262b707a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fa395f50-499c-4f72-bfb7-cff664c0a17e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_46c21a6026d8e9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86170dd8-987c-4b0b-b620-e9bb56eed0d5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_dd2d4ad2f18bf9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "066dddaf-f30f-4676-9d95-1c0749c2ce76",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
