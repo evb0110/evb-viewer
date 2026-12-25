@@ -157,17 +157,20 @@ fn a_cache_that_cannot_be_written_stops_the_install_before_the_commit() {
     // After the recheck, so that only the waiter meets it.
     let script = format!(
         r#"{TAKE}
+echo $$ > "$1/pid"
+: > "$1/commit"
 chmod 555 "{dir}"
 echo '{{"state":"ready"}}'
-head -c 7 > "$1/commit"
-chmod 755 "{dir}"
-touch "$1/done"
+head -c 7 >> "$1/commit"
 "#
     );
     let mut app = start(&probe, &server, &script);
     let ticket = app.begin_install().unwrap();
-    let event = preserved(&mut app, ticket).run();
-    let event = app.finish(event);
+    let prepared = preserved(&mut app, ticket).run();
+    // So that the folder can be removed after the test.
+    let writable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&probe.dir, writable).unwrap();
+    let event = app.finish(prepared);
     assert!(
         matches!(&event, Event::InstallFailed(reason) if reason == "no lock"),
         "{event:?}"
@@ -175,7 +178,7 @@ touch "$1/done"
     assert!(app.accepts_mutations());
     probe.uncharged();
     let root = probe.root.path();
-    eventually("the installer still waits", || root.join("done").exists());
+    ended(&probe);
     assert_eq!(fs::read(root.join("commit")).unwrap(), b"");
     assert!(!root.join("answers").exists());
 }
@@ -185,9 +188,10 @@ fn a_prepared_install_that_is_cancelled_opens_no_second_app() {
     let (probe, server) = (Probe::new(), feed());
     let script = format!(
         r#"{TAKE}
+echo $$ > "$1/pid"
+: > "$1/commit"
 echo '{{"state":"ready"}}'
-head -c 7 > "$1/commit"
-touch "$1/done"
+head -c 7 >> "$1/commit"
 "#
     );
     let mut app = start(&probe, &server, &script);
@@ -196,12 +200,19 @@ touch "$1/done"
     assert!(app.cancel_install());
     assert_eq!(app.finish(prepared), Event::Stale);
     let root = probe.root.path();
-    eventually("the installer still waits", || root.join("done").exists());
+    ended(&probe);
     assert_eq!(fs::read(root.join("commit")).unwrap(), b"");
     // A living waiter would write this right after the installer's end.
     std::thread::sleep(Duration::from_millis(300));
     assert!(!root.join("answers").exists());
     probe.uncharged();
+}
+
+/// The stand-in for the root installer ends when the app lets go of it.
+fn ended(probe: &Probe) {
+    let pid = fs::read_to_string(probe.root.path().join("pid")).unwrap();
+    let process = Path::new("/proc").join(pid.trim());
+    eventually("the installer still waits", || !process.exists());
 }
 
 #[test]

@@ -11,7 +11,7 @@ use evb_updater::health::{
     CandidateStatus, HealthError, HealthStore, INSTALL_HANDOFF_GRACE_MS, LaunchReport,
     LegacyStartup, StartTicket,
 };
-use evb_updater::linux::{HANDOFF_LOCK_FILE, Problem, Reply};
+use evb_updater::linux::{Problem, Reply};
 use evb_updater::{
     Candidate, Channel, CheckRequest, Disposition, Identity, PublisherPolicy, PublisherVerifier,
     Refusal, ReleaseTag, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
@@ -876,15 +876,12 @@ fn staging_name() -> &'static str {
     }
 }
 
-/// Holds the staging lock and the locks of the Windows launcher and the Linux
-/// restart. `None` while a handoff has one. A lock file that does not exist was never taken.
+/// Holds the staging lock and the handoff lock, which has one name on every
+/// system. `None` while a handoff has either. A lock file that does not exist
+/// was never taken.
 fn handoff_locks(dir: &Path) -> Option<Vec<StageLock>> {
     let mut locks = Vec::new();
-    for name in [
-        STAGE_LOCK_FILE,
-        evb_updater::windows::LOCK_FILE,
-        HANDOFF_LOCK_FILE,
-    ] {
+    for name in [STAGE_LOCK_FILE, evb_updater::windows::LOCK_FILE] {
         match std::fs::File::open(dir.join(name)) {
             Ok(file) => locks.push(StageLock::try_lock(file).ok()?),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

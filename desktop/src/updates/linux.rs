@@ -3,7 +3,8 @@
 use super::*;
 use evb_updater::Identity;
 use evb_updater::linux::{
-    self, COMMIT, HANDOFF_SCHEMA, HELPER_EXECUTABLE, NoPublisher, Request, read_line,
+    self, COMMIT, HANDOFF_LOCK_FILE, HANDOFF_SCHEMA, HELPER_EXECUTABLE, NoPublisher, Request,
+    read_line,
 };
 use std::ffi::OsString;
 use std::fs::{self, File};
