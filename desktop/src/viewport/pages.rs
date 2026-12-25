@@ -1,7 +1,10 @@
 //! Page operations from a view (M18, section 9.2): the page list's selection, the commands that act on
 //! it (Electron's page context menu and selection bar), and the reading position each view keeps through
 //! an operation's page-identity delta. The operation itself belongs to the shared document.
-use super::{Source, Viewer, controls::Choice};
+use super::{
+    Source, Viewer,
+    controls::{AfterOcr, Choice},
+};
 use crate::{
     engine::Error,
     history::pages::PageMap,
@@ -278,6 +281,9 @@ impl Viewer {
         let (Some(shared), Some(pages)) = (self.shared().cloned(), self.pdf_pages()) else {
             return;
         };
+        if self.ocr_reading(cx) {
+            return self.ask_after_ocr(AfterOcr::Pages(op, generation), cx);
+        }
         let name = op.name();
         let id = self.document.as_ref().map(|doc| doc.id);
         let mut event = json!({"event": "page-operation", "operation": name,
@@ -317,12 +323,10 @@ impl Viewer {
     ) {
         match result {
             // The selection follows its pages when this view reads the new bytes.
-            Ok(Paged::Done {
-                source_text_not_preserved,
-            }) => {
+            Ok(Paged::Done { text_lost }) => {
                 self.editor.feedback_key("");
-                if source_text_not_preserved {
-                    cx.emit(super::TabEvent::DjvuSourceTextOmitted);
+                if !text_lost.is_empty() {
+                    cx.emit(super::TabEvent::DjvuTextLost(text_lost));
                 }
                 self.record(json!({"event": "page-operation-done", "operation": name}));
             }
@@ -605,6 +609,9 @@ impl Viewer {
             || shared.read(cx).current(generation).is_err()
         {
             return;
+        }
+        if self.ocr_reading(cx) {
+            return self.ask_after_ocr(AfterOcr::WhiteboardPage, cx);
         }
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -975,7 +982,7 @@ mod tests {
         let seen = emitted.clone();
         cx.update(|_, cx| {
             cx.subscribe(&view, move |_, event, _| {
-                if matches!(event, super::super::TabEvent::DjvuSourceTextOmitted) {
+                if matches!(event, super::super::TabEvent::DjvuTextLost(_)) {
                     seen.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -988,7 +995,7 @@ mod tests {
                 viewer.finish_page_op(
                     "insert",
                     Ok(Paged::Done {
-                        source_text_not_preserved: false,
+                        text_lost: Vec::new(),
                     }),
                     cx,
                 );
@@ -1011,7 +1018,10 @@ mod tests {
                 viewer.finish_page_op(
                     "insert",
                     Ok(Paged::Done {
-                        source_text_not_preserved: true,
+                        text_lost: vec![crate::pilot_edit::combine::LostText {
+                            file: "book.djvu".into(),
+                            pages: vec![1],
+                        }],
                     }),
                     cx,
                 );

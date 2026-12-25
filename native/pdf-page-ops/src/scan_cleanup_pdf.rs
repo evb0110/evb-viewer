@@ -3418,6 +3418,15 @@ pub(crate) fn image_samples_read<'d>(
             None => Ok(Cow::Borrowed(stream)),
         }
     };
+    let refuse_cut = |encoded: evb_pdf_tile::CodecData<'_>| {
+        if encoded.is_cut() {
+            return Err(domain_error(
+                NativeErrorCode::DamagedImage,
+                "image stream is shorter than its size",
+            ));
+        }
+        Ok(())
+    };
     let samples = match codec_filters {
         [] => {
             let loaded = load_encoded_stream()?;
@@ -3436,7 +3445,10 @@ pub(crate) fn image_samples_read<'d>(
                 .checked_mul(height as usize)
                 .ok_or("image byte length overflow")?;
             if data.len() < expected_bytes {
-                return Err("image stream is shorter than its size".into());
+                return Err(domain_error(
+                    NativeErrorCode::DamagedImage,
+                    "image stream is shorter than its size",
+                ));
             }
             let mut data = data.into_owned();
             data.truncate(expected_bytes);
@@ -3509,6 +3521,11 @@ pub(crate) fn image_samples_read<'d>(
                 transport_filters,
                 transport_params,
             )?;
+            refuse_cut(evb_pdf_tile::CodecData::Group4 {
+                data: &payload,
+                columns: width,
+                rows: height,
+            })?;
             Some(decode_ccitt_g4(
                 &payload, width, height, black_is_1, max_pixels,
             )?)
@@ -3547,6 +3564,11 @@ pub(crate) fn image_samples_read<'d>(
                 transport_filters,
                 transport_params,
             )?;
+            refuse_cut(evb_pdf_tile::CodecData::Jpeg {
+                data: &payload,
+                width,
+                height,
+            })?;
             // Per ISO 32000-1 Table 13, an Adobe APP14 marker overrides PDF
             // /ColorTransform, and /ColorTransform is ignored for 1-component images.
             if components == 3
@@ -3578,6 +3600,7 @@ pub(crate) fn image_samples_read<'d>(
             {
                 return Ok(None);
             }
+            refuse_cut(evb_pdf_tile::CodecData::Jpx(&payload))?;
             decode_jpx(&payload, width, height, components as u8, max_pixels)?
         }
         _ => None,
@@ -6840,9 +6863,11 @@ mod tests {
         }
 
         // Flate + ASCIIHex + CCITT chain with paired DecodeParms.
-        let mut flate_g4_stream = Stream::new(Dictionary::new(), g4_white.clone());
-        flate_g4_stream.compress().unwrap();
-        let hex_flate_g4 = ascii_hex_encode(&flate_g4_stream.content);
+        // `Stream::compress` leaves data this short as it is.
+        let mut flate_g4 =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut flate_g4, &g4_white).unwrap();
+        let hex_flate_g4 = ascii_hex_encode(&flate_g4.finish().unwrap());
         let (chained_ccitt, _) = single_image_document(
             dictionary! {
                 "Type" => "XObject",

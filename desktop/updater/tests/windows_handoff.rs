@@ -1131,6 +1131,7 @@ fn real_selector_rechecks_the_build_version_and_independent_rest_digest() {
             arch: Arch::X64,
         },
         policy: UNENROLLED,
+        channel: evb_updater::Channel::Nightly,
     })
     .unwrap();
     let tag = format!("next-v{VERSION}");

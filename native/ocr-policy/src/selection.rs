@@ -132,6 +132,40 @@ pub fn classify(text: &str, v: &Visibility, languages: &[String]) -> Classificat
     }
 }
 
+/// Whether a page is recognized. `unreadable` is the number of characters of
+/// its existing text that have no known meaning, when that text is incomplete.
+pub fn recognizes(
+    policy: Policy,
+    v: &Visibility,
+    text: &str,
+    unreadable: Option<usize>,
+    languages: &[String],
+) -> bool {
+    let class = classify(text, v, languages);
+    if class.should_ocr(policy, v, text, languages) {
+        return true;
+    }
+    let Some(unreadable) = unreadable.filter(|_| !v.evb_ocr_layer) else {
+        return false;
+    };
+    // Spaces are often the only characters without a meaning, about one in six,
+    // so only a larger share says that words are lost.
+    let readable = text.chars().filter(|c| !c.is_whitespace()).count();
+    let good = unreadable * 3 <= readable && usable(text, languages);
+    match (class, policy) {
+        (Classification::NativeText, Policy::ReplaceAll) => true,
+        (Classification::ForeignHiddenOcr, Policy::ReplaceEvb) => false,
+        _ => !good,
+    }
+}
+
+/// Whether words that stay on the page must be known before OCR adds its own.
+/// Incomplete text may stay without being reported as painted, unless it is
+/// the hidden layer that OCR replaces.
+pub fn needs_boxes(v: &Visibility, unreadable: Option<usize>) -> bool {
+    v.painted_text || unreadable.is_some() && !v.evb_ocr_layer && !v.foreign()
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
@@ -148,6 +182,9 @@ pub struct SelectionInput {
     pub supersession_policy: Policy,
     pub visibility: HashMap<u32, Visibility>,
     pub texts: HashMap<u32, String>,
+    /// Pages in `texts` with more text than can be read, see [`recognizes`].
+    #[serde(default)]
+    pub unreadable: HashMap<u32, usize>,
     #[serde(default)]
     pub text_boxes: HashMap<u32, Vec<Rect>>,
 }
@@ -183,16 +220,23 @@ pub fn select(mut input: SelectionInput) -> Selection {
         let unsupported =
             |reason: &str| format!("its existing text cannot be replaced safely ({reason})");
         let detail = if let Some(text) = input.texts.get(&n) {
-            let class = classify(text, v, &page.languages);
-            if !class.should_ocr(policy, v, text, &page.languages) {
-                info = true;
-                format!("classified {} under {name} policy", class.name())
+            let unreadable = input.unreadable.get(&n).copied();
+            if !recognizes(policy, v, text, unreadable, &page.languages) {
+                if unreadable.is_some() && !v.evb_ocr_layer {
+                    format!("part of its existing text cannot be read, and the readable part was kept under {name} policy")
+                } else {
+                    info = true;
+                    let class = classify(text, v, &page.languages);
+                    format!("classified {} under {name} policy", class.name())
+                }
             } else if let Some(reason) = &v.unsupported {
                 unsupported(reason)
-            } else if v.painted_text {
+            } else if needs_boxes(v, unreadable) {
                 let reason = match input.text_boxes.remove(&n) {
                     None => "was unavailable",
-                    Some(b) if b.is_empty() && !text.trim().is_empty() => "returned no word boxes",
+                    Some(b) if b.is_empty() && text.contains(char::is_alphanumeric) => {
+                        "returned no word boxes"
+                    }
                     Some(b) => {
                         if !b.is_empty() {
                             page.painted_text_boxes = b

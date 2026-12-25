@@ -18,6 +18,10 @@ use tempfile::TempDir;
 mod server;
 use server::{Response, Server};
 
+#[cfg(target_os = "linux")]
+#[path = "tests/linux.rs"]
+mod linux_handoff;
+
 const COHORT: &str = "0f3c-11aa-22bb-33cc";
 const LATEST: &str = "/landing/api/releases/next";
 const ARTIFACT: &str = "EVB-Viewer-Next-0.1.631-nightly.20261220.2-x64-setup.exe";
@@ -106,6 +110,7 @@ fn updater(server: &Server) -> Result<Updater, Refusal> {
             arch: Arch::X64,
         },
         policy: PublisherPolicy::WindowsUnenrolled,
+        channel: Channel::Nightly,
     })
 }
 
@@ -117,6 +122,9 @@ struct Probe {
     previous: Mutex<Option<PreviousHandoff>>,
     /// What `prepare` does instead of preparing, as the macOS helper can.
     unprepared: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// Why the system refuses, as polkit and dpkg can.
+    blocked: Mutex<Option<Problem>>,
+    by_hand: AtomicBool,
 }
 
 impl Probe {
@@ -130,6 +138,8 @@ impl Probe {
             refuse: AtomicBool::new(false),
             previous: Mutex::default(),
             unprepared: Mutex::default(),
+            blocked: Mutex::default(),
+            by_hand: AtomicBool::new(false),
         })
     }
 
@@ -177,6 +187,9 @@ impl Installer for Probe {
     fn verifier(&self) -> &dyn PublisherVerifier {
         self
     }
+    fn by_hand(&self) -> bool {
+        self.by_hand.load(Ordering::SeqCst)
+    }
     fn running(&self) -> bool {
         false
     }
@@ -189,7 +202,11 @@ impl Installer for Probe {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         _: &PublisherPolicy,
-    ) -> Result<Release, String> {
+        _: &dyn Fn() -> bool,
+    ) -> Result<Release, Unprepared> {
+        if let Some(problem) = self.blocked.lock().unwrap().take() {
+            return Err(Unprepared::Blocked(problem, "the system refused".into()));
+        }
         if let Some(meanwhile) = &*self.unprepared.lock().unwrap() {
             meanwhile();
             return Err("the helper refused".into());
@@ -450,6 +467,61 @@ fn a_release_replaced_after_the_app_quit_is_not_counted_as_a_failed_update() {
 }
 
 #[test]
+fn a_refused_password_keeps_the_download_for_another_try() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    ready(&mut app);
+    *probe.blocked.lock().unwrap() = Some(Problem::NotAuthorized);
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(
+        app.finish(job.run()),
+        Event::InstallBlocked(Problem::NotAuthorized, "the system refused".into())
+    );
+    assert_eq!(app.state(), &State::Ready(release(VERSION)));
+    assert!(app.accepts_mutations());
+    probe.uncharged();
+
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(app.finish(job.run()), Event::Exit);
+}
+
+#[test]
+fn an_install_the_system_refused_after_the_app_quit_is_no_failed_version() {
+    let (probe, server) = (Probe::new(), feed());
+    let refused = Reply::Refused {
+        problem: Problem::Busy,
+        detail: "locked".into(),
+    };
+    for _ in 0..4 {
+        let _commit = probe.store().commit_install(VERSION).unwrap();
+        *probe.previous.lock().unwrap() = Some(PreviousHandoff::Linux(refused.clone()));
+        let mut app = probe.start(&server, "0.1.630");
+        let report = app.startup_report().unwrap();
+        assert_eq!(report.legacy, None);
+        assert_eq!(
+            report.previous_handoff,
+            Some(PreviousHandoff::Linux(refused.clone()))
+        );
+        ready(&mut app);
+    }
+    probe.uncharged();
+}
+
+#[test]
+fn an_installation_updated_by_hand_offers_but_never_downloads() {
+    let (probe, server) = (Probe::new(), feed());
+    probe.by_hand.store(true, Ordering::SeqCst);
+    let mut app = offered(&probe, &server);
+    assert!(app.by_hand() && app.download(|_| {}).is_none());
+    assert!(matches!(app.state(), State::Available(_)));
+    assert!(!requested(&server, VERSION) && !probe.dir.exists());
+    app.dismiss_offer();
+    assert_eq!(app.state(), &State::Idle);
+}
+
+#[test]
 fn no_network_at_restart_keeps_the_downloaded_update_ready() {
     let (probe, server) = (Probe::new(), feed());
     let mut app = probe.start(&server, "0.1.630");
@@ -673,7 +745,12 @@ fn explicit_packaging_and_version_are_both_required_before_any_io() {
         assert!(app.accepts_mutations() && app.record_launch().is_none());
         assert_eq!(fs::read_dir(probe.root.path()).unwrap().count(), 0);
     }
-    assert_eq!(admit(Some("direct"), version.clone()), Ok(version.unwrap()));
+    for pin in ["direct", "stable"] {
+        assert_eq!(
+            admit(Some(pin), version.clone()),
+            Ok(version.clone().unwrap())
+        );
+    }
 }
 
 #[test]
@@ -1228,4 +1305,53 @@ fn cancel_check_aborts_in_flight_download_and_removes_partial() {
     );
     assert!(!probe.dir.join(ARTIFACT).exists());
     probe.uncharged();
+}
+
+#[test]
+fn the_first_start_after_electron_reports_the_update_and_offers_nothing() {
+    let (probe, server) = (Probe::new(), feed());
+    // Electron's own marker, written just before it started the installer.
+    let marker = |pending: &str, attempts: u32| {
+        fs::write(
+            probe.store().legacy_marker_path(),
+            serde_json::json!({
+                "version":1, "pendingVersion":pending, "installRequestedAt":1, "startupAttempts":attempts
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    marker(VERSION, 0);
+    let mut app = probe.start(&server, VERSION);
+    let legacy = app.startup_report().unwrap().legacy.as_ref().unwrap();
+    assert!(legacy.installation_applied);
+    let check = app.check().unwrap();
+    assert!(matches!(app.finish(check.run()), Event::UpToDate(_)));
+    assert!(app.record_launch().unwrap().unwrap().legacy_cleared);
+    drop(app);
+    // An older attempt that failed for good says nothing about this version.
+    marker("0.1.630", 3);
+    let app = probe.start(&server, VERSION);
+    assert_eq!(app.startup_report().unwrap().legacy, None);
+    assert!(!probe.store().legacy_marker_path().exists());
+}
+
+#[test]
+fn only_the_files_of_the_electron_updater_are_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let (caches, profile) = (root.path().join("caches"), root.path().join("profile"));
+    let electron = caches.join("evb-viewer-updater");
+    let shipit = caches.join("com.evb.viewer.ShipIt");
+    let native = caches.join("evb-viewer-native-updater");
+    for dir in [&electron.join("pending"), &shipit, &native, &profile] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("file"), BYTES).unwrap();
+    }
+    fs::write(profile.join(".updaterId"), "id").unwrap();
+    remove_electron_updater(&caches, &profile, false);
+    assert!(!electron.exists() && !profile.join(".updaterId").exists());
+    assert!(shipit.exists());
+    remove_electron_updater(&caches, &profile, true);
+    assert!(!shipit.exists());
+    assert!(native.join("file").exists() && profile.join("file").exists());
 }

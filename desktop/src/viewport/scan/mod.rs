@@ -21,7 +21,10 @@ use crate::{
             PictureZoneLayer, Rect,
         },
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl as _, Theme},
+    },
     ui::{self, Kept, TooltipExt as _, tokens},
 };
 use gpui::{
@@ -1085,6 +1088,17 @@ impl Viewer {
             })
             .unwrap_or((None, None, false, None, None));
 
+        let estimate = self.shared().and_then(|shared| {
+            let rev = &shared.read(cx).scan;
+            match (&rev.run, &rev.detecting) {
+                (Some(run), _) => run.estimate.left(),
+                (None, detecting) => detecting.as_ref()?.estimate.left(),
+            }
+        });
+        let time_left = estimate
+            .filter(|_| !self.scan_narrow())
+            .map(|left| crate::jobs::eta::phrase(left, &strings));
+
         let is_running = running.is_some() || queued;
         let can_run = self.scan_has_included_page(cx);
         let back_label = strings.text("common.back").to_owned();
@@ -1120,6 +1134,7 @@ impl Viewer {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text)
                     .map(crate::ui::navigation_cursor)
+                    .keyboard_control(*theme)
                     .hover(move |st| st.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
@@ -1239,6 +1254,17 @@ impl Viewer {
                                             .text_color(theme.muted)
                                             .whitespace_nowrap()
                                             .child(format!("· {cnt}")),
+                                    )
+                                })
+                                .when_some(time_left, |el, time| {
+                                    el.child(
+                                        div()
+                                            .debug_selector(|| "scan-time-left".into())
+                                            .flex_none()
+                                            .text_size(s(tokens::TEXT_SIZE_KICKER))
+                                            .text_color(theme.muted)
+                                            .whitespace_nowrap()
+                                            .child(format!("· {time}")),
                                     )
                                 }),
                         )
@@ -1528,6 +1554,7 @@ impl Viewer {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.strong)
                     .whitespace_nowrap()
+                    .keyboard_control(*theme)
                     .hover(move |st| st.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
@@ -1560,7 +1587,8 @@ impl Viewer {
                     .text_color(primary_fg)
                     .whitespace_nowrap()
                     .when(can_run, |el| {
-                        el.hover(move |st| st.bg(primary_hover))
+                        el.keyboard_control(*theme)
+                            .hover(move |st| st.bg(primary_hover))
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()
                             })

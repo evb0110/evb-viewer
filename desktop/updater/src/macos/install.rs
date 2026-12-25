@@ -809,7 +809,7 @@ pub mod fixture {
     pub const STOP_EXIT_CODE: i32 = 86;
 
     pub fn artifact_name(version: &str) -> String {
-        format!("EVB-Viewer-Next-{version}-arm64.zip")
+        super::super::signature::archive_name(version).expect("a release version")
     }
 
     pub(crate) fn checkpoint(step: &str) {
@@ -819,7 +819,7 @@ pub mod fixture {
     }
 
     /// The selector's recheck without the network: takes the staging lock and
-    /// verifies `EVB-Viewer-Next-<version>-arm64.zip` through the verifier.
+    /// verifies the archive of the handed-over version through the verifier.
     pub struct LocalRecheck;
 
     impl Recheck for LocalRecheck {

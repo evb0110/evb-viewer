@@ -27,6 +27,24 @@ pub struct Pasteboard {
     metadata_type: Retained<NSString>,
 }
 
+/// EVB Viewer patch: the first of `formats` on `pasteboard`, whatever else it holds.
+/// `Pasteboard::read` stops at a string, but a copied picture often comes with its address.
+pub fn pasteboard_image(pasteboard: &NSPasteboard, formats: &[ImageFormat]) -> Option<Image> {
+    formats
+        .iter()
+        .find_map(|format| image_in(pasteboard, *format))
+}
+
+fn image_in(pasteboard: &NSPasteboard, format: ImageFormat) -> Option<Image> {
+    let kind = UTType::from(format);
+    if !pasteboard.types()?.containsObject(kind.inner()) {
+        return None;
+    }
+    let bytes = pasteboard.dataForType(kind.inner())?.to_vec();
+    let id = hash(&bytes);
+    Some(Image { format, bytes, id })
+}
+
 impl Pasteboard {
     pub fn general() -> Option<Self> {
         let pasteboard: Option<Retained<NSPasteboard>> =
@@ -111,20 +129,9 @@ impl Pasteboard {
     }
 
     fn read_image(&self, format: ImageFormat) -> Option<ClipboardItem> {
-        let ut_type = UTType::from(format);
-
-        let types = self.inner.types()?;
-        if types.containsObject(ut_type.inner()) {
-            self.data_for_type(ut_type.inner()).map(|bytes| {
-                let id = hash(&bytes);
-
-                ClipboardItem {
-                    entries: vec![ClipboardEntry::Image(Image { format, bytes, id })],
-                }
-            })
-        } else {
-            None
-        }
+        image_in(&self.inner, format).map(|image| ClipboardItem {
+            entries: vec![ClipboardEntry::Image(image)],
+        })
     }
 
     fn read_string_from_pasteboard(&self) -> Option<ClipboardEntry> {
