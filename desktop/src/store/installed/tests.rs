@@ -227,6 +227,38 @@ fn a_profile_behind_a_link_opens_the_store_that_holds_the_work() {
 
 #[cfg(unix)]
 #[test]
+fn a_store_that_holds_only_window_records_is_not_left_out() {
+    let (mut copy, spelled) = Copy::behind_a_link();
+    let start = |copy: &Copy| copy.prepare(Some(spelled.clone())).unwrap().root;
+    let resolved = copy.root.clone();
+    let electron = resolve(&spelled, &copy.state).unwrap();
+    let windows = resolved.join("workspaces");
+    // A window without a document, and a write that a crash cut short, are no work.
+    copy.window("empty", &[]);
+    fs::write(windows.join("cut.json.1.tmp"), b"{").unwrap();
+    assert_eq!(start(&copy), electron);
+    // A PDF nobody edited has no document directory: only the window names it.
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&fs::read(windows.join("empty.json")).unwrap()).unwrap();
+    record["layout"]["checkpoint"]["tabs"] =
+        json!([{"tabId": "tab", "fileName": "same.pdf", "sourceRef": "/same.pdf"}]);
+    fs::write(windows.join("clean.json"), record.to_string()).unwrap();
+    assert_eq!(start(&copy), resolved);
+    // The other name holds work too: one opens, and the other is named.
+    copy.root = electron.clone();
+    copy.window("shown", &["gone"]);
+    let root = start(&copy);
+    let strings = crate::shell::catalog::Strings::new(0);
+    let notices = left_out::untold(&root).unwrap().notices(&root, &strings);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    // One that cannot be read is kept as evidence, so its store is found as well.
+    fs::remove_dir_all(electron).unwrap();
+    fs::write(windows.join("clean.json"), b"damaged").unwrap();
+    assert_eq!(start(&copy), resolved);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_changed_profile_link_does_not_open_a_store_twice() {
     use std::os::unix::fs::symlink;
     let (mut copy, spelled) = Copy::behind_a_link();

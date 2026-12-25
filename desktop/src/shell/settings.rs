@@ -1619,6 +1619,59 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn an_interrupted_recovery_of_damaged_settings_never_turns_the_count_on() {
+        use crate::store::drill::{Forced, testing as drill};
+        for point in ["manifest-temp-written", "atomic-directory-sync"] {
+            for write in 1..=2 {
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("settings.json");
+                let damaged = br#"{"usageCountEnabled":false,"#;
+                fs::write(&file, damaged).unwrap();
+                let mut seen = 0;
+                drill::on(point, move || {
+                    seen += 1;
+                    if seen == write {
+                        return Err(io::Error::other(Forced));
+                    }
+                    Ok(())
+                });
+                let stopped = Settings::load(Some(dir.path()));
+                drill::clear();
+                assert!(!stopped.active.usage_count);
+                let next = Settings::load(Some(dir.path()));
+                assert!(!next.active.usage_count, "{point} {write}");
+                let kept = fs::read_dir(dir.path())
+                    .unwrap()
+                    .any(|entry| fs::read(entry.unwrap().path()).unwrap() == damaged);
+                assert!(kept, "{point} {write}");
+            }
+        }
+    }
+
+    #[test]
+    fn settings_replace_the_damaged_file_when_the_defaults_could_not() {
+        use crate::store::drill::{Forced, testing as drill};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        fs::write(&file, b"damaged").unwrap();
+        let mut seen = 0;
+        drill::on("manifest-temp-written", move || {
+            seen += 1;
+            if seen == 2 {
+                return Err(io::Error::other(Forced));
+            }
+            Ok(())
+        });
+        let store = Settings::load(Some(dir.path()));
+        drill::clear();
+        assert!(store.writable);
+        assert_eq!(store.error, Some("errors.settings.save"));
+        let chosen = br#"{"version":2,"usageCountEnabled":true}"#;
+        write(&file, store.saved.as_deref(), chosen).unwrap();
+        assert!(Settings::load(Some(dir.path())).active.usage_count);
+    }
+
     #[gpui::test]
     fn drain_waits_for_edits_made_during_the_final_flush(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
