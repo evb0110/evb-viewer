@@ -42,15 +42,16 @@ export function isNightlyVersion(version) {
 
 /**
  * EVB Viewer versions reserved for drills against the private update feed.
- * Higher than any release, so installed versions accept them, and small enough
- * for a Windows version number. No release may use one.
+ * `999.0.1` to `999.0.65535`: higher than any release, so every installed
+ * version accepts them, and small enough for a Windows version number. No
+ * release may use one.
  * `ReleaseTag::is_rehearsal` in desktop/updater keeps the same range.
  *
  * @param {unknown} version
  */
 export function isPrivateDrillVersion(version) {
-    const patch = typeof version === 'string' ? /^0\.1\.(\d{5})$/u.exec(version)?.[1] : undefined;
-    return patch !== undefined && patch >= '60000' && patch <= '65535';
+    const patch = typeof version === 'string' ? /^999\.0\.([1-9]\d{0,4})$/u.exec(version)?.[1] : undefined;
+    return patch !== undefined && Number(patch) <= 65_535;
 }
 
 /** @param {unknown} tag @param {unknown} channel @param {boolean} [drill] */

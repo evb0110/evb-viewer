@@ -174,7 +174,7 @@ export default {
         resetProviderTitle: 'Reset provider',
         resetProviderConfirm: 'Reset {name} to its default settings?',
         deleteProviderTitle: 'Delete provider',
-        deleteProviderConfirm: 'Remove the {name} provider instance?',
+        deleteProviderConfirm: 'Remove the {name} provider instance? Its conversations in this app are removed too.',
         accentColor: 'Accent color',
         clearAccentColor: 'Clear color',
         runtime: 'Runtime',
@@ -2392,6 +2392,29 @@ export default {
             'Another program is installing software right now, but your current version keeps working: try again in a few minutes, or download the version and install it yourself.',
         dependenciesMissing:
             'The system could not provide the packages this update needs, but your current version keeps working: update your system and try again, or download the version and install it yourself.',
+        installNeedsAdministrator:
+            'Only an administrator can change the app in this folder, but your current version keeps working: ask an administrator to install the update, or download the new version and put it in the Applications folder inside your home folder, where it can update itself.',
+        installNeedsAdministratorWindows:
+            'Only an administrator can change this app, but your current version keeps working: ask an administrator to install the update, or download the new version and install it only for yourself.',
+        installMisplaced:
+            'The app cannot update itself from the place where it is now, but your current version keeps working: quit it, move it to the Applications folder and open it from there.',
+        installUpdateFolder:
+            'EVB Viewer may not write to the folder where it keeps updates, but your current version keeps working: ask an administrator to give you access to that folder, or download the new version and install it yourself.',
+        installStillRunning:
+            'The app had not closed completely, so the update was not installed, but your current version keeps working: try again, and restart your computer if it happens again.',
+        installUnverified:
+            'The update could not be verified, so it was not installed, but your current version keeps working: check for updates again.',
+        installChanged:
+            'Another version has been released or installed in the meantime, but your current version keeps working: check for updates again.',
+        installDidNotStart:
+            'The new version did not start, but your current version keeps working: restart your computer, then check for updates again.',
+        copyKept:
+            'An earlier move to EVB Viewer left a copy of the app at {path}. Your current version keeps working: move that copy to another folder or delete it, then check for updates again.',
+        installInterrupted:
+            'An earlier update was not finished, but your current version keeps working: quit the app, open it again and check for updates.',
+        installRestartComputer: 'The update is only complete after a restart: restart your computer, then open the app again.',
+        installSuppressed:
+            'This version could not be installed several times, but your current version keeps working: wait for the next version.',
         installPreparationFailed: 'The update could not be prepared for installation. Try again later.',
         storeUpdates: 'Updates for this build are delivered by Microsoft Store.',
         signedBuildRequired: 'Updates require a signed packaged build.',
@@ -2732,8 +2755,10 @@ export default {
                 'The unsaved changes to {fileName} are in a working copy that is missing or could not be read on this computer, so the document opened as last saved. They are kept for a later start that finds the working copy.',
             changedWhileClosedDescription:
                 '{fileName} changed while the app was closed. Your unsaved changes are shown on the new version. Check that they are in the right place, then use Save As.',
+            earlierVersionShownDescription:
+                '{fileName} changed while the app was closed. You see the earlier version with your unsaved changes, not the new file. To keep your changes, use Save As.',
             changesDoNotFitDescription:
-                '{fileName} changed while the app was closed, and your unsaved changes do not fit its pages, so they are not shown. They are kept. To get them back, put the earlier version of the file in its place and restart the app.',
+                '{fileName} changed while the app was closed, and your unsaved changes could not be matched to its pages, so they are not shown. They are kept in {path}. To get them back, put the earlier version of the file in its place and restart the app.',
         },
         settings: {
             load: 'Failed to load settings',

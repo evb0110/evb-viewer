@@ -753,7 +753,7 @@ export default {
         resetProviderTitle: 'Repor fornecedor',
         resetProviderConfirm: 'Repor {name} para as definições predefinidas?',
         deleteProviderTitle: 'Eliminar fornecedor',
-        deleteProviderConfirm: 'Remover a instância de fornecedor {name}?',
+        deleteProviderConfirm: 'Remover a instância de fornecedor {name}? As respetivas conversas nesta aplicação também serão removidas.',
         accentColor: 'Cor de destaque',
         clearAccentColor: 'Limpar cor',
         runtime: 'Execução',
@@ -2436,6 +2436,30 @@ export default {
             'Outro programa está a instalar software neste momento, mas a sua versão atual continua a funcionar: tente novamente dentro de alguns minutos ou transfira a versão e instale-a manualmente.',
         dependenciesMissing:
             'O sistema não conseguiu fornecer os pacotes de que esta atualização precisa, mas a sua versão atual continua a funcionar: atualize o sistema e tente novamente, ou transfira a versão e instale-a manualmente.',
+        installNeedsAdministrator:
+            'Só um administrador pode alterar a aplicação nesta pasta, mas a sua versão atual continua a funcionar: peça a um administrador para instalar a atualização, ou transfira a nova versão e coloque-a na pasta Aplicações dentro da sua pasta pessoal, onde se pode atualizar sozinha.',
+        installNeedsAdministratorWindows:
+            'Só um administrador pode alterar esta aplicação, mas a sua versão atual continua a funcionar: peça a um administrador para instalar a atualização, ou transfira a nova versão e instale-a apenas para si.',
+        installMisplaced:
+            'A aplicação não se consegue atualizar a partir do local onde está agora, mas a sua versão atual continua a funcionar: feche-a, mova-a para a pasta Aplicações e abra-a a partir daí.',
+        installUpdateFolder:
+            'O EVB Viewer não pode escrever na pasta onde guarda as atualizações, mas a sua versão atual continua a funcionar: peça a um administrador que lhe dê acesso a essa pasta, ou transfira a nova versão e instale-a manualmente.',
+        installStillRunning:
+            'A aplicação não tinha fechado por completo, por isso a atualização não foi instalada, mas a sua versão atual continua a funcionar: tente novamente e reinicie o computador se voltar a acontecer.',
+        installUnverified:
+            'Não foi possível verificar a atualização, por isso não foi instalada, mas a sua versão atual continua a funcionar: procure atualizações novamente.',
+        installChanged:
+            'Entretanto foi publicada ou instalada outra versão, mas a sua versão atual continua a funcionar: procure atualizações novamente.',
+        installDidNotStart:
+            'A nova versão não arrancou, mas a sua versão atual continua a funcionar: reinicie o computador e depois procure atualizações novamente.',
+        copyKept:
+            'Uma mudança anterior para o EVB Viewer deixou uma cópia da aplicação em {path}. A sua versão atual continua a funcionar: mova essa cópia para outra pasta ou elimine-a e procure atualizações novamente.',
+        installInterrupted:
+            'Uma atualização anterior não foi concluída, mas a sua versão atual continua a funcionar: feche a aplicação, abra-a novamente e procure atualizações.',
+        installRestartComputer:
+            'A atualização só fica concluída depois de reiniciar: reinicie o computador e depois abra a aplicação novamente.',
+        installSuppressed:
+            'Não foi possível instalar esta versão após várias tentativas, mas a sua versão atual continua a funcionar: aguarde pela próxima versão.',
         installPreparationFailed: 'Não foi possível preparar a atualização para instalação. Tente novamente mais tarde.',
         storeUpdates: 'As atualizações desta versão são fornecidas pela Microsoft Store.',
         signedBuildRequired: 'As atualizações exigem uma versão da aplicação empacotada e assinada.',
@@ -2792,8 +2816,10 @@ export default {
                 'As alterações não guardadas em {fileName} estão numa cópia de trabalho que falta ou não pôde ser lida neste computador, por isso o documento foi aberto tal como foi guardado pela última vez. São mantidas caso a cópia de trabalho seja encontrada num arranque posterior.',
             changedWhileClosedDescription:
                 '{fileName} foi alterado enquanto a aplicação estava fechada. As suas alterações não guardadas são mostradas na nova versão. Verifique se estão no lugar certo e use «Guardar como».',
+            earlierVersionShownDescription:
+                '{fileName} foi alterado enquanto a aplicação estava fechada. Está a ver a versão anterior com as suas alterações não guardadas, não o ficheiro novo. Para manter as suas alterações, use «Guardar como».',
             changesDoNotFitDescription:
-                '{fileName} foi alterado enquanto a aplicação estava fechada e as suas alterações não guardadas não correspondem às páginas, por isso não são mostradas. São mantidas. Para as recuperar, volte a colocar a versão anterior do ficheiro no seu lugar e reinicie a aplicação.',
+                '{fileName} foi alterado enquanto a aplicação estava fechada e não foi possível associar as suas alterações não guardadas às páginas, por isso não são mostradas. São mantidas em {path}. Para as recuperar, volte a colocar a versão anterior do ficheiro no seu lugar e reinicie a aplicação.',
         },
         settings: {
             load: 'Não foi possível carregar as definições',

@@ -3,6 +3,129 @@ use super::{
     *,
 };
 
+/// A keyring whose writes wait until the user has answered.
+struct Waiting {
+    memory: std::sync::Arc<Memory>,
+    answer: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    written: std::sync::Mutex<Vec<String>>,
+}
+
+impl Credentials for Waiting {
+    fn get(&self, service: &str, account: &str) -> Result<Option<String>, Failure> {
+        self.memory.get(service, account)
+    }
+    fn set(&self, service: &str, account: &str, label: &str, secret: &str) -> Result<(), Failure> {
+        // Ends when the sender is dropped.
+        let _ = self.answer.lock().unwrap().recv();
+        self.written.lock().unwrap().push(secret.to_owned());
+        self.memory.set(service, account, label, secret)
+    }
+    fn delete(&self, service: &str, account: &str) -> Result<(), Failure> {
+        self.memory.delete(service, account)
+    }
+}
+
+#[test]
+fn a_keyring_that_does_not_answer_is_given_up_and_cannot_undo_a_later_write() {
+    use limited::{LIMIT, Limited, Line};
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+    let (user, answer) = std::sync::mpsc::channel();
+    let keyring = Arc::new(Waiting {
+        memory: Memory::new(),
+        answer: Mutex::new(answer),
+        written: Mutex::default(),
+    });
+    let line = Arc::new(Line::start());
+    let hasty = Limited::new(line.clone(), Duration::from_millis(50), keyring.clone());
+    let unanswered = Err(Failure::Unavailable("the keyring does not answer".into()));
+    for value in ["first", "second"] {
+        assert_eq!(hasty.set("service", "account", "", value), unanswered);
+    }
+    drop(user);
+    let patient = Limited::new(line, LIMIT, keyring.clone());
+    patient.set("service", "account", "", "last").unwrap();
+    assert_eq!(
+        patient.get("service", "account"),
+        Ok(Some("last".to_owned()))
+    );
+    // Of the two that were given up, only the one that had started can still be written.
+    let written = keyring.written.lock().unwrap();
+    assert!(written.len() <= 2, "{written:?}");
+    assert_eq!(written.last().unwrap(), "last");
+}
+
+/// The app can end between the record of a removal and the deletion in the service.
+#[test]
+fn a_retired_value_is_unusable_at_once_and_deleted_by_the_next_run() {
+    let profile = tempfile::tempdir().unwrap();
+    let memory = Memory::new();
+    let store = || Store::open(profile.path(), Box::new(memory.clone()));
+    for (instance, field) in [
+        ("reset", "env:KEY"),
+        ("edited", "env:KEY"),
+        ("kept", "env:KEY"),
+    ] {
+        store().set(instance, field, instance).unwrap();
+    }
+    let references = Store::open(profile.path(), Box::new(Absent));
+    references.retire("reset").unwrap();
+    references
+        .retire_fields("edited", &["env:KEY".to_owned()])
+        .unwrap();
+    // Quit. The next run has the values left in the service, and none of them is used.
+    assert_eq!(memory.items.lock().unwrap().len(), 3);
+    let values =
+        || ["reset", "edited", "kept"].map(|instance| store().get(instance, "env:KEY", false));
+    let expected = [
+        Secret::Revoked,
+        Secret::Revoked,
+        Secret::Value("kept".into()),
+    ];
+    assert_eq!(values(), expected);
+    // A service that refuses is asked again.
+    *memory.mode.lock().unwrap() = double::Mode::Locked;
+    store().delete_retired();
+    *memory.mode.lock().unwrap() = double::Mode::Normal;
+    assert_eq!(memory.items.lock().unwrap().len(), 3);
+    store().delete_retired();
+    assert_eq!(memory.items.lock().unwrap().len(), 1);
+    assert_eq!(values(), expected);
+}
+
+/// The provider is reset on the UI thread while the service still stores its value.
+#[test]
+fn a_value_retired_while_it_is_stored_does_not_come_back() {
+    struct Late(std::sync::Arc<Memory>, PathBuf);
+    impl Credentials for Late {
+        fn get(&self, service: &str, account: &str) -> Result<Option<String>, Failure> {
+            self.0.get(service, account)
+        }
+        fn set(&self, service: &str, account: &str, _: &str, new: &str) -> Result<(), Failure> {
+            self.0.set(service, account, "", new)?;
+            Store::open(&self.1, Box::new(Absent)).retire("codex")
+        }
+        fn delete(&self, service: &str, account: &str) -> Result<(), Failure> {
+            self.0.delete(service, account)
+        }
+    }
+    let profile = tempfile::tempdir().unwrap();
+    let memory = Memory::new();
+    let late = Late(memory.clone(), profile.path().to_owned());
+    let late = Store::open(profile.path(), Box::new(late));
+    // The first value of a field, and then one that replaces another.
+    assert!(late.set("codex", "env:KEY", "first").is_err());
+    assert!(memory.items.lock().unwrap().is_empty());
+    let store = Store::open(profile.path(), Box::new(memory.clone()));
+    store.set("codex", "env:KEY", "old").unwrap();
+    assert!(late.set("codex", "env:KEY", "new").is_err());
+    assert_eq!(late.get("codex", "env:KEY", false), Secret::Revoked);
+    store.forget("codex").unwrap();
+    assert!(memory.items.lock().unwrap().is_empty());
+}
+
 const PROVIDERS: &[u8] = br#"{"version":1,"instances":[{"id":"claude","driver":"claude","displayName":"Claude","enabled":true,"environment":[{"name":"ANTHROPIC_API_KEY","secret":true,"encrypted":"djEwAAAAopaque=="}]}]}"#;
 
 fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {

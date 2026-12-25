@@ -8,7 +8,18 @@ use gpui::AppContext;
 
 mod ahead;
 mod pictures;
+mod recovery;
 mod scan_results;
+mod update_restart;
+
+/// Deletes the folder of a session whose windows are still open. The checkpoint thread would
+/// otherwise write into it while it goes.
+fn delete_profile(root: &Path, cx: &mut gpui::TestAppContext) {
+    let written = cx.update(|cx| checkpoints_written(cx));
+    // Whether the writes succeeded does not matter: one test makes them fail.
+    futures::executor::block_on(written).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
 
 pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
     crate::field::install(cx);
@@ -323,9 +334,7 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         window::open(options, vec![Seed::blank()], None, cx);
     });
@@ -340,9 +349,7 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints,
+            ledger: Ledger::new(checkpoints),
         });
         options
     });
@@ -353,6 +360,81 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
         .detach();
     restarted.run_until_parked();
     assert_eq!(eligible.get(), Some(true));
+}
+
+/// Starts again after a session whose one file has gone since. The rest must outlive the test.
+fn start_without_its_file(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::TestAppContext, impl Sized + use<>) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store);
+    let path = root.path().join("gone.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let (sender, writes) = mpsc::channel();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            ledger: Ledger::new(checkpoints.clone()),
+        });
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let readers = &cx.global::<Session>().readers;
+        let opened = readers.inert_pdf(path.clone(), page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(write_checkpoints);
+    write_queued(&writes, &checkpoints);
+    std::fs::remove_file(&path).unwrap();
+
+    let restarted = cx.new_app();
+    let (sender, later_writes) = mpsc::channel();
+    let options = restarted.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            ledger: Ledger::new(checkpoints),
+        });
+        options
+    });
+    restarted
+        .spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    restarted.run_until_parked();
+    (restarted, (root, later_writes))
+}
+
+/// The update does not depend on last time's files: one that is gone holds no work back.
+#[gpui::test]
+fn an_update_can_restart_after_a_restored_file_is_gone(cx: &mut gpui::TestAppContext) {
+    let (restarted, _kept) = start_without_its_file(cx);
+    let viewer = restarted.read(|cx| {
+        let window = workspaces(cx)[0].read(cx).unwrap();
+        window.agent_tabs().1[0].3.clone()
+    });
+    let mut waits = 0;
+    while !restarted.read(|cx| viewer.read(cx).settled()) {
+        assert!(!restarted.read(can_restart), "the tab is still opening");
+        waits += 1;
+        assert!(waits < 500, "the missing file was never reported");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        restarted.run_until_parked();
+    }
+    restarted.run_until_parked();
+    restarted.read(|cx| {
+        assert!(!viewer.read(cx).opened_ok());
+        assert!(can_restart(cx));
+        assert!(
+            cx.global::<Session>().inspected.is_none(),
+            "a start with a missing file is no evidence for the update"
+        );
+    });
 }
 
 /// A diagnostic run can have the store of the real profile, but does not own it. The records of
@@ -648,9 +730,7 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+            ledger: Ledger::new(Checkpoints::new(Store::open(&root).unwrap())),
         });
         let page = crate::layout::PageBox {
             view_box: [0., 0., 612., 792.],
@@ -751,9 +831,7 @@ fn moving_a_start_tab_to_an_existing_start_window(cx: &mut gpui::TestAppContext)
     cx.update(|cx| {
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+            ledger: Ledger::new(Checkpoints::new(Store::open(&root).unwrap())),
         });
     });
     let id = cx.read(|cx| source.read(cx).unwrap().agent_tabs().0.unwrap().clone());
@@ -801,9 +879,7 @@ fn moving_tab_leaves_its_focused_label_to_the_destination(cx: &mut gpui::TestApp
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+            ledger: Ledger::new(Checkpoints::new(Store::open(&root).unwrap())),
         });
         let (seed, shared) = noted_tab(&root.join("moving.pdf"), "Label text", true, cx);
         window::open(options, vec![Seed::blank(), seed], None, cx);
@@ -848,9 +924,7 @@ fn a_tab_with_a_running_export_stays_in_its_window(cx: &mut gpui::TestAppContext
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+            ledger: Ledger::new(Checkpoints::new(Store::open(&root).unwrap())),
         });
         let (seed, _) = noted_tab(&root.join("moving.pdf"), "Label text", true, cx);
         window::open(options, vec![Seed::blank(), seed], None, cx);
@@ -1361,9 +1435,7 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
         cx.set_global(Settings::load(Some(&root)));
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
         let revision = crate::engine::file_revision(&path).unwrap();
@@ -1527,7 +1599,7 @@ fn unreadable_checkpoint_surfaces_session_restore_notice(cx: &mut gpui::TestAppC
         notices.contains(&expected),
         "expected session restore notice in {notices:?}"
     );
-    std::fs::remove_dir_all(root).unwrap();
+    delete_profile(&root, cx);
 }
 
 /// A draft that is there but cannot be read is not lost, and the reader learns where it is.
@@ -1629,7 +1701,7 @@ fn an_unreadable_draft_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAp
         assert_eq!(text.contains("as last saved"), saved, "{text}");
     }
     assert_eq!(std::fs::read(manifest).unwrap(), b"{ not json");
-    std::fs::remove_dir_all(root).unwrap();
+    delete_profile(&root, cx);
 }
 
 /// W08: a failed session claim (e.g., unreadable workspaces path) is reported at startup instead
@@ -1689,7 +1761,7 @@ fn failed_session_claim_surfaces_session_restore_notice(cx: &mut gpui::TestAppCo
         notices.contains(&expected),
         "expected session restore notice in {notices:?}"
     );
-    std::fs::remove_dir_all(root).unwrap();
+    delete_profile(&root, cx);
 }
 
 /// ED-24: a persisted kept-original notice reappears when the document opens and is forgotten on
@@ -1932,9 +2004,7 @@ fn a_tab_menu_closes_to_the_right_and_moves_to_a_named_window(cx: &mut gpui::Tes
     cx.update(|cx| {
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
     });
     // New Tab, Close Tab, Close Others, Close Tabs to the Right.
@@ -2293,9 +2363,7 @@ fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpu
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
         let opened = cx
@@ -2502,8 +2570,8 @@ fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::Tes
     });
 }
 
-/// W45: a dirty tab goes through the existing close-prompt flow (`prepare_close`)
-/// for Cancel, Don't Save and Save instead of silently discarding edits.
+/// W45: a dirty tab whose drafts cannot be written goes through the existing close-prompt
+/// flow (`prepare_close`) for Cancel, Don't Save and Save instead of silently discarding edits.
 #[gpui::test]
 fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("w45-dirty-restart");
@@ -2521,9 +2589,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
         let opened = cx
@@ -2539,6 +2605,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         edits.accept_sticky(draft).unwrap();
         assert!(edits.dirty());
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+        register(&shared, cx);
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared.clone());
         seed.tab.view = Some(crate::viewport::ViewState::from_checkpoint(
@@ -2557,6 +2624,13 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     let viewer = handle
         .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
         .unwrap();
+    crate::store::drill::testing::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
+    let settle = |cx: &mut gpui::TestAppContext| {
+        for _ in 0..10 {
+            cx.run_until_parked();
+            write_queued(&writes, &checkpoints);
+        }
+    };
 
     // 1. Update restart prompts with ConfirmClose; Cancel keeps the edits and aborts restart.
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -2564,7 +2638,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         let ready = ready.clone();
         begin_update_restart(move |written, _| ready.set(Some(written)), cx);
     });
-    cx.run_until_parked();
+    settle(cx);
     assert_eq!(ready.get(), None, "dirty tab must wait on ConfirmClose");
     assert_eq!(
         cx.read(|cx| viewer.read(cx).dialog_kind()),
@@ -2588,25 +2662,19 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         let ready = ready.clone();
         begin_update_restart(move |written, _| ready.set(Some(written)), cx);
     });
-    cx.run_until_parked();
+    settle(cx);
     assert_eq!(
         cx.read(|cx| viewer.read(cx).dialog_kind()),
         Some("confirm-close")
     );
     cx.simulate_keystrokes(handle.window(), "down down enter");
-    for _ in 0..10 {
-        cx.run_until_parked();
-        write_queued(&writes, &checkpoints);
-    }
+    settle(cx);
     assert_eq!(ready.get(), Some(true), "Don't Save completes preservation");
     // Before Event::Exit, edits are still untouched in case recheck fails.
     assert!(cx.read(|cx| shared.read(cx).dirty()));
 
     cx.update(finish_update_restart);
-    for _ in 0..5 {
-        cx.run_until_parked();
-        write_queued(&writes, &checkpoints);
-    }
+    settle(cx);
     assert!(
         !cx.read(|cx| shared.read(cx).dirty()),
         "finish_update_restart retires confirmed Don't Save edits"
@@ -2626,8 +2694,11 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     assert_eq!(restored.current_page, Some(2));
     assert_eq!(restored.zoom, Some(1.25));
 
+    crate::store::drill::testing::clear();
     // 3. Save on a newly generated (requires_save_as) dirty tab opens the Save As picker;
     //    cancelling the picker cancels the update restart without discarding the document.
+    //    Without a store nothing is on disk, so it asks.
+    cx.update(|cx| cx.global_mut::<Session>().writer = None);
     let gen_source = root.join("generated-src.pdf");
     std::fs::write(&gen_source, b"%PDF-1.4\n").unwrap();
     let generated = cx.update(|cx| {
@@ -2649,7 +2720,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         let save_ready = save_ready.clone();
         begin_update_restart(move |written, _| save_ready.set(Some(written)), cx);
     });
-    cx.run_until_parked();
+    settle(cx);
     let gen_viewer = gen_handle
         .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
         .unwrap();
@@ -4518,6 +4589,48 @@ fn an_open_failure_at_launch_reaches_the_window(cx: &mut gpui::TestAppContext) {
     });
 }
 
+/// After an update the restored file can be gone or locked. The app works all the
+/// same, so the update stays. An engine that does not start is another matter.
+#[gpui::test]
+fn a_painted_card_about_the_file_is_a_usable_start(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{StateSummary, test_support};
+    let root = tempfile::tempdir().unwrap();
+    for (code, usable) in [
+        ("not-found", true),
+        ("permission-denied", true),
+        ("exited", false),
+        ("timeout", false),
+    ] {
+        cx.update(|cx| {
+            test_support::install_mock(StateSummary::Idle, cx);
+            let mut options = test_session(cx);
+            options.file = Some(root.path().join("restored.pdf"));
+            let error = crate::engine::Error::new(code, "fixture");
+            window::open(options, vec![Seed::opened(Err(error))], None, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(test_support::launched), usable, "{code}");
+    }
+}
+
+#[gpui::test]
+fn a_painted_password_question_is_a_usable_start(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{StateSummary, test_support};
+    let (root, handle, mut view) = window_of("password-start", &[], cx);
+    let viewer = gpui::TestAppContext::read(&view, |cx| {
+        handle.read(cx).unwrap().agent_tabs().1[0].3.clone()
+    });
+    view.update(|window, cx| {
+        test_support::install_mock(StateSummary::Idle, cx);
+        viewer.update(cx, |viewer, cx| {
+            viewer.show_password_for_test(root.join("locked.pdf"), false, window, cx);
+        });
+        assert!(!test_support::launched(cx));
+    });
+    view.run_until_parked();
+    assert!(cx.read(test_support::launched));
+}
+
 #[gpui::test]
 fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
     cx: &mut gpui::TestAppContext,
@@ -4851,13 +4964,12 @@ fn tab_strip_wheel_scrolls_overflowing_tabs(cx: &mut gpui::TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// R02.3 / ED-34: Quitting with an unsaved whiteboard auto-saves it without a
-/// close prompt and finishes quitting (closing all workspace windows) once the
-/// save completes, rather than staying open.
-#[gpui::test]
-fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui::TestAppContext) {
-    let root = crate::store::testing::scratch("r02-3-whiteboard-quit");
-    let path = crate::whiteboard::create_whiteboard_file(&root).unwrap();
+/// A window with an unsaved board that a whiteboard root of `root` created.
+fn open_unsaved_board(
+    root: &Path,
+    cx: &mut gpui::TestAppContext,
+) -> (Entity<SharedDocument>, Entity<crate::viewport::Viewer>) {
+    let path = crate::whiteboard::create_whiteboard_file(root).unwrap();
     let page = crate::layout::PageBox {
         view_box: [
             0.,
@@ -4895,9 +5007,36 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
     let viewer = handle
         .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
         .unwrap();
+    (shared, viewer)
+}
+
+/// A36.01: a file with a board's folder and name that the app did not make closes like any other.
+#[gpui::test]
+fn a_file_that_only_looks_like_a_whiteboard_asks_before_it_is_saved(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("whiteboard-lookalike");
+    let (shared, viewer) = open_unsaved_board(&root.join("elsewhere"), cx);
+    cx.update(|cx| cx.global_mut::<Session>().profile = Some(root.join("profile")));
+    cx.update(quit);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(viewer.read(cx).dialog_kind(), Some("confirm-close"));
+        assert!(shared.read(cx).dirty());
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// R02.3 / ED-34: Quitting with an unsaved whiteboard auto-saves it without a
+/// close prompt and finishes quitting (closing all workspace windows) once the
+/// save completes, rather than staying open.
+#[gpui::test]
+fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("r02-3-whiteboard-quit");
+    let (shared, viewer) = open_unsaved_board(&root, cx);
+    cx.update(|cx| cx.global_mut::<Session>().profile = Some(root.clone()));
 
     // A running OCR ends with the document, so the whiteboard asks like any other one.
     use crate::ocr::{run::Phase, session::Status};
+    let handle = cx.read(|cx| workspaces(cx)[0]);
     let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
     let read_text = |status, cx: &mut gpui::VisualTestContext| {
         cx.update(|_, cx| {
@@ -7110,9 +7249,7 @@ fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::Te
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
         let (shared, seed) = seed_dirty_for_restart(&root, "one.pdf", true, cx);
@@ -7131,7 +7268,10 @@ fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::Te
         let ready = ready.clone();
         begin_update_restart(move |written, _| ready.set(Some(written)), cx);
     });
-    cx.run_until_parked();
+    for _ in 0..10 {
+        cx.run_until_parked();
+        write_queued(&writes, &checkpoints);
+    }
     assert_eq!(
         cx.read(|cx| viewer.read(cx).dialog_kind()),
         Some("confirm-close")
@@ -7189,9 +7329,7 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
         let (shared1, seed1) = seed_dirty_for_restart(&root, "w1.pdf", true, cx);
@@ -7218,7 +7356,10 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
         let ready = ready.clone();
         begin_update_restart(move |written, _| ready.set(Some(written)), cx);
     });
-    cx.run_until_parked();
+    for _ in 0..10 {
+        cx.run_until_parked();
+        write_queued(&writes, &checkpoints);
+    }
     assert_eq!(
         cx.read(|cx| viewer1.read(cx).dialog_kind()),
         Some("confirm-close")
@@ -7238,7 +7379,10 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
 
     // Finish Window 1 reopen -> Window 2 ConfirmClose opens.
     gate1.send(Ok(())).unwrap();
-    cx.run_until_parked();
+    for _ in 0..10 {
+        cx.run_until_parked();
+        write_queued(&writes, &checkpoints);
+    }
     assert_eq!(ready.get(), None);
     assert_eq!(
         cx.read(|cx| viewer2.read(cx).dialog_kind()),
@@ -7393,6 +7537,29 @@ fn w45_update_restart_holds_on_reopen_failure(cx: &mut gpui::TestAppContext) {
         "reopen failure must hold update restart instead of restarting"
     );
     assert!(cx.read(|cx| cx.global::<Session>().restarting.is_none()));
+
+    // The view still shows the bytes before the Save. Its notice offers to read the new ones.
+    let viewer = handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    let toast = viewer
+        .update(cx, |viewer, cx| viewer.notice(cx))
+        .expect("the failed reopen is reported");
+    let retry = toast
+        .actions
+        .iter()
+        .find(|action| action.id.as_ref() == "reopen-retry")
+        .expect("the notice offers Retry");
+    handle
+        .update(cx, |_, window, cx| (retry.on_click)(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let (behind, notice) = viewer.update(cx, |viewer, cx| {
+        let shared = viewer.shared().unwrap().read(cx).generation;
+        (shared != viewer.shown_generation(), viewer.notice(cx))
+    });
+    assert!(!behind, "Retry reads the saved bytes");
+    assert!(notice.is_none());
 
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -9862,9 +10029,7 @@ fn ordinary_quit_holds_on_failed_checkpoint_and_allows_explicit_quit_preserving_
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
@@ -10351,9 +10516,7 @@ fn edits_typed_during_quit_preservation_reenter_confirm_close(cx: &mut gpui::Tes
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
         let revision = crate::engine::file_revision(&path).unwrap();
@@ -10469,9 +10632,7 @@ fn dont_save_before_failed_checkpoint_retires_refused_edits_on_explicit_quit_kee
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         let shared =
             document::recovered(refused_path.clone(), refused_edits, Default::default(), cx);
@@ -10569,9 +10730,7 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: checkpoints.clone(),
+            ledger: Ledger::new(checkpoints.clone()),
         });
         let shared = document::recovered(path.clone(), edits, Default::default(), cx);
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
@@ -11924,9 +12083,7 @@ fn files_that_come_while_their_combine_tab_moves_are_kept(cx: &mut gpui::TestApp
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
-            closed: Default::default(),
-            failed: Default::default(),
-            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+            ledger: Ledger::new(Checkpoints::new(Store::open(&root).unwrap())),
         });
         window::open(options, vec![Seed::blank(), Seed::blank()], None, cx);
     });
@@ -12190,6 +12347,7 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
     recovered.edits.import(vec![], &revision).unwrap();
     let shared = cx.update(|cx| {
         let options = test_session(cx);
+        cx.global_mut::<Session>().profile = Some(root.clone());
         let doc = document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
         let working = doc.read(cx).view_path();
         let opened = cx.global::<Session>().readers.inert_pdf(working, page);
@@ -12243,4 +12401,22 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
     }
     let _ = handle.update(cx, |_, window, _| window.remove_window());
     cx.run_until_parked();
+}
+
+/// The window went while its tab was still opening: the start waits for that tab no longer.
+#[gpui::test]
+fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppContext) {
+    let (restarted, _kept) = start_without_its_file(cx);
+    restarted.update(|cx| {
+        let window = workspaces(cx)[0];
+        window
+            .update(cx, |workspace, _, cx| workspace.finish_close(cx))
+            .unwrap();
+    });
+    restarted.run_until_parked();
+    restarted.read(|cx| {
+        let session = cx.global::<Session>();
+        assert!(session.inspection.is_none(), "nothing is waited for");
+        assert!(session.inspected.is_none(), "and nothing was proved");
+    });
 }

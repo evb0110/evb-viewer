@@ -904,7 +904,8 @@ impl Viewer {
 
     /// A press with the draw tool starts a stroke on the page under it.
     pub(super) fn stroke_from(&mut self, position: Point<Pixels>) -> bool {
-        if self.editor.tool != Some(Tool::Draw) || self.editor.busy() {
+        // A stroke made while a Save runs joins the edits that Save does not hold.
+        if self.editor.tool != Some(Tool::Draw) || self.editor.busy_non_save() {
             return false;
         }
         let Some(doc) = &self.document else {
@@ -1131,7 +1132,7 @@ impl Viewer {
 
     pub(super) fn sync_note(&self, cx: &mut Context<Self>) {
         if let Some(shared) = self.shared() {
-            let note = self.unsaved_note_draft(cx);
+            let note = self.editor.note_draft(cx);
             shared.update(cx, |shared, cx| shared.set_note(&self.tab.id, note, cx));
         }
     }
@@ -1303,6 +1304,7 @@ impl Viewer {
                         if let Some(draft) = &mut self.editor.draft {
                             draft.note.set_page_index(new_page);
                         }
+                        self.sync_note(cx);
                     }
                     None => self.close_draft_silently(cx),
                 }

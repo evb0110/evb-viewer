@@ -1,6 +1,6 @@
 //! The saved scan cleanup choices, `<profile>/scan-cleanup-settings.json` (schema 2): only the
 //! reader's document-wide preferences, and per document, under the SHA-256 of its bytes, its pages'
-//! own choices, margins, layout and output (`documentOverrides`), in the old app's format: 50
+//! own choices, margins, layout and output (`documentOverrides`), as the old app did, which kept 50
 //! documents, 180 days. A write replaces only the entry of the document that changed. Any block,
 //! setting or entry this app does not know stays in the file unchanged. A file that cannot be read
 //! is moved aside as `<file>.<ms>.corrupt` and the defaults are used, as at BASE.
@@ -27,9 +27,8 @@ const PRE_INK_SCHEMA: u64 = 1;
 
 /// The old app's choices per document, under the SHA-256 of its bytes.
 const DOCUMENTS: &str = "documentOverrides";
-/// How long the old app keeps an entry after its last use.
-const DOCUMENT_MAX_AGE_MS: f64 = 180.0 * 24.0 * 60.0 * 60.0 * 1000.0;
-/// More than this and the old app refuses the whole file.
+/// More than this and the old app refuses the whole file. Only this number makes an entry go, never
+/// its age: a clock that runs ahead once would make every other entry too old.
 const MAX_DOCUMENTS: usize = 50;
 /// The old app's limits for one entry.
 pub const DOCUMENT_MAX_PAGES: usize = 20_000;
@@ -616,8 +615,8 @@ fn last_used(entry: &RawValue) -> Option<f64> {
 
 impl Saved {
     /// Replaces the entry of the document with this SHA-256; one without choices of its own keeps
-    /// none. Entries past 180 days, then the oldest beyond 50, make room. An entry that cannot be
-    /// read is never removed. A page that a later read would refuse is not written, because it would
+    /// none. Beyond 50 the entry written longest ago makes room. An entry that cannot be read is
+    /// never removed. A page that a later read would refuse is not written, because it would
     /// take the whole entry with it. `false` when there is no room, and nothing has changed.
     fn record_document(&mut self, sha256: &str, options: &Options, now_ms: f64) -> bool {
         let pages: BTreeMap<&u32, &PageOverride> = options
@@ -672,11 +671,13 @@ impl Saved {
                 }
             }
         }
-        entries.retain(|_, entry| {
-            last_used(entry).is_none_or(|used| now_ms - used <= DOCUMENT_MAX_AGE_MS)
-        });
         if own {
-            entry.insert("lastUsedAtMs".into(), json!(now_ms));
+            // Later than every other entry even if the clock went back, so the times keep the order.
+            let used = entries
+                .values()
+                .filter_map(|entry| last_used(entry))
+                .fold(now_ms, |used, other| used.max(other + 1.0));
+            entry.insert("lastUsedAtMs".into(), json!(used));
             let Ok(entry) = serde_json::value::to_raw_value(&entry) else {
                 return false;
             };
@@ -718,14 +719,11 @@ impl Saved {
     }
 
     /// The preferences with what the old app saved for the document with this SHA-256. `None`: it
-    /// saved nothing for it, the entry is too old, or part of it is damaged; the old app too drops
-    /// such an entry as a whole.
-    pub fn document_options(&self, sha256: &str, now_ms: f64) -> Option<Options> {
+    /// saved nothing for it, or part of the entry is damaged; the old app too drops such an entry as
+    /// a whole.
+    pub fn document_options(&self, sha256: &str) -> Option<Options> {
         let entry = self.document_entry(sha256)?;
-        let used = entry["lastUsedAtMs"].as_f64().filter(|used| *used >= 0.0)?;
-        if now_ms - used > DOCUMENT_MAX_AGE_MS {
-            return None;
-        }
+        entry["lastUsedAtMs"].as_f64().filter(|used| *used >= 0.0)?;
         let mut options = self.preferences.clone();
         if entry["marginsMm"].is_object() {
             options.margins_mm = margins(&entry["marginsMm"], Margins::default());
@@ -861,7 +859,7 @@ pub fn write_document(
     };
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut saved = load(profile, now_ms)?;
-    let options = match (&document.base, saved.document_options(&sha256, now_ms)) {
+    let options = match (&document.base, saved.document_options(&sha256)) {
         (Some(base), Some(stored)) => merge_edits(base, &stored, &document.options),
         _ => document.options.clone(),
     };
@@ -874,6 +872,27 @@ pub fn write_document(
     }
     save(profile, &saved)?;
     Ok(Ok((file, sha256)))
+}
+
+/// Stores the choices of the file with the SHA-256 that `from` finds for the one that a Save put in its
+/// place, `to`, after `follow` took them through the page changes that were saved. `None`: there are none.
+pub fn carry_document(
+    profile: &Path,
+    from: impl FnOnce() -> Option<String>,
+    follow: impl FnOnce(&mut Options),
+    to: DocumentWrite,
+    now_ms: f64,
+) -> std::io::Result<Option<Result<(FileId, String), NotStored>>> {
+    let saved = load(profile, now_ms)?;
+    // Only then is a large file worth hashing.
+    if !saved.has_documents() {
+        return Ok(None);
+    }
+    let Some(mut options) = from().and_then(|sha256| saved.document_options(&sha256)) else {
+        return Ok(None);
+    };
+    follow(&mut options);
+    write_document(profile, &DocumentWrite { options, ..to }, now_ms).map(Some)
 }
 
 pub fn now_ms() -> f64 {
@@ -1154,9 +1173,8 @@ mod tests {
 
     #[test]
     fn a_document_starts_with_what_the_old_app_saved_for_its_bytes() {
-        let now = 10_000_000_000_000.0;
         let saved = saved_with(json!({
-            "lastUsedAtMs": now - 1_000.0,
+            "lastUsedAtMs": 5,
             "marginsMm": {"leftMm": 2, "topMm": 3, "rightMm": 4, "bottomMm": 5},
             "layoutMode": "force-two-page",
             "outputMode": "grayscale",
@@ -1173,7 +1191,7 @@ mod tests {
         }));
         assert!(saved.has_documents());
         let options = saved
-            .document_options(&BOOK.to_uppercase(), now)
+            .document_options(&BOOK.to_uppercase())
             .expect("the entry fits");
         assert_eq!(options.binarization, Binarization::Wolf);
         assert_eq!(options.margins_mm.right_mm, 4.0);
@@ -1188,13 +1206,7 @@ mod tests {
             0.3
         );
         assert!(options.page(5).excluded);
-        assert!(saved.document_options(&"b".repeat(64), now).is_none());
-        assert!(
-            saved
-                .document_options(BOOK, now + DOCUMENT_MAX_AGE_MS)
-                .is_none(),
-            "an entry past 180 days is not used"
-        );
+        assert!(saved.document_options(&"b".repeat(64)).is_none());
     }
 
     #[test]
@@ -1208,7 +1220,7 @@ mod tests {
             page
         };
         let good = page(json!({}));
-        let used = |entry: Value| saved_with(entry).document_options(BOOK, 10.0).is_some();
+        let used = |entry: Value| saved_with(entry).document_options(BOOK).is_some();
         assert!(used(json!({"lastUsedAtMs": 5, "overrides": {"1": good}})));
         for bad in [
             json!("text"),
@@ -1268,7 +1280,7 @@ mod tests {
             Ok((document.file.clone(), sha256.clone()))
         );
         let saved = load(&dir, 11.0).unwrap();
-        assert_eq!(saved.document_options(&sha256, 11.0), Some(options.clone()));
+        assert_eq!(saved.document_options(&sha256), Some(options.clone()));
         assert_eq!(saved.preferences, Options::default());
         let text = std::fs::read_to_string(path(&dir)).unwrap();
         assert!(text.contains(foreign), "{text}");
@@ -1309,7 +1321,7 @@ mod tests {
     #[test]
     fn a_later_read_accepts_whatever_was_written() {
         let now = 10.0;
-        let read = |saved: &Saved| saved.document_options(BOOK, now);
+        let read = |saved: &Saved| saved.document_options(BOOK);
         let mut options = Options::default();
         options.edit_page(1, |page| page.excluded = true);
         let good = options.clone();
@@ -1427,6 +1439,37 @@ mod tests {
     }
 
     #[test]
+    fn a_wrong_clock_costs_no_book_its_choices() {
+        const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
+        let options = Options {
+            layout_mode: LayoutMode::ForceSingle,
+            ..Default::default()
+        };
+        let book = |i: usize| format!("{i:064x}");
+        let has = |saved: &Saved, i| saved.document_entry(&book(i)).is_some();
+        let normal = 20_000.0 * DAY_MS;
+
+        let mut saved = Saved::default();
+        assert!(saved.record_document(&book(0), &options, normal));
+        assert!(saved.record_document(&book(1), &options, normal + 200.0 * DAY_MS));
+        assert!(has(&saved, 0), "a clock 200 days ahead");
+        assert!(saved.record_document(&book(0), &options, normal + 1.0));
+        assert!(has(&saved, 0) && has(&saved, 1), "the clock put right");
+
+        // Room is made in the order of use, whatever the clock said: book 1 is now the oldest, and
+        // book 2, written while the clock stood at 1970, is not.
+        for i in 2..MAX_DOCUMENTS {
+            let clock = if i == 2 { 0.0 } else { normal + i as f64 };
+            assert!(saved.record_document(&book(i), &options, clock));
+        }
+        for (next, oldest) in [(MAX_DOCUMENTS, 1), (MAX_DOCUMENTS + 1, 0)] {
+            assert!(has(&saved, oldest) && has(&saved, 2));
+            assert!(saved.record_document(&book(next), &options, normal + next as f64));
+            assert!(!has(&saved, oldest) && has(&saved, 2), "{next}");
+        }
+    }
+
+    #[test]
     fn old_entries_make_room_and_unreadable_ones_stay() {
         let options = Options {
             layout_mode: LayoutMode::ForceSingle,
@@ -1444,18 +1487,8 @@ mod tests {
             saved.record_document(&format!("{i:064x}"), &options, f64::from(i));
         }
         assert_eq!(count(&saved), MAX_DOCUMENTS);
-        assert!(
-            saved
-                .document_options(&format!("{:064x}", 10), 60.0)
-                .is_none()
-        );
-        assert!(
-            saved
-                .document_options(&format!("{:064x}", 11), 60.0)
-                .is_some()
-        );
+        assert!(saved.document_options(&format!("{:064x}", 10)).is_none());
+        assert!(saved.document_options(&format!("{:064x}", 11)).is_some());
         assert!(saved.other_blocks[DOCUMENTS].get().contains("odd"));
-        saved.record_document(BOOK, &options, DOCUMENT_MAX_AGE_MS + 100.0);
-        assert_eq!(count(&saved), 2, "the unreadable entry and the new one");
     }
 }

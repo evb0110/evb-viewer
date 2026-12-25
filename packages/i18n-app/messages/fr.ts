@@ -751,7 +751,8 @@ export default {
         resetProviderTitle: 'Réinitialiser le fournisseur',
         resetProviderConfirm: 'Rétablir les paramètres par défaut de {name} ?',
         deleteProviderTitle: 'Supprimer le fournisseur',
-        deleteProviderConfirm: 'Supprimer l’instance de fournisseur {name} ?',
+        deleteProviderConfirm:
+            'Supprimer l’instance de fournisseur {name} ? Ses conversations dans cette application seront aussi supprimées.',
         accentColor: 'Couleur d’accentuation',
         clearAccentColor: 'Effacer la couleur',
         runtime: 'Exécution',
@@ -2438,6 +2439,30 @@ export default {
             'Un autre programme installe des logiciels en ce moment, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes, ou téléchargez la version et installez-la vous-même.',
         dependenciesMissing:
             'Le système n’a pas pu fournir les paquets nécessaires à cette mise à jour, mais votre version actuelle continue de fonctionner : mettez votre système à jour et réessayez, ou téléchargez la version et installez-la vous-même.',
+        installNeedsAdministrator:
+            'Seul un administrateur peut modifier l’application dans ce dossier, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et placez-la dans le dossier Applications de votre dossier personnel, où elle peut se mettre à jour elle-même.',
+        installNeedsAdministratorWindows:
+            'Seul un administrateur peut modifier cette application, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et installez-la uniquement pour vous.',
+        installMisplaced:
+            'L’application ne peut pas se mettre à jour depuis son emplacement actuel, mais votre version actuelle continue de fonctionner : quittez-la, déplacez-la dans le dossier Applications et ouvrez-la depuis ce dossier.',
+        installUpdateFolder:
+            'EVB Viewer ne peut pas écrire dans le dossier où il conserve les mises à jour, mais votre version actuelle continue de fonctionner : demandez à un administrateur de vous donner accès à ce dossier, ou téléchargez la nouvelle version et installez-la vous-même.',
+        installStillRunning:
+            'L’application n’était pas complètement fermée, la mise à jour n’a donc pas été installée, mais votre version actuelle continue de fonctionner : réessayez, et redémarrez votre ordinateur si cela se reproduit.',
+        installUnverified:
+            'La mise à jour n’a pas pu être vérifiée et n’a donc pas été installée, mais votre version actuelle continue de fonctionner : recherchez à nouveau les mises à jour.',
+        installChanged:
+            'Une autre version a été publiée ou installée entre-temps, mais votre version actuelle continue de fonctionner : recherchez à nouveau les mises à jour.',
+        installDidNotStart:
+            'La nouvelle version n’a pas démarré, mais votre version actuelle continue de fonctionner : redémarrez votre ordinateur, puis recherchez à nouveau les mises à jour.',
+        copyKept:
+            'Un passage précédent à EVB Viewer a laissé une copie de l’application : {path}. Votre version actuelle continue de fonctionner : déplacez cette copie dans un autre dossier ou supprimez-la, puis recherchez à nouveau les mises à jour.',
+        installInterrupted:
+            'Une mise à jour précédente n’est pas terminée, mais votre version actuelle continue de fonctionner : quittez l’application, rouvrez-la et recherchez les mises à jour.',
+        installRestartComputer:
+            'La mise à jour ne sera complète qu’après un redémarrage : redémarrez votre ordinateur, puis rouvrez l’application.',
+        installSuppressed:
+            'Cette version n’a pas pu être installée après plusieurs tentatives, mais votre version actuelle continue de fonctionner : attendez la prochaine version.',
         installPreparationFailed: 'La mise à jour n’a pas pu être préparée pour l’installation. Réessayez plus tard.',
         storeUpdates: 'Les mises à jour de cette version sont fournies par Microsoft Store.',
         signedBuildRequired: 'Les mises à jour nécessitent une version de l’application distribuée et signée.',
@@ -2801,8 +2826,10 @@ export default {
                 'Les modifications non enregistrées de {fileName} se trouvent dans une copie de travail absente de cet ordinateur ou illisible ; le document a donc été ouvert dans sa dernière version enregistrée. Elles sont conservées au cas où la copie de travail serait retrouvée à un prochain démarrage.',
             changedWhileClosedDescription:
                 '{fileName} a été modifié pendant que l’application était fermée. Vos modifications non enregistrées sont affichées sur la nouvelle version. Vérifiez qu’elles sont au bon endroit, puis utilisez « Enregistrer sous ».',
+            earlierVersionShownDescription:
+                '{fileName} a été modifié pendant que l’application était fermée. Vous voyez la version précédente avec vos modifications non enregistrées, pas le nouveau fichier. Pour conserver vos modifications, utilisez « Enregistrer sous ».',
             changesDoNotFitDescription:
-                '{fileName} a été modifié pendant que l’application était fermée, et vos modifications non enregistrées ne correspondent pas à ses pages ; elles ne sont donc pas affichées. Elles sont conservées. Pour les retrouver, remettez la version précédente du fichier à sa place et redémarrez l’application.',
+                '{fileName} a été modifié pendant que l’application était fermée, et vos modifications non enregistrées n’ont pas pu être associées à ses pages ; elles ne sont donc pas affichées. Elles sont conservées dans {path}. Pour les retrouver, remettez la version précédente du fichier à sa place et redémarrez l’application.',
         },
         settings: {
             load: 'Impossible de charger les paramètres',

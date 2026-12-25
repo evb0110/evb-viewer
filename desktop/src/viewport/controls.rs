@@ -996,8 +996,7 @@ impl Viewer {
         self.busy_loading.force_elapsed_for_test(elapsed);
     }
 
-    /// Whether this view may close now. `survives`: another view keeps its document. Otherwise unsaved
-    /// work asks first, and the answer comes back as a `TabEvent`.
+    /// Whether the file has a whiteboard's name and place: its tools and controls follow that.
     pub(super) fn is_whiteboard(&self, cx: &App) -> bool {
         if let Some(shared) = self.shared() {
             return crate::whiteboard::is_whiteboard_path(&shared.read(cx).destination());
@@ -1007,6 +1006,16 @@ impl Viewer {
             .is_some_and(|doc| crate::whiteboard::is_whiteboard_path(&doc.grant.path))
     }
 
+    /// Asked at each close, so a Save As decides it anew.
+    fn is_managed_board(&self, cx: &App) -> bool {
+        self.shared().is_some_and(|shared| {
+            let shared = shared.read(cx);
+            crate::whiteboard::is_managed(&shared.destination(), &session::whiteboard_root(cx))
+        })
+    }
+
+    /// Whether this view may close now. `survives`: another view keeps its document. Otherwise unsaved
+    /// work asks first, and the answer comes back as a `TabEvent`.
     pub fn may_close(
         &mut self,
         scope: Scope,
@@ -1050,7 +1059,9 @@ impl Viewer {
             document: self.shared().and_then(|shared| {
                 let shared = shared.read(cx);
                 let edits = shared.edits.as_ref()?;
-                (!survives && edits.dirty() && !shared.leaves_waiting())
+                // The next start brings back what was read back from the disk, still unsaved.
+                let kept = scope == Scope::UpdateRestart && shared.unsaved_work_proven();
+                (!survives && !kept && edits.dirty() && !shared.leaves_waiting())
                     .then_some((shared.key, edits.generation()))
             }),
             note: self
@@ -1066,12 +1077,12 @@ impl Viewer {
         if answers.covers(&changes) {
             return Decision::Ready;
         }
-        // ED-34 (C9), R02.3: a whiteboard saves on close without prompting.
+        // ED-34 (C9), R02.3, A36.01: a whiteboard the app manages saves on close without prompting.
         // Keep the caller's pending close state (`Session.quitting`,
         // `Session.closing`, `Session.restarting`) alive while the save runs, so
         // `settle_close` finishes the close or cancels cleanly. If `save_guarded`
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
-        if self.is_whiteboard(cx)
+        if self.is_managed_board(cx)
             && changes.document.is_some()
             && changes.note.is_none()
             && changes.jobs.is_empty()
@@ -1942,6 +1953,13 @@ impl Viewer {
     /// values keep the previous value; open notes/labels keep their own lifecycle.
     pub(crate) fn commit_inline_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_inline_editors_except(false, window, cx);
+    }
+
+    /// Applies what every inline editor shows before the system ends the app, even the part of a bookmark title
+    /// an input method still composes: nobody can finish it.
+    pub(crate) fn keep_typed_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_rename(window, cx);
+        self.commit_inline_editors(window, cx);
     }
 
     /// Whether a field that changes the document holds a value `commit_inline_editors` would apply.

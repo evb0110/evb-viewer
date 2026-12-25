@@ -1,7 +1,9 @@
 //! Linux default-app queries and registration via `xdg-mime` with GLib (`gio mime`) fallback.
 
-use super::{MakeDefaultOutcome, Status, run_command_with_timeout};
-use crate::{assistant::providers::executable, version::Identity};
+use super::{MakeDefaultOutcome, Status};
+use crate::assistant::providers::executable;
+use crate::bounded_command;
+use crate::version::Identity;
 use std::{
     env,
     ffi::OsStr,
@@ -149,7 +151,7 @@ fn parse_gio_mime_default<'a>(stdout: &'a str, mime: &str) -> Option<&'a str> {
 fn query_mime_is_default(mime: &str) -> Result<bool, String> {
     let mut cmd = Command::new("xdg-mime");
     cmd.args(["query", "default", mime]);
-    let output = run_command_with_timeout(&mut cmd, COMMAND_TIMEOUT)?;
+    let output = bounded_command::output(&mut cmd, COMMAND_TIMEOUT)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
@@ -168,7 +170,7 @@ fn query_mime_is_default(mime: &str) -> Result<bool, String> {
     gio.args(["mime", mime])
         .env("LC_ALL", "C")
         .env("LANGUAGE", "C");
-    if let Ok(gio_out) = run_command_with_timeout(&mut gio, COMMAND_TIMEOUT)
+    if let Ok(gio_out) = bounded_command::output(&mut gio, COMMAND_TIMEOUT)
         && gio_out.status.success()
     {
         let gio_text = String::from_utf8_lossy(&gio_out.stdout);
@@ -204,7 +206,7 @@ pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
     }
     let mut cmd = Command::new("xdg-mime");
     cmd.arg("default").arg(desktop_id()).args(MIME_TYPES);
-    let output = run_command_with_timeout(&mut cmd, COMMAND_TIMEOUT)?;
+    let output = bounded_command::output(&mut cmd, COMMAND_TIMEOUT)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(

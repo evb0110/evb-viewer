@@ -42,6 +42,8 @@ describe('tag release cutter', () => {
         expect(releaseVersionParts('v1.2.3')).toEqual([1, 2, 3]);
         expect(bumpReleaseVersion([1, 2, 3], 'patch')).toBe('1.2.4');
         expect(bumpReleaseVersion([1, 2, 3], 'minor')).toBe('1.3.0');
+        expect(bumpReleaseVersion([0, 1, 637], 'minor')).toBe('0.2.0');
+        expect(bumpReleaseVersion([0, 2, 0], 'patch')).toBe('0.2.1');
         expect(bumpReleaseVersion([1, 2, 3], 'major')).toBe('2.0.0');
         expect(() => releaseVersionParts('v1.2.3-drill.42')).toThrow('Invalid stable release tag');
     });
@@ -495,6 +497,9 @@ describe('tag release cutter', () => {
             'Invalid release candidate SHA',
         );
         expect(() => assertReleaseCandidate({ candidateSha, version: 'v1.10.0' }, { runCommand: makeRunCommand() })).toThrow(
+            'Invalid release candidate version',
+        );
+        expect(() => assertReleaseCandidate({ candidateSha, version: '999.0.1' }, { runCommand: makeRunCommand() })).toThrow(
             'Invalid release candidate version',
         );
         expect(() => assertReleaseCandidate({ candidateSha, version: '0.01.573' }, { runCommand: makeRunCommand() })).toThrow(
