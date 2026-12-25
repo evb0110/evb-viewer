@@ -52,6 +52,10 @@ pub fn gpui_action(action: &dyn gpui::Action) -> &'static str {
         "ph:keyboard"
     } else if action.as_any().is::<super::commands::ReportProblem>() {
         "ph:warning-circle"
+    } else if action.as_any().is::<crate::field::NextMatch>() {
+        "ph:arrow-down"
+    } else if action.as_any().is::<crate::field::PreviousMatch>() {
+        "ph:arrow-up"
     } else {
         ""
     }

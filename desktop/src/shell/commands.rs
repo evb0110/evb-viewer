@@ -243,6 +243,8 @@ pub struct Focus {
     /// A new annotation may be made while the original PDF is being read.
     pub can_annotate: bool,
     pub has_selection: bool,
+    /// The search has a match to step to.
+    pub has_matches: bool,
     pub has_path: bool,
     /// An annotation is selected in the document (M17).
     pub annotation: bool,

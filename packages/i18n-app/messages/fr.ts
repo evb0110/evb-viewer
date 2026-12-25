@@ -1469,6 +1469,8 @@ export default {
         redo: 'Rétablir',
         selectAll: 'Tout sélectionner',
         find: 'Rechercher...',
+        findNext: 'Rechercher le suivant',
+        findPrevious: 'Rechercher le précédent',
         copy: 'Copier',
         cut: 'Couper',
         paste: 'Coller',

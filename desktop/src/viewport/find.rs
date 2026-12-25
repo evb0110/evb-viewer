@@ -713,6 +713,45 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Find Next and Find Previous in the Edit menu step like F3, and wait for a match to step to.
+    #[gpui::test]
+    fn the_edit_menu_steps_through_the_matches(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("search-menu", cx);
+        // Stand in for the index thread: the fixture is no real PDF.
+        let _requests = cx.update(|window, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+            requests
+        });
+        cx.run_until_parked();
+        let choose = |item: &str, cx: &mut gpui::VisualTestContext| {
+            let shortcut = view.update_in(cx, |viewer, window, cx| {
+                viewer.choose_app_menu_label("Edit", item, window, cx)
+            });
+            if shortcut.is_none() {
+                cx.simulate_keystrokes("escape");
+            }
+            cx.run_until_parked();
+            shortcut
+        };
+        assert_eq!(choose("Find Next", cx), None, "nothing to step to yet");
+
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.run_search("Row", cx)));
+        three_matches(&view, cx, false);
+        assert_eq!(choose("Find Next", cx).as_deref(), Some("F3"));
+        assert_eq!(state(&view, cx).1, Some(1));
+        let back = if cfg!(target_os = "macos") {
+            "⇧F3"
+        } else {
+            "Shift+F3"
+        };
+        assert_eq!(choose("Find Previous", cx).as_deref(), Some(back));
+        assert_eq!(state(&view, cx).1, Some(0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn emptying_the_query_clears_the_results_at_once(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = super::super::tab::tests::editable_tab("search-empty", cx);

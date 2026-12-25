@@ -1486,6 +1486,8 @@ export default {
         redo: 'Повторить',
         selectAll: 'Выделить всё',
         find: 'Найти...',
+        findNext: 'Найти далее',
+        findPrevious: 'Найти ранее',
         copy: 'Копировать',
         cut: 'Вырезать',
         paste: 'Вставить',
