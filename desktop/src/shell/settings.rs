@@ -1,7 +1,10 @@
 //! A single settings writer for every window. The reader projects only the
 //! preferences it implements, retaining the rest of the Electron object intact.
 use super::catalog::{LANGUAGES, Strings, language};
-use crate::store::fsio;
+use crate::{
+    crash_report::{self, Consent},
+    store::fsio,
+};
 use evb_updater::ReleaseTag;
 use futures::channel::oneshot;
 use gpui::{App, Global};
@@ -37,6 +40,16 @@ const SCALES: &[(&str, &str, f32)] = &[
     ("comfortable", "settings.uiScaleComfortable", 1.1),
     ("large", "settings.uiScaleLarge", 1.25),
 ];
+
+/// Stable's `resolveAutoScale`: display scaling enlarges everything, and the automatic size takes
+/// part of that back.
+fn auto_scale(display: f32) -> f32 {
+    if !display.is_finite() || display <= 1.0 {
+        return 1.0;
+    }
+    (1.0 + (1.0 / display - 1.0) * 0.4).clamp(0.85, 1.0)
+}
+
 pub const ZOOMS: &[&str] = &["fit-width", "fit-height", "100", "125", "150"];
 
 /// `defaultViewMode` (`packages/contracts/settings.ts`, handoff 4 for B3).
@@ -255,6 +268,22 @@ impl Default for AnnotationStyles {
 }
 
 impl AnnotationStyles {
+    /// Lets every tool that can inherit the default colour do so. Says whether one had its own.
+    fn forget_inherited_colors(&mut self) -> bool {
+        let mut had = false;
+        for color in [
+            &mut self.highlight_color,
+            &mut self.underline_color,
+            &mut self.strikethrough_color,
+            &mut self.squiggly_color,
+            &mut self.ink_color,
+            &mut self.shape_color,
+        ] {
+            had |= color.take().is_some();
+        }
+        had
+    }
+
     pub fn normalized(self) -> Self {
         let defaults = Self::default();
         let opt = |c: Option<String>| c.and_then(|s| normalize_hex_color_opt(&s));
@@ -532,6 +561,8 @@ pub struct Preferences {
     pub suppress_unencrypted_save_notice: bool,
     /// `usageCountEnabled`: the anonymous daily count of `assistant::usage`, on by default.
     pub usage_count: bool,
+    /// `clientDiagnosticsPreference`: what the user answered about `crash_report`.
+    pub error_reports: Consent,
     /// `suppressDefaultViewerPrompt`: never ask again to set EVB Viewer Next as default.
     pub suppress_default_viewer_prompt: bool,
     /// `defaultViewerPrompt`: start count plus dismissal count and timestamp for the default-app offer.
@@ -554,6 +585,12 @@ pub struct Preferences {
     /// `assistantWidth`: persisted assistant panel width in logical pixels (240..=560, default 384, W34).
     pub assistant_width: f64,
     scale: usize,
+    /// Whether the automatic size makes up for the display scale: on Windows only, as in Stable.
+    /// Tests lay out the same on every platform.
+    follows_display: bool,
+    /// The display scale of the window being drawn or handling input; `follow_display` sets it.
+    /// Windows draw one at a time, so each gets the size for its own display.
+    display_scale: std::cell::Cell<f32>,
     #[cfg(test)]
     scale_override: Option<f32>,
 }
@@ -636,6 +673,7 @@ impl Preferences {
             agent_mcp: data["agentMcpEnabled"] == true,
             suppress_unencrypted_save_notice: data["suppressUnencryptedSaveNotice"] == true,
             usage_count: crate::assistant::usage::State::from_settings(data).enabled,
+            error_reports: Consent::from_settings(data),
             suppress_default_viewer_prompt: data["suppressDefaultViewerPrompt"] == true,
             default_viewer_prompt: DefaultViewerPromptState::from_json(
                 &data["defaultViewerPrompt"],
@@ -669,6 +707,8 @@ impl Preferences {
                 .iter()
                 .position(|(id, _, _)| data["uiScale"] == *id)
                 .unwrap_or(0),
+            follows_display: cfg!(all(windows, not(test))),
+            display_scale: std::cell::Cell::new(1.0),
             #[cfg(test)]
             scale_override: None,
         }
@@ -679,7 +719,16 @@ impl Preferences {
         if let Some(scale) = self.scale_override {
             return scale;
         }
-        SCALES[self.scale].2
+        match SCALES[self.scale] {
+            ("auto", ..) if self.follows_display => auto_scale(self.display_scale.get()),
+            (_, _, scale) => scale,
+        }
+    }
+
+    /// Lets a test take part in what only Windows does.
+    #[cfg(test)]
+    pub fn follow_display_for_test(&mut self) {
+        self.follows_display = true;
     }
 
     #[cfg(test)]
@@ -804,6 +853,7 @@ pub enum PreferenceEdit {
     AssistantPanelEnabled(bool),
     SuppressUnencryptedSaveNotice(bool),
     UsageCount(bool),
+    ErrorReports(Consent),
     SuppressDefaultViewerPrompt(bool),
     DefaultViewerPrompt(DefaultViewerPromptState),
     PenTabletMode(bool),
@@ -883,6 +933,13 @@ fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
     fsio::write_atomic(path, bytes)
 }
 
+/// What stands for settings that exist but cannot be read. The user may have refused, so nothing is sent.
+fn unreadable() -> Value {
+    json!({
+        "clientDiagnosticsPreference": "denied",
+    })
+}
+
 /// Moves a damaged profile file aside as `<file>.<ms>.corrupt`.
 pub(crate) fn quarantine_corrupt_file(path: &Path) -> io::Result<PathBuf> {
     let now_ms = std::time::SystemTime::now()
@@ -930,7 +987,7 @@ impl Settings {
                 return Self::from_state(
                     profile,
                     path,
-                    json!({}),
+                    unreadable(),
                     None,
                     Some("errors.settings.storageUnavailable"),
                     Some(detail),
@@ -949,7 +1006,8 @@ impl Settings {
         // the user at startup (W24; D29 keeps Next's profile separate from Electron's).
         match quarantine_corrupt_file(file) {
             Ok(quarantined) => {
-                let data = json!({ "version": VERSION });
+                let mut data = unreadable();
+                data["version"] = VERSION.into();
                 let default_bytes = serde_json::to_vec_pretty(&data).expect("settings object");
                 let (saved, error, error_detail) = match fsio::write_atomic(file, &default_bytes) {
                     Ok(()) => (Some(default_bytes), None, None),
@@ -976,7 +1034,7 @@ impl Settings {
                 Self::from_state(
                     profile,
                     path,
-                    json!({}),
+                    unreadable(),
                     Some(bytes),
                     Some("errors.settings.load"),
                     Some(detail),
@@ -990,7 +1048,7 @@ impl Settings {
     /// Re-runs `Settings::load` against the profile directory used at startup,
     /// replacing the global `Settings` and notifying observers and windows.
     pub fn reload(cx: &mut App) {
-        let (profile, prev_language, waiters) = {
+        let (profile, prev_language, refused, waiters) = {
             let store = cx.global_mut::<Self>();
             if store.saving {
                 return;
@@ -998,20 +1056,40 @@ impl Settings {
             (
                 store.profile.clone(),
                 store.active.strings.language,
+                store.writable && store.pending && store.active.error_reports == Consent::Denied,
                 std::mem::take(&mut store.waiters),
             )
         };
-        let reloaded = Self::load(profile.as_deref());
+        let mut reloaded = Self::load(profile.as_deref());
+        let shown = &cx.global::<Self>().active;
+        reloaded.active.follows_display = shown.follows_display;
+        reloaded.active.display_scale = shown.display_scale.clone();
         let ok = reloaded.error.is_none();
         let language_changed = reloaded.active.strings.language != prev_language;
         for waiter in waiters {
             let _ = waiter.send(ok);
         }
+        // A refusal that could not be saved still holds.
+        if refused && reloaded.active.error_reports != Consent::Denied {
+            reloaded.active.error_reports = Consent::Denied;
+            Preferences::migrate(&mut reloaded.data);
+            reloaded.data["clientDiagnosticsPreference"] = Consent::Denied.as_str().into();
+            reloaded.pending = true;
+        }
+        crash_report::obey(reloaded.active.error_reports);
         cx.set_global(reloaded);
+        Self::flush(cx);
         if language_changed {
             super::menus(cx);
         }
         cx.refresh_windows();
+    }
+
+    /// `scale` is for this window from here on. Nothing needs to be drawn again for it: a window whose
+    /// own display scale changes is redrawn by GPUI.
+    pub fn follow_display(window: &gpui::Window, cx: &App) {
+        let active = &cx.global::<Self>().active;
+        active.display_scale.set(window.scale_factor());
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1216,6 +1294,11 @@ impl Settings {
                 let normalized = normalize_annotation_color(&color);
                 store.active.default_annotation_color = normalized.clone();
                 store.data["defaultAnnotationColor"] = normalized.into();
+                // The tools that start from the default take the new one.
+                let styles = &mut store.active.annotation_styles;
+                if styles.forget_inherited_colors() {
+                    store.data["annotationStyles"] = styles.to_json();
+                }
             }
             PreferenceEdit::AnnotationStyles(styles) => {
                 let normalized = styles.normalized();
@@ -1258,6 +1341,14 @@ impl Settings {
             PreferenceEdit::UsageCount(enabled) => {
                 store.active.usage_count = enabled;
                 store.data["usageCountEnabled"] = enabled.into();
+            }
+            PreferenceEdit::ErrorReports(consent) => {
+                store.active.error_reports = consent;
+                store.data["clientDiagnosticsPreference"] = consent.as_str().into();
+                // `flush` allows sending when the consent is on disk.
+                if consent != Consent::Granted {
+                    crash_report::obey(consent);
+                }
             }
             PreferenceEdit::SuppressDefaultViewerPrompt(suppress) => {
                 store.active.suppress_default_viewer_prompt = suppress;
@@ -1417,6 +1508,7 @@ impl Settings {
         if let Some(proposal) = &proposal {
             proposal.edit.apply(&mut snapshot);
         }
+        let granted = Consent::from_settings(&snapshot) == Consent::Granted;
         let bytes = serde_json::to_vec_pretty(&snapshot).expect("settings object");
         let before = store.saved.clone();
         store.saving = true;
@@ -1433,6 +1525,10 @@ impl Settings {
                     Ok(bytes) => {
                         store.saved = Some(bytes);
                         store.error = None;
+                        // The user may have refused while this was written.
+                        if granted && store.active.error_reports == Consent::Granted {
+                            crash_report::obey(Consent::Granted);
+                        }
                         if let Some(proposal) = proposal {
                             proposal.edit.apply(&mut store.data);
                             let _ = proposal.done.send(true);
@@ -1616,19 +1712,85 @@ mod tests {
                 serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap()["version"],
                 VERSION
             );
+            // The lost file may have held a refusal.
+            assert_eq!(recovered.active.error_reports, Consent::Denied);
+            assert_eq!(
+                Settings::load(Some(&dir)).active.error_reports,
+                Consent::Denied
+            );
         }
         // Unreadable settings (e.g., directory at settings.json) are left untouched and reported.
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();
         let unreadable = Settings::load(Some(&dir));
         assert!(!unreadable.writable);
+        assert_eq!(unreadable.active.error_reports, Consent::Denied);
         assert_eq!(unreadable.error, Some("errors.settings.storageUnavailable"));
         assert_eq!(
             unreadable.startup_notice,
             Some(StartupNotice::StorageUnavailable)
         );
         assert!(file.is_dir());
+        fs::remove_dir(&file).unwrap();
+        assert_eq!(
+            Settings::load(Some(&dir)).active.error_reports,
+            Consent::Unknown,
+            "a new profile is asked"
+        );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_refusal_counts_at_once_and_a_consent_when_it_is_on_disk(cx: &mut gpui::TestAppContext) {
+        use crash_report::OBEYED;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let choose = |consent, cx: &mut App| {
+            Settings::set_preference(PreferenceEdit::ErrorReports(consent), cx);
+        };
+        OBEYED.set(Consent::Unknown);
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            choose(Consent::Granted, cx);
+        });
+        assert_eq!(OBEYED.get(), Consent::Unknown, "not written yet");
+        cx.run_until_parked();
+        assert_eq!(OBEYED.get(), Consent::Granted);
+
+        cx.update(|cx| {
+            choose(Consent::Denied, cx);
+            assert_eq!(OBEYED.get(), Consent::Denied);
+            choose(Consent::Granted, cx);
+            choose(Consent::Denied, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(OBEYED.get(), Consent::Denied, "the last choice holds");
+
+        // The user refuses while the consent is being written.
+        cx.update(|cx| {
+            choose(Consent::Granted, cx);
+            assert!(cx.global::<Settings>().saving);
+            choose(Consent::Denied, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(OBEYED.get(), Consent::Denied);
+
+        // Another program changed the file, so nothing can be saved over it.
+        fs::write(&file, r#"{"clientDiagnosticsPreference":"granted"}"#).unwrap();
+        cx.update(|cx| choose(Consent::Granted, cx));
+        cx.run_until_parked();
+        assert_eq!(OBEYED.get(), Consent::Denied, "the consent is not saved");
+        cx.update(|cx| {
+            choose(Consent::Denied, cx);
+        });
+        cx.run_until_parked();
+        cx.update(Settings::reload);
+        cx.run_until_parked();
+        assert_eq!(OBEYED.get(), Consent::Denied, "a refusal survives a reload");
+        assert_eq!(
+            Settings::load(Some(dir.path())).active.error_reports,
+            Consent::Denied
+        );
     }
 
     #[gpui::test]
@@ -1756,6 +1918,15 @@ mod tests {
             assert_eq!(reloaded.active.usage_count, enabled);
             assert_eq!(reloaded.data["usageCountEnabled"], enabled);
         }
+
+        assert_eq!(reloaded.active.error_reports, Consent::Denied);
+        cx.update(|cx| {
+            Settings::set_preference(PreferenceEdit::ErrorReports(Consent::Granted), cx);
+        });
+        cx.run_until_parked();
+        let reloaded = Settings::load(Some(dir.path()));
+        assert_eq!(reloaded.active.error_reports, Consent::Granted);
+        assert_eq!(reloaded.data["clientDiagnosticsPreference"], "granted");
 
         // Invalid annotation color falls back to DEFAULT_ANNOTATION_COLOR.
         assert_eq!(
@@ -1996,6 +2167,8 @@ mod tests {
             assert_eq!(store.active.author_name, "Ada");
             assert_eq!(store.active.default_zoom_preset(), "125");
             assert_eq!(LANGUAGES[store.active.strings.language].0, "fr");
+            // Nothing was sent while the file could not be read. That was not the user's answer.
+            assert_eq!(store.active.error_reports, Consent::Unknown);
         });
     }
 }

@@ -990,6 +990,8 @@ impl Viewer {
         // Table rows.
         let mut rows_el = div()
             .id("tm-table-body")
+            .role(Role::List)
+            .aria_label(text(cx, "taskManager.sectionTasks"))
             .w_full()
             .flex()
             .flex_col()
@@ -1106,6 +1108,17 @@ impl Viewer {
 
                 let row_view = div()
                     .id(row_el_id)
+                    .role(Role::ListItem)
+                    .aria_label(format!(
+                        "{}, {}: {mem_text}, {}: {cpu_text}",
+                        row.descriptor.title(),
+                        strings.text("taskManager.columnMemory"),
+                        strings.text("taskManager.columnProcessor"),
+                    ))
+                    .aria_description(subtitle_line.clone())
+                    .aria_selected(is_selected)
+                    // Up and Down move the mark while the page keeps the keyboard.
+                    .when(is_selected, |el| el.aria_active_descendant())
                     .w_full()
                     .flex()
                     .items_center()

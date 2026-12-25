@@ -89,6 +89,8 @@ pub struct TabSeed {
     pub preview_seed: Option<PreviewSeed>,
     /// Export toast outcome carried across a tab transfer to another window.
     pub export_outcome: Option<super::export::ExportOutcome>,
+    /// The Settings, Combine or Task Manager page of a moved tab.
+    pub tool: Option<super::controls::ToolPage>,
 }
 
 pub struct PreviewSeed {
@@ -339,6 +341,8 @@ pub(super) struct Sidebar {
     /// The Annotations tab's filter and prepared list.
     pub notes_query: Option<Entity<crate::ui::SearchField>>,
     pub notes: Option<super::comments::NoteList>,
+    /// The words under the text marks that list shows.
+    pub marked_words: super::marked_words::MarkedWords,
     /// Scroll state for the outer Annotations panel container when short windows overflow.
     pub annotations_scroll: gpui::ScrollHandle,
     pub query: Option<Entity<Field>>,
@@ -364,6 +368,7 @@ impl Sidebar {
             panel: Panel::Pages,
             notes_query: None,
             notes: None,
+            marked_words: Default::default(),
             annotations_scroll: gpui::ScrollHandle::new(),
             query: None,
             text,
@@ -515,6 +520,7 @@ impl Viewer {
             stand_ins,
             preview_seed,
             export_outcome,
+            tool,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         viewer.export.outcome = export_outcome;
@@ -639,6 +645,9 @@ impl Viewer {
             }
             viewer.start_open(path, cx);
         } else {
+            if let Some(tool) = tool {
+                viewer.open_tool_page(tool, window, cx);
+            }
             viewer.tab.settled = true;
         }
         viewer
@@ -928,9 +937,10 @@ impl Viewer {
     }
 
     fn movable(&self) -> bool {
-        // The view owns a running export, which ends when this window lets the view go.
+        // The view owns a running export or combine, which ends when this window lets the view go.
         self.accepts_input()
             && !self.exporting()
+            && !self.combine_busy()
             && !matches!(self.status, Status::Opening)
             && !self.tab.reopening
     }
@@ -962,6 +972,7 @@ impl Viewer {
             generation: Some(self.tab.generation),
             view,
             export_outcome: self.export.outcome.clone(),
+            tool: self.tool_page(),
             ..TabSeed::default()
         })
     }
@@ -2078,6 +2089,11 @@ impl Viewer {
                                             div()
                                                 .id("sidebar-opening-page-reset")
                                                 .role(Role::Button)
+                                                .aria_label(
+                                                    strings
+                                                        .text("pageNumbering.resetOpeningPage")
+                                                        .to_owned(),
+                                                )
                                                 .keyboard_control(theme)
                                                 .text_xs()
                                                 .text_color(theme.primary)

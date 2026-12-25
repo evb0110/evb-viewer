@@ -3372,7 +3372,7 @@ fn left_app_menu_edit_paste_undo_redo_targets_focused_field(cx: &mut gpui::TestA
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("needle".into()));
     });
 
-    // Open the left application menu (PopupMenu steals focus) and choose Edit > Paste.
+    // Open the left application menu (the menu takes the focus) and choose Edit > Paste.
     let paste_shortcut = handle
         .update(cx, |workspace, window, cx| {
             let viewer = workspace.active_viewer().unwrap().clone();
@@ -7731,6 +7731,215 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
     });
 }
 
+#[gpui::test]
+fn a_crash_is_asked_about_once_and_the_answer_is_kept(cx: &mut gpui::TestAppContext) {
+    use crate::crash_report::{self, Consent};
+    let dir = tempfile::tempdir().unwrap();
+    let reports = dir.path().join("crash-reports");
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.set_global(Settings::load(Some(dir.path())));
+        cx.global_mut::<Session>().profile = Some(dir.path().to_path_buf());
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+
+    // Nothing crashed: no question.
+    let (wake, woken) = futures::channel::mpsc::unbounded();
+    cx.update(|cx| crash_report::watch((reports.clone(), woken), cx));
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| toasts.read(cx).contains(crash_report::QUESTION)));
+
+    crash_report::tests::crash_in(&reports);
+    wake.unbounded_send(()).unwrap();
+    cx.run_until_parked();
+    let refuse = cx.read(|cx| {
+        let host = toasts.read(cx);
+        let item = host
+            .item_for_test(crash_report::QUESTION)
+            .expect("the question");
+        assert_eq!(item.actions.len(), 2);
+        assert!(item.actions[0].is_primary());
+        assert!(!item.dismissible);
+        item.actions[1].on_click.clone()
+    });
+    assert!(reports.exists(), "a report waits for the answer");
+
+    handle
+        .window()
+        .update(cx, |_, window, cx| refuse(window, cx))
+        .unwrap();
+    wake.unbounded_send(()).unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            cx.global::<Settings>().active.error_reports,
+            Consent::Denied
+        );
+        assert!(!toasts.read(cx).contains(crash_report::QUESTION));
+    });
+    assert!(!reports.exists(), "a refusal deletes the report");
+}
+
+#[gpui::test]
+fn pictures_from_explorer_join_one_combine_list(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let pictures: Vec<_> = ["10.png", "2.jpg", "1.tif"]
+        .iter()
+        .map(|name| dir.path().join(name))
+        .collect();
+    for picture in &pictures {
+        std::fs::write(picture, b"picture").unwrap();
+    }
+    let options = cx.update(test_session);
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    for picture in &pictures {
+        cx.update(|cx| combine(vec![picture.clone()], cx));
+        cx.run_until_parked();
+    }
+    cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 1);
+        let lists: Vec<_> = windows[0]
+            .read(cx)
+            .unwrap()
+            .agent_tabs()
+            .1
+            .into_iter()
+            .map(|(_, _, _, viewer)| viewer.read(cx).combine_names_for_test())
+            .collect();
+        assert_eq!(lists, [["1.tif", "2.jpg", "10.png"]]);
+    });
+}
+
+#[gpui::test]
+fn a_selection_from_explorer_stays_in_one_list_when_the_focus_changes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let picture = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, b"picture").unwrap();
+        path
+    };
+    let options = cx.update(test_session);
+    cx.update(|cx| window::open(options.clone(), vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let first = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let second = cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 2);
+        windows
+            .into_iter()
+            .find(|window| window.window_id() != first.window_id())
+            .unwrap()
+    });
+    let focus = |window: WorkspaceHandle, cx: &mut gpui::TestAppContext| {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let send = |name: &str, cx: &mut gpui::TestAppContext| {
+        let path = picture(name);
+        cx.update(|cx| combine(vec![path], cx));
+        cx.run_until_parked();
+    };
+    let lists = |window: WorkspaceHandle, cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            let tabs = window.read(cx).unwrap().agent_tabs().1;
+            tabs.into_iter()
+                .map(|(_, _, _, viewer)| viewer.read(cx).combine_names_for_test())
+                .filter(|names| !names.is_empty())
+                .collect::<Vec<_>>()
+        })
+    };
+
+    focus(first, cx);
+    send("10.png", cx);
+    // The user goes to the other window while the rest of the selection arrives.
+    focus(second, cx);
+    send("2.png", cx);
+    cx.read(|cx| {
+        let active = cx.active_window().unwrap();
+        assert_eq!(
+            active.window_id(),
+            second.window_id(),
+            "the user stays there"
+        );
+    });
+    // Several files at once are no part of that selection and do not end it.
+    let batch = ["a.png", "b.png"].map(picture).to_vec();
+    cx.update(|cx| combine(batch, cx));
+    cx.run_until_parked();
+    assert_eq!(lists(second, cx), [["a.png", "b.png"]]);
+    cx.executor().advance_clock(COMBINE_PAUSE / 2);
+    send("1.png", cx);
+    assert_eq!(lists(first, cx), [["1.png", "2.png", "10.png"]]);
+    assert_eq!(lists(second, cx), [["a.png", "b.png"]]);
+
+    // A later selection goes to the window in front.
+    cx.executor().advance_clock(COMBINE_PAUSE);
+    cx.run_until_parked();
+    send("later.png", cx);
+    assert_eq!(lists(first, cx), [["1.png", "2.png", "10.png"]]);
+    assert_eq!(lists(second, cx), [["a.png", "b.png", "later.png"]]);
+}
+
+#[gpui::test]
+fn pictures_from_outside_go_to_the_combine_list_in_view(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let send = |names: &[&str], cx: &mut gpui::TestAppContext| {
+        let paths = names
+            .iter()
+            .map(|name| {
+                let path = dir.path().join(name);
+                std::fs::write(&path, b"picture").unwrap();
+                path
+            })
+            .collect();
+        cx.update(|cx| combine(paths, cx));
+        cx.run_until_parked();
+    };
+    let options = cx.update(test_session);
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    send(&["a.png", "b.png"], cx);
+    // A second list, as one opens while the first is making its PDF.
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::NewTab), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |workspace, window, cx| {
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            assert!(!viewer.read(cx).is_combine_page());
+            viewer.update(cx, |viewer, cx| viewer.open_combine_page(window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    send(&["c.png", "d.png"], cx);
+    let lists: Vec<_> = cx.read(|cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        tabs.into_iter()
+            .map(|(_, _, _, viewer)| viewer.read(cx).combine_names_for_test())
+            .collect()
+    });
+    assert_eq!(lists, [["a.png", "b.png"], ["c.png", "d.png"]]);
+}
+
 type SplitPane = (String, String, Entity<crate::viewport::Viewer>);
 
 /// Helper: opens a window with two multi-page PDFs split side-by-side
@@ -10455,6 +10664,32 @@ fn crash_after_combine_before_first_checkpoint_restores_the_pdf_for_save_as() {
     assert!(!name.exists(), "recovery must not publish the document");
 }
 
+#[test]
+fn a_scan_cleanup_result_the_old_app_never_opened_is_restored_for_save_as() {
+    use crate::scan::completed::{self, testing};
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let bytes = crate::whiteboard::build_blank_pdf(2);
+    let uuid = "0b7c2d1e-1111-4222-8333-444455556666";
+    let entry = testing::finished(root.path(), uuid, "Book-clean.pdf", &bytes);
+    std::fs::write(testing::journal(root.path()), json!([entry]).to_string()).unwrap();
+    completed::bring_in(root.path(), &store);
+
+    let restored = claim(&checkpoints).unwrap();
+    assert_eq!(restored.claim.documents(), 1);
+    let tab = &restored.claim.windows[0].workspace.tabs[0];
+    assert!(tab.source_ref.is_none());
+    assert_eq!(tab.file_name.as_deref(), Some("Book-clean.pdf"));
+    let (_, recovered) = restored.recovered.into_iter().next().unwrap();
+    let recovered = recovered.expect("the result must reopen");
+    assert!(recovered.edits.needs_save_as());
+    assert_eq!(
+        std::fs::read(&recovered.edits.working().unwrap().path).unwrap(),
+        bytes
+    );
+}
+
 /// The name the app gives a file: Windows temp folders are spelled `RUNNER~1`.
 fn full_name(path: &Path) -> PathBuf {
     crate::store::fsio::resolve_destination(path).unwrap()
@@ -10846,4 +11081,235 @@ fn moved_file_draft_settlement_releases_the_old_disk_name(cx: &mut gpui::TestApp
         assert_eq!(std::fs::read(doc.view_path()).unwrap(), original);
     });
     assert_eq!(std::fs::read(path).unwrap(), replacement);
+}
+
+/// Moves the shown tab through the Move Tab to New Window command.
+fn move_shown_tab(handle: WorkspaceHandle, cx: &mut gpui::TestAppContext) {
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::MoveTabToNewWindow), cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// Two tabs with a password question each for the `locked.pdf` of `root`.
+fn two_password_questions(
+    root: &std::path::Path,
+    handle: WorkspaceHandle,
+    view: &mut gpui::VisualTestContext,
+) -> Vec<gpui::Entity<crate::viewport::Viewer>> {
+    view.dispatch_action(crate::shell::commands::NewTab);
+    view.run_until_parked();
+    let viewers: Vec<_> = gpui::TestAppContext::read(view, |cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        tabs.into_iter().map(|tab| tab.3.clone()).collect()
+    });
+    assert_eq!(viewers.len(), 2);
+    view.update(|window, cx| {
+        for viewer in &viewers {
+            viewer.update(cx, |viewer, cx| {
+                viewer.show_password_for_test(root.join("locked.pdf"), true, window, cx)
+            });
+        }
+    });
+    viewers
+}
+
+/// The answer in `viewer`: the engine decrypted the file that is at `path` now.
+fn answer_password(
+    viewer: &gpui::Entity<crate::viewport::Viewer>,
+    path: &std::path::Path,
+    view: &mut gpui::VisualTestContext,
+) -> gpui::Entity<document::SharedDocument> {
+    view.update(|window, cx| {
+        viewer.update(cx, |viewer, cx| {
+            let edits = PilotEdit::new(path.to_owned(), None);
+            viewer.unlock_for_test(path.to_owned(), edits, window, cx);
+            viewer.owner().unwrap().clone()
+        })
+    })
+}
+
+/// Two tabs ask for the password of one PDF, and the reader answers both. The second answer
+/// joins the document of the first: two working copies of one file would take different edits.
+#[gpui::test]
+fn two_password_answers_for_one_file_share_its_document(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("one-file-two-passwords", &[], cx);
+    let path = root.join("locked.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let viewers = two_password_questions(&root, handle, &mut view);
+    let first = answer_password(&viewers[0], &path, &mut view);
+    let second = answer_password(&viewers[1], &path, &mut view);
+    assert_eq!(first, second, "one file has one working document");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Another program replaces the PDF between the two answers: the second shows the new file, not
+/// the version the first opened, even where only the file itself differs: not its size, not its time.
+#[gpui::test]
+fn a_password_answer_after_a_replacement_opens_the_new_file(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("replaced-between-passwords", &[], cx);
+    let path = root.join("locked.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let viewers = two_password_questions(&root, handle, &mut view);
+    let first = answer_password(&viewers[0], &path, &mut view);
+    let replacement = root.join("replacement.pdf");
+    std::fs::write(&replacement, b"%PDF-1.5\n").unwrap();
+    let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let file = std::fs::File::options().write(true).open(&replacement);
+    file.unwrap().set_modified(time).unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    view.update(|_, cx| assert_eq!(document::find_prepared(&path, cx), None));
+    let second = answer_password(&viewers[1], &path, &mut view);
+    assert_ne!(first, second, "the new file has a document of its own");
+    view.update(|_, cx| assert_eq!(document::find_prepared(&path, cx), Some(second)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A Combine page moves with the files the reader chose.
+#[gpui::test]
+fn a_moved_combine_tab_keeps_its_files(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("move-combine", &["one.pdf", "two.pdf"], cx);
+    view.dispatch_action(crate::shell::commands::CombineFiles);
+    view.run_until_parked();
+    handle
+        .update(cx, |w, _, cx| {
+            let viewer = w.active_viewer().unwrap().clone();
+            viewer.update(cx, |viewer, cx| {
+                viewer.queue_combine_for_test(vec![root.join("one.pdf"), root.join("two.pdf")], cx)
+            });
+        })
+        .unwrap();
+    move_shown_tab(handle, cx);
+    cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 2);
+        let moved = windows.into_iter().find(|w| *w != handle).unwrap();
+        let viewer = moved.read(cx).unwrap().active_viewer().unwrap().read(cx);
+        assert_eq!(viewer.combine_names_for_test(), ["one.pdf", "two.pdf"]);
+        assert_eq!(handle.read(cx).unwrap().agent_tabs().1.len(), 2);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn moved_settings_and_task_manager_tabs_stay_what_they_are(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("move-tool-pages", &["one.pdf"], cx);
+    view.dispatch_action(crate::shell::commands::Preferences);
+    view.run_until_parked();
+    move_shown_tab(handle, cx);
+    view.dispatch_action(crate::shell::commands::TaskManager);
+    view.run_until_parked();
+    move_shown_tab(handle, cx);
+    cx.read(|cx| {
+        let moved: Vec<_> = workspaces(cx)
+            .into_iter()
+            .filter(|w| *w != handle)
+            .collect();
+        assert_eq!(moved.len(), 2);
+        let shows = |page: fn(&crate::viewport::Viewer) -> bool| {
+            moved
+                .iter()
+                .filter(|w| page(w.read(cx).unwrap().active_viewer().unwrap().read(cx)))
+                .count()
+        };
+        assert_eq!(shows(|viewer| viewer.is_settings_page()), 1, "Settings");
+        assert_eq!(
+            shows(|viewer| viewer.is_task_manager_page()),
+            1,
+            "Task Manager"
+        );
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The running job reports to the view that started it, so a move would end it unasked.
+#[gpui::test]
+fn a_tab_with_a_running_combine_is_not_moved(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("move-combining", &["one.pdf"], cx);
+    view.dispatch_action(crate::shell::commands::CombineFiles);
+    view.run_until_parked();
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().unwrap().clone());
+    let stop = crate::jobs::Stop::default();
+    viewer.update(cx, |viewer, _| viewer.run_combine_for_test(stop.clone()));
+    move_shown_tab(handle, cx);
+    assert!(!stop.stopped(), "the move stopped the combine");
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// macOS keeps running without windows: a file from Finder that does not open must say so.
+#[gpui::test]
+fn a_failed_open_without_windows_shows_one_with_the_error(cx: &mut gpui::TestAppContext) {
+    let (root, handle, _) = window_of("failed-open-no-window", &[], cx);
+    handle
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| workspaces(cx).is_empty()));
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        crate::application::present_for_test(cx);
+        crate::application::submit(vec![root.join("missing.pdf")], cx);
+    });
+    // The probe runs on its own thread.
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if cx.read(crate::application::pending) == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(cx.read(crate::application::pending), 0);
+    cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 1);
+        let toasts = windows[0].read(cx).unwrap().toasts();
+        assert_eq!(toasts.read(cx).dismissible_count(), 1);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Merge Windows moves the tabs one by one. Closing one that still waits leaves the others moving.
+#[gpui::test]
+fn closing_a_waiting_tab_does_not_end_a_merge(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("merge-close-waiting");
+    let (handle, tabs) = three_tabs(&root, cx);
+    cx.update(|cx| {
+        let options = cx.global::<Session>().options.clone();
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let target = cx.read(|cx| workspaces(cx).into_iter().find(|w| *w != handle).unwrap());
+    let into = target.window_id().as_u64();
+    // In one turn the first tab starts to move and the second, still waiting, closes.
+    cx.update(|cx| {
+        cx.update_window(handle.window(), |_, window, cx| {
+            window.dispatch_action(
+                Box::new(crate::workspace::actions::MergeWindowInto { window: into }),
+                cx,
+            )
+        })
+        .unwrap();
+        cx.defer(move |cx| {
+            handle
+                .update(cx, |w, window, cx| w.close_tab(&tabs[1], window, cx))
+                .unwrap();
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(workspaces(cx), [target], "the merged window is gone");
+        let names: Vec<_> = target
+            .read(cx)
+            .unwrap()
+            .agent_tabs()
+            .1
+            .into_iter()
+            .map(|tab| tab.3.read(cx).title(cx))
+            .collect();
+        assert_eq!(names, ["One.pdf", "Three.pdf"]);
+    });
+    std::fs::remove_dir_all(root).unwrap();
 }

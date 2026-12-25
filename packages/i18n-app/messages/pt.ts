@@ -1097,6 +1097,24 @@ export default {
         annotations: 'Anotações',
         select: 'Selecionar',
         searchAnnotations: 'Pesquisar anotações, texto, autor, página...',
+        copyOrSave: 'Copiar ou guardar anotações',
+        copyAll: 'Copiar tudo',
+        copyShown: plural({
+            one: 'Copiar {count} mostrada',
+            other: 'Copiar {count} mostradas',
+        }),
+        saveAsText: 'Guardar como texto…',
+        saveAsWord: 'Guardar como Word…',
+        copied: plural({
+            one: '{count} anotação copiada',
+            other: '{count} anotações copiadas',
+        }),
+        saved: 'Anotações guardadas',
+        onPage: 'p. {page}',
+        onPrintedPage: 'p. {printed} (página {page} do PDF)',
+        noMarkedText: '[sem texto sob esta marca]',
+        unreadMarkedText: '[não foi possível ler o texto desta página]',
+        unreadMarks: 'Marcas cujo texto não pôde ser lido: {count}.',
         openNote: 'Abrir Nota',
         delete: 'Eliminar',
         inventoryIncompleteTitle: 'Lista de anotações incompleta',
@@ -1865,6 +1883,10 @@ export default {
             one: '{count} ficheiro não suportado foi ignorado.',
             other: '{count} ficheiros não suportados foram ignorados.',
         }),
+        notAdded: plural({
+            one: 'Não foi possível adicionar {count} ficheiro. Abra a aplicação e tente novamente.',
+            other: 'Não foi possível adicionar {count} ficheiros. Abra a aplicação e tente novamente.',
+        }),
         discardPending: 'Descartar resultado pendente',
         leaveWhileRunning: 'Cancele a combinação ou aguarde que termine.',
         matchImagePageWidths: 'Igualar a largura das páginas de imagem',
@@ -2010,6 +2032,9 @@ export default {
         deleteSquiggly: 'Eliminar sublinhado ondulado',
         openPopUpNote: 'Abrir Nota Pop-up',
         copyTextToClipboard: 'Copiar Texto para a Área de Transferência',
+        copyWithPageNumber: 'Copiar com número de página',
+        citedPage: '(p. {page})',
+        citedPages: '(pp. {first}-{last})',
         copySelectionToClipboard: 'Copiar Seleção para a Área de Transferência',
         markupSelection: 'Anotar Seleção',
         highlight: 'Realce',
@@ -2038,7 +2063,11 @@ export default {
         pageRange: 'Intervalo de Páginas',
         style: 'Estilo',
         prefix: 'Prefixo',
+        printedAs: 'Número impresso na página visível',
         startAt: 'Começar Em',
+        startsTooEarly: 'A página {page} só pode ter o número {number} se o intervalo começar na página {first} ou depois.',
+        startsTooHigh:
+            'A página {page} não pode ter o número {number}: a numeração começaria em {start}, mas este estilo começa no máximo em {max}.',
         startAdjusted: 'O valor inicial foi ajustado para {value} para este estilo de numeração.',
         clear: 'Limpar',
         applyNumbering: 'Aplicar numeração',
@@ -2511,6 +2540,8 @@ export default {
             chooseName: 'Escolha um novo nome de ficheiro para guardar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para guardar.',
             reopenFailed: 'O ficheiro foi guardado, mas não foi possível reabri-lo. As suas alterações continuam disponíveis no editor.',
+            savedWithoutRecovered:
+                'Guardado, exceto as alterações recuperadas nos marcadores, nas etiquetas de página ou na página inicial. Não foi possível ler este PDF por completo. Essas alterações são conservadas e haverá nova tentativa no próximo arranque.',
             savedLostRights:
                 'Guardado. Não foi possível manter os direitos de acesso deste ficheiro. Tem agora os direitos de acesso da respetiva pasta.',
             savedOtherKept: 'Guardado. Entretanto, outro programa alterou o ficheiro; a respetiva versão foi conservada como {fileName}.',
@@ -2689,6 +2720,11 @@ export default {
             sessionRestoreDescription: 'Não foi possível reabrir os separadores da última sessão. Os dados de recuperação foram mantidos.',
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros foram mantidos em {path}.',
             windowLeftOut: 'Não foi possível reabrir os separadores de uma janela anterior. Os respetivos dados foram mantidos em {path}.',
+            folderLeftOut: 'Não foi possível ler alguns dados de recuperação de sessões anteriores. Foram mantidos em {path}.',
+            protectionLeftOut:
+                'O registo que protege um ficheiro assinado estava danificado. Ao guardar esse documento, o EVB Viewer pedirá um novo ficheiro. O registo foi mantido em {path}.',
+            secretsNotCarried:
+                'Não é possível ler os segredos do assistente guardados pela versão anterior. Introduza-os novamente nas definições para: {accounts}.',
             graphicsDriverFailed:
                 'O controlador gráfico falhou e a aplicação desenha agora sem ele. Os seus documentos não são afetados, mas o deslocamento pode ser mais lento. Atualizar o controlador gráfico costuma ajudar.',
             documentNotReopenedTitle: 'Documento não reaberto',
@@ -2719,6 +2755,13 @@ export default {
             description: 'A aplicação encontrou um erro inesperado e pode não funcionar corretamente até ser recarregada.',
             startupTitle: 'Falha ao iniciar a aplicação',
             startupDescription: 'A aplicação não conseguiu concluir a inicialização. Recarregue-a e tente novamente.',
+            startupOtherComputer:
+                'Este perfil está marcado como aberto noutro computador, «{name}». Se o EVB Viewer ainda estiver aberto nesse computador, feche-o primeiro. Utilizar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho guardado.',
+            startupSameNameComputer:
+                'Este perfil está marcado como aberto, possivelmente noutro computador com o mesmo nome deste. Se o EVB Viewer ainda estiver aberto nesse computador, feche-o primeiro. Utilizar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho guardado.',
+            startupOpenAnyway: 'Abrir mesmo assim',
+            cannotDraw:
+                'A aplicação não conseguiu desenhar a sua janela, com ou sem o controlador gráfico. Reinicie o computador. Se não resultar, instale o controlador gráfico mais recente e as atualizações do Windows e volte a abrir a aplicação.',
             reload: 'Recarregar aplicação',
             copy: 'Copiar detalhes',
             copied: 'Copiado',

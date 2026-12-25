@@ -4,6 +4,7 @@ use super::{
     Opened, PilotEdit, Source, Status, Viewer, Zoom,
     bookmarks::BookmarkIdentity,
     context_menu::{BookmarkChoice, CanvasChoice},
+    export::annotations::TakeOut,
     pages::Targets,
     step_zoom,
 };
@@ -29,6 +30,8 @@ use gpui::{
 use serde_json::json;
 use std::path::PathBuf;
 
+#[cfg(test)]
+mod a11y_tests;
 mod combine;
 mod crop;
 mod equalize;
@@ -92,6 +95,8 @@ pub(super) enum Choice {
     Bookmark(BookmarkIdentity, BookmarkChoice),
     SelectAllPages,
     InvertPageSelection,
+    /// Copy or save the annotations the list shows.
+    TakeOut(TakeOut),
 }
 
 /// A GPUI action a menu row dispatches from the view.
@@ -190,6 +195,15 @@ struct ZoomPopover {
     _focus: Subscription,
     _blur: Subscription,
     _shown: ui::menu::Shown,
+}
+
+/// How a copied selection reads: its lines as they stand, joined into paragraphs, or joined and
+/// followed by the pages it comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CopyForm {
+    Lines,
+    Paragraphs,
+    WithPage,
 }
 
 /// Where keyboard focus goes when an inline toolbar editor or popover closes.
@@ -443,8 +457,18 @@ impl Choice {
             Self::Bookmark(_, choice) => choice.name(),
             Self::SelectAllPages => "select-all-pages",
             Self::InvertPageSelection => "invert-page-selection",
+            Self::TakeOut(form) => form.name(),
         }
     }
+}
+
+/// The page of a tab without a document, for a move to another window.
+pub struct ToolPage(Tool);
+
+enum Tool {
+    Combine(Box<combine::CombinePage>),
+    Settings,
+    TaskManager,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -556,9 +580,42 @@ impl Viewer {
             && self.shared().is_none()
             && !self.controls.picker
             && self.controls.dialog.is_none()
-            && self.controls.settings_page.is_none()
-            && self.controls.combine_page.is_none()
-            && self.controls.task_manager_page.is_none()
+            && !self.is_tool_page()
+    }
+
+    /// Whether the tab shows Settings, Combine or the Task Manager.
+    pub(crate) fn is_tool_page(&self) -> bool {
+        self.is_settings_page() || self.is_combine_page() || self.is_task_manager_page()
+    }
+
+    /// The page a moved tab opens again in its new window.
+    pub(super) fn tool_page(&self) -> Option<ToolPage> {
+        let page = if let Some(page) = &self.controls.combine_page {
+            Tool::Combine(Box::new(page.moved()))
+        } else if self.is_settings_page() {
+            Tool::Settings
+        } else if self.is_task_manager_page() {
+            Tool::TaskManager
+        } else {
+            return None;
+        };
+        Some(ToolPage(page))
+    }
+
+    pub(super) fn open_tool_page(
+        &mut self,
+        page: ToolPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match page.0 {
+            Tool::Combine(page) => {
+                self.controls.combine_page = Some(*page);
+                self.open_combine_page(window, cx);
+            }
+            Tool::Settings => self.open_settings_page(window, cx),
+            Tool::TaskManager => self.open_task_manager_page(window, cx),
+        }
     }
 
     pub(crate) fn can_reuse_for_open(&self) -> bool {
@@ -585,10 +642,44 @@ impl Viewer {
         self.opened(self.next_document, Ok(opened), cx);
     }
 
-    pub(super) fn copy_selection(&mut self, collapse_paragraphs: bool, cx: &mut Context<Self>) {
+    /// The pages the selection comes from as they are printed, in brackets for a quotation.
+    fn cited_pages(&self, cx: &App) -> Option<String> {
+        let document = self.document.as_ref()?;
+        let (first, last) = document.text.copied_pages()?;
+        let printed = |page: usize| {
+            let label = document.labels.label(page);
+            label.unwrap_or_else(|| page.to_string())
+        };
+        let strings = &cx.global::<Settings>().active.strings;
+        Some(if first == last {
+            strings
+                .text("contextMenu.citedPage")
+                .replace("{page}", &printed(first))
+        } else {
+            strings
+                .text("contextMenu.citedPages")
+                .replace("{first}", &printed(first))
+                .replace("{last}", &printed(last))
+        })
+    }
+
+    pub(super) fn copy_selection(&mut self, form: CopyForm, cx: &mut Context<Self>) {
         use crate::selection::{
             copy::{collapse_paragraphs as collapse, copy_pdf_file},
             layer::CopyPlan,
+        };
+        let collapse_paragraphs = form != CopyForm::Lines;
+        let cited = (form == CopyForm::WithPage)
+            .then(|| self.cited_pages(cx))
+            .flatten();
+        let cite = move |mut text: String| {
+            if let Some(pages) = &cited
+                && !text.is_empty()
+            {
+                text.push(' ');
+                text.push_str(pages);
+            }
+            text
         };
         let Some(document) = &self.document else {
             return;
@@ -604,7 +695,7 @@ impl Viewer {
                     text
                 };
                 if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    cx.write_to_clipboard(ClipboardItem::new_string(cite(text)));
                 }
             }
             CopyPlan::Partial { text, failed_pages } => {
@@ -614,7 +705,7 @@ impl Viewer {
                     text
                 };
                 if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    cx.write_to_clipboard(ClipboardItem::new_string(cite(text)));
                     self.controls.copy_notice =
                         Some((NoticeText::Count("errors.copy.partial", failed_pages), None));
                 } else {
@@ -660,7 +751,13 @@ impl Viewer {
                             Ok(outcome) => {
                                 let total_pages = outcome.total_pages();
                                 if !outcome.text.is_empty() {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(outcome.text));
+                                    // Text cut short does not reach the last page.
+                                    let text = if outcome.truncated {
+                                        outcome.text
+                                    } else {
+                                        cite(outcome.text)
+                                    };
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text));
                                 }
                                 if outcome.truncated {
                                     viewer.controls.copy_notice =
@@ -943,7 +1040,8 @@ impl Viewer {
             document: self.shared().and_then(|shared| {
                 let shared = shared.read(cx);
                 let edits = shared.edits.as_ref()?;
-                (!survives && edits.dirty()).then_some((shared.key, edits.generation()))
+                (!survives && edits.dirty() && !shared.leaves_waiting())
+                    .then_some((shared.key, edits.generation()))
             }),
             note: self
                 .unsaved_note_draft(cx)
@@ -1230,9 +1328,9 @@ impl Viewer {
         self.controls.menu_open(cx)
     }
 
-    fn select_first_menu_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_first_menu_row(&mut self, cx: &mut Context<Self>) {
         if let Some((menu, _)) = &self.controls.menu {
-            menu.update(cx, |menu, cx| menu.select_first(window, cx));
+            menu.update(cx, |menu, cx| menu.select_first(cx));
         }
     }
 
@@ -1249,7 +1347,7 @@ impl Viewer {
             self.close_menu(window, cx);
         } else {
             self.app_menu_from(button, window, cx);
-            self.select_first_menu_row(window, cx);
+            self.select_first_menu_row(cx);
         }
     }
 
@@ -1293,7 +1391,7 @@ impl Viewer {
             window,
             cx,
         );
-        self.select_first_menu_row(window, cx);
+        self.select_first_menu_row(cx);
         true
     }
 
@@ -1319,7 +1417,7 @@ impl Viewer {
             }
             _ => None,
         });
-        // Open the real anchored menu so PopupMenu takes focus, just like clicking the left button.
+        // Open the real anchored menu so the menu takes focus, just like clicking the left button.
         self.app_menu_from(gpui::Bounds::default(), window, cx);
         let (choice, shortcut) = found?;
         self.chosen(choice, window, cx);
@@ -1468,6 +1566,12 @@ impl Viewer {
                 }
                 self.rested = false;
                 cx.notify();
+            }
+            Choice::TakeOut(form) => {
+                if let Some(previous) = previous {
+                    window.focus(&previous, cx);
+                }
+                self.take_out_annotations(form, cx);
             }
             Choice::Row(index) => cx.emit(super::TabEvent::Chosen(index)),
             Choice::Canvas(choice) => {
@@ -2512,7 +2616,10 @@ impl Viewer {
                 self.show_sidebar_panel(super::tab::Panel::Annotations, window, cx);
             }
             Copy => {
-                self.copy_selection(false, cx);
+                self.copy_selection(CopyForm::Lines, cx);
+            }
+            CopyAsParagraphs => {
+                self.copy_selection(CopyForm::Paragraphs, cx);
             }
             CopyPath => {
                 // GPUI's write has no result. Confirm the clipboard contains the requested path.
@@ -3137,12 +3244,49 @@ fn portioned_copy_reports_failure_even_if_tiles_change(cx: &mut gpui::TestAppCon
     view.update_in(cx, |viewer, _, cx| {
         let doc = viewer.document.as_mut().unwrap();
         assert!(doc.text.select_all_document(doc.pages.len()));
-        viewer.copy_selection(false, cx);
+        viewer.copy_selection(CopyForm::Lines, cx);
         assert!(viewer.controls.copy_task.is_some());
         viewer.generation += 1;
     });
     cx.run_until_parked();
     cx.read(|cx| assert!(view.read(cx).controls.copy_notice.is_some()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn a_quotation_is_copied_with_the_printed_page_it_comes_from(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = super::tab::tests::editable_tab("copy-with-page", cx);
+    let copied = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    };
+    let choose = |choice: CanvasChoice, cx: &mut gpui::VisualTestContext| {
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.run_canvas_choice(choice, window, cx);
+        });
+    };
+    view.update_in(cx, |viewer, _, cx| {
+        viewer.mount_selectable_text_for_test(cx);
+    });
+    choose(CanvasChoice::CopySelectionWithPage, cx);
+    assert_eq!(copied(cx).as_deref(), Some("A😀 (p. 1)"));
+
+    view.update_in(cx, |viewer, _, _| {
+        let total = viewer.pages().len();
+        viewer.document.as_mut().unwrap().labels = crate::page_labels::PageLabels::from_ranges(
+            &[crate::history::metadata::LabelRange {
+                start_page: 1,
+                style: Some("r".into()),
+                prefix: String::new(),
+                start_number: 14,
+            }],
+            total,
+        );
+    });
+    choose(CanvasChoice::CopySelectionWithPage, cx);
+    assert_eq!(copied(cx).as_deref(), Some("A😀 (p. xiv)"));
+    choose(CanvasChoice::CopySelectionParagraphs, cx);
+    assert_eq!(copied(cx).as_deref(), Some("A😀"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -3301,8 +3445,12 @@ fn annotation_parity_tooltip_description_and_one_active_button_after_a_click(
             assert!(state["selected"].is_null());
         }
         let annotate = control("mobile.annotate");
-        assert_eq!(annotate["toggled"], "False");
-        assert!(annotate["selected"].is_null());
+        // It opens a menu; it is no toggle. A command that only runs has no state either.
+        assert_eq!(annotate["expanded"], false);
+        for plain in [annotate, control("pageDropdown.nextPage")] {
+            assert!(plain["toggled"].is_null(), "{plain}");
+            assert!(plain["selected"].is_null(), "{plain}");
+        }
     });
     let _ = std::fs::remove_dir_all(dir);
 }

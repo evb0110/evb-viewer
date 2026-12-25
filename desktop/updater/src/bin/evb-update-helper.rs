@@ -109,9 +109,7 @@ fn run(mode: Mode) -> ExitCode {
         HELPER_EXECUTABLE, HandoffManifest, HelperConfig, LaunchServices, MacVerifier, Recheck,
         Rechecked, Recovery, Timeouts, recover, run_handoff,
     };
-    use evb_updater::{
-        CheckRequest, Distribution, PublisherVerifier, Refusal, ReleaseTag, Updater,
-    };
+    use evb_updater::{CheckRequest, PublisherVerifier, Refusal, ReleaseTag, Updater};
 
     struct Selector(Result<(Updater, ReleaseTag), Refusal>);
 
@@ -185,14 +183,12 @@ fn run(mode: Mode) -> ExitCode {
         return ExitCode::from(run_handoff(staging, &exe, &config, &mut stdin, &mut stdout));
     }
 
-    let selector = Selector(
-        Updater::for_this_build(Distribution::Direct).and_then(|updater| {
-            let running = ReleaseTag::this_build().ok_or(Refusal::UnsupportedTrustPath(
-                "no running version was compiled into the helper",
-            ))?;
-            Ok((updater, running))
-        }),
-    );
+    let selector = Selector(Updater::for_this_build().and_then(|updater| {
+        let running = ReleaseTag::this_build().ok_or(Refusal::UnsupportedTrustPath(
+            "no running version was compiled into the helper",
+        ))?;
+        Ok((updater, running))
+    }));
     // Without an updater nothing is trusted and the session refuses before the app quits.
     let policy = selector
         .0
