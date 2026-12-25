@@ -2717,6 +2717,8 @@ export default {
             description: 'De app kreeg een onverwachte fout en werkt mogelijk pas weer goed nadat deze opnieuw is geladen.',
             startupTitle: 'Starten van de app mislukt',
             startupDescription: 'De app kon niet volledig opstarten. Laad opnieuw en probeer het nog eens.',
+            cannotDraw:
+                'De app kon het venster niet tekenen, met of zonder het grafische stuurprogramma. Start de computer opnieuw op. Helpt dat niet, installeer dan het nieuwste grafische stuurprogramma en de Windows-updates en start de app opnieuw.',
             reload: 'App opnieuw laden',
             copy: 'Details kopiëren',
             copied: 'Gekopieerd',

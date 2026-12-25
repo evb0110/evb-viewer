@@ -2663,6 +2663,8 @@ export default {
             description: 'The app hit an unexpected error and may not work correctly until it reloads.',
             startupTitle: 'App startup failed',
             startupDescription: 'The app could not finish starting. Reload to try again.',
+            cannotDraw:
+                'The app could not draw its window, with or without the graphics driver. Restart the computer. If that does not help, install the latest graphics driver and Windows updates, then start the app again.',
             reload: 'Reload App',
             copy: 'Copy details',
             copied: 'Copied',
