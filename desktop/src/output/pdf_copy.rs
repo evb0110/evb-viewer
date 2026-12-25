@@ -1,6 +1,6 @@
 //! A new PDF beside the document (Extract, Optimize), published through the shared output destination.
 use super::{
-    publication::{Destination, Failure},
+    publication::{Destination, Failure, Refused},
     snapshot::check,
 };
 use crate::{engine::Error, jobs::Stop, shell::catalog::Strings};
@@ -31,14 +31,12 @@ impl PdfCopy {
         if !chosen {
             path.as_mut_os_string().push(".pdf");
         }
-        let destination = Destination::select(&path, inputs, store)
-            .map_err(|error| Error::new("destination", Failure::from(error).notice(strings)))?;
+        let refused =
+            |error: io::Error| Error::new("destination", Failure::from(error).notice(strings));
+        let destination = Destination::select(&path, inputs, store).map_err(refused)?;
         // Appending a suffix cannot grant permission to overwrite the resulting name.
         if !chosen && destination.existed() {
-            return Err(Error::new(
-                "destination",
-                strings.text("errors.export.writeFailed"),
-            ));
+            return Err(refused(Refused::NameTaken.into()));
         }
         Ok(Self {
             destination,
@@ -247,9 +245,25 @@ mod tests {
                 .err()
                 .expect("source or alias must be refused");
             assert_eq!(error.code, "destination");
+            assert_eq!(error.message, strings.text("errors.export.targetIsSource"));
         }
         assert_eq!(fs::read(&source).unwrap(), b"source-bytes");
         assert_no_stage_files(dir.path());
+    }
+
+    /// The reader typed "taken" and never saw that "taken.pdf" is there.
+    #[test]
+    fn a_name_completed_to_that_of_a_file_asks_for_another_name() {
+        let strings = Strings::default();
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let taken = dir.path().join("taken.pdf");
+        fs::write(&taken, b"taken-bytes").unwrap();
+        let error = PdfCopy::select(dir.path().join("taken"), &[], &store, &strings)
+            .err()
+            .expect("the file was never chosen");
+        assert_eq!(error.message, strings.text("errors.export.nameTaken"));
+        assert_eq!(fs::read(&taken).unwrap(), b"taken-bytes");
     }
 
     #[cfg(unix)]

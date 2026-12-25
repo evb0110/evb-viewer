@@ -429,7 +429,7 @@ fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
             let reason = format!("update health store failed: {msg}");
             crate::app_log::error(&format!("update startup install failed: {reason}"));
             return Some(UpdateToastKind::Error {
-                key: "updates.installPreparationFailed",
+                key: "updates.couldNotStart",
                 version: None,
                 reason,
                 step: UpdateStep::Install,
@@ -441,7 +441,7 @@ fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
             let reason = format!("update handoff unavailable: {msg}");
             crate::app_log::error(&format!("update startup install failed: {reason}"));
             return Some(UpdateToastKind::Error {
-                key: "updates.installPreparationFailed",
+                key: "updates.couldNotStart",
                 version: None,
                 reason,
                 step: UpdateStep::Install,
@@ -465,7 +465,7 @@ fn blocked_install(problem: Problem) -> (&'static str, Command) {
         Problem::NoPasswordDialog => ("updates.noPasswordDialog", Command::DownloadPage),
         Problem::Busy => ("updates.packagesBusy", Command::Install),
         Problem::Dependencies => ("updates.dependenciesMissing", Command::DownloadPage),
-        Problem::NoSpace => ("updates.downloadStorageFailed", Command::Install),
+        Problem::NoSpace => ("updates.installNoSpace", Command::Install),
         Problem::Network => ("updates.networkUnavailable", Command::Install),
         Problem::Other => ("updates.installFailed", Command::DownloadPage),
     }
@@ -2860,6 +2860,8 @@ mod tests {
                 "updates.appliedDescription",
                 "updates.checkingAction",
                 "updates.installPreparationFailed",
+                "updates.couldNotStart",
+                "updates.installNoSpace",
                 "updates.installFailed",
                 "updates.downloadingDescription",
                 "updates.retryStatus",

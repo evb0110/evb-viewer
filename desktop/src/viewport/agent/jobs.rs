@@ -368,7 +368,7 @@ impl Viewer {
                 (Value::from("no-pages-to-process"), Value::Null)
             }
             Status::Finished(Outcome::Cancelled) => (Value::from("cancelled"), Value::Null),
-            Status::Finished(Outcome::Changed) => (
+            Status::Finished(Outcome::Changed | Outcome::FileChanged) => (
                 Value::from("document-changed"),
                 strings.text("errors.ocr.incomplete").into(),
             ),

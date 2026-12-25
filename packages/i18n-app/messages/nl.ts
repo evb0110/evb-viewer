@@ -437,6 +437,8 @@ export default {
             panic: 'De native engine voor het opschonen van scans is onverwacht mislukt.',
             nativeFailure: 'De native engine voor het opschonen van scans kon de bewerking niet voltooien.',
             toolsUnavailable: 'De benodigde hulpprogramma’s voor het opschonen van scans zijn niet beschikbaar op dit systeem.',
+            temporaryFolderUnavailable:
+                'De map voor tijdelijke bestanden kan niet worden gebruikt. Controleer de vrije schijfruimte en uw toegang tot die map en probeer het opnieuw.',
             sourceMissing: 'De bron-PDF is niet meer beschikbaar. Mogelijk is deze verplaatst of verwijderd.',
             canceled: 'Het opschonen van de scan is geannuleerd.',
             detectionResultsUnavailable: 'De resultaten van de paginadetectie zijn niet meer beschikbaar. Voer de detectie opnieuw uit.',
@@ -2414,6 +2416,8 @@ export default {
             'De update kon niet worden gedownload, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
         downloadStorageFailed:
             'De update kon niet worden opgeslagen, maar uw huidige versie blijft werken: maak schijfruimte vrij en probeer het opnieuw.',
+        installNoSpace:
+            'Er was te weinig schijfruimte om de update te installeren, maar uw huidige versie blijft werken: maak ruimte vrij en probeer het opnieuw.',
         installFailed: 'De update kon niet worden geïnstalleerd. Download de versie handmatig.',
         installNotConfirmed:
             'Na het aanvragen van de update is een andere versie gestart. De installatie is niet bevestigd. Probeer opnieuw bij te werken of download de versie handmatig.',
@@ -2429,6 +2433,8 @@ export default {
         dependenciesMissing:
             'Het systeem kon de pakketten voor deze update niet leveren, maar uw huidige versie blijft werken: werk uw systeem bij en probeer het opnieuw, of download de versie en installeer deze zelf.',
         installPreparationFailed: 'De update kon niet worden voorbereid voor installatie. Probeer het later opnieuw.',
+        couldNotStart:
+            'Updates konden deze keer niet worden gestart, maar uw huidige versie blijft werken: start EVB Viewer opnieuw of download de nieuwe versie en installeer deze zelf.',
         storeUpdates: 'Updates voor deze versie worden geleverd via Microsoft Store.',
         signedBuildRequired: 'Updates vereisen een ondertekende, verpakte applicatieversie.',
         unsupportedTitle: 'Updates niet beschikbaar',
@@ -2549,6 +2555,8 @@ export default {
                 'Een ander programma heeft deze PDF gewijzigd nadat EVB Viewer hem begon op te slaan, tijdens het opslaan of later, daarom is de versie van vlak voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze PDF juist, verwijder dan {path}. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
             failedSaveKeptOriginal:
                 'Het opslaan van deze PDF is mislukt nadat het bestand al was vervangen, daarom is de versie van voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze PDF juist, verwijder dan {path}. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
+            uncheckedKeptOriginal:
+                'EVB Viewer kon de versie van deze PDF die bij het opslaan is vervangen niet controleren, daarom is die versie ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze PDF juist, verwijder dan {path}. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
             browserStorageTitle: 'Browseropslag is niet beschikbaar',
             browserStorageDescription: '‘{name}’ is in het geheugen geopend, maar verschijnt niet opnieuw na herladen.',
             xfaFormUnsupportedTitle: 'XFA-formulier niet ondersteund',
@@ -2577,6 +2585,8 @@ export default {
             savedLostRights:
                 'Opgeslagen. De toegangsrechten van dit bestand konden niet worden behouden. Het heeft nu de toegangsrechten van de map.',
             savedOtherKept: 'Opgeslagen. Een ander programma heeft het bestand intussen gewijzigd. Die versie is bewaard als {fileName}.',
+            savedUncheckedKept:
+                'Opgeslagen. De vorige versie kon niet worden gecontroleerd en is bewaard als {fileName}. Vergelijk beide voordat u er een verwijdert.',
             savedUnacknowledged:
                 'Opgeslagen. Het opslaan kon niet worden geregistreerd. Bij de volgende start wordt dit opnieuw gecontroleerd.',
             savedUnadopted:
@@ -2625,7 +2635,10 @@ export default {
             writeFailed: 'De bestanden konden niet worden geschreven. Controleer de map en de vrije schijfruimte en exporteer opnieuw.',
             originalKept: '{file} is tijdens de export gewijzigd en daarom bewaard. De eerdere versie staat ernaast als {kept}.',
             restoredOnNextStart:
-                'Sommige bestanden die de export verving, konden nog niet worden teruggezet. EVB Viewer zet ze terug bij de volgende start.',
+                'EVB Viewer kon de bestanden van een onvoltooide export niet volledig controleren. Zorg dat hun map bereikbaar is en start EVB Viewer opnieuw. Bewaar tot die tijd de kopieën die naast uw bestanden staan.',
+            nameTaken:
+                'Er bestaat al een bestand met deze naam en dat is niet vervangen. Kies een andere naam of selecteer dat bestand om het te vervangen.',
+            targetIsSource: 'Het nieuwe bestand kan het document waaruit het wordt gemaakt niet vervangen. Kies een andere naam.',
             stillHidden:
                 'Een onderbroken export heeft eerdere versies van uw bestanden onder verborgen namen achtergelaten in {folder}: {files}. EVB Viewer probeert het bij elke start opnieuw. U kunt ze ook zelf hun oude naam teruggeven.',
             settledOnStart: 'Een onderbroken export is nu afgehandeld. U hoeft niets te doen.',
@@ -2662,8 +2675,9 @@ export default {
             start: 'Kan OCR-taak niet starten',
             noPdfData: 'Geen PDF-gegevens of -pad in antwoord',
             createSearchablePdf: 'Kan doorzoekbare PDF niet maken',
-            changedReload:
-                'OCR-resultaten zijn niet toegepast omdat het document is gewijzigd. Laad het bestand opnieuw en voer OCR opnieuw uit.',
+            documentChanged: 'Het document is tijdens de OCR gewijzigd, daarom zijn de resultaten niet toegepast. Voer OCR opnieuw uit.',
+            fileChanged:
+                'Het bestand op schijf is tijdens de OCR gewijzigd, daarom zijn de resultaten niet toegepast. Hebt u niet-opgeslagen wijzigingen, bewaar die dan met ‘Opslaan als’. Laad daarna het bestand opnieuw en voer OCR opnieuw uit.',
             noText: 'Geen OCR-tekst gevonden. Voer eerst OCR uit.',
             exportDocx: 'Kan DOCX niet exporteren',
             cancel: 'OCR annuleren is mislukt',
@@ -2775,6 +2789,8 @@ export default {
                 'De geheimen van de assistent die de vorige versie heeft opgeslagen, kunnen niet worden gelezen. Voer ze in de instellingen opnieuw in voor: {accounts}.',
             graphicsDriverFailed:
                 'Het grafische stuurprogramma werkte niet meer, dus de app tekent nu zonder. Dit heeft geen gevolgen voor uw documenten, maar scrollen kan trager zijn. Het grafische stuurprogramma bijwerken helpt vaak.',
+            graphicsStartUnfinished:
+                'De vorige start is niet voltooid, dus de app tekent voorlopig zonder het grafische stuurprogramma. Dit heeft geen gevolgen voor uw documenten, maar scrollen kan trager zijn.',
             documentNotReopenedTitle: 'Document niet opnieuw geopend',
             pagesMissingDescription:
                 '{fileName} is beschadigd of onvolledig. Er is een herstelde kopie geopend waarin pagina’s kunnen ontbreken. Sla deze op onder een nieuwe naam. Het originele bestand blijft ongewijzigd.',
@@ -2796,6 +2812,8 @@ export default {
             save: 'De instellingen konden niet worden opgeslagen. Probeer het opnieuw.',
             storageFull: 'De opslag is vol. Maak ruimte vrij en probeer het opnieuw.',
             storageUnavailable: 'Toegang tot de opslag is geblokkeerd. Sta toegang toe en probeer het opnieuw.',
+            fileUnusable:
+                'Het instellingenbestand kon niet worden gebruikt. Het is niet gewijzigd en voorlopig gelden de standaardinstellingen. Controleer het bestand en start EVB Viewer opnieuw.',
             recovered:
                 'De opgeslagen instellingen konden niet worden gebruikt. De standaardinstellingen zijn hersteld. Het vorige bestand is indien mogelijk als herstelkopie bewaard.',
             recoveredWithPath:

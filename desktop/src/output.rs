@@ -383,7 +383,10 @@ impl Export {
                 destination,
                 format,
             })
-            .map_err(|error| self.failed(error.into(), strings))
+            .map_err(|error| match publication::Refused::of(&error) {
+                Some(_) => publication::Failure::from(error).report(strings),
+                None => self.failed(error.into(), strings),
+            })
     }
 
     fn failed(&self, error: Error, strings: &Strings) -> OutputNotice {
@@ -539,10 +542,11 @@ impl publication::Failure {
                 ),
             ),
         };
-        let key = match reason.kind() {
-            io::ErrorKind::PermissionDenied => "errors.export.permissionDenied",
-            io::ErrorKind::StorageFull => "errors.export.diskFull",
-            io::ErrorKind::ResourceBusy => "errors.export.fileBusy",
+        let key = match (publication::Refused::of(&reason), reason.kind()) {
+            (Some(refused), _) => refused.text(),
+            (_, io::ErrorKind::PermissionDenied) => "errors.export.permissionDenied",
+            (_, io::ErrorKind::StorageFull) => "errors.export.diskFull",
+            (_, io::ErrorKind::ResourceBusy) => "errors.export.fileBusy",
             _ => "errors.export.writeFailed",
         };
         OutputNotice::diagnostic(

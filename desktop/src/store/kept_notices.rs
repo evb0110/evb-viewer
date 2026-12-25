@@ -24,6 +24,8 @@ pub enum KeptCause {
     OtherProgram,
     /// A Save replaced the file and then failed, or never finished.
     FailedSave,
+    /// A Save could not read the file it replaced, so nothing tells whether that was another version.
+    Unchecked,
 }
 
 impl KeptCause {
@@ -31,6 +33,7 @@ impl KeptCause {
         match self {
             Self::OtherProgram => "other-program",
             Self::FailedSave => "failed-save",
+            Self::Unchecked => "unchecked",
         }
     }
 }
@@ -119,9 +122,13 @@ fn cause_in(key: &str, original: &str) -> Option<KeptCause> {
         return Some(KeptCause::OtherProgram);
     }
     let (cause, _) = rest.strip_prefix('\n')?.split_once('\n')?;
-    [KeptCause::OtherProgram, KeptCause::FailedSave]
-        .into_iter()
-        .find(|known| known.name() == cause)
+    [
+        KeptCause::OtherProgram,
+        KeptCause::FailedSave,
+        KeptCause::Unchecked,
+    ]
+    .into_iter()
+    .find(|known| known.name() == cause)
 }
 
 /// The key for a copy that another program's change caused: the plain one unless another copy has it.
@@ -220,6 +227,7 @@ pub fn format_notice(notice: &KeptOriginal, strings: &Strings) -> String {
         .text(match notice.cause {
             KeptCause::OtherProgram => "errors.file.recoveryKeptOriginal",
             KeptCause::FailedSave => "errors.file.failedSaveKeptOriginal",
+            KeptCause::Unchecked => "errors.file.uncheckedKeptOriginal",
         })
         .replace("{path}", &display)
 }
@@ -273,6 +281,7 @@ mod tests {
             notice("book.pdf", "book (original 2).pdf", KeptCause::FailedSave),
             notice("book.pdf", "book (original 3).pdf", KeptCause::OtherProgram),
             notice("book.pdf", "book (original 4).pdf", KeptCause::OtherProgram),
+            notice("book.pdf", "book (original 5).pdf", KeptCause::Unchecked),
         ];
         let other = notice("other.pdf", "other (original).pdf", KeptCause::FailedSave);
         for notice in of_book.iter().chain([&other, &of_book[0]]) {
@@ -284,7 +293,7 @@ mod tests {
 
         forget(&profile, &of_book[1]).unwrap();
         let found = find(&profile, &dir.join("book.pdf"));
-        assert_eq!(found.len(), 3);
+        assert_eq!(found.len(), of_book.len() - 1);
         assert!(!found.contains(&of_book[1]));
         assert_eq!(find(&profile, &dir.join("other.pdf")), [other]);
         fs::remove_dir_all(&dir).unwrap();

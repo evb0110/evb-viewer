@@ -435,6 +435,8 @@ export default {
             panic: 'El motor nativo de limpieza del escaneo falló inesperadamente.',
             nativeFailure: 'El motor nativo de limpieza del escaneo no pudo completar la operación.',
             toolsUnavailable: 'Las herramientas necesarias para limpiar el escaneo no están disponibles en este sistema.',
+            temporaryFolderUnavailable:
+                'No se puede usar la carpeta de archivos temporales. Comprueba el espacio libre y tu acceso a esa carpeta e inténtalo de nuevo.',
             sourceMissing: 'El PDF de origen ya no está disponible. Es posible que se haya movido o eliminado.',
             canceled: 'Se canceló la limpieza del escaneo.',
             detectionResultsUnavailable: 'Los resultados de detección de páginas ya no están disponibles. Detecta las páginas de nuevo.',
@@ -2403,6 +2405,8 @@ export default {
             'No se pudo descargar la actualización, pero tu versión actual sigue funcionando: inténtalo de nuevo en unos minutos.',
         downloadStorageFailed:
             'No se pudo guardar la actualización, pero tu versión actual sigue funcionando: libera espacio en el disco e inténtalo de nuevo.',
+        installNoSpace:
+            'No había suficiente espacio en el disco para instalar la actualización, pero tu versión actual sigue funcionando: libera espacio e inténtalo de nuevo.',
         installFailed: 'No se pudo instalar la actualización. Descarga la versión manualmente.',
         installNotConfirmed:
             'Después de solicitar la actualización, se inició una versión distinta. La instalación no se ha confirmado. Intenta actualizar de nuevo o descarga la versión manualmente.',
@@ -2418,6 +2422,8 @@ export default {
         dependenciesMissing:
             'El sistema no pudo proporcionar los paquetes que necesita esta actualización, pero tu versión actual sigue funcionando: actualiza el sistema e inténtalo de nuevo, o descarga la versión e instálala manualmente.',
         installPreparationFailed: 'No se pudo preparar la actualización para instalarla. Inténtalo de nuevo más tarde.',
+        couldNotStart:
+            'Las actualizaciones no pudieron iniciarse esta vez, pero tu versión actual sigue funcionando: reinicia EVB Viewer o descarga la nueva versión e instálala tú mismo.',
         storeUpdates: 'Las actualizaciones de esta compilación se distribuyen mediante Microsoft Store.',
         signedBuildRequired: 'Las actualizaciones requieren una compilación empaquetada y firmada.',
         unsupportedTitle: 'Actualizaciones no disponibles',
@@ -2537,6 +2543,8 @@ export default {
                 'Otro programa modificó este PDF después de que EVB Viewer empezara a guardarlo, durante el guardado o más tarde, así que la versión de justo antes de ese guardado se conservó junto a él como {path}. Compara los dos archivos y quédate con el que quieras: si este PDF es el correcto, elimina {path}. Este aviso vuelve cada vez que abres este PDF hasta que lo cierres.',
             failedSaveKeptOriginal:
                 'No se pudo completar el guardado de este PDF después de que el archivo ya se hubiera reemplazado, así que la versión anterior a ese guardado se conservó junto a él como {path}. Compara los dos archivos y quédate con el que quieras: si este PDF es el correcto, elimina {path}. Este aviso vuelve cada vez que abres este PDF hasta que lo cierres.',
+            uncheckedKeptOriginal:
+                'EVB Viewer no pudo comprobar la versión de este PDF que se reemplazó al guardar, así que esa versión se conservó junto a él como {path}. Compara los dos archivos y quédate con el que quieras: si este PDF es el correcto, elimina {path}. Este aviso vuelve cada vez que abres este PDF hasta que lo cierres.',
             browserStorageTitle: 'El almacenamiento del navegador no está disponible',
             browserStorageDescription: '“{name}” está abierto en memoria, pero no volverá a aparecer tras recargar.',
             xfaFormUnsupportedTitle: 'Formulario XFA no compatible',
@@ -2565,6 +2573,8 @@ export default {
             savedLostRights:
                 'Guardado. No se pudieron conservar los derechos de acceso de este archivo. Ahora tiene los derechos de acceso de su carpeta.',
             savedOtherKept: 'Guardado. Otro programa modificó el archivo mientras tanto; su versión se conservó como {fileName}.',
+            savedUncheckedKept:
+                'Guardado. No se pudo comprobar la versión anterior y se conservó como {fileName}. Compara las dos antes de eliminar una.',
             savedUnacknowledged: 'Guardado. No se pudo registrar el guardado; se volverá a comprobar en el próximo inicio.',
             savedUnadopted: 'Se guardó la copia, pero no se pudo abrir en esta pestaña. La pestaña sigue usando el archivo original.',
             validation: 'El documento no superó la comprobación de validez, así que no se escribió nada.',
@@ -2610,7 +2620,10 @@ export default {
             writeFailed: 'No se pudieron escribir los archivos. Comprueba la carpeta y el espacio libre, y vuelve a exportar.',
             originalKept: '{file} cambió durante la exportación, así que se conservó. Su versión anterior está a su lado como {kept}.',
             restoredOnNextStart:
-                'Algunos archivos que la exportación reemplazó aún no se pudieron restaurar. EVB Viewer los restaurará la próxima vez que se inicie.',
+                'EVB Viewer no pudo terminar de comprobar los archivos de una exportación incompleta. Asegúrate de que se puede acceder a su carpeta y reinicia EVB Viewer. Hasta entonces, conserva las copias que haya dejado junto a tus archivos.',
+            nameTaken:
+                'Ya existe un archivo con este nombre y no se reemplazó. Elige otro nombre o selecciona ese archivo para reemplazarlo.',
+            targetIsSource: 'El archivo nuevo no puede reemplazar el documento del que se crea. Elige otro nombre.',
             stillHidden:
                 'Una exportación interrumpida dejó versiones anteriores de tus archivos con nombres ocultos en {folder}: {files}. EVB Viewer lo intenta de nuevo en cada inicio. También puedes devolverles su nombre.',
             settledOnStart: 'Ya se ha resuelto una exportación interrumpida. No tienes que hacer nada.',
@@ -2647,8 +2660,9 @@ export default {
             start: 'No se pudo iniciar el trabajo de OCR',
             noPdfData: 'No hay datos PDF ni ruta en la respuesta',
             createSearchablePdf: 'No se pudo crear el PDF con búsqueda',
-            changedReload:
-                'Los resultados de OCR no se aplicaron porque el documento cambió. Vuelve a cargar el archivo y ejecuta OCR de nuevo.',
+            documentChanged: 'El documento cambió durante el OCR, así que los resultados no se aplicaron. Ejecuta OCR de nuevo.',
+            fileChanged:
+                'El archivo en el disco cambió durante el OCR, así que los resultados no se aplicaron. Si tienes cambios sin guardar, consérvalos con «Guardar como». Después vuelve a cargar el archivo y ejecuta OCR de nuevo.',
             noText: 'No se encontró texto OCR. Ejecuta OCR primero.',
             exportDocx: 'No se pudo exportar el DOCX',
             cancel: 'No se pudo cancelar el OCR',
@@ -2759,6 +2773,8 @@ export default {
                 'No se pueden leer los secretos del asistente que guardó la versión anterior. Vuelve a introducirlos en Ajustes para: {accounts}.',
             graphicsDriverFailed:
                 'El controlador de gráficos ha fallado y la aplicación ahora dibuja sin él. Tus documentos no se ven afectados, pero el desplazamiento puede ser más lento. Actualizar el controlador de gráficos suele ayudar.',
+            graphicsStartUnfinished:
+                'El inicio anterior no terminó, así que por ahora la aplicación dibuja sin el controlador de gráficos. Tus documentos no se ven afectados, pero el desplazamiento puede ser más lento.',
             documentNotReopenedTitle: 'Documento no reabierto',
             pagesMissingDescription:
                 '{fileName} está dañado o incompleto. Se ha abierto una copia reparada en la que pueden faltar páginas. Guárdala con un nombre nuevo. El archivo original no cambia.',
@@ -2780,6 +2796,8 @@ export default {
             save: 'No se han podido guardar los ajustes. Inténtalo de nuevo.',
             storageFull: 'El almacenamiento está lleno. Libera espacio e inténtalo de nuevo.',
             storageUnavailable: 'El acceso al almacenamiento está bloqueado. Permite el acceso e inténtalo de nuevo.',
+            fileUnusable:
+                'No se pudo usar el archivo de ajustes. No se modificó y, por ahora, se aplican los ajustes predeterminados. Comprueba el archivo y reinicia EVB Viewer.',
             recovered:
                 'No se pudieron usar los ajustes guardados, así que se restauraron los valores predeterminados. El archivo anterior se conservó como copia de recuperación cuando fue posible.',
             recoveredWithPath:

@@ -21,6 +21,8 @@ pub enum Outcome {
     },
     /// The bytes the run read are no longer the document's: nothing was applied.
     Changed,
+    /// As `Changed`, but another program changed the file.
+    FileChanged,
     Failed {
         code: String,
         outline: Outline,
@@ -268,7 +270,12 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             )
         }
         Outcome::Changed => (
-            strings.text("errors.ocr.changedReload").to_owned(),
+            strings.text("errors.ocr.documentChanged").to_owned(),
+            true,
+            Vec::new(),
+        ),
+        Outcome::FileChanged => (
+            strings.text("errors.ocr.fileChanged").to_owned(),
             true,
             Vec::new(),
         ),

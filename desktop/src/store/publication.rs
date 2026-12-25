@@ -7,6 +7,7 @@
 //! when it holds the bytes the document knows (`Original`). Size, time and file id can survive a change,
 //! so other bytes stay beside the file as "(original)".
 
+use super::kept_notices::{KeptCause, KeptOriginal};
 use super::lease;
 use super::manifest::PendingPublish;
 use super::replace::{self, PathState, Target};
@@ -24,12 +25,12 @@ pub enum Outcome {
         installed: Installed,
         /// The SHA-256 of the bytes this publication wrote, whatever the destination holds since.
         sha256: Option<String>,
-        kept_original: Option<PathBuf>,
+        kept_original: Option<KeptOriginal>,
         /// The volume refused the access rights the replaced file had of its own.
         lost_rights: bool,
     },
     Conflict {
-        kept_original: Option<PathBuf>,
+        kept_original: Option<KeptOriginal>,
     },
 }
 
@@ -139,14 +140,6 @@ impl Original {
             })? == Some(true)),
             Self::Content(content) => witness::holds(path, content),
         }
-    }
-
-    /// As `compare`. A file that cannot be read counts as different, so it is kept.
-    pub(super) fn is_at(&self, path: &Path) -> bool {
-        self.compare(path).unwrap_or_else(|error| {
-            log::warn!("Cannot compare a replaced file, so it is kept: {error}");
-            false
-        })
     }
 
     pub(super) fn of_version(version: Option<&str>) -> Option<Self> {
@@ -314,7 +307,7 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
 
 /// `settleDisplacedOriginal`: puts the displaced file back when the save never installed its bytes, removes
 /// it when its bytes are the `original` and the destination then holds what the save `installed`, and otherwise
-/// keeps it beside the destination. Returns where it was kept. Without an `original` the metadata of `baseline`
+/// keeps it beside the destination. Returns where it was kept, and why. Without an `original` the metadata of `baseline`
 /// decides. `kept`: the attributes the new file took from the displaced
 /// one, which the reader may have changed until the replacement.
 fn settle_displaced(
@@ -323,10 +316,14 @@ fn settle_displaced(
     installed: Option<&mut Installed>,
     original: Option<&Original>,
     kept: Option<&attributes::Attributes>,
-) -> io::Result<Option<PathBuf>> {
+) -> io::Result<Option<KeptOriginal>> {
     let displaced = displaced_path(destination);
     let Some(found) = witness::path_fact(&displaced)? else {
         return Ok(None);
+    };
+    let keep = |cause| -> io::Result<Option<KeptOriginal>> {
+        let kept = keep_original_beside(&displaced, destination)?;
+        Ok(Some(KeptOriginal::new(destination, kept, cause)))
     };
     if replace::inspect(destination) == PathState::Missing {
         match fsio::move_to_missing(&displaced, destination, false) {
@@ -341,7 +338,7 @@ fn settle_displaced(
                 return Ok(None);
             }
             // Another file appeared at the destination meanwhile: never overwrite it.
-            Err(_) => return keep_original_beside(&displaced, destination).map(Some),
+            Err(_) => return keep(KeptCause::OtherProgram),
         }
     }
     if fsio::same_file(destination, &displaced) {
@@ -349,8 +346,13 @@ fn settle_displaced(
         fsio::sync_parent(destination);
         return Ok(None);
     }
-    let known = || match original {
-        Some(original) => original.is_at(&displaced),
+    let mut cause = KeptCause::OtherProgram;
+    let mut known = || match original {
+        Some(original) => original.compare(&displaced).unwrap_or_else(|error| {
+            log::warn!("Cannot compare a replaced file, so it is kept: {error}");
+            cause = KeptCause::Unchecked;
+            false
+        }),
         None => witness::same(Some(&found), baseline),
     };
     // The new file is looked at last: reading the replaced one can take long.
@@ -366,12 +368,13 @@ fn settle_displaced(
         fsio::remove(&displaced)?;
         return Ok(None);
     }
-    keep_original_beside(&displaced, destination).map(Some)
+    keep(cause)
 }
 
 /// Puts back or keeps beside the destination what a Save that failed or never finished moved aside.
 fn keep_displaced(destination: &Path) -> io::Result<Option<PathBuf>> {
-    settle_displaced(destination, None, None, None, None)
+    let kept = settle_displaced(destination, None, None, None, None)?;
+    Ok(kept.map(|kept| kept.kept))
 }
 
 /// Whether the staging name holds nothing of anyone else's: missing, or the staged copy by `is_staged`, which

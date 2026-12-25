@@ -435,6 +435,8 @@ export default {
             panic: 'Le moteur natif de nettoyage du scan a échoué de manière inattendue.',
             nativeFailure: 'Le moteur natif de nettoyage du scan n’a pas pu terminer l’opération.',
             toolsUnavailable: 'Les outils nécessaires au nettoyage du scan ne sont pas disponibles sur ce système.',
+            temporaryFolderUnavailable:
+                'Le dossier des fichiers temporaires ne peut pas être utilisé. Vérifiez l’espace libre et votre accès à ce dossier, puis réessayez.',
             sourceMissing: 'Le PDF source n’est plus disponible. Il a peut-être été déplacé ou supprimé.',
             canceled: 'Le nettoyage du scan a été annulé.',
             detectionResultsUnavailable: 'Les résultats de détection des pages ne sont plus disponibles. Relancez la détection.',
@@ -2424,6 +2426,8 @@ export default {
             'La mise à jour n’a pas pu être téléchargée, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes.',
         downloadStorageFailed:
             'La mise à jour n’a pas pu être enregistrée, mais votre version actuelle continue de fonctionner : libérez de l’espace disque et réessayez.',
+        installNoSpace:
+            'L’espace disque était insuffisant pour installer la mise à jour, mais votre version actuelle continue de fonctionner : libérez de l’espace et réessayez.',
         installFailed: 'La mise à jour n’a pas pu être installée. Téléchargez la version manuellement.',
         installNotConfirmed:
             'Une autre version a démarré après la demande de mise à jour. L’installation n’a pas été confirmée. Réessayez la mise à jour ou téléchargez la version manuellement.',
@@ -2439,6 +2443,8 @@ export default {
         dependenciesMissing:
             'Le système n’a pas pu fournir les paquets nécessaires à cette mise à jour, mais votre version actuelle continue de fonctionner : mettez votre système à jour et réessayez, ou téléchargez la version et installez-la vous-même.',
         installPreparationFailed: 'La mise à jour n’a pas pu être préparée pour l’installation. Réessayez plus tard.',
+        couldNotStart:
+            'Les mises à jour n’ont pas pu démarrer cette fois, mais votre version actuelle continue de fonctionner : redémarrez EVB Viewer ou téléchargez la nouvelle version et installez-la vous-même.',
         storeUpdates: 'Les mises à jour de cette version sont fournies par Microsoft Store.',
         signedBuildRequired: 'Les mises à jour nécessitent une version de l’application distribuée et signée.',
         unsupportedTitle: 'Mises à jour indisponibles',
@@ -2558,6 +2564,8 @@ export default {
                 'Un autre programme a modifié ce PDF après qu’EVB Viewer a commencé à l’enregistrer, pendant l’enregistrement ou plus tard ; la version d’avant cet enregistrement a donc été conservée à côté sous le nom {path}. Comparez les deux fichiers et gardez celui que vous voulez : si ce PDF est le bon, supprimez {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
             failedSaveKeptOriginal:
                 'L’enregistrement de ce PDF a échoué alors que le fichier avait déjà été remplacé ; la version d’avant cet enregistrement a donc été conservée à côté sous le nom {path}. Comparez les deux fichiers et gardez celui que vous voulez : si ce PDF est le bon, supprimez {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
+            uncheckedKeptOriginal:
+                'EVB Viewer n’a pas pu vérifier la version de ce PDF remplacée lors d’un enregistrement ; elle a donc été conservée à côté sous le nom {path}. Comparez les deux fichiers et gardez celui que vous voulez : si ce PDF est le bon, supprimez {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
             browserStorageTitle: 'Le stockage du navegador est indisponible',
             browserStorageDescription: '« {name} » est ouvert en mémoire, mais ne réapparaîtra pas après rechargement.',
             xfaFormUnsupportedTitle: 'Formulaire XFA non pris en charge',
@@ -2589,6 +2597,8 @@ export default {
                 'Enregistré. Les droits d’accès de ce fichier n’ont pas pu être conservés. Il a maintenant les droits d’accès de son dossier.',
             savedOtherKept:
                 'Enregistré. Un autre programme a modifié le fichier entre-temps ; sa version a été conservée sous le nom {fileName}.',
+            savedUncheckedKept:
+                'Enregistré. La version précédente n’a pas pu être vérifiée et a été conservée sous le nom {fileName}. Comparez les deux avant d’en supprimer une.',
             savedUnacknowledged: 'Enregistré. Le suivi de l’enregistrement a échoué ; il sera vérifié à nouveau au prochain démarrage.',
             savedUnadopted:
                 'La copie a été enregistrée, mais cet onglet n’a pas pu basculer vers elle. Il utilise toujours le fichier d’origine.',
@@ -2637,7 +2647,10 @@ export default {
             originalKept:
                 '{file} a été modifié pendant l’export, il a donc été conservé. Sa version précédente se trouve à côté sous le nom {kept}.',
             restoredOnNextStart:
-                'Certains fichiers remplacés par l’export n’ont pas encore pu être restaurés. EVB Viewer les restaurera au prochain démarrage.',
+                'EVB Viewer n’a pas pu finir de vérifier les fichiers d’un export inachevé. Assurez-vous que leur dossier est accessible, puis redémarrez EVB Viewer. D’ici là, conservez les copies laissées à côté de vos fichiers.',
+            nameTaken:
+                'Un fichier portant ce nom existe déjà et n’a pas été remplacé. Choisissez un autre nom ou sélectionnez ce fichier pour le remplacer.',
+            targetIsSource: 'Le nouveau fichier ne peut pas remplacer le document dont il est tiré. Choisissez un autre nom.',
             stillHidden:
                 'Un export interrompu a laissé des versions précédentes de vos fichiers sous des noms cachés dans {folder} : {files}. EVB Viewer réessaie à chaque démarrage. Vous pouvez aussi leur rendre leur nom vous-même.',
             settledOnStart: 'Un export interrompu a maintenant été traité. Vous n’avez rien à faire.',
@@ -2673,7 +2686,9 @@ export default {
             start: 'Échec du démarrage de l’OCR',
             noPdfData: 'Aucune donnée PDF ou chemin dans la réponse',
             createSearchablePdf: 'Échec de la création du PDF interrogeable',
-            changedReload: 'Les résultats OCR n’ont pas été appliqués, car le document a changé. Rechargez le fichier et relancez l’OCR.',
+            documentChanged: 'Le document a changé pendant l’OCR ; les résultats n’ont donc pas été appliqués. Relancez l’OCR.',
+            fileChanged:
+                'Le fichier sur le disque a changé pendant l’OCR ; les résultats n’ont donc pas été appliqués. Si vous avez des modifications non enregistrées, conservez-les avec « Enregistrer sous ». Rechargez ensuite le fichier et relancez l’OCR.',
             noText: 'Aucun texte OCR trouvé. Lancez d’abord l’OCR.',
             exportDocx: 'Échec de l’exportation DOCX',
             cancel: 'Impossible d’annuler l’OCR',
@@ -2788,6 +2803,8 @@ export default {
                 'Les secrets de l’assistant enregistrés par la version précédente ne peuvent pas être lus. Saisissez-les de nouveau dans les paramètres pour : {accounts}.',
             graphicsDriverFailed:
                 'Le pilote graphique a cessé de fonctionner et l’application s’en passe désormais. Vos documents ne sont pas affectés, mais le défilement peut être plus lent. Mettre à jour le pilote graphique aide souvent.',
+            graphicsStartUnfinished:
+                'Le démarrage précédent ne s’est pas terminé ; l’application se passe donc du pilote graphique pour l’instant. Vos documents ne sont pas affectés, mais le défilement peut être plus lent.',
             documentNotReopenedTitle: 'Document non rouvert',
             pagesMissingDescription:
                 '{fileName} est endommagé ou incomplet. Une copie réparée est ouverte et des pages peuvent y manquer. Enregistrez-la sous un nouveau nom. Le fichier d’origine reste inchangé.',
@@ -2809,6 +2826,8 @@ export default {
             save: 'Les paramètres n’ont pas pu être enregistrés. Réessayez.',
             storageFull: 'Le stockage est plein. Libérez de l’espace et réessayez.',
             storageUnavailable: 'L’accès au stockage est bloqué. Autorisez l’accès et réessayez.',
+            fileUnusable:
+                'Le fichier de paramètres n’a pas pu être utilisé. Il n’a pas été modifié et les paramètres par défaut s’appliquent pour l’instant. Vérifiez le fichier, puis redémarrez EVB Viewer.',
             recovered:
                 'Les paramètres enregistrés n’ont pas pu être utilisés. Les valeurs par défaut ont été restaurées. Le fichier précédent a été conservé comme copie de récupération lorsque cela était possible.',
             recoveredWithPath:

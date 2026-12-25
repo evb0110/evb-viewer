@@ -380,7 +380,7 @@ fn only_a_session_with_a_profile_settles_interrupted_exports(cx: &mut gpui::Test
 }
 
 #[gpui::test]
-fn settings_load_failure_toast_has_a_title_and_storage_detail(cx: &mut gpui::TestAppContext) {
+fn settings_load_failure_toast_has_a_title_and_says_what_to_do(cx: &mut gpui::TestAppContext) {
     let profile = tempfile::tempdir().unwrap();
     std::fs::create_dir(profile.path().join("settings.json")).unwrap();
     let options = cx.update(|cx| {
@@ -400,7 +400,9 @@ fn settings_load_failure_toast_has_a_title_and_storage_detail(cx: &mut gpui::Tes
         assert_eq!(item.title.as_ref(), "Failed to load settings");
         assert_eq!(
             item.description.as_deref(),
-            Some("Access to storage is blocked. Allow access and try again."),
+            Some(
+                "The settings file could not be used. It was left unchanged, and the default settings apply for now. Check the file, then restart EVB Viewer."
+            ),
         );
     });
 }
@@ -7948,7 +7950,7 @@ fn a_start_says_what_became_of_the_exports_of_next(cx: &mut gpui::TestAppContext
     cx.run_until_parked();
     let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("could not be put back yet"));
+    assert!(notices[0].contains("could not finish checking the files"));
 }
 
 #[gpui::test]

@@ -1996,7 +1996,7 @@ impl Viewer {
                 let page = viewer.page;
                 match result {
                     Ok(saved) => {
-                        use crate::pilot_edit::Saved;
+                        use crate::{pilot_edit::Saved, store::kept_notices::KeptCause};
                         viewer.record(json!({
                             "event": "saved",
                             "saveAs": save_as,
@@ -2015,8 +2015,12 @@ impl Viewer {
                             ),
                             Saved::KeptOriginal(kept) => viewer.editor.feedback_notice(
                                 NoticeText::FileName(
-                                    "errors.save.savedOtherKept",
-                                    kept.file_name()
+                                    match kept.cause {
+                                        KeptCause::Unchecked => "errors.save.savedUncheckedKept",
+                                        _ => "errors.save.savedOtherKept",
+                                    },
+                                    kept.kept
+                                        .file_name()
                                         .unwrap_or_default()
                                         .to_string_lossy()
                                         .into_owned(),

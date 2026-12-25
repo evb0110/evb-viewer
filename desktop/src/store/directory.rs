@@ -135,7 +135,7 @@ pub enum SaveResult {
         /// written the destination since.
         sha256: Option<String>,
         /// Bytes another program wrote around the publication, kept beside the destination.
-        kept_original: Option<PathBuf>,
+        kept_original: Option<KeptOriginal>,
         /// The destination's volume refused the access rights the replaced file had of its own.
         lost_rights: bool,
         /// The destination was written but the acknowledgement failed; the record stays for recovery.
@@ -147,7 +147,7 @@ pub enum SaveResult {
     },
     /// The destination changed since it was last read or written: offer Save As.
     Conflict {
-        kept_original: Option<PathBuf>,
+        kept_original: Option<KeptOriginal>,
         acknowledgment_error: Option<String>,
         pending_publish: Option<PendingPublish>,
     },

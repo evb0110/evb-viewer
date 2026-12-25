@@ -1826,7 +1826,7 @@ fn a_save_without_a_private_copy_keeps_a_change_no_metadata_shows() {
             "{case}"
         );
         assert_eq!(
-            kept_original.map(|path| std::fs::read(path).unwrap()),
+            kept_original.map(|kept| std::fs::read(kept.kept).unwrap()),
             foreign.then_some(changed),
             "{case}"
         );
@@ -2117,7 +2117,7 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
                 else {
                     panic!("{case}: {saved:?}");
                 };
-                assert_eq!(std::fs::read(kept).unwrap(), bytes, "{case}");
+                assert_eq!(std::fs::read(kept.kept).unwrap(), bytes, "{case}");
                 continue;
             }
             assert!(matches!(saved, SaveResult::Conflict { .. }), "{case}");
@@ -2619,7 +2619,7 @@ fn ocr_p10_mutable_source_requires_unchanged_revision() {
                 edits.ocr_adopted(adopted);
                 assert!(edits.dirty());
             }
-            Err(error) => assert_eq!(error.code, "revision"),
+            Err(error) => assert_eq!(error.code, "file-changed"),
         }
     }
 }
@@ -2705,7 +2705,7 @@ fn ocr_p10_aba_rejects_a_candidate_from_replaced_then_restored_source() {
         &NoteDrafts::default(),
         &|| false,
     );
-    assert_eq!(outcome.unwrap_err().code, "revision");
+    assert_eq!(outcome.unwrap_err().code, "file-changed");
     assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
     assert!(edits.working().is_none());
 }

@@ -1,7 +1,7 @@
 //! The saved log, published through the shared output destination.
 use super::{
     annotations::Form,
-    publication::{Destination, Failure},
+    publication::{Destination, Failure, Refused},
 };
 use crate::{
     app_log,
@@ -36,7 +36,7 @@ impl LogFile {
             }
             let destination = Destination::select(&path, &[], &records)?;
             if !chosen && destination.existed() {
-                return Err(io::ErrorKind::AlreadyExists.into());
+                return Err(Refused::NameTaken.into());
             }
             Ok(Self {
                 destination,

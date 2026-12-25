@@ -727,8 +727,8 @@ fn save_as_preserves_a_new_version_displaced_after_the_last_check() {
     else {
         panic!("Save As did not keep the displaced version");
     };
-    assert_eq!(kept.file_name().unwrap(), "Copy (original).pdf");
-    assert_eq!(fs::read(kept).unwrap(), EXTERNAL);
+    assert_eq!(kept.kept.file_name().unwrap(), "Copy (original).pdf");
+    assert_eq!(fs::read(&kept.kept).unwrap(), EXTERNAL);
     assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
     assert!(doc.snapshot().pending_publish.is_none());
     assert_eq!(
@@ -763,8 +763,9 @@ fn a20_bytes_written_during_the_replacement_are_kept_as_original() {
         else {
             panic!("the racing bytes were not kept: {result:?}");
         };
-        assert_eq!(kept.file_name().unwrap(), "Book (original).pdf");
-        assert_eq!(fs::read(kept).unwrap(), EXTERNAL);
+        assert_eq!(kept.kept.file_name().unwrap(), "Book (original).pdf");
+        assert_eq!(kept.cause, KeptCause::OtherProgram);
+        assert_eq!(fs::read(&kept.kept).unwrap(), EXTERNAL);
         assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
         assert_eq!(fixture.beside(), ["Book (original).pdf", "Book.pdf"]);
     }

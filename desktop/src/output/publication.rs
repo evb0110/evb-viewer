@@ -47,6 +47,9 @@ pub struct Kept {
     pub copy: PathBuf,
     /// The export is at `target`. Otherwise another program's file is.
     pub exported: bool,
+    /// The bytes of `copy` were compared with what the export may replace. Otherwise nothing tells whether
+    /// another program changed them.
+    pub compared: bool,
 }
 
 impl Kept {
@@ -54,7 +57,11 @@ impl Kept {
         if self.exported {
             let name = self.copy.file_name().unwrap_or_default();
             return crate::ocr::session::fill(
-                strings.text("errors.save.savedOtherKept"),
+                strings.text(if self.compared {
+                    "errors.save.savedOtherKept"
+                } else {
+                    "errors.save.savedUncheckedKept"
+                }),
                 &[("fileName", name.to_string_lossy().into_owned())],
             );
         }
@@ -78,6 +85,45 @@ pub(super) enum Failure {
 impl From<io::Error> for Failure {
     fn from(error: io::Error) -> Self {
         Self::Failed(error)
+    }
+}
+
+/// Why nothing may be written under a chosen name. Another name helps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Refused {
+    /// The export reads this file.
+    Source,
+    /// The name the reader typed got an ending, and a file they did not choose has the result.
+    NameTaken,
+}
+
+impl Refused {
+    pub(super) fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref().copied()
+    }
+
+    pub(super) fn text(self) -> &'static str {
+        match self {
+            Self::Source => "errors.export.targetIsSource",
+            Self::NameTaken => "errors.export.nameTaken",
+        }
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Source => "the output cannot replace its source",
+            Self::NameTaken => "a file with the completed name exists",
+        })
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl From<Refused> for io::Error {
+    fn from(refused: Refused) -> Self {
+        Self::new(io::ErrorKind::InvalidInput, refused)
     }
 }
 
@@ -106,7 +152,7 @@ impl Destination {
         if inputs.iter().any(|input| {
             lease::lookup_key(input) == lease::lookup_key(&path) || fsio::same_file(input, &path)
         }) {
-            return Err(fsio::invalid("The output cannot replace its source"));
+            return Err(Refused::Source.into());
         }
         let before = witness::choice(&path)?;
         Ok(Self { path, before })
@@ -483,15 +529,19 @@ impl Entry {
             if self.is_export(&self.temp)? {
                 fs::remove_file(&self.temp)?;
             } else {
-                restore(&self.temp, &self.target, false, kept)?;
+                restore(&self.temp, &self.target, false, true, kept)?;
             }
         }
         if self.backup.try_exists()? {
-            if committed && installed && holds(&self.backup, self.approved.as_deref()) {
+            let is_done = committed && installed;
+            let approved = self.approved.as_deref().filter(|_| is_done);
+            let is_approved = approved.map(|content| witness::holds(&self.backup, content));
+            if matches!(is_approved, Some(Ok(true))) {
                 fs::remove_file(&self.backup)?;
             } else {
                 drill::point("export-restore")?;
-                restore(&self.backup, &self.target, committed && installed, kept)?;
+                let compared = matches!(is_approved, Some(Ok(false)));
+                restore(&self.backup, &self.target, is_done, compared, kept)?;
             }
         }
         fsio::sync_parent(&self.target);
@@ -499,7 +549,13 @@ impl Entry {
     }
 }
 
-fn restore(path: &Path, target: &Path, exported: bool, kept: &mut Vec<Kept>) -> io::Result<()> {
+fn restore(
+    path: &Path,
+    target: &Path,
+    exported: bool,
+    compared: bool,
+    kept: &mut Vec<Kept>,
+) -> io::Result<()> {
     if fsio::same_file(path, target) {
         fs::remove_file(path)?;
     } else if let Err(error) = fsio::move_to_missing(path, target, false) {
@@ -510,6 +566,7 @@ fn restore(path: &Path, target: &Path, exported: bool, kept: &mut Vec<Kept>) -> 
             target: target.to_owned(),
             copy: publication::keep_original_beside(path, target)?,
             exported,
+            compared,
         });
     }
     Ok(())

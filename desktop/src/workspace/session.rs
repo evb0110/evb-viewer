@@ -2394,7 +2394,11 @@ pub async fn start(
             let settings = cx.global::<Settings>();
             if matches!(
                 settings.error,
-                Some("errors.settings.load" | "errors.settings.storageUnavailable")
+                Some(
+                    "errors.settings.load"
+                        | "errors.settings.storageUnavailable"
+                        | "errors.settings.fileUnusable"
+                )
             ) {
                 let title = settings
                     .active

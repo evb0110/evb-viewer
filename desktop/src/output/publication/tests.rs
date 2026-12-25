@@ -338,6 +338,7 @@ fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
             target: b.path("one.png"),
             copy: b.path("one (original).png"),
             exported: false,
+            compared: false,
         }]
     );
     assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
@@ -1444,6 +1445,41 @@ fn an_export_changed_without_a_trace_survives_the_rollback() {
         assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
         assert_eq!(fs::read(b.path("two.png")).unwrap(), b"old two.png");
     }
+}
+
+/// The replaced file cannot be read to compare it. It is kept, and no other program is blamed.
+#[cfg(unix)]
+#[test]
+fn a_replaced_file_that_cannot_be_read_is_kept_as_unchecked() {
+    use std::os::unix::fs::PermissionsExt;
+    let allow = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    let b = Batch::new();
+    let path = b.path("book.docx");
+    fs::write(&path, b"approved").unwrap();
+    let folder = path.parent().unwrap().to_owned();
+    testing::on("export-committed", move || {
+        for entry in fs::read_dir(&folder)? {
+            let hidden = entry?.path();
+            if hidden.extension().is_some_and(|kind| kind == "tmp") {
+                allow(&hidden, 0)?;
+            }
+        }
+        Ok(())
+    });
+    let result = b
+        .select("book.docx")
+        .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+    testing::clear();
+    let Err(Failure::Kept(_, kept)) = result else {
+        panic!("{result:?}");
+    };
+    allow(&kept[0].copy, 0o600).unwrap();
+    assert_eq!(fs::read(&kept[0].copy).unwrap(), b"approved");
+    let strings = crate::shell::catalog::Strings::default();
+    let said = strings
+        .text("errors.save.savedUncheckedKept")
+        .replace("{fileName}", "book (original).docx");
+    assert_eq!(kept[0].notice(&strings), said);
 }
 
 /// Another program writes into the replaced file before it is removed.

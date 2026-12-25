@@ -638,6 +638,7 @@ mod tests {
                 NoticeText::Key("errors.file.openDescription"),
                 NoticeText::Key("print.failed"),
                 NoticeText::FileName("errors.save.savedOtherKept", "sample.pdf".into()),
+                NoticeText::FileName("errors.save.savedUncheckedKept", "sample.pdf".into()),
                 NoticeText::FileName(
                     "errors.workspace.recoveryProtectionHint",
                     "sample.pdf".into(),

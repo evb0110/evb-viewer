@@ -20,7 +20,7 @@ use crate::{
             Change, DocumentDirectory, DraftGuard, DraftResult, DraftsAfter, Init, Mutation, Name,
             SaveOptions, SaveResult, Source,
         },
-        kept_notices::{KeptCause, KeptOriginal},
+        kept_notices::KeptOriginal,
         publication::{Destination, Expected},
     },
 };
@@ -165,8 +165,8 @@ pub enum Saved {
     Done,
     /// Written, but the volume refused the access rights the file had of its own: it has its folder's now.
     LostRights,
-    /// Written; another program changed the file meanwhile, and its bytes were kept here.
-    KeptOriginal(PathBuf),
+    /// Written; the replaced file was not the version this Save knew, or could not be read, and was kept.
+    KeptOriginal(KeptOriginal),
     /// Written, but recording it failed; recovery settles it on the next start.
     Unacknowledged,
     /// Save As wrote the new copy, but the tab could not adopt it and still uses the original.
@@ -3345,13 +3345,7 @@ fn publish(
             ..
         }) => {
             slot.replaced.store(false, Ordering::Relaxed);
-            if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push(KeptOriginal::new(
-                    dest,
-                    kept.clone(),
-                    KeptCause::OtherProgram,
-                ));
-            }
+            kept_originals.extend(kept_original.clone());
             (
                 Outcome::Published(
                     bindings,
@@ -3373,21 +3367,15 @@ fn publish(
             )
         }
         Ok(SaveResult::Conflict { kept_original, .. }) => {
-            if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push(KeptOriginal::new(
-                    dest,
-                    kept.clone(),
-                    KeptCause::OtherProgram,
-                ));
-            }
+            kept_originals.extend(kept_original.clone());
             (
                 unsaved(bindings),
                 Err(Error::new(
                     "conflict",
                     match kept_original {
                         Some(kept) => format!(
-                            "The file changed in another program; its version was kept as {}. Your edits are still open: use Save As.",
-                            kept.file_name().unwrap_or_default().to_string_lossy()
+                            "The file changed in another program; the replaced version was kept as {}. Your edits are still open: use Save As.",
+                            kept.kept.file_name().unwrap_or_default().to_string_lossy()
                         ),
                         None => "The file changed in another program. Your edits are still open: use Save As.".to_owned(),
                     },

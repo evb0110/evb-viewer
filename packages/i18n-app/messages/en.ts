@@ -1208,6 +1208,8 @@ export default {
             panic: 'The native scan cleanup engine failed unexpectedly.',
             nativeFailure: 'The native scan cleanup engine could not complete the operation.',
             toolsUnavailable: 'The tools required for scan cleanup are unavailable on this system.',
+            temporaryFolderUnavailable:
+                'The folder for temporary files cannot be used. Check the free disk space and your access to that folder, then try again.',
             sourceMissing: 'The source PDF is no longer available. It may have been moved or deleted.',
             insufficientScratch: 'Not enough free space on the temporary disk to analyze this document.',
             insufficientScratchSpace: 'Free up disk space and try again: {required} is needed, {available} is free.',
@@ -2378,6 +2380,8 @@ export default {
         downloadFailed: 'The update could not be downloaded, but your current version keeps working: try again in a few minutes.',
         downloadStorageFailed:
             'The update could not be saved, but your current version keeps working: free up some disk space and try again.',
+        installNoSpace:
+            'There was not enough disk space to install the update, but your current version keeps working: free up some space and try again.',
         installFailed: 'The update could not be installed. Download the release manually.',
         installNotConfirmed:
             'A different version started after the update was requested. Installation has not been confirmed. Try updating again or download the release manually.',
@@ -2393,6 +2397,8 @@ export default {
         dependenciesMissing:
             'The system could not provide the packages this update needs, but your current version keeps working: update your system and try again, or download the version and install it yourself.',
         installPreparationFailed: 'The update could not be prepared for installation. Try again later.',
+        couldNotStart:
+            'Updates could not start this time, but your current version keeps working: restart EVB Viewer, or download the new version and install it yourself.',
         storeUpdates: 'Updates for this build are delivered by Microsoft Store.',
         signedBuildRequired: 'Updates require a signed packaged build.',
         unsupportedTitle: 'Updates unavailable',
@@ -2510,6 +2516,8 @@ export default {
                 'Another program changed this PDF after EVB Viewer began saving it, during the save or later, so the version from just before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
             failedSaveKeptOriginal:
                 'A save of this PDF failed after the file had already been replaced, so the version from before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
+            uncheckedKeptOriginal:
+                'EVB Viewer could not check the version of this PDF that a save replaced, so that version was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
             browserStorageTitle: 'Browser storage is unavailable',
             browserStorageDescription: '“{name}” is open in memory, but it will not reappear after reload.',
             xfaFormUnsupportedTitle: 'XFA form not supported',
@@ -2535,6 +2543,8 @@ export default {
             savedWithoutLeftOut: 'Saved, except for recovered changes that could not be read. A full copy of them is kept in {path}.',
             savedLostRights: 'Saved. The access rights of this file could not be kept. It now has the access rights of its folder.',
             savedOtherKept: 'Saved. Another program changed the file meanwhile; its version was kept as {fileName}.',
+            savedUncheckedKept:
+                'Saved. The previous version could not be checked and was kept as {fileName}. Compare the two before you delete either.',
             savedUnacknowledged: 'Saved. Recording the save failed; it is checked again on the next start.',
             savedUnadopted: 'Saved the copy, but could not switch this tab to it. This tab still uses the original file.',
             validation: 'The document did not pass its validity check, so nothing was written.',
@@ -2577,7 +2587,9 @@ export default {
             writeFailed: 'The files could not be written. Check the folder and the free disk space, then export again.',
             originalKept: '{file} changed during the export, so it was kept. Its earlier version is next to it as {kept}.',
             restoredOnNextStart:
-                'Some files the export replaced could not be put back yet. EVB Viewer puts them back the next time it starts.',
+                'EVB Viewer could not finish checking the files of an unfinished export. Make sure their folder can be reached, then restart EVB Viewer. Until then, keep any copies it left beside your files.',
+            nameTaken: 'A file with this name already exists and was not replaced. Choose another name, or select that file to replace it.',
+            targetIsSource: 'The new file cannot replace the document it is made from. Choose another name.',
             stillHidden:
                 'An interrupted export left earlier versions of your files under hidden names in {folder}: {files}. EVB Viewer tries again at each start. You can also rename them back yourself.',
             settledOnStart: 'An interrupted export has now been cleaned up. You do not need to do anything.',
@@ -2612,7 +2624,9 @@ export default {
             start: 'Failed to start OCR job',
             noPdfData: 'No PDF data or path in response',
             createSearchablePdf: 'Failed to create searchable PDF',
-            changedReload: 'OCR results were not applied because the document changed. Reload the file and run OCR again.',
+            documentChanged: 'The document changed during OCR, so the results were not applied. Run OCR again.',
+            fileChanged:
+                'The file changed on disk during OCR, so the results were not applied. If you have unsaved changes, keep them with Save As. Then reload the file and run OCR again.',
             noText: 'No OCR text found. Run OCR first.',
             exportDocx: 'Failed to export DOCX',
             cancel: 'Failed to cancel OCR',
@@ -2719,6 +2733,8 @@ export default {
                 'The assistant secrets saved by the earlier version cannot be read. Enter them again in Settings for: {accounts}.',
             graphicsDriverFailed:
                 'The graphics driver failed, so the app now draws without it. Your documents are not affected, but scrolling can be slower. Updating the graphics driver often helps.',
+            graphicsStartUnfinished:
+                'The previous start did not finish, so the app draws without the graphics driver for now. Your documents are not affected, but scrolling can be slower.',
             documentNotReopenedTitle: 'Document not reopened',
             pagesMissingDescription:
                 '{fileName} is damaged or incomplete. A repaired copy is open, and pages may be missing from it. Save it under a new name; the original file stays as it is.',
@@ -2740,6 +2756,8 @@ export default {
             save: 'Settings could not be written to storage. Try again.',
             storageFull: 'Storage is full. Free some space and try again.',
             storageUnavailable: 'Access to storage is blocked. Allow access and try again.',
+            fileUnusable:
+                'The settings file could not be used. It was left unchanged, and the default settings apply for now. Check the file, then restart EVB Viewer.',
             recovered:
                 'Saved settings could not be used, so defaults were restored. The previous file was kept as a recovery copy when possible.',
             recoveredWithPath: 'Saved settings could not be used, so defaults were restored. The previous file was kept as {path}.',
