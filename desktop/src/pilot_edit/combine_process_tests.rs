@@ -777,9 +777,15 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
     let book = docs.join("book.pdf");
     pdf(&book, "Book", 2, "", &[]);
 
-    let supervisor = jobs::app().unwrap();
+    // A job folder of its own: other processes keep scratch in the shared one.
+    let jobs_root = docs.join("jobs");
+    fs::create_dir_all(&jobs_root).unwrap();
+    let supervisor = jobs::Supervisor::new(jobs::Config {
+        root: jobs_root.clone(),
+        ..jobs::Config::for_app().unwrap()
+    });
     let scratch = || {
-        fs::read_dir(jobs::root())
+        fs::read_dir(&jobs_root)
             .into_iter()
             .flatten()
             .flatten()
@@ -791,28 +797,39 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
             })
             .count()
     };
-    let before = scratch();
     for (name, inputs) in [
         ("indirect", vec![docs.join("indirect/index.djvu")]),
         ("mixed", vec![book, docs.join("bundled.djvu")]),
     ] {
         let stop = jobs::Stop::default();
-        let asked = std::thread::spawn({
-            let stop = stop.clone();
-            move || {
-                std::thread::sleep(Duration::from_secs(4));
+        let (ran, waited) = std::thread::scope(|scope| {
+            // Asks for the stop while an engine converts, however long it took to start.
+            let asked = scope.spawn(|| {
+                let give_up = Instant::now() + Duration::from_secs(120);
+                let converting = || {
+                    supervisor
+                        .active_jobs()
+                        .iter()
+                        .any(|job| job.kind == "djvu-to-pdf" && job.engine_pid.is_some())
+                };
+                while !(converting() && scratch() > 0) && Instant::now() < give_up {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 let asked = Instant::now();
                 stop.stop();
                 asked
-            }
+            });
+            let ran = combine::combine(&supervisor, 1, &inputs, false, &stop, &mut |_, _| {});
+            let returned = Instant::now();
+            (
+                ran,
+                returned.saturating_duration_since(asked.join().unwrap()),
+            )
         });
-        let ran = combine::combine(&supervisor, 1, &inputs, false, &stop, &mut |_, _| {});
-        let returned = Instant::now();
-        let waited = returned.saturating_duration_since(asked.join().unwrap());
         println!("{name}: stopped in {waited:?}");
         assert!(matches!(ran, Err(None)), "{name} ended before the stop");
         assert!(waited < Duration::from_secs(1), "{name}: {waited:?}");
-        assert_eq!(scratch(), before, "{name} left scratch");
+        assert_eq!(scratch(), 0, "{name} left scratch");
 
         // Left alone, the same conversion ends on its own.
         let started = Instant::now();
@@ -829,6 +846,6 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
         println!("{name}: completed in {:?}", started.elapsed());
         assert!(engine::read_page_sizes(&output.path).unwrap().pages.len() >= 80);
         drop(output);
-        assert_eq!(scratch(), before, "{name} left scratch after success");
+        assert_eq!(scratch(), 0, "{name} left scratch after success");
     }
 }
