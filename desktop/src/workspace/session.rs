@@ -2200,7 +2200,11 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     };
     // Without the windows' checkpoints no answer lets the next start bring the tabs back. And nobody may be
     // there to ask about a refusal that the next start would allow again.
-    if !preserved.workspace || cx.global::<crate::shell::settings::Settings>().refusal_unsaved() {
+    if !preserved.workspace
+        || cx
+            .global::<crate::shell::settings::Settings>()
+            .refusal_unsaved()
+    {
         fail_restarting(restarting, cx);
         return;
     }
