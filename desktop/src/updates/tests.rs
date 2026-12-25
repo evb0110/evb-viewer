@@ -1632,7 +1632,7 @@ fn only_the_files_of_the_electron_updater_are_removed() {
 }
 
 /// The first EVB Viewer that is the native app.
-const SUCCESSOR: &str = "0.1.700";
+const SUCCESSOR: &str = "0.2.0";
 
 fn publish_evb_viewer(server: &Server, native: bool) {
     let artifact = format!("EVB-Viewer-{SUCCESSOR}-x64-setup.exe");
@@ -1790,6 +1790,10 @@ struct Moving {
 
 impl Moving {
     fn new(native: bool) -> Self {
+        Self::of(VERSION, native)
+    }
+
+    fn of(next: &str, native: bool) -> Self {
         let (probe, server) = (Probe::new(), feed());
         publish_evb_viewer(&server, native);
         let computer = Arc::new_cyclic(|itself| Computer {
@@ -1798,7 +1802,7 @@ impl Moving {
             profile: probe.root.path().join("EVB Viewer"),
             ..Computer::default()
         });
-        let mut app = probe.start(&server, VERSION);
+        let mut app = probe.start(&server, next);
         app.follow(
             updater_of(&server, Channel::Stable),
             Ok(Arc::new(successor::Successor {
@@ -1870,6 +1874,18 @@ fn next_installs_evb_viewer_hands_over_and_exits() {
     moving.probe.uncharged();
 }
 
+/// A Next built after that EVB Viewer has a higher version, and moves to it all the same.
+#[test]
+fn next_moves_whatever_the_two_versions_are() {
+    for next in ["0.1.638-nightly.20261225.1", "0.2.1-nightly.20261230.1"] {
+        let mut moving = Moving::of(next, true);
+        moving.ready();
+        assert_eq!(moving.install(), Event::Exit, "{next}");
+        let installed = moving.computer.native().unwrap().version;
+        assert_eq!(installed, Some(release(SUCCESSOR)), "{next}");
+    }
+}
+
 #[test]
 fn an_electron_release_is_never_offered_to_next() {
     let mut moving = Moving::new(false);
@@ -1896,7 +1912,7 @@ fn next_updates_itself_before_it_moves() {
 
 #[test]
 fn an_installed_native_evb_viewer_is_only_started() {
-    for version in [SUCCESSOR, "0.1.701"] {
+    for version in [SUCCESSOR, "0.2.1"] {
         let mut moving = Moving::new(true);
         moving.computer.put(version, Start::Works);
         moving.ready();
@@ -1935,7 +1951,7 @@ fn an_installed_evb_viewer_that_does_not_run_is_installed_again() {
 fn a_newer_evb_viewer_that_does_not_run_is_not_replaced_by_an_older_one() {
     for start in [Start::Refused, Start::Silent, Start::Dies] {
         let mut moving = Moving::new(true);
-        moving.computer.put("0.1.701", start);
+        moving.computer.put("0.2.1", start);
         for _ in 0..2 {
             moving.ready();
             let event = moving.install();
@@ -1945,10 +1961,10 @@ fn a_newer_evb_viewer_that_does_not_run_is_not_replaced_by_an_older_one() {
             );
             moving.stays();
             let installed = moving.computer.native().unwrap().version;
-            assert_eq!(installed, Some(release("0.1.701")));
+            assert_eq!(installed, Some(release("0.2.1")));
             assert!(!moving.downloaded());
         }
-        moving.computer.put("0.1.701", Start::Works);
+        moving.computer.put("0.2.1", Start::Works);
         moving.ready();
         assert_eq!(moving.install(), Event::Exit, "{start:?}");
     }
@@ -1956,13 +1972,13 @@ fn a_newer_evb_viewer_that_does_not_run_is_not_replaced_by_an_older_one() {
     let mut moving = Moving::new(true);
     moving.ready();
     assert!(moving.downloaded());
-    moving.computer.put("0.1.701", Start::Silent);
+    moving.computer.put("0.2.1", Start::Silent);
     assert!(matches!(
         moving.install(),
         Event::InstallBlocked(Problem::DidNotStart, _)
     ));
     let installed = moving.computer.native().unwrap().version;
-    assert_eq!(installed, Some(release("0.1.701")));
+    assert_eq!(installed, Some(release("0.2.1")));
 }
 
 #[test]
