@@ -911,7 +911,7 @@ impl Viewer {
             has_selection: document.is_some_and(|doc| doc.text.has_selection()),
             has_path: !kept && self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
-            tool: self.editor.tool.map(super::editor::Tool::action),
+            tool: self.tool_in_hand(cx).map(super::editor::Tool::action),
             dirty: self.unsaved(cx),
             // Undo applies a picture being placed, then takes it back.
             undo: self.editor.image.is_some() || edits.is_some_and(PilotEdit::can_undo),
@@ -3552,7 +3552,14 @@ fn annotation_parity_tooltip_description_and_one_active_button_after_a_click(
                 .expect("named toolbar button")
         };
         let note = control("annotations.createNotes");
-        assert_eq!(note["description"], text(cx, "annotations.placeHint"));
+        assert_eq!(
+            note["description"],
+            format!(
+                "{}\n{}",
+                text(cx, "annotations.placeHint"),
+                text(cx, "annotations.pressAgainToStop")
+            )
+        );
         assert_eq!(note["toggled"], "True");
         assert!(note["selected"].is_null());
         for button in ["zoom.handTool", "zoom.textSelect"] {

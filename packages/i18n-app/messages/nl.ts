@@ -1070,6 +1070,8 @@ export default {
         penTabletMode: 'Tekentabletmodus',
         penTabletModeDescription:
             'Gereedschappen blijven actief na elke markering. De pen gebruikt het gekozen gereedschap, de muis selecteert en verplaatst annotaties, en de zijknop of gum van de pen wist streken.',
+        penTabletModeHelp:
+            'Gereedschappen blijven actief na elke markering. Zodra u een pen gebruikt, tekent de pen en selecteert en verplaatst de muis. Kies een gereedschap met de muis om het met de muis te gebruiken. De zijknop of gum van de pen wist streken.',
         draw: 'Tekenen',
         text: 'Tekst',
         highlight: 'Markering',
@@ -1099,6 +1101,7 @@ export default {
         createNotes: 'Notitie toevoegen',
         stickyDescription: 'Plaats een plaknotitie op de pagina.',
         placeHint: 'Klik in het document om een plaknotitie te plaatsen.',
+        pressAgainToStop: 'Druk opnieuw om te stoppen.',
         page: 'Pagina',
         annotations: 'Annotaties',
         select: 'Tekening selecteren',

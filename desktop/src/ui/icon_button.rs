@@ -59,6 +59,7 @@ pub struct IconButton {
     hover_fg: Option<Hsla>,
     border_color: Option<Hsla>,
     focus: Option<FocusHandle>,
+    hover_group: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
 
@@ -120,6 +121,7 @@ impl IconButton {
             hover_fg: None,
             border_color: None,
             focus: None,
+            hover_group: None,
             on_click: None,
         }
     }
@@ -256,6 +258,12 @@ impl IconButton {
     #[allow(dead_code)]
     pub fn border_color(mut self, color: Hsla) -> Self {
         self.border_color = Some(color);
+        self
+    }
+
+    /// Also draws the button as hovered while the pointer is anywhere in the element group `name`.
+    pub fn hover_group(mut self, name: impl Into<SharedString>) -> Self {
+        self.hover_group = Some(name.into());
         self
     }
 
@@ -399,6 +407,9 @@ impl RenderOnce for IconButton {
             button = button
                 .keyboard_control(theme)
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .when_some(self.hover_group, |el, group| {
+                    el.group_hover(group, move |s| s.bg(hover_bg).text_color(hover_fg))
+                })
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.prevent_default();
                 });

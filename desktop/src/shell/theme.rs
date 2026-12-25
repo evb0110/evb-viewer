@@ -58,7 +58,8 @@ pub struct Theme {
     pub strong_border: Hsla,
     /// `--app-primary`.
     pub primary: Hsla,
-    /// `--app-toolbar-control-active-bg`: an active or selected control.
+    /// `--app-toolbar-control-active-hover-bg`: an active or selected control. The plain active
+    /// colour is too close to `hover` to tell the two apart side by side.
     pub selected: Hsla,
     /// `--app-chrome-hover`: a hovered control.
     pub hover: Hsla,
@@ -148,7 +149,7 @@ impl Theme {
             swatch_border: color(tokens.pdf_color_swatch_border).opacity(0.45),
             strong_border: color(tokens.border_accented),
             primary: color(tokens.primary),
-            selected: color(tokens.toolbar_control_active_bg),
+            selected: color(tokens.toolbar_control_active_hover_bg),
             hover: color(tokens.chrome_hover),
             row_action_hover: if dark {
                 mix(tokens.bg, tokens.text, 0.20)

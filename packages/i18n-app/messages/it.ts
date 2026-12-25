@@ -1068,6 +1068,8 @@ export default {
         penTabletMode: 'Modalità tavoletta grafica',
         penTabletModeDescription:
             'Gli strumenti restano attivi dopo ogni tratto. La penna usa lo strumento scelto, il mouse seleziona e sposta le annotazioni, e il tasto laterale o la gomma della penna cancella i tratti.',
+        penTabletModeHelp:
+            'Gli strumenti restano attivi dopo ogni segno. Quando usi una penna, la penna disegna e il mouse seleziona e sposta. Scegli uno strumento con il mouse per usarlo con il mouse. Il tasto laterale o la gomma della penna cancella i tratti.',
         draw: 'Disegna',
         text: 'Testo',
         highlight: 'Evidenzia',
@@ -1097,6 +1099,7 @@ export default {
         createNotes: 'Aggiungi nota',
         stickyDescription: 'Posiziona una nota adesiva sulla pagina.',
         placeHint: 'Fai clic nel documento per posizionare una nota adesiva.',
+        pressAgainToStop: 'Premi di nuovo per smettere.',
         page: 'Pagina',
         annotations: 'Annotazioni',
         select: 'Seleziona disegno',

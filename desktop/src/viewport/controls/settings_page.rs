@@ -1820,7 +1820,7 @@ impl Viewer {
         // 4. Pen Tablet
         let pen_title = t("settings.penTablet");
         let pen_mode_label = t("annotations.penTabletMode");
-        let pen_mode_desc = t("annotations.penTabletModeDescription");
+        let pen_mode_desc = t("annotations.penTabletModeHelp");
         if matches_query(&query, &[&pen_title, &pen_mode_label, &pen_mode_desc]) {
             let mode_row = switch_with_help(
                 ui::Switch::new("settings-pen-tablet-mode", active.pen_tablet_mode)
@@ -3241,7 +3241,7 @@ mod tests {
             "menu.paste",
             "menu.selectAll",
             "annotations.penTabletMode",
-            "annotations.penTabletModeDescription",
+            "annotations.penTabletModeHelp",
             "zoom.fitWidth",
             "zoom.fitHeight",
             "zoom.singlePage",

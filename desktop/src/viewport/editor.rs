@@ -240,6 +240,17 @@ impl Drop for SaveAsReceipt {
     }
 }
 
+/// How often a pen touched a page in this run of the app. Never stored: after a restart, or without
+/// a tablet, Pen tablet mode takes no tool from the mouse.
+#[derive(Clone, Copy, Default, PartialEq, PartialOrd)]
+struct PenTouches(u64);
+
+impl gpui::Global for PenTouches {}
+
+fn pen_touches(cx: &gpui::App) -> PenTouches {
+    cx.try_global().copied().unwrap_or_default()
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) pending_agent_save_as: Option<SaveAsReceipt>,
@@ -249,7 +260,12 @@ pub(super) struct Editor {
     pub(super) fill_popover: Option<gpui::Entity<crate::ui::Popover>>,
     pub(super) style_entry: Option<super::styles::StyleEntry>,
     pub(super) tool: Option<Tool>,
-    pub(super) annotation_select: bool,
+    /// The Hand was on when the tool was armed; it comes back when the tool ends.
+    hand_before: bool,
+    /// The pen touches counted when the mouse last chose a tool (`Viewer::tool_for`).
+    mouse_chose_at: PenTouches,
+    /// The mouse or the pen, whichever last moved over the window.
+    in_hand: evb_pointer::Source,
     /// The device that started the current annotation gesture.
     pub(super) pointer: evb_pointer::Source,
     pub(super) pen_hover: Option<(Point<Pixels>, evb_pointer::Source)>,
@@ -329,7 +345,7 @@ impl Editor {
     pub(super) fn disarm(&mut self) {
         if !self.busy() {
             self.tool = None;
-            self.annotation_select = false;
+            self.hand_before = false;
             self.feedback_key("");
         }
     }
@@ -644,7 +660,9 @@ impl Viewer {
     }
 
     pub(super) fn apply_armed_markup(&mut self, cx: &mut Context<Self>) {
-        if let Some(tool) = self.editor.tool.filter(|tool| tool.markup())
+        if let Some(tool) = self
+            .tool_for(self.editor.pointer, cx)
+            .filter(|tool| tool.markup())
             && self
                 .document
                 .as_ref()
@@ -652,8 +670,7 @@ impl Viewer {
             && self.mark_selection(tool.action(), cx).is_some()
             && !self.keep_tool_active(tool, cx)
         {
-            self.editor.disarm();
-            self.editor.annotation_select = true;
+            self.end_tool();
         }
     }
 
@@ -847,20 +864,73 @@ impl Viewer {
             || (cx.global::<Settings>().active.annotation_keep_active && tool != Tool::Note)
     }
 
-    /// Arms `tool` for the next press on a page, or disarms it when it is armed.
+    /// The tool a press of `source` on a page uses. The press, the cursor and the marked button all
+    /// ask here. In Pen tablet mode the mouse leaves the tool to a pen that has touched a page, until
+    /// a tool is chosen again without the pen.
+    pub(super) fn tool_for(&self, source: evb_pointer::Source, cx: &gpui::App) -> Option<Tool> {
+        self.editor.tool.filter(|_| {
+            source != evb_pointer::Source::Mouse
+                || !cx.global::<Settings>().active.pen_tablet_mode
+                || pen_touches(cx) <= self.editor.mouse_chose_at
+        })
+    }
+
+    pub(super) fn tool_in_hand(&self, cx: &gpui::App) -> Option<Tool> {
+        self.tool_for(self.editor.in_hand, cx)
+    }
+
+    /// The mouse or a pen moved or pressed. A palm or finger changes nothing.
+    pub(super) fn take_in_hand(&mut self, source: evb_pointer::Source, cx: &mut Context<Self>) {
+        if source != evb_pointer::Source::Touch
+            && source != self.editor.in_hand
+            && !(self.editor.pen_down() && source != self.editor.pointer)
+        {
+            self.editor.in_hand = source;
+            cx.notify();
+        }
+    }
+
+    /// A pen touched a page: from now on it has the tools.
+    pub(super) fn pen_touched(&mut self, cx: &mut Context<Self>) {
+        let PenTouches(count) = pen_touches(cx);
+        cx.set_global(PenTouches(count + 1));
+        cx.notify();
+    }
+
+    /// The tool is done: the pointer that was on before it comes back, the Hand or Text selection.
+    /// With something selected the reader goes on with that, so Text selection stays.
+    pub(super) fn end_tool(&mut self) {
+        if self.editor.busy() {
+            return;
+        }
+        if self.editor.tool.is_some() {
+            self.hand = self.editor.hand_before && self.editor.selected.is_empty();
+        }
+        self.editor.disarm();
+    }
+
+    /// Arms `tool` for the next press on a page, or ends it when its button is marked as on.
     pub(super) fn arm(&mut self, tool: Tool, cx: &mut Context<Self>) {
         if self.editor.busy() || !self.can_annotate() {
             return;
         }
-        self.hand = false;
         self.drag = None;
         self.area_armed = false;
-        let toggle_off = self.editor.tool == Some(tool);
-        self.editor.disarm();
-        self.editor.annotation_select = toggle_off;
-        if !toggle_off {
+        if self.tool_in_hand(cx) == Some(tool) {
+            self.end_tool();
+        } else {
+            let hand_before = match self.editor.tool {
+                Some(_) => self.editor.hand_before,
+                None => self.hand,
+            };
+            self.editor.disarm();
+            self.hand = false;
             self.editor.tool = Some(tool);
+            self.editor.hand_before = hand_before;
             self.editor.select(None);
+            if evb_pointer::current().source == evb_pointer::Source::Mouse {
+                self.editor.mouse_chose_at = pen_touches(cx);
+            }
         }
         self.record(json!({"event":"tool","tool":format!("{:?}", self.editor.tool)}));
         cx.notify();
@@ -1085,8 +1155,12 @@ impl Viewer {
         if let Some(tool) = self.editor.tool
             && !self.keep_tool_active(tool, cx)
         {
-            self.editor.tool = None;
-            self.editor.annotation_select = true;
+            if tool == Tool::Note {
+                self.end_tool();
+            } else {
+                // The new text box is selected, to be moved and resized.
+                self.editor.tool = None;
+            }
         }
         let note = match placed {
             Ok(note) => note.authored(Settings::author_name(cx)),

@@ -490,6 +490,8 @@ export default {
         penTabletMode: 'Pen tablet mode',
         penTabletModeDescription:
             "Tools stay on after each mark. The pen uses the selected tool, the mouse selects and moves annotations, and the pen's side button or eraser removes strokes.",
+        penTabletModeHelp:
+            "Tools stay on after each mark. Once you use a pen, it draws and the mouse selects and moves. Choose a tool with the mouse to use it with the mouse. The pen's side button or eraser removes strokes.",
         draw: 'Draw',
         text: 'Text',
         highlight: 'Highlight',
@@ -518,6 +520,7 @@ export default {
         createNotes: 'Add note',
         stickyDescription: 'Place a sticky note on the page.',
         placeHint: 'Click inside the document to place a sticky note.',
+        pressAgainToStop: 'Press again to stop.',
         page: 'Page',
         annotations: 'Annotations',
         select: 'Select Drawing',

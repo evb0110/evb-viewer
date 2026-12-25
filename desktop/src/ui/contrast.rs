@@ -128,7 +128,7 @@ impl SystemColors {
         let Self {
             window, text, gray, ..
         } = self;
-        let (hover, selected, strong) = (self.tint(0.08), self.tint(0.12), self.tint(0.3));
+        let (hover, selected, strong) = (self.tint(0.08), self.tint(0.2), self.tint(0.3));
         // A person may choose a highlight that only works as a fill. It is also an ink here.
         let (accent, on_accent) = if ratio(self.highlight, selected) >= 4.5 {
             (self.highlight, ink_on(self.highlight, self.highlight_text))
@@ -370,6 +370,29 @@ pub(crate) mod tests {
             }
             assert!(ratio(p.toolbar_control_disabled_fg, p.bg) >= 4.5);
         }
+    }
+
+    #[gpui::test]
+    fn a_selected_button_stands_out_more_than_one_under_the_pointer(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            for colors in [None].into_iter().chain(THEMES.map(Some)) {
+                set(colors, cx);
+                for dark in [false, true] {
+                    let theme = Theme::new(dark);
+                    let step = |color| {
+                        let (color, bar) = (channels(hex(color)), channels(hex(theme.chrome)));
+                        (0..3).map(|i| (color[i] - bar[i]).abs()).sum::<f32>()
+                    };
+                    let (hover, selected) = (step(theme.hover), step(theme.selected));
+                    assert!(
+                        hover > 0. && selected >= 1.8 * hover,
+                        "hover {hover}, selected {selected}, dark: {dark}, {colors:x?}"
+                    );
+                    assert!(ratio(hex(theme.primary), hex(theme.selected)) >= 4.5);
+                }
+            }
+            set(None, cx);
+        });
     }
 
     #[gpui::test]

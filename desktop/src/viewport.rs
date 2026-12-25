@@ -2927,7 +2927,7 @@ impl Viewer {
                     cx.stop_propagation();
                     return;
                 }
-                self.editor.disarm();
+                self.end_tool();
                 self.dismiss_note_tooltip(cx);
                 self.area_armed = false;
                 self.drag = None;
@@ -5281,7 +5281,7 @@ impl Render for Viewer {
                                     let painted = viewer.paint_annotations(window, cx);
                                     viewer.paint_review_highlight(window, theme, cx);
                                     document.text.paint(window, &viewer.search_marks());
-                                    viewer.text_pointer(window, &entity);
+                                    viewer.text_pointer(window, &entity, cx);
                                     painted
                                 }
                             } else {

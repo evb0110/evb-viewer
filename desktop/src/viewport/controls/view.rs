@@ -17,6 +17,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
     Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
 };
+use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
 const RECENT_TABLE_INSET: f32 = 15.0;
@@ -393,6 +394,54 @@ fn track_button(el: impl IntoElement, id: &'static str, cx: &Context<Viewer>) ->
         .child(el)
 }
 
+type Press = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+fn press_with(press: &Press) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let press = press.clone();
+    move |event, window, cx| press(event, window, cx)
+}
+
+/// The group a toolbar button and the free strips above and below it light up as.
+fn press_group(id: &str) -> SharedString {
+    format!("toolbar-press-{id}").into()
+}
+
+/// The toolbar's whole height above and below `button` presses it. The button keeps its size and
+/// place.
+fn full_height_press(
+    button: gpui::Div,
+    id: &'static str,
+    press: Option<&Press>,
+    cx: &App,
+) -> gpui::Div {
+    let scale = cx.global::<Settings>().active.scale();
+    // The bar's bottom line takes a pixel.
+    let row = (crate::viewport::TOOLBAR * scale).round() - 1.0;
+    let gap = (row - (tokens::TOOLBAR_CONTROL_SIZE * scale).round()) / 2.0;
+    let strip = |place: &'static str| {
+        div()
+            .id(SharedString::from(format!("{id}-{place}")))
+            .absolute()
+            .left_0()
+            .right_0()
+            .h(px(gap))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+    };
+    div()
+        .group(press_group(id))
+        .relative()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .h(px(row))
+        .child(button)
+        .when_some(press, |cell, press| {
+            cell.child(strip("above").top_0().on_click(press_with(press)))
+                .child(strip("below").bottom_0().on_click(press_with(press)))
+        })
+}
+
 /// Lets a press on a toolbar menu's button take over from another open menu.
 fn menu_trigger(
     button: gpui::Div,
@@ -458,6 +507,12 @@ impl Viewer {
                 && (self.controls.dialog_kind() == Some("more-tools")
                     || self.menu_opened_by("menu", cx)));
         let ink = toolbar_icon_color(selected, theme);
+        let press: Press = Rc::new(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+            if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                window.focus(&viewer.focus, cx);
+            }
+            viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
+        }));
         let mut button = if icons::svg(icon).is_some() {
             crate::ui::IconButton::new(id, icon, label.clone())
         } else {
@@ -477,12 +532,8 @@ impl Viewer {
         .icon_size(px(icon_size))
         .radius(px(radius))
         .icon_color(ink)
-        .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
-            if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
-                window.focus(&viewer.focus, cx);
-            }
-            viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
-        }));
+        .hover_group(press_group(id))
+        .on_click(press_with(&press));
         if matches!(
             action,
             Action::Reader(Command::NavigateBack | Command::NavigateForward)
@@ -494,13 +545,22 @@ impl Viewer {
         }
         if action == Action::Reader(Command::QuickNote) {
             let hint = if state.selected {
-                text(cx, "annotations.placeHint")
+                format!(
+                    "{}\n{}",
+                    text(cx, "annotations.placeHint"),
+                    text(cx, "annotations.pressAgainToStop")
+                )
             } else {
                 text(cx, "annotations.stickyDescription")
             };
             button = button.aria_description(hint.clone()).tooltip_text(hint);
         }
-        let button = track_button(button, diagnostic_id(action), cx);
+        let button = full_height_press(
+            track_button(button, diagnostic_id(action), cx),
+            id,
+            state.enabled.then_some(&press),
+            cx,
+        );
         if action == Action::Menu && state.enabled {
             let viewer = cx.entity().downgrade();
             return crate::ui::menu::switch_on_press(
@@ -564,6 +624,12 @@ impl Viewer {
         } else {
             theme.text.opacity(0.86)
         };
+        let press: Press = Rc::new(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+            if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                window.focus(&viewer.focus, cx);
+            }
+            viewer.dispatch(save, Origin::Toolbar, save_state.target, window, cx);
+        }));
         let primary = track_button(
             crate::ui::IconButton::new("save", icon_name, save_label)
                 .shortcut(save_shortcut)
@@ -575,15 +641,15 @@ impl Viewer {
                 .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
                 .round_sides(true, false)
                 .icon_color(primary_ink)
-                .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
-                    if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
-                        window.focus(&viewer.focus, cx);
-                    }
-                    viewer.dispatch(save, Origin::Toolbar, save_state.target, window, cx);
-                })),
+                .hover_group(press_group("save"))
+                .on_click(press_with(&press)),
             "save",
             cx,
         );
+        let primary = full_height_press(primary, "save", primary_enabled.then_some(&press), cx);
+        let open_menu: Press = Rc::new(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+            viewer.open_save_menu(window, cx);
+        }));
 
         let trigger = crate::ui::IconButton::new("save-options", "ph:caret-down", options_label)
             .focus_handle(toolbar_button_focus(
@@ -598,17 +664,19 @@ impl Viewer {
             .icon_size(px(tokens::TOOLBAR_SAVE_CHEVRON_SIZE * scale))
             .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
             .round_sides(!primary_enabled && trigger_enabled, true)
-            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                viewer.open_save_menu(window, cx);
-            }));
-        let trigger = div()
-            .flex_none()
-            .child(trigger)
-            .when(trigger_enabled, |el| {
-                menu_trigger(el, "save", cx, |viewer, window, cx| {
-                    viewer.open_save_menu(window, cx)
-                })
-            });
+            .hover_group(press_group("save-options"))
+            .on_click(press_with(&open_menu));
+        let trigger = full_height_press(
+            div().flex_none().child(trigger),
+            "save-options",
+            trigger_enabled.then_some(&open_menu),
+            cx,
+        )
+        .when(trigger_enabled, |el| {
+            menu_trigger(el, "save", cx, |viewer, window, cx| {
+                viewer.open_save_menu(window, cx)
+            })
+        });
 
         div()
             .flex_none()
@@ -665,25 +733,33 @@ impl Viewer {
         };
         let label = text(cx, key);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
-        crate::ui::IconButton::new(id, icon, label)
+        let press: Press = Rc::new(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+            if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                window.focus(&viewer.focus, cx);
+            }
+            // Looking around leaves a picture being placed as it is.
+            if viewer.editor.composing() {
+                viewer.after_note(window, cx, move |viewer, _, cx| viewer.jump_edge(last, cx));
+            } else {
+                viewer.jump_edge(last, cx);
+            }
+        }));
+        let button = crate::ui::IconButton::new(id, icon, label)
             .focus_handle(toolbar_button_focus(id, enabled, window, cx))
             .disabled(!enabled)
             .width(px((control_h * 0.85).round()))
             .height(px(control_h))
             .icon_size(px(15.0 * scale))
             .radius(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
-            .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
-                if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
-                    window.focus(&viewer.focus, cx);
-                }
-                // Looking around leaves a picture being placed as it is.
-                if viewer.editor.composing() {
-                    viewer.after_note(window, cx, move |viewer, _, cx| viewer.jump_edge(last, cx));
-                } else {
-                    viewer.jump_edge(last, cx);
-                }
-            }))
-            .into_any_element()
+            .hover_group(press_group(id))
+            .on_click(press_with(&press));
+        full_height_press(
+            div().flex_none().child(button),
+            id,
+            enabled.then_some(&press),
+            cx,
+        )
+        .into_any_element()
     }
 
     fn page_control_minimum(
@@ -1120,22 +1196,23 @@ impl Viewer {
                             .child(self.page.to_string()),
                     )
                 });
+            let press: Press = Rc::new(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                viewer.dispatch(page_action, Origin::Toolbar, page_state.target, window, cx);
+            }));
             if page_state.enabled {
                 display = display
                     .keyboard_control(theme)
                     .hover(move |s| s.bg(theme.hover))
+                    .group_hover(press_group("page-navigation"), move |s| s.bg(theme.hover))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        viewer.dispatch(
-                            page_action,
-                            Origin::Toolbar,
-                            page_state.target,
-                            window,
-                            cx,
-                        );
-                    }));
+                    .on_click(press_with(&press));
             }
-            track_button(display.app_tooltip(tip, ""), "page-navigation", cx)
+            full_height_press(
+                track_button(display.app_tooltip(tip, ""), "page-navigation", cx),
+                "page-navigation",
+                page_state.enabled.then_some(&press),
+                cx,
+            )
         };
 
         let arrows = if show_edges { 4. } else { 2. };
@@ -1212,26 +1289,33 @@ impl Viewer {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             });
+        let press: Press = Rc::new(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+            viewer.toggle_zoom_popover(window, cx);
+        }));
         if enabled {
             display = display
                 .keyboard_control(theme)
                 .hover(move |s| s.bg(theme.hover))
+                .group_hover(press_group("actual-size"), move |s| s.bg(theme.hover))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                    viewer.toggle_zoom_popover(window, cx);
-                }));
+                .on_click(press_with(&press));
         }
         let open = self.controls.zoom_popover.is_some();
-        let display =
-            track_button(display.app_tooltip(tip, ""), "actual-size", cx).when(enabled, |button| {
-                crate::ui::menu::switch_on_press(
-                    button,
-                    move |_| open,
-                    cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
-                        viewer.open_zoom_popover(window, cx);
-                    }),
-                )
-            });
+        let display = full_height_press(
+            track_button(display.app_tooltip(tip, ""), "actual-size", cx),
+            "actual-size",
+            enabled.then_some(&press),
+            cx,
+        )
+        .when(enabled, |button| {
+            crate::ui::menu::switch_on_press(
+                button,
+                move |_| open,
+                cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
+                    viewer.open_zoom_popover(window, cx);
+                }),
+            )
+        });
 
         div()
             .flex_none()
@@ -1737,32 +1821,32 @@ impl Viewer {
                     .text_color(theme.muted),
             );
         }
+        let (actions, id, key) = (trigger.actions, trigger.id, trigger.label_key);
+        let press: Press = Rc::new(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+            viewer.open_command_menu(actions, id, key, window, cx);
+        }));
         if enabled {
-            let (actions, id, key) = (trigger.actions, trigger.id, trigger.label_key);
+            let (bg, ink) = if active_state {
+                (theme.selected, theme.primary)
+            } else {
+                (theme.hover, theme.text)
+            };
             btn = btn
                 .keyboard_control(theme)
-                .hover(move |s| {
-                    s.bg(if active_state {
-                        theme.selected
-                    } else {
-                        theme.hover
-                    })
-                    .text_color(if active_state {
-                        theme.primary
-                    } else {
-                        theme.text
-                    })
-                })
+                .hover(move |s| s.bg(bg).text_color(ink))
+                .group_hover(press_group(id), move |s| s.bg(bg).text_color(ink))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.open_command_menu(actions, id, key, window, cx);
-                }));
+                .on_click(press_with(&press));
         }
-        let btn = track_button(btn.app_tooltip(label, ""), trigger.id, cx);
+        let btn = full_height_press(
+            track_button(btn.app_tooltip(label, ""), id, cx),
+            id,
+            enabled.then_some(&press),
+            cx,
+        );
         if !enabled {
             return btn.into_any_element();
         }
-        let (actions, id, key) = (trigger.actions, trigger.id, trigger.label_key);
         menu_trigger(btn, id, cx, move |viewer, window, cx| {
             viewer.open_command_menu(actions, id, key, window, cx);
         })
@@ -1975,6 +2059,11 @@ impl Viewer {
                 .items_center()
                 .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
 
+            // The Hand and Text selection are one choice of two. A note is an action that ends, so
+            // it stands behind the divider, before the other annotation tools.
+            let mut note = layout
+                .interaction
+                .then(|| self.icon_control(Reader(QuickNote), None, false, focus, window, cx));
             if layout.interaction {
                 right = right
                     .child(
@@ -1987,14 +2076,6 @@ impl Viewer {
                             .child(self.icon_control(
                                 Reader(TextSelect),
                                 Some("ph:cursor-text"),
-                                false,
-                                focus,
-                                window,
-                                cx,
-                            ))
-                            .child(self.icon_control(
-                                Reader(QuickNote),
-                                None,
                                 false,
                                 focus,
                                 window,
@@ -2012,6 +2093,7 @@ impl Viewer {
                             .flex()
                             .items_center()
                             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                            .children(note.take())
                             .child(self.task_menu_trigger(
                                 TaskTrigger {
                                     id: "toolbar-annotate",
@@ -2051,7 +2133,8 @@ impl Viewer {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(tokens::TOOLBAR_GROUP_GAP * scale));
+                .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                .children(note.take());
             if layout.edges {
                 edges = edges
                     .child(self.icon_control(

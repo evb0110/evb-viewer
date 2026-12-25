@@ -1418,7 +1418,7 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
             assert_eq!(
-                cx.read(|cx| view.read(cx).page_cursor_at(pin)),
+                cx.read(|cx| view.read(cx).page_cursor_at(pin, cx)),
                 CursorStyle::PointingHand,
                 "hand={hand} cursor over note marker must be PointingHand"
             );
@@ -1724,7 +1724,7 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
             assert_eq!(
-                cx.read(|cx| view.read(cx).page_cursor_at(pt)),
+                cx.read(|cx| view.read(cx).page_cursor_at(pt, cx)),
                 CursorStyle::OpenHand,
                 "Hand mode cursor over {name} must stay OpenHand"
             );

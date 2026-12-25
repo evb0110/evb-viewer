@@ -1073,6 +1073,8 @@ export default {
         penTabletMode: 'Modo de mesa digitalizadora',
         penTabletModeDescription:
             'As ferramentas ficam ativas após cada traço. A caneta usa a ferramenta escolhida, o rato seleciona e move anotações, e o botão lateral ou a borracha da caneta apaga traços.',
+        penTabletModeHelp:
+            'As ferramentas ficam ativas após cada marca. Assim que usar uma caneta, ela desenha e o rato seleciona e move. Escolha uma ferramenta com o rato para a usar com o rato. O botão lateral ou a borracha da caneta apaga traços.',
         draw: 'Desenhar',
         text: 'Texto',
         highlight: 'Realce',
@@ -1102,6 +1104,7 @@ export default {
         createNotes: 'Adicionar nota',
         stickyDescription: 'Coloque uma nota adesiva na página.',
         placeHint: 'Clique dentro do documento para colocar uma nota adesiva.',
+        pressAgainToStop: 'Prima novamente para parar.',
         page: 'Página',
         annotations: 'Anotações',
         select: 'Selecionar',
