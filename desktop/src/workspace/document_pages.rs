@@ -113,7 +113,11 @@ impl SharedDocument {
     /// Why a page operation cannot start now, as an `errors` key, or `None`.
     pub fn pages_blocked(&self) -> Option<&'static str> {
         if self.edits.as_ref().is_none_or(|edits| !edits.ready()) {
-            return Some("errors.pageOps.prepare");
+            return Some(if self.annotations_unreadable() {
+                "annotations.inventoryIncompleteDocumentParseFailure"
+            } else {
+                "errors.pageOps.prepare"
+            });
         }
         if self.saving || self.paging || self.correcting || self.ocr.applying() {
             return Some("pageOps.operationInProgress");

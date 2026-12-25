@@ -2178,12 +2178,7 @@ mod tests {
                     std::sync::Arc::from([]),
                     cx,
                 );
-                assert!(matches!(save, Some(Err(error)) if error.code == "busy"));
-                assert!(
-                    doc.importing_annotations(),
-                    "a Save starts the read it waits for"
-                );
-                doc.cancel_import(cx);
+                assert!(matches!(save, Some(Err(error)) if error.code == "unchanged"));
             });
         });
         cx.run_until_parked();

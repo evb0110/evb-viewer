@@ -304,6 +304,15 @@ impl SharedDocument {
         self.inventory.as_ref()
     }
 
+    /// Whether the last read of the file's annotations failed.
+    pub fn annotations_unreadable(&self) -> bool {
+        self.inventory.as_ref().is_some_and(|inventory| {
+            inventory
+                .omissions
+                .contains(&crate::pilot_edit::InventoryOmission::DocumentParseFailure)
+        })
+    }
+
     /// A job of the user's works on this document, so the machine has no time for guesses.
     pub fn runs_a_job(&self) -> bool {
         self.saving
@@ -1111,9 +1120,17 @@ impl SharedDocument {
                 .edits
                 .as_ref()
                 .is_some_and(PilotEdit::needs_import_for_save);
+        let unreadable = unread && self.annotations_unreadable();
         if unread {
             // The last read failed or was cancelled. Without a new one the answer below would stay for good.
             self.import(cx);
+        }
+        if unreadable {
+            return Some(Err(Error::new(
+                "busy",
+                "Existing annotations could not be read from this PDF.",
+            )
+            .with_reason(crate::engine::UserReason::AnnotationsUnreadable)));
         }
         if unread || self.importing.is_some() {
             return Some(Err(Error::new(

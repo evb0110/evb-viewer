@@ -1469,11 +1469,20 @@ impl PilotEdit {
         self.baseline == Baseline::Ready
     }
 
-    /// A generated document already holds its complete working bytes, and so does a result that waits for a
-    /// place. Each can still be published if the reader failed, until we have edits to apply.
+    /// The working bytes can be published as they are if the reader failed, and annotations that are in no
+    /// file yet are appended under names of their own. Any other edit names an object of the file, which only
+    /// the read confirms.
     pub fn needs_import_for_save(&self) -> bool {
-        let whole = self.unpublished || self.unplaced();
-        !self.ready() && (!whole || self.recovering_drafts() || self.history.pending())
+        !self.ready() && (self.recovering_drafts() || (self.history.pending() && !self.only_adds()))
+    }
+
+    fn only_adds(&self) -> bool {
+        self.history.metadata().unsaved().is_empty()
+            && self.history.pending_plan().expected.iter().all(|entity| {
+                !entity.deleted
+                    && entity.identity.pdf_ref.is_none()
+                    && entity.saved_object().is_none()
+            })
     }
 
     pub fn recovering_drafts(&self) -> bool {

@@ -3185,7 +3185,7 @@ pub(super) mod tests {
                 doc.begin_save(crate::workspace::document::FailedSave::Save, &revision, Arc::from([PAGE]), cx),
                 Some(Err(error)) if error.code == "busy"
             ));
-            // The Save reads again. This test stays with a cancelled read.
+            assert!(doc.importing_annotations(), "a Save starts the read it waits for");
             doc.cancel_import(cx);
         });
         cx.run_until_parked();
@@ -4458,7 +4458,7 @@ pub(super) mod tests {
             shared.update(cx, |doc, cx| {
                 let edits = doc.edits.as_mut().unwrap();
                 assert_eq!(edits.live().count(), 2);
-                assert!(edits.needs_import_for_save());
+                assert!(!edits.needs_import_for_save(), "both are new");
                 let mut saved = NoteDraft::sticky(3, PAGE, [62., 188.], "#00ffff")
                     .unwrap()
                     .annotation()

@@ -4894,6 +4894,65 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
     assert!(lost.is_empty(), "{lost:#?}");
 }
 
+/// The file's own annotations cannot be read, as one page names a list that is not there. What the reader
+/// adds is saved all the same, after every byte the file had.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
+    const LOST: &[u8] = b"/Annots 99 0 R";
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    let source = root.join("unreadable.pdf");
+    numbered_with_notes(&source, 3, None, &[2]);
+    let mut original = fs::read(&source).unwrap();
+    let at = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).position(|part| part == what);
+    let list = at(&original, b"/Annots [10 0 R]").unwrap();
+    original[list..list + 16].copy_from_slice(b"/Annots 99 0 R  ");
+    fs::write(&source, &original).unwrap();
+    assert!(PilotEdit::read_annotations(&source).is_err());
+
+    let revision = engine::file_revision(&source).unwrap();
+    let store = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("unreadable");
+    let mut edits = PilotEdit::new(source.clone(), Some(Store::open(&store).unwrap()));
+    let page = PageBox {
+        view_box: [0., 0., 300., 200.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    // What a reader finds once the page names an empty list.
+    let marks = |path: &Path| {
+        let mut bytes = fs::read(path).unwrap();
+        assert!(bytes.starts_with(&original), "the file's own bytes stay");
+        let list = at(&bytes, LOST).unwrap();
+        bytes[list..list + LOST.len()].copy_from_slice(b"/Annots []    ");
+        let readable = root.join("unreadable-checked.pdf");
+        fs::write(&readable, bytes).unwrap();
+        let read = PilotEdit::read_annotations(&readable).unwrap();
+        read.iter().map(|mark| mark.page_index).collect::<Vec<_>>()
+    };
+
+    edits.highlight(0, page, &[INK_QUAD]).unwrap();
+    assert!(!edits.needs_import_for_save());
+    edits.save(None, &revision, &[page; 3]).unwrap();
+    assert!(!edits.dirty());
+    assert_eq!(marks(&source), [0]);
+    edits.highlight(1, page, &[INK_QUAD]).unwrap();
+    assert!(!edits.needs_import_for_save());
+    let copy = root.join("unreadable copy.pdf");
+    edits.save(Some(&copy), &revision, &[page; 3]).unwrap();
+    assert_eq!(marks(&copy), [0, 1]);
+    assert_eq!(marks(&source), [0]);
+
+    // A change of what a file holds waits for the read.
+    let saved = edits.live().next().unwrap().identity.id.clone();
+    edits
+        .update(
+            &saved,
+            [("contents".into(), "Later".into())].into_iter().collect(),
+        )
+        .unwrap();
+    assert!(edits.needs_import_for_save());
+}
+
 /// A draft as the released Electron app leaves it, saved here into the real file: what the reader changed or
 /// removed there is changed or gone, and every other part is as the file had it.
 #[test]

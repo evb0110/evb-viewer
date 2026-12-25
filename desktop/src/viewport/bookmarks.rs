@@ -2515,7 +2515,9 @@ impl Viewer {
             let unavailable = matches!(
                 self.outline_source(),
                 OutlineSource::Pdf { ready: true, .. } | OutlineSource::Djvu { items: None, .. }
-            );
+            ) || self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).annotations_unreadable());
             if unavailable {
                 self.bookmarks_load
                     .set_ready((doc_id, generation, false), ());
