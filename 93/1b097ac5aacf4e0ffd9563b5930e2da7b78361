@@ -1,0 +1,9 @@
+desktop/src/store/fsio.rs
+  ai_agent 299-300
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "931b097ac5aacf4e0ffd9563b5930e2da7b78361",
+  "prompts": {}
+}
