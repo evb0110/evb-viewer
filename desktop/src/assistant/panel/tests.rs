@@ -1,5 +1,8 @@
 use super::{
-    composer::{PRESETS, composer_field_width, paste_image, remove_image, workflow},
+    composer::{
+        PRESETS, composer_field_width, paste_image, provider_disabled_reason, remove_image,
+        workflow,
+    },
     header::next_instance,
     timeline::{busy_status_text, copy_transcript_text, render_markdown},
     *,
@@ -170,6 +173,7 @@ fn choosing_a_provider_in_one_tab_leaves_the_other_tabs_alone(cx: &mut gpui::Tes
         ensure(&b, cx);
         runtime::load_instances(cx);
         let chosen = |owner, cx: &App| runtime::selected_for(owner, cx).unwrap();
+        next_instance(&a, cx);
         assert_eq!(chosen(&a, cx), "codex");
 
         next_instance(&b, cx);
@@ -1320,4 +1324,157 @@ fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext)
             .insert("codex".into(), Catalog::Ready(Vec::new()));
         assert!(render_provider_banner(&owner, None, theme, cx).is_none());
     });
+}
+
+/// One start of the app on `profile`, with a tab of a new window.
+fn start(profile: &std::path::Path, cx: &mut gpui::TestAppContext) -> DocumentTab {
+    let owner = DocumentTab {
+        tab: "tab".into(),
+        document: Some(1),
+    };
+    cx.update(|cx| {
+        cx.set_global(Settings::load(None));
+        crate::ui::install(cx);
+        runtime::install_with(Some(profile.to_path_buf()), false, Vec::new(), cx);
+        ensure(&owner, cx);
+        runtime::load_instances(cx);
+    });
+    owner
+}
+
+/// The provider that gets this tab's next question, or why none does. Whatever holds a question back
+/// is also said above the conversation.
+fn receiver(owner: &DocumentTab, cx: &mut gpui::TestAppContext) -> Result<String, String> {
+    cx.update(|cx| {
+        if let Some(reason) = provider_disabled_reason(owner, true, cx) {
+            let banner = header::render_provider_banner(owner, None, Theme::new(false), cx);
+            assert!(banner.is_some(), "no word about: {reason}");
+            return Err(reason);
+        }
+        Ok(selected_instance(owner, cx).unwrap().id)
+    })
+}
+
+fn switch(id: &str, on: bool, cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| runtime::edit_instance(id, Vec::new(), |i| i.enabled = on, cx))
+        .unwrap();
+}
+
+const ASKED: &str = "Select or configure a provider instance in Settings.";
+
+#[gpui::test]
+fn the_chosen_provider_and_its_model_are_there_after_a_restart(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = start(dir.path(), cx);
+    cx.update(|cx| {
+        runtime::select_instance(&owner, "claude".into(), cx);
+        runtime::update_choice(&owner, "claude", cx, |choice| {
+            choice.model = Some("claude-opus-5-6".into());
+            choice.effort = Some("high".into());
+        });
+    });
+    for _ in 0..2 {
+        let owner = start(dir.path(), cx);
+        assert_eq!(receiver(&owner, cx).unwrap(), "claude");
+        cx.update(|cx| {
+            // The models are not read yet, and the only known one is another.
+            let mut claude = selected_instance(&owner, cx).unwrap();
+            claude.custom_models = vec![("mine".into(), None)];
+            let settings = runtime::settings_for(&owner, &claude, cx);
+            assert_eq!(settings.model.as_deref(), Some("claude-opus-5-6"));
+            assert_eq!(settings.effort.as_deref(), Some("high"));
+        });
+    }
+}
+
+#[gpui::test]
+fn without_a_known_choice_the_user_is_asked(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = start(dir.path(), cx);
+    assert_eq!(receiver(&owner, cx), Err(ASKED.into()));
+    // A tab of another window takes the first answer too.
+    let other = DocumentTab {
+        tab: "other window".into(),
+        document: Some(2),
+    };
+    cx.update(|cx| {
+        ensure(&other, cx);
+        runtime::select_instance(&owner, "claude".into(), cx);
+    });
+    assert_eq!(receiver(&owner, cx).unwrap(), "claude");
+    assert_eq!(receiver(&other, cx).unwrap(), "claude");
+
+    // With one provider switched on there is nothing to ask.
+    let dir = tempfile::tempdir().unwrap();
+    let owner = start(dir.path(), cx);
+    for id in ["codex", "pi"] {
+        switch(id, false, cx);
+    }
+    assert_eq!(receiver(&owner, cx).unwrap(), "claude");
+}
+
+#[gpui::test]
+fn a_chosen_provider_that_cannot_be_used_is_not_replaced(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = start(dir.path(), cx);
+    cx.update(|cx| {
+        let mut work = cx.global::<Assistant>().instances.clone().unwrap()[1].clone();
+        work.id = "claude_work".into();
+        runtime::add_instance(work, Vec::new(), cx).unwrap();
+        runtime::select_instance(&owner, "claude_work".into(), cx);
+    });
+    assert_eq!(receiver(&owner, cx).unwrap(), "claude_work");
+
+    switch("claude_work", false, cx);
+    let off = Err("This instance is disabled in Settings.".to_owned());
+    assert_eq!(receiver(&owner, cx), off);
+    let owner = start(dir.path(), cx);
+    assert_eq!(receiver(&owner, cx), off, "after a restart too");
+    switch("claude_work", true, cx);
+    assert_eq!(receiver(&owner, cx).unwrap(), "claude_work");
+
+    // Without a login the question would only fail.
+    cx.update(|cx| {
+        let assistant = cx.global_mut::<Assistant>();
+        let id = "claude_work".to_owned();
+        assistant
+            .catalogs
+            .insert(id.clone(), runtime::Catalog::Ready(Vec::new()));
+        let status = crate::assistant::providers::account::Status {
+            version: None,
+            auth: crate::assistant::providers::account::Auth::SignedOut,
+            home: None,
+            checked: std::time::Instant::now(),
+        };
+        assistant.statuses.insert(id, status);
+    });
+    assert_eq!(
+        receiver(&owner, cx),
+        Err("Sign in to this instance to send a message.".into())
+    );
+
+    // Removed while a tab shows it: neither the tab nor the next start takes another one.
+    cx.update(|cx| {
+        runtime::select_instance(&owner, "claude_work".into(), cx);
+        runtime::remove_instance("claude_work", cx).unwrap();
+    });
+    assert_eq!(receiver(&owner, cx), Err(ASKED.into()));
+    let owner = start(dir.path(), cx);
+    assert_eq!(receiver(&owner, cx), Err(ASKED.into()));
+}
+
+#[gpui::test]
+fn an_unreadable_choice_is_asked_for_and_not_guessed(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = models::Preferences::path(dir.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"{ broken").unwrap();
+    let owner = start(dir.path(), cx);
+    for id in ["codex", "pi"] {
+        switch(id, false, cx);
+    }
+    assert_eq!(receiver(&owner, cx), Err(ASKED.into()));
+    cx.update(|cx| runtime::select_instance(&owner, "claude".into(), cx));
+    assert_eq!(receiver(&owner, cx).unwrap(), "claude");
+    assert_eq!(std::fs::read(&path).unwrap(), b"{ broken");
 }

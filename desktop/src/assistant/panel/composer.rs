@@ -363,7 +363,11 @@ pub(super) fn render_presets(
     row.into_any_element()
 }
 
-fn provider_disabled_reason(owner: &DocumentTab, has_document: bool, cx: &App) -> Option<String> {
+pub(super) fn provider_disabled_reason(
+    owner: &DocumentTab,
+    has_document: bool,
+    cx: &App,
+) -> Option<String> {
     if !has_document {
         return Some(text(cx, "assistant.noDocumentDescription"));
     }

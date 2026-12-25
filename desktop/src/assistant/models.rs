@@ -806,6 +806,24 @@ mod tests {
         );
     }
 
+    /// The profile's own choice of a provider stays, else the other profile's comes along.
+    #[test]
+    fn a_merge_brings_the_chosen_provider_along() {
+        for (own, kept) in [(None, "claude"), (Some("pi"), "pi")] {
+            let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            for (profile, selected) in [(&from, Some("claude")), (&to, own)] {
+                let path = Preferences::path(profile.path());
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let file = json!({"version": 1, "selected": selected});
+                std::fs::write(path, file.to_string()).unwrap();
+            }
+            Preferences::merge(from.path(), to.path()).unwrap();
+            let merged = std::fs::read(Preferences::path(to.path())).unwrap();
+            let merged: Value = serde_json::from_slice(&merged).unwrap();
+            assert_eq!(merged["selected"], kept);
+        }
+    }
+
     #[test]
     fn preferences_round_trip_choices_and_favorites_across_reloads() {
         let dir = tempfile::tempdir().unwrap();
