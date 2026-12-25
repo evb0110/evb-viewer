@@ -422,6 +422,52 @@ fn stop_interrupts_each_driver_and_ends_the_turns_grant() {
     }
 }
 
+/// A provider that hangs does not hold the chat: after the limit its process is ended, the text so
+/// far stays, and the next message gets an answer from a new process.
+#[test]
+fn a_stop_the_provider_does_not_confirm_ends_its_process_and_keeps_the_chat() {
+    for driver in [Driver::Codex, Driver::Claude, Driver::Pi] {
+        let mut rig = rig("");
+        rig.chats.stop_limit = Duration::from_millis(300);
+        let key = rig.key(driver.id(), "tab-a");
+        let instance = instance(driver.id(), driver);
+        let mut send = |rig: &mut Rig, text: &str| {
+            rig.chats
+                .send(&key, &instance, 1, rig.guard("tab-a"), say(text, None))
+                .unwrap();
+        };
+        send(&mut rig, "[slow] first");
+        let pid = rig.pid_once_running();
+        // SAFETY: a child of this test, which hangs from here on.
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGSTOP) }, 0);
+        while let Ok(event) = rig.events.try_recv() {
+            rig.chats.apply(event);
+        }
+        let answer = |chats: &Chats| {
+            let messages = &chats.get(&key).unwrap().messages;
+            let answer = messages.iter().find(|m| m.role == Role::Assistant);
+            answer.unwrap().text.clone()
+        };
+        let before = answer(&rig.chats);
+        rig.chats.stop(&key);
+        rig.settle(&key);
+        assert_eq!(rig.last(&key), "Interrupted", "{driver:?}");
+        assert!(answer(&rig.chats).starts_with(&before), "{driver:?}");
+        assert!(gone(pid), "{driver:?} outlived its stop");
+
+        send(&mut rig, "second");
+        rig.settle(&key);
+        let chat = rig.chats.get(&key).unwrap();
+        assert_eq!(chat.status, Status::Idle, "{driver:?}");
+        assert!(
+            chat.process_id().is_some_and(|new| new != pid),
+            "{driver:?}"
+        );
+        assert_eq!(chat.messages.last().unwrap().role, Role::Assistant);
+        rig.chats.shutdown();
+    }
+}
+
 /// Changing an instance cancels its turn and ends its process, and the next
 /// message starts a new one; deleting it takes the conversation along.
 #[test]

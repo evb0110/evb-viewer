@@ -173,7 +173,7 @@ pub fn start(start: Start, events: Events) -> Result<Claude, String> {
             args: args(&start).into_iter().map(Into::into).collect(),
             env,
             cwd: start.cwd,
-            within: None,
+            within: Some(start.within),
         },
         lines,
     )

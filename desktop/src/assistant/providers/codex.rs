@@ -181,7 +181,7 @@ fn launch(
             args,
             env,
             cwd: start.cwd,
-            within: None,
+            within: Some(start.within),
         },
         incoming,
     )

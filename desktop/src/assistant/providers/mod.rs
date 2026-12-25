@@ -615,6 +615,8 @@ pub trait Session: Send {
 /// owns the channel; the chat drops it once that conversation is gone.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// The chat's own: this turn was stopped, and the provider did not confirm it in time.
+    StopUnconfirmed(u64),
     /// Codex could not resume the old thread and has opened a new one.
     FreshContext,
     /// The provider's own resumable id: a Codex thread or a Claude session.
@@ -656,6 +658,8 @@ pub struct Retry {
 pub struct Start<'a> {
     pub launch: Launch,
     pub cwd: &'a Path,
+    /// Whoever started the process may end it here, also while it is not answering.
+    pub within: &'a Children,
     pub mcp_url: String,
     pub mcp_token: String,
     /// The settings of the first turn. Claude fixes effort and Fast mode

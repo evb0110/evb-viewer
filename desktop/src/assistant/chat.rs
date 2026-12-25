@@ -20,6 +20,7 @@
 use super::{
     attachments::{Attachment, MAX_IMAGES, Refused},
     models::Settings,
+    process::Children,
     providers::{self, Blocked, Driver, Event, Instance, Retry, Session},
     scope::{Binding, Scopes},
     secrets::Store,
@@ -32,6 +33,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
     thread,
+    time::Duration,
 };
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -431,6 +433,8 @@ pub struct Conversation {
     turn: Option<u64>,
     next_work_id: u64,
     process: Shared,
+    /// Ends `process`, also while a worker waits for it.
+    children: Children,
     /// Set when the current turn is stopped or steered before it was sent:
     /// its start then submits nothing, as Electron's start does.
     cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -497,12 +501,16 @@ pub struct Environment {
     pub server_url: Box<dyn Fn() -> Result<String, String> + Send + Sync>,
 }
 
+/// How long a provider may take to confirm a stop. Then its process is ended.
+const STOP_LIMIT: Duration = Duration::from_secs(12);
+
 pub struct Chats {
     pub conversations: HashMap<Key, Conversation>,
     scopes: Scopes,
     environment: Arc<Environment>,
     events: UnboundedSender<Tagged>,
     next_generation: u64,
+    stop_limit: Duration,
 }
 
 impl Chats {
@@ -517,6 +525,7 @@ impl Chats {
             environment,
             events,
             next_generation: 0,
+            stop_limit: STOP_LIMIT,
         }
     }
 
@@ -554,6 +563,7 @@ impl Chats {
                 turn: None,
                 next_work_id: 1,
                 process: Arc::default(),
+                children: Children::default(),
                 cancel: Arc::default(),
             })
     }
@@ -682,6 +692,7 @@ impl Chats {
         let needs_start = conversation.process.lock().unwrap().is_none();
         if needs_start {
             conversation.generation = started;
+            conversation.children = Children::default();
             conversation.started_with = Some(outgoing.settings.clone());
         }
         conversation.status = if needs_start {
@@ -691,6 +702,7 @@ impl Chats {
         };
         let generation = conversation.generation;
         let process = conversation.process.clone();
+        let children = conversation.children.clone();
         conversation.cancel = Arc::default();
         let cancel = conversation.cancel.clone();
         let session_key = conversation.session_key.clone();
@@ -728,6 +740,7 @@ impl Chats {
                     key.clone(),
                     generation,
                     events.clone(),
+                    &children,
                 ) {
                     Ok(session) => {
                         *process.lock().unwrap() = Some(session);
@@ -790,6 +803,16 @@ impl Chats {
         // The turn's grant ends now: a tool call still in flight is denied.
         if let Some(turn) = conversation.turn {
             self.scopes.unbind(&conversation.session_key, turn);
+            let (events, limit) = (self.events.clone(), self.stop_limit);
+            let expired = Tagged {
+                key: key.clone(),
+                generation: conversation.generation,
+                event: Ok(Event::StopUnconfirmed(turn)),
+            };
+            thread::spawn(move || {
+                thread::sleep(limit);
+                let _ = events.unbounded_send(expired);
+            });
         }
         let process = conversation.process.clone();
         thread::spawn(move || {
@@ -902,9 +925,13 @@ impl Chats {
                 conversation
                     .cancel
                     .store(true, std::sync::atomic::Ordering::SeqCst);
-                if let Some(mut session) = conversation.process.lock().unwrap().take() {
+                // Quit does not wait for a worker that a hanging provider holds.
+                if let Ok(mut process) = conversation.process.try_lock()
+                    && let Some(mut session) = process.take()
+                {
                     session.stop();
                 }
+                conversation.children.end();
             }
         }
         self.scopes.clear();
@@ -938,6 +965,11 @@ impl Chats {
             return false;
         };
         if conversation.generation != tagged.generation {
+            return false;
+        }
+        if let Ok(Event::StopUnconfirmed(turn)) = tagged.event
+            && (conversation.status != Status::Stopping || conversation.turn != Some(turn))
+        {
             return false;
         }
         let end_turn = |c: &mut Conversation, scopes: &Scopes, work_status: WorkItemStatus| {
@@ -1078,6 +1110,20 @@ impl Chats {
                     .messages
                     .push(Message::notice(Notice::new("assistant.interrupted", &[])));
             }
+            Ok(Event::StopUnconfirmed(_)) => {
+                end_turn(conversation, &self.scopes, WorkItemStatus::Interrupted);
+                // A worker can hold the session, so its process ends from outside, and what it still
+                // reports belongs to no conversation. The next message starts a new one.
+                conversation.children.end();
+                let old = std::mem::take(&mut conversation.process);
+                thread::spawn(move || drop(old));
+                self.next_generation += 1;
+                conversation.generation = self.next_generation;
+                conversation.status = Status::Idle;
+                conversation
+                    .messages
+                    .push(Message::notice(Notice::new("assistant.interrupted", &[])));
+            }
             Ok(Event::Failed(detail)) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
                 conversation.status = Status::Idle;
@@ -1113,6 +1159,7 @@ fn start(
     key: Key,
     generation: u64,
     events: UnboundedSender<Tagged>,
+    children: &Children,
 ) -> Result<Box<dyn Session>, Notice> {
     let label = instance.label();
     let label = label.as_str();
@@ -1157,6 +1204,7 @@ fn start(
         providers::Start {
             launch,
             cwd: &environment.cwd,
+            within: children,
             mcp_url: url,
             mcp_token: token,
             settings,

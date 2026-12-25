@@ -174,7 +174,7 @@ pub fn start(start: Start, events: Events) -> Result<Pi, String> {
             args,
             env,
             cwd: start.cwd,
-            within: None,
+            within: Some(start.within),
         },
         lines,
     )
