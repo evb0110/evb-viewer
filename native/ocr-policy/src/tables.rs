@@ -112,26 +112,31 @@ fn rows(mut lines: Vec<LayerLine>) -> Vec<LayerLine> {
         let holds = |a: Rect, b: Rect| (a[1]..=a[3]).contains(&((b[1] + b[3]) * 0.5));
         let Some(row) = rows.last_mut().filter(|row| {
             let (a, b) = (row.bbox, line.bbox);
-            let shared = a[2].min(b[2]) - a[0].max(b[0]);
+            // Words, not the whole row: a piece may fill a gap between them.
+            let clear = row.words.iter().all(|w| {
+                let shared = w.bbox[2].min(b[2]) - w.bbox[0].max(b[0]);
+                shared <= 0.25 * (w.bbox[2] - w.bbox[0]).min(b[2] - b[0])
+            });
             row.text_angle.unwrap_or_default() == line.text_angle.unwrap_or_default()
                 && (holds(a, b) || holds(b, a))
-                && shared <= 0.25 * (a[2] - a[0]).min(b[2] - b[0])
+                && clear
         }) else {
             rows.push(line);
             continue;
         };
         row.bbox = union(row.bbox, line.bbox);
-        let before = if row.direction == Direction::Rtl {
-            line.bbox[2] > row.words[0].bbox[2]
-        } else {
-            line.bbox[0] < row.words[0].bbox[0]
-        };
-        if before {
+        let at = row.words.iter().position(|w| {
+            if row.direction == Direction::Rtl {
+                w.bbox[2] < line.bbox[2]
+            } else {
+                w.bbox[0] > line.bbox[0]
+            }
+        });
+        let at = at.unwrap_or(row.words.len());
+        if at == 0 {
             row.paragraph_break = line.paragraph_break;
-            row.words.splice(0..0, line.words);
-        } else {
-            row.words.extend(line.words);
         }
+        row.words.splice(at..at, line.words);
     }
     rows
 }

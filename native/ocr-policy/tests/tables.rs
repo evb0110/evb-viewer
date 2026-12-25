@@ -141,6 +141,23 @@ fn separately_recognized_words_of_one_row_share_a_line() {
 }
 
 #[test]
+fn a_piece_between_two_words_of_a_row_joins_their_line() {
+    use Direction::{Ltr, Rtl};
+    let mut page = layer(vec![
+        line(Ltr, None, vec![word("Name", [10., 10., 60., 30.])]),
+        line(Ltr, None, vec![word("paid", [330., 10., 370., 30.])]),
+        line(Ltr, None, vec![word("Total", [210., 11., 260., 31.])]),
+        line(Ltr, None, vec![word("1,250", [270., 12., 320., 32.])]),
+        line(Rtl, None, vec![word("ג", [20., 210., 40., 230.])]),
+        line(Rtl, None, vec![word("א", [150., 211., 170., 231.])]),
+        line(Rtl, None, vec![word("ב", [80., 212., 100., 232.])]),
+    ]);
+    tables::apply(&mut page, &grid());
+    assert_eq!(cell_text(&page, 0, 1), [("Total 1,250 paid".into(), None)]);
+    assert_eq!(cell_text(&page, 1, 0), [("א ב ג".into(), None)]);
+}
+
+#[test]
 fn latin_words_in_a_right_to_left_cell_keep_their_order() {
     use Direction::{Ltr, Rtl};
     let mut page = layer(vec![

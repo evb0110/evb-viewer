@@ -560,10 +560,6 @@ fn finalize_page_checkpoint(
 ) -> Result<PageCpuOutcome, String> {
     let page_number = request.page_number;
 
-    if let Some(diagnostic) = &active_raster.diagnostic {
-        page_diagnostics.push(diagnostic.clone());
-    }
-
     // Early-print edits count words in recognition order, which a second
     // reading would change.
     if edits.is_empty() {
@@ -577,9 +573,15 @@ fn finalize_page_checkpoint(
             let Some(inverse) = turned.preprocess_inverse else {
                 continue;
             };
-            let reread = recognize_raster(&turned, plan, dpi, config, models, page_threads)?;
-            block.resolve(&mut pages, reread, inverse, (cropped.left, cropped.top));
+            // If this optional reading fails, the first one stays.
+            if let Ok(reread) = recognize_raster(&turned, plan, dpi, config, models, page_threads) {
+                block.resolve(&mut pages, reread, inverse, (cropped.left, cropped.top));
+            }
         }
+    }
+
+    if let Some(diagnostic) = &active_raster.diagnostic {
+        page_diagnostics.push(diagnostic.clone());
     }
 
     let has_words = pages.iter().flat_map(Page::words).next().is_some();

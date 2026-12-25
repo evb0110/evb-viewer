@@ -13,6 +13,23 @@ pub struct Doubtful {
     bbox: Rect,
 }
 
+/// Whether one line of the block reads clearly. The other way round it would be
+/// lost, even where the block as a whole reads better.
+fn holds_clear_line(block: &Block) -> bool {
+    block.paragraphs.iter().any(|paragraph| {
+        paragraph.lines.iter().any(|line| {
+            let line = Block {
+                bbox: line.bbox,
+                paragraphs: vec![Paragraph {
+                    lines: vec![line.clone()],
+                    ..Paragraph::default()
+                }],
+            };
+            readability(&alone(&line)).clearly_readable()
+        })
+    })
+}
+
 fn alone(block: &Block) -> [Page; 1] {
     [Page {
         blocks: vec![block.clone()],
@@ -31,6 +48,7 @@ pub fn doubtful(pages: &[Page]) -> Vec<Doubtful> {
             if (angle == 90. || angle == 270.)
                 && lines.all(|l| l.text_angle == Some(angle))
                 && !readability(&alone(b)).clearly_readable()
+                && !holds_clear_line(b)
             {
                 found.push(Doubtful {
                     page,
@@ -200,6 +218,16 @@ mod tests {
             assert!(!found[0].resolve(&mut pages, reread, [0., 1., -1., 0., 40., 0.], (290., 80.)));
         }
         assert_eq!(pages[0].words().next().unwrap().text, "Side");
+    }
+
+    #[test]
+    fn a_clear_line_keeps_its_block_from_being_turned() {
+        let mut pages = [page("A clear caption", CAPTION, 95., Some(90.))];
+        let other = page("uoıʇdɐɔ ɹǝɥʇouɐ sı sıɥʇ puɐ", CAPTION, 20., Some(90.));
+        let lines = &mut pages[0].blocks[0].paragraphs[0].lines;
+        lines.extend(other.lines().cloned());
+        assert!(!readability(&pages).clearly_readable());
+        assert!(doubtful(&pages).is_empty());
     }
 
     #[test]
