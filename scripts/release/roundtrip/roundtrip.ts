@@ -33,7 +33,8 @@ async function handBack(clone: TSandbox, name: TWorkScenario, mode: 'claim' | 'c
     checkObservation(name, claim, claimed.files, { work: { readers: [claim.reader], cancelled } });
     const returned = await readFixture(clone, 'recover', writer);
     const after = await snapshot(clone);
-    checkObservation(name, returned, after, { work: { readers: [claim.reader, returned.reader], cancelled } });
+    const older = typeof writer === 'object' && 'release' in writer;
+    checkObservation(name, returned, after, { work: { readers: [claim.reader, returned.reader], cancelled, older } });
     assert.deepEqual(after, claimed.files, 'Taking the work back changed persisted bytes');
     return { claim, returned };
 }

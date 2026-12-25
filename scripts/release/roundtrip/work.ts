@@ -430,13 +430,19 @@ export interface IWorkHistory {
     readonly readers: readonly TRole[];
     /** Every open editor was cancelled. */
     readonly cancelled?: boolean;
+    /** The observing app is v0.1.524. It has no opening page of a document, so it cannot show that a draft changes one. */
+    readonly older?: boolean;
 }
 
 /**
  * The reader's app shows every annotation once, as the user left it, with the text typed into an open editor. That
  * text is still only typed: the editor is open and the accepted text is behind it. After Cancel only that is left.
  */
-export function checkWork(name: TWorkScenario, observed: TObservedWork | null, { readers, cancelled = false }: IWorkHistory) {
+export function checkWork(
+    name: TWorkScenario,
+    observed: TObservedWork | null,
+    { readers, cancelled = false, older = false }: IWorkHistory,
+) {
     const work = workOf(name);
     assert.ok(observed, 'The unsaved work was not replayed');
     assert.equal(observed.lostEditors, 0, 'Lost the text of an open editor');
@@ -477,5 +483,6 @@ export function checkWork(name: TWorkScenario, observed: TObservedWork | null, {
             assert.equal(editor.accepted, null, 'Text that is only typed replaced an accepted one');
         }
     }
-    assert.deepEqual(observed.metadata, work.metadata ?? {}, 'Lost, changed or repeated page labels, bookmarks or opening page');
+    const metadata = Object.entries(work.metadata ?? {}).filter(([part]) => !(older && part === 'openingPage'));
+    assert.deepEqual(observed.metadata, Object.fromEntries(metadata), 'Lost, changed or repeated page labels, bookmarks or opening page');
 }
