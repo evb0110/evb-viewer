@@ -2901,18 +2901,13 @@ impl WorkspaceWindow {
                 cx.spawn_in(window, async move |this, cx| {
                     let outcome = response.await;
                     let _ = this.update_in(cx, |workspace, window, cx| {
-                        if let Ok(Ok(Some(paths))) = outcome
-                            && !paths.is_empty()
-                        {
-                            workspace.split_and_open_files(
-                                &pane_id,
-                                NEW_PANE_SIDE,
-                                paths,
-                                handle,
-                                window,
-                                cx,
-                            );
-                        }
+                        workspace.open_picked_in_split(
+                            &pane_id,
+                            outcome.unwrap_or_else(|error| Err(error.into())),
+                            handle,
+                            window,
+                            cx,
+                        );
                     });
                 })
                 .detach();
@@ -3087,6 +3082,26 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(super) fn open_picked_in_split(
+        &mut self,
+        target: &str,
+        picked: gpui::Result<Option<Vec<PathBuf>>>,
+        handle: WorkspaceHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match picked {
+            Ok(Some(paths)) if !paths.is_empty() => {
+                self.split_and_open_files(target, NEW_PANE_SIDE, paths, handle, window, cx);
+            }
+            Ok(_) => {}
+            Err(_) => {
+                let strings = &cx.global::<Settings>().active.strings;
+                self.add_notices(vec![strings.text("errors.file.open").to_owned()], cx);
+            }
+        }
+    }
+
     fn split_and_open_files(
         &mut self,
         target: &str,
@@ -3158,35 +3173,52 @@ impl WorkspaceWindow {
         Some(pane)
     }
 
-    fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut missing = Vec::new();
-        let mut reopened = None;
-        while let Some(entry) = session::pop_closed_tab(cx) {
-            match entry.path.metadata() {
-                Ok(metadata) if metadata.is_file() => {
-                    reopened = Some(entry);
-                    break;
-                }
-                // A folder took the name: there is no file to come back to.
-                Ok(_) => missing.push(entry.title),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    missing.push(entry.title);
-                }
-                Err(_) => {
-                    let strings = &cx.global::<Settings>().active.strings;
-                    self.add_notices(
-                        vec![format!(
-                            "{}: {}",
-                            strings.text("errors.file.open"),
-                            entry.title
-                        )],
-                        cx,
-                    );
-                    session::push_closed_tab(entry, cx);
-                    break;
+    /// Looks for the newest closed file away from the UI thread: its drive may not answer.
+    pub(super) fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut missing = Vec::new();
+            let mut found = None;
+            while let Ok(Some(entry)) = this.update(cx, |_, cx| session::pop_closed_tab(cx)) {
+                let path = entry.path.clone();
+                let metadata = cx
+                    .background_executor()
+                    .spawn(async move { path.metadata() })
+                    .await;
+                match metadata {
+                    Ok(metadata) if metadata.is_file() => {
+                        found = Some((entry, true));
+                        break;
+                    }
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        found = Some((entry, false));
+                        break;
+                    }
+                    // Gone, or a folder took the name: there is no file to come back to.
+                    _ => missing.push(entry.title),
                 }
             }
-        }
+            let shown = this.update_in(cx, |workspace, window, cx| {
+                workspace.show_reopened(&missing, found.take(), window, cx);
+            });
+            // The window closed meanwhile. Another one can still reopen the tab.
+            if shown.is_err()
+                && let Some((entry, _)) = found
+            {
+                let app: &gpui::AsyncApp = cx;
+                app.update(|cx| session::push_closed_tab(entry, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// `found` is the closed tab whose file answered, and whether it can be read.
+    fn show_reopened(
+        &mut self,
+        missing: &[String],
+        found: Option<(session::ClosedTab, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !missing.is_empty() {
             let strings = &cx.global::<Settings>().active.strings;
             let notice = if missing.len() == 1 {
@@ -3200,7 +3232,12 @@ impl WorkspaceWindow {
             };
             self.add_notices(vec![notice], cx);
         }
-        if let Some(entry) = reopened {
+        if let Some((entry, false)) = found {
+            let strings = &cx.global::<Settings>().active.strings;
+            let notice = format!("{}: {}", strings.text("errors.file.open"), entry.title);
+            self.add_notices(vec![notice], cx);
+            session::push_closed_tab(entry, cx);
+        } else if let Some((entry, true)) = found {
             let reopen_path = entry.path.clone();
             let reuse_vacant = self.active_viewer().is_some_and(|v| v.read(cx).vacant());
             if reuse_vacant && let Some(viewer) = self.active_viewer().cloned() {

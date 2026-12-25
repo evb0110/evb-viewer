@@ -9048,6 +9048,51 @@ fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestA
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn reopen_closed_tab_looks_for_the_file_away_from_the_ui(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("reopen-slow-drive", &["alpha.pdf", "beta.pdf"], cx);
+    let beta = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[1].0.clone())
+        .unwrap();
+    handle
+        .update(&mut view, |w, window, cx| w.close_tab(&beta, window, cx))
+        .unwrap();
+    view.run_until_parked();
+    std::fs::remove_file(root.join("beta.pdf")).unwrap();
+    let told = |w: &window::WorkspaceWindow| {
+        w.notice_texts_for_test()
+            .iter()
+            .any(|n| n.contains("beta.pdf"))
+    };
+    let told_at_once = handle
+        .update(&mut view, |w, window, cx| {
+            w.reopen_closed_tab(window, cx);
+            told(w)
+        })
+        .unwrap();
+    assert!(!told_at_once, "the UI thread waited for the drive");
+    view.run_until_parked();
+    assert!(handle.update(&mut view, |w, _, _| told(w)).unwrap());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn a_file_dialog_that_fails_for_a_split_pane_says_so(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("split-dialog-fails", &["alpha.pdf"], cx);
+    let mut notices = |picked| {
+        handle
+            .update(&mut view, |w, window, cx| {
+                let pane = w.agent_tabs().1[0].1.clone();
+                w.open_picked_in_split(&pane, picked, handle, window, cx);
+                w.notice_texts_for_test()
+            })
+            .unwrap()
+    };
+    assert!(notices(Ok(None)).is_empty(), "a cancelled dialog is silent");
+    assert_eq!(notices(Err(anyhow::anyhow!("no portal"))).len(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(unix)]
 #[gpui::test]
 fn reopen_closed_tab_keeps_a_temporarily_unavailable_path(cx: &mut gpui::TestAppContext) {

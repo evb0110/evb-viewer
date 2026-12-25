@@ -9,6 +9,11 @@ pub(crate) fn set_start_mode(mode: PerformanceMode) {
     let _ = START_MODE.set(mode);
 }
 
+/// The mode this run works in. A new choice in Settings counts from the next start.
+pub(crate) fn start_mode() -> PerformanceMode {
+    START_MODE.get().copied().unwrap_or_default()
+}
+
 pub(crate) fn memory_override() -> Option<u64> {
     std::env::var("EVB_MEMORY_MIB")
         .ok()?
@@ -30,7 +35,7 @@ impl Resources {
         Self {
             cpus: std::thread::available_parallelism().map_or(1, usize::from),
             total: *TOTAL.get_or_init(|| memory_override().or_else(host_memory)),
-            mode: START_MODE.get().copied().unwrap_or_default(),
+            mode: start_mode(),
         }
     }
 

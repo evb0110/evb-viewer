@@ -48,7 +48,7 @@ pub use platform::MacPlatform;
 pub use pasteboard::pasteboard_image;
 pub use platform::{
     MenuCommand, arrange_windows_in_front, cancel_termination, on_termination_request,
-    set_windows_menu, show_about_panel,
+    set_system_menus, show_about_panel,
 };
 
 trait BoolExt {

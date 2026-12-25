@@ -95,6 +95,16 @@ impl<T: ReceiveData> DataOffer<T> {
         }
     }
 
+    /// The text and the picture. Programs copy both at once: a spreadsheet adds a picture of its
+    /// cells, a browser the address of a picture.
+    fn read(&self, connection: &Connection) -> Option<ClipboardItem> {
+        let mut entries = Vec::new();
+        for item in [self.read_text(connection), self.read_image(connection)] {
+            entries.extend(item.into_iter().flat_map(|item| item.entries));
+        }
+        (!entries.is_empty()).then_some(ClipboardItem { entries })
+    }
+
     fn read_text(&self, connection: &Connection) -> Option<ClipboardItem> {
         let mime_type = self.mime_types.iter().find(|&mime_type| {
             ALLOWED_TEXT_MIME_TYPES
@@ -200,9 +210,7 @@ impl Clipboard {
             return self.contents.clone();
         }
 
-        let item = offer
-            .read_text(&self.connection)
-            .or_else(|| offer.read_image(&self.connection))?;
+        let item = offer.read(&self.connection)?;
 
         self.cached_read = Some(item.clone());
         Some(item)
@@ -218,9 +226,7 @@ impl Clipboard {
             return self.primary_contents.clone();
         }
 
-        let item = offer
-            .read_text(&self.connection)
-            .or_else(|| offer.read_image(&self.connection))?;
+        let item = offer.read(&self.connection)?;
 
         self.cached_primary_read = Some(item.clone());
         Some(item)
@@ -253,5 +259,44 @@ impl Clipboard {
                 },
             )
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Answers each request with the name of the type asked for.
+    struct Owner;
+
+    impl ReceiveData for Owner {
+        fn receive_data(&self, mime_type: String, fd: BorrowedFd<'_>) {
+            File::from(fd.try_clone_to_owned().unwrap())
+                .write_all(mime_type.as_bytes())
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_picture_copied_with_its_address_is_read_as_both() {
+        let (client, _compositor) = std::os::unix::net::UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(client).unwrap();
+        let read = |types: &[&str]| {
+            let mut offer = DataOffer::new(Owner);
+            for mime_type in types {
+                offer.add_mime_type((*mime_type).to_owned());
+            }
+            offer.read(&connection)
+        };
+        let both = read(&["UTF8_STRING", "image/png"]).unwrap();
+        assert_eq!(both.text().as_deref(), Some("UTF8_STRING"));
+        assert!(matches!(
+            both.entries(),
+            [ClipboardEntry::String(_), ClipboardEntry::Image(image)]
+                if image.bytes == b"image/png" && image.format == ImageFormat::Png
+        ));
+        assert_eq!(read(&["UTF8_STRING"]).unwrap().entries().len(), 1);
+        assert_eq!(read(&["image/png"]).unwrap().entries().len(), 1);
+        assert!(read(&["text/html"]).is_none());
     }
 }

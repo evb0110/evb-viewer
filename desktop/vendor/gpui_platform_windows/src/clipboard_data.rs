@@ -1,0 +1,120 @@
+//! The parts of the Windows clipboard that need no Windows (EVB Viewer).
+
+/// Calls `attempt` until it succeeds, at most `tries` times, with a `pause` between two calls.
+pub(crate) fn retried<T, E>(
+    tries: u32,
+    mut attempt: impl FnMut() -> Result<T, E>,
+    mut pause: impl FnMut(),
+) -> Result<T, E> {
+    let mut left = tries;
+    loop {
+        left = left.saturating_sub(1);
+        match attempt() {
+            Err(_) if left > 0 => pause(),
+            result => return result,
+        }
+    }
+}
+
+/// DIB is BMP without the 14-byte BITMAPFILEHEADER. Prepend one.
+pub(crate) fn convert_dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
+    const INFO_HEADER: u32 = 40;
+    const BITFIELDS: u32 = 3;
+
+    if dib.len() < INFO_HEADER as usize {
+        return None;
+    }
+
+    let header_size = u32::from_le_bytes(dib[0..4].try_into().ok()?);
+    let bit_count = u16::from_le_bytes(dib[14..16].try_into().ok()?);
+    let compression = u32::from_le_bytes(dib[16..20].try_into().ok()?);
+
+    let color_table_size = if bit_count <= 8 {
+        let colors_used = u32::from_le_bytes(dib[32..36].try_into().ok()?);
+        if colors_used == 0 {
+            1u32 << bit_count
+        } else {
+            colors_used
+        }
+        .checked_mul(4)?
+    } else if compression == BITFIELDS && header_size == INFO_HEADER {
+        12
+    } else {
+        // A longer header holds the colour masks itself.
+        0
+    };
+
+    let pixel_offset = header_size.checked_add(color_table_size)?.checked_add(14)?;
+    let file_size = u32::try_from(dib.len()).ok()?.checked_add(14)?;
+    if pixel_offset > file_size {
+        return None;
+    }
+
+    let mut bmp = Vec::with_capacity(file_size as usize);
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&file_size.to_le_bytes());
+    bmp.extend_from_slice(&[0u8; 4]); // reserved
+    bmp.extend_from_slice(&pixel_offset.to_le_bytes());
+    bmp.extend_from_slice(dib);
+    Some(bmp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 1 x 1 picture with 32 bits and colour masks behind a header of `header_size` bytes.
+    fn dib(header_size: u32, masks_after_header: bool) -> Vec<u8> {
+        let mut dib = vec![0; header_size as usize];
+        dib[0..4].copy_from_slice(&header_size.to_le_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+        dib[16..20].copy_from_slice(&3u32.to_le_bytes());
+        if masks_after_header {
+            dib.extend([0; 12]);
+        }
+        dib.extend([1, 2, 3, 4]);
+        dib
+    }
+
+    fn pixels(bmp: &[u8]) -> &[u8] {
+        let offset = u32::from_le_bytes(bmp[10..14].try_into().unwrap());
+        &bmp[offset as usize..]
+    }
+
+    #[test]
+    fn pixels_start_after_the_masks_wherever_they_are() {
+        for (header_size, masks_after_header) in [(40, true), (108, false), (124, false)] {
+            let bmp = convert_dib_to_bmp(&dib(header_size, masks_after_header)).unwrap();
+            assert_eq!(pixels(&bmp), [1, 2, 3, 4], "header of {header_size}");
+        }
+    }
+
+    #[test]
+    fn a_header_that_points_past_the_data_is_refused() {
+        let mut damaged = dib(40, true);
+        damaged[0..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(convert_dib_to_bmp(&damaged), None);
+    }
+
+    #[test]
+    fn a_clipboard_held_for_a_moment_is_opened_later() {
+        let open_after = |busy: u32| {
+            let (mut calls, mut pauses) = (0, 0);
+            let opened = retried(
+                3,
+                || {
+                    calls += 1;
+                    if calls > busy { Ok(()) } else { Err(()) }
+                },
+                || pauses += 1,
+            );
+            (opened, calls, pauses)
+        };
+        assert_eq!(open_after(0), (Ok(()), 1, 0));
+        assert_eq!(open_after(2), (Ok(()), 3, 2));
+        assert_eq!(open_after(9), (Err(()), 3, 2));
+    }
+}

@@ -126,7 +126,10 @@ pub fn menus(cx: &mut App) {
     {
         cx.set_menus(menus);
         #[cfg(target_os = "macos")]
-        gpui_platform_macos::set_windows_menu(strings.text("menu.window"));
+        gpui_platform_macos::set_system_menus(
+            strings.text("menu.window"),
+            strings.text("menu.help"),
+        );
     }
 }
 

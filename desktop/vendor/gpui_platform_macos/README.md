@@ -18,7 +18,7 @@ the next build reuses, so a click in a menu that was open during a rebuild ran a
 command. Next's `an_open_native_menu_keeps_its_actions_when_it_is_rebuilt` covers it.
 
 **Window menu (EVB Viewer).** GPUI registers the window list only for a menu titled "Window".
-`set_windows_menu` registers it by its translated title.
+`set_system_menus` registers it by its translated title.
 
 **Open panel (EVB Viewer).** The panel keeps AppKit's default of resolving Finder aliases.
 GPUI turns that off, and an alias to a PDF is then not selectable beside a list of types.
@@ -68,6 +68,12 @@ suggested name without an extension sets no type. `save_panel_tests` covers the 
 an AppKit frame and apply it before showing the window. This preserves the
 outer height with a system title bar and the vertical offset on other screens.
 The inverse conversion is covered by `placement_round_trips_on_offset_screens`.
+
+**Maximized state (EVB Viewer).** `is_maximized` compares the position as well as the size, so a
+full-size window that was dragged aside is stored where it stands.
+
+**Help search field (EVB Viewer).** `set_system_menus` names the Help menu to AppKit in every
+language, beside the Window menu.
 
 Run the vendored tests from `desktop/` with
 `cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests save_panel_tests`.

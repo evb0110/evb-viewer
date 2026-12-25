@@ -1562,18 +1562,21 @@ pub fn arrange_windows_in_front() {
     }
 }
 
-/// EVB Viewer patch: names the menu that AppKit fills with the open windows. GPUI knows it
-/// only by the English title "Window". Call it after each `set_menus`.
-pub fn set_windows_menu(title: &str) {
+/// EVB Viewer patch: names the menu that AppKit fills with the open windows, and the one that
+/// gets its search field. GPUI knows the first only by the English title "Window", and never
+/// names the second. Call it after each `set_menus`.
+pub fn set_system_menus(windows: &str, help: &str) {
     let Some(marker) = main_thread_marker() else {
         return;
     };
     let app = NSApplication::sharedApplication(marker);
-    let menu = app
-        .mainMenu()
-        .and_then(|menu| menu.itemWithTitle(&NSString::from_str(title)))
-        .and_then(|item| item.submenu());
-    app.setWindowsMenu(menu.as_deref());
+    let menu = |title| {
+        app.mainMenu()
+            .and_then(|menu| menu.itemWithTitle(&NSString::from_str(title)))
+            .and_then(|item| item.submenu())
+    };
+    app.setWindowsMenu(menu(windows).as_deref());
+    app.setHelpMenu(menu(help).as_deref());
 }
 
 extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> NSUInteger {

@@ -818,6 +818,11 @@ impl Viewer {
     }
 }
 
+/// Runs that file's tests with ours, on every system: a dependency's own are not run.
+#[cfg(test)]
+#[path = "../../vendor/gpui_platform_windows/src/clipboard_data.rs"]
+mod windows_clipboard_data;
+
 /// The picture formats Paste Image accepts, best first.
 const PASTED: [gpui::ImageFormat; 6] = [
     gpui::ImageFormat::Png,
