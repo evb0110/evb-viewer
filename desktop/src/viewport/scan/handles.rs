@@ -318,8 +318,11 @@ impl Viewer {
                     };
                 }
                 let focus = cx.focus_handle().tab_stop(true);
-                let pick = cx.on_focus(&focus, window, move |viewer, _, cx| {
-                    viewer.scan_pick_handle(target, cx)
+                // Focus listeners run while the frame is drawn, when a view cannot ask for the next.
+                let pick = cx.on_focus(&focus, window, move |_, window, cx| {
+                    cx.defer_in(window, move |viewer, _, cx| {
+                        viewer.scan_pick_handle(target, cx)
+                    });
                 });
                 Handle {
                     target,
