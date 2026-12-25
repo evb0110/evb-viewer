@@ -47,6 +47,11 @@ thread_local! {
     static WANTED: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
 }
 
+/// Whether the start can go on without this thread.
+pub(crate) fn may_stay_behind() -> bool {
+    WANTED.with_borrow(Option::is_some)
+}
+
 /// Fails on a thread that stayed behind, which must not change anything.
 pub(crate) fn still_wanted() -> io::Result<()> {
     let left = WANTED.with_borrow(|wanted| {
@@ -259,7 +264,10 @@ fn feel(files: &[PathBuf], wanted: &AtomicBool, asking: &AtomicUsize, moved: &dy
 /// Reads a piece of `file`, each turn at another place, because what was read before can be in memory.
 fn delivers(file: &Path, turn: u64) -> bool {
     #[cfg(test)]
-    drills::read(file);
+    {
+        drills::read(file);
+        drills::copy(file);
+    }
     let piece = || -> io::Result<()> {
         let meta = std::fs::metadata(file)?;
         // The open of a pipe could wait for something else than a drive.
@@ -420,11 +428,13 @@ pub(crate) mod drills {
     use super::*;
     use std::{cell::Cell, sync::Condvar};
 
-    /// What a drive does not do: tell whether the file is there, or deliver its bytes.
+    /// What a drive does not do: tell whether the file is there, deliver its bytes, or do so once a copy
+    /// of them is under way.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     enum Step {
         Look,
         Read,
+        Copy,
     }
 
     static DEAD: Mutex<BTreeSet<(Step, PathBuf)>> = Mutex::new(BTreeSet::new());
@@ -456,6 +466,10 @@ pub(crate) mod drills {
         wait_for(Step::Read, file);
     }
 
+    pub(in crate::store) fn copy(source: &Path) {
+        wait_for(Step::Copy, source);
+    }
+
     /// Everything that asks for `file` waits until it is dropped. The limit of this thread is short.
     pub(crate) struct Dead(Step, PathBuf);
 
@@ -467,6 +481,11 @@ pub(crate) mod drills {
         /// The file is there and opens, and no read of it ever ends.
         pub(crate) fn in_reads(file: &Path) -> Self {
             Self::at(Step::Read, file)
+        }
+
+        /// The file can be read until a copy of it begins.
+        pub(crate) fn in_copies(file: &Path) -> Self {
+            Self::at(Step::Copy, file)
         }
 
         fn at(step: Step, file: &Path) -> Self {
@@ -589,6 +608,34 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(work(&[dead], || 7), Some(7));
+    }
+
+    /// The app has gone on and made a file where the copy was to go.
+    #[test]
+    fn a_copy_that_goes_on_late_leaves_the_file_that_has_its_name_by_then() {
+        for is_gone in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = dir.path().join("store");
+            std::fs::create_dir(&store).unwrap();
+            let (far, target) = (dir.path().join("far.pdf"), store.join("r2.pdf"));
+            std::fs::write(&far, b"from the drive").unwrap();
+            let drive = drills::Dead::in_copies(&far);
+            let (tx, answers) = mpsc::channel();
+            let (from, to) = (far.clone(), target.clone());
+            let found = work(std::slice::from_ref(&far), move || {
+                let _ = tx.send(fsio::copy_new_working(&from, &to).is_err());
+            });
+            assert!(found.is_none());
+            std::fs::write(&target, b"of the running app").unwrap();
+            if is_gone {
+                std::fs::remove_file(&far).unwrap();
+            }
+            drive.answer();
+            assert!(answers.recv_timeout(Duration::from_secs(30)).unwrap());
+            assert_eq!(std::fs::read(&target).unwrap(), b"of the running app");
+            assert_eq!(fsio::list(&store).unwrap(), ["r2.pdf"]);
+            drills::next_start(&far);
+        }
     }
 
     #[test]

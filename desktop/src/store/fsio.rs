@@ -49,9 +49,9 @@ fn is_windows_transient(error: &io::Error) -> bool {
 
 /// `retryOnWindowsTransientLock`: once elsewhere; on Windows a few times on a bounded schedule.
 pub fn retry_windows<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    super::reach::still_wanted()?;
     let mut delays = WINDOWS_RETRY_DELAYS_MS.iter();
     loop {
+        super::reach::still_wanted()?;
         match operation() {
             Err(error) if is_windows_transient(&error) => match delays.next() {
                 Some(delay) => std::thread::sleep(Duration::from_millis(*delay)),
@@ -177,9 +177,30 @@ fn replace_with(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::R
     sync_dir(parent)
 }
 
+/// Lets `copy` make the absent `target`. It can wait for a drive before it even creates its file, and the
+/// app can have a file of that name by then. So a thread that may stay behind copies under a name of its
+/// own, and gives the copy its place only while somebody waits for it.
+fn place_copy(target: &Path, copy: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    if !super::reach::may_stay_behind() {
+        return copy(target);
+    }
+    super::reach::still_wanted()?;
+    let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", random_uuid()));
+    let temp = target.with_file_name(name);
+    let placed = copy(&temp).and_then(|()| move_to_missing(&temp, target, false));
+    if placed.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    placed
+}
+
 /// Copies `source` to the absent `target`, cloning where the platform can (APFS, Btrfs, XFS).
 pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
-    super::reach::still_wanted()?;
+    place_copy(target, |target| copy_to(source, target))
+}
+
+fn copy_to(source: &Path, target: &Path) -> io::Result<()> {
     match fs::symlink_metadata(target) {
         Ok(_) => {
             return Err(io::Error::new(
@@ -190,6 +211,8 @@ pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
         Err(error) if is_missing(&error) => {}
         Err(error) => return Err(error),
     }
+    #[cfg(test)]
+    super::reach::drills::copy(source);
     if let Err(error) = fs::copy(source, target) {
         let _ = fs::remove_file(target);
         return Err(error);
@@ -199,19 +222,22 @@ pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
 
 /// `copyNewWorkingFile`: a private copy its owner can read and write, whatever the source's permissions.
 pub fn copy_new_working(source: &Path, target: &Path) -> io::Result<()> {
-    copy_new(source, target)?;
-    own(target)
+    place_copy(target, |target| {
+        copy_to(source, target)?;
+        own(target)
+    })
 }
 
 /// As `copy_new_working`, only where the disk shares the bytes instead of copying them.
 pub fn clone_new_working(source: &Path, target: &Path) -> io::Result<()> {
-    super::reach::still_wanted()?;
     #[cfg(test)]
     if NO_CLONE.get() {
         return Err(io::ErrorKind::Unsupported.into());
     }
-    reflink_copy::reflink(source, target)?;
-    own(target)
+    place_copy(target, |target| {
+        reflink_copy::reflink(source, target)?;
+        own(target)
+    })
 }
 
 #[cfg(test)]

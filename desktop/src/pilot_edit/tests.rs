@@ -3770,8 +3770,10 @@ fn recovered_metadata_waits_until_the_catalog_can_be_read() {
 #[test]
 fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
     use crate::store::reach::{self, drills};
-    for elsewhere in [true, false] {
-        let root = store::testing::scratch(&format!("silent-save-{elsewhere}"));
+    // Where the first Save goes, and what another program did to the file before its drive answers again.
+    for case in ["elsewhere", "untouched", "changed", "removed"] {
+        let elsewhere = case == "elsewhere";
+        let root = store::testing::scratch(&format!("silent-save-{case}"));
         let store = Store::open(&root.join("store")).unwrap();
         let source = root.join("far.pdf");
         std::fs::write(&source, b"%PDF-1.4\n").unwrap();
@@ -3799,24 +3801,7 @@ fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
         let shown = edits.working().unwrap();
         assert_eq!(std::fs::read(&shown.path).unwrap(), edited);
 
-        let save = |save_as: Option<&Path>| {
-            let mut slot = edits.document.directory.lock().unwrap();
-            let (_, result, _) = publish(
-                slot.as_mut().unwrap(),
-                &edits.document,
-                save_as,
-                Expected::Any,
-                &[],
-                (&[], &mut Vec::new()),
-                &[],
-                &serde_json::Map::new(),
-                None,
-                &[],
-                false,
-                false,
-            );
-            result.map(drop).map_err(|error| error.code)
-        };
+        let save = |save_as: Option<&Path>| save_as_it_is(&edits, save_as);
         assert_eq!(save(None).unwrap_err(), "drive-silent");
         assert_eq!(std::fs::read(&source).unwrap(), b"%PDF-1.4\n");
         if elsewhere {
@@ -3825,13 +3810,152 @@ fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
             assert_eq!(std::fs::read(&other).unwrap(), edited);
             assert_eq!(std::fs::read(&source).unwrap(), b"%PDF-1.4\n");
         }
+        let others = b"%PDF-1.4\nof another program\n";
+        match case {
+            "changed" => std::fs::write(&source, others).unwrap(),
+            "removed" => std::fs::remove_file(&source).unwrap(),
+            _ => {}
+        }
         drive.answer();
-        if !elsewhere {
-            assert_eq!(save(None), Ok(()));
-            assert_eq!(std::fs::read(&source).unwrap(), edited);
+        match case {
+            "untouched" => {
+                assert_eq!(save(None), Ok(()));
+                assert_eq!(std::fs::read(&source).unwrap(), edited);
+            }
+            "changed" | "removed" => {
+                // The drive answers, so a second try is no different from the first.
+                for _ in 0..2 {
+                    assert_eq!(save(None).unwrap_err(), "conflict", "{case}");
+                    let now = std::fs::read(&source).ok();
+                    assert_eq!(now, (case == "changed").then(|| others.to_vec()));
+                }
+                let other = root.join("near.pdf");
+                assert_eq!(save(Some(&other)), Ok(()), "{case}");
+                assert_eq!(std::fs::read(&other).unwrap(), edited);
+            }
+            _ => {}
         }
         drills::next_start(&source);
         drop(shown);
+        drop(edits);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// A Save of `edits` that adds nothing to the working copy.
+fn save_as_it_is(edits: &PilotEdit, save_as: Option<&Path>) -> Result<(), String> {
+    let mut slot = edits.document.directory.lock().unwrap();
+    let (_, result, _) = publish(
+        slot.as_mut().unwrap(),
+        &edits.document,
+        save_as,
+        Expected::Any,
+        &[],
+        (&[], &mut Vec::new()),
+        &[],
+        &serde_json::Map::new(),
+        None,
+        &[],
+        false,
+        false,
+    );
+    result.map(drop).map_err(|error| error.code)
+}
+
+/// The start gave up a recovery that waited for a drive, and opened the same work without it. When the
+/// first one goes on, it finds what the running app has made of that work since.
+#[test]
+fn a_recovery_that_goes_on_late_leaves_the_work_the_app_uses_now() {
+    use crate::store::reach::{self, drills};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn files(dir: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files(&path, found);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                found.insert(path, bytes);
+            }
+        }
+    }
+
+    for case in ["open", "saved elsewhere", "closed"] {
+        let root = store::testing::scratch("late-recovery");
+        let store = Store::open(&root.join("store")).unwrap();
+        let source = root.join("far.pdf");
+        std::fs::write(&source, b"%PDF-1.4\n").unwrap();
+        let mut directory = DocumentDirectory::create(
+            &store,
+            Name::File("far.pdf"),
+            None,
+            Init::Destination(&source),
+        )
+        .unwrap();
+        directory
+            .mutate(None, Mutation::new(Change::Append(b"an edit\n")))
+            .unwrap();
+        let id = directory.id().to_owned();
+        let home = directory.path("");
+        drop(directory);
+
+        let drive = drills::Dead::in_reads(&source);
+        let ended = Arc::new(AtomicUsize::new(0));
+        let (edits, _) = {
+            let (id, source, ended) = (id.clone(), source.clone(), ended.clone());
+            store
+                .on_drive(&id.clone(), move |store| {
+                    let found = DocumentDirectory::open(store, &id)
+                        .map_err(|error| Unrecovered::from(error.to_string()))
+                        .and_then(|directory| {
+                            PilotEdit::recover(source.clone(), store, directory, "tab", |_| None)
+                        });
+                    ended.fetch_add(1, Ordering::SeqCst);
+                    found
+                })
+                .unwrap()
+        };
+        assert!(edits.is_away() && edits.dirty());
+        assert_eq!(ended.load(Ordering::SeqCst), 1);
+        if case != "open" {
+            assert_eq!(save_as_it_is(&edits, Some(&root.join("near.pdf"))), Ok(()));
+        }
+        let mut kept = None;
+        if case == "closed" {
+            let directory = edits.document.directory.lock().unwrap().take().unwrap();
+            directory.clean_up().unwrap();
+            assert!(!home.exists());
+        } else {
+            // A step the app is in the middle of: a longer working copy and a new revision, which no
+            // manifest names yet. A start removes both.
+            let shown = {
+                let directory = edits.document.directory.lock().unwrap();
+                directory.as_ref().unwrap().lease_current().unwrap()
+            };
+            let mut current = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&shown.path)
+                .unwrap();
+            std::io::Write::write_all(&mut current, b"the next edit\n").unwrap();
+            std::fs::write(home.join("r9.pdf"), b"%PDF-1.4\nthe next revision\n").unwrap();
+            kept = Some(shown);
+        }
+        let mut before = BTreeMap::new();
+        files(&root, &mut before);
+
+        drive.answer();
+        let since = std::time::Instant::now();
+        while !reach::ask_again(std::slice::from_ref(&source)) {
+            assert!(since.elapsed() < Duration::from_secs(30), "{case}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(ended.load(Ordering::SeqCst), 2, "{case}");
+        let mut after = BTreeMap::new();
+        files(&root, &mut after);
+        assert!(before == after, "{case}: {:?}", after.keys());
+        drills::next_start(&source);
+        drop(kept);
         drop(edits);
         std::fs::remove_dir_all(root).unwrap();
     }
