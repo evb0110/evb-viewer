@@ -1,10 +1,13 @@
 //! Unsaved work written while a Save holds the document's directory. The manifest cannot name it then, so
 //! its file names the revision it belongs to: `drafts-meanwhile-<n>-r<revision>.json`. The next start takes it for
 //! the drafts of that revision, unless the manifest says that later drafts ended the numbers up to `n`.
-use super::fsio;
+use super::{
+    fsio,
+    manifest::{self, MANIFEST_NAME, Manifest},
+};
 use serde_json::Value;
 use std::{
-    io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -53,8 +56,46 @@ fn parse(name: &str) -> Option<(u64, u64)> {
     Some((number.parse().ok()?, revision.parse().ok()?))
 }
 
+/// The manifest of a document that nobody has open, as the next open takes it. Whether such a document holds
+/// unsaved work, comes back or goes is decided by this one, never by the file alone.
+pub fn read_manifest(dir: &Path) -> io::Result<Manifest> {
+    let bytes = fs::read(dir.join(MANIFEST_NAME))?;
+    let manifest = manifest::decode_bytes(&bytes).map_err(fsio::invalid)?;
+    let adopted = adopted(dir, &fsio::list(dir)?, &manifest)?;
+    Ok(adopted.unwrap_or(manifest))
+}
+
+/// `manifest` with what was written during a Save that the last session did not finish as its drafts, if that
+/// is of the revision that is current now. `None` where there is no such file.
+pub(super) fn adopted(
+    dir: &Path,
+    names: &[String],
+    manifest: &Manifest,
+) -> io::Result<Option<Manifest>> {
+    let revision = manifest.current.as_ref().map_or(1, |current| current.id);
+    let ended = manifest.meanwhile_ended();
+    let Some((number, name)) = latest(names.iter().cloned(), revision, ended) else {
+        return Ok(None);
+    };
+    let drafts = fs::read(dir.join(&name)).map_err(|error| {
+        // It was listed, so it must not pass for a document that is gone.
+        if fsio::is_missing(&error) {
+            io::Error::other(error)
+        } else {
+            error
+        }
+    })?;
+    // Bytes that no draft can have stay the document's drafts, whose reader refuses them.
+    let mut next = Manifest {
+        drafts: (drafts != b"null").then_some(name),
+        ..manifest.clone()
+    };
+    next.end_meanwhile(number);
+    Ok(Some(next))
+}
+
 /// The number and name of the latest file over `revision` that later drafts did not end.
-pub(super) fn latest(
+fn latest(
     names: impl IntoIterator<Item = String>,
     revision: u64,
     ended: u64,

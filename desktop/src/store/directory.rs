@@ -308,19 +308,21 @@ impl DocumentDirectory {
     /// Takes what was written during a Save the last session did not finish as the drafts, if it is of the
     /// revision that is current now.
     fn adopt_meanwhile(&mut self, names: &[String]) -> Result<(), StoreError> {
-        let revision = self.manifest.current.as_ref().map_or(1, |r| r.id);
-        let ended = self.manifest.meanwhile_ended();
-        let Some((number, name)) = meanwhile::latest(names.iter().cloned(), revision, ended) else {
+        let Some(next) = meanwhile::adopted(&self.dir, names, &self.manifest)? else {
             return Ok(());
         };
-        let drafts: Value = crate::bounded_json::from_slice(&fs::read(self.dir.join(&name))?)
-            .map_err(unreadable_drafts)?;
-        let mut next = Manifest {
-            drafts: (!drafts.is_null()).then_some(name),
-            ..self.manifest.clone()
-        };
-        next.end_meanwhile(number);
+        self.check_drafts(&next)?;
         self.commit(next)
+    }
+
+    fn check_drafts(&self, manifest: &Manifest) -> Result<(), StoreError> {
+        if let Some(drafts) = &manifest.drafts {
+            crate::bounded_json::from_slice::<serde::de::IgnoredAny>(&fs::read(
+                self.dir.join(drafts),
+            )?)
+            .map_err(unreadable_drafts)?;
+        }
+        Ok(())
     }
 
     /// Takes what was kept beside a destination by interrupted and failed publishes (ED-24).
@@ -551,12 +553,7 @@ impl DocumentDirectory {
             }
         }
         self.leases.retire(keep, Vec::new());
-        if let Some(drafts) = &self.manifest.drafts {
-            crate::bounded_json::from_slice::<serde::de::IgnoredAny>(&fs::read(
-                self.dir.join(drafts),
-            )?)
-            .map_err(unreadable_drafts)?;
-        }
+        self.check_drafts(&self.manifest)?;
         // 3. Settle a publish that was under way.
         self.resolve_pending()
     }
