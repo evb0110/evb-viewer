@@ -82,16 +82,14 @@ impl PilotEdit {
         notes: &NoteDrafts,
         stopped: &dyn Fn() -> bool,
     ) -> Result<Adopted, Error> {
+        let changed = || Error::new("revision", "The document changed while OCR ran.");
         let mut slot = self.document.directory.lock().unwrap();
         let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
         let state = document.state();
         // The run can have read the destination before its private copy became revision 1.
         let expected = state.current.as_ref().map(|current| current.id);
         if expected.unwrap_or(1) != basis.revision() {
-            return Err(Error::new(
-                "revision",
-                "The document changed while OCR ran.",
-            ));
+            return Err(changed());
         }
         if let Some(read) = &basis.file_revision {
             let destination = state
