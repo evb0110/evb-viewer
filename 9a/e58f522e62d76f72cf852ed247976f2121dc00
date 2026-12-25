@@ -1,0 +1,57 @@
+desktop/src/store/directory.rs
+  s_eb308f48f68db5::t_a3a3229af17cbb 736,741-752,2410-2413,2500,2573
+packages/i18n-app/messages/fr.ts
+  s_eb308f48f68db5::t_a3a3229af17cbb 2651-2652
+desktop/src/store/tests.rs
+  s_eb308f48f68db5::t_a3a3229af17cbb 589-595,637-641,665-766,798-800,831-833,1269,1306-1334,2054
+desktop/src/pilot_edit.rs
+  s_eb308f48f68db5::t_a3a3229af17cbb 3672-3728,4001-4024
+packages/i18n-app/messages/de.ts
+  s_eb308f48f68db5::t_a3a3229af17cbb 2667-2668
+desktop/src/pilot_edit/tests.rs
+  s_eb308f48f68db5::t_a3a3229af17cbb 57-143,765,773,834-841,3434
+desktop/src/store/publication.rs
+  s_eb308f48f68db5::t_a3a3229af17cbb 439,612-619
+packages/i18n-app/messages/es.ts
+  s_eb308f48f68db5::t_a3a3229af17cbb 2627-2628
+packages/i18n-app/messages/pt.ts
+  s_eb308f48f68db5::t_a3a3229af17cbb 2646-2647
+packages/i18n-app/messages/it.ts
+  s_eb308f48f68db5::t_a3a3229af17cbb 2635-2636
+desktop/src/workspace/session.rs
+  s_eb308f48f68db5::t_a3a3229af17cbb 33,36,45,91,160,162-165,167,169,647-665,1961,1971-1975
+packages/i18n-app/messages/en.ts
+  s_eb308f48f68db5::t_a3a3229af17cbb 2595-2596
+desktop/src/output/pdf_copy.rs
+  s_eb308f48f68db5::t_a3a3229af17cbb 346-351
+packages/i18n-app/messages/nl.ts
+  s_eb308f48f68db5::t_a3a3229af17cbb 2640-2641
+desktop/src/store/fsio.rs
+  s_eb308f48f68db5::t_a3a3229af17cbb 296-300,323,328,342-344,346-362,444-449
+desktop/src/viewport/controls/view.rs
+  s_eb308f48f68db5::t_a3a3229af17cbb 2459
+desktop/src/workspace/session/tests.rs
+  s_eb308f48f68db5::t_a3a3229af17cbb 10273-10319
+desktop/src/workspace/checkpoint.rs
+  s_eb308f48f68db5::t_a3a3229af17cbb 288
+packages/i18n-app/messages/ptBr.ts
+  s_eb308f48f68db5::t_a3a3229af17cbb 2642-2643
+packages/i18n-app/messages/ru.ts
+  s_eb308f48f68db5::t_a3a3229af17cbb 2695-2696
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "9ae58f522e62d76f72cf852ed247976f2121dc00",
+  "prompts": {},
+  "sessions": {
+    "s_eb308f48f68db5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b3850051-ad57-4612-bb2d-ed0d120bbf61",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
