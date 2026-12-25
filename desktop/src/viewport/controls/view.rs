@@ -4401,11 +4401,11 @@ mod tests {
         let w1280 = ToolbarLayout::for_width(1280.0, 1.0);
         assert!(w1280.edges && w1280.file && w1280.history && w1280.tasks);
         assert!(w1280.interaction && w1280.fit && w1280.page_edges && w1280.zoom_steps);
+        assert!(w1280.nav_back, "Back stays without Forward");
         assert!(!w1280.continuous_scroll && !w1280.nav_history);
 
         // At 1024 px (C10 macOS parity reference), Stable keeps First/Last («/») inline (> 520 px)
         // and folds Annotate & Scan & OCR (28.5em = 1026 px) into More tools.
-        assert!(w1280.nav_back, "Back stays without Forward");
         let w1024 = ToolbarLayout::for_width(1024.0, 1.0);
         assert!(w1024.nav_back);
         assert!(ToolbarLayout::for_width(612.0, 1.0).nav_back);
