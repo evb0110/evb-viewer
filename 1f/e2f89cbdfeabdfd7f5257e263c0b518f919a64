@@ -1,0 +1,11 @@
+desktop/src/viewport/tab.rs
+  ai_agent 47-50,2329-2334
+desktop/src/viewport/annotations_panel.rs
+  ai_agent 1609,1624-1628
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "1fe2f89cbdfeabdfd7f5257e263c0b518f919a64",
+  "prompts": {}
+}
