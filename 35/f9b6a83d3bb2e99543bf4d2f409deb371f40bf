@@ -1,0 +1,9 @@
+desktop/src/pilot_edit/tests.rs
+  ai_agent 1876-1885,1955-1965,1991
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "35f9b6a83d3bb2e99543bf4d2f409deb371f40bf",
+  "prompts": {}
+}
