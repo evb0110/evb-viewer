@@ -16,6 +16,8 @@ mod system_settings;
 mod util;
 mod vsync;
 mod window;
+#[cfg(test)]
+mod window_tests;
 mod wrapper;
 
 pub(crate) use clipboard::*;
