@@ -1851,6 +1851,10 @@ export default {
         reorderAnnouncement: '{name} an Position {position} von {total} verschoben',
         progressTitle: 'PDF wird erstellt',
         progressDetail: '{processed} von {total}',
+        progressReading: 'Seiten werden gelesen…',
+        progressPage: 'Seite {page} von {total}',
+        progressFile: 'Datei {file} von {total}',
+        progressWriting: 'PDF wird geschrieben…',
         outputHint: 'Das zusammengeführte PDF wird als ungespeichertes Dokument geöffnet, damit Sie es vor dem Speichern prüfen können.',
         unsupportedFiles: plural({
             one: '{count} nicht unterstützte Datei wurde übersprungen.',

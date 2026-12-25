@@ -34,6 +34,16 @@ pub trait Host {
     ) -> io::Result<()> {
         self.progress(completed, total)
     }
+    /// Reports where a job of several inputs is inside one of them.
+    fn progress_input(
+        &self,
+        completed: u32,
+        total: u32,
+        phase: &'static str,
+        at: InputProgress,
+    ) -> io::Result<()> {
+        self.progress_detail(completed, total, Some(phase), at.page)
+    }
     fn workers(&self) -> usize;
 
     /// Effective memory allowance in MiB supplied by the host, when known.
@@ -61,6 +71,15 @@ pub trait Host {
         }
         self.rename(&staging, name)
     }
+}
+
+/// A place inside one input: its index in the job, the pages of it that are finished, and how many
+/// it has when that is known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InputProgress {
+    pub input: u32,
+    pub page: Option<u32>,
+    pub pages: Option<u32>,
 }
 
 /// Present one snapshot as a seekable input to streaming decoders.

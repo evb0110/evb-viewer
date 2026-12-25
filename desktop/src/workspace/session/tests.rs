@@ -277,6 +277,88 @@ fn a_failed_image_conversion_at_launch_shows_one_window_with_no_document_to_rest
 }
 
 #[gpui::test]
+fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::TestAppContext) {
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let stop = Stop::default();
+    cx.update(|cx| {
+        test_session(cx);
+        follow_image(PathBuf::from("scan.tif"), None, stop.clone(), rx, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.read(workspaces).is_empty(),
+        "a quick image needs no notice"
+    );
+    let tick = |cx: &mut gpui::TestAppContext| {
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+    };
+    tick(cx);
+    let window = cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 1);
+        windows[0]
+    });
+    let notice = |cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            let toasts = toasts_of(window, cx).unwrap();
+            let host = toasts.read(cx);
+            let id = host
+                .ids()
+                .into_iter()
+                .find(|id| id.starts_with("open-image-"))?;
+            let item = host.item_for_test(&id)?;
+            assert_eq!(item.title, "Opening scan.tif...");
+            Some((
+                item.description.clone().unwrap().to_string(),
+                item.progress_percent,
+                item.actions[0].on_click.clone(),
+            ))
+        })
+    };
+    let (line, percent, _) = notice(cx).unwrap();
+    assert_eq!((line.as_str(), percent), ("Reading pages…", None));
+
+    let mut progress = Progress::new(1);
+    let mut say = |phase: &str, page: Option<u32>, pages: Option<u32>| {
+        let event = crate::engine::Progress {
+            completed: 0,
+            total: 1,
+            phase: Some(phase.into()),
+            page,
+            input: Some(0),
+            pages,
+        };
+        progress.engine(&event, Instant::now());
+        tx.unbounded_send(Ran::Progress(progress.clone())).unwrap();
+    };
+    say("reading-pages", None, Some(2280));
+    say("pages", Some(570), None);
+    tick(cx);
+    let (line, percent, _) = notice(cx).unwrap();
+    assert_eq!((line.as_str(), percent), ("Page 570 of 2,280", Some(25)));
+    say("pages", Some(1140), None);
+    tick(cx);
+    let (line, percent, cancel) = notice(cx).unwrap();
+    assert_eq!((line.as_str(), percent), ("Page 1,140 of 2,280", Some(50)));
+
+    window
+        .update(cx, |_, window, cx| cancel(window, cx))
+        .unwrap();
+    assert!(stop.stopped() && notice(cx).is_none(), "gone at once");
+    say("pages", Some(1141), None);
+    tick(cx);
+    assert!(notice(cx).is_none(), "late progress does not bring it back");
+    tx.unbounded_send(Ran::Done(Err(None))).unwrap();
+    tick(cx);
+    cx.read(|cx| {
+        let tabs = window.read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        assert!(!tabs[0].3.read(cx).opened_ok());
+    });
+}
+
+#[gpui::test]
 fn an_oversized_batch_opens_nothing_and_reports_one_counted_notice(cx: &mut gpui::TestAppContext) {
     let options = cx.update(test_session);
     cx.spawn(async move |mut cx| start(options, None, &mut cx).await)

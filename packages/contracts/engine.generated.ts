@@ -42,7 +42,11 @@ export type DjvuReport = { pageCount: number, strategy: 'direct' | 'compact-djvu
 
 export type DjvuTextZoneReport = { type: string, lineId: number, xmin: number, ymin: number, xmax: number, ymax: number, text: string, };
 
-export type Event = { "type": "progress", completed: number, total: number, phase?: string, page?: number, } | { "type": "result", result: JobResult, } | { "type": "error", code: string, message: string, };
+export type Event = { "type": "progress", completed: number, total: number, phase?: string, page?: number,
+/**
+ * The input the phase, page and pages belong to, counted from 0.
+ */
+input?: number, pages?: number, } | { "type": "result", result: JobResult, } | { "type": "error", code: string, message: string, };
 
 export type ExportDpiLimit = { requestedDpi: number, usedDpi: number, pageCount: number, };
 

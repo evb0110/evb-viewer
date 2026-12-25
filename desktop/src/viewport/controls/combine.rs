@@ -11,7 +11,10 @@ use super::{Viewer, settings_page::StartRailSection, status_bar::format_bytes};
 use crate::{
     engine::Error,
     jobs::{self, Stop},
-    pilot_edit::{PilotEdit, combine},
+    pilot_edit::{
+        PilotEdit, combine,
+        combine_progress::{self, Progress},
+    },
     shell::{
         catalog::Strings,
         icons,
@@ -68,8 +71,8 @@ pub(in crate::viewport) struct CombinePage {
     files: Vec<CombineFile>,
     next_id: u64,
     match_widths: bool,
-    /// The active run: `(stop, processed, total)`.
-    running: Option<(Stop, u32, u32)>,
+    /// The active run and where it is.
+    running: Option<(Stop, Progress)>,
     /// A finished combined PDF that could not be opened yet (Retry / Save As / Discard).
     pending: Option<PendingCombine>,
     saving_pending: bool,
@@ -96,10 +99,7 @@ impl Drop for CombinePage {
     }
 }
 
-enum Ran {
-    Progress(u32, u32),
-    Done(Box<Result<PendingCombine, Option<Error>>>),
-}
+type Ran = combine_progress::Ran<Box<Result<PendingCombine, Option<Error>>>>;
 
 fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
@@ -163,7 +163,7 @@ impl CombinePage {
     }
 
     pub(in crate::viewport) fn stop(&self) {
-        if let Some((stop, ..)) = &self.running {
+        if let Some((stop, _)) = &self.running {
             stop.stop();
         }
     }
@@ -403,8 +403,7 @@ impl Viewer {
                     page.drag_from = None;
                     cx.notify();
                 } else if page.is_running() {
-                    page.stop();
-                    cx.notify();
+                    self.combine_cancel(cx);
                 } else if !page.is_busy() {
                     self.close_combine_page(window, cx);
                 }
@@ -521,37 +520,26 @@ impl Viewer {
         };
         let stop = Stop::default();
         let files: Vec<PathBuf> = page.files.iter().map(|f| f.path.clone()).collect();
-        let total = files.len() as u32;
         let match_widths = page.match_widths;
-        page.running = Some((stop.clone(), 0, total));
+        page.running = Some((stop.clone(), Progress::new(files.len())));
         page.notice = None;
         self.record(
             json!({"event": "combine-started", "files": files.len(), "matchWidths": match_widths}),
         );
-        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let run = stop.clone();
         std::thread::spawn(move || {
             let progress = tx.clone();
             let result = jobs::app()
                 .map_err(|error| Some(Error::from(error)))
                 .and_then(|supervisor| {
-                    combine::combine(
-                        &supervisor,
-                        owner,
-                        &files,
-                        match_widths,
-                        &stop,
-                        &mut |d, t| {
-                            let _ = progress.unbounded_send(Ran::Progress(d, t));
-                        },
-                    )
+                    combine::combine(&supervisor, owner, &files, match_widths, &stop, &mut |at| {
+                        let _ = progress.unbounded_send(Ran::Progress(at));
+                    })
                 })
                 .and_then(|combined| {
                     let output = &combined.output;
                     let name = combine::combined_name(&files);
-                    let pages = crate::engine::read_page_sizes(&output.path)
-                        .map_err(Some)?
-                        .pages
-                        .len() as u64;
                     let edits = PilotEdit::generated_in(&store, name.clone(), &output.path)
                         .map_err(Some)?;
                     // A Cancel that came while the result was being kept still wins: nothing opens.
@@ -562,7 +550,7 @@ impl Viewer {
                     Ok(PendingCombine {
                         edits,
                         name,
-                        pages,
+                        pages: combined.pages,
                         source_text_not_preserved: combined.source_text_not_preserved,
                     })
                 });
@@ -570,9 +558,21 @@ impl Viewer {
         });
         cx.spawn(async move |this, cx| {
             use futures::StreamExt;
-            while let Some(event) = rx.next().await {
+            let mut events = combine_progress::paced(rx, cx.background_executor().clone());
+            while let Some(event) = events.next().await {
                 let done = matches!(event, Ran::Done(_));
-                let _ = this.update(cx, |viewer, cx| viewer.combine_event(event, cx));
+                let mut event = Some(event);
+                let _ = this.update(cx, |viewer, cx| {
+                    if viewer.combining(&run) {
+                        viewer.combine_event(event.take().expect("one event"), cx);
+                    }
+                });
+                // A run that was cancelled or whose page is gone opens nothing.
+                if let Some(Ran::Done(result)) = event
+                    && let Ok(pending) = *result
+                {
+                    pending.retire();
+                }
                 if done {
                     return;
                 }
@@ -580,6 +580,22 @@ impl Viewer {
         })
         .detach();
         cx.notify();
+    }
+
+    fn combining(&self, run: &Stop) -> bool {
+        let page = self.controls.combine_page.as_ref();
+        page.and_then(|page| page.running.as_ref())
+            .is_some_and(|(stop, _)| stop.same(run))
+    }
+
+    /// The page is free again at once, with its queue as it was; the worker ends by itself.
+    fn combine_cancel(&mut self, cx: &mut Context<Self>) {
+        let page = self.controls.combine_page.as_mut();
+        if let Some((stop, _)) = page.and_then(|page| page.running.take()) {
+            stop.stop();
+            self.record(json!({"event": "combine-cancelled"}));
+            cx.notify();
+        }
     }
 
     fn open_combined_result(&mut self, pending: PendingCombine, cx: &mut Context<Self>) {
@@ -680,11 +696,11 @@ impl Viewer {
     fn combine_event(&mut self, event: Ran, cx: &mut Context<Self>) {
         let failed = text(cx, "combinePdf.combineFailed");
         match event {
-            Ran::Progress(done, total) => {
+            Ran::Progress(progress) => {
                 if let Some(page) = self.controls.combine_page.as_mut()
                     && let Some(running) = &mut page.running
                 {
-                    (running.1, running.2) = (done, total);
+                    running.1 = progress;
                 }
             }
             Ran::Done(result) => {
@@ -1387,15 +1403,8 @@ impl Viewer {
             }
 
             // Progress bar (only while combining).
-            let progress_el = page.running.as_ref().map(|(_, done, total)| {
-                let pct = if *total > 0 {
-                    (*done as f32 / *total as f32).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let detail = t("combinePdf.progressDetail")
-                    .replace("{processed}", &done.to_string())
-                    .replace("{total}", &total.to_string());
+            let progress_el = page.running.as_ref().map(|(_, progress)| {
+                let detail = progress.line(strings);
                 div()
                     .id("combine-progress")
                     .role(Role::Status)
@@ -1421,13 +1430,8 @@ impl Viewer {
                             .child(div().text_color(theme.muted).child(detail)),
                     )
                     .child(
-                        div()
-                            .w_full()
-                            .h(px(6.0 * scale))
-                            .rounded_full()
-                            .bg(theme.border)
-                            .overflow_hidden()
-                            .child(div().h_full().w(relative(pct)).bg(theme.primary)),
+                        ui::ProgressBar::new("combine-progress-bar", t("combinePdf.progressTitle"))
+                            .value(progress.fraction()),
                     )
             });
 
@@ -1520,10 +1524,7 @@ impl Viewer {
                     .child(label)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                        if let Some(page) = viewer.controls.combine_page.as_ref() {
-                            page.stop();
-                            cx.notify();
-                        }
+                        viewer.combine_cancel(cx);
                     }))
             });
 
@@ -2373,6 +2374,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[gpui::test]
+    fn one_long_file_shows_its_pages_and_cancel_keeps_the_queue(cx: &mut gpui::TestAppContext) {
+        use crate::engine;
+        use std::time::Instant;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-progress", cx);
+        let input = dir.join("scan.tif");
+        std::fs::write(&input, b"II*\0").unwrap();
+        let stop = Stop::default();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(vec![input.clone()], cx);
+                let page = viewer.controls.combine_page.as_mut().unwrap();
+                page.running = Some((stop.clone(), Progress::new(1)));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let fill = |cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds("combine-progress-bar-fill")
+                .map(|bounds| f32::from(bounds.size.width))
+        };
+        assert_eq!(fill(cx), None, "a sweep until the pages are known");
+
+        let mut at = Progress::new(1);
+        let mut event = engine::Progress {
+            completed: 0,
+            total: 1,
+            phase: Some("reading-pages".into()),
+            page: None,
+            input: Some(0),
+            pages: Some(2280),
+        };
+        at.engine(&event, Instant::now());
+        let mut widths = Vec::new();
+        for (page, line) in [(412, "Page 412 of 2,280"), (1800, "Page 1,800 of 2,280")] {
+            event.phase = Some("pages".into());
+            event.pages = None;
+            event.page = Some(page);
+            at.engine(&event, Instant::now());
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.combine_event(Ran::Progress(at.clone()), cx);
+                    let page = viewer.controls.combine_page.as_ref().unwrap();
+                    let strings = &cx.global::<Settings>().active.strings;
+                    assert_eq!(page.running.as_ref().unwrap().1.line(strings), line);
+                    cx.notify();
+                });
+            });
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+            widths.push(fill(cx).expect("a counted bar"));
+        }
+        assert!(widths[1] > widths[0], "{widths:?}");
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.combining(&stop));
+                viewer.combine_cancel(cx);
+                assert!(stop.stopped() && !viewer.combining(&stop));
+                let page = viewer.controls.combine_page.as_ref().unwrap();
+                assert!(!page.is_busy());
+                assert_eq!(page.file_names(), vec!["scan.tif"]);
+                assert!(page.notice.is_none());
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn every_combine_page_key_exists_in_all_nine_locales() {
         for (index, (code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
@@ -2394,7 +2467,10 @@ mod tests {
                 "combinePdf.dragToReorder",
                 "combinePdf.reorderAnnouncement",
                 "combinePdf.progressTitle",
-                "combinePdf.progressDetail",
+                "combinePdf.progressReading",
+                "combinePdf.progressPage",
+                "combinePdf.progressFile",
+                "combinePdf.progressWriting",
                 "combinePdf.outputHint",
                 "combinePdf.discardPending",
                 "combinePdf.leaveWhileRunning",

@@ -1868,6 +1868,10 @@ export default {
         reorderAnnouncement: '{name} перемещён на позицию {position} из {total}',
         progressTitle: 'Создание PDF',
         progressDetail: '{processed} из {total}',
+        progressReading: 'Чтение страниц…',
+        progressPage: 'Страница {page} из {total}',
+        progressFile: 'Файл {file} из {total}',
+        progressWriting: 'Запись PDF…',
         outputHint: 'Объединённый PDF открывается как несохранённый документ, чтобы вы могли просмотреть его перед сохранением.',
         unsupportedFiles: plural({
             one: '{count} неподдерживаемый файл пропущен.',

@@ -1,4 +1,4 @@
-use evb_engine::{run, Control};
+use evb_engine::{run, run_with_progress, Control};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, fmt::Write, fs, path::Path};
@@ -39,6 +39,91 @@ fn images_to_pdf() {
     }
     assert_eq!(digest, golden["sha256"]);
     assert_eq!(progress.into_inner(), [(1, 2), (2, 2)]);
+}
+
+/// A file of `pages` grey 8 by 2 pictures.
+fn tiff(pages: u32) -> Vec<u8> {
+    let mut out = b"II*\0".to_vec();
+    out.extend(8u32.to_le_bytes());
+    for page in 1..=pages {
+        let entries = [
+            (256u16, 8u32),
+            (257, 2),
+            (258, 8),
+            (259, 1),
+            (262, 1),
+            (273, 0),
+            (277, 1),
+            (278, 2),
+            (279, 16),
+        ];
+        let strip = out.len() as u32 + 2 + 12 * entries.len() as u32 + 4;
+        out.extend((entries.len() as u16).to_le_bytes());
+        for (tag, value) in entries {
+            out.extend(tag.to_le_bytes());
+            out.extend(4u16.to_le_bytes());
+            out.extend(1u32.to_le_bytes());
+            out.extend(if tag == 273 { strip } else { value }.to_le_bytes());
+        }
+        out.extend(if page < pages { strip + 16 } else { 0 }.to_le_bytes());
+        out.extend([page as u8; 16]);
+    }
+    out
+}
+
+#[test]
+fn a_tiff_tells_its_pages_first_and_then_each_page_done() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch = std::env::temp_dir().join(format!("evb-tiff-progress-{}", std::process::id()));
+    fs::create_dir_all(&scratch).unwrap();
+    let scan = scratch.join("scan.tif");
+    fs::write(&scan, tiff(3)).unwrap();
+    let book = root.join("tests/fixtures/release/packaged-core-smoke.pdf");
+    for (inputs, names) in [
+        (vec![&scan], vec!["scan.tif"]),
+        (vec![&book, &scan], vec!["book.pdf", "scan.tif"]),
+    ] {
+        let at = names.len() as u32 - 1;
+        let request = json!({
+            "inputs": inputs, "scratch": scratch,
+            "job": { "kind": "images-to-pdf", "options": { "names": names } }
+        });
+        let told = RefCell::new(Vec::new());
+        let outcome = run_with_progress(
+            &serde_json::to_vec(&request).unwrap(),
+            &Control::default(),
+            &|event| told.borrow_mut().push(serde_json::to_value(event).unwrap()),
+        );
+        let outcome = serde_json::to_value(outcome).unwrap();
+        assert_eq!(outcome["type"], "result", "{outcome}");
+        let told = told.into_inner();
+        assert_eq!(told[0]["phase"], "reading-pages", "{told:?}");
+        assert_eq!(
+            (&told[0]["input"], &told[0]["pages"]),
+            (&json!(at), &json!(3))
+        );
+        let pages: Vec<_> = told
+            .iter()
+            .filter(|event| event["phase"] == "pages" && event["page"].is_u64())
+            .map(|event| {
+                assert_eq!(event["input"], at);
+                assert_eq!(
+                    (&event["completed"], &event["total"]),
+                    (&json!(at), &json!(at + 1))
+                );
+                event["page"].as_u64().unwrap()
+            })
+            .collect();
+        assert_eq!(pages, [1, 2, 3], "{told:?}");
+        // The file count other callers show never goes back and ends at its total.
+        let files: Vec<_> = told
+            .iter()
+            .map(|event| event["completed"].as_u64())
+            .collect();
+        assert!(files.is_sorted(), "{told:?}");
+        assert_eq!(files.last(), Some(&Some(u64::from(at) + 1)));
+    }
+    fs::remove_dir_all(scratch).unwrap();
 }
 
 // PDF, DjVu and image runs together: the parts wait in scratch and the PDF is the one that

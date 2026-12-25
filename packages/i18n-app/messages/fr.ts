@@ -1842,6 +1842,10 @@ export default {
         reorderAnnouncement: '{name} déplacé en position {position} sur {total}',
         progressTitle: 'Création du PDF',
         progressDetail: '{processed} sur {total}',
+        progressReading: 'Lecture des pages…',
+        progressPage: 'Page {page} sur {total}',
+        progressFile: 'Fichier {file} sur {total}',
+        progressWriting: 'Écriture du PDF…',
         outputHint: 'Le PDF combiné s’ouvre comme document non enregistré afin que vous puissiez le vérifier avant de l’enregistrer.',
         unsupportedFiles: plural({
             one: '{count} fichier non pris en charge a été ignoré.',

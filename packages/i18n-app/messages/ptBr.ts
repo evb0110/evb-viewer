@@ -1835,6 +1835,10 @@ export default {
         reorderAnnouncement: '{name} movido para a posição {position} de {total}',
         progressTitle: 'Criando PDF',
         progressDetail: '{processed} de {total}',
+        progressReading: 'Lendo páginas…',
+        progressPage: 'Página {page} de {total}',
+        progressFile: 'Arquivo {file} de {total}',
+        progressWriting: 'Gravando o PDF…',
         outputHint: 'O PDF combinado abre como um documento não salvo para que você possa revisá-lo antes de salvar.',
         unsupportedFiles: plural({
             one: '{count} arquivo não suportado foi ignorado.',

@@ -1812,6 +1812,10 @@ export default {
         reorderAnnouncement: 'Moved {name} to position {position} of {total}',
         progressTitle: 'Creating PDF',
         progressDetail: '{processed} of {total}',
+        progressReading: 'Reading pages…',
+        progressPage: 'Page {page} of {total}',
+        progressFile: 'File {file} of {total}',
+        progressWriting: 'Writing the PDF…',
         outputHint: 'The combined PDF opens as an unsaved document so you can review it before saving.',
         unsupportedFiles: plural({
             one: '{count} unsupported file was skipped.',

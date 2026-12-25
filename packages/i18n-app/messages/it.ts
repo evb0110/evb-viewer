@@ -1837,6 +1837,10 @@ export default {
         reorderAnnouncement: '{name} spostato alla posizione {position} di {total}',
         progressTitle: 'Creazione del PDF',
         progressDetail: '{processed} di {total}',
+        progressReading: 'Lettura delle pagine…',
+        progressPage: 'Pagina {page} di {total}',
+        progressFile: 'File {file} di {total}',
+        progressWriting: 'Scrittura del PDF…',
         outputHint: 'Il PDF unito si apre come documento non salvato così puoi rivederlo prima di salvarlo.',
         unsupportedFiles: plural({
             one: '{count} file non supportato è stato ignorato.',

@@ -221,7 +221,20 @@ pub fn run_cancellable(
     scratch: &Scratch,
     job: Value,
     stopped: &dyn Fn() -> bool,
-    on_progress: impl FnMut(u32, u32),
+    mut on_progress: impl FnMut(u32, u32),
+) -> Result<Outcome, Error> {
+    run_reporting(inputs, scratch, job, stopped, |progress| {
+        on_progress(progress.completed, progress.total)
+    })
+}
+
+/// The same run, with all the engine says about where it is.
+pub fn run_reporting(
+    inputs: &[&Path],
+    scratch: &Scratch,
+    job: Value,
+    stopped: &dyn Fn() -> bool,
+    on_progress: impl FnMut(Progress),
 ) -> Result<Outcome, Error> {
     let outcome = run_cancellable_typed::<Value>(inputs, scratch, job, stopped, on_progress)?;
     Ok(Outcome {
@@ -236,7 +249,7 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     scratch: &Scratch,
     job: Value,
     stopped: &dyn Fn() -> bool,
-    mut on_progress: impl FnMut(u32, u32),
+    mut on_progress: impl FnMut(Progress),
 ) -> Result<TypedOutcome<R>, Error> {
     if stopped() {
         return Err(Error::new("cancelled", "Cancelled"));
@@ -259,7 +272,7 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         }
         match events.recv_timeout(Duration::from_millis(40)) {
             Ok(RunEvent::Progress(progress)) => {
-                on_progress(progress.completed, progress.total);
+                on_progress(progress);
             }
             Ok(RunEvent::Finished(result)) => break result,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -342,6 +355,9 @@ pub struct Progress {
     pub total: u32,
     pub phase: Option<String>,
     pub page: Option<u32>,
+    /// The input the phase and pages belong to, counted from 0.
+    pub input: Option<u32>,
+    pub pages: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -501,6 +517,8 @@ struct RawEvent<R> {
     total: Option<u32>,
     phase: Option<String>,
     page: Option<u32>,
+    input: Option<u32>,
+    pages: Option<u32>,
     result: Option<JobResult<R>>,
     code: Option<String>,
     message: Option<String>,
@@ -575,6 +593,8 @@ fn parse_reply_typed<R: DeserializeOwned>(
                     total,
                     phase: event.phase,
                     page: event.page,
+                    input: event.input,
+                    pages: event.pages,
                 });
                 continue;
             }

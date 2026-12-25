@@ -1838,6 +1838,10 @@ export default {
         reorderAnnouncement: '{name} verplaatst naar positie {position} van {total}',
         progressTitle: 'PDF maken',
         progressDetail: '{processed} van {total}',
+        progressReading: 'Pagina’s lezen…',
+        progressPage: 'Pagina {page} van {total}',
+        progressFile: 'Bestand {file} van {total}',
+        progressWriting: 'PDF schrijven…',
         outputHint: 'De samengevoegde PDF opent als een niet-opgeslagen document, zodat u het kunt controleren voordat u opslaat.',
         unsupportedFiles: plural({
             one: '{count} niet-ondersteund bestand is overgeslagen.',

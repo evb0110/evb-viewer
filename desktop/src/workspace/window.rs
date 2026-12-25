@@ -3178,6 +3178,22 @@ impl WorkspaceWindow {
         self.try_close_tab(tab, &Confirmations::default(), window, cx);
     }
 
+    /// Closes `tab` if it is still empty and unused.
+    pub(super) fn close_vacant_tab(
+        &mut self,
+        tab: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .tabs
+            .get(tab)
+            .is_some_and(|viewer| viewer.read(cx).can_reuse_for_open())
+        {
+            self.close_tab(tab, window, cx);
+        }
+    }
+
     fn try_close_tab(
         &mut self,
         tab: &str,

@@ -32,25 +32,26 @@ const MAX_TIFF_ICC_PROFILE_BYTES: u64 = 16 * 1024 * 1024;
 pub const DEFAULT_MAX_TIFF_FRAMES: usize = 200_000;
 
 /// Walks the TIFF/BigTIFF IFD offset chain before decoding to reject cyclic IFDs
-/// immediately and enforce `max_tiff_frames` without decoding a single frame.
-fn verify_tiff_ifd_chain<R: Read + Seek>(
+/// immediately and enforce `max_tiff_frames` without decoding a single frame. Returns the frames
+/// in the chain, 0 when the header is not a TIFF's.
+pub(crate) fn verify_tiff_ifd_chain<R: Read + Seek>(
     reader: &mut R,
     source_label: &str,
     max_tiff_frames: usize,
-) -> Result<()> {
+) -> Result<usize> {
     let file_len = reader.seek(SeekFrom::End(0))?;
     reader.seek(SeekFrom::Start(0))?;
     let mut header = [0u8; 8];
     if reader.read_exact(&mut header).is_err() {
         reader.seek(SeekFrom::Start(0))?;
-        return Ok(());
+        return Ok(0);
     }
     let little_endian = match &header[0..2] {
         b"II" => true,
         b"MM" => false,
         _ => {
             reader.seek(SeekFrom::Start(0))?;
-            return Ok(());
+            return Ok(0);
         }
     };
     let read_u16 = |b: [u8; 2]| {
@@ -84,13 +85,13 @@ fn verify_tiff_ifd_chain<R: Read + Seek>(
             let mut ext = [0u8; 8];
             if reader.read_exact(&mut ext).is_err() {
                 reader.seek(SeekFrom::Start(0))?;
-                return Ok(());
+                return Ok(0);
             }
             (true, read_u64(ext))
         }
         _ => {
             reader.seek(SeekFrom::Start(0))?;
-            return Ok(());
+            return Ok(0);
         }
     };
 
@@ -154,7 +155,7 @@ fn verify_tiff_ifd_chain<R: Read + Seek>(
         }
     }
     reader.seek(SeekFrom::Start(0))?;
-    Ok(())
+    Ok(frames)
 }
 
 pub(crate) fn read_tiff_pdf_pages_from_bytes(

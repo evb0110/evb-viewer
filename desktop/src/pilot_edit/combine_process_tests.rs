@@ -174,9 +174,10 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
     let originals: Vec<Vec<u8>> = inputs.iter().map(|path| fs::read(path).unwrap()).collect();
     let supervisor = jobs::app().unwrap();
     let stop = jobs::Stop::default();
+    let strings = crate::shell::catalog::Strings::default();
     let mut seen = Vec::new();
-    let output = combine::combine(&supervisor, 1, &inputs, true, &stop, &mut |done, total| {
-        seen.push((done, total))
+    let output = combine::combine(&supervisor, 1, &inputs, true, &stop, &mut |at| {
+        seen.push((at.fraction(), at.line(&strings)))
     })
     .unwrap();
     assert!(!output.source_text_not_preserved);
@@ -189,10 +190,18 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
     assert_eq!(widths(&output.path), [300., 300., 595.276, 300., 595.276]);
     assert!(qpdf_check(&output.path));
     assert!(
-        seen.last().is_some_and(|(done, total)| done == total),
+        seen.iter()
+            .filter_map(|(fraction, _)| *fraction)
+            .is_sorted(),
         "{seen:?}"
     );
-    let plain = combine::combine(&supervisor, 1, &inputs, false, &stop, &mut |_, _| {})
+    let lines: Vec<&str> = seen.iter().map(|(_, line)| line.as_str()).collect();
+    assert!(lines.contains(&"File 3 of 4"), "{lines:?}");
+    assert_eq!(
+        lines[lines.len() - 2..],
+        ["Writing the PDF…", "Opening document..."]
+    );
+    let plain = combine::combine(&supervisor, 1, &inputs, false, &stop, &mut |_| {})
         .unwrap()
         .output;
     assert_ne!(
@@ -229,13 +238,13 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
     let stopped = jobs::Stop::default();
     stopped.stop();
     assert!(matches!(
-        combine::combine(&supervisor, 1, &inputs, false, &stopped, &mut |_, _| {}),
+        combine::combine(&supervisor, 1, &inputs, false, &stopped, &mut |_| {}),
         Err(None)
     ));
     let text = docs.join("notes.txt");
     fs::write(&text, "x").unwrap();
     assert!(matches!(
-        combine::combine(&supervisor, 1, &[a, text], false, &stop, &mut |_, _| {}),
+        combine::combine(&supervisor, 1, &[a, text], false, &stop, &mut |_| {}),
         Err(Some(_))
     ));
     edits.retire(true).unwrap();
@@ -332,7 +341,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
             path
         })
         .collect();
-    let scan = combine::combine(&supervisor, 1, &pages, false, &stop, &mut |_, _| {})
+    let scan = combine::combine(&supervisor, 1, &pages, false, &stop, &mut |_| {})
         .unwrap()
         .output;
     let source = docs.join("scan.pdf");
@@ -345,7 +354,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
         &optimize::Choice::Preset(3),
         false,
         &stop,
-        &mut |_, _| {},
+        &mut |_| {},
     )
     .unwrap();
     let Optimized::Ready(candidate) = ready else {
@@ -404,7 +413,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
         &optimize::Choice::Preset(3),
         false,
         &stop,
-        &mut |_, _| {},
+        &mut |_| {},
     ) else {
         panic!("a smaller copy of the damaged file");
     };
@@ -430,7 +439,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
         &optimize::Choice::Preset(0),
         false,
         &stop,
-        &mut |_, _| {},
+        &mut |_| {},
     );
     assert!(
         matches!(
@@ -460,7 +469,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
             &optimize::Choice::Preset(0),
             false,
             &stop,
-            &mut |_, _| {}
+            &mut |_| {}
         ),
         Ok(Optimized::Ineligible("signed"))
     ));
@@ -479,7 +488,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
         &optimize::Choice::Preset(0),
         false,
         &stop,
-        &mut |_, _| {},
+        &mut |_| {},
     );
     assert!(
         matches!(
@@ -498,7 +507,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
             &optimize::Choice::Preset(0),
             false,
             &stopped,
-            &mut |_, _| {}
+            &mut |_| {}
         ),
         Err(None)
     ));
@@ -523,7 +532,7 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
     pdf(&book, "Book", 2, "", &[]);
     let djvu = fixture("djvu/sources/indirect/index.djvu");
     let pages = |inputs: &[PathBuf]| {
-        let output = combine::combine(&supervisor, 1, inputs, false, &stop, &mut |_, _| {})
+        let output = combine::combine(&supervisor, 1, inputs, false, &stop, &mut |_| {})
             .unwrap()
             .output;
         assert!(qpdf_check(&output.path), "{inputs:?}");
@@ -555,7 +564,7 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
         .chain(singles.iter().map(|(input, _)| input.clone()))
         .chain(std::iter::once(djvu.clone()))
         .collect();
-    let output = combine::combine(&supervisor, 1, &mixed, true, &stop, &mut |_, _| {})
+    let output = combine::combine(&supervisor, 1, &mixed, true, &stop, &mut |_| {})
         .unwrap()
         .output;
     let total = 2 + singles.iter().map(|(_, n)| n).sum::<usize>() + djvu_pages;
@@ -573,7 +582,7 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
         w01("bmp-24-300dpi.bmp"),
     ];
     let before: Vec<Vec<u8>> = list.iter().map(|path| fs::read(path).unwrap()).collect();
-    let refused = combine::combine(&supervisor, 1, &list, false, &stop, &mut |_, _| {});
+    let refused = combine::combine(&supervisor, 1, &list, false, &stop, &mut |_| {});
     let Err(Some(error)) = refused else {
         panic!("a corrupt file refuses the combine");
     };
@@ -624,7 +633,7 @@ fn optimize_on_the_typeset_photo_control_meets_the_ledger_checks() {
         &lossless,
         false,
         &stop,
-        &mut |_, _| {},
+        &mut |_| {},
     )
     .unwrap()
     {
@@ -649,7 +658,7 @@ fn optimize_on_the_typeset_photo_control_meets_the_ledger_checks() {
     // The recommended preset: smaller, valid, measured; structure and text kept; pixels close.
     let high = optimize::Choice::Preset(1);
     let Optimized::Ready(candidate) =
-        optimize::optimize(&supervisor, 1, &source, &high, false, &stop, &mut |_, _| {}).unwrap()
+        optimize::optimize(&supervisor, 1, &source, &high, false, &stop, &mut |_| {}).unwrap()
     else {
         panic!("High quality shrinks a 600 DPI photo");
     };
@@ -686,16 +695,9 @@ fn optimize_on_the_typeset_photo_control_meets_the_ledger_checks() {
     values.jpeg_quality = 40;
     values.color = 1;
     let custom = optimize::Choice::Custom(values);
-    let Optimized::Ready(gray) = optimize::optimize(
-        &supervisor,
-        1,
-        &source,
-        &custom,
-        false,
-        &stop,
-        &mut |_, _| {},
-    )
-    .unwrap() else {
+    let Optimized::Ready(gray) =
+        optimize::optimize(&supervisor, 1, &source, &custom, false, &stop, &mut |_| {}).unwrap()
+    else {
         panic!("custom settings shrink further");
     };
     assert!(gray.optimized < candidate.optimized);
@@ -806,7 +808,7 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
                 asked
             }
         });
-        let ran = combine::combine(&supervisor, 1, &inputs, false, &stop, &mut |_, _| {});
+        let ran = combine::combine(&supervisor, 1, &inputs, false, &stop, &mut |_| {});
         let returned = Instant::now();
         let waited = returned.saturating_duration_since(asked.join().unwrap());
         println!("{name}: stopped in {waited:?}");
@@ -822,7 +824,7 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
             &inputs,
             false,
             &jobs::Stop::default(),
-            &mut |_, _| {},
+            &mut |_| {},
         )
         .unwrap()
         .output;
@@ -830,5 +832,93 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
         assert!(engine::read_page_sizes(&output.path).unwrap().pages.len() >= 80);
         drop(output);
         assert_eq!(scratch(), before, "{name} left scratch after success");
+    }
+}
+
+/// `pages` grey pages of noise, each a TIFF picture of its own in one file.
+fn long_tiff(path: &Path, pages: usize) {
+    use std::io::Write;
+    let (w, h) = (2400u32, 3200u32);
+    let mut noise = 1u32;
+    let picture: Vec<u8> = (0..w * h)
+        .map(|_| {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (noise >> 28) as u8 * 16
+        })
+        .collect();
+    let mut out = std::io::BufWriter::new(fs::File::create(path).unwrap());
+    let mut at = 8u32;
+    out.write_all(b"II*\0").unwrap();
+    out.write_all(&(at + picture.len() as u32).to_le_bytes())
+        .unwrap();
+    for page in 0..pages {
+        out.write_all(&picture).unwrap();
+        let entries: [(u16, u16, u32); 9] = [
+            (256, 4, w),
+            (257, 4, h),
+            (258, 3, 8),
+            (259, 3, 1),
+            (262, 3, 1),
+            (273, 4, at),
+            (277, 3, 1),
+            (278, 4, h),
+            (279, 4, w * h),
+        ];
+        out.write_all(&(entries.len() as u16).to_le_bytes())
+            .unwrap();
+        for (tag, kind, value) in entries {
+            out.write_all(&tag.to_le_bytes()).unwrap();
+            out.write_all(&kind.to_le_bytes()).unwrap();
+            out.write_all(&1u32.to_le_bytes()).unwrap();
+            out.write_all(&value.to_le_bytes()).unwrap();
+        }
+        at += w * h + 2 + 9 * 12 + 4;
+        let next = if page + 1 < pages { at + w * h } else { 0 };
+        out.write_all(&next.to_le_bytes()).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_long_tiff_counts_its_pages_and_cancels_in_the_middle() {
+    let (docs, _store) = root("tiff-cancel");
+    let file = docs.join("long.tif");
+    long_tiff(&file, 120);
+    let strings = crate::shell::catalog::Strings::default();
+    let supervisor = jobs::app().unwrap();
+    // Both ways in: the Combine page and opening the file as a document.
+    for way in ["combine", "open"] {
+        let stop = jobs::Stop::default();
+        let mut asked = None;
+        let mut lines: Vec<String> = Vec::new();
+        let mut last = 0.;
+        let started = Instant::now();
+        let mut seen = |at: super::combine_progress::Progress| {
+            let line = at.line(&strings);
+            if let Some(fraction) = at.fraction() {
+                assert!(fraction >= last, "{line}: {fraction} after {last}");
+                last = fraction;
+            }
+            if line.starts_with("Page 5 of 120") && asked.is_none() {
+                asked = Some(Instant::now());
+                stop.stop();
+            }
+            if lines.is_empty() {
+                println!("{way}: first word after {:?}", started.elapsed());
+            }
+            lines.push(line);
+        };
+        let inputs = std::slice::from_ref(&file);
+        let ended = if way == "combine" {
+            combine::combine(&supervisor, 1, inputs, false, &stop, &mut seen).map(|_| ())
+        } else {
+            combine::one_pdf_reporting(inputs, &stop, &mut seen).map(|_| ())
+        };
+        let waited = asked.expect("page 5 is told").elapsed();
+        println!("{way}: stopped in {waited:?} after {lines:?}");
+        assert!(matches!(ended, Err(None)), "{way} ended before the stop");
+        assert!(waited < Duration::from_secs(1), "{way}: {waited:?}");
+        assert_eq!(lines[0], "Reading pages…");
+        assert!(last > 0. && last < 1.);
     }
 }

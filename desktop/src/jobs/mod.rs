@@ -628,6 +628,11 @@ impl Stop {
     pub fn stopped(&self) -> bool {
         self.lock().0
     }
+
+    /// Whether both handles stop the same run.
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.slot, &other.slot)
+    }
 }
 
 impl Shared {

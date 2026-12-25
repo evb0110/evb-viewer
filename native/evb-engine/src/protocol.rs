@@ -170,6 +170,13 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[cfg_attr(test, ts(optional))]
         page: Option<u32>,
+        /// The input the phase, page and pages belong to, counted from 0.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        input: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        pages: Option<u32>,
     },
     Result {
         result: Box<JobResult>,
