@@ -1522,19 +1522,14 @@ mod tests {
         ] {
             let saved = load_with(odd.clone());
             assert_eq!(saved.preferences, Options::default(), "{odd:?}");
-            let options = saved.document_options(BOOK, now);
+            let options = saved.document_options(BOOK);
             assert!(options.is_some(), "{odd:?}");
             let options = options.unwrap();
             assert_eq!(options.layout_mode, LayoutMode::ForceSingle);
             assert!(options.page(3).excluded);
             // The next save writes both.
             save(&dir, &saved).unwrap();
-            assert!(
-                load(&dir, now)
-                    .unwrap()
-                    .document_options(BOOK, now)
-                    .is_some()
-            );
+            assert!(load(&dir, now).unwrap().document_options(BOOK).is_some());
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1551,7 +1546,7 @@ mod tests {
                 {"xNormalized": 1.0000000001, "yNormalized": 0.0},
                 {"xNormalized": 1.0, "yNormalized": 1.0}]}]}});
         let entry = json!({"lastUsedAtMs": 5, "overrides": {"1": page}});
-        let options = saved_with(entry).document_options(BOOK, 10.0);
+        let options = saved_with(entry).document_options(BOOK);
         assert!(options.is_some());
         let page = options.unwrap().page(1);
         let full = page.manual_content_boxes.get(Half::Full).unwrap();
