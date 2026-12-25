@@ -802,7 +802,7 @@ fn parse_hex_rgb(hex: &str) -> Option<u32> {
             }
             Some(value)
         }
-        6 => u32::from_str_radix(trimmed, 16).ok(),
+        6 => crate::shell::settings::normalize_hex_color_opt(hex).and_then(|color| u32::from_str_radix(&color[1..], 16).ok()),
         _ => None,
     }
 }

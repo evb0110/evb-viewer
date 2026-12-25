@@ -316,15 +316,15 @@ pub(super) fn drag_edge_delta(pointer_y: f32, rail_top: f32, rail_height: f32) -
 }
 
 #[derive(Clone, Copy)]
-struct RailBar {
+pub(super) struct RailBar {
     viewport: f64,
-    range: f64,
-    top: f64,
-    length: f64,
+    pub(super) range: f64,
+    pub(super) top: f64,
+    pub(super) length: f64,
 }
 
 impl RailBar {
-    fn new(viewport: f64, content: f64, scroll: f64) -> Option<Self> {
+    pub(super) fn new(viewport: f64, content: f64, scroll: f64) -> Option<Self> {
         if content <= viewport || viewport <= MIN_THUMB {
             return None;
         }
@@ -339,11 +339,11 @@ impl RailBar {
         })
     }
 
-    fn scroll_at(&self, y: f64, grab: f64) -> f64 {
+    pub(super) fn scroll_at(&self, y: f64, grab: f64) -> f64 {
         ((y - grab) / (self.viewport - self.length).max(1.0)).clamp(0.0, 1.0) * self.range
     }
 
-    fn page_delta(&self, y: f64) -> f64 {
+    pub(super) fn page_delta(&self, y: f64) -> f64 {
         if y < self.top {
             -self.viewport
         } else if y >= self.top + self.length {
