@@ -41,6 +41,8 @@ pub enum SelectIcon {
 pub struct SelectOption<T> {
     pub value: T,
     pub label: SharedString,
+    /// Where the label comes from, after it on the same line.
+    pub note: Option<SharedString>,
     pub description: Option<SharedString>,
     pub icon: Option<SelectIcon>,
     pub disabled: bool,
@@ -51,10 +53,53 @@ impl<T> SelectOption<T> {
         Self {
             value,
             label: label.into(),
+            note: None,
             description: None,
             icon: None,
             disabled: false,
         }
+    }
+
+    /// Adds a note that gives way in a narrow control. The label then wraps and is never cut.
+    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
+    /// Everything the option says, for a reader who hears it.
+    fn spoken(&self) -> SharedString {
+        match &self.note {
+            Some(note) => format!("{} · {note}", self.label).into(),
+            None => self.label.clone(),
+        }
+    }
+
+    /// The label and its note as the control and its list show them.
+    fn text(&self, id: &ElementId, theme: &Theme, scale: f32) -> gpui::Div {
+        let Some(note) = &self.note else {
+            return div().truncate().child(self.label.clone());
+        };
+        let id = id.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(SPACE_SM * scale))
+            .child(
+                div()
+                    .debug_selector(move || format!("{id}-value"))
+                    .flex_none()
+                    .max_w_full()
+                    .whitespace_normal()
+                    .child(self.label.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.muted)
+                    .child(format!("· {note}")),
+            )
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
@@ -343,13 +388,18 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             ),
         };
 
+        let spoken = selected_opt
+            .as_ref()
+            .map_or_else(|| display_text.clone(), SelectOption::spoken);
+        let noted = selected_opt.as_ref().filter(|opt| opt.note.is_some());
+
         let borderless = self.borderless;
         let subtle_hover: gpui::Hsla = rgba(palette.chrome_subtle_hover).into();
         let mut trigger = div()
             .id(self.id.clone())
             .role(Role::ComboBox)
             .aria_label(self.label.clone())
-            .when(!is_placeholder, |el| el.aria_value(display_text.clone()))
+            .when(!is_placeholder, |el| el.aria_value(spoken))
             .aria_expanded(is_open)
             .track_focus(&trigger_focus)
             .relative()
@@ -471,7 +521,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                             el.when_else(
                                 self.fit_content,
                                 |el| el.whitespace_nowrap(),
-                                |el| el.flex_1().truncate(),
+                                |el| el.flex_1().when(noted.is_none(), |el| el.truncate()),
                             )
                             .text_size(px(if self.compact {
                                 FONT_SIZE_XS
@@ -485,7 +535,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     } else {
                         theme.strong
                     })
-                    .child(display_text.clone()),
+                    .map(|el| match noted {
+                        Some(opt) => el.child(opt.text(&self.id, &theme, scale)),
+                        None => el.child(display_text.clone()),
+                    }),
             )
             .child(
                 svg()
@@ -544,7 +597,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 let mut row = div()
                     .id((self.id.clone(), SharedString::from(ix.to_string())))
                     .role(Role::ListBoxOption)
-                    .aria_label(opt.label.clone())
+                    .aria_label(opt.spoken())
                     .aria_selected(is_selected)
                     .when(is_highlighted && !opt_disabled, |el| {
                         el.aria_active_descendant()
@@ -594,8 +647,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 }
 
                 let mut text_col = div().flex().flex_col().flex_1().min_w_0().child(
-                    div()
-                        .truncate()
+                    opt.text(&(self.id.clone(), "option").into(), &theme, scale)
                         .text_size(px(TEXT_SIZE_BODY_SM * scale))
                         .font_weight(if is_selected {
                             FontWeight::MEDIUM
@@ -608,8 +660,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                             theme.strong
                         } else {
                             theme.text
-                        })
-                        .child(opt.label.clone()),
+                        }),
                 );
 
                 if let Some(desc) = &opt.description {

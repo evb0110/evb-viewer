@@ -913,16 +913,16 @@ fn page_output_options(
     inherited_mode: Option<OutputMode>,
     strings: &Strings,
 ) -> Vec<SelectOption<Option<OutputMode>>> {
-    let follow_label = match inherited_mode {
-        Some(mode) if mode != OutputMode::Auto => fill(
-            strings.text("scanCleanup.pages.outputModeFollowDocumentWithMode"),
-            &[("mode", strings.text(output_key(mode)).to_owned())],
-        ),
-        _ => strings
-            .text("scanCleanup.pages.outputModeFollowDocument")
-            .to_owned(),
-    };
-    let mut items = vec![SelectOption::new(None, follow_label)];
+    let follow = strings
+        .text("scanCleanup.pages.outputModeFollowDocument")
+        .to_owned();
+    let mut items = vec![match inherited_mode {
+        // The mode in force comes first: a narrow panel shortens only where it is from.
+        Some(mode) if mode != OutputMode::Auto => {
+            SelectOption::new(None, strings.text(output_key(mode)).to_owned()).note(follow)
+        }
+        _ => SelectOption::new(None, follow),
+    }];
     for &mode in &OutputMode::ALL[1..] {
         items.push(SelectOption::new(
             Some(mode),
@@ -6029,5 +6029,77 @@ mod tests {
                 .set_scale_override_for_test(None);
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A page that follows the document names the mode in force in full, however narrow the panel.
+    #[gpui::test]
+    fn the_output_a_page_takes_from_the_document_is_never_cut(cx: &mut gpui::TestAppContext) {
+        use crate::shell::catalog::{Strings, language};
+        struct Panel(Entity<Select<Option<OutputMode>>>);
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .debug_selector(|| "panel".into())
+                    .w(px(230.))
+                    .child(select(&self.0, "output", "Output", cx))
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let output = cx.update(|cx| Select::new(Vec::new(), Some(None), cx));
+        let shown = output.clone();
+        let window = cx.open_window(gpui::size(px(500.), px(400.)), move |_, _| Panel(shown));
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let mut cut = Vec::new();
+        for locale in ["de", "ru"] {
+            let strings = Strings::new(language(locale));
+            for scale in [1.0_f32, 2.0] {
+                for &mode in &OutputMode::ALL[1..] {
+                    cx.update(|window, cx| {
+                        cx.global_mut::<Settings>()
+                            .active
+                            .set_scale_override_for_test(Some(scale));
+                        output.update(cx, |output, cx| {
+                            output.set_options(page_output_options(Some(mode), &strings), cx);
+                        });
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+                    let panel = cx.debug_bounds("panel").unwrap();
+                    let value = cx.debug_bounds("output-value").unwrap();
+                    let caret = px((tokens::SPACE_6XL + tokens::CONTROL_ICON_SM) * scale);
+                    let label = strings.text(output_key(mode));
+                    let size = px(tokens::TEXT_SIZE_BODY_SM * scale);
+                    let (needed, row) = cx.update(|window, _| {
+                        let style = window.text_style();
+                        let line = window.text_system().shape_line(
+                            label.to_owned().into(),
+                            size,
+                            &[style.to_run(label.len())],
+                            None,
+                        );
+                        (
+                            line.width,
+                            style.line_height.to_pixels(size.into(), window.rem_size()),
+                        )
+                    });
+                    // One row at the usual size, and at any size as many as the whole value needs.
+                    let rows = (value.size.height / row).round();
+                    let whole = value.size.width * rows + px(1.) >= needed;
+                    let inside = value.right() <= panel.right() - caret
+                        && value.top() >= panel.top()
+                        && value.bottom() <= panel.bottom();
+                    if !whole || !inside || (scale == 1.0 && rows != 1.0) {
+                        cut.push(format!(
+                            "{label} x{scale}: {value:?} in {panel:?}, {rows} rows for {needed:?}"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(cut.is_empty(), "{}", cut.join("\n"));
     }
 }

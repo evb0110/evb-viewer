@@ -885,7 +885,7 @@ export default {
             pageLabel: 'Режим вывода',
             bw: 'Чёрно-белый',
             bwShort: 'Ч/Б',
-            mixed: 'Чёрно-белый текст с цветными иллюстрациями',
+            mixed: 'Текст + иллюстрации',
             mixedShort: 'Текст + илл.',
             grayscale: 'Оттенки серого',
             grayscaleShort: 'Серый',
